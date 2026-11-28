@@ -96,9 +96,9 @@ pub fn project_lock_record(path: &Path) -> Result<Option<ProjectLockOwner>, Stri
         let locks = locked_project_files()
             .lock()
             .map_err(|_| "could not inspect project ownership")?;
-        return Ok(locks.contains(path).then(|| ProjectLockOwner::System {
-            pid: process::id(),
-        }));
+        return Ok(locks
+            .contains(path)
+            .then(|| ProjectLockOwner::System { pid: process::id() }));
     }
 
     let lock_path = project_lock_path(path);
