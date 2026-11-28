@@ -812,9 +812,10 @@ impl Project {
     }
 
     pub fn replace_from_json(&mut self, value: serde_json::Value) -> serde_json::Result<()> {
-        replace_preserving_readers(self, value, |project, visit| {
-            project.visit_assets_mut(visit)
-        })
+        let mut replacement: Self = serde_json::from_value(value)?;
+        replacement.inherit_asset_readers(self);
+        *self = replacement;
+        Ok(())
     }
 }
 

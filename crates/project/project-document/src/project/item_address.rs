@@ -408,46 +408,6 @@ impl TrackMut<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn json_edits_preserve_remote_media_readers() {
-        let mut item = AudioItem::builder(Time::ZERO, Time::from_seconds(1)).build();
-        item.file = "blobs/audio.aac".into();
-        item.file
-            .bind_reader(3, || Ok(Box::new(std::io::Cursor::new(*b"aac"))));
-        let mut value = serde_json::to_value(&item).unwrap();
-        value["enabled"] = false.into();
-        ItemMut::Audio(&mut item).replace_from_json(value).unwrap();
-        assert!(!item.enabled);
-        assert_eq!(item.file.read().unwrap(), b"aac");
-
-        let mut track = AudioTrack {
-            id: Uuid::new_v4(),
-            enabled: true,
-            gain_db: 0.0,
-            items: vec![item],
-        };
-        let value = serde_json::to_value(&track).unwrap();
-        TrackMut::Audio(&mut track)
-            .replace_from_json(value)
-            .unwrap();
-        let mut project = Project::default();
-        project.audio_tracks.push(track);
-        let value = serde_json::to_value(&project).unwrap();
-        project.replace_from_json(value).unwrap();
-        let item = &mut project.audio_tracks[0].items[0];
-        assert_eq!(item.file.read().unwrap(), b"aac");
-
-        let mut value = serde_json::to_value(&*item).unwrap();
-        value["file"] = "different.aac".into();
-        ItemMut::Audio(item).replace_from_json(value).unwrap();
-        assert!(!item.file.has_bound_reader());
-    }
-}
-
 impl ProjectItem {
     pub fn kind(&self) -> ItemKind {
         match self {
@@ -1509,4 +1469,44 @@ fn map_sequence_time(hosts: &[SequenceHostTime], mut time: Time) -> Option<Time>
         ));
     }
     Some(time)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_edits_preserve_remote_media_readers() {
+        let mut item = AudioItem::builder(Time::ZERO, Time::from_seconds(1)).build();
+        item.file = "blobs/audio.aac".into();
+        item.file
+            .bind_reader(3, || Ok(Box::new(std::io::Cursor::new(*b"aac"))));
+        let mut value = serde_json::to_value(&item).unwrap();
+        value["enabled"] = false.into();
+        ItemMut::Audio(&mut item).replace_from_json(value).unwrap();
+        assert!(!item.enabled);
+        assert_eq!(item.file.read().unwrap(), b"aac");
+
+        let mut track = AudioTrack {
+            id: Uuid::new_v4(),
+            enabled: true,
+            gain_db: 0.0,
+            items: vec![item],
+        };
+        let value = serde_json::to_value(&track).unwrap();
+        TrackMut::Audio(&mut track)
+            .replace_from_json(value)
+            .unwrap();
+        let mut project = Project::default();
+        project.audio_tracks.push(track);
+        let value = serde_json::to_value(&project).unwrap();
+        project.replace_from_json(value).unwrap();
+        let item = &mut project.audio_tracks[0].items[0];
+        assert_eq!(item.file.read().unwrap(), b"aac");
+
+        let mut value = serde_json::to_value(&*item).unwrap();
+        value["file"] = "different.aac".into();
+        ItemMut::Audio(item).replace_from_json(value).unwrap();
+        assert!(!item.file.has_bound_reader());
+    }
 }
