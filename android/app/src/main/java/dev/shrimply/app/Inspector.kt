@@ -548,6 +548,7 @@ private fun InspectorEdit(editor: JSONObject, dismiss: () -> Unit, submit: suspe
     val fields = editor.getJSONArray("fields").objects()
     val values = remember(editor) { fields.map { mutableStateOf(it.getString("value")) } }
     val scope = rememberCoroutineScope()
+    val signInError = tr("Could not sign in")
     var busy by remember(editor) { mutableStateOf(false) }
     var failure by remember(editor) { mutableStateOf<String?>(null) }
     AlertDialog(modifier = Modifier.imePadding(), onDismissRequest = { if (!busy) dismiss() }, title = { Text(editor.getString("title")) }, text = {
@@ -587,7 +588,7 @@ private fun InspectorEdit(editor: JSONObject, dismiss: () -> Unit, submit: suspe
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                failure = error.localizedMessage ?: tr("Could not sign in")
+                failure = error.localizedMessage ?: signInError
             } finally {
                 busy = false
             }
