@@ -21,6 +21,28 @@ public func updateSettingsForm(
     )
 }
 
+@MainActor
+@_cdecl("shrimply_settings_server_controls")
+public func makeServerControls(_ owner: UnsafeRawPointer, _ descriptions: UnsafeRawPointer) -> UnsafeMutableRawPointer {
+    let target = Unmanaged<AnyObject>.fromOpaque(owner).takeUnretainedValue()
+    let labels = Unmanaged<NSArray>.fromOpaque(descriptions).takeUnretainedValue() as! [String]
+    let images = [
+        NSImage(named: NSImage.addTemplateName)!,
+        NSImage(named: NSImage.removeTemplateName)!,
+        NSImage(systemSymbolName: "pencil", accessibilityDescription: labels[2])!,
+    ]
+    let buttons = zip(images, labels).enumerated().map { index, pair in
+        let button = NSButton(image: pair.0, target: target, action: NSSelectorFromString("changeSettingsServerList:"))
+        button.isBordered = false
+        button.controlSize = .small
+        button.tag = index
+        button.toolTip = pair.1
+        button.setAccessibilityLabel(pair.1)
+        return button
+    }
+    return Unmanaged.passRetained(buttons as NSArray).toOpaque()
+}
+
 private struct SettingsForm: View {
     var page = ""
     var sections: [[Any]] = []
@@ -41,7 +63,6 @@ private struct SettingsForm: View {
             }
         }
         .formStyle(.grouped)
-        .contentMargins(.horizontal, 20, for: .scrollContent)
         .id(page)
     }
 }
@@ -50,8 +71,10 @@ private struct SettingsRow: View {
     let parts: [Any]
 
     var body: some View {
-        if let view = parts.first as? NSView {
-            AppKitControl(view: view, fullWidth: true).id(ObjectIdentifier(view))
+        if let list = parts.first as? NSScrollView {
+            ServerRows(list: list, actions: parts[1] as! [NSButton], check: parts.dropFirst(2).first as? NSButton)
+                .id(ObjectIdentifier(list))
+                .listRowInsets(EdgeInsets())
         } else {
             let title = parts.first as? String ?? ""
             let subtitle = parts.dropFirst().first as? String ?? ""
@@ -90,6 +113,37 @@ private struct SettingsRow: View {
                 .frame(maxWidth: 360, alignment: .trailing)
                 .textSelection(.enabled)
         }
+    }
+}
+
+private struct ServerRows: View {
+    let list: NSScrollView
+    let actions: [NSButton]
+    let check: NSButton?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            AppKitControl(view: list, fullWidth: true)
+            Divider()
+            HStack(spacing: 0) {
+                icon(actions[0])
+                Divider().frame(height: 14)
+                icon(actions[1])
+                Spacer()
+                icon(actions[2])
+                if let check {
+                    AppKitControl(view: check, fullWidth: false).padding(.leading, 4)
+                }
+            }
+            .frame(height: 24)
+            .padding(.leading, 2)
+            .padding(.trailing, 8)
+            .background(.quaternary)
+        }
+    }
+
+    private func icon(_ button: NSButton) -> some View {
+        AppKitControl(view: button, fullWidth: true).frame(width: 24, height: 24)
     }
 }
 

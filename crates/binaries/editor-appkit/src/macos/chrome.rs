@@ -1,5 +1,5 @@
 use objc2::{rc::Retained, runtime::AnyObject};
-use objc2_app_kit::{NSSegmentedControl, NSView, NSWindow};
+use objc2_app_kit::{NSButton, NSView, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSArray, NSLocale, NSSize, NSString};
 use std::ffi::c_void;
 
@@ -32,7 +32,7 @@ unsafe extern "C" {
     fn shrimply_settings_server_controls(
         owner: *const AnyObject,
         descriptions: *const NSArray<NSString>,
-    ) -> *mut NSSegmentedControl;
+    ) -> *mut NSArray<NSButton>;
 }
 
 pub fn initialize_locale() {
@@ -83,7 +83,7 @@ pub fn layout_launcher_sidebar(
 pub(super) fn settings_server_controls(
     owner: &AnyObject,
     descriptions: &[Retained<NSString>; 3],
-) -> Retained<NSSegmentedControl> {
+) -> Retained<NSArray<NSButton>> {
     let descriptions = NSArray::from_retained_slice(descriptions);
     unsafe { Retained::from_raw(shrimply_settings_server_controls(owner, &*descriptions)) }
         .expect("native server controls")

@@ -4,15 +4,15 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBezelStyle,
-    NSBox, NSBoxType, NSButton, NSColor, NSControl, NSControlSize, NSControlTextEditingDelegate,
-    NSFontManager, NSImageView, NSLineBreakMode, NSModalResponseOK, NSOpenPanel, NSPopUpButton,
-    NSScrollView, NSSecureTextField, NSSegmentedControl, NSSplitViewController,
-    NSSplitViewDividerStyle, NSSplitViewItem, NSSplitViewItemCollapseBehavior, NSStackView,
-    NSStepper, NSTableCellView, NSTableColumn, NSTableColumnResizingOptions, NSTableView,
-    NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
-    NSTableViewRowSizeStyle, NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldBezelStyle,
-    NSToolbar, NSToolbarDelegate, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView,
-    NSViewController, NSWindow, NSWindowDelegate, NSWorkspace,
+    NSButton, NSColor, NSControl, NSControlSize, NSControlTextEditingDelegate, NSFontManager,
+    NSImageView, NSLineBreakMode, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView,
+    NSSecureTextField, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
+    NSSplitViewItemCollapseBehavior, NSStackView, NSStepper, NSTableCellView, NSTableColumn,
+    NSTableColumnResizingOptions, NSTableView, NSTableViewColumnAutoresizingStyle,
+    NSTableViewDataSource, NSTableViewDelegate, NSTableViewGridLineStyle, NSTableViewRowSizeStyle,
+    NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldBezelStyle, NSToolbar,
+    NSToolbarDelegate, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView, NSViewController,
+    NSWindow, NSWindowDelegate, NSWorkspace,
 };
 use objc2_core_graphics::CGPath;
 use objc2_foundation::{
@@ -37,13 +37,6 @@ use std::ffi::c_void;
 
 const SIDEBAR_INSET: f64 = 4.0;
 const SIDEBAR_FRACTION: f64 = 0.22;
-const ROW_INSET: NSEdgeInsets = NSEdgeInsets {
-    top: 5.0,
-    bottom: 5.0,
-    left: 12.0,
-    right: 12.0,
-};
-
 type FormParts = NSArray<AnyObject>;
 
 unsafe extern "C" {
@@ -85,7 +78,7 @@ impl SignInSheet {
 
 struct ServerList {
     table: Retained<NSTableView>,
-    segments: Retained<NSSegmentedControl>,
+    buttons: Retained<NSArray<NSButton>>,
     controls: Vec<Value>,
     urls: Vec<String>,
     project: bool,
@@ -98,12 +91,12 @@ impl ServerList {
             .map(String::as_str)
     }
 
-    fn action(&self, segment: isize) -> Option<&Value> {
+    fn action(&self, index: isize) -> Option<&Value> {
         self.controls
             .iter()
             .find(|control| {
                 let command = settings_command(control);
-                match (self.project, segment, command["action"].as_str()) {
+                match (self.project, index, command["action"].as_str()) {
                     (true, 0, Some("project_server_sign_in")) => command["url"].is_null(),
                     (false, 0, Some("server_add")) => true,
                     (true, 1, Some("project_server_remove"))
@@ -119,9 +112,8 @@ impl ServerList {
     }
 
     fn update_actions(&self) -> Option<Value> {
-        for segment in 0..3 {
-            self.segments
-                .setEnabled_forSegment(self.action(segment).is_some(), segment);
+        for button in self.buttons.iter() {
+            button.setEnabled(self.action(button.tag()).is_some());
         }
         let selector = self
             .controls
@@ -270,10 +262,10 @@ define_class!(
         }
 
         #[unsafe(method(changeSettingsServerList:))]
-        fn change_settings_server_list(&self, sender: &NSSegmentedControl) {
+        fn change_settings_server_list(&self, sender: &NSButton) {
             let action = self.ivars().server_lists.borrow().iter()
-                .find(|list| &*list.segments == sender)
-                .and_then(|list| list.action(sender.selectedSegment())).cloned();
+                .find(|list| list.buttons.iter().any(|button| &*button == sender))
+                .and_then(|list| list.action(sender.tag())).cloned();
             if let Some(action) = action {
                 if action["widget"] == "editor" {
                     self.edit(&action["editor"]);
@@ -564,7 +556,6 @@ impl SettingsWindow {
                 let has_server_list = list.is_some();
                 let rows: Vec<_> = list
                     .into_iter()
-                    .map(|view| NSArray::from_slice(&[(*view).as_ref()]))
                     .chain(
                         controls
                             .iter()
@@ -604,7 +595,7 @@ impl SettingsWindow {
         &self,
         controls: &[Value],
         previous_project_server: Option<&str>,
-    ) -> Option<Retained<NSView>> {
+    ) -> Option<Retained<FormParts>> {
         let project = controls
             .iter()
             .any(|control| settings_action(control) == "project_server_sign_in");
@@ -624,17 +615,18 @@ impl SettingsWindow {
             (urls.collect(), selector["display"].as_str())
         };
         let mtm = self.mtm();
-        let table = settings_table(NSRect::ZERO, NSTableViewStyle::Inset, 26.0, mtm);
+        let table = settings_table(NSRect::ZERO, NSTableViewStyle::Plain, 26.0, mtm);
+        table.setGridStyleMask(NSTableViewGridLineStyle::SolidHorizontalGridLineMask);
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::ZERO);
         scroll.setDrawsBackground(false);
         scroll.setHasVerticalScroller(urls.len() > 4);
         scroll.setAutohidesScrollers(true);
         scroll.setDocumentView(Some(&table));
-        let visible_rows = urls.len().min(4);
+        let visible_rows = urls.len().clamp(1, 4);
         let height = table.rowHeight() + table.intercellSpacing().height;
         scroll
             .heightAnchor()
-            .constraintEqualToConstant(height * visible_rows as f64 + 8.0)
+            .constraintEqualToConstant(height * visible_rows as f64)
             .setActive(true);
 
         let labels = [
@@ -643,11 +635,11 @@ impl SettingsWindow {
             if project { "Sign In" } else { "Edit Server" },
         ];
         let descriptions = labels.map(|label| NSString::from_str(&text(label)));
-        let segments = chrome::settings_server_controls(self, &descriptions);
+        let buttons = chrome::settings_server_controls(self, &descriptions);
         let selected = urls.iter().position(|url| Some(*url) == selected);
         self.ivars().server_lists.borrow_mut().push(ServerList {
             table: table.clone(),
-            segments: segments.clone(),
+            buttons: buttons.clone(),
             controls: controls.to_vec(),
             urls: urls.into_iter().map(str::to_owned).collect(),
             project,
@@ -671,24 +663,16 @@ impl SettingsWindow {
             .expect("server list installed")
             .update_actions();
 
-        let group = column_stack(0.0, mtm);
-        let bar = row_stack(8.0, mtm);
-        bar.addArrangedSubview(&segments);
-        bar.addArrangedSubview(&NSView::new(mtm));
-        if let Some(check) = controls
+        let check = controls
             .iter()
             .find(|control| settings_action(control) == "server_check")
-        {
-            let button = self.command_button(check);
+            .map(|control| self.command_button(control));
+        let mut parts: Vec<&AnyObject> = vec![scroll.as_ref(), buttons.as_ref()];
+        if let Some(button) = &check {
             button.view().setControlSize(NSControlSize::Small);
-            bar.addArrangedSubview(button.view());
+            parts.push(button.view().as_ref());
         }
-        if visible_rows != 0 {
-            column_append(&group, &scroll);
-            column_append(&group, &settings_separator(mtm));
-        }
-        column_append(&group, &inset(&bar, ROW_INSET, mtm));
-        Some(group.into_super())
+        Some(NSArray::from_slice(&parts))
     }
 
     fn control(&self, control: &Value) -> Retained<FormParts> {
@@ -1267,22 +1251,4 @@ fn settings_row(title: &str, subtitle: &str, value: Option<&AnyObject>) -> Retai
     let mut parts: Vec<&AnyObject> = vec![title.as_ref(), subtitle.as_ref()];
     parts.extend(value);
     NSArray::from_slice(&parts)
-}
-
-fn settings_separator(mtm: MainThreadMarker) -> Retained<NSView> {
-    let separator = NSBox::new(mtm);
-    separator.setBoxType(NSBoxType::Separator);
-    separator
-        .heightAnchor()
-        .constraintEqualToConstant(1.0)
-        .setActive(true);
-    inset(
-        &separator,
-        NSEdgeInsets {
-            top: 0.0,
-            bottom: 0.0,
-            ..ROW_INSET
-        },
-        mtm,
-    )
 }

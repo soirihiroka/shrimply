@@ -85,7 +85,9 @@ public func installToolbar(
         toolbar.delegate = Unmanaged<AnyObject>.fromOpaque(owner).takeUnretainedValue() as? NSToolbarDelegate
     }
     window.toolbar = toolbar
-    window.toolbarStyle = role == .settings ? .unified : .unifiedCompact
+    if role != .settings {
+        window.toolbarStyle = .unifiedCompact
+    }
 }
 
 @MainActor
@@ -115,24 +117,4 @@ public func layoutLauncherSidebar(
         menu.widthAnchor.constraint(equalToConstant: 40),
         menu.heightAnchor.constraint(equalToConstant: 36),
     ])
-}
-
-@MainActor
-@_cdecl("shrimply_settings_server_controls")
-public func makeServerControls(_ owner: UnsafeRawPointer, _ descriptions: UnsafeRawPointer) -> UnsafeMutableRawPointer {
-    let target = Unmanaged<AnyObject>.fromOpaque(owner).takeUnretainedValue()
-    let labels = Unmanaged<NSArray>.fromOpaque(descriptions).takeUnretainedValue() as! [String]
-    let images = [
-        NSImage(named: NSImage.addTemplateName)!,
-        NSImage(named: NSImage.removeTemplateName)!,
-        NSImage(systemSymbolName: "pencil", accessibilityDescription: labels[2])!,
-    ]
-    let control = NSSegmentedControl(images: images, trackingMode: .momentary, target: target,
-                                    action: NSSelectorFromString("changeSettingsServerList:"))
-    control.segmentStyle = .smallSquare
-    control.controlSize = .small
-    for (index, label) in labels.enumerated() {
-        control.setToolTip(label, forSegment: index)
-    }
-    return Unmanaged.passRetained(control).toOpaque()
 }
