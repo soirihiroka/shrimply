@@ -15,6 +15,7 @@ use objc2_app_kit::{
     NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView, NSViewController, NSWindow,
     NSWindowDelegate, NSWindowStyleMask, NSWindowToolbarStyle, NSWorkspace,
 };
+use objc2_core_graphics::CGPath;
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSEdgeInsets, NSIndexSet, NSNotification, NSNumber,
     NSNumberFormatter, NSNumberFormatterStyle, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -35,7 +36,8 @@ use shrimply_math_core::fraction_new;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 
-const SIDEBAR_INSET: f64 = 6.0;
+const SIDEBAR_INSET: f64 = 4.0;
+const SIDEBAR_FRACTION: f64 = 0.22;
 const ROW_INSET: NSEdgeInsets = NSEdgeInsets {
     top: 5.0,
     bottom: 5.0,
@@ -183,7 +185,7 @@ define_class!(
                 let lists = self.ivars().server_lists.borrow();
                 let server = lists.iter().find(|list| &*list.table == table)?.urls.get(index)?;
                 let label = settings_label(server, self.mtm());
-                Some(settings_table_cell(&label, &label, self.mtm()))
+                Some(settings_table_cell(&label, &label, 5.0, self.mtm()))
             })
         }
 
@@ -343,11 +345,12 @@ impl PreferencesWindow {
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
 
         let sidebar_width = f64::from(preferences::SETTINGS_SIDEBAR_WIDTH);
+        let initial_sidebar_width = size.width * SIDEBAR_FRACTION;
         let sidebar_rect = NSRect::new(
             NSPoint::ZERO,
-            NSSize::new(sidebar_width - 2.0 * SIDEBAR_INSET, size.height),
+            NSSize::new(initial_sidebar_width - 2.0 * SIDEBAR_INSET, size.height),
         );
-        let navigation = settings_table(sidebar_rect, NSTableViewStyle::SourceList, 30.0, mtm);
+        let navigation = settings_table(sidebar_rect, NSTableViewStyle::Inset, 30.0, mtm);
         navigation.setAllowsEmptySelection(false);
         unsafe {
             navigation.setDataSource(Some(ProtocolObject::from_ref(self)));
@@ -355,6 +358,8 @@ impl PreferencesWindow {
         }
         let sidebar_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), sidebar_rect);
         sidebar_scroll.setDrawsBackground(false);
+        sidebar_scroll.setHasVerticalScroller(true);
+        sidebar_scroll.setAutohidesScrollers(true);
         sidebar_scroll.setDocumentView(Some(&navigation));
         let sidebar_controller = NSViewController::new(mtm);
         sidebar_controller.setView(&inset(
@@ -368,8 +373,9 @@ impl PreferencesWindow {
             mtm,
         ));
         let sidebar = NSSplitViewItem::sidebarWithViewController(&sidebar_controller);
-        sidebar.setMinimumThickness(sidebar_width);
+        sidebar.setMinimumThickness(160.0);
         sidebar.setMaximumThickness(sidebar_width);
+        sidebar.setPreferredThicknessFraction(SIDEBAR_FRACTION);
         sidebar.setCanCollapseFromWindowResize(false);
         sidebar.setCollapseBehavior(
             NSSplitViewItemCollapseBehavior::PreferResizingSiblingsWithFixedSplitView,
@@ -416,6 +422,11 @@ impl PreferencesWindow {
         split.addSplitViewItem(&super::layout::split_item(&detail, mtm));
         split.view().setFrame(rect);
         window.setContentViewController(Some(&split));
+        split
+            .splitView()
+            .setPosition_ofDividerAtIndex(initial_sidebar_width, 0);
+        split.view().layoutSubtreeIfNeeded();
+        navigation.sizeLastColumnToFit();
         window.center();
         Layout {
             window,
@@ -1081,14 +1092,17 @@ fn settings_table(
 
 fn sidebar_row(page: PreferencePage, mtm: MainThreadMarker) -> Retained<NSView> {
     const TILE_SIZE: f64 = 20.0;
+    const TILE_RADIUS: f64 = 5.0;
+    const GLYPH_INSET: f64 = 3.0;
     let bounds = NSRect::new(NSPoint::ZERO, NSSize::new(TILE_SIZE, TILE_SIZE));
     let tile = NSView::initWithFrame(NSView::alloc(mtm), bounds);
     tile.setWantsLayer(true);
+    tile.setClipsToBounds(false);
     let gradient = CAGradientLayer::layer();
     gradient.setFrame(bounds);
     gradient.setStartPoint(NSPoint::new(0.5, 1.0));
     gradient.setEndPoint(NSPoint::new(0.5, 0.0));
-    gradient.setCornerRadius(5.0);
+    gradient.setCornerRadius(TILE_RADIUS);
     gradient.setCornerCurve(unsafe { kCACornerCurveContinuous });
     gradient.setMasksToBounds(true);
     let rgb = u32::from_str_radix(&page.color()[1..], 16).expect("settings color");
@@ -1124,15 +1138,22 @@ fn sidebar_row(page: PreferencePage, mtm: MainThreadMarker) -> Retained<NSView> 
             .CGColor(),
     ));
     let layer = tile.layer().expect("sidebar icon backing layer");
-    layer.setShadowOpacity(0.22);
-    layer.setShadowRadius(1.4);
+    let shadow_path =
+        unsafe { CGPath::with_rounded_rect(bounds, TILE_RADIUS, TILE_RADIUS, std::ptr::null()) };
+    layer.setShadowPath(Some(&shadow_path));
+    layer.setShadowOpacity(0.28);
+    layer.setShadowRadius(1.5);
     layer.setShadowOffset(NSSize::new(0.0, -1.0));
     layer.addSublayer(&gradient);
     let title = text(page.title());
     let glyph = bundled_symbol(page.icon(), &title);
     let image = NSImageView::imageViewWithImage(&glyph, mtm);
     image.setContentTintColor(Some(&NSColor::whiteColor()));
-    image.setFrame(bounds);
+    let glyph_size = TILE_SIZE - 2.0 * GLYPH_INSET;
+    image.setFrame(NSRect::new(
+        NSPoint::new(GLYPH_INSET, GLYPH_INSET),
+        NSSize::new(glyph_size, glyph_size),
+    ));
     image.setAccessibilityElement(false);
     tile.addSubview(&image);
     tile.widthAnchor()
@@ -1146,12 +1167,13 @@ fn sidebar_row(page: PreferencePage, mtm: MainThreadMarker) -> Retained<NSView> 
     let label = settings_label(&title, mtm);
     row.addArrangedSubview(&tile);
     row.addArrangedSubview(&label);
-    settings_table_cell(&row, &label, mtm)
+    settings_table_cell(&row, &label, 2.0, mtm)
 }
 
 fn settings_table_cell(
     view: &NSView,
     label: &NSTextField,
+    inset: f64,
     mtm: MainThreadMarker,
 ) -> Retained<NSView> {
     let cell = NSTableCellView::new(mtm);
@@ -1160,9 +1182,9 @@ fn settings_table_cell(
     view.setTranslatesAutoresizingMaskIntoConstraints(false);
     for constraint in [
         view.leadingAnchor()
-            .constraintEqualToAnchor_constant(&cell.leadingAnchor(), 5.0),
+            .constraintEqualToAnchor_constant(&cell.leadingAnchor(), inset),
         view.trailingAnchor()
-            .constraintEqualToAnchor_constant(&cell.trailingAnchor(), -5.0),
+            .constraintEqualToAnchor_constant(&cell.trailingAnchor(), -inset),
         view.centerYAnchor()
             .constraintEqualToAnchor(&cell.centerYAnchor()),
     ] {

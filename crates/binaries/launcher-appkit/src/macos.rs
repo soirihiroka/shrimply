@@ -8,8 +8,9 @@ use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertSecondButtonReturn, NSApplication,
     NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions,
     NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize,
-    NSControlTextEditingDelegate, NSEventModifierFlags, NSFont, NSImageView, NSMenu, NSMenuItem,
-    NSModalResponseOK, NSOpenPanel, NSOpenSavePanelDelegate, NSPopUpArrowPosition, NSPopUpButton,
+    NSControlTextEditingDelegate, NSEventModifierFlags, NSFont, NSImageView, NSLayoutAttribute,
+    NSLayoutConstraint, NSLayoutRelation, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK,
+    NSOpenPanel, NSOpenSavePanelDelegate, NSPopUpArrowPosition, NSPopUpButton,
     NSPopUpButtonCell, NSSavePanel, NSScrollView, NSScrollerStyle, NSSearchField,
     NSSplitViewController, NSSplitViewItem, NSTableCellView, NSTableColumn, NSTableView,
     NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
@@ -132,16 +133,11 @@ define_class!(
             version.setTextColor(Some(&NSColor::secondaryLabelColor()));
             labels.addArrangedSubview(&version);
             identity.addArrangedSubview(&labels);
-            let identity_y = WINDOW_SIZE.height - CONTENT_MARGIN - SIDEBAR_ICON_SIZE;
-            identity.setFrame(NSRect::new(
-                NSPoint::new(CONTENT_MARGIN, identity_y),
-                NSSize::new(SIDEBAR_WIDTH - 2.0 * CONTENT_MARGIN, SIDEBAR_ICON_SIZE),
-            ));
-            identity.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+            identity.setTranslatesAutoresizingMaskIntoConstraints(false);
             sidebar.addSubview(&identity);
 
             let menu = self.popup(
-                NSPoint::new(CONTENT_MARGIN, CONTENT_MARGIN),
+                NSPoint::ZERO,
                 ("open-menu-symbolic", "Main Menu"),
                 &[
                     ("Settings", sel!(showPreferences:)),
@@ -149,19 +145,16 @@ define_class!(
                 ],
                 None,
             );
+            menu.setTranslatesAutoresizingMaskIntoConstraints(false);
             sidebar.addSubview(&menu);
-            let sources_y = CONTENT_MARGIN * 2.0 + MENU_SIZE;
-            let sources_frame = NSRect::new(
-                NSPoint::new(CONTENT_MARGIN, sources_y),
-                NSSize::new(SIDEBAR_WIDTH - 2.0 * CONTENT_MARGIN, identity_y - sources_y - CONTENT_MARGIN),
-            );
-            let source_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), sources_frame);
+            let source_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::ZERO);
+            source_scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
+            source_scroll.setAutomaticallyAdjustsContentInsets(false);
             source_scroll.setDrawsBackground(false);
             source_scroll.setHasVerticalScroller(true);
             source_scroll.setAutohidesScrollers(true);
-            source_scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
             let sources = NSTableView::initWithFrame(
-                NSTableView::alloc(mtm), NSRect::new(NSPoint::ZERO, source_scroll.contentSize())
+                NSTableView::alloc(mtm), NSRect::ZERO
             );
             sources.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
             sources.setHeaderView(None);
@@ -169,7 +162,6 @@ define_class!(
             sources.setBackgroundColor(&NSColor::clearColor());
             sources.setColumnAutoresizingStyle(NSTableViewColumnAutoresizingStyle::LastColumnOnlyAutoresizingStyle);
             let column = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("source"));
-            column.setWidth(source_scroll.contentSize().width);
             sources.addTableColumn(&column);
             self.ivars().sources.set(sources.clone()).expect("create source list once");
             unsafe {
@@ -273,6 +265,30 @@ define_class!(
             split.addSplitViewItem(&content_item);
             split.view().setFrame(NSRect::new(NSPoint::ZERO, WINDOW_SIZE));
             window.setContentViewController(Some(&split));
+            let titlebar = window.contentLayoutGuide().expect("launcher titlebar layout guide");
+            for constraint in [
+                unsafe {
+                    NSLayoutConstraint::constraintWithItem_attribute_relatedBy_toItem_attribute_multiplier_constant(
+                        &identity, NSLayoutAttribute::Top, NSLayoutRelation::Equal,
+                        Some(&titlebar), NSLayoutAttribute::Top, 1.0, -CONTENT_MARGIN,
+                    )
+                },
+                identity.leadingAnchor().constraintEqualToAnchor_constant(&sidebar.leadingAnchor(), CONTENT_MARGIN),
+                identity.trailingAnchor().constraintEqualToAnchor_constant(&sidebar.trailingAnchor(), -CONTENT_MARGIN),
+                identity.heightAnchor().constraintEqualToConstant(SIDEBAR_ICON_SIZE),
+                source_scroll.topAnchor().constraintEqualToAnchor_constant(&identity.bottomAnchor(), -CONTENT_MARGIN),
+                source_scroll.leadingAnchor().constraintEqualToAnchor(&identity.leadingAnchor()),
+                source_scroll.trailingAnchor().constraintEqualToAnchor(&identity.trailingAnchor()),
+                source_scroll.bottomAnchor().constraintEqualToAnchor_constant(&menu.topAnchor(), CONTENT_MARGIN),
+                menu.leadingAnchor().constraintEqualToAnchor(&identity.leadingAnchor()),
+                menu.bottomAnchor().constraintEqualToAnchor_constant(&sidebar.bottomAnchor(), CONTENT_MARGIN),
+                menu.widthAnchor().constraintEqualToConstant(MENU_SIZE),
+                menu.heightAnchor().constraintEqualToConstant(MENU_SIZE),
+            ] {
+                constraint.setActive(true);
+            }
+            split.view().layoutSubtreeIfNeeded();
+            sources.sizeLastColumnToFit();
             self.ivars().window.set(window.clone()).expect("window must only be created once");
             window.makeKeyAndOrderFront(None);
             window.makeFirstResponder(None);
@@ -348,6 +364,7 @@ define_class!(
                 if self.ivars().sources.get().is_some_and(|sources| std::ptr::eq(&**sources, table)) {
                     let (url, name) = model.sources().nth(index)?;
                     let label = NSTextField::labelWithString(&NSString::from_str(name), self.mtm());
+                    label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
                     if url.starts_with("http") {
                         label.setToolTip(Some(&NSString::from_str(url)));
                     }
