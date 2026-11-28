@@ -102,16 +102,16 @@ public func layoutLauncherSidebar(
     let menu = Unmanaged<NSView>.fromOpaque(menuPointer).takeUnretainedValue()
     NSLayoutConstraint.activate([
         NSLayoutConstraint(item: identity, attribute: .top, relatedBy: .equal,
-                           toItem: window.contentLayoutGuide, attribute: .top, multiplier: 1, constant: -12),
+                           toItem: window.contentLayoutGuide, attribute: .top, multiplier: 1, constant: 12),
         identity.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 12),
         identity.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -12),
         identity.heightAnchor.constraint(equalToConstant: 56),
-        sources.topAnchor.constraint(equalTo: identity.bottomAnchor, constant: -8),
+        sources.topAnchor.constraint(equalTo: identity.bottomAnchor, constant: 8),
         sources.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 4),
         sources.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -4),
-        sources.bottomAnchor.constraint(equalTo: menu.topAnchor, constant: 8),
+        sources.bottomAnchor.constraint(equalTo: menu.topAnchor, constant: -8),
         menu.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 12),
-        menu.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: 20),
+        menu.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -20),
         menu.widthAnchor.constraint(equalToConstant: 40),
         menu.heightAnchor.constraint(equalToConstant: 36),
     ])
