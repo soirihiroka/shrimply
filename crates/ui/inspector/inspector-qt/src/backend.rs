@@ -176,8 +176,6 @@ pub(crate) mod qobject {
         #[qinvokable]
         fn poll(self: Pin<&mut InspectorBackend>, scroll_position: f64);
         #[qinvokable]
-        fn translate(self: &InspectorBackend, key: &QString) -> QString;
-        #[qinvokable]
         #[cxx_name = "pollAnalysisControl"]
         fn poll_analysis_control(
             self: Pin<&mut InspectorBackend>,

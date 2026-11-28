@@ -56,7 +56,7 @@ Item {
     Label {
         anchors.centerIn: parent
         visible: !backend.ready
-        text: backend.translate("Loading inspector…")
+        text: ComponentTranslations.text("Loading inspector…")
         opacity: 0.65
     }
 
@@ -567,7 +567,7 @@ Item {
                                 Layout.fillWidth: true
                                 label: controlLoader.label
                                 SingleLineTextInput {
-                                    placeholderText: backend.translate("Add tag")
+                                    placeholderText: ComponentTranslations.text("Add tag")
                                     submitOnly: true
                                     onCommitted: value => backend.editProjectTag(value, false)
                                 }
