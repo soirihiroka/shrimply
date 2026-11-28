@@ -34,6 +34,7 @@ pub struct ProjectChange {
     pub audio_beats: bool,
     pub audio_waveforms: bool,
     pub video: bool,
+    pub asset_contents: bool,
     pub live_preview: bool,
     pub captions: bool,
     pub inspector: bool,

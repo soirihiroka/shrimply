@@ -104,7 +104,7 @@ pub(super) struct Compositor {
     manim_updates: Vec<shrimply_manim_state::Update>,
     compute: Option<shrimply_render_metal::Renderer>,
     pending: Option<Pending>,
-    queued: Option<FramePlan>,
+    queued: Option<(u64, FramePlan)>,
     presented: Option<Presented>,
     revision: u64,
     sources: super::sources::Sources,
@@ -203,6 +203,19 @@ impl Compositor {
         self.sam2_proxy_ready.take()
     }
 
+    pub fn request_frame(&mut self, audio_changed: bool) {
+        self.scene.request_project_frame(audio_changed);
+        self.raster_morphs.clear();
+        self.queued = None;
+    }
+
+    pub fn frame_requests(&self) -> impl Iterator<Item = u64> + '_ {
+        self.pending
+            .iter()
+            .map(|frame| frame.request_id)
+            .chain(self.queued.iter().map(|(id, _)| *id))
+    }
+
     pub fn invalidate(&mut self) {
         self.scene.invalidate();
         self.revision += 1;
@@ -280,12 +293,12 @@ impl Compositor {
             }
         }
         if let Some(plan) = self.scene.prepare(project, time)? {
-            self.queued = Some(plan);
+            self.queued = Some((request_id, plan));
         }
         if self.pending.is_some() {
             return Ok(());
         }
-        let Some(plan) = self.queued.take() else {
+        let Some((request_id, plan)) = self.queued.take() else {
             return Ok(());
         };
         if self.compute.is_none() {
@@ -307,7 +320,7 @@ impl Compositor {
             )?
             else {
                 self.deferred_submissions.append(&mut effect_submissions);
-                self.queued = Some(plan);
+                self.queued = Some((request_id, plan));
                 return Ok(());
             };
             let (buffer, submission) = self
@@ -330,7 +343,7 @@ impl Compositor {
             .retain(|key, _| self.used_layered_sources.contains(key));
         let Some(layers) = rendered else {
             self.deferred_submissions.append(&mut effect_submissions);
-            self.queued = Some(plan);
+            self.queued = Some((request_id, plan));
             return Ok(());
         };
         effect_submissions.append(&mut self.deferred_submissions);

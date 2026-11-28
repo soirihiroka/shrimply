@@ -5,9 +5,18 @@ pub(super) mod captions;
 mod context_menu;
 mod input;
 
+#[derive(Clone, Copy, Default, Eq, Ord, PartialEq, PartialOrd)]
+enum MediaUpdate {
+    #[default]
+    None,
+    Audio,
+    Assets,
+}
+
 pub struct State {
     pub renderer: shrimply_preview_render_metal::Renderer,
     pub surface: Surface,
+    media_update: Rc<Cell<MediaUpdate>>,
     pub guides_visible: bool,
     pub fullscreen: bool,
     pub caption_bottom_inset: f32,
@@ -38,6 +47,7 @@ impl State {
         Self {
             renderer,
             surface: Surface::default(),
+            media_update: Rc::default(),
             guides_visible: false,
             fullscreen: false,
             caption_bottom_inset: 0.0,
@@ -103,6 +113,15 @@ impl State {
             );
         }
     }
+
+    fn update_project(&mut self, revision: u64) {
+        match self.media_update.take() {
+            MediaUpdate::None => {}
+            MediaUpdate::Audio => self.renderer.invalidate_audio(),
+            MediaUpdate::Assets => self.renderer.invalidate(),
+        }
+        self.renderer.set_project_revision(revision);
+    }
 }
 
 impl Drop for State {
@@ -119,13 +138,29 @@ impl CanvasView {
         let session = &self.ivars().session;
         let dirty = Rc::downgrade(&self.ivars().surface_dirty);
         let alive = dirty.clone();
+        let Content::Preview(preview) = &*self.ivars().content.borrow() else {
+            unreachable!("preview redraw listener requires a preview canvas");
+        };
+        let media = Rc::downgrade(&preview.media_update);
         player_state::connect_while_alive_named(
             &session.player_state,
             "preview redraw",
             move || alive.strong_count() > 0,
-            move |_| {
+            move |event| {
                 if let Some(dirty) = dirty.upgrade() {
                     dirty.set(true);
+                }
+                if let player_state::PlayerEvent::Project(change) = event
+                    && let Some(media) = media.upgrade()
+                {
+                    let update = if change.asset_contents || change.remote_media_reconnected {
+                        MediaUpdate::Assets
+                    } else if change.audio || change.frame_rate.is_some() {
+                        MediaUpdate::Audio
+                    } else {
+                        MediaUpdate::None
+                    };
+                    media.set(media.get().max(update));
                 }
             },
         );
@@ -173,7 +208,7 @@ impl CanvasView {
             preview
                 .renderer
                 .set_interaction(player.playing, player.scrubbing);
-            preview.renderer.set_project_revision(player.revision);
+            preview.update_project(player.revision);
             preview
                 .renderer
                 .set_decoder_limit(prefs.temporal_decoder_pool_size as usize);
@@ -278,7 +313,7 @@ impl CanvasView {
                 shrimply_editor_state::preferences::snapshot(&session.preferences)
                     .temporal_decoder_pool_size as usize,
             );
-            preview.renderer.set_project_revision(player.revision);
+            preview.update_project(player.revision);
             let result = preview
                 .renderer
                 .prepare(&session.project.borrow(), player.position);
@@ -297,9 +332,7 @@ impl CanvasView {
             unreachable!()
         };
         // Manim preparation can revise the project; wait for the matching frame.
-        preview
-            .renderer
-            .set_project_revision(player_state::snapshot(&session.player_state).revision);
+        preview.update_project(player_state::snapshot(&session.player_state).revision);
         preview.renderer.startup_status()
     }
 }

@@ -253,6 +253,7 @@ impl EditorSession {
                         audio_beats: audio,
                         audio_waveforms: audio,
                         video,
+                        asset_contents: true,
                         inspector: true,
                         ..Default::default()
                     },

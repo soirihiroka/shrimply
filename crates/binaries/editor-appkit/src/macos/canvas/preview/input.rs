@@ -69,7 +69,6 @@ impl CanvasView {
             if let Some(exclusion) = state.surface.exclusion_update() {
                 state.renderer.set_exclusion(exclusion);
             }
-            state.renderer.set_project_revision(clock.revision);
             response
         };
         if response.redraw

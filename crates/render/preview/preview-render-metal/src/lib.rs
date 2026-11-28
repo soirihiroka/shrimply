@@ -68,6 +68,7 @@ impl ExportRenderer {
 struct Target {
     revision: u64,
     project_revision: u64,
+    audio_revision: u64,
     excluded_item_id: Option<uuid::Uuid>,
     time: Time,
     playing: bool,
@@ -128,6 +129,7 @@ pub struct Renderer {
     presented_id: u32,
     presented_target: Option<Target>,
     project_revision: u64,
+    audio_revision: u64,
     excluded_item_id: Option<uuid::Uuid>,
     revision: u64,
     playing: bool,
@@ -181,6 +183,7 @@ impl Renderer {
             presented_id: 0,
             presented_target: None,
             project_revision: 0,
+            audio_revision: 0,
             excluded_item_id: None,
             revision: 0,
             playing: false,
@@ -221,7 +224,7 @@ impl Renderer {
     pub fn set_exclusion(&mut self, excluded_item_id: Option<uuid::Uuid>) {
         if self.excluded_item_id != excluded_item_id {
             self.excluded_item_id = excluded_item_id;
-            self.invalidate();
+            self.error = None;
         }
     }
 
@@ -247,6 +250,12 @@ impl Renderer {
         self.revision += 1;
         self.project = None;
         self.requested = None;
+        self.error = None;
+    }
+
+    pub fn invalidate_audio(&mut self) {
+        self.audio_revision = self.audio_revision.wrapping_add(1);
+        self.project = None;
         self.error = None;
     }
 
@@ -337,6 +346,7 @@ impl Renderer {
         let target = Target {
             revision: self.revision,
             project_revision: self.project_revision,
+            audio_revision: self.audio_revision,
             excluded_item_id: self.excluded_item_id,
             time,
             playing: self.playing,
@@ -354,6 +364,7 @@ impl Renderer {
         // Present a completed scrub frame before replacing the requested target.
         if let Some((completed_target, result)) = slots.completed.take()
             && completed_target.revision == self.revision
+            && completed_target.excluded_item_id == self.excluded_item_id
         {
             match result {
                 Ok(image) => {
@@ -368,7 +379,10 @@ impl Renderer {
                     self.presented_target = Some(completed_target);
                     self.error = None;
                 }
-                Err(error) if completed_target.project_revision == self.project_revision => {
+                Err(error)
+                    if completed_target.project_revision == self.project_revision
+                        && completed_target.audio_revision == self.audio_revision =>
+                {
                     self.error = Some(error);
                 }
                 Err(_) => {}
@@ -440,6 +454,7 @@ impl Renderer {
         self.presented.as_ref().is_some_and(|frame| frame.loading)
             || requested.revision != presented.revision
             || requested.project_revision != presented.project_revision
+            || requested.audio_revision != presented.audio_revision
             || requested.excluded_item_id != presented.excluded_item_id
             || if requested.playing {
                 requested.time.abs_diff(presented.time) > tolerance
@@ -498,7 +513,6 @@ fn worker(
     let mut current: Option<Request> = None;
     let mut timings = BTreeMap::<u64, RequestTiming>::new();
     let mut active = false;
-    let mut project_frame_completed = false;
     let mut request_started = Instant::now();
     let mut slow_request_reported = false;
     loop {
@@ -532,24 +546,19 @@ fn worker(
             sam2_scheduler.consume_notification();
         }
         let mut project_changed = false;
-        // Coalesce live edits while one project revision is rendering. Replacing
-        // it before its first frame completes can starve presentation for an
-        // entire number drag. Time-only playback/scrub requests remain immediate.
-        let accept_request = slots.request.as_ref().is_some_and(|request| {
-            !active
-                || project_frame_completed
-                || current.as_ref().is_none_or(|previous| {
-                    previous.target.revision != request.target.revision
-                        || previous.target.project_revision == request.target.project_revision
-                })
-        });
-        if accept_request && let Some(request) = slots.request.take() {
-            if current.as_ref().is_some_and(|previous| {
-                previous.target.revision != request.target.revision
+        // Keep the submitted GPU frame while replacing the next composition
+        // with the latest edit. Source requests keep their own cache keys.
+        if let Some(request) = slots.request.take() {
+            if let Some(previous) = &current {
+                let audio_changed = previous.target.audio_revision != request.target.audio_revision;
+                if previous.target.revision != request.target.revision {
+                    renderer.invalidate();
+                } else if audio_changed
                     || previous.target.project_revision != request.target.project_revision
-            }) {
-                renderer.invalidate();
-                project_frame_completed = false;
+                    || previous.target.excluded_item_id != request.target.excluded_item_id
+                {
+                    renderer.request_frame(audio_changed);
+                }
             }
             renderer.set_interaction(request.target.playing, request.target.scrubbing);
             renderer.set_exclusion(request.target.excluded_item_id);
@@ -606,8 +615,6 @@ fn worker(
             let completed_target = timings
                 .get(&completed_request_id)
                 .map_or(request.target, |timing| timing.target);
-            project_frame_completed |= completed_target.revision == request.target.revision
-                && completed_target.project_revision == request.target.project_revision;
             if let Ok(frame) = &completed
                 && !frame.loading
                 && completed_request_id == request.request_id
@@ -647,9 +654,11 @@ fn worker(
                 );
             }
             slots.completed = Some((completed_target, completed));
-            timings.retain(|id, _| *id >= completed_request_id);
         }
-        if active && (slots.request.is_none() || !accept_request) && !slots.stop {
+        timings.retain(|&id, _| {
+            id == request.request_id || renderer.frame_requests().any(|active| active == id)
+        });
+        if active && slots.request.is_none() && !slots.stop {
             drop(
                 shared
                     .wake

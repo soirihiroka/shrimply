@@ -320,17 +320,25 @@ impl Scene {
         self.prepared = None;
     }
 
+    /// Rebuild the composition and its derived morph data. Keep the media
+    /// cache, whose requests identify their individual sources.
+    pub fn request_project_frame(&mut self, audio_changed: bool) {
+        if audio_changed {
+            self.audio_revision = self.audio_revision.wrapping_add(1);
+            self.audio_pending = false;
+            self.sampled_audio.clear();
+        }
+        self.morphs.clear();
+        self.request_frame();
+    }
+
     pub fn invalidate(&mut self) {
         self.media.invalidate();
         self.paint_caches.clear();
         self.expressions = TransformExpressionCache::default();
         self.previous_time = None;
         self.moved_at = None;
-        self.prepared = None;
-        self.audio_revision = self.audio_revision.wrapping_add(1);
-        self.audio_pending = false;
-        self.sampled_audio.clear();
-        self.morphs.clear();
+        self.request_project_frame(true);
         self.manim_loading = false;
         self.sanim_loading = false;
         self.manim_pending = false;
