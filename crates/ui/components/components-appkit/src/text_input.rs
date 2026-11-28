@@ -19,8 +19,8 @@ static MULTILINE_TARGET_KEY: u8 = 0;
 struct SingleTargetIvars {
     commit: RefCell<shrimply_components_core::text::TextCommit>,
     max_length: Option<usize>,
-    on_change: Rc<dyn Fn(String)>,
-    on_commit: Rc<dyn Fn(String)>,
+    on_change: Option<Box<dyn Fn(String)>>,
+    on_commit: Box<dyn Fn(String)>,
 }
 
 define_class!(
@@ -34,17 +34,19 @@ define_class!(
     unsafe impl NSControlTextEditingDelegate for SingleTarget {
         #[unsafe(method(controlTextDidChange:))]
         fn changed(&self, notification: &NSNotification) {
+            let Some(on_change) = &self.ivars().on_change else { return };
             let field = notification.object().expect("text notification sender")
                 .downcast::<NSTextField>().expect("text notification must contain a text field");
             let entered = field.stringValue().to_string();
             let text = shrimply_components_core::text::limited_text(&entered, self.ivars().max_length);
             if text != entered { field.setStringValue(&NSString::from_str(&text)); }
             self.ivars().commit.borrow_mut().changed(text.clone());
-            (self.ivars().on_change)(text);
+            on_change(text);
         }
 
         #[unsafe(method(controlTextDidEndEditing:))]
         fn ended(&self, notification: &NSNotification) {
+            if self.ivars().on_change.is_none() { return; }
             let field = notification.object().expect("text notification sender")
                 .downcast::<NSTextField>().expect("text notification must contain a text field");
             self.commit(&field);
@@ -53,7 +55,15 @@ define_class!(
 
     impl SingleTarget {
         #[unsafe(method(commit:))]
-        fn commit_action(&self, sender: &NSTextField) { self.commit(sender); }
+        fn commit_action(&self, sender: &NSTextField) {
+            if self.ivars().on_change.is_some() {
+                self.commit(sender);
+            } else {
+                let text = sender.stringValue().to_string();
+                sender.setStringValue(&NSString::from_str(""));
+                if !text.trim().is_empty() { (self.ivars().on_commit)(text); }
+            }
+        }
     }
 );
 
@@ -79,6 +89,32 @@ impl SingleLineTextInput {
         on_commit: impl Fn(String) + 'static,
         mtm: MainThreadMarker,
     ) -> Self {
+        Self::build(
+            value,
+            placeholder,
+            max_length,
+            Some(Box::new(on_change)),
+            Box::new(on_commit),
+            mtm,
+        )
+    }
+
+    pub fn submit(
+        placeholder: &str,
+        on_submit: impl Fn(String) + 'static,
+        mtm: MainThreadMarker,
+    ) -> Self {
+        Self::build("", Some(placeholder), None, None, Box::new(on_submit), mtm)
+    }
+
+    fn build(
+        value: &str,
+        placeholder: Option<&str>,
+        max_length: Option<usize>,
+        on_change: Option<Box<dyn Fn(String)>>,
+        on_commit: Box<dyn Fn(String)>,
+        mtm: MainThreadMarker,
+    ) -> Self {
         let field = NSTextField::initWithFrame(NSTextField::alloc(mtm), NSRect::ZERO);
         field.setStringValue(&NSString::from_str(
             &shrimply_components_core::text::limited_text(value, max_length),
@@ -87,8 +123,8 @@ impl SingleLineTextInput {
         let target = SingleTarget::alloc(mtm).set_ivars(SingleTargetIvars {
             commit: RefCell::new(shrimply_components_core::text::TextCommit::new(value)),
             max_length,
-            on_change: Rc::new(on_change),
-            on_commit: Rc::new(on_commit),
+            on_change,
+            on_commit,
         });
         let target: Retained<SingleTarget> = unsafe { msg_send![super(target), init] };
         unsafe {

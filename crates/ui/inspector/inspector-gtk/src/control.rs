@@ -99,9 +99,10 @@ pub(super) fn add_control(
         ControlKind::Color | ControlKind::LayeredColor => {
             value::color(section, context, target, control)
         }
-        ControlKind::Text | ControlKind::MultilineText | ControlKind::LayeredText => {
-            value::text(section, context, target, control)
-        }
+        ControlKind::Tags
+        | ControlKind::Text
+        | ControlKind::MultilineText
+        | ControlKind::LayeredText => value::text(section, context, target, control),
         ControlKind::Vector2
         | ControlKind::Vector3
         | ControlKind::LayeredVector2

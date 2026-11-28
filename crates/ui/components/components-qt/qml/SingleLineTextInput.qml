@@ -6,6 +6,7 @@ TextField {
     id: root
     property string value: ""
     property int maximumLength: 0
+    property bool submitOnly: false
     property int hoverTypo: -1
     signal edited(string value)
     signal committed(string value)
@@ -28,8 +29,18 @@ TextField {
         if (accepted !== text)
             text = accepted
     }
-    onAccepted: backend.commit()
-    onActiveFocusChanged: if (!activeFocus) backend.commit()
+    onAccepted: {
+        if (submitOnly) {
+            const value = text
+            backend.configure("", maximumLength)
+            clear()
+            if (value.trim().length > 0)
+                committed(value)
+        } else {
+            backend.commit()
+        }
+    }
+    onActiveFocusChanged: if (!activeFocus && !submitOnly) backend.commit()
 
     Repeater {
         model: backend.typoCount

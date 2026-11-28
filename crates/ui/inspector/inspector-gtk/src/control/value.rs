@@ -383,7 +383,7 @@ pub(super) fn text(
     target: &InspectorTarget,
     control: InspectorControl,
 ) {
-    if control.kind == ControlKind::MultilineText && control.path == "/tags" {
+    if control.kind == ControlKind::Tags {
         let controller = context.inspector_core.clone();
         let editor = shrimply_components_gtk::ui::tag_editor(control.values, move |tags| {
             controller.set_project_tags(tags)

@@ -131,6 +131,7 @@ pub(crate) mod qobject {
         FileLocation,
         InfoLoading,
         Action,
+        Tags,
     }
 
     #[qenum(InspectorBackend)]
@@ -174,6 +175,8 @@ pub(crate) mod qobject {
 
         #[qinvokable]
         fn poll(self: Pin<&mut InspectorBackend>, scroll_position: f64);
+        #[qinvokable]
+        fn translate(self: &InspectorBackend, key: &QString) -> QString;
         #[qinvokable]
         #[cxx_name = "pollAnalysisControl"]
         fn poll_analysis_control(
@@ -789,6 +792,9 @@ pub(crate) mod qobject {
             numerator: i64,
             denominator: i64,
         );
+        #[qinvokable]
+        #[cxx_name = "editProjectTag"]
+        fn edit_project_tag(self: Pin<&mut InspectorBackend>, value: &QString, remove: bool);
         #[qinvokable]
         #[cxx_name = "setControlComponents"]
         fn set_control_components(

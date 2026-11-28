@@ -7,6 +7,7 @@ pub enum ControlKind {
     Number,
     Fraction,
     Text,
+    Tags,
     MultilineText,
     ReadOnly,
     Color,

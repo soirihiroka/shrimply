@@ -391,38 +391,20 @@ private fun InlineTextInput(label: String, editor: JSONObject, enabled: Boolean,
         DisposableEffect(Unit) { onDispose { finish() } }
         InspectorField(label) { modifier ->
             InspectorInput(modifier, enabled) {
-                BasicTextField(
-                    value = if (editing) draft else value, onValueChange = { draft = it }, enabled = enabled,
-                    modifier = Modifier.weight(1f).padding(vertical = 10.dp)
-                        .semantics { contentDescription = editor.getString("title") }
-                        .onFocusChanged {
-                            if (it.isFocused && !editing) {
-                                initial = value
-                                draft = value
-                            } else if (!it.isFocused && editing) {
-                                commit()
-                            }
-                            editing = it.isFocused
+                InspectorTextEntry(
+                    value = if (editing) draft else value, onValueChange = { draft = it },
+                    enabled = enabled, description = editor.getString("title"), multiline = multiline,
+                    modifier = Modifier.onFocusChanged {
+                        if (it.isFocused && !editing) {
+                            initial = value
+                            draft = value
+                        } else if (!it.isFocused && editing) {
+                            commit()
                         }
-                        .onPreviewKeyEvent {
-                            val enter = it.key == Key.Enter || it.key == Key.NumPadEnter
-                            when {
-                                enter && (!multiline || it.isCtrlPressed) -> {
-                                    if (it.type == KeyEventType.KeyDown) { commit(); focus.clearFocus() }
-                                    true
-                                }
-                                it.key == Key.Escape -> {
-                                    if (it.type == KeyEventType.KeyDown) { draft = initial; focus.clearFocus() }
-                                    true
-                                }
-                                else -> false
-                            }
-                        },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    singleLine = !multiline, maxLines = if (multiline) 8 else 1,
-                    keyboardOptions = KeyboardOptions(imeAction = if (multiline) ImeAction.Default else ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { commit(); focus.clearFocus() }),
+                        editing = it.isFocused
+                    },
+                    onSubmit = { commit(); focus.clearFocus() },
+                    onEscape = { draft = initial; focus.clearFocus() },
                 )
                 if (multiline && editing && draft != initial) IconButton(onClick = { commit(); focus.clearFocus() },
                     enabled = enabled, modifier = Modifier.size(40.dp)) {
@@ -431,6 +413,47 @@ private fun InlineTextInput(label: String, editor: JSONObject, enabled: Boolean,
             }
         }
     }
+}
+
+@Composable
+internal fun RowScope.InspectorTextEntry(
+    value: String, onValueChange: (String) -> Unit, enabled: Boolean, description: String,
+    modifier: Modifier = Modifier, multiline: Boolean = false, placeholder: String = "",
+    onEscape: (() -> Unit)? = null, onSubmit: () -> Unit,
+) {
+    val style = MaterialTheme.typography.bodyMedium
+    BasicTextField(
+        value = value, onValueChange = onValueChange, enabled = enabled,
+        modifier = Modifier.weight(1f).padding(vertical = 10.dp)
+            .semantics { contentDescription = description }
+            .then(modifier)
+            .onPreviewKeyEvent {
+                val enter = it.key == Key.Enter || it.key == Key.NumPadEnter
+                when {
+                    enter && (!multiline || it.isCtrlPressed) -> {
+                        if (it.type == KeyEventType.KeyDown) onSubmit()
+                        true
+                    }
+                    it.key == Key.Escape && onEscape != null -> {
+                        if (it.type == KeyEventType.KeyDown) onEscape()
+                        true
+                    }
+                    else -> false
+                }
+            },
+        textStyle = style.copy(color = MaterialTheme.colorScheme.onSurface),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        singleLine = !multiline, maxLines = if (multiline) 8 else 1,
+        keyboardOptions = KeyboardOptions(imeAction = if (multiline) ImeAction.Default else ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { onSubmit() }),
+        decorationBox = { inner ->
+            Box {
+                if (value.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, style = style,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                inner()
+            }
+        },
+    )
 }
 
 /** Preserve the outgoing child during collapse; descriptor updates do not restart the animation. */

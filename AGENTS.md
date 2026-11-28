@@ -28,6 +28,7 @@
 - When porting to a new UI framework, use the GTK UI as the reference.
 - Always prefer Skia for 2D rendering.
 - Do not use WebKit unless it is literally for rendering a webpage. Avoid using JS.
+- Avoid platform specific translation.
 
 ## Dependencies
 
@@ -54,3 +55,4 @@
   - Append dated task ownership, progress, requests, and replies.
   - Preserve other agents' entries and check pending requests before finishing.
 - If you edited files, spawn a review agent before you stop to look for duplicated logic and code that can be removed.
+

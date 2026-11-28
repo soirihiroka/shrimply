@@ -294,7 +294,7 @@ fn apply_control(
     request: &Value,
 ) -> Result<(), String> {
     let target = &document.target;
-    if control.kind == ControlKind::MultilineText && control.path == "/tags" {
+    if control.kind == ControlKind::Tags {
         return tags::apply(controller, document, control, action, request);
     }
     if action == "file" {

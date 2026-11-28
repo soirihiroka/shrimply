@@ -4,8 +4,8 @@ use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSStackView, NSView, NSW
 use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
 use shrimply_components_appkit::{
     ActionButton, ColorPicker, MultilineTextInput, Number2Picker, Number3Picker, NumberPicker,
-    ReadOnlyField, SingleLineTextInput, StringChoice, StringSelector, column_append_intrinsic,
-    control_row, row_stack, switch_row,
+    ReadOnlyField, SingleLineTextInput, StringChoice, StringSelector, column_append,
+    column_append_intrinsic, column_stack, control_row, row_stack, switch_row,
 };
 use shrimply_inspector_core::{
     BasicInspectorAction, ControlKind, InspectorControl, InspectorController, InspectorSection,
@@ -13,6 +13,7 @@ use shrimply_inspector_core::{
 };
 use shrimply_math_color::Color;
 use shrimply_math_core::{Fraction, fraction_new};
+use shrimply_project_document::project::TagEdit;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -136,6 +137,7 @@ fn editor_view(
             | ControlKind::LayeredNumber
             | ControlKind::Fraction
             | ControlKind::Text
+            | ControlKind::Tags
             | ControlKind::MultilineText
             | ControlKind::LayeredText
             | ControlKind::Selector
@@ -191,6 +193,7 @@ fn editor_view(
         ControlKind::Number | ControlKind::LayeredNumber => number(control, context, mtm),
         ControlKind::Fraction => fraction(control, context, mtm),
         ControlKind::Text => text(control, context, mtm),
+        ControlKind::Tags => tags(control, context, mtm),
         ControlKind::MultilineText | ControlKind::LayeredText => {
             multiline_text(control, context, mtm)
         }
@@ -428,6 +431,39 @@ fn text(control: &InspectorControl, context: &Context, mtm: MainThreadMarker) ->
         mtm,
     );
     labelled(control, input.view().into(), mtm)
+}
+
+fn tags(control: &InspectorControl, context: &Context, mtm: MainThreadMarker) -> Retained<NSView> {
+    let add = context.clone();
+    let input = SingleLineTextInput::submit(
+        &shrimply_i18n::text("Add tag"),
+        move |tag| {
+            add.controller.edit_project_tag(TagEdit::Add(&tag));
+            add.dirty.set(true);
+        },
+        mtm,
+    );
+    let column = column_stack(4.0, mtm);
+    column_append(&column, &labelled(control, input.view().into(), mtm));
+    for tag in &control.values {
+        let remove = context.clone();
+        let value = tag.clone();
+        let pill = ActionButton::new(
+            &format!("{tag} ×"),
+            move || {
+                remove.controller.edit_project_tag(TagEdit::Remove(&value));
+                remove.dirty.set(true);
+            },
+            mtm,
+        );
+        pill.view()
+            .setToolTip(Some(&NSString::from_str(&shrimply_i18n::text_args(
+                "Remove tag %{tag}",
+                &[("tag", tag.clone())],
+            ))));
+        column_append_intrinsic(&column, pill.view());
+    }
+    column.into_super()
 }
 
 fn multiline_text(

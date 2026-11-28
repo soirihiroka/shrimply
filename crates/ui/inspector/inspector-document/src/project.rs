@@ -19,12 +19,12 @@ pub(super) fn categories(project: &ProjectPresentation) -> Vec<InspectorCategory
             false,
         ),
     ));
+    let mut tags = InspectorControl::new(ControlKind::Tags, "/tags", "Tags");
+    tags.values.clone_from(&project.tags);
     let config = InspectorSection {
         controls: vec![
             InspectorControl::new(ControlKind::Text, "/name", "Name").value(&project.name),
-            InspectorControl::new(ControlKind::MultilineText, "/tags", "Tags")
-                .value(project.tags.join("\n"))
-                .choices(project.tags.clone(), project.tags.clone()),
+            tags,
             settings,
         ],
     };

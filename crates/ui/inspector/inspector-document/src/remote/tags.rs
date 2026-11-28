@@ -1,5 +1,5 @@
 use super::*;
-use shrimply_project_document::project::{TagEdit, edit_tags};
+use shrimply_project_document::project::TagEdit;
 
 pub(super) fn presentation(control: &InspectorControl, item: &str, id: &str) -> Value {
     let mut model = shrimply_components_core::presentation::tag_editor(&control.values);
@@ -41,6 +41,6 @@ pub(super) fn apply(
         "tag_remove" => TagEdit::Remove(value),
         _ => return Err("Unknown tag action".into()),
     };
-    controller.set_project_tags(&edit_tags(&control.values, edit));
+    controller.edit_project_tag(edit);
     Ok(())
 }

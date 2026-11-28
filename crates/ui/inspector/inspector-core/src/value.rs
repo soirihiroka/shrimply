@@ -1,5 +1,7 @@
 use serde_json::Value;
-use shrimply_project_document::project::{ItemAddress, VideoStabilizationMethod};
+use shrimply_project_document::project::{
+    ItemAddress, TagEdit, VideoStabilizationMethod, edit_tags,
+};
 
 use crate::InspectorTarget;
 use crate::model::{EditKind, InspectorCommit, InspectorController, default_commit, duration_path};
@@ -11,10 +13,6 @@ impl InspectorController {
         path: &str,
         text: &str,
     ) -> Result<(), String> {
-        if *target == InspectorTarget::Project && path == "/tags" {
-            self.set_project_tags(&text.lines().map(str::to_owned).collect::<Vec<_>>());
-            return Ok(());
-        }
         if path == "/enabled"
             && let InspectorTarget::Track(address) = target
         {
@@ -47,8 +45,16 @@ impl InspectorController {
     }
 
     pub fn set_project_tags(&self, tags: &[String]) {
-        let tags = shrimply_project_document::project::normalize_tags(tags);
+        self.update_project_tags(|_| shrimply_project_document::project::normalize_tags(tags));
+    }
+
+    pub fn edit_project_tag(&self, edit: TagEdit<'_>) {
+        self.update_project_tags(|tags| edit_tags(tags, edit));
+    }
+
+    fn update_project_tags(&self, update: impl FnOnce(&[String]) -> Vec<String>) {
         let mut project = self.project.borrow_mut();
+        let tags = update(&project.tags);
         if project.tags == tags {
             return;
         }

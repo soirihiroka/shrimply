@@ -1,6 +1,21 @@
 use super::*;
+use shrimply_project_document::project::TagEdit;
 
 impl qobject::InspectorBackend {
+    pub fn edit_project_tag(mut self: Pin<&mut Self>, value: &QString, remove: bool) {
+        let value = value.to_string();
+        let edit = if remove {
+            TagEdit::Remove(&value)
+        } else {
+            TagEdit::Add(&value)
+        };
+        self.as_mut().finish(crate::with_controller(|controller| {
+            controller.edit_project_tag(edit);
+            Ok(())
+        }));
+        crate::mark_dirty();
+    }
+
     pub fn set_control_value(
         mut self: Pin<&mut Self>,
         category: i32,

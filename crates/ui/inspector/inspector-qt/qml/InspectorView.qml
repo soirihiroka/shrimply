@@ -56,7 +56,7 @@ Item {
     Label {
         anchors.centerIn: parent
         visible: !backend.ready
-        text: qsTr("Loading inspector…")
+        text: backend.translate("Loading inspector…")
         opacity: 0.65
     }
 
@@ -359,6 +359,7 @@ Item {
                         : kind === InspectorBackend.Number ? numberControl
                         : kind === InspectorBackend.Fraction ? fractionControl
                         : kind === InspectorBackend.Text ? textControl
+                        : kind === InspectorBackend.Tags ? tagsControl
                         : kind === InspectorBackend.MultilineText ? multilineControl
                         : kind === InspectorBackend.ReadOnly ? readOnlyControl
                         : kind === InspectorBackend.Color ? colorControl
@@ -556,6 +557,33 @@ Item {
                                 value: controlLoader.value
                                 onEdited: function(value) { controlLoader.edit(value) }
                                 onCommitted: function(value) { controlLoader.commit() }
+                            }
+                        }
+                    }
+                    Component {
+                        id: tagsControl
+                        ColumnLayout {
+                            ControlRow {
+                                Layout.fillWidth: true
+                                label: controlLoader.label
+                                SingleLineTextInput {
+                                    placeholderText: backend.translate("Add tag")
+                                    submitOnly: true
+                                    onCommitted: value => backend.editProjectTag(value, false)
+                                }
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Repeater {
+                                    model: root.refreshed(backend.controlChoiceValues(
+                                        controlLoader.categoryIndex, controlLoader.itemIndex, controlLoader.index))
+                                    ToolButton {
+                                        required property string modelData
+                                        text: modelData + " ×"
+                                        onClicked: backend.editProjectTag(modelData, true)
+                                    }
+                                }
                             }
                         }
                     }

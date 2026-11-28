@@ -45,10 +45,8 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
     if control.kind == K::ProjectSettings {
         return project_settings(control, item, id);
     }
-    if control.kind == K::MultilineText && control.path == "/tags" {
-        return super::tags::presentation(control, item, id);
-    }
     let widget = match control.kind {
+        K::Tags => return super::tags::presentation(control, item, id),
         K::FontFamilies => return super::fonts::presentation(control, item, id),
         K::TtsEditor => return super::tts::presentation(control, item, id),
         K::Boolean | K::LayeredBoolean | K::BeatDetection => "toggle",

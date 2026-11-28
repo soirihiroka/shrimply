@@ -1,6 +1,10 @@
 use super::*;
 
 impl qobject::InspectorBackend {
+    pub fn translate(&self, key: &QString) -> QString {
+        shrimply_i18n_qt::text(&key.to_string())
+    }
+
     pub fn poll_analysis_control(mut self: Pin<&mut Self>, category: i32, item: i32, control: i32) {
         let Some(key) = analysis_control_key(category, item, control) else {
             return;
@@ -537,6 +541,7 @@ impl qobject::InspectorBackend {
                 ControlKind::Number => QtKind::Number,
                 ControlKind::Fraction => QtKind::Fraction,
                 ControlKind::Text => QtKind::Text,
+                ControlKind::Tags => QtKind::Tags,
                 ControlKind::MultilineText => QtKind::MultilineText,
                 ControlKind::ReadOnly => QtKind::ReadOnly,
                 ControlKind::Color => QtKind::Color,
