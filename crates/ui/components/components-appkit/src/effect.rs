@@ -10,7 +10,6 @@ use std::cell::RefCell;
 
 pub enum EffectRole {
     Window,
-    FloatingPanel,
     Sidebar,
     Card,
     Controls,
@@ -33,16 +32,9 @@ impl EffectView {
         // Typed class lookup (including downcasting) would panic on macOS 15.
         let effect = if AnyClass::get(c"NSGlassEffectView").is_some() {
             let view = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(mtm), frame);
-            view.setStyle(match role {
-                EffectRole::FloatingPanel => NSGlassEffectViewStyle::Clear,
-                _ => NSGlassEffectViewStyle::Regular,
-            });
+            view.setStyle(NSGlassEffectViewStyle::Regular);
             if matches!(role, EffectRole::Window) {
                 view.setTintColor(Some(&NSColor::windowBackgroundColor()));
-            } else if matches!(role, EffectRole::FloatingPanel) {
-                view.setTintColor(Some(
-                    &NSColor::windowBackgroundColor().colorWithAlphaComponent(0.5),
-                ));
             }
             Effect::Glass(view)
         } else {
@@ -50,10 +42,6 @@ impl EffectView {
             let (material, blending) = match role {
                 EffectRole::Window => (
                     NSVisualEffectMaterial::WindowBackground,
-                    NSVisualEffectBlendingMode::BehindWindow,
-                ),
-                EffectRole::FloatingPanel => (
-                    NSVisualEffectMaterial::UnderWindowBackground,
                     NSVisualEffectBlendingMode::BehindWindow,
                 ),
                 EffectRole::Sidebar => (

@@ -9,7 +9,6 @@ pub enum WindowRole {
     Launcher,
     Editor,
     Settings,
-    About,
     Sheet,
 }
 

@@ -1,7 +1,7 @@
 import AppKit
 
-private enum WindowRole: Int32 {
-    case launcher, editor, settings, about, sheet
+enum WindowRole: Int32 {
+    case launcher, editor, settings, sheet, about
 
     var style: NSWindow.StyleMask {
         switch self {
@@ -23,15 +23,25 @@ public func createWindow(
     _ rawRole: Int32, _ title: UnsafeRawPointer,
     _ width: Double, _ height: Double, _ minimumWidth: Double, _ minimumHeight: Double
 ) -> UnsafeMutableRawPointer {
-    let role = WindowRole(rawValue: rawRole)!
+    let window = makeWindow(
+        WindowRole(rawValue: rawRole)!,
+        title: Unmanaged<NSString>.fromOpaque(title).takeUnretainedValue() as String,
+        size: NSSize(width: width, height: height),
+        minimum: NSSize(width: minimumWidth, height: minimumHeight)
+    )
+    return Unmanaged.passRetained(window).toOpaque()
+}
+
+@MainActor
+func makeWindow(_ role: WindowRole, title: String, size: NSSize, minimum: NSSize) -> NSWindow {
     NSWindow.allowsAutomaticWindowTabbing = false
     let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+        contentRect: NSRect(origin: .zero, size: size),
         styleMask: role.style, backing: .buffered, defer: false
     )
     window.isReleasedWhenClosed = false
-    window.title = Unmanaged<NSString>.fromOpaque(title).takeUnretainedValue() as String
-    window.contentMinSize = NSSize(width: minimumWidth, height: minimumHeight)
+    window.title = title
+    window.contentMinSize = minimum
     switch role {
     case .launcher, .about:
         window.titleVisibility = .hidden
@@ -48,7 +58,7 @@ public func createWindow(
     case .settings, .sheet:
         break
     }
-    return Unmanaged.passRetained(window).toOpaque()
+    return window
 }
 
 @MainActor
