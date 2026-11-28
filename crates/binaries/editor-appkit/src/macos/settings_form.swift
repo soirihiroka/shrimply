@@ -91,8 +91,11 @@ private struct SettingsRow: View {
                     }
                     if !subtitle.isEmpty {
                         Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
+                .labeledContentStyle(CenteredSettingsRow())
             }
         }
     }
@@ -111,6 +114,18 @@ private struct SettingsRow: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 360, alignment: .trailing)
                 .textSelection(.enabled)
+        }
+    }
+}
+
+private struct CenteredSettingsRow: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                configuration.label
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            configuration.content
         }
     }
 }
@@ -153,6 +168,9 @@ private struct AppKitControl: NSViewRepresentable {
     var fullHeight = false
 
     func makeNSView(context: Context) -> NSView {
+        if let control = view as? NSControl {
+            control.controlSize = control is NSSwitch ? .mini : .small
+        }
         guard fullHeight else { return view }
         // Rust updates the native button's enabled state as the table selection changes.
         let container = NSView(frame: view.frame)

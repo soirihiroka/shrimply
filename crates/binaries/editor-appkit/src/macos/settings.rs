@@ -1261,9 +1261,6 @@ fn settings_label(title: &str, mtm: MainThreadMarker) -> Retained<NSTextField> {
 }
 
 fn settings_row(title: &str, subtitle: &str, value: Option<&AnyObject>) -> Retained<FormParts> {
-    if let Some(control) = value.and_then(|value| value.downcast_ref::<NSControl>()) {
-        control.setControlSize(NSControlSize::Small);
-    }
     let title = NSString::from_str(title);
     let subtitle = NSString::from_str(subtitle);
     let mut parts: Vec<&AnyObject> = vec![title.as_ref(), subtitle.as_ref()];
