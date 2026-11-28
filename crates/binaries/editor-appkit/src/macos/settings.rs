@@ -3,10 +3,10 @@ use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBezelStyle,
-    NSButton, NSColor, NSControl, NSControlSize, NSControlTextEditingDelegate, NSFontManager,
-    NSImageView, NSLineBreakMode, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView,
-    NSSecureTextField, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
+    NSAccessibility, NSAlert, NSAutoresizingMaskOptions, NSBezelStyle, NSButton, NSColor,
+    NSControl, NSControlSize, NSControlTextEditingDelegate, NSFontManager, NSImageView,
+    NSLineBreakMode, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView,
+    NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
     NSSplitViewItemCollapseBehavior, NSStackView, NSStepper, NSTableCellView, NSTableColumn,
     NSTableColumnResizingOptions, NSTableView, NSTableViewColumnAutoresizingStyle,
     NSTableViewDataSource, NSTableViewDelegate, NSTableViewGridLineStyle, NSTableViewRowSizeStyle,
@@ -23,8 +23,7 @@ use objc2_foundation::{
 use objc2_quartz_core::{CAGradientLayer, kCACornerCurveContinuous};
 use serde_json::{Value, json};
 use shrimply_components_appkit::{
-    ActionButton, ColorPicker, StringChoice, StringSelector, Switch, bundled_symbol, column_append,
-    column_stack, row_stack,
+    ActionButton, ColorPicker, StringChoice, StringSelector, Switch, bundled_symbol, row_stack,
 };
 use shrimply_editor_state::preferences::{
     self, PreferenceId, PreferencePage, PreferenceValue, SharedPreferences,
@@ -53,6 +52,12 @@ unsafe extern "C" {
         page: *const c_void,
         sections: *const c_void,
     );
+    fn shrimply_settings_editor_show(
+        host: *const c_void,
+        owner: *const c_void,
+        document: *const c_void,
+    );
+    fn shrimply_settings_editor_status(host: *const c_void, pending: bool, message: *const c_void);
 }
 
 struct Layout {
@@ -61,25 +66,6 @@ struct Layout {
     navigation: Retained<NSTableView>,
     compact: Retained<NSPopUpButton>,
     form: Retained<NSView>,
-}
-
-struct SignInSheet {
-    alert: Retained<NSAlert>,
-    entries: Vec<Retained<NSTextField>>,
-    command: Value,
-}
-
-impl SignInSheet {
-    fn set_pending(&self, pending: bool, message: &str) {
-        for button in self.alert.buttons().iter() {
-            button.setEnabled(!pending);
-        }
-        for entry in &self.entries {
-            entry.setEnabled(!pending);
-        }
-        self.alert.setInformativeText(&NSString::from_str(message));
-        self.alert.layout();
-    }
 }
 
 struct ServerList {
@@ -144,7 +130,8 @@ pub struct PreferencesIvars {
     selected: Cell<usize>,
     displayed: RefCell<Value>,
     server_lists: RefCell<Vec<ServerList>>,
-    sign_in_sheet: RefCell<Option<SignInSheet>>,
+    editor_command: RefCell<Option<Value>>,
+    signing_in: Cell<bool>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     on_close: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -299,25 +286,17 @@ define_class!(
             }
         }
 
-        #[unsafe(method(submitProjectServerSignIn:))]
-        fn submit_project_server_sign_in(&self, _sender: &NSButton) {
-            let command = {
-                let sheet = self.ivars().sign_in_sheet.borrow();
-                let Some(sheet) = sheet.as_ref() else { return };
-                sheet.alert.window().makeFirstResponder(None);
-                let command = editor_command(&sheet.command, &sheet.entries);
-                sheet.set_pending(true, &text("Signing In…"));
-                command
-            };
-            let result = self.ivars().settings.borrow_mut().apply(&self.ivars().store, &command);
-            match result {
-                Ok(document) => self.render(&document),
-                Err(error) => {
-                    if let Some(sheet) = self.ivars().sign_in_sheet.borrow().as_ref() {
-                        sheet.set_pending(false, &error);
-                    }
-                }
-            }
+        #[unsafe(method(submitSettingsEditor:))]
+        fn submit_settings_editor(&self, entries: &NSArray<NSString>) {
+            let Some(mut command) = self.ivars().editor_command.borrow().clone() else { return };
+            command["values"] = json!(entries.iter().map(|entry| entry.to_string()).collect::<Vec<_>>());
+            self.apply_request(&command, true);
+        }
+
+        #[unsafe(method(dismissSettingsEditor))]
+        fn dismiss_settings_editor(&self) {
+            self.ivars().editor_command.take();
+            self.ivars().signing_in.set(false);
         }
     }
 );
@@ -331,7 +310,8 @@ impl SettingsWindow {
             selected: Cell::new(0),
             displayed: RefCell::new(Value::Null),
             server_lists: RefCell::new(Vec::new()),
-            sign_in_sheet: RefCell::new(None),
+            editor_command: RefCell::new(None),
+            signing_in: Cell::new(false),
             timer: RefCell::new(None),
             on_close: RefCell::new(None),
         });
@@ -506,26 +486,8 @@ impl SettingsWindow {
     fn render(&self, document: &Value) {
         let layout = self.ivars().layout.get().expect("settings layout");
         let status = &document["project_server_sign_in"];
-        let finished_sheet = {
-            let mut sheet = self.ivars().sign_in_sheet.borrow_mut();
-            if status["pending"] == false
-                && let Some(active) = sheet.as_ref()
-                && !active.alert.buttons().objectAtIndex(0).isEnabled()
-            {
-                if let Some(error) = status["error"].as_str() {
-                    active.set_pending(false, error);
-                    None
-                } else {
-                    sheet.take()
-                }
-            } else {
-                None
-            }
-        };
-        if let Some(sheet) = finished_sheet {
-            layout
-                .window
-                .endSheet_returnCode(&sheet.alert.window(), NSAlertFirstButtonReturn);
+        if status["pending"] == false && self.ivars().signing_in.replace(false) {
+            self.update_editor(false, status["error"].as_str());
         }
         let index = self.ivars().selected.get();
         let id = format!("preferences:{}", PreferencePage::ALL[index].id());
@@ -679,15 +641,7 @@ impl SettingsWindow {
             .expect("server list installed")
             .update_actions();
 
-        let check = controls
-            .iter()
-            .find(|control| settings_action(control) == "server_check")
-            .map(|control| self.command_button(control));
-        let mut parts: Vec<&AnyObject> = vec![scroll.as_ref(), buttons.as_ref()];
-        if let Some(button) = &check {
-            parts.push(button.view().as_ref());
-        }
-        Some(NSArray::from_slice(&parts))
+        Some(NSArray::from_slice(&[scroll.as_ref(), buttons.as_ref()]))
     }
 
     fn control(&self, control: &Value) -> Retained<FormParts> {
@@ -949,51 +903,31 @@ impl SettingsWindow {
     }
 
     fn edit(&self, editor: &Value) {
-        let mtm = self.mtm();
-        let alert = NSAlert::new(mtm);
-        alert.setMessageText(&NSString::from_str(string(&editor["title"])));
-        let fields = column_stack(8.0, mtm);
-        let entries: Vec<Retained<NSTextField>> = items(&editor["fields"])
-            .iter()
-            .map(|field| {
-                let input = if field["keyboard"] == "password" {
-                    NSSecureTextField::initWithFrame(NSSecureTextField::alloc(mtm), NSRect::ZERO)
-                        .into_super()
-                } else {
-                    NSTextField::initWithFrame(NSTextField::alloc(mtm), NSRect::ZERO)
-                };
-                input.setPlaceholderString(Some(&NSString::from_str(string(&field["label"]))));
-                input.setStringValue(&NSString::from_str(string(&field["value"])));
-                column_append(&fields, &input);
-                input
-            })
-            .collect();
-        fields.setFrameSize(NSSize::new(340.0, fields.fittingSize().height));
-        alert.setAccessoryView(Some(&fields));
-        let confirm =
-            alert.addButtonWithTitle(&NSString::from_str(string(&editor["confirm_label"])));
-        alert.addButtonWithTitle(&NSString::from_str(string(&editor["cancel_label"])));
-        let command = &editor["command"];
-        if command["action"] == "project_server_sign_in" {
-            self.ivars().sign_in_sheet.replace(Some(SignInSheet {
-                alert: alert.clone(),
-                entries,
-                command: command.clone(),
-            }));
-            let window = &self.ivars().layout.get().expect("settings layout").window;
-            let weak = Weak::new(self);
-            let completion = block2::RcBlock::new(move |_| {
-                if let Some(settings) = weak.load() {
-                    settings.ivars().sign_in_sheet.take();
-                }
-            });
-            alert.beginSheetModalForWindow_completionHandler(window, Some(&completion));
-            unsafe {
-                confirm.setTarget(Some(self));
-                confirm.setAction(Some(sel!(submitProjectServerSignIn:)));
-            }
-        } else if alert.runModal() == NSAlertFirstButtonReturn {
-            self.apply(&editor_command(command, &entries));
+        let form = &self.ivars().layout.get().expect("settings layout").form;
+        self.ivars()
+            .editor_command
+            .replace(Some(editor["command"].clone()));
+        let document = NSString::from_str(&editor.to_string());
+        unsafe {
+            shrimply_settings_editor_show(
+                Retained::as_ptr(form).cast(),
+                std::ptr::from_ref(self).cast(),
+                Retained::as_ptr(&document).cast(),
+            );
+        }
+    }
+
+    fn update_editor(&self, pending: bool, message: Option<&str>) {
+        let form = &self.ivars().layout.get().expect("settings layout").form;
+        let message = message.map(NSString::from_str);
+        unsafe {
+            shrimply_settings_editor_status(
+                Retained::as_ptr(form).cast(),
+                pending,
+                message
+                    .as_ref()
+                    .map_or(std::ptr::null(), |value| Retained::as_ptr(value).cast()),
+            );
         }
     }
 
@@ -1029,6 +963,10 @@ impl SettingsWindow {
     }
 
     fn apply(&self, command: &Value) {
+        self.apply_request(command, false);
+    }
+
+    fn apply_request(&self, command: &Value, from_editor: bool) {
         let result = self
             .ivars()
             .settings
@@ -1037,10 +975,23 @@ impl SettingsWindow {
         let document = match result {
             Ok(document) => document,
             Err(error) => {
-                error_alert::show(self.mtm(), &error);
+                if from_editor {
+                    self.update_editor(false, Some(&error));
+                } else {
+                    error_alert::show(self.mtm(), &error);
+                }
                 return;
             }
         };
+        if from_editor {
+            let signing_in = command["action"] == "project_server_sign_in";
+            self.ivars().signing_in.set(signing_in);
+            if signing_in {
+                self.update_editor(true, Some(&text("Signing In…")));
+            } else {
+                self.update_editor(false, None);
+            }
+        }
         self.render(&document);
         if let Some(path) = document["show_in_files"]
             .as_str()
@@ -1076,17 +1027,6 @@ impl SettingsWindow {
     }
 }
 
-fn editor_command(command: &Value, entries: &[Retained<NSTextField>]) -> Value {
-    let mut command = command.clone();
-    command["values"] = json!(
-        entries
-            .iter()
-            .map(|input| input.stringValue().to_string())
-            .collect::<Vec<_>>()
-    );
-    command
-}
-
 fn items(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
@@ -1116,7 +1056,6 @@ fn is_server_list_control(control: &Value) -> bool {
             | "server_edit"
             | "server_remove"
             | "server_select"
-            | "server_check"
     )
 }
 

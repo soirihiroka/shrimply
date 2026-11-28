@@ -14,11 +14,41 @@ public func createSettingsForm() -> UnsafeMutableRawPointer {
 public func updateSettingsForm(
     _ host: UnsafeRawPointer, _ page: UnsafeRawPointer, _ sections: UnsafeRawPointer
 ) {
-    let view = Unmanaged<NSHostingView<SettingsForm>>.fromOpaque(host).takeUnretainedValue()
+    let view = settingsHost(host)
     view.rootView = SettingsForm(
         page: Unmanaged<NSString>.fromOpaque(page).takeUnretainedValue() as String,
-        sections: Unmanaged<NSArray>.fromOpaque(sections).takeUnretainedValue() as? [[Any]] ?? []
+        sections: Unmanaged<NSArray>.fromOpaque(sections).takeUnretainedValue() as? [[Any]] ?? [],
+        editor: view.rootView.editor
     )
+}
+
+@MainActor
+private func settingsHost(_ host: UnsafeRawPointer) -> NSHostingView<SettingsForm> {
+    Unmanaged<NSHostingView<SettingsForm>>.fromOpaque(host).takeUnretainedValue()
+}
+
+@MainActor
+@_cdecl("shrimply_settings_editor_show")
+public func showSettingsEditor(_ host: UnsafeRawPointer, _ owner: UnsafeRawPointer, _ document: UnsafeRawPointer) {
+    let editor = settingsHost(host).rootView.editor
+    let json = Unmanaged<NSString>.fromOpaque(document).takeUnretainedValue() as String
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    editor.owner = Unmanaged<NSObject>.fromOpaque(owner).takeUnretainedValue()
+    editor.pending = false
+    editor.message = nil
+    editor.form = try! decoder.decode(SettingsEditor.Form.self, from: Data(json.utf8))
+}
+
+@MainActor
+@_cdecl("shrimply_settings_editor_status")
+public func updateSettingsEditor(_ host: UnsafeRawPointer, _ pending: Bool, _ message: UnsafeRawPointer?) {
+    let editor = settingsHost(host).rootView.editor
+    editor.pending = pending
+    editor.message = message.map { Unmanaged<NSString>.fromOpaque($0).takeUnretainedValue() as String }
+    if message == nil {
+        editor.form = nil
+    }
 }
 
 @MainActor
@@ -42,9 +72,11 @@ public func makeServerControls(_ owner: UnsafeRawPointer, _ descriptions: Unsafe
     return Unmanaged.passRetained(buttons as NSArray).toOpaque()
 }
 
+@MainActor
 private struct SettingsForm: View {
     var page = ""
     var sections: [[Any]] = []
+    @ObservedObject var editor = SettingsEditor()
 
     private var hasServerLists: Bool {
         sections.contains { ($0.dropFirst().first as? [Any])?.first is NSScrollView }
@@ -65,6 +97,11 @@ private struct SettingsForm: View {
             }
         }
         .id(page)
+        .sheet(item: $editor.form, onDismiss: {
+            _ = editor.owner?.perform(NSSelectorFromString("dismissSettingsEditor"))
+        }) { form in
+            SettingsEditorSheet(form: form, editor: editor)
+        }
     }
 
     private var groups: some View {
@@ -113,7 +150,7 @@ private struct SettingsRow: View {
 
     var body: some View {
         if let list = parts.first as? NSScrollView {
-            ServerRows(list: list, actions: parts[1] as! [NSButton], check: parts.dropFirst(2).first as? NSButton)
+            ServerRows(list: list, actions: parts[1] as! [NSButton])
                 .id(ObjectIdentifier(list))
         } else {
             let title = parts.first as? String ?? ""
@@ -148,6 +185,7 @@ private struct SettingsRow: View {
             let numberPicker = (view as? NSStackView)?.arrangedSubviews.last is NSStepper
             AppKitControl(view: view, fullWidth: false)
                 .controlSize(view is NSSwitch ? .mini : .small)
+                .disabled((view as? NSButton)?.isEnabled == false)
                 .id(numberPicker ? nil : ObjectIdentifier(view))
         } else if let text = value as? String {
             Text(text)
@@ -175,7 +213,6 @@ private struct CenteredSettingsRow: LabeledContentStyle {
 private struct ServerRows: View {
     let list: NSScrollView
     let actions: [NSButton]
-    let check: NSButton?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -187,9 +224,6 @@ private struct ServerRows: View {
                 icon(actions[1])
                 Spacer()
                 icon(actions[2])
-                if let check {
-                    AppKitControl(view: check, fullWidth: false, fullHeight: true)
-                }
             }
             .frame(height: 24)
             .background(.fill.quaternary)
@@ -199,6 +233,80 @@ private struct ServerRows: View {
     private func icon(_ button: NSButton) -> some View {
         AppKitControl(view: button, fullWidth: true, fullHeight: true)
             .frame(width: 24, height: 24)
+    }
+}
+
+@MainActor
+private final class SettingsEditor: ObservableObject {
+    struct Form: Decodable, Identifiable {
+        struct Field: Decodable {
+            let label: String?
+            let value: String
+            let keyboard: String
+        }
+
+        let title: String
+        let fields: [Field]
+        let confirmLabel: String
+        let cancelLabel: String
+        var id: String { title }
+    }
+
+    @Published var form: Form?
+    @Published var pending = false
+    @Published var message: String?
+    weak var owner: NSObject?
+}
+
+@MainActor
+private struct SettingsEditorSheet: View {
+    let form: SettingsEditor.Form
+    @ObservedObject var editor: SettingsEditor
+    @State private var values: [String]
+    @FocusState private var focused: Int?
+
+    init(form: SettingsEditor.Form, editor: SettingsEditor) {
+        self.form = form
+        self.editor = editor
+        _values = State(initialValue: form.fields.map(\.value))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(form.title).font(.headline)
+            ForEach(form.fields.indices, id: \.self) { index in
+                let field = form.fields[index]
+                Group {
+                    if field.keyboard == "password" {
+                        SecureField(field.label ?? "", text: $values[index])
+                    } else {
+                        TextField(field.label ?? "", text: $values[index])
+                    }
+                }
+                .focused($focused, equals: index)
+                .disabled(editor.pending)
+            }
+            .textFieldStyle(.roundedBorder)
+            if let message = editor.message {
+                Text(message)
+                    .foregroundStyle(editor.pending ? Color.secondary : Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button(form.cancelLabel, role: .cancel) { editor.form = nil }
+                    .keyboardShortcut(.cancelAction)
+                Button(form.confirmLabel) {
+                    _ = editor.owner?.perform(NSSelectorFromString("submitSettingsEditor:"), with: values as NSArray)
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            .disabled(editor.pending)
+        }
+        .padding(20)
+        .frame(width: 380)
+        .interactiveDismissDisabled(editor.pending)
+        .onAppear { focused = form.fields.indices.first }
     }
 }
 
