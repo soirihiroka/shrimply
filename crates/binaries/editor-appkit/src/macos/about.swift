@@ -45,8 +45,6 @@ public func showAbout(_ document: UnsafePointer<CChar>) {
     let background: NSView
     if #available(macOS 26.0, *) {
         let glass = NSGlassEffectView(frame: frame)
-        glass.style = .clear
-        glass.tintColor = .windowBackgroundColor.withAlphaComponent(0.5)
         glass.contentView = host
         background = glass
     } else {
