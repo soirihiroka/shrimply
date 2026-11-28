@@ -104,7 +104,13 @@ impl SingleLineTextInput {
         on_submit: impl Fn(String) + 'static,
         mtm: MainThreadMarker,
     ) -> Self {
-        Self::build("", Some(placeholder), None, None, Box::new(on_submit), mtm)
+        let input = Self::build("", Some(placeholder), None, None, Box::new(on_submit), mtm);
+        input
+            ._field
+            .cell()
+            .expect("text field cell")
+            .setSendsActionOnEndEditing(false);
+        input
     }
 
     fn build(
