@@ -96,6 +96,7 @@ internal fun ProjectApp(timeline: TimelineSession, files: ProjectFiles, caption:
     var canvasWidth by rememberSaveable { mutableStateOf("") }
     var canvasHeight by rememberSaveable { mutableStateOf("") }
     var fps by rememberSaveable { mutableStateOf("") }
+    var presetIndex by rememberSaveable { mutableIntStateOf(-1) }
     var tags by rememberSaveable { mutableStateOf("") }
     var schema by remember { mutableStateOf(JSONObject()) }
 
@@ -104,6 +105,7 @@ internal fun ProjectApp(timeline: TimelineSession, files: ProjectFiles, caption:
         canvasWidth = settings.optString("canvas_width")
         canvasHeight = settings.optString("canvas_height")
         fps = settings.optString("fps")
+        presetIndex = settings.optInt("preset_index", -1)
         tags = settings.optJSONArray("tags")?.let { values -> (0 until values.length()).joinToString(", ") { values.getString(it) } } ?: ""
     }
     var choices by remember { mutableStateOf<List<File>>(emptyList()) }
@@ -402,24 +404,21 @@ internal fun ProjectApp(timeline: TimelineSession, files: ProjectFiles, caption:
             OutlinedTextField(name, { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text(tr("Project Name")) }, singleLine = true, enabled = !busy)
             OutlinedTextField(tags, { tags = it }, modifier = Modifier.fillMaxWidth(), label = { Text(tr("Tags")) }, enabled = !busy)
             val presets = schema.getJSONArray("presets").objects()
-            val preset = presets.firstOrNull {
-                it.getString("canvas_width") == canvasWidth && it.getString("canvas_height") == canvasHeight &&
-                    it.getString("fps") == fps
-            }
-            ChoiceInput(tr("Preset"), preset?.getString("label") ?: tr("Custom"),
+            ChoiceInput(tr("Preset"), presets.getOrNull(presetIndex)?.getString("label") ?: tr("Custom"),
                 presets.map { it.getString("label") }, !busy) { index ->
                 val selected = presets[index]
+                presetIndex = index
                 canvasWidth = selected.getString("canvas_width")
                 canvasHeight = selected.getString("canvas_height")
                 fps = selected.getString("fps")
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(canvasWidth, { canvasWidth = it }, label = { Text(tr("Width")) }, singleLine = true, modifier = Modifier.weight(1f), enabled = !busy)
-                OutlinedTextField(canvasHeight, { canvasHeight = it }, label = { Text(tr("Height")) }, singleLine = true, modifier = Modifier.weight(1f), enabled = !busy)
+                OutlinedTextField(canvasWidth, { canvasWidth = it; presetIndex = -1 }, label = { Text(tr("Width")) }, singleLine = true, modifier = Modifier.weight(1f), enabled = !busy)
+                OutlinedTextField(canvasHeight, { canvasHeight = it; presetIndex = -1 }, label = { Text(tr("Height")) }, singleLine = true, modifier = Modifier.weight(1f), enabled = !busy)
             }
             val rates = schema.getJSONArray("frame_rates").objects()
             ChoiceInput(tr("FPS"), rates.first { it.getString("value") == fps }.getString("label"),
-                rates.map { it.getString("label") }, !busy) { fps = rates[it].getString("value") }
+                rates.map { it.getString("label") }, !busy) { fps = rates[it].getString("value"); presetIndex = -1 }
         } },
         confirmButton = { TextButton(enabled = !busy && name.isNotBlank(), onClick = {
             action {
