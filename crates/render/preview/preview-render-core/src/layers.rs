@@ -829,15 +829,7 @@ impl Scene {
             .expect("live recording preview frame was prepared")
             .1
             .clone();
-        let mut transform = shrimply_math_geometry::ResolvedTransform2D::natural_size(
-            project.canvas_size,
-            frame.width,
-            frame.height,
-        );
-        if frame.rotation_degrees != 0 {
-            transform.rotation_degrees = frame.rotation_degrees as f32;
-        }
-        let raster_transform = transform.matrix();
+        let raster_transform = live_recording_transform(project.canvas_size, frame).matrix();
         let inverse = shrimply_render_core::math::inverse_affine(raster_transform)
             .unwrap_or(shrimply_render_core::math::Mat3::IDENTITY);
         Ok(Layer {

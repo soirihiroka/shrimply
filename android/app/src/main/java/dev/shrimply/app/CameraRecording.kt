@@ -23,6 +23,8 @@ internal object NativeVideoRecordingPreview {
     external fun publishYuv420(
         width: Int,
         height: Int,
+        displayWidth: Int,
+        displayHeight: Int,
         rotationDegrees: Int,
         yPlane: ByteBuffer,
         yStride: Int,
@@ -34,6 +36,9 @@ internal object NativeVideoRecordingPreview {
         vPixelStride: Int,
     )
 }
+
+private const val MAX_PREVIEW_WIDTH = 1280
+private const val MAX_PREVIEW_HEIGHT = 720
 
 internal class CameraRecording(
     private val context: Context,
@@ -97,11 +102,14 @@ internal class CameraRecording(
             ?.getOutputSizes(ImageFormat.YUV_420_888).orEmpty()
         val sameAspect = previewSizes.filter { it.width * size.height == size.width * it.height }
         val previewCandidates = sameAspect.ifEmpty { previewSizes.toList() }
-        val previewSize = previewCandidates.filter { it.width <= 1280 && it.height <= 720 }.maxByOrNull(byArea)
+        val previewSize = previewCandidates
+            .filter { it.width <= MAX_PREVIEW_WIDTH && it.height <= MAX_PREVIEW_HEIGHT }
+            .maxByOrNull(byArea)
             ?: previewCandidates.minByOrNull(byArea)
             ?: size
         val reader = ImageReader.newInstance(previewSize.width, previewSize.height, ImageFormat.YUV_420_888, 2)
         reader.setOnImageAvailableListener({ available ->
+            if (finished) return@setOnImageAvailableListener
             val image = available.acquireLatestImage() ?: return@setOnImageAvailableListener
             image.use {
                 if (!NativeVideoRecordingPreview.isActive()) return@use
@@ -110,6 +118,8 @@ internal class CameraRecording(
                 NativeVideoRecordingPreview.publishYuv420(
                     it.width,
                     it.height,
+                    size.width,
+                    size.height,
                     orientationHint,
                     planes[0].buffer,
                     planes[0].rowStride,
@@ -202,6 +212,7 @@ internal class CameraRecording(
         }.getOrElse { event("failed").put("error", it.message ?: it.javaClass.simpleName) }
         session?.close()
         camera?.close()
+        previewReader?.setOnImageAvailableListener(null, null)
         previewReader?.close()
         recorder?.release()
         if (!opening) thread.quitSafely()

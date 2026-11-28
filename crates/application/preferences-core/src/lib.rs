@@ -56,7 +56,6 @@ const DEFAULT_PREVIEW_SHADOW_SIZE_PX: u32 = 20;
 const DEFAULT_PREVIEW_UPSAMPLE_METHOD: PreviewUpsampleMethod = PreviewUpsampleMethod::Bilinear;
 const DEFAULT_PREVIEW_DOWNSAMPLE_METHOD: PreviewDownsampleMethod =
     PreviewDownsampleMethod::Trilinear;
-const DEFAULT_PREVIEW_VIDEO_RECORDING: bool = true;
 const DEFAULT_PREVIEW_GUIDES_VISIBLE: bool = false;
 const DEFAULT_TEMPORAL_DECODER_POOL_SIZE: u32 = 16;
 const MAX_PREVIEW_PADDING_PX: u32 = 200;
@@ -371,16 +370,9 @@ impl PreferencesStore {
                     .expect("validated preview downsample method preference")
                 });
         let preview_video_recording = conn.as_ref().is_none_or(|conn| {
-            read_string_or_default(
-                conn,
-                KEY_PREVIEW_VIDEO_RECORDING,
-                if DEFAULT_PREVIEW_VIDEO_RECORDING {
-                    "true"
-                } else {
-                    "false"
-                },
-                |value| matches!(value, "true" | "false"),
-            ) == "true"
+            read_string_or_default(conn, KEY_PREVIEW_VIDEO_RECORDING, "true", |value| {
+                matches!(value, "true" | "false")
+            }) == "true"
         });
         let preview_zoom_pan_enabled = conn.as_ref().is_none_or(|conn| {
             read_string_or_default(conn, KEY_PREVIEW_ZOOM_PAN_ENABLED, "true", |value| {

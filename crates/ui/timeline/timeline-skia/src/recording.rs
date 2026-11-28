@@ -466,6 +466,7 @@ impl Scene {
         let item_index = items::insert_sorted(&mut candidate.video_tracks[track_index].items, item);
         project::commit_edit_checked(&candidate, "record-video")?;
         let duration = candidate.duration();
+        drop(active);
         *self.project.borrow_mut() = candidate;
         finished.keep();
         let key = ItemKey {

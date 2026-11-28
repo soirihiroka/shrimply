@@ -99,15 +99,7 @@ pub(super) fn render_project_frame(
         && cache_item.is_none()
     {
         sessions.live_recording_generation = shrimply_video_recording::live_preview::generation();
-        let active = shrimply_video_recording::live_preview::current_at(position).and_then(
-            |(track_id, frame)| {
-                project
-                    .video_tracks
-                    .iter()
-                    .position(|track| track.id == track_id && track.enabled)
-                    .map(|track_index| (track_index, frame))
-            },
-        );
+        let active = shrimply_preview_render_core::active_live_recording(project, position);
         if active.is_none() {
             sessions.live_recording_frame = None;
         }
@@ -545,14 +537,8 @@ impl FrameItemRenderer<'_> {
             .clone();
         self.compositor
             .prepare_host_backed_frame(&gpu_frame, "live video recording preview")?;
-        let mut transform = shrimply_math_geometry::ResolvedTransform2D::natural_size(
-            self.project.canvas_size,
-            frame.width,
-            frame.height,
-        );
-        if frame.rotation_degrees != 0 {
-            transform.rotation_degrees = frame.rotation_degrees as f32;
-        }
+        let transform =
+            shrimply_preview_render_core::live_recording_transform(self.project.canvas_size, frame);
         Ok(VideoLayer::Rgba {
             layer: gpu_frame,
             transform: transform.composed(),

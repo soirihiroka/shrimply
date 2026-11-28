@@ -241,9 +241,11 @@ fn record(
         }
         session.startRunning();
         if !session.isRunning() {
+            preview_output.setSampleBufferDelegate_queue(None, None);
             return Err("Could not start the camera".into());
         }
         if matches!(commands.try_recv(), Ok(Command::Stop)) {
+            preview_output.setSampleBufferDelegate_queue(None, None);
             session.stopRunning();
             recording.cancel();
             return Ok(());
@@ -273,6 +275,7 @@ fn record(
                 _ => {}
             }
         }
+        preview_output.setSampleBufferDelegate_queue(None, None);
         session.stopRunning();
     }
     Ok(())

@@ -7,6 +7,12 @@ use std::sync::{
 use uuid::Uuid;
 
 const BYTES_PER_PIXEL: usize = 4;
+const YUV_CHROMA_CENTER: i32 = 128;
+const BT601_V_TO_R: i32 = 359;
+const BT601_U_TO_G: i32 = 88;
+const BT601_V_TO_G: i32 = 183;
+const BT601_U_TO_B: i32 = 454;
+const BT601_SHIFT: i32 = 8;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -23,13 +29,34 @@ pub enum PixelFormat {
     Bgrx,
 }
 
+#[derive(Clone, Copy)]
+pub struct Yuv420Plane<'a> {
+    pub bytes: &'a [u8],
+    pub row_stride: usize,
+    pub pixel_stride: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct Yuv420Frame<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub display_width: u32,
+    pub display_height: u32,
+    pub rotation_degrees: i32,
+    pub y: Yuv420Plane<'a>,
+    pub u: Yuv420Plane<'a>,
+    pub v: Yuv420Plane<'a>,
+}
+
 /// Tightly packed, top-down, unpremultiplied RGBA8888 live recording frame.
 pub struct LivePreviewFrame {
     pub serial: u64,
     pub width: u32,
     pub height: u32,
+    pub display_width: u32,
+    pub display_height: u32,
     pub rotation_degrees: i32,
-    pub rgba: Arc<[u8]>,
+    pub rgba: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -80,7 +107,9 @@ pub fn is_capturing() -> bool {
 pub fn register_waker(waker: Weak<Waker>) {
     let mut guard = state().lock().expect("live recording preview poisoned");
     guard.wakers.retain(|existing| existing.strong_count() > 0);
-    guard.wakers.push(waker);
+    if !guard.wakers.iter().any(|existing| existing.ptr_eq(&waker)) {
+        guard.wakers.push(waker);
+    }
 }
 
 pub fn set_enabled(enabled: bool) {
@@ -136,7 +165,14 @@ pub fn current_at(position: Time) -> Option<(Uuid, Arc<LivePreviewFrame>)> {
     Some((active.track_id, active.frame.clone()?))
 }
 
-fn store_frame(width: u32, height: u32, rotation_degrees: i32, rgba: Vec<u8>) {
+fn store_frame(
+    width: u32,
+    height: u32,
+    display_width: u32,
+    display_height: u32,
+    rotation_degrees: i32,
+    rgba: Vec<u8>,
+) {
     let Some(expected) = (width as usize)
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(BYTES_PER_PIXEL))
@@ -150,8 +186,10 @@ fn store_frame(width: u32, height: u32, rotation_degrees: i32, rgba: Vec<u8>) {
         serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
         width,
         height,
+        display_width: display_width.max(1),
+        display_height: display_height.max(1),
         rotation_degrees,
-        rgba: Arc::from(rgba),
+        rgba,
     });
     let wakers = {
         let mut guard = state().lock().expect("live recording preview poisoned");
@@ -241,39 +279,33 @@ pub fn publish_pixels(
             }
         }
     }
-    store_frame(width, height, rotation_degrees, rgba);
+    store_frame(width, height, width, height, rotation_degrees, rgba);
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn publish_yuv420(
-    width: u32,
-    height: u32,
-    rotation_degrees: i32,
-    y_plane: &[u8],
-    y_stride: usize,
-    u_plane: &[u8],
-    u_stride: usize,
-    u_pixel_stride: usize,
-    v_plane: &[u8],
-    v_stride: usize,
-    v_pixel_stride: usize,
-) {
-    if !is_capturing() || width == 0 || height == 0 || u_pixel_stride == 0 || v_pixel_stride == 0 {
+pub fn publish_yuv420(frame: Yuv420Frame<'_>) {
+    if !is_capturing()
+        || frame.width == 0
+        || frame.height == 0
+        || frame.y.pixel_stride == 0
+        || frame.u.pixel_stride == 0
+        || frame.v.pixel_stride == 0
+    {
         return;
     }
-    let width_usize = width as usize;
-    let height_usize = height as usize;
+    let width_usize = frame.width as usize;
+    let height_usize = frame.height as usize;
     let chroma_w = width_usize.div_ceil(2);
     let chroma_h = height_usize.div_ceil(2);
-    let plane_ok = |len: usize, row_stride: usize, pixel_stride: usize, w: usize, h: usize| {
-        row_stride
+    let plane_ok = |plane: Yuv420Plane<'_>, w: usize, h: usize| {
+        plane
+            .row_stride
             .checked_mul(h - 1)
-            .and_then(|offset| (w - 1).checked_mul(pixel_stride)?.checked_add(offset))
-            .is_some_and(|last| last < len)
+            .and_then(|offset| (w - 1).checked_mul(plane.pixel_stride)?.checked_add(offset))
+            .is_some_and(|last| last < plane.bytes.len())
     };
-    if !plane_ok(y_plane.len(), y_stride, 1, width_usize, height_usize)
-        || !plane_ok(u_plane.len(), u_stride, u_pixel_stride, chroma_w, chroma_h)
-        || !plane_ok(v_plane.len(), v_stride, v_pixel_stride, chroma_w, chroma_h)
+    if !plane_ok(frame.y, width_usize, height_usize)
+        || !plane_ok(frame.u, chroma_w, chroma_h)
+        || !plane_ok(frame.v, chroma_w, chroma_h)
     {
         return;
     }
@@ -285,20 +317,23 @@ pub fn publish_yuv420(
     };
     let mut rgba = vec![0_u8; total];
     for row in 0..height_usize {
-        let y_row = row * y_stride;
+        let y_row = row * frame.y.row_stride;
         let uv_row = row / 2;
-        let u_row = uv_row * u_stride;
-        let v_row = uv_row * v_stride;
+        let u_row = uv_row * frame.u.row_stride;
+        let v_row = uv_row * frame.v.row_stride;
         let dst_row = &mut rgba
             [row * width_usize * BYTES_PER_PIXEL..(row + 1) * width_usize * BYTES_PER_PIXEL];
         for col in 0..width_usize {
             let uv_col = col / 2;
-            let y = i32::from(y_plane[y_row + col]);
-            let u = i32::from(u_plane[u_row + uv_col * u_pixel_stride]) - 128;
-            let v = i32::from(v_plane[v_row + uv_col * v_pixel_stride]) - 128;
-            let r = (y + ((359 * v) >> 8)).clamp(0, 255) as u8;
-            let g = (y - ((88 * u + 183 * v) >> 8)).clamp(0, 255) as u8;
-            let b = (y + ((454 * u) >> 8)).clamp(0, 255) as u8;
+            let y = i32::from(frame.y.bytes[y_row + col * frame.y.pixel_stride]);
+            let u =
+                i32::from(frame.u.bytes[u_row + uv_col * frame.u.pixel_stride]) - YUV_CHROMA_CENTER;
+            let v =
+                i32::from(frame.v.bytes[v_row + uv_col * frame.v.pixel_stride]) - YUV_CHROMA_CENTER;
+            let r = (y + ((BT601_V_TO_R * v) >> BT601_SHIFT)).clamp(0, i32::from(u8::MAX)) as u8;
+            let g = (y - ((BT601_U_TO_G * u + BT601_V_TO_G * v) >> BT601_SHIFT))
+                .clamp(0, i32::from(u8::MAX)) as u8;
+            let b = (y + ((BT601_U_TO_B * u) >> BT601_SHIFT)).clamp(0, i32::from(u8::MAX)) as u8;
             let offset = col * BYTES_PER_PIXEL;
             dst_row[offset] = r;
             dst_row[offset + 1] = g;
@@ -306,5 +341,12 @@ pub fn publish_yuv420(
             dst_row[offset + 3] = u8::MAX;
         }
     }
-    store_frame(width, height, rotation_degrees, rgba);
+    store_frame(
+        frame.width,
+        frame.height,
+        frame.display_width,
+        frame.display_height,
+        frame.rotation_degrees,
+        rgba,
+    );
 }

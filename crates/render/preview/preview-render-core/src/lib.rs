@@ -201,7 +201,46 @@ pub struct Scene {
     live_recording_image: Option<(u64, Image)>,
 }
 
+pub fn active_live_recording(
+    project: &Project,
+    time: Time,
+) -> Option<(
+    usize,
+    std::sync::Arc<shrimply_video_recording::live_preview::LivePreviewFrame>,
+)> {
+    shrimply_video_recording::live_preview::current_at(time).and_then(|(track_id, frame)| {
+        project
+            .video_tracks
+            .iter()
+            .position(|track| track.id == track_id && track.enabled)
+            .map(|track_index| (track_index, frame))
+    })
+}
+
+pub fn live_recording_transform(
+    canvas_size: shrimply_project_document::project::CanvasSize,
+    frame: &shrimply_video_recording::live_preview::LivePreviewFrame,
+) -> shrimply_math_geometry::ResolvedTransform2D {
+    let mut transform = shrimply_math_geometry::ResolvedTransform2D::natural_size(
+        canvas_size,
+        frame.width,
+        frame.height,
+    );
+    if frame.display_width != frame.width || frame.display_height != frame.height {
+        transform.scale = glam::Vec2::new(
+            frame.display_width.max(1) as f32 / frame.width.max(1) as f32,
+            frame.display_height.max(1) as f32 / frame.height.max(1) as f32,
+        );
+    }
+    transform.rotation_degrees = frame.rotation_degrees as f32;
+    transform
+}
+
 impl Scene {
+    fn live_recording_active(&self) -> bool {
+        self.live_recording_enabled && self.capture_target.is_none() && !self.strict_sources
+    }
+
     pub fn enable_live_recording(&mut self) {
         self.live_recording_enabled = true;
         if let Some(wake) = &self.source_waker {
@@ -264,7 +303,7 @@ impl Scene {
             || self.manim_pending
             || self.blender_loading
             || self.stabilization_pending
-            || (self.live_recording_enabled
+            || (self.live_recording_active()
                 && self.live_recording_generation
                     != shrimply_video_recording::live_preview::generation())
             || self.scrubbing && self.requested_accuracy != CompositeAccuracy::FULLY_ACCURATE
@@ -405,20 +444,9 @@ impl Scene {
         if !self.media.request(requests)? {
             return Ok(None);
         }
-        let live_recording = if self.live_recording_enabled
-            && self.capture_target.is_none()
-            && !self.strict_sources
-        {
+        let live_recording = if self.live_recording_active() {
             self.live_recording_generation = shrimply_video_recording::live_preview::generation();
-            let active = shrimply_video_recording::live_preview::current_at(time).and_then(
-                |(track_id, frame)| {
-                    project
-                        .video_tracks
-                        .iter()
-                        .position(|track| track.id == track_id && track.enabled)
-                        .map(|track_index| (track_index, frame))
-                },
-            );
+            let active = active_live_recording(project, time);
             if active.is_none() {
                 self.live_recording_image = None;
             }

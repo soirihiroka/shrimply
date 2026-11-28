@@ -1,13 +1,13 @@
 use objc2::MainThreadOnly;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSBackingStoreType, NSColor, NSFont, NSFontWeightRegular,
-    NSGridCellPlacement, NSGridView, NSImageScaling, NSImageView, NSLayoutAttribute,
-    NSTextAlignment, NSTextField, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSAlert, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSFont,
+    NSFontWeightRegular, NSGridCellPlacement, NSGridView, NSImageScaling, NSImageView,
+    NSLayoutAttribute, NSTextAlignment, NSTextField, NSView, NSWindow, NSWindowStyleMask,
+    NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_foundation::{MainThreadMarker, NSBundle, NSPoint, NSRect, NSSize, NSString, NSURL};
-use shrimply_components_appkit::{ActionButton, column_stack, row_stack};
+use shrimply_components_appkit::{ActionButton, EffectRole, EffectView, column_stack, row_stack};
 use shrimply_components_core::about;
 use shrimply_i18n::text;
 use std::cell::OnceCell;
@@ -47,20 +47,23 @@ fn build(mtm: MainThreadMarker) -> Retained<NSWindow> {
     window.setOpaque(false);
     window.setBackgroundColor(Some(&NSColor::clearColor()));
 
-    let background = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame);
-    background.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
-    background.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-    window.setContentView(Some(&background));
+    let background = EffectView::new(frame, EffectRole::FloatingPanel, mtm);
+    let content = NSView::initWithFrame(NSView::alloc(mtm), frame);
+    content.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    background.set_content_view(Some(&content));
+    window.setContentView(Some(background.view()));
 
     let body = column_stack(6.0, mtm);
     body.setAlignment(NSLayoutAttribute::CenterX);
     body.setTranslatesAutoresizingMaskIntoConstraints(false);
-    background.addSubview(&body);
+    content.addSubview(&body);
     body.centerXAnchor()
-        .constraintEqualToAnchor(&background.centerXAnchor())
+        .constraintEqualToAnchor(&content.centerXAnchor())
         .setActive(true);
     body.topAnchor()
-        .constraintEqualToAnchor_constant(&background.topAnchor(), TOP_INSET)
+        .constraintEqualToAnchor_constant(&content.topAnchor(), TOP_INSET)
         .setActive(true);
 
     let icon = NSImageView::new(mtm);
