@@ -16,15 +16,15 @@ use objc2_app_kit::{
 };
 use objc2_core_graphics::CGPath;
 use objc2_foundation::{
-    MainThreadMarker, NSArray, NSEdgeInsets, NSIndexSet, NSNotification, NSNumber,
-    NSNumberFormatter, NSNumberFormatterStyle, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
-    NSString, NSTimer, NSURL, ns_string,
+    MainThreadMarker, NSArray, NSIndexSet, NSNotification, NSNumber, NSNumberFormatter,
+    NSNumberFormatterStyle, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer,
+    NSURL, ns_string,
 };
 use objc2_quartz_core::{CAGradientLayer, kCACornerCurveContinuous};
 use serde_json::{Value, json};
 use shrimply_components_appkit::{
     ActionButton, ColorPicker, StringChoice, StringSelector, Switch, bundled_symbol, column_append,
-    column_stack, inset, row_stack,
+    column_stack, row_stack,
 };
 use shrimply_editor_state::preferences::{
     self, PreferenceId, PreferencePage, PreferenceValue, SharedPreferences,
@@ -35,7 +35,6 @@ use shrimply_settings_ffi::Preferences;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 
-const SIDEBAR_INSET: f64 = 4.0;
 const SIDEBAR_FRACTION: f64 = 0.22;
 
 fn settings_toolbar_items() -> Retained<NSArray<NSString>> {
@@ -391,7 +390,7 @@ impl SettingsWindow {
         let initial_sidebar_width = size.width * SIDEBAR_FRACTION;
         let sidebar_rect = NSRect::new(
             NSPoint::ZERO,
-            NSSize::new(initial_sidebar_width - 2.0 * SIDEBAR_INSET, size.height),
+            NSSize::new(initial_sidebar_width, size.height),
         );
         let navigation = settings_table(sidebar_rect, NSTableViewStyle::Inset, 30.0, mtm);
         navigation.setAllowsEmptySelection(false);
@@ -405,16 +404,7 @@ impl SettingsWindow {
         sidebar_scroll.setAutohidesScrollers(true);
         sidebar_scroll.setDocumentView(Some(&navigation));
         let sidebar_controller = NSViewController::new(mtm);
-        sidebar_controller.setView(&inset(
-            &sidebar_scroll,
-            NSEdgeInsets {
-                top: 0.0,
-                bottom: 0.0,
-                left: SIDEBAR_INSET,
-                right: SIDEBAR_INSET,
-            },
-            mtm,
-        ));
+        sidebar_controller.setView(&sidebar_scroll);
         let sidebar = NSSplitViewItem::sidebarWithViewController(&sidebar_controller);
         sidebar.setMinimumThickness(160.0);
         sidebar.setMaximumThickness(sidebar_width);

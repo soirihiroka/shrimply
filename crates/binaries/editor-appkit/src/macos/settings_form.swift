@@ -105,6 +105,7 @@ private struct SettingsRow: View {
         if let view = value as? NSView {
             let numberPicker = (view as? NSStackView)?.arrangedSubviews.last is NSStepper
             AppKitControl(view: view, fullWidth: false)
+                .controlSize(view is NSSwitch ? .mini : .small)
                 .id(numberPicker ? nil : ObjectIdentifier(view))
         } else if let text = value as? String {
             Text(text)
@@ -167,11 +168,9 @@ private struct AppKitControl: NSViewRepresentable {
     var fullHeight = false
 
     func makeNSView(context: Context) -> NSView {
-        if let control = view as? NSControl {
-            control.controlSize = control is NSSwitch ? .mini : .small
-        }
         guard fullHeight else { return view }
         // Rust updates the native button's enabled state as the table selection changes.
+        (view as? NSControl)?.controlSize = .small
         let container = NSView(frame: view.frame)
         view.frame = container.bounds
         view.autoresizingMask = [.width, .height]
