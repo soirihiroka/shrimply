@@ -121,14 +121,14 @@ ApplicationWindow {
         property string details
         property int fileCount
         property int folderCount
-        title: qsTr("Trust %1 executable files?").arg(fileCount)
+        title: ComponentTranslations.text("Trust %1 executable files?").arg(fileCount)
         modal: true
         anchors.centerIn: parent
         width: Math.min(640, window.width - 40)
         closePolicy: Popup.NoAutoClose
         contentItem: ColumnLayout {
             Label { text: trustDialog.explanation; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-            CheckBox { id: trustDetails; text: qsTr("Show files and folders") }
+            CheckBox { id: trustDetails; text: ComponentTranslations.text("Show files and folders") }
             ScrollView {
                 visible: trustDetails.checked
                 Layout.fillWidth: true
@@ -137,9 +137,9 @@ ApplicationWindow {
             }
         }
         footer: DialogButtonBox {
-            Button { text: qsTr("Cancel"); DialogButtonBox.buttonRole: DialogButtonBox.RejectRole; onClicked: { trustDialog.close(); backend.confirmTrust(0) } }
-            Button { text: qsTr("Trust %1 files").arg(trustDialog.fileCount); onClicked: { trustDialog.close(); backend.confirmTrust(1) } }
-            Button { text: qsTr("Trust %1 folders").arg(trustDialog.folderCount); onClicked: { trustDialog.close(); backend.confirmTrust(2) } }
+            Button { text: ComponentTranslations.text("Cancel"); DialogButtonBox.buttonRole: DialogButtonBox.RejectRole; onClicked: { trustDialog.close(); backend.confirmTrust(0) } }
+            Button { text: ComponentTranslations.text("Trust %1 files").arg(trustDialog.fileCount); onClicked: { trustDialog.close(); backend.confirmTrust(1) } }
+            Button { text: ComponentTranslations.text("Trust %1 folders").arg(trustDialog.folderCount); onClicked: { trustDialog.close(); backend.confirmTrust(2) } }
         }
     }
 

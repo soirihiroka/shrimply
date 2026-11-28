@@ -98,7 +98,7 @@ Frame {
                 Behavior on rotation { NumberAnimation { duration: 180 } }
                 ToolTip {
                     visible: disclosureButton.hovered
-                    text: root.expanded ? qsTr("Collapse") : qsTr("Expand")
+                    text: root.expanded ? ComponentTranslations.text("Collapse") : ComponentTranslations.text("Expand")
                     popupType: Popup.Item
                 }
                 onClicked: {
@@ -125,7 +125,7 @@ Frame {
                 display: AbstractButton.IconOnly
                 ToolTip {
                     visible: resetButton.hovered
-                    text: qsTr("Reset")
+                    text: ComponentTranslations.text("Reset")
                     popupType: Popup.Item
                 }
                 onClicked: root.resetRequested()

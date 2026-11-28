@@ -59,7 +59,7 @@ ControlRow {
                 : palette.buttonText
             display: AbstractButton.IconOnly
             ToolTip.visible: hovered
-            ToolTip.text: qsTr("Keyframes")
+            ToolTip.text: ComponentTranslations.text("Keyframes")
             onClicked: root.keyframesToggled(checked)
         }
         ToolButton {
@@ -73,7 +73,7 @@ ControlRow {
                 : palette.buttonText
             display: AbstractButton.IconOnly
             ToolTip.visible: hovered
-            ToolTip.text: qsTr("Expression")
+            ToolTip.text: ComponentTranslations.text("Expression")
             onClicked: root.expressionToggled(checked)
         }
         RowLayout {

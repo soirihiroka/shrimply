@@ -39,39 +39,39 @@ Menu {
     }
 
     MenuItem {
-        text: qsTr("Undo")
+        text: ComponentTranslations.text("Undo")
         enabled: !root.editor.readOnly && root.editor.canUndo
         onTriggered: root.editor.undo()
     }
     MenuItem {
-        text: qsTr("Redo")
+        text: ComponentTranslations.text("Redo")
         enabled: !root.editor.readOnly && root.editor.canRedo
         onTriggered: root.editor.redo()
     }
     MenuSeparator {}
     MenuItem {
-        text: qsTr("Cut")
+        text: ComponentTranslations.text("Cut")
         enabled: !root.editor.readOnly && root.editor.selectedText.length > 0
         onTriggered: root.editor.cut()
     }
     MenuItem {
-        text: qsTr("Copy")
+        text: ComponentTranslations.text("Copy")
         enabled: root.editor.selectedText.length > 0
         onTriggered: root.editor.copy()
     }
     MenuItem {
-        text: qsTr("Paste")
+        text: ComponentTranslations.text("Paste")
         enabled: !root.editor.readOnly && root.editor.canPaste
         onTriggered: root.editor.paste()
     }
     MenuItem {
-        text: qsTr("Delete")
+        text: ComponentTranslations.text("Delete")
         enabled: !root.editor.readOnly && root.editor.selectedText.length > 0
         onTriggered: root.editor.remove(root.editor.selectionStart, root.editor.selectionEnd)
     }
     MenuSeparator {}
     MenuItem {
-        text: qsTr("Select All")
+        text: ComponentTranslations.text("Select All")
         enabled: root.editor.length > 0
         onTriggered: root.editor.selectAll()
     }

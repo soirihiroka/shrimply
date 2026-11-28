@@ -35,7 +35,7 @@ ColumnLayout {
             Layout.alignment: Qt.AlignTop
             display: AbstractButton.IconOnly
             icon.source: "qrc:/shrimply/icons/view-fullscreen-symbolic.svg"
-            text: qsTr("Open larger editor")
+            text: ComponentTranslations.text("Open larger editor")
             onClicked: largeEditor.open()
         }
     }
@@ -55,7 +55,7 @@ ColumnLayout {
 
     Dialog {
         id: largeEditor
-        title: qsTr("Expression")
+        title: ComponentTranslations.text("Expression")
         modal: true
         anchors.centerIn: Overlay.overlay
         width: Math.min(720, Overlay.overlay.width - 24)
