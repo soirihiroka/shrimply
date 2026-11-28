@@ -3,7 +3,7 @@ use serde_json::{Map, Number, Value};
 use shrimply_editor_state::player_state::{self, SharedPlayerState};
 use shrimply_preview_provider_skia::PreviewTarget;
 use shrimply_project_document::project::{
-    AudioSource, Interpolation, ItemAddress, ItemMut, ItemRef, Project, Time, TrackMut, TrackRef,
+    AudioSource, Interpolation, ItemAddress, ItemMut, ItemRef, Project, Time, TrackRef,
     TransitionSide, VideoItemContent,
 };
 use shrimply_timeline_edit::selection_state::SharedSelectionState;
@@ -1471,7 +1471,9 @@ pub(crate) fn replace_target(
     value: Value,
 ) -> Result<(), String> {
     match target {
-        InspectorTarget::Project => *project = deserialize(value)?,
+        InspectorTarget::Project => project
+            .replace_from_json(value)
+            .map_err(|error| format!("invalid inspector value: {error}"))?,
         InspectorTarget::Item(address) => project
             .item_mut(address)
             .ok_or_else(|| "inspector item is no longer available".to_string())?
@@ -1508,15 +1510,11 @@ pub(crate) fn replace_target(
                 return Err("captions do not have inspector transitions".to_string());
             }
         },
-        InspectorTarget::Track(address) => match project
+        InspectorTarget::Track(address) => project
             .track_mut(address)
             .ok_or_else(|| "inspector track is no longer available".to_string())?
-        {
-            TrackMut::Comment(track) => *track = deserialize(value)?,
-            TrackMut::Caption(track) => *track = deserialize(value)?,
-            TrackMut::Video(track) => *track = deserialize(value)?,
-            TrackMut::Audio(track) => *track = deserialize(value)?,
-        },
+            .replace_from_json(value)
+            .map_err(|error| format!("invalid inspector value: {error}"))?,
     }
     Ok(())
 }

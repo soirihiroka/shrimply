@@ -797,47 +797,7 @@ impl Project {
                 .flat_map(|sequence| &mut sequence.video_tracks),
         ) {
             for item in &mut track.items {
-                if item.uses_file_asset() {
-                    visit(&mut item.file);
-                }
-                if let Some(settings) = &mut item.video_generation {
-                    for value in settings.inputs.values_mut() {
-                        if let shrimply_video_generation::VideoGenerationValue::Media { items } =
-                            value
-                        {
-                            for media in items {
-                                visit(&mut media.value);
-                            }
-                        }
-                    }
-                }
-                if let VideoItemContent::Paint(paint) = &mut item.content {
-                    for texture in paint
-                        .palette
-                        .iter_mut()
-                        .filter_map(|entry| entry.texture.as_mut())
-                    {
-                        visit(&mut texture.image_path);
-                    }
-                }
-                if let VideoItemContent::Obj(scene) = &mut item.content
-                    && let Some(environment) = &mut scene.environment.file
-                {
-                    visit(environment);
-                }
-                for modifier in &mut item.modifiers {
-                    let ModifierEffect::Scene3d(effect) = &mut modifier.effect else {
-                        continue;
-                    };
-                    let shrimply_visual_modifiers::scene_3d::Scene3dModifierEffect::Object(object) =
-                        &mut **effect
-                    else {
-                        continue;
-                    };
-                    if let Some(file) = &mut object.file {
-                        visit(file);
-                    }
-                }
+                item.visit_assets_mut(&mut visit);
             }
         }
         for track in self.audio_tracks.iter_mut().chain(
@@ -846,15 +806,94 @@ impl Project {
                 .flat_map(|sequence| &mut sequence.audio_tracks),
         ) {
             for item in &mut track.items {
-                if item.uses_file_asset() {
-                    visit(&mut item.file);
-                }
-                if let AudioSource::Tts(settings) = &mut item.source {
-                    for value in settings.inputs.values_mut() {
-                        if let shrimply_tts::TtsValue::Audio { value } = value {
-                            visit(value);
-                        }
+                item.visit_assets_mut(&mut visit);
+            }
+        }
+    }
+
+    pub fn replace_from_json(&mut self, value: serde_json::Value) -> serde_json::Result<()> {
+        replace_preserving_readers(self, value, |project, visit| {
+            project.visit_assets_mut(visit)
+        })
+    }
+}
+
+pub(super) fn replace_preserving_readers<T: serde::de::DeserializeOwned>(
+    current: &mut T,
+    value: serde_json::Value,
+    visit: impl Fn(&mut T, &mut dyn FnMut(&mut Asset)),
+) -> serde_json::Result<()> {
+    let mut replacement = serde_json::from_value(value)?;
+    let mut readers = std::collections::HashMap::new();
+    visit(current, &mut |asset| {
+        if asset.has_bound_reader() {
+            readers.insert(asset.path().to_path_buf(), asset.clone());
+        }
+    });
+    if !readers.is_empty() {
+        visit(&mut replacement, &mut |asset| {
+            if let Some(bound) = readers.get(asset.path()) {
+                *asset = bound.clone();
+            }
+        });
+    }
+    *current = replacement;
+    Ok(())
+}
+
+impl VideoItem {
+    pub(super) fn visit_assets_mut(&mut self, visit: &mut dyn FnMut(&mut Asset)) {
+        if self.uses_file_asset() {
+            visit(&mut self.file);
+        }
+        if let Some(settings) = &mut self.video_generation {
+            for value in settings.inputs.values_mut() {
+                if let shrimply_video_generation::VideoGenerationValue::Media { items } = value {
+                    for media in items {
+                        visit(&mut media.value);
                     }
+                }
+            }
+        }
+        if let VideoItemContent::Paint(paint) = &mut self.content {
+            for texture in paint
+                .palette
+                .iter_mut()
+                .filter_map(|entry| entry.texture.as_mut())
+            {
+                visit(&mut texture.image_path);
+            }
+        }
+        if let VideoItemContent::Obj(scene) = &mut self.content
+            && let Some(environment) = &mut scene.environment.file
+        {
+            visit(environment);
+        }
+        for modifier in &mut self.modifiers {
+            let ModifierEffect::Scene3d(effect) = &mut modifier.effect else {
+                continue;
+            };
+            let shrimply_visual_modifiers::scene_3d::Scene3dModifierEffect::Object(object) =
+                &mut **effect
+            else {
+                continue;
+            };
+            if let Some(file) = &mut object.file {
+                visit(file);
+            }
+        }
+    }
+}
+
+impl AudioItem {
+    pub(super) fn visit_assets_mut(&mut self, visit: &mut dyn FnMut(&mut Asset)) {
+        if self.uses_file_asset() {
+            visit(&mut self.file);
+        }
+        if let AudioSource::Tts(settings) = &mut self.source {
+            for value in settings.inputs.values_mut() {
+                if let shrimply_tts::TtsValue::Audio { value } = value {
+                    visit(value);
                 }
             }
         }
