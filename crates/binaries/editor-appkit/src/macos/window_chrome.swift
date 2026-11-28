@@ -85,9 +85,7 @@ public func installToolbar(
         toolbar.delegate = Unmanaged<AnyObject>.fromOpaque(owner).takeUnretainedValue() as? NSToolbarDelegate
     }
     window.toolbar = toolbar
-    if role != .settings {
-        window.toolbarStyle = .unifiedCompact
-    }
+    window.toolbarStyle = .unifiedCompact
 }
 
 @MainActor

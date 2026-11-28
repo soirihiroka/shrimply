@@ -541,6 +541,9 @@ impl SettingsWindow {
         if *self.ivars().displayed.borrow() == *page {
             return;
         }
+        layout
+            .window
+            .setTitle(&NSString::from_str(string(&page["label"])));
         if layout.navigation.selectedRow() != index as isize {
             layout.navigation.selectRowIndexes_byExtendingSelection(
                 &NSIndexSet::indexSetWithIndex(index),
@@ -687,7 +690,6 @@ impl SettingsWindow {
             .map(|control| self.command_button(control));
         let mut parts: Vec<&AnyObject> = vec![scroll.as_ref(), buttons.as_ref()];
         if let Some(button) = &check {
-            button.view().setControlSize(NSControlSize::Small);
             parts.push(button.view().as_ref());
         }
         Some(NSArray::from_slice(&parts))

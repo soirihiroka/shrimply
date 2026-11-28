@@ -34,7 +34,6 @@ public func makeServerControls(_ owner: UnsafeRawPointer, _ descriptions: Unsafe
     let buttons = zip(images, labels).enumerated().map { index, pair in
         let button = NSButton(image: pair.0, target: target, action: NSSelectorFromString("changeSettingsServerList:"))
         button.isBordered = false
-        button.controlSize = .small
         button.tag = index
         button.toolTip = pair.1
         button.setAccessibilityLabel(pair.1)
