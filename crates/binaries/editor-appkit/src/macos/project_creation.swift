@@ -93,6 +93,7 @@ private struct ProjectCreationForm: View {
     var body: some View {
         let labels = options.labels
         VStack(spacing: 16) {
+            Text(labels.title).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
             Form {
                 Section {
                     Picker(labels.location, selection: $location) {
@@ -122,6 +123,7 @@ private struct ProjectCreationForm: View {
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
             if let error {
                 Text(error).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -149,8 +151,15 @@ private struct ProjectCreationForm: View {
         let step = Binding(get: { Int32(draft.wrappedValue) ?? options.minCanvasDimension }, set: {
             editable.wrappedValue = String($0)
         })
-        return Stepper(value: step, in: options.minCanvasDimension...options.maxCanvasDimension) {
-            TextField(label, text: editable)
+        return LabeledContent(label) {
+            HStack(spacing: 4) {
+                TextField(label, text: editable)
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 70)
+                Stepper(label, value: step, in: options.minCanvasDimension...options.maxCanvasDimension)
+                    .labelsHidden()
+            }
         }
     }
 

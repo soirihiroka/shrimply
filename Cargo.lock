@@ -8192,6 +8192,7 @@ dependencies = [
  "shrimply-preferences-core",
  "shrimply-project-service",
  "shrimply-trust-core",
+ "uuid",
 ]
 
 [[package]]
