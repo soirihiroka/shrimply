@@ -1478,7 +1478,7 @@ mod tests {
     #[test]
     fn json_edits_preserve_remote_media_readers() {
         let mut item = AudioItem::builder(Time::ZERO, Time::from_seconds(1)).build();
-        item.file = "blobs/audio.aac".into();
+        item.file = shrimply_asset::Asset::new("blobs/audio.aac");
         item.file
             .bind_reader(3, || Ok(Box::new(std::io::Cursor::new(*b"aac"))));
         let mut value = serde_json::to_value(&item).unwrap();
