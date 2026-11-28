@@ -177,8 +177,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
         let request: ProjectLoginRequest = serde_json::from_value(arguments)
             .map_err(|error| format!("invalid arguments: {error}"))?;
         let server = if dry_run {
-            shrimply_project_service::ProjectClient::validate_sign_in_address(&request.server)?;
-            request.server.trim().to_owned()
+            shrimply_project_service::ProjectClient::normalize_sign_in_address(&request.server)?
         } else {
             let password = match std::env::var("SHRIMPLY_PROJECT_SERVER_PASSWORD") {
                 Ok(password) => password,

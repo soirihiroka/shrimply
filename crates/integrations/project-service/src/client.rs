@@ -92,7 +92,7 @@ impl ProjectClient {
             None | Some((_, Ok(_))) => client,
             Some((base, Err(RequestError::Transport(error))))
                 if error.is_connect()
-                    && std::iter::successors(error.source(), |cause| cause.source()).any(
+                    && std::iter::successors(error.source(), |&cause| cause.source()).any(
                         |cause| {
                             cause.downcast_ref::<io::Error>().is_some_and(|error| {
                                 matches!(
@@ -159,8 +159,14 @@ impl ProjectClient {
         Self::from_url(Self::parse_base(base)?)
     }
 
-    pub fn validate_sign_in_address(address: &str) -> Result<(), String> {
-        Self::sign_in_endpoints(address).map(|_| ())
+    pub fn normalize_sign_in_address(address: &str) -> Result<String, String> {
+        let (base, fallback) = Self::sign_in_endpoints(address)?;
+        Ok(if fallback.is_some() {
+            address.trim()
+        } else {
+            base.as_str().trim_end_matches('/')
+        }
+        .to_owned())
     }
 
     fn sign_in_endpoints(address: &str) -> Result<(Url, Option<Url>), String> {
