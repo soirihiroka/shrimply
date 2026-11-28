@@ -16,6 +16,7 @@ use std::time::Duration;
 const DEFAULT_WIDTH: i32 = 760;
 const DEFAULT_HEIGHT: i32 = 560;
 const CREATE_PROJECT_WIDTH: i32 = 520;
+const PROJECTS_INSET: i32 = 20;
 
 fn main() -> glib::ExitCode {
     if let Some(status) = shrimply_cli::run_if_requested() {
@@ -70,11 +71,13 @@ fn build_ui(app: &adw::Application) {
         .model(&gtk::NoSelection::new(Some(entries.clone())))
         .factory(&factory)
         .single_click_activate(true)
+        .margin_start(PROJECTS_INSET)
+        .margin_end(PROJECTS_INSET)
         .css_classes(["background", "project-list"])
         .build();
     let style = gtk::CssProvider::new();
     style.load_from_string(
-        "listview.project-list > row { background: none; padding: 4px 12px; }\n\
+        "listview.project-list > row { background: none; padding: 4px 0; }\n\
          listview.project-list > row > box.card { padding: 8px 12px; }",
     );
     gtk::style_context_add_provider_for_display(
@@ -86,7 +89,6 @@ fn build_ui(app: &adw::Application) {
     let clamp = adw::ClampScrollable::builder().child(&list).build();
     let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .overlay_scrolling(false)
         .child(&clamp)
         .build();
     let project_view = gtk::Stack::new();
@@ -102,8 +104,8 @@ fn build_ui(app: &adw::Application) {
         .tooltip_text(tr!("Open Project").as_ref())
         .build();
     let project_tools = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    project_tools.set_margin_start(12);
-    project_tools.set_margin_end(12);
+    project_tools.set_margin_start(PROJECTS_INSET);
+    project_tools.set_margin_end(PROJECTS_INSET);
     project_tools.set_margin_bottom(8);
     for widget in [
         search.upcast_ref::<gtk::Widget>(),
