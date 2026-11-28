@@ -190,6 +190,7 @@ define_class!(
                 .map(|layout| {
                     let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), identifier);
                     item.setView(Some(&layout.compact));
+                    item.setAutovalidates(false);
                     item.setHidden(!layout.sidebar.isCollapsed());
                     item
                 })

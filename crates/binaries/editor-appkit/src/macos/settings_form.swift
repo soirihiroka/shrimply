@@ -131,7 +131,7 @@ private struct ServerRows: View {
                 Spacer()
                 icon(actions[2])
                 if let check {
-                    AppKitControl(view: check, fullWidth: false).padding(.leading, 4)
+                    AppKitControl(view: check, fullWidth: false, fullHeight: true).padding(.leading, 4)
                 }
             }
             .frame(height: 24)
@@ -153,7 +153,7 @@ private struct AppKitControl: NSViewRepresentable {
     var fullHeight = false
 
     func makeNSView(context: Context) -> NSView {
-        guard view is NSButton else { return view }
+        guard fullHeight else { return view }
         // Rust updates the native button's enabled state as the table selection changes.
         let container = NSView(frame: view.frame)
         view.frame = container.bounds
@@ -177,7 +177,7 @@ private struct AppKitControl: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
-        let size = (view is NSButton ? view : nsView).fittingSize
+        let size = (fullHeight ? view : nsView).fittingSize
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? size.width
         let height = proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? size.height
         return CGSize(width: max(0, fullWidth ? width : min(width, size.width)),
