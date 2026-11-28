@@ -11,8 +11,8 @@ use objc2_app_kit::{
     NSTableColumnResizingOptions, NSTableView, NSTableViewColumnAutoresizingStyle,
     NSTableViewDataSource, NSTableViewDelegate, NSTableViewGridLineStyle, NSTableViewRowSizeStyle,
     NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldBezelStyle, NSToolbar,
-    NSToolbarDelegate, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView, NSViewController,
-    NSWindow, NSWindowDelegate, NSWorkspace,
+    NSToolbarDelegate, NSToolbarItem, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView,
+    NSViewController, NSWindow, NSWindowDelegate, NSWorkspace,
 };
 use objc2_core_graphics::CGPath;
 use objc2_foundation::{
@@ -52,7 +52,6 @@ struct Layout {
     window: Retained<NSWindow>,
     sidebar: Retained<NSSplitViewItem>,
     navigation: Retained<NSTableView>,
-    header: Retained<NSView>,
     compact: Retained<NSPopUpButton>,
     form: Retained<NSView>,
 }
@@ -169,6 +168,17 @@ define_class!(
         #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
         fn toolbar_items(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
             NSArray::from_slice(&[unsafe { NSToolbarSidebarTrackingSeparatorItemIdentifier }])
+        }
+
+        #[unsafe(method_id(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
+        fn toolbar_item(&self, _toolbar: &NSToolbar, identifier: &NSString, _inserting: bool) -> Option<Retained<NSToolbarItem>> {
+            let layout = self.ivars().layout.get()?;
+            if identifier != ns_string!("SettingsPage") {
+                return None;
+            }
+            let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), identifier);
+            item.setView(Some(&layout.compact));
+            Some(item)
         }
     }
 
@@ -412,32 +422,19 @@ impl SettingsWindow {
             compact.setTarget(Some(self));
             compact.setAction(Some(sel!(selectSettingsPage:)));
         }
-        let compact_menu = column_stack(0.0, mtm);
-        compact_menu.addArrangedSubview(&compact);
-        let header = inset(
-            &compact_menu,
-            NSEdgeInsets {
-                top: 12.0,
-                bottom: 0.0,
-                left: 20.0,
-                right: 20.0,
-            },
-            mtm,
-        );
-        header.setHidden(true);
+        compact.setAccessibilityLabel(Some(&NSString::from_str(&text(
+            preferences::SETTINGS_TITLE,
+        ))));
         // Swift passes ownership of a retained NSHostingView to this AppKit window.
         let form = unsafe { Retained::from_raw(shrimply_settings_form_create().cast::<NSView>()) }
             .expect("create native Settings form");
-        let detail = column_stack(0.0, mtm);
-        column_append(&detail, &header);
-        column_append(&detail, &form);
         let split = NSSplitViewController::new(mtm);
         split.splitView().setVertical(true);
         split
             .splitView()
             .setDividerStyle(NSSplitViewDividerStyle::Thin);
         split.addSplitViewItem(&sidebar);
-        split.addSplitViewItem(&super::layout::split_item(&detail, mtm));
+        split.addSplitViewItem(&super::layout::split_item(&form, mtm));
         split.view().setFrame(NSRect::new(NSPoint::ZERO, size));
         window.setContentViewController(Some(&split));
         split
@@ -450,7 +447,6 @@ impl SettingsWindow {
             window,
             sidebar,
             navigation,
-            header,
             compact,
             form,
         }
@@ -462,7 +458,17 @@ impl SettingsWindow {
                 layout.window.frame().size.width >= f64::from(preferences::SETTINGS_WIDE_WIDTH);
             if layout.sidebar.isCollapsed() == wide {
                 layout.sidebar.setCollapsed(!wide);
-                layout.header.setHidden(wide);
+                if let Some(toolbar) = layout.window.toolbar() {
+                    let identifier = ns_string!("SettingsPage");
+                    if wide {
+                        toolbar.removeItemWithItemIdentifier(identifier);
+                    } else {
+                        toolbar.insertItemWithItemIdentifier_atIndex(
+                            identifier,
+                            toolbar.items().count() as isize,
+                        );
+                    }
+                }
             }
         }
     }

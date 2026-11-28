@@ -138,7 +138,7 @@ private struct ServerRows: View {
             .frame(height: 24)
             .padding(.leading, 2)
             .padding(.trailing, 8)
-            .background(.quaternary)
+            .background(.fill.quaternary)
         }
     }
 
