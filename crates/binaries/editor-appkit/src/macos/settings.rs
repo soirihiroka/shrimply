@@ -12,7 +12,7 @@ use objc2_app_kit::{
     NSTableViewDataSource, NSTableViewDelegate, NSTableViewGridLineStyle, NSTableViewRowSizeStyle,
     NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldBezelStyle, NSToolbar,
     NSToolbarDelegate, NSToolbarItem, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView,
-    NSViewController, NSWindow, NSWindowDelegate, NSWorkspace,
+    NSViewController, NSWindow, NSWindowDelegate, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_core_graphics::CGPath;
 use objc2_foundation::{
@@ -463,6 +463,11 @@ impl SettingsWindow {
                 layout.window.frame().size.width >= f64::from(preferences::SETTINGS_WIDE_WIDTH);
             if layout.sidebar.isCollapsed() == wide {
                 layout.sidebar.setCollapsed(!wide);
+                layout.window.setTitleVisibility(if wide {
+                    NSWindowTitleVisibility::Visible
+                } else {
+                    NSWindowTitleVisibility::Hidden
+                });
                 if let Some(item) = layout.window.toolbar().and_then(|toolbar| {
                     toolbar
                         .items()
