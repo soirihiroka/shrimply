@@ -142,13 +142,15 @@ private struct ServerRows: View {
     }
 
     private func icon(_ button: NSButton) -> some View {
-        AppKitControl(view: button, fullWidth: true).frame(width: 24, height: 24)
+        AppKitControl(view: button, fullWidth: true, fullHeight: true)
+            .frame(width: 24, height: 24)
     }
 }
 
 private struct AppKitControl: NSViewRepresentable {
     let view: NSView
     let fullWidth: Bool
+    var fullHeight = false
 
     func makeNSView(context: Context) -> NSView { view }
 
@@ -169,7 +171,8 @@ private struct AppKitControl: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
         let size = nsView.fittingSize
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? size.width
+        let height = proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? size.height
         return CGSize(width: max(0, fullWidth ? width : min(width, size.width)),
-                      height: max(0, size.height))
+                      height: max(0, fullHeight ? height : size.height))
     }
 }
