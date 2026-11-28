@@ -9,6 +9,27 @@ use shrimply_project_types::CanvasSize;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
+use crate::editor::project_menu::Action;
+
+const PROJECT_DIALOG_ENV: &str = "SHRIMPLY_LAUNCH_PROJECT_DIALOG";
+
+pub fn requested_project_dialog() -> Option<Action> {
+    Action::from_id(&std::env::var(PROJECT_DIALOG_ENV).ok()?)
+        .filter(|action| matches!(action, Action::NewProject | Action::OpenProject))
+}
+
+pub fn launch_project_dialog(action: Action) -> Result<(), String> {
+    assert!(matches!(action, Action::NewProject | Action::OpenProject));
+    let executable =
+        std::env::current_exe().map_err(|error| format!("locate Shrimply: {error}"))?;
+    let mut child = Command::new(&executable)
+        .env(PROJECT_DIALOG_ENV, action.id())
+        .spawn()
+        .map_err(|error| format!("could not launch {}: {error}", executable.display()))?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 pub fn version() -> String {
     BuildVersion::current().to_string()
 }
@@ -280,7 +301,7 @@ fn launch(
 ) -> Result<Child, String> {
     let editor = std::env::current_exe().map_err(|error| format!("locate Shrimply: {error}"))?;
     let mut command = Command::new(&editor);
-    command.arg(path);
+    command.arg(path).env_remove(PROJECT_DIALOG_ENV);
     if let Some(link) = remote {
         command
             .arg("--join")

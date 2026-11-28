@@ -162,13 +162,17 @@ internal fun ProjectApp(timeline: TimelineSession, files: ProjectFiles, caption:
         }
         catch (failure: Exception) { files.cancelOpen(); throw failure }
     }
-    suspend fun requestOpen(path: String, reconciled: Boolean = false) = openRequest(files.openRequest(path, reconciled))
-    fun open(path: String) = action { requestOpen(path) }
-    fun closeProject() = action {
+    suspend fun closeProject() {
+        val path = project?.getString("path") ?: return
         timeline.request("save")
-        project?.optString("path")?.let { files.flush(it) }
+        files.flush(path)
         timeline.request("close")
     }
+    suspend fun requestOpen(path: String, reconciled: Boolean = false) {
+        closeProject()
+        openRequest(files.openRequest(path, reconciled))
+    }
+    fun open(path: String) = action { requestOpen(path) }
 
     val openFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) action {
@@ -176,6 +180,15 @@ internal fun ProjectApp(timeline: TimelineSession, files: ProjectFiles, caption:
             val found = files.openTree(uri) { file -> scope.launch { progress = file } }
             if (found.size == 1) requestOpen(found.single().absolutePath, reconciled = true) else choices = found
         }
+    }
+    fun showCreateProject() {
+        useSettings(schema.getJSONObject("defaults"))
+        projectServer = ""
+        create = true
+    }
+    fun showOpenProject() {
+        choicesBottomSheet = NativeLayout.menuUsesBottomSheet(menuInputSource.value)
+        openFolder.launch(null)
     }
     val exportFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null && project != null) action {
@@ -305,7 +318,7 @@ internal fun ProjectApp(timeline: TimelineSession, files: ProjectFiles, caption:
         val owner = files.attach(project?.optString("path")) { error = it }
         onDispose { files.detach(owner) }
     }
-    BackHandler(project != null && !busy) { closeProject() }
+    BackHandler(project != null && !busy) { action { closeProject() } }
 
     MenuInputScope(menuInputSource) {
     PreviewImageAction(timeline)
@@ -320,8 +333,7 @@ internal fun ProjectApp(timeline: TimelineSession, files: ProjectFiles, caption:
     Box(Modifier.fillMaxSize().then(if (project == null) Modifier.safeDrawingPadding() else Modifier)) {
         if (project == null) {
             Launcher(projects, projectSources, version, !busy && schema.has("defaults"),
-                { useSettings(schema.getJSONObject("defaults")); projectServer = ""; create = true },
-                { choicesBottomSheet = NativeLayout.menuUsesBottomSheet(menuInputSource.value); openFolder.launch(null) },
+                ::showCreateProject, ::showOpenProject,
                 openSettings,
                 { entry -> action {
                     timeline.request("delete_project", "project" to entry)
@@ -349,6 +361,8 @@ internal fun ProjectApp(timeline: TimelineSession, files: ProjectFiles, caption:
                     val result = timeline.request("project_menu", "action" to callback, "project_path" to path)
                     when (val effect = result.optString("effect")) {
                         "" -> Unit
+                        "new-project" -> showCreateProject()
+                        "open-project" -> showOpenProject()
                         "flush" -> files.flush(path)
                         "pick_media" -> { importTarget = defaultTarget(); importFile.launch(arrayOf("*/*")) }
                         "show_preferences" -> openSettings()
@@ -422,6 +436,7 @@ internal fun ProjectApp(timeline: TimelineSession, files: ProjectFiles, caption:
         } },
         confirmButton = { TextButton(enabled = !busy && name.isNotBlank(), onClick = {
             action {
+                closeProject()
                 timeline.request("create", "directory" to files.projectDirectory().absolutePath,
                     "name" to name, "canvas_width" to canvasWidth, "canvas_height" to canvasHeight,
                     "fps" to fps, "tags" to tags, "server" to projectServer)

@@ -20,6 +20,7 @@ use objc2_foundation::{
     NSProcessInfo, NSRect, NSRectEdge, NSSize, NSString, NSTimer, NSURL, ns_string,
 };
 use shrimply_components_appkit::{bundled_symbol, column_stack, row_stack};
+use shrimply_cross_ui_core::editor::project_menu::Action;
 use shrimply_cross_ui_core::launcher::{self, Launcher, ProjectLocation};
 use shrimply_editor_appkit::chrome::{self, WindowRole};
 use std::cell::{OnceCell, RefCell};
@@ -159,13 +160,15 @@ define_class!(
             title.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
             content.addSubview(&title);
 
-            for (index, (symbol, title, action, key)) in [
-                ("list-add-symbolic", "Create Project", sel!(createProject:), ns_string!("n")),
-                ("folder-open-symbolic", "Open Project", sel!(openProject:), ns_string!("o")),
+            let requested_dialog = launcher::requested_project_dialog();
+            let mut initial_button = None;
+            for (index, (command, symbol, title, selector, key)) in [
+                (Action::NewProject, "list-add-symbolic", "Create Project", sel!(createProject:), ns_string!("n")),
+                (Action::OpenProject, "folder-open-symbolic", "Open Project", sel!(openProject:), ns_string!("o")),
             ].into_iter().enumerate() {
                 let icon = bundled_symbol(symbol, title);
                 let button = unsafe {
-                    NSButton::buttonWithImage_target_action(&icon, Some(self), Some(action), mtm)
+                    NSButton::buttonWithImage_target_action(&icon, Some(self), Some(selector), mtm)
                 };
                 let title = NSString::from_str(title);
                 button.setToolTip(Some(&title));
@@ -180,6 +183,9 @@ define_class!(
                 ), NSSize::new(MENU_SIZE, MENU_SIZE)));
                 button.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin);
                 content.addSubview(&button);
+                if requested_dialog == Some(command) {
+                    initial_button = Some(button);
+                }
             }
 
             let search = NSSearchField::initWithFrame(NSSearchField::alloc(mtm), NSRect::new(
@@ -256,6 +262,12 @@ define_class!(
             self.reload_projects();
 
             app.activate();
+            if let Some(button) = initial_button {
+                let click = block2::RcBlock::new(move || unsafe { button.performClick(None) });
+                unsafe {
+                    objc2_foundation::NSOperationQueue::mainQueue().addOperationWithBlock(&click)
+                };
+            }
         }
     }
 

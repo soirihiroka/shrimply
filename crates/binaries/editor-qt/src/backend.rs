@@ -570,12 +570,24 @@ impl qobject::EditorBackend {
 
     fn project_host_action(action: ProjectAction) -> Option<fn(Pin<&mut Self>)> {
         Some(match action {
+            ProjectAction::NewProject => {
+                |backend| backend.launch_project_dialog(ProjectAction::NewProject)
+            }
+            ProjectAction::OpenProject => {
+                |backend| backend.launch_project_dialog(ProjectAction::OpenProject)
+            }
             ProjectAction::SaveAs => Self::show_save_as_dialog,
             ProjectAction::Preferences => Self::project_preferences_requested,
             ProjectAction::RestartService => Self::restart_local_service,
             ProjectAction::About => Self::project_about_requested,
             _ => return None,
         })
+    }
+
+    fn launch_project_dialog(self: Pin<&mut Self>, action: ProjectAction) {
+        if let Err(error) = shrimply_cross_ui_core::launcher::launch_project_dialog(action) {
+            self.emit_error(action.label(), &error);
+        }
     }
 
     fn run_project_menu(self: Pin<&mut Self>, action: ProjectAction) {

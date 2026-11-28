@@ -5,6 +5,7 @@ use shrimply_components_gtk::tr;
 use shrimply_components_gtk::ui::{
     SingleLineTextInput, adaptive_menu, control_row, dropdown, menu_action,
 };
+use shrimply_cross_ui_core::editor::project_menu::Action;
 use shrimply_cross_ui_core::launcher::{self, Launcher, ProjectLocation};
 use std::cell::RefCell;
 use std::path::Path;
@@ -467,6 +468,11 @@ fn build_ui(app: &adw::Application) {
         window.add_action(&action);
     }
     window.present();
+    match launcher::requested_project_dialog() {
+        Some(Action::NewProject) => show_create_project(&window, app),
+        Some(Action::OpenProject) => show_open_project(&window, app),
+        _ => {}
+    }
 }
 
 fn project_row(

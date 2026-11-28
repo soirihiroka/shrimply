@@ -972,6 +972,7 @@ pub(super) fn operation(request: &Value) -> Result<&str, String> {
 
 fn menu_effect(action: Action) -> Option<&'static str> {
     Some(match action {
+        Action::NewProject | Action::OpenProject => action.id(),
         Action::Save => "flush",
         Action::Preferences => "show_preferences",
         Action::Import => "pick_media",

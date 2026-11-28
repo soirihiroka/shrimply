@@ -77,6 +77,9 @@ pub fn install(editor: &Editor) {
     );
 
     let file = submenu(&main, "File", mtm);
+    command(&file, editor, Action::NewProject, "n");
+    command(&file, editor, Action::OpenProject, "o");
+    file.addItem(&NSMenuItem::separatorItem(mtm));
     command(&file, editor, Action::Import, "i");
     command(&file, editor, Action::Save, "s");
     let save_as = command(&file, editor, Action::SaveAs, "s");

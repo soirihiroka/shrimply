@@ -7,7 +7,6 @@ use shrimply_cross_ui_core::editor::{
     EditorSession,
     project_menu::{self, Action, Entry},
 };
-use std::process::Command;
 use std::rc::Rc;
 
 pub(crate) fn add(
@@ -91,14 +90,8 @@ type HostAction = fn(&adw::ApplicationWindow, &adw::ToastOverlay, &Rc<EditorSess
 
 fn host_action(action: Action) -> Option<HostAction> {
     Some(match action {
-        Action::NewProject => |window, _, _| {
-            if let Err(error) =
-                std::env::current_exe().and_then(|executable| Command::new(executable).spawn())
-            {
-                show_error_dialog(window, "Could not create project", &error.to_string());
-            }
-        },
-        Action::OpenProject => |window, _, _| show_open_project_dialog(window),
+        Action::NewProject => |window, _, _| launch_project_dialog(window, Action::NewProject),
+        Action::OpenProject => |window, _, _| launch_project_dialog(window, Action::OpenProject),
         Action::SaveAs => show_save_as_dialog,
         Action::Shortcuts => |window, _, _| show_shortcuts_dialog(window),
         Action::Preferences => |window, _, session| {
@@ -224,21 +217,10 @@ fn show_shortcuts_dialog(window: &adw::ApplicationWindow) {
     shortcuts.present(Some(window));
 }
 
-fn show_open_project_dialog(window: &adw::ApplicationWindow) {
-    let window = window.clone();
-    shrimply_components_gtk::project_open::open_project(&window.clone(), move |result| {
-        let path = match result {
-            Ok(Some(path)) => path,
-            Ok(None) => return,
-            Err(error) => {
-                show_error_dialog(&window, "Could not open project", &error);
-                return;
-            }
-        };
-        if let Err(error) = shrimply_cross_ui_core::launcher::launch_editor(&path) {
-            show_error_dialog(&window, "Could not open project", &error);
-        }
-    });
+fn launch_project_dialog(window: &adw::ApplicationWindow, action: Action) {
+    if let Err(error) = shrimply_cross_ui_core::launcher::launch_project_dialog(action) {
+        show_error_dialog(window, action.label(), &error);
+    }
 }
 
 fn show_save_as_dialog(

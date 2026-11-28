@@ -37,6 +37,10 @@ pub mod qobject {
         fn version(self: &LauncherBackend) -> QString;
 
         #[qinvokable]
+        #[cxx_name = "requestedProjectDialog"]
+        fn requested_project_dialog(self: &LauncherBackend) -> QString;
+
+        #[qinvokable]
         #[cxx_name = "selectSource"]
         fn select_source(self: Pin<&mut LauncherBackend>, source: &QString);
 
@@ -130,6 +134,10 @@ impl qobject::LauncherBackend {
 
     pub fn version(&self) -> QString {
         QString::from(launcher::version().as_str())
+    }
+
+    pub fn requested_project_dialog(&self) -> QString {
+        QString::from(launcher::requested_project_dialog().map_or("", |action| action.id()))
     }
 
     pub fn select_source(mut self: Pin<&mut Self>, source: &QString) {

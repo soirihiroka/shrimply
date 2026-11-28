@@ -24,6 +24,13 @@ ApplicationWindow {
         id: backend
     }
 
+    Component.onCompleted: Qt.callLater(function() {
+        switch (backend.requestedProjectDialog()) {
+        case "new-project": createDialog.open(); break
+        case "open-project": backend.chooseProject(); break
+        }
+    })
+
     Connections {
         target: backend
 

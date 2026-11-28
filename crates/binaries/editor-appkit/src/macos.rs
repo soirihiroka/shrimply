@@ -418,6 +418,8 @@ impl Editor {
     ) -> Option<fn(&Self)> {
         use shrimply_cross_ui_core::editor::project_menu::Action;
         Some(match action {
+            Action::NewProject => |editor| editor.launch_project_dialog(Action::NewProject),
+            Action::OpenProject => |editor| editor.launch_project_dialog(Action::OpenProject),
             Action::Import => Self::import_media,
             Action::SaveAs => Self::save_project_as,
             Action::Preferences => Self::show_settings,
@@ -444,6 +446,12 @@ impl Editor {
             Action::About => |editor| about::show(editor.mtm()),
             _ => return None,
         })
+    }
+
+    fn launch_project_dialog(&self, action: shrimply_cross_ui_core::editor::project_menu::Action) {
+        if let Err(error) = shrimply_cross_ui_core::launcher::launch_project_dialog(action) {
+            error_alert::show(self.mtm(), &error);
+        }
     }
 
     fn import_media(&self) {
