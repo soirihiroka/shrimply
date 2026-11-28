@@ -46,7 +46,7 @@ impl Creation {
         let name = unsafe { CStr::from_ptr(name) }
             .to_str()
             .expect("Swift project name is Unicode");
-        let result = (|| {
+        let result = (|| -> Result<Request, String> {
             let (canvas_size, fps) = project_settings_from_values(width, height, frame_rate)?;
             let server = if location == 0 {
                 None
