@@ -37,6 +37,14 @@ use std::ffi::c_void;
 
 const SIDEBAR_INSET: f64 = 4.0;
 const SIDEBAR_FRACTION: f64 = 0.22;
+
+fn settings_toolbar_items() -> Retained<NSArray<NSString>> {
+    NSArray::from_slice(&[
+        unsafe { NSToolbarSidebarTrackingSeparatorItemIdentifier },
+        ns_string!("SettingsPage"),
+    ])
+}
+
 type FormParts = NSArray<AnyObject>;
 
 unsafe extern "C" {
@@ -166,28 +174,25 @@ define_class!(
 
     unsafe impl NSToolbarDelegate for SettingsWindow {
         #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
-        fn toolbar_items(&self, toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
-            self.allowed_toolbar_items(toolbar)
+        fn toolbar_items(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
+            settings_toolbar_items()
         }
 
         #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
         fn allowed_toolbar_items(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
-            NSArray::from_slice(&[
-                unsafe { NSToolbarSidebarTrackingSeparatorItemIdentifier },
-                ns_string!("SettingsPage"),
-            ])
+            settings_toolbar_items()
         }
 
         #[unsafe(method_id(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
         fn toolbar_item(&self, _toolbar: &NSToolbar, identifier: &NSString, _inserting: bool) -> Option<Retained<NSToolbarItem>> {
-            let layout = self.ivars().layout.get()?;
-            if identifier != ns_string!("SettingsPage") {
-                return None;
-            }
-            let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), identifier);
-            item.setView(Some(&layout.compact));
-            item.setHidden(!layout.sidebar.isCollapsed());
-            Some(item)
+            self.ivars().layout.get()
+                .filter(|_| identifier == ns_string!("SettingsPage"))
+                .map(|layout| {
+                    let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), identifier);
+                    item.setView(Some(&layout.compact));
+                    item.setHidden(!layout.sidebar.isCollapsed());
+                    item
+                })
         }
     }
 
