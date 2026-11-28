@@ -164,39 +164,38 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_publish
     else {
         return;
     };
-    let _ = raw
-        .with_env(|env| -> jni::errors::Result<()> {
-            let (Some(y), Some(u), Some(v)) = (
-                direct_buffer_slice(env, &y_plane),
-                direct_buffer_slice(env, &u_plane),
-                direct_buffer_slice(env, &v_plane),
-            ) else {
-                return Ok(());
-            };
-            use shrimply_video_recording::live_preview::{Yuv420Frame, Yuv420Plane};
-            shrimply_video_recording::live_preview::publish_yuv420(Yuv420Frame {
-                width,
-                height,
-                display_width,
-                display_height,
-                rotation_degrees,
-                y: Yuv420Plane {
-                    bytes: y,
-                    row_stride: y_stride,
-                    pixel_stride: 1,
-                },
-                u: Yuv420Plane {
-                    bytes: u,
-                    row_stride: u_stride,
-                    pixel_stride: u_pixel_stride,
-                },
-                v: Yuv420Plane {
-                    bytes: v,
-                    row_stride: v_stride,
-                    pixel_stride: v_pixel_stride,
-                },
-            });
-            Ok(())
-        })
-        .resolve::<ThrowRuntimeExAndDefault>();
+    raw.with_env(|env| -> jni::errors::Result<()> {
+        let (Some(y), Some(u), Some(v)) = (
+            direct_buffer_slice(env, &y_plane),
+            direct_buffer_slice(env, &u_plane),
+            direct_buffer_slice(env, &v_plane),
+        ) else {
+            return Ok(());
+        };
+        use shrimply_video_recording::live_preview::{Yuv420Frame, Yuv420Plane};
+        shrimply_video_recording::live_preview::publish_yuv420(Yuv420Frame {
+            width,
+            height,
+            display_width,
+            display_height,
+            rotation_degrees,
+            y: Yuv420Plane {
+                bytes: y,
+                row_stride: y_stride,
+                pixel_stride: 1,
+            },
+            u: Yuv420Plane {
+                bytes: u,
+                row_stride: u_stride,
+                pixel_stride: u_pixel_stride,
+            },
+            v: Yuv420Plane {
+                bytes: v,
+                row_stride: v_stride,
+                pixel_stride: v_pixel_stride,
+            },
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
 }
