@@ -4,6 +4,7 @@ use gtk::{gio, glib};
 use shrimply_components_gtk::tr;
 use shrimply_components_gtk::ui::I18nAlertDialogExt;
 use shrimply_components_gtk::ui::I18nWidgetExt;
+use shrimply_project_service::ProjectClient;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -276,7 +277,10 @@ pub fn page(preferences: store::SharedPreferences) -> adw::PreferencesPage {
     add_server.connect_activated(move |button| {
         show_server_editor(button, ServerPurpose::Compute, None, {
             let servers = add_list.clone();
-            move |url| add_server_url(&servers, url)
+            move |url| {
+                add_server_url(&servers, url);
+                Ok(())
+            }
         });
     });
     rebuild_server_rows(&server_list);
@@ -339,7 +343,7 @@ pub(crate) fn project_server_group(preferences: store::SharedPreferences) -> adw
         let rows = rows.clone();
         let preferences = preferences.clone();
         show_server_editor(button, ServerPurpose::Project, None, move |url| {
-            update_project_server(&preferences, &rows, None, Some(&url));
+            update_project_server(&preferences, &rows, None, Some(&url))
         });
     });
     group
@@ -374,11 +378,24 @@ fn rebuild_project_servers(preferences: &store::SharedPreferences, endpoints: &S
                         ServerPurpose::Project,
                         Some(&edit_url),
                         move |url| {
-                            update_project_server(&preferences, &rows, Some(&previous), Some(&url));
+                            update_project_server(&preferences, &rows, Some(&previous), Some(&url))
                         },
                     );
                 },
-                move || update_project_server(&delete_preferences, &delete_rows, Some(&url), None),
+                move || {
+                    if let Err(error) =
+                        update_project_server(&delete_preferences, &delete_rows, Some(&url), None)
+                        && let Some(group) = delete_rows.group.upgrade()
+                    {
+                        let dialog = adw::AlertDialog::new(
+                            Some(tr!("Could not save server").as_ref()),
+                            Some(&error),
+                        );
+                        dialog.add_responses_i18n(&[("close", "Close")]);
+                        dialog.set_close_response("close");
+                        dialog.present(Some(&group));
+                    }
+                },
             ));
             group.add(&row);
             rows.push(row.downgrade());
@@ -391,21 +408,10 @@ fn update_project_server(
     rows: &ServerRows,
     previous: Option<&str>,
     url: Option<&str>,
-) {
-    match shrimply_project_service::update_server(preferences, previous, url) {
-        Ok(()) => rebuild_project_servers(preferences, rows),
-        Err(error) => {
-            if let Some(group) = rows.group.upgrade() {
-                let dialog = adw::AlertDialog::new(
-                    Some(tr!("Could not save server").as_ref()),
-                    Some(&error),
-                );
-                dialog.add_responses_i18n(&[("close", "Close")]);
-                dialog.set_close_response("close");
-                dialog.present(Some(&group));
-            }
-        }
-    }
+) -> Result<(), String> {
+    shrimply_project_service::update_server(preferences, previous, url)?;
+    rebuild_project_servers(preferences, rows);
+    Ok(())
 }
 
 fn rebuild_server_rows(servers: &ServerList) {
@@ -460,6 +466,7 @@ fn rebuild_server_rows(servers: &ServerList) {
                         Some(&old_url),
                         move |url| {
                             edit_server_url(&servers, &edited_url, url);
+                            Ok(())
                         },
                     );
                 },
@@ -547,18 +554,19 @@ fn show_server_editor(
     parent: &impl IsA<gtk::Widget>,
     purpose: ServerPurpose,
     initial_url: Option<&str>,
-    on_confirm: impl Fn(String) + 'static,
+    on_confirm: impl Fn(String) -> Result<(), String> + 'static,
 ) {
     let (title, confirm_label) = if initial_url.is_some() {
         ("Edit Server", "Save")
     } else {
         ("Add Server", "Add Server")
     };
+    let project = matches!(purpose, ServerPurpose::Project);
     let url = adw::EntryRow::builder()
         .title(tr!("Server URL").as_ref())
         .text(initial_url.unwrap_or_default())
         .input_purpose(gtk::InputPurpose::Url)
-        .activates_default(true)
+        .activates_default(!project)
         .build();
     let warning = gtk::Image::from_icon_name("dialog-warning-symbolic");
     warning.add_css_class("warning");
@@ -579,29 +587,92 @@ fn show_server_editor(
     status.add_css_class("dim-label");
     let group = adw::PreferencesGroup::new();
     group.add(&url);
-    let login = matches!(purpose, ServerPurpose::Project).then(|| {
+    if project {
         let username = adw::EntryRow::builder()
             .title(tr!("Username").as_ref())
             .build();
         let password = adw::PasswordEntryRow::builder()
             .title(tr!("Password").as_ref())
-            .activates_default(true)
+            .build();
+        let submit = adw::ButtonRow::builder()
+            .title(tr!("Sign In").as_ref())
             .build();
         group.add(&username);
         group.add(&password);
-        (username, password)
-    });
+        group.add(&submit);
+        group.add(&status);
+        let dialog = adw::AlertDialog::builder()
+            .heading(tr!("Sign In to Project Server").as_ref())
+            .extra_child(&group)
+            .build();
+        dialog.add_responses_i18n(&[("cancel", "Cancel")]);
+        dialog.set_close_response("cancel");
+        let dialog_ref = dialog.downgrade();
+        let on_confirm = Rc::new(on_confirm);
+        submit.connect_activated(move |submit| {
+            let Some(dialog) = dialog_ref.upgrade() else {
+                return;
+            };
+            let address = url.text().to_string();
+            let user = username.text().to_string();
+            let secret = password.text().to_string();
+            let submit = submit.clone();
+            let password = password.clone();
+            let status = status.clone();
+            let spinner = spinner.clone();
+            let on_confirm = on_confirm.clone();
+            let fields = [
+                url.clone().upcast::<gtk::Widget>(),
+                username.clone().upcast(),
+                password.clone().upcast(),
+                submit.upcast(),
+            ];
+            for control in &fields {
+                control.set_sensitive(false);
+            }
+            dialog.set_can_close(false);
+            dialog.set_response_enabled("cancel", false);
+            status.remove_css_class("error");
+            status.set_text(tr!("Signing In…").as_ref());
+            spinner.set_visible(true);
+            spinner.start();
+            let (sender, receiver) = async_channel::bounded(1);
+            thread::spawn(move || {
+                let _ = sender.send_blocking(ProjectClient::sign_in(&address, &user, &secret));
+            });
+            glib::spawn_future_local(async move {
+                let result = receiver
+                    .recv()
+                    .await
+                    .unwrap_or_else(|_| Err("Sign-in stopped unexpectedly".into()));
+                spinner.stop();
+                spinner.set_visible(false);
+                match result.and_then(|server| on_confirm(server)) {
+                    Ok(()) => {
+                        password.set_text("");
+                        dialog.force_close();
+                    }
+                    Err(error) => {
+                        status.add_css_class("error");
+                        status.set_text(&error);
+                        for control in &fields {
+                            control.set_sensitive(true);
+                        }
+                        dialog.set_response_enabled("cancel", true);
+                        dialog.set_can_close(true);
+                    }
+                }
+            });
+        });
+        dialog.present(Some(parent.upcast_ref::<gtk::Widget>()));
+        return;
+    }
     group.add(&status);
 
     let dialog = adw::AlertDialog::builder()
         .heading(tr!(title).as_ref())
         .extra_child(&group)
         .build();
-    let confirm_label = if login.is_some() {
-        "Sign In"
-    } else {
-        confirm_label
-    };
     dialog.add_responses_i18n(&[("cancel", "Cancel"), ("save", confirm_label)]);
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("save"));
@@ -617,7 +688,6 @@ fn show_server_editor(
         let status = status.clone();
         let revision = revision.clone();
         let selected_url = selected_url.clone();
-        let login = login.clone();
         Rc::new(move || {
             let current_revision = revision.get().wrapping_add(1);
             revision.set(current_revision);
@@ -635,11 +705,7 @@ fn show_server_editor(
                 status.set_text(tr!("").as_ref());
                 return;
             }
-            let normalize = match purpose {
-                ServerPurpose::Compute => store::normalize_server_url,
-                ServerPurpose::Project => store::normalize_project_server_url,
-            };
-            let normalized = match normalize(&value) {
+            let normalized = match store::normalize_server_url(&value) {
                 Ok(url) => url,
                 Err(error) => {
                     status.set_text(error);
@@ -652,14 +718,6 @@ fn show_server_editor(
                 }
             };
             selected_url.replace(Some(normalized.clone()));
-            if let Some((username, password)) = &login {
-                dialog.set_response_enabled(
-                    "save",
-                    !username.text().trim().is_empty() && !password.text().is_empty(),
-                );
-                status.set_text("");
-                return;
-            }
             dialog.set_response_enabled("save", true);
             status.set_text(tr!("Checking…").as_ref());
             spinner.set_visible(true);
@@ -677,65 +735,17 @@ fn show_server_editor(
     };
     let changed_validate = validate.clone();
     let url_handler = url.connect_changed(move |_| changed_validate());
-    let login_handlers = login.as_ref().map(|(username, password)| {
-        let username_validate = validate.clone();
-        let username_handler = username.connect_changed(move |_| username_validate());
-        let password_validate = validate.clone();
-        let password_handler = password.connect_changed(move |_| password_validate());
-        (username_handler, password_handler)
-    });
     validate();
 
-    let weak_parent = parent.upcast_ref::<gtk::Widget>().downgrade();
     dialog.choose(
         Some(parent.upcast_ref::<gtk::Widget>()),
         None::<&gio::Cancellable>,
         move |answer| {
             url.disconnect(url_handler);
-            let credentials = login.zip(login_handlers).map(
-                |((username, password), (user_handler, password_handler))| {
-                    username.disconnect(user_handler);
-                    password.disconnect(password_handler);
-                    let credentials = (username.text().to_string(), password.text().to_string());
-                    password.set_text("");
-                    credentials
-                },
-            );
             if answer == "save"
                 && let Some(url) = selected_url.borrow().clone()
             {
-                if let Some((username, password)) = credentials {
-                    let server = url.clone();
-                    let (sender, receiver) = async_channel::bounded(1);
-                    thread::spawn(move || {
-                        let _ =
-                            sender.send_blocking(shrimply_project_service::ProjectClient::sign_in(
-                                &server, &username, &password,
-                            ));
-                    });
-                    glib::spawn_future_local(async move {
-                        match receiver.recv().await {
-                            Ok(Ok(())) => on_confirm(url),
-                            failure => {
-                                if let Some(parent) = weak_parent.upgrade() {
-                                    let error = failure
-                                        .ok()
-                                        .and_then(Result::err)
-                                        .unwrap_or_else(|| "Sign-in stopped unexpectedly".into());
-                                    let dialog = adw::AlertDialog::new(
-                                        Some(tr!("Could not sign in").as_ref()),
-                                        Some(&error),
-                                    );
-                                    dialog.add_responses_i18n(&[("close", "Close")]);
-                                    dialog.set_close_response("close");
-                                    dialog.present(Some(&parent));
-                                }
-                            }
-                        }
-                    });
-                } else {
-                    on_confirm(url);
-                }
+                on_confirm(url).expect("compute server callback saves a validated URL");
             }
         },
     );

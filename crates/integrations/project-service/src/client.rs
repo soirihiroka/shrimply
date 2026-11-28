@@ -1,7 +1,9 @@
 use std::{
+    error::Error as _,
     fmt,
     fs::File,
     io::{self, Read, Seek, SeekFrom},
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -25,6 +27,8 @@ use shrimply_project_protocol::{
     ProjectVersionReceipt, PublishRequest, ServerVersion, SignIn, UPLOAD_CHUNK_BYTES,
     UploadReceipt, valid_digest,
 };
+
+const DEFAULT_HTTP_PORT: u16 = 8788;
 
 #[derive(Debug)]
 pub enum RequestError {
@@ -77,12 +81,40 @@ impl ProjectClient {
         })
     }
 
-    pub fn sign_in(base: &str, username: &str, password: &str) -> Result<(), String> {
+    pub fn sign_in(address: &str, username: &str, password: &str) -> Result<String, String> {
         use std::io::Write as _;
         if username.trim().is_empty() || username.contains(':') || password.is_empty() {
             return Err("Enter a username without a colon and a password".into());
         }
-        let client = Self::new(base)?;
+        let (base, fallback) = Self::sign_in_endpoints(address)?;
+        let client = Self::from_url(base)?;
+        let client = match fallback.map(|base| (base, client.version())) {
+            None | Some((_, Ok(_))) => client,
+            Some((base, Err(RequestError::Transport(error))))
+                if error.is_connect()
+                    && std::iter::successors(error.source(), |cause| cause.source()).any(
+                        |cause| {
+                            cause.downcast_ref::<io::Error>().is_some_and(|error| {
+                                matches!(
+                                    error.kind(),
+                                    io::ErrorKind::ConnectionRefused
+                                        | io::ErrorKind::HostUnreachable
+                                        | io::ErrorKind::NetworkUnreachable
+                                )
+                            })
+                        },
+                    ) =>
+            {
+                let http = Self::from_url(base)?;
+                http.version().map_err(|error| format!("Could not reach the project server on HTTP port {DEFAULT_HTTP_PORT}: {error}"))?;
+                http
+            }
+            Some((_, Err(error))) => {
+                return Err(format!(
+                    "Could not connect to the project server over HTTPS: {error}"
+                ));
+            }
+        };
         let mut url = client.api_url();
         url.path_segments_mut()
             .expect("project server URL has a path")
@@ -112,7 +144,7 @@ impl ProjectClient {
         staged
             .persist(path)
             .map_err(|error| error.error.to_string())?;
-        Ok(())
+        Ok(client.base.as_str().trim_end_matches('/').to_owned())
     }
 
     pub(crate) fn forget(base: &str) -> Result<(), String> {
@@ -124,6 +156,34 @@ impl ProjectClient {
     }
 
     pub fn new(base: &str) -> Result<Self, String> {
+        Self::from_url(Self::parse_base(base)?)
+    }
+
+    pub fn validate_sign_in_address(address: &str) -> Result<(), String> {
+        Self::sign_in_endpoints(address).map(|_| ())
+    }
+
+    fn sign_in_endpoints(address: &str) -> Result<(Url, Option<Url>), String> {
+        let address = address.trim();
+        let ip = address
+            .strip_prefix('[')
+            .and_then(|address| address.strip_suffix(']'))
+            .unwrap_or(address)
+            .parse::<IpAddr>();
+        if let Ok(ip) = ip {
+            return Ok((
+                Self::parse_base(&format!("https://{}", SocketAddr::new(ip, 443)))?,
+                Some(Self::parse_base(&format!(
+                    "http://{}",
+                    SocketAddr::new(ip, DEFAULT_HTTP_PORT)
+                ))?),
+            ));
+        }
+        let url = shrimply_preferences_core::normalize_project_server_url(address)?;
+        Ok((Self::parse_base(&url)?, None))
+    }
+
+    fn parse_base(base: &str) -> Result<Url, String> {
         let base = Url::parse(base).map_err(|error| error.to_string())?;
         if !matches!(base.scheme(), "http" | "https")
             || base.host().is_none()
@@ -134,6 +194,10 @@ impl ProjectClient {
         {
             return Err("project server URL must be a plain HTTP or HTTPS base URL".into());
         }
+        Ok(base)
+    }
+
+    fn from_url(base: Url) -> Result<Self, String> {
         let client = Client::builder()
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())

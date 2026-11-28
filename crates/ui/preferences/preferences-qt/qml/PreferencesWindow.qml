@@ -55,10 +55,14 @@ ApplicationWindow {
         requestActivate()
     }
 
-    function send(command) {
+    function send(command, onError) {
         const next = backend.applySettings(JSON.stringify(command))
         const result = JSON.parse(next)
         if (result.error) {
+            if (onError) {
+                onError(result.error)
+                return
+            }
             notice.heading = backend.translate("Settings")
             notice.message = result.error
             notice.dismiss = null
@@ -91,7 +95,7 @@ ApplicationWindow {
         else
             settingsClosed()
     }
-    Shortcut { sequence: StandardKey.Cancel; onActivated: root.close() }
+    Shortcut { sequence: StandardKey.Cancel; enabled: !editor.visible && !notice.visible; onActivated: root.close() }
     Timer { interval: 400; repeat: true; running: root.visible || root.finishWhenIdle; onTriggered: root.refresh() }
 
     RowLayout {
@@ -243,7 +247,11 @@ ApplicationWindow {
     Dialog {
         id: editor
         property var settings: ({})
+        property bool submitting: false
+        property string signInError: ""
+        readonly property bool projectSignIn: settings.command?.action === "project_server_sign_in"
         modal: true
+        closePolicy: submitting ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
         anchors.centerIn: parent
         width: Math.min(root.width - 32, 420)
         title: settings.title || ""
@@ -254,30 +262,70 @@ ApplicationWindow {
                 TextField {
                     required property var modelData
                     Layout.fillWidth: true
+                    enabled: !editor.submitting
                     placeholderText: modelData.label || ""
                     text: modelData.value || ""
                     echoMode: modelData.keyboard === "password" ? TextInput.Password : TextInput.Normal
                     Accessible.name: modelData.label || editor.title
                 }
             }
+            BusyIndicator { visible: editor.submitting; running: visible }
+            Label {
+                visible: text.length > 0
+                Layout.fillWidth: true
+                text: editor.signInError
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+            }
         }
         footer: DialogButtonBox {
             Button {
                 text: editor.settings.cancel_label || ""
+                enabled: !editor.submitting
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
             }
             Button {
                 text: editor.settings.confirm_label || ""
-                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+                enabled: !editor.submitting
+                DialogButtonBox.buttonRole: editor.projectSignIn ? DialogButtonBox.ActionRole : DialogButtonBox.AcceptRole
+                onClicked: if (editor.projectSignIn) editor.submit()
             }
         }
-        onAccepted: {
+        function submit() {
             const values = []
             for (let index = 0; index < inputs.count; ++index)
                 values.push(inputs.itemAt(index).text)
-            root.send(Object.assign({}, settings.command, {values: values}))
+            const command = Object.assign({}, settings.command, {values: values})
+            if (projectSignIn) {
+                submitting = true
+                signInError = ""
+                root.send(command, error => {
+                    submitting = false
+                    signInError = error
+                })
+            } else {
+                root.send(command)
+            }
         }
-        onClosed: settings = ({})
+        Connections {
+            target: root
+            function onDocumentChanged() {
+                const status = root.document.project_server_sign_in
+                if (!editor.submitting || !status || status.pending)
+                    return
+                editor.submitting = false
+                if (status.error)
+                    editor.signInError = status.error
+                else
+                    editor.accept()
+            }
+        }
+        onAccepted: if (!projectSignIn) submit()
+        onClosed: {
+            settings = ({})
+            submitting = false
+            signInError = ""
+        }
     }
 
     Dialog {

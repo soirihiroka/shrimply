@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -231,7 +232,19 @@ open class SettingsActivity : ComponentActivity() {
         val controls: @Composable (List<JSONObject>) -> Unit = { entries ->
             entries.forEach { control -> key(control.getString("id")) {
                 InspectorControl(timeline, control, enabled, send,
-                    { error("Preference file controls require a native picker command") }, settings = true)
+                    { error("Preference file controls require a native picker command") }, settings = true,
+                    submitEditor = { command ->
+                        if (command.optString("action") != "project_server_sign_in") send(command)
+                        else {
+                            val initial = model.settings.request(command).getJSONObject("project_server_sign_in")
+                            val result = if (initial.getBoolean("pending")) {
+                                model.settings.snapshot.first {
+                                    it?.getJSONObject("project_server_sign_in")?.getBoolean("pending") == false
+                                }!!.getJSONObject("project_server_sign_in")
+                            } else initial
+                            if (!result.isNull("error")) error(result.getString("error"))
+                        }
+                    })
             } }
         }
         Surface(Modifier.fillMaxSize(), color = background) {

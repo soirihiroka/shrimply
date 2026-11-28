@@ -164,7 +164,7 @@ private fun InspectorItemHeader(item: JSONObject, enabled: Boolean, send: (JSONO
 }
 
 @Composable
-internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit, selectFile: (JSONObject) -> Unit, settings: Boolean = false) {
+internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit, selectFile: (JSONObject) -> Unit, settings: Boolean = false, submitEditor: (suspend (JSONObject) -> Unit)? = null) {
     val title = control.getString("label")
     val label = if (control.optBoolean("wide")) "" else title
     val summary = control.getString("subtitle")
@@ -194,7 +194,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
                     "group" -> {
                         val children: @Composable ColumnScope.() -> Unit = {
                             control.getJSONArray("controls").objects().forEach { child ->
-                                key(child.getString("id")) { InspectorControl(timeline, child, active, send, selectFile, settings) }
+                                key(child.getString("id")) { InspectorControl(timeline, child, active, send, selectFile, settings, submitEditor) }
                             }
                         }
                         if (settings) SettingsGroup(label, content = children)
@@ -344,7 +344,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
             }
         }
     }
-    editor?.let { description -> InspectorEdit(description, { editor = null }, send) }
+    editor?.let { description -> InspectorEdit(description, { editor = null }, submitEditor ?: { send(it) }) }
     confirmation?.let { action ->
         val dialog = action.getJSONObject("confirmation")
         AlertDialog(onDismissRequest = { confirmation = null },
@@ -521,10 +521,13 @@ private fun InspectorImage(control: JSONObject) {
 }
 
 @Composable
-private fun InspectorEdit(editor: JSONObject, dismiss: () -> Unit, send: (JSONObject) -> Unit) {
+private fun InspectorEdit(editor: JSONObject, dismiss: () -> Unit, submit: suspend (JSONObject) -> Unit) {
     val fields = editor.getJSONArray("fields").objects()
     val values = remember(editor) { fields.map { mutableStateOf(it.getString("value")) } }
-    AlertDialog(modifier = Modifier.imePadding(), onDismissRequest = dismiss, title = { Text(editor.getString("title")) }, text = {
+    val scope = rememberCoroutineScope()
+    var busy by remember(editor) { mutableStateOf(false) }
+    var failure by remember(editor) { mutableStateOf<String?>(null) }
+    AlertDialog(modifier = Modifier.imePadding(), onDismissRequest = { if (!busy) dismiss() }, title = { Text(editor.getString("title")) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             fields.forEachIndexed { index, field ->
                 val choices = field.optJSONArray("choices")
@@ -539,7 +542,7 @@ private fun InspectorEdit(editor: JSONObject, dismiss: () -> Unit, send: (JSONOb
                         "password" -> KeyboardType.Password
                         else -> KeyboardType.Text
                     }
-                    OutlinedTextField(value = values[index].value, onValueChange = { values[index].value = it },
+                    OutlinedTextField(value = values[index].value, onValueChange = { values[index].value = it }, enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
                         label = if (!field.isNull("label") && field.getString("label").isNotEmpty()) { { Text(field.getString("label")) } } else null,
                         singleLine = !field.getBoolean("multiline"),
@@ -547,9 +550,24 @@ private fun InspectorEdit(editor: JSONObject, dismiss: () -> Unit, send: (JSONOb
                         keyboardOptions = KeyboardOptions(keyboardType = keyboard))
                 }
             }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
-    }, confirmButton = { TextButton(onClick = {
+    }, confirmButton = { TextButton(enabled = !busy, onClick = {
         val payload = JSONObject(editor.getJSONObject("command").toString()).put("values", JSONArray(values.map { it.value }))
-        send(payload); dismiss()
-    }) { Text(editor.getString("confirm_label")) } }, dismissButton = { TextButton(onClick = dismiss) { Text(editor.getString("cancel_label")) } })
+        busy = true
+        failure = null
+        scope.launch {
+            try {
+                submit(payload)
+                dismiss()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failure = error.localizedMessage ?: tr("Could not sign in")
+            } finally {
+                busy = false
+            }
+        }
+    }) { Text(editor.getString("confirm_label")) } }, dismissButton = { TextButton(enabled = !busy, onClick = dismiss) { Text(editor.getString("cancel_label")) } })
 }

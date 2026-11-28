@@ -65,6 +65,25 @@ struct Layout {
     form: Retained<NSView>,
 }
 
+struct SignInSheet {
+    alert: Retained<NSAlert>,
+    entries: Vec<Retained<NSTextField>>,
+    command: Value,
+}
+
+impl SignInSheet {
+    fn set_pending(&self, pending: bool, message: &str) {
+        for button in self.alert.buttons().iter() {
+            button.setEnabled(!pending);
+        }
+        for entry in &self.entries {
+            entry.setEnabled(!pending);
+        }
+        self.alert.setInformativeText(&NSString::from_str(message));
+        self.alert.layout();
+    }
+}
+
 struct ServerList {
     table: Retained<NSTableView>,
     segments: Retained<NSSegmentedControl>,
@@ -128,6 +147,7 @@ pub struct PreferencesIvars {
     selected: Cell<usize>,
     displayed: RefCell<Value>,
     server_lists: RefCell<Vec<ServerList>>,
+    sign_in_sheet: RefCell<Option<SignInSheet>>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     on_close: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -264,6 +284,26 @@ define_class!(
             }
         }
 
+        #[unsafe(method(submitProjectServerSignIn:))]
+        fn submit_project_server_sign_in(&self, _sender: &NSButton) {
+            let command = {
+                let sheet = self.ivars().sign_in_sheet.borrow();
+                let Some(sheet) = sheet.as_ref() else { return };
+                sheet.alert.window().makeFirstResponder(None);
+                let command = editor_command(&sheet.command, &sheet.entries);
+                sheet.set_pending(true, &text("Signing In…"));
+                command
+            };
+            let result = self.ivars().settings.borrow_mut().apply(&self.ivars().store, &command);
+            match result {
+                Ok(document) => self.render(&document),
+                Err(error) => {
+                    if let Some(sheet) = self.ivars().sign_in_sheet.borrow().as_ref() {
+                        sheet.set_pending(false, &error);
+                    }
+                }
+            }
+        }
     }
 );
 
@@ -276,6 +316,7 @@ impl PreferencesWindow {
             selected: Cell::new(0),
             displayed: RefCell::new(Value::Null),
             server_lists: RefCell::new(Vec::new()),
+            sign_in_sheet: RefCell::new(None),
             timer: RefCell::new(None),
             on_close: RefCell::new(None),
         });
@@ -474,6 +515,28 @@ impl PreferencesWindow {
 
     fn render(&self, document: &Value) {
         let layout = self.ivars().layout.get().expect("settings layout");
+        let status = &document["project_server_sign_in"];
+        let finished_sheet = {
+            let mut sheet = self.ivars().sign_in_sheet.borrow_mut();
+            if status["pending"] == false
+                && let Some(active) = sheet.as_ref()
+                && !active.alert.buttons().objectAtIndex(0).isEnabled()
+            {
+                if let Some(error) = status["error"].as_str() {
+                    active.set_pending(false, error);
+                    None
+                } else {
+                    sheet.take()
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(sheet) = finished_sheet {
+            layout
+                .window
+                .endSheet_returnCode(&sheet.alert.window(), NSAlertFirstButtonReturn);
+        }
         let index = self.ivars().selected.get();
         let id = format!("preferences:{}", PreferencePage::ALL[index].id());
         let page = items(&document["controls"])
@@ -938,17 +1001,30 @@ impl PreferencesWindow {
             .collect();
         fields.setFrameSize(NSSize::new(340.0, fields.fittingSize().height));
         alert.setAccessoryView(Some(&fields));
-        alert.addButtonWithTitle(&NSString::from_str(string(&editor["confirm_label"])));
+        let confirm =
+            alert.addButtonWithTitle(&NSString::from_str(string(&editor["confirm_label"])));
         alert.addButtonWithTitle(&NSString::from_str(string(&editor["cancel_label"])));
-        if alert.runModal() == NSAlertFirstButtonReturn {
-            let mut command = editor["command"].clone();
-            command["values"] = json!(
-                entries
-                    .iter()
-                    .map(|input| input.stringValue().to_string())
-                    .collect::<Vec<_>>()
-            );
-            self.apply(&command);
+        let command = &editor["command"];
+        if command["action"] == "project_server_sign_in" {
+            self.ivars().sign_in_sheet.replace(Some(SignInSheet {
+                alert: alert.clone(),
+                entries,
+                command: command.clone(),
+            }));
+            let window = &self.ivars().layout.get().expect("settings layout").window;
+            let weak = Weak::new(self);
+            let completion = block2::RcBlock::new(move |_| {
+                if let Some(settings) = weak.load() {
+                    settings.ivars().sign_in_sheet.take();
+                }
+            });
+            alert.beginSheetModalForWindow_completionHandler(window, Some(&completion));
+            unsafe {
+                confirm.setTarget(Some(self));
+                confirm.setAction(Some(sel!(submitProjectServerSignIn:)));
+            }
+        } else if alert.runModal() == NSAlertFirstButtonReturn {
+            self.apply(&editor_command(command, &entries));
         }
     }
 
@@ -1029,6 +1105,17 @@ impl PreferencesWindow {
             self.apply(&dialog["command"]);
         }
     }
+}
+
+fn editor_command(command: &Value, entries: &[Retained<NSTextField>]) -> Value {
+    let mut command = command.clone();
+    command["values"] = json!(
+        entries
+            .iter()
+            .map(|input| input.stringValue().to_string())
+            .collect::<Vec<_>>()
+    );
+    command
 }
 
 fn items(value: &Value) -> &[Value] {

@@ -35,6 +35,9 @@ impl Settings {
                     .err();
             }
         }
+        document["project_server_sign_in"] = json!({
+            "pending": self.pending(), "error": self.error,
+        });
         let Some(servers) = document["controls"].as_array_mut().and_then(|pages| {
             pages
                 .iter_mut()
@@ -53,12 +56,6 @@ impl Settings {
                 "enabled":self.sign_in.is_none(),
                 "command":{"action":"project_server_remove","url":url}
             }));
-        }
-        if self.sign_in.is_some() {
-            rows.push(json!({"widget":"loading","label":text("Signing In…")}));
-        }
-        if let Some(error) = &self.error {
-            rows.push(json!({"widget":"text","label":text("Could not sign in"),"display":error}));
         }
         let mut group = json!({"widget":"group","label":text("Project Servers"),"controls":rows});
         shrimply_components_core::presentation::normalize_control(
@@ -93,13 +90,13 @@ impl Settings {
                     .filter(|values| values.len() == 3)
                     .ok_or("Enter the server URL, username, and password")?;
                 let field = |index: usize| values[index].as_str().unwrap_or_default();
-                let url = preferences::normalize_project_server_url(field(0))?;
+                let address = field(0).to_owned();
                 let username = field(1).to_owned();
                 let password = field(2).to_owned();
                 let (sender, receiver) = mpsc::channel();
                 std::thread::spawn(move || {
-                    let result =
-                        ProjectClient::sign_in(&url, &username, &password).map(|_| (previous, url));
+                    let result = ProjectClient::sign_in(&address, &username, &password)
+                        .map(|url| (previous, url));
                     let _ = sender.send(result);
                 });
                 self.sign_in = Some(receiver);

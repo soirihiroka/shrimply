@@ -176,8 +176,10 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
     if definition.name == "project_login" {
         let request: ProjectLoginRequest = serde_json::from_value(arguments)
             .map_err(|error| format!("invalid arguments: {error}"))?;
-        let server = shrimply_preferences_core::normalize_project_server_url(&request.server)?;
-        if !dry_run {
+        let server = if dry_run {
+            shrimply_project_service::ProjectClient::validate_sign_in_address(&request.server)?;
+            request.server.trim().to_owned()
+        } else {
             let password = match std::env::var("SHRIMPLY_PROJECT_SERVER_PASSWORD") {
                 Ok(password) => password,
                 Err(_) if !std::io::stdin().is_terminal() => {
@@ -194,14 +196,15 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
                     );
                 }
             };
-            shrimply_project_service::ProjectClient::sign_in(
-                &server,
+            let server = shrimply_project_service::ProjectClient::sign_in(
+                &request.server,
                 &request.username,
                 &password,
             )?;
             let preferences = shrimply_preferences_core::open_with_defaults();
             shrimply_project_service::update_server(&preferences, None, Some(&server))?;
-        }
+            server
+        };
         return Ok(json!({"success":true,"server":server,"dry_run":dry_run}));
     }
     if definition.name == "get_version" {
