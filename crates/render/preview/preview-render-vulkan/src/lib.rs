@@ -82,6 +82,10 @@ pub struct Compositor {
     used_morphs: HashSet<shrimply_preview_render_core::MorphCacheKey>,
     pub renderer: Renderer,
     sources: sources::Sources,
+    #[cfg(target_os = "android")]
+    live_native: Option<(u64, Buffer)>,
+    #[cfg(target_os = "android")]
+    used_live_native: bool,
     layered_sources: HashMap<(String, usize), Buffer>,
     used_layered_sources: HashSet<(String, usize)>,
     sam2_proxy: Option<Buffer>,
@@ -107,6 +111,10 @@ impl Compositor {
             used_morphs: HashSet::new(),
             renderer,
             sources: sources::Sources::default(),
+            #[cfg(target_os = "android")]
+            live_native: None,
+            #[cfg(target_os = "android")]
+            used_live_native: false,
             layered_sources: HashMap::new(),
             used_layered_sources: HashSet::new(),
             sam2_proxy: None,
@@ -146,6 +154,11 @@ impl Compositor {
         self.morphs.clear();
         self.renderer.clear_video_contexts();
         self.sources = sources::Sources::default();
+        #[cfg(target_os = "android")]
+        {
+            self.live_native = None;
+            self.used_live_native = false;
+        }
         self.layered_sources.clear();
         #[cfg(target_os = "linux")]
         {
@@ -317,6 +330,10 @@ impl Compositor {
         let direct_video = source_frame.is_some();
         let mut submissions = Vec::new();
         self.sources.begin_frame();
+        #[cfg(target_os = "android")]
+        {
+            self.used_live_native = false;
+        }
         self.used_morphs.clear();
         self.used_layered_sources.clear();
         #[cfg(target_os = "linux")]
@@ -347,6 +364,10 @@ impl Compositor {
         };
         self.morphs.retain(|key, _| self.used_morphs.contains(key));
         self.sources.retain_used();
+        #[cfg(target_os = "android")]
+        if !self.used_live_native {
+            self.live_native = None;
+        }
         self.layered_sources
             .retain(|key, _| self.used_layered_sources.contains(key));
         #[cfg(target_os = "linux")]
@@ -388,6 +409,37 @@ impl Compositor {
             }
             let buffer = match &layer.source {
                 Source::Image(image) => self.sources.image(&self.renderer, image)?,
+                Source::LivePreview(frame) => match &frame.pixels {
+                    shrimply_preview_render_core::LivePreviewPixels::Rgba(rgba) => {
+                        self.sources.live_rgba(&self.renderer, frame.serial, rgba)?
+                    }
+                    #[cfg(target_os = "android")]
+                    shrimply_preview_render_core::LivePreviewPixels::Native(native) => {
+                        self.used_live_native = true;
+                        if let Some((serial, buffer)) = &self.live_native
+                            && *serial == frame.serial
+                        {
+                            buffer.clone()
+                        } else {
+                            let image = native
+                                .clone()
+                                .downcast::<shrimply_visual_frame::android::AndroidImage>()
+                                .map_err(
+                                    |_| "Live preview frame is not an Android hardware image",
+                                )?;
+                            let (buffer, submission) = self
+                                .renderer
+                                .import_android_image(&image, (frame.width, frame.height))?;
+                            submissions.push(submission);
+                            self.live_native = Some((frame.serial, buffer.clone()));
+                            buffer
+                        }
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    shrimply_preview_render_core::LivePreviewPixels::Native(_) => {
+                        return Err("Unsupported native live preview frame on this platform".into());
+                    }
+                },
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
                 Source::Generated(frame) => {
                     let (buffer, submission) =
@@ -461,9 +513,18 @@ impl Compositor {
                 },
                 submissions,
             )?;
-            // Native YCbCr decoder imports have no alpha channel. Effects may
-            // introduce transparency, so only untouched sources retain this fact.
-            if matches!(layer.source, Source::Video(_)) && !layer.has_effects() {
+            // Native YCbCr decoder and live-camera imports have no alpha channel.
+            // Effects may introduce transparency, so only untouched sources retain this fact.
+            let opaque_native = matches!(layer.source, Source::Video(_))
+                || matches!(
+                    &layer.source,
+                    Source::LivePreview(frame)
+                        if matches!(
+                            frame.pixels,
+                            shrimply_preview_render_core::LivePreviewPixels::Native(_)
+                        )
+                );
+            if opaque_native && !layer.has_effects() {
                 parameters.kind = shrimply_render_core::LayerKind::RgbaOpaque;
             }
             result.push((parameters, buffer));

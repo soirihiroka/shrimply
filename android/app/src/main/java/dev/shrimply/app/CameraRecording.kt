@@ -9,36 +9,26 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
-import android.media.ImageReader
 import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Size
+import android.view.Surface
 import org.json.JSONObject
-import java.nio.ByteBuffer
 
 internal object NativeVideoRecordingPreview {
-    external fun isActive(): Boolean
-    external fun publishYuv420(
+    external fun openSurface(
+        id: String,
         width: Int,
         height: Int,
         displayWidth: Int,
         displayHeight: Int,
         rotationDegrees: Int,
-        yPlane: ByteBuffer,
-        yStride: Int,
-        uPlane: ByteBuffer,
-        uStride: Int,
-        uPixelStride: Int,
-        vPlane: ByteBuffer,
-        vStride: Int,
-        vPixelStride: Int,
-    )
-}
+    ): Surface
 
-private const val MAX_PREVIEW_WIDTH = 1280
-private const val MAX_PREVIEW_HEIGHT = 720
+    external fun closeSurface(id: String)
+}
 
 internal class CameraRecording(
     private val context: Context,
@@ -50,7 +40,7 @@ internal class CameraRecording(
     private val thread = HandlerThread("camera-recording").apply { start() }
     private val handler = Handler(thread.looper)
     private var recorder: MediaRecorder? = null
-    private var previewReader: ImageReader? = null
+    private var previewSurface: Surface? = null
     private var camera: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var opening = false
@@ -69,7 +59,7 @@ internal class CameraRecording(
         val characteristics = manager.getCameraCharacteristics(cameraId)
         val sizes = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?.getOutputSizes(MediaRecorder::class.java).orEmpty()
-        val byArea: (Size) -> Int = { it.width * it.height }
+        val byArea: (Size) -> Long = { it.width.toLong() * it.height.toLong() }
         size = sizes.filter { it.width <= 1920 && it.height <= 1080 }.maxByOrNull(byArea)
             ?: sizes.minByOrNull(byArea) ?: error("The camera has no video recording formats")
         val requestedRate = (config.getDouble("fps_numerator") / config.getDouble("fps_denominator"))
@@ -99,41 +89,30 @@ internal class CameraRecording(
         video.prepare()
         val surface = video.surface
         val previewSizes = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            ?.getOutputSizes(ImageFormat.YUV_420_888).orEmpty()
-        val sameAspect = previewSizes.filter { it.width * size.height == size.width * it.height }
-        val previewCandidates = sameAspect.ifEmpty { previewSizes.toList() }
-        val previewSize = previewCandidates
-            .filter { it.width <= MAX_PREVIEW_WIDTH && it.height <= MAX_PREVIEW_HEIGHT }
-            .maxByOrNull(byArea)
-            ?: previewCandidates.minByOrNull(byArea)
+            ?.getOutputSizes(ImageFormat.PRIVATE).orEmpty()
+        val sameAspect = previewSizes.filter {
+            it.width.toLong() * size.height.toLong() == size.width.toLong() * it.height.toLong()
+        }
+        val targetAspect = size.width.toDouble() / size.height.toDouble()
+        val previewSize = sameAspect.firstOrNull { it == size }
+            ?: sameAspect
+                .filter { it.width <= size.width && it.height <= size.height }
+                .maxByOrNull(byArea)
+            ?: sameAspect.minByOrNull(byArea)
+            ?: previewSizes.minWithOrNull(compareBy(
+                { kotlin.math.abs(it.width.toDouble() / it.height.toDouble() - targetAspect) },
+                { kotlin.math.abs(byArea(it) - byArea(size)) },
+            ))
             ?: size
-        val reader = ImageReader.newInstance(previewSize.width, previewSize.height, ImageFormat.YUV_420_888, 2)
-        reader.setOnImageAvailableListener({ available ->
-            if (finished) return@setOnImageAvailableListener
-            val image = available.acquireLatestImage() ?: return@setOnImageAvailableListener
-            image.use {
-                if (!NativeVideoRecordingPreview.isActive()) return@use
-                val planes = it.planes
-                if (planes.size < 3) return@use
-                NativeVideoRecordingPreview.publishYuv420(
-                    it.width,
-                    it.height,
-                    size.width,
-                    size.height,
-                    orientationHint,
-                    planes[0].buffer,
-                    planes[0].rowStride,
-                    planes[1].buffer,
-                    planes[1].rowStride,
-                    planes[1].pixelStride,
-                    planes[2].buffer,
-                    planes[2].rowStride,
-                    planes[2].pixelStride,
-                )
-            }
-        }, handler)
-        previewReader = reader
-        val previewSurface = reader.surface
+        val liveSurface = NativeVideoRecordingPreview.openSurface(
+            id,
+            previewSize.width,
+            previewSize.height,
+            size.width,
+            size.height,
+            orientationHint,
+        )
+        previewSurface = liveSurface
         manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
             override fun onOpened(device: CameraDevice) {
                 opening = false
@@ -142,12 +121,12 @@ internal class CameraRecording(
                 attempt {
                     val request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                         addTarget(surface)
-                        addTarget(previewSurface)
+                        addTarget(liveSurface)
                         if (range != null) set(android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
                     }.build()
                     device.createCaptureSession(SessionConfiguration(
                         SessionConfiguration.SESSION_REGULAR,
-                        listOf(OutputConfiguration(surface), OutputConfiguration(previewSurface)),
+                        listOf(OutputConfiguration(surface), OutputConfiguration(liveSurface)),
                         { task -> handler.post(task) }, object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(capture: CameraCaptureSession) {
                                 if (finished) { capture.close(); return }
@@ -178,10 +157,20 @@ internal class CameraRecording(
                 finish("Could not record video with the selected camera ($error)")
             }
             override fun onClosed(device: CameraDevice) {
-                if (finished) thread.quitSafely()
+                if (finished) {
+                    releasePreviewSurface()
+                    thread.quitSafely()
+                }
             }
         }, handler)
         opening = true
+    }
+
+    private fun releasePreviewSurface() {
+        val surface = previewSurface ?: return
+        previewSurface = null
+        surface.release()
+        NativeVideoRecordingPreview.closeSurface(id)
     }
 
     private fun attempt(operation: () -> Unit) {
@@ -210,12 +199,16 @@ internal class CameraRecording(
                 event("finished").put("duration_us", duration * 1000).put("rotation", rotation)
             }
         }.getOrElse { event("failed").put("error", it.message ?: it.javaClass.simpleName) }
+        runCatching { session?.stopRepeating() }
         session?.close()
-        camera?.close()
-        previewReader?.setOnImageAvailableListener(null, null)
-        previewReader?.close()
+        val activeCamera = camera
+        camera = null
+        activeCamera?.close()
         recorder?.release()
-        if (!opening) thread.quitSafely()
+        if (activeCamera == null && !opening) {
+            releasePreviewSurface()
+            thread.quitSafely()
+        }
         deliver(result)
     }
 }

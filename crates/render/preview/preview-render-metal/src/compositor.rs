@@ -465,6 +465,19 @@ impl Compositor {
                     )?,
                     None,
                 ),
+                Source::LivePreview(frame) => match &frame.pixels {
+                    shrimply_preview_render_core::LivePreviewPixels::Rgba(rgba) => (
+                        self.sources.live_rgba(
+                            self.compute.as_ref().expect("initialized Metal compositor"),
+                            frame.serial,
+                            rgba,
+                        )?,
+                        None,
+                    ),
+                    shrimply_preview_render_core::LivePreviewPixels::Native(_) => {
+                        return Err("Unsupported native live preview frame on Metal".into());
+                    }
+                },
                 Source::Video(video) => (
                     self.sources.video(
                         self.compute.as_mut().expect("initialized Metal compositor"),

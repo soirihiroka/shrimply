@@ -8,19 +8,42 @@ use std::sync::Arc;
 pub(super) struct Sources {
     images: HashMap<u32, Buffer>,
     videos: HashMap<usize, ImportedFrame>,
+    live_rgba: Option<(u64, Buffer)>,
     used_images: HashSet<u32>,
     used_videos: HashSet<usize>,
+    used_live_rgba: bool,
 }
 
 impl Sources {
     pub(super) fn begin_frame(&mut self) {
         self.used_images.clear();
         self.used_videos.clear();
+        self.used_live_rgba = false;
     }
 
     pub(super) fn retain_used(&mut self) {
         self.images.retain(|key, _| self.used_images.contains(key));
         self.videos.retain(|key, _| self.used_videos.contains(key));
+        if !self.used_live_rgba {
+            self.live_rgba = None;
+        }
+    }
+
+    pub(super) fn live_rgba(
+        &mut self,
+        renderer: &Renderer,
+        serial: u64,
+        rgba: &[u8],
+    ) -> Result<Buffer, String> {
+        self.used_live_rgba = true;
+        if let Some((cached, buffer)) = &self.live_rgba
+            && *cached == serial
+        {
+            return Ok(buffer.clone());
+        }
+        let buffer = renderer.upload(rgba)?;
+        self.live_rgba = Some((serial, buffer.clone()));
+        Ok(buffer)
     }
 
     pub(super) fn image(

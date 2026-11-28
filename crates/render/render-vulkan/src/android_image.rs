@@ -137,7 +137,7 @@ impl Drop for Sampler {
 pub(super) struct ImportedImage {
     // The lease returns the AImage only after Submission has waited for GPU readers.
     _allocation: Rc<HardwareImage>,
-    _source: Arc<VideoFrame>,
+    _source: Arc<dyn std::any::Any + Send + Sync>,
 }
 
 pub(super) struct HardwareImage {
@@ -176,7 +176,32 @@ impl Renderer {
         let native = source
             .android()
             .ok_or("Video frame is not an acquired Android hardware image")?;
-        let buffer = native.buffer();
+        self.import_hardware_image(
+            native.buffer(),
+            (source.native().width(), source.native().height()),
+            native.crop_rect()?,
+            source.clone(),
+        )
+    }
+
+    pub fn import_android_image(
+        &mut self,
+        native: &Arc<shrimply_visual_frame::android::AndroidImage>,
+        size: (u32, u32),
+    ) -> Result<(Buffer, Submission), String> {
+        let crop = native
+            .crop_rect()
+            .unwrap_or([0, 0, size.0 as i32, size.1 as i32]);
+        self.import_hardware_image(native.buffer(), size, crop, native.clone())
+    }
+
+    fn import_hardware_image(
+        &mut self,
+        buffer: &HardwareBuffer,
+        size: (u32, u32),
+        crop: [i32; 4],
+        source: Arc<dyn std::any::Any + Send + Sync>,
+    ) -> Result<(Buffer, Submission), String> {
         let description = buffer.describe();
         let imported = self.hardware_image(buffer)?;
         let range = vk::ImageSubresourceRange::default()
@@ -199,8 +224,6 @@ impl Renderer {
             .src_queue_family_index(self.device.family)
             .dst_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
             .src_access_mask(vk::AccessFlags::SHADER_READ)];
-        let size = (source.native().width(), source.native().height());
-        let crop = native.crop_rect()?;
         if crop[0] < 0
             || crop[1] < 0
             || crop[2] <= crop[0]
@@ -208,12 +231,12 @@ impl Renderer {
             || crop[2] as u32 > description.width
             || crop[3] as u32 > description.height
         {
-            return Err("Decoder image crop lies outside its hardware buffer".into());
+            return Err("Hardware image crop lies outside its hardware buffer".into());
         }
         let length = (size.0 as usize)
             .checked_mul(size.1 as usize)
             .and_then(|count| count.checked_mul(4))
-            .ok_or("Decoded image size overflow")?;
+            .ok_or("Hardware image size overflow")?;
         let output = self.allocate(length)?;
         let crop = [
             crop[0] as f32,
@@ -244,7 +267,7 @@ impl Renderer {
         }?;
         submission._native_images.push(ImportedImage {
             _allocation: imported,
-            _source: source.clone(),
+            _source: source,
         });
         Ok((output, submission))
     }

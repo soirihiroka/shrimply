@@ -1,10 +1,7 @@
 package dev.shrimply.app
 
 import android.content.Intent
-import androidx.activity.compose.LocalActivity
-import android.view.WindowInsets
 import androidx.compose.foundation.layout.WindowInsets as ComposeInsets
-import android.view.WindowInsetsController
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -63,7 +60,12 @@ private const val MaximumTimelineFraction = 0.75f
 
 /** Layout and actions follow launcher-gtk and preview-gtk, using Android native controls. */
 @Composable
-internal fun ProjectApp(timeline: TimelineSession, files: ProjectFiles, caption: WindowCaption = WindowCaption()) {
+internal fun ProjectApp(
+    timeline: TimelineSession,
+    files: ProjectFiles,
+    caption: WindowCaption = WindowCaption(),
+    onFullscreenChanged: (Boolean) -> Unit = {},
+) {
     val menuInputSource = remember { mutableStateOf("touch") }
     val event by timeline.snapshot
     val status = event.optJSONObject("status") ?: JSONObject()
@@ -382,7 +384,8 @@ internal fun ProjectApp(timeline: TimelineSession, files: ProjectFiles, caption:
                         }
                     }
                     finally { finished() }
-                } }, pendingOperation = if (busy) progress else null, windowCaption = caption)
+                } }, pendingOperation = if (busy) progress else null, windowCaption = caption,
+                onFullscreenChanged = onFullscreenChanged)
         }
         if (busy && project == null) {
             Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 4.dp) {
@@ -652,26 +655,15 @@ private fun ActionIcon(icon: String, description: String, enabled: Boolean = tru
 private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSONObject, playback: JSONObject, status: JSONObject, enabled: Boolean,
     onError: (String) -> Unit, syncError: String?, selectFile: (JSONObject) -> Unit, command: (String, Array<out Pair<String, Any>>) -> Unit,
     activateProjectMenu: (String) -> Unit, export: () -> Unit, exportVideo: () -> Unit, exportCaptions: () -> Unit, viewChange: (JSONObject, () -> Unit) -> Unit,
-    pendingOperation: String? = null, windowCaption: WindowCaption = WindowCaption()) {
+    pendingOperation: String? = null, windowCaption: WindowCaption = WindowCaption(),
+    onFullscreenChanged: (Boolean) -> Unit = {}) {
     var fullscreen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
     val inspectorState = rememberSaveableStateHolder()
     val paneDividerSize = remember { NativeLayout.panelDividerWidth().dp }
-    val window = checkNotNull(LocalActivity.current).window
     BackHandler(fullscreen) { fullscreen = false }
-    DisposableEffect(window, fullscreen) {
-        val controller = checkNotNull(window.insetsController)
-        val bars = WindowInsets.Type.systemBars()
-        val behavior = controller.systemBarsBehavior
-        if (fullscreen) {
-            controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(bars)
-        }
-        onDispose {
-            if (fullscreen) {
-                controller.systemBarsBehavior = behavior
-                controller.show(bars)
-            }
-        }
+    DisposableEffect(fullscreen) {
+        onFullscreenChanged(fullscreen)
+        onDispose { onFullscreenChanged(false) }
     }
     val layout = timeline.snapshot.value.getJSONObject("editor_layout")
     var timelineDraft by remember { mutableStateOf<Float?>(null) }

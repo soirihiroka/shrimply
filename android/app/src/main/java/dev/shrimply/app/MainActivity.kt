@@ -38,6 +38,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.window.embedding.RuleController
 import java.lang.ref.WeakReference
 
@@ -66,6 +68,8 @@ internal class EditorModel(
 class MainActivity : ComponentActivity() {
     private lateinit var timeline: TimelineSession
     private lateinit var projects: ProjectFiles
+    private var focusGeneration by mutableIntStateOf(0)
+    private var previewFullscreen by mutableStateOf(false)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // App-sharing pickers can launch the current app above its permission activity.
@@ -132,20 +136,38 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val currentCaption = caption.value
+            val fullscreen = previewFullscreen
+            val currentFocus = focusGeneration
             val context = LocalContext.current
             val dark = isSystemInDarkTheme()
             val colors = if (dark) dynamicDarkColorScheme(context)
                 else dynamicLightColorScheme(context)
-            LaunchedEffect(window, dark, colors.primary, colors.surfaceContainerLowest, currentCaption.height > 0) {
-                WindowCompat.getInsetsController(window, window.decorView).apply {
-                    isAppearanceLightStatusBars = !dark
-                    isAppearanceLightNavigationBars = !dark
+            LaunchedEffect(window, fullscreen, dark, colors.primary, colors.surfaceContainerLowest, currentCaption.height > 0, currentFocus) {
+                fun applySystemBars() {
+                    val controller = WindowCompat.getInsetsController(window, window.decorView)
+                    controller.isAppearanceLightStatusBars = !dark
+                    controller.isAppearanceLightNavigationBars = !dark
+                    if (Build.VERSION.SDK_INT >= 35) {
+                        val transparent = WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND
+                        val light = WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS
+                        val appearance = if (customCaptionSupported) transparent or (if (dark) 0 else light) else 0
+                        window.insetsController?.setSystemBarsAppearance(appearance, transparent or light)
+                    }
+                    if (fullscreen) {
+                        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        controller.hide(WindowInsetsCompat.Type.systemBars())
+                    } else {
+                        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+                        controller.show(WindowInsetsCompat.Type.systemBars())
+                        window.decorView.requestApplyInsets()
+                    }
                 }
-                if (Build.VERSION.SDK_INT >= 35) {
-                    val transparent = WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND
-                    val light = WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS
-                    val appearance = if (customCaptionSupported) transparent or (if (dark) 0 else light) else 0
-                    window.insetsController?.setSystemBarsAppearance(appearance, transparent or light)
+                applySystemBars()
+                if (!fullscreen) {
+                    // Edge-swipe Back can exit fullscreen while SystemUI is still animating
+                    // transient bars; re-apply on the next frame so bars and insets settle.
+                    withFrameNanos {}
+                    applySystemBars()
                 }
                 if (!customCaptionSupported) {
                     // Developer-forced freeform can expose a legacy opaque caption shell.
@@ -168,11 +190,15 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = colors) {
                 Surface(Modifier.fillMaxSize()) {
                     if (benchmark) NativeSurface(timeline, Modifier.fillMaxSize())
-                    else ProjectApp(timeline, projects, currentCaption)
+                    else ProjectApp(timeline, projects, currentCaption) { previewFullscreen = it }
                 }
             }
         }
         window.decorView.requestApplyInsets()
+    }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) focusGeneration++
     }
     override fun onResume() {
         super.onResume()

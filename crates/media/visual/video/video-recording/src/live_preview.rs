@@ -1,5 +1,6 @@
 //! Shared live video-recording frames for track-order preview compositing.
 use shrimply_math_core::Time;
+use std::any::Any;
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -7,12 +8,6 @@ use std::sync::{
 use uuid::Uuid;
 
 const BYTES_PER_PIXEL: usize = 4;
-const YUV_CHROMA_CENTER: i32 = 128;
-const BT601_V_TO_R: i32 = 359;
-const BT601_U_TO_G: i32 = 88;
-const BT601_V_TO_G: i32 = 183;
-const BT601_U_TO_B: i32 = 454;
-const BT601_SHIFT: i32 = 8;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -29,26 +24,14 @@ pub enum PixelFormat {
     Bgrx,
 }
 
-#[derive(Clone, Copy)]
-pub struct Yuv420Plane<'a> {
-    pub bytes: &'a [u8],
-    pub row_stride: usize,
-    pub pixel_stride: usize,
+pub enum LivePreviewPixels {
+    /// Tightly packed, top-down, unpremultiplied RGBA8888 pixels.
+    Rgba(Vec<u8>),
+    /// Backend-native zero-copy GPU image lease (for example an Android `AndroidImage`).
+    Native(Arc<dyn Any + Send + Sync>),
 }
 
-#[derive(Clone, Copy)]
-pub struct Yuv420Frame<'a> {
-    pub width: u32,
-    pub height: u32,
-    pub display_width: u32,
-    pub display_height: u32,
-    pub rotation_degrees: i32,
-    pub y: Yuv420Plane<'a>,
-    pub u: Yuv420Plane<'a>,
-    pub v: Yuv420Plane<'a>,
-}
-
-/// Tightly packed, top-down, unpremultiplied RGBA8888 live recording frame.
+/// Live recording frame composited on its target video track during preview.
 pub struct LivePreviewFrame {
     pub serial: u64,
     pub width: u32,
@@ -56,7 +39,7 @@ pub struct LivePreviewFrame {
     pub display_width: u32,
     pub display_height: u32,
     pub rotation_degrees: i32,
-    pub rgba: Vec<u8>,
+    pub pixels: LivePreviewPixels,
 }
 
 #[derive(Clone)]
@@ -119,6 +102,9 @@ pub fn set_enabled(enabled: bool) {
     GENERATION.fetch_add(1, Ordering::AcqRel);
     let wakers = {
         let mut guard = state().lock().expect("live recording preview poisoned");
+        if !enabled && let Some(active) = guard.active.as_mut() {
+            active.frame = None;
+        }
         collect_wakers(&mut guard)
     };
     notify(wakers);
@@ -171,16 +157,21 @@ fn store_frame(
     display_width: u32,
     display_height: u32,
     rotation_degrees: i32,
-    rgba: Vec<u8>,
+    pixels: LivePreviewPixels,
 ) {
-    let Some(expected) = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|pixels| pixels.checked_mul(BYTES_PER_PIXEL))
-    else {
+    if width == 0 || height == 0 {
         return;
-    };
-    if expected == 0 || rgba.len() != expected {
-        return;
+    }
+    if let LivePreviewPixels::Rgba(rgba) = &pixels {
+        let Some(expected) = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|count| count.checked_mul(BYTES_PER_PIXEL))
+        else {
+            return;
+        };
+        if rgba.len() != expected {
+            return;
+        }
     }
     let frame = Arc::new(LivePreviewFrame {
         serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
@@ -189,10 +180,13 @@ fn store_frame(
         display_width: display_width.max(1),
         display_height: display_height.max(1),
         rotation_degrees,
-        rgba,
+        pixels,
     });
     let wakers = {
         let mut guard = state().lock().expect("live recording preview poisoned");
+        if !ENABLED.load(Ordering::Acquire) {
+            return;
+        }
         let Some(active) = guard.active.as_mut() else {
             return;
         };
@@ -201,6 +195,27 @@ fn store_frame(
         collect_wakers(&mut guard)
     };
     notify(wakers);
+}
+
+pub fn publish_native(
+    width: u32,
+    height: u32,
+    display_width: u32,
+    display_height: u32,
+    rotation_degrees: i32,
+    image: Arc<dyn Any + Send + Sync>,
+) {
+    if !is_capturing() {
+        return;
+    }
+    store_frame(
+        width,
+        height,
+        display_width,
+        display_height,
+        rotation_degrees,
+        LivePreviewPixels::Native(image),
+    );
 }
 
 pub fn publish_pixels(
@@ -246,10 +261,8 @@ pub fn publish_pixels(
             PixelFormat::Rgba => dst.copy_from_slice(src),
             PixelFormat::Rgbx => {
                 for (dst, src) in dst
-                    .as_chunks_mut::<BYTES_PER_PIXEL>()
-                    .0
-                    .iter_mut()
-                    .zip(src.as_chunks::<BYTES_PER_PIXEL>().0)
+                    .chunks_exact_mut(BYTES_PER_PIXEL)
+                    .zip(src.chunks_exact(BYTES_PER_PIXEL))
                 {
                     dst[0] = src[0];
                     dst[1] = src[1];
@@ -259,10 +272,8 @@ pub fn publish_pixels(
             }
             PixelFormat::Bgra => {
                 for (dst, src) in dst
-                    .as_chunks_mut::<BYTES_PER_PIXEL>()
-                    .0
-                    .iter_mut()
-                    .zip(src.as_chunks::<BYTES_PER_PIXEL>().0)
+                    .chunks_exact_mut(BYTES_PER_PIXEL)
+                    .zip(src.chunks_exact(BYTES_PER_PIXEL))
                 {
                     dst[0] = src[2];
                     dst[1] = src[1];
@@ -272,10 +283,8 @@ pub fn publish_pixels(
             }
             PixelFormat::Bgrx => {
                 for (dst, src) in dst
-                    .as_chunks_mut::<BYTES_PER_PIXEL>()
-                    .0
-                    .iter_mut()
-                    .zip(src.as_chunks::<BYTES_PER_PIXEL>().0)
+                    .chunks_exact_mut(BYTES_PER_PIXEL)
+                    .zip(src.chunks_exact(BYTES_PER_PIXEL))
                 {
                     dst[0] = src[2];
                     dst[1] = src[1];
@@ -285,74 +294,12 @@ pub fn publish_pixels(
             }
         }
     }
-    store_frame(width, height, width, height, rotation_degrees, rgba);
-}
-
-pub fn publish_yuv420(frame: Yuv420Frame<'_>) {
-    if !is_capturing()
-        || frame.width == 0
-        || frame.height == 0
-        || frame.y.pixel_stride == 0
-        || frame.u.pixel_stride == 0
-        || frame.v.pixel_stride == 0
-    {
-        return;
-    }
-    let width_usize = frame.width as usize;
-    let height_usize = frame.height as usize;
-    let chroma_w = width_usize.div_ceil(2);
-    let chroma_h = height_usize.div_ceil(2);
-    let plane_ok = |plane: Yuv420Plane<'_>, w: usize, h: usize| {
-        plane
-            .row_stride
-            .checked_mul(h - 1)
-            .and_then(|offset| (w - 1).checked_mul(plane.pixel_stride)?.checked_add(offset))
-            .is_some_and(|last| last < plane.bytes.len())
-    };
-    if !plane_ok(frame.y, width_usize, height_usize)
-        || !plane_ok(frame.u, chroma_w, chroma_h)
-        || !plane_ok(frame.v, chroma_w, chroma_h)
-    {
-        return;
-    }
-    let Some(total) = width_usize
-        .checked_mul(height_usize)
-        .and_then(|pixels| pixels.checked_mul(BYTES_PER_PIXEL))
-    else {
-        return;
-    };
-    let mut rgba = vec![0_u8; total];
-    for row in 0..height_usize {
-        let y_row = row * frame.y.row_stride;
-        let uv_row = row / 2;
-        let u_row = uv_row * frame.u.row_stride;
-        let v_row = uv_row * frame.v.row_stride;
-        let dst_row = &mut rgba
-            [row * width_usize * BYTES_PER_PIXEL..(row + 1) * width_usize * BYTES_PER_PIXEL];
-        for col in 0..width_usize {
-            let uv_col = col / 2;
-            let y = i32::from(frame.y.bytes[y_row + col * frame.y.pixel_stride]);
-            let u =
-                i32::from(frame.u.bytes[u_row + uv_col * frame.u.pixel_stride]) - YUV_CHROMA_CENTER;
-            let v =
-                i32::from(frame.v.bytes[v_row + uv_col * frame.v.pixel_stride]) - YUV_CHROMA_CENTER;
-            let r = (y + ((BT601_V_TO_R * v) >> BT601_SHIFT)).clamp(0, i32::from(u8::MAX)) as u8;
-            let g = (y - ((BT601_U_TO_G * u + BT601_V_TO_G * v) >> BT601_SHIFT))
-                .clamp(0, i32::from(u8::MAX)) as u8;
-            let b = (y + ((BT601_U_TO_B * u) >> BT601_SHIFT)).clamp(0, i32::from(u8::MAX)) as u8;
-            let offset = col * BYTES_PER_PIXEL;
-            dst_row[offset] = r;
-            dst_row[offset + 1] = g;
-            dst_row[offset + 2] = b;
-            dst_row[offset + 3] = u8::MAX;
-        }
-    }
     store_frame(
-        frame.width,
-        frame.height,
-        frame.display_width,
-        frame.display_height,
-        frame.rotation_degrees,
-        rgba,
+        width,
+        height,
+        width,
+        height,
+        rotation_degrees,
+        LivePreviewPixels::Rgba(rgba),
     );
 }

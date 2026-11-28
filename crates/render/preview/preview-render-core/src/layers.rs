@@ -22,6 +22,53 @@ fn rgba_image(width: u32, height: u32, pixels: &[u8], error: &str) -> Result<Ima
     .ok_or_else(|| error.to_string())
 }
 
+fn live_recording_layer(
+    project: &Project,
+    frame: std::sync::Arc<shrimply_video_recording::live_preview::LivePreviewFrame>,
+) -> Layer {
+    let raster_transform = live_recording_transform(project.canvas_size, &frame).matrix();
+    let inverse = shrimply_render_core::math::inverse_affine(raster_transform)
+        .unwrap_or(shrimply_render_core::math::Mat3::IDENTITY);
+    let source_width = frame.width;
+    let source_height = frame.height;
+    Layer {
+        stabilization: None,
+        video_mask: None,
+        alpha_mask: None,
+        transform: raster_transform,
+        motion_blur: None,
+        parameters: Nv12LayerParams {
+            crop: [0.0; 4],
+            padding: [0.0; 4],
+            y_plane: std::ptr::null(),
+            uv_plane: std::ptr::null(),
+            rgba: std::ptr::null(),
+            y_pitch: 0,
+            uv_pitch: 0,
+            rgba_pitch: source_width as usize * size_of::<u32>(),
+            source_width,
+            source_height,
+            canvas_width: project.canvas_size.width,
+            inverse,
+            motion_transform_offset: 0,
+            motion_transform_count: 0,
+            motion_sample_count: 0,
+            opacity: 1.0,
+            blend_mode: shrimply_render_core::LayerBlendMode::Normal,
+            sample_method: shrimply_render_core::VideoSampleMethod::Bilinear,
+            address_mode: TextureAddressMode::Transparent,
+            kind: LayerKind::Rgba,
+            _padding_0: [0; 4],
+        },
+        source: Source::LivePreview(frame),
+        transitions: Vec::new(),
+        effects: Vec::new(),
+        render_size: (project.canvas_size.width, project.canvas_size.height),
+        output_transform: shrimply_render_core::math::Mat3::IDENTITY,
+        morph_scene: None,
+    }
+}
+
 impl Scene {
     pub(super) fn layers(
         &mut self,
@@ -47,7 +94,7 @@ impl Scene {
                 if let Some((_, outgoing)) = pending_morph.take() {
                     layers.push(outgoing.layer);
                 }
-                layers.push(self.live_recording_layer(project, &frame)?);
+                layers.push(live_recording_layer(project, frame));
             }
             let time = prepared.time;
             let content_time = prepared.content_time;
@@ -800,74 +847,9 @@ impl Scene {
             layers.push(outgoing.layer);
         }
         if let Some((_, frame)) = live_recording {
-            layers.push(self.live_recording_layer(project, &frame)?);
+            layers.push(live_recording_layer(project, frame));
         }
         Ok(layers)
-    }
-
-    fn live_recording_layer(
-        &mut self,
-        project: &Project,
-        frame: &shrimply_video_recording::live_preview::LivePreviewFrame,
-    ) -> Result<Layer, String> {
-        let replace = self
-            .live_recording_image
-            .as_ref()
-            .is_none_or(|(serial, _)| *serial != frame.serial);
-        if replace {
-            let image = rgba_image(
-                frame.width,
-                frame.height,
-                &frame.rgba,
-                "Could not create live video recording preview frame",
-            )?;
-            self.live_recording_image = Some((frame.serial, image));
-        }
-        let image = self
-            .live_recording_image
-            .as_ref()
-            .expect("live recording preview frame was prepared")
-            .1
-            .clone();
-        let raster_transform = live_recording_transform(project.canvas_size, frame).matrix();
-        let inverse = shrimply_render_core::math::inverse_affine(raster_transform)
-            .unwrap_or(shrimply_render_core::math::Mat3::IDENTITY);
-        Ok(Layer {
-            stabilization: None,
-            video_mask: None,
-            alpha_mask: None,
-            transform: raster_transform,
-            motion_blur: None,
-            parameters: Nv12LayerParams {
-                crop: [0.0; 4],
-                padding: [0.0; 4],
-                y_plane: std::ptr::null(),
-                uv_plane: std::ptr::null(),
-                rgba: std::ptr::null(),
-                y_pitch: 0,
-                uv_pitch: 0,
-                rgba_pitch: frame.width as usize * size_of::<u32>(),
-                source_width: frame.width,
-                source_height: frame.height,
-                canvas_width: project.canvas_size.width,
-                inverse,
-                motion_transform_offset: 0,
-                motion_transform_count: 0,
-                motion_sample_count: 0,
-                opacity: 1.0,
-                blend_mode: shrimply_render_core::LayerBlendMode::Normal,
-                sample_method: shrimply_render_core::VideoSampleMethod::Bilinear,
-                address_mode: TextureAddressMode::Transparent,
-                kind: LayerKind::Rgba,
-                _padding_0: [0; 4],
-            },
-            source: Source::Image(image),
-            transitions: Vec::new(),
-            effects: Vec::new(),
-            render_size: (project.canvas_size.width, project.canvas_size.height),
-            output_transform: shrimply_render_core::math::Mat3::IDENTITY,
-            morph_scene: None,
-        })
     }
 
     fn morph_layer(

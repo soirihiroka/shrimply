@@ -3,15 +3,23 @@ use jni::{
     Env, EnvUnowned,
     errors::{Error, ThrowRuntimeExAndDefault},
     jni_str,
-    objects::{JByteBuffer, JObject, JString},
+    objects::{JObject, JString},
     strings::JNIString,
     sys::{jboolean, jint, jlong},
 };
 use shrimply_export_core::android::recording::Recording;
+use shrimply_visual_frame::android::AndroidLiveSurface;
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 thread_local! {
     static CAPTURE: RefCell<Option<Recording>> = RefCell::default();
+}
+
+fn live_surfaces() -> &'static Mutex<HashMap<String, AndroidLiveSurface>> {
+    static SURFACES: OnceLock<Mutex<HashMap<String, AndroidLiveSurface>>> = OnceLock::new();
+    SURFACES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn checked<T>(env: &mut Env<'_>, result: Result<T, String>) -> jni::errors::Result<T> {
@@ -102,99 +110,67 @@ pub extern "system" fn Java_dev_shrimply_app_NativeScreenRecorder_close(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_isActive(
-    _env: EnvUnowned<'_>,
-    _this: JObject<'_>,
-) -> jboolean {
-    shrimply_video_recording::live_preview::is_capturing() as jboolean
-}
-
-fn direct_buffer_slice<'a>(env: &Env<'_>, buffer: &JByteBuffer<'_>) -> Option<&'a [u8]> {
-    let address = env.get_direct_buffer_address(buffer).ok()?;
-    let capacity = env.get_direct_buffer_capacity(buffer).ok()?;
-    if address.is_null() || capacity == 0 {
-        return None;
-    }
-    Some(unsafe { std::slice::from_raw_parts(address, capacity) })
-}
-
-#[allow(clippy::too_many_arguments)]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_publishYuv420<'local>(
+pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSurface<'local>(
     mut raw: EnvUnowned<'local>,
     _this: JObject<'local>,
+    id: JString<'local>,
     width: jint,
     height: jint,
     display_width: jint,
     display_height: jint,
     rotation_degrees: jint,
-    y_plane: JByteBuffer<'local>,
-    y_stride: jint,
-    u_plane: JByteBuffer<'local>,
-    u_stride: jint,
-    u_pixel_stride: jint,
-    v_plane: JByteBuffer<'local>,
-    v_stride: jint,
-    v_pixel_stride: jint,
+) -> JObject<'local> {
+    raw.with_env(|env| {
+        let id = id.try_to_string(env)?;
+        let result = (|| {
+            let width = u32::try_from(width).map_err(|_| "Invalid preview width")?;
+            let height = u32::try_from(height).map_err(|_| "Invalid preview height")?;
+            let display_width =
+                u32::try_from(display_width).map_err(|_| "Invalid recording width")?;
+            let display_height =
+                u32::try_from(display_height).map_err(|_| "Invalid recording height")?;
+            let (live, window) = AndroidLiveSurface::new(
+                width,
+                height,
+                shrimply_video_recording::live_preview::is_capturing,
+                move |image| {
+                    shrimply_video_recording::live_preview::publish_native(
+                        width,
+                        height,
+                        display_width,
+                        display_height,
+                        rotation_degrees,
+                        image,
+                    );
+                },
+            )?;
+            let surface = unsafe { window.to_surface(env.get_raw().cast()) };
+            if surface.is_null() {
+                return Err("Could not create the video recording preview Surface".into());
+            }
+            let _replaced = live_surfaces()
+                .lock()
+                .expect("live preview surfaces poisoned")
+                .insert(id, live);
+            Ok(unsafe { JObject::from_raw(env, surface.cast()) })
+        })();
+        checked(env, result)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_closeSurface<'local>(
+    mut raw: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    id: JString<'local>,
 ) {
-    if !shrimply_video_recording::live_preview::is_capturing() {
-        return;
-    }
-    let (
-        Ok(width),
-        Ok(height),
-        Ok(display_width),
-        Ok(display_height),
-        Ok(y_stride),
-        Ok(u_stride),
-        Ok(u_pixel_stride),
-        Ok(v_stride),
-        Ok(v_pixel_stride),
-    ) = (
-        u32::try_from(width),
-        u32::try_from(height),
-        u32::try_from(display_width),
-        u32::try_from(display_height),
-        usize::try_from(y_stride),
-        usize::try_from(u_stride),
-        usize::try_from(u_pixel_stride),
-        usize::try_from(v_stride),
-        usize::try_from(v_pixel_stride),
-    )
-    else {
-        return;
-    };
     raw.with_env(|env| -> jni::errors::Result<()> {
-        let (Some(y), Some(u), Some(v)) = (
-            direct_buffer_slice(env, &y_plane),
-            direct_buffer_slice(env, &u_plane),
-            direct_buffer_slice(env, &v_plane),
-        ) else {
-            return Ok(());
-        };
-        use shrimply_video_recording::live_preview::{Yuv420Frame, Yuv420Plane};
-        shrimply_video_recording::live_preview::publish_yuv420(Yuv420Frame {
-            width,
-            height,
-            display_width,
-            display_height,
-            rotation_degrees,
-            y: Yuv420Plane {
-                bytes: y,
-                row_stride: y_stride,
-                pixel_stride: 1,
-            },
-            u: Yuv420Plane {
-                bytes: u,
-                row_stride: u_stride,
-                pixel_stride: u_pixel_stride,
-            },
-            v: Yuv420Plane {
-                bytes: v,
-                row_stride: v_stride,
-                pixel_stride: v_pixel_stride,
-            },
-        });
+        let id = id.try_to_string(env)?;
+        let _removed = live_surfaces()
+            .lock()
+            .expect("live preview surfaces poisoned")
+            .remove(&id);
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>();

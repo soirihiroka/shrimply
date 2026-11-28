@@ -14,6 +14,7 @@ pub mod playback;
 pub mod worker;
 
 pub use shrimply_project_evaluation::FrameAudioAnalysis;
+pub use shrimply_video_recording::live_preview::{LivePreviewFrame, LivePreviewPixels};
 
 use shrimply_math_core::Time;
 pub use shrimply_preview_provider_skia::accuracy::CompositeAccuracy;
@@ -64,6 +65,7 @@ pub enum Source {
     Generated(Box<shrimply_visual_core::generated::GeneratedFrame>),
     Group(Vec<Layer>),
     Image(Image),
+    LivePreview(std::sync::Arc<shrimply_video_recording::live_preview::LivePreviewFrame>),
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
     Video(std::sync::Arc<shrimply_visual_frame::VideoFrame>),
     Background(Box<shrimply_render_core::background_spirv::BackgroundUniforms>),
@@ -198,7 +200,6 @@ pub struct Scene {
     stabilization_pending: bool,
     live_recording_enabled: bool,
     live_recording_generation: u64,
-    live_recording_image: Option<(u64, Image)>,
 }
 
 pub fn active_live_recording(
@@ -349,7 +350,6 @@ impl Scene {
         self.gaussians.clear();
         self.objs.clear();
         self.stabilization_pending = false;
-        self.live_recording_image = None;
     }
 
     pub fn prepare(&mut self, project: &Project, time: Time) -> Result<Option<FramePlan>, String> {
@@ -454,11 +454,7 @@ impl Scene {
         }
         let live_recording = if self.live_recording_active() {
             self.live_recording_generation = shrimply_video_recording::live_preview::generation();
-            let active = active_live_recording(project, time);
-            if active.is_none() {
-                self.live_recording_image = None;
-            }
-            active
+            active_live_recording(project, time)
         } else {
             None
         };

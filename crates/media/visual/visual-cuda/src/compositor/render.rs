@@ -502,6 +502,11 @@ impl FrameItemRenderer<'_> {
             .as_ref()
             .is_some_and(|(serial, _)| *serial == frame.serial);
         if !reuse {
+            let shrimply_video_recording::live_preview::LivePreviewPixels::Rgba(rgba) =
+                &frame.pixels
+            else {
+                return Err("Unsupported native live preview frame on CUDA".into());
+            };
             let gpu_frame = match self
                 .sessions
                 .live_recording_frame
@@ -521,11 +526,8 @@ impl FrameItemRenderer<'_> {
                     "live video recording preview",
                 )?),
             };
-            self.compositor.upload_rgba_frame(
-                &gpu_frame,
-                &frame.rgba,
-                "live video recording preview",
-            )?;
+            self.compositor
+                .upload_rgba_frame(&gpu_frame, rgba, "live video recording preview")?;
             self.sessions.live_recording_frame = Some((frame.serial, gpu_frame));
         }
         let gpu_frame = self
