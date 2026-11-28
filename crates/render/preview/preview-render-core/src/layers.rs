@@ -34,7 +34,7 @@ impl Scene {
         )>,
     ) -> Result<Vec<Layer>, String> {
         let mut layers = Vec::with_capacity(items.len() + usize::from(live_recording.is_some()));
-        let mut pending_morph = None;
+        let mut pending_morph: Option<(f32, MorphEndpoint)> = None;
         for prepared in items {
             if let Some((live_track_index, _)) = &live_recording
                 && project
