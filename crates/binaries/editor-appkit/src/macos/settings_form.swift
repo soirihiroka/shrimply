@@ -46,23 +46,65 @@ private struct SettingsForm: View {
     var page = ""
     var sections: [[Any]] = []
 
+    private var hasServerLists: Bool {
+        sections.contains { ($0.dropFirst().first as? [Any])?.first is NSScrollView }
+    }
+
     var body: some View {
-        Form {
-            ForEach(sections.indices, id: \.self) { index in
-                let section = sections[index]
-                Section {
-                    ForEach(section.indices.dropFirst(), id: \.self) { row in
-                        SettingsRow(parts: section[row] as? [Any] ?? [])
+        Group {
+            if hasServerLists {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        groups
                     }
+                    .padding(20)
+                }
+            } else {
+                Form { groups }
+                    .formStyle(.grouped)
+            }
+        }
+        .id(page)
+    }
+
+    private var groups: some View {
+        ForEach(sections.indices, id: \.self) { index in
+            let section = sections[index]
+            let title = section.first as? String ?? ""
+            if hasServerLists {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !title.isEmpty {
+                        Text(title).font(.headline)
+                    }
+                    VStack(spacing: 0) {
+                        rows(section)
+                    }
+                    .background(.fill.quaternary)
+                    .clipShape(.rect(cornerRadius: 12))
+                }
+            } else {
+                Section {
+                    rows(section)
                 } header: {
-                    if let title = section.first as? String, !title.isEmpty {
+                    if !title.isEmpty {
                         Text(title)
                     }
                 }
             }
         }
-        .formStyle(.grouped)
-        .id(page)
+    }
+
+    private func rows(_ section: [Any]) -> some View {
+        ForEach(section.indices.dropFirst(), id: \.self) { row in
+            let parts = section[row] as? [Any] ?? []
+            let inset = hasServerLists && !(parts.first is NSScrollView)
+            if hasServerLists && row > 1 {
+                Divider()
+            }
+            SettingsRow(parts: parts)
+                .padding(.horizontal, inset ? 10 : 0)
+                .padding(.vertical, inset ? 8 : 0)
+        }
     }
 }
 
@@ -146,12 +188,10 @@ private struct ServerRows: View {
                 Spacer()
                 icon(actions[2])
                 if let check {
-                    AppKitControl(view: check, fullWidth: false, fullHeight: true).padding(.leading, 4)
+                    AppKitControl(view: check, fullWidth: false, fullHeight: true)
                 }
             }
             .frame(height: 24)
-            .padding(.leading, 2)
-            .padding(.trailing, 8)
             .background(.fill.quaternary)
         }
     }
