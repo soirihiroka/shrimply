@@ -112,9 +112,11 @@ public func layoutLauncherSidebar(
 public func makeServerControls(_ owner: UnsafeRawPointer, _ descriptions: UnsafeRawPointer) -> UnsafeMutableRawPointer {
     let target = Unmanaged<AnyObject>.fromOpaque(owner).takeUnretainedValue()
     let labels = Unmanaged<NSArray>.fromOpaque(descriptions).takeUnretainedValue() as! [String]
-    let images = zip(["plus", "minus", "pencil"], labels).map { pair in
-        NSImage(systemSymbolName: pair.0, accessibilityDescription: pair.1)!
-    }
+    let images = [
+        NSImage(named: NSImage.addTemplateName)!,
+        NSImage(named: NSImage.removeTemplateName)!,
+        NSImage(systemSymbolName: "pencil", accessibilityDescription: labels[2])!,
+    ]
     let control = NSSegmentedControl(images: images, trackingMode: .momentary, target: target,
                                     action: NSSelectorFromString("changeSettingsServerList:"))
     control.segmentStyle = .smallSquare
