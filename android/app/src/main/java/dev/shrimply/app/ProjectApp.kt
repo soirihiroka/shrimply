@@ -586,12 +586,13 @@ private fun Launcher(projects: List<JSONObject>, servers: List<JSONObject>?, ver
             }
         }
     }
+    val sourceListSpacing = Modifier.padding(top = 8.dp)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         if (maxWidth >= ExpandedWidth) Row(Modifier.fillMaxSize()) {
             Column(Modifier.width(212.dp).fillMaxHeight().padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 appIdentity()
-                LazyColumn(Modifier.weight(1f)) {
+                LazyColumn(sourceListSpacing.weight(1f)) {
                     items(sources, key = { it.first }) { (key, label) ->
                         NavigationDrawerItem(label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             selected = source == key, onClick = { source = key })
@@ -607,7 +608,8 @@ private fun Launcher(projects: List<JSONObject>, servers: List<JSONObject>?, ver
                 Box(Modifier.weight(1f)) { appIdentity() }
                 settingsMenu()
             }
-            LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(modifier = sourceListSpacing, contentPadding = PaddingValues(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(sources, key = { it.first }) { (key, label) ->
                     FilterChip(selected = source == key, onClick = { source = key }, label = { Text(label) })
                 }

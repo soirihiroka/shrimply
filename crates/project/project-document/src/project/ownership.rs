@@ -90,6 +90,17 @@ pub fn project_lock_owner(path: &Path) -> Result<Option<ProjectLockOwner>, Strin
 
 /// Reads the recorded owner of a normalized project path without inspecting the process.
 pub fn project_lock_record(path: &Path) -> Result<Option<ProjectLockOwner>, String> {
+    // The Android editing service runs in the app process. Its ownership must
+    // end with that process, including when a package update kills it.
+    if cfg!(target_os = "android") {
+        let locks = locked_project_files()
+            .lock()
+            .map_err(|_| "could not inspect project ownership")?;
+        return Ok(locks.contains(path).then(|| ProjectLockOwner::System {
+            pid: process::id(),
+        }));
+    }
+
     let lock_path = project_lock_path(path);
     if !lock_path.exists() {
         return Ok(None);
@@ -109,7 +120,6 @@ pub fn acquire_project_lock(path: &Path) -> Result<(), ProjectLockError> {
     }
 
     let canonical_path = normalized_project_path(path);
-    let lock_path = project_lock_path(&canonical_path);
     let mut locks = locked_project_files()
         .lock()
         .map_err(|_| ProjectLockError::RegistryUnavailable)?;
@@ -117,7 +127,15 @@ pub fn acquire_project_lock(path: &Path) -> Result<(), ProjectLockError> {
     if locks.contains(&canonical_path) {
         return Err(ProjectLockError::AlreadyLockedByThisInstance);
     }
+    if !cfg!(target_os = "android") {
+        acquire_disk_lock(&canonical_path)?;
+    }
+    locks.insert(canonical_path);
+    Ok(())
+}
 
+fn acquire_disk_lock(path: &Path) -> Result<(), ProjectLockError> {
+    let lock_path = project_lock_path(path);
     // Serialize inspection and removal of stale owner records across processes.
     // Keep the gate in app data so it is outside project folders and mirrors.
     let directory = shrimply_path_core::config_directory();
@@ -147,17 +165,14 @@ pub fn acquire_project_lock(path: &Path) -> Result<(), ProjectLockError> {
             let _ = fs::remove_file(&lock_path);
         }
         match atomic_file::create(&lock_path, &contents) {
-            Ok(()) => {
-                locks.insert(canonical_path);
-                return Ok(());
-            }
+            Ok(()) => return Ok(()),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(ProjectLockError::CouldNotCreate(error.to_string())),
         }
     }
     Err(ProjectLockError::CouldNotCreate(format!(
         "could not create lock for {}",
-        canonical_path.display()
+        path.display()
     )))
 }
 
@@ -185,10 +200,9 @@ pub fn release_project_lock(path: &Path) {
         Ok(locks) => locks,
         Err(_) => return,
     };
-    if !locks.remove(&canonical_path) {
-        return;
+    if locks.remove(&canonical_path) && !cfg!(target_os = "android") {
+        let _ = fs::remove_file(project_lock_path(&canonical_path));
     }
-    let _ = fs::remove_file(project_lock_path(&canonical_path));
 }
 
 pub fn clear_project_file_locks() {
@@ -196,8 +210,12 @@ pub fn clear_project_file_locks() {
         Ok(locks) => locks,
         Err(_) => return,
     };
-    for path in locks.drain() {
-        let _ = fs::remove_file(project_lock_path(&path));
+    if cfg!(target_os = "android") {
+        locks.clear();
+    } else {
+        for path in locks.drain() {
+            let _ = fs::remove_file(project_lock_path(&path));
+        }
     }
 }
 
