@@ -3,9 +3,9 @@ use jni::{
     Env, EnvUnowned,
     errors::{Error, ThrowRuntimeExAndDefault},
     jni_str,
-    objects::{JObject, JString},
+    objects::{JByteBuffer, JObject, JString},
     strings::JNIString,
-    sys::{jboolean, jlong},
+    sys::{jboolean, jint, jlong},
 };
 use shrimply_export_core::android::recording::Recording;
 use std::cell::RefCell;
@@ -99,4 +99,88 @@ pub extern "system" fn Java_dev_shrimply_app_NativeScreenRecorder_close(
     _this: JObject<'_>,
 ) {
     CAPTURE.take();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_isActive(
+    _env: EnvUnowned<'_>,
+    _this: JObject<'_>,
+) -> jboolean {
+    shrimply_video_recording::live_preview::is_capturing() as jboolean
+}
+
+fn direct_buffer_slice<'a>(env: &Env<'_>, buffer: &JByteBuffer<'_>) -> Option<&'a [u8]> {
+    let address = env.get_direct_buffer_address(buffer).ok()?;
+    let capacity = env.get_direct_buffer_capacity(buffer).ok()?;
+    if address.is_null() || capacity == 0 {
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(address, capacity) })
+}
+
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_publishYuv420<'local>(
+    mut raw: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    width: jint,
+    height: jint,
+    rotation_degrees: jint,
+    y_plane: JByteBuffer<'local>,
+    y_stride: jint,
+    u_plane: JByteBuffer<'local>,
+    u_stride: jint,
+    u_pixel_stride: jint,
+    v_plane: JByteBuffer<'local>,
+    v_stride: jint,
+    v_pixel_stride: jint,
+) {
+    if !shrimply_video_recording::live_preview::is_capturing() {
+        return;
+    }
+    let (
+        Ok(width),
+        Ok(height),
+        Ok(y_stride),
+        Ok(u_stride),
+        Ok(u_pixel_stride),
+        Ok(v_stride),
+        Ok(v_pixel_stride),
+    ) = (
+        u32::try_from(width),
+        u32::try_from(height),
+        usize::try_from(y_stride),
+        usize::try_from(u_stride),
+        usize::try_from(u_pixel_stride),
+        usize::try_from(v_stride),
+        usize::try_from(v_pixel_stride),
+    )
+    else {
+        return;
+    };
+    let _ = raw
+        .with_env(|env| -> jni::errors::Result<()> {
+            let (Some(y), Some(u), Some(v)) = (
+                direct_buffer_slice(env, &y_plane),
+                direct_buffer_slice(env, &u_plane),
+                direct_buffer_slice(env, &v_plane),
+            ) else {
+                return Ok(());
+            };
+            shrimply_video_recording::live_preview::publish_yuv420(
+                width,
+                height,
+                rotation_degrees,
+                y,
+                y_stride,
+                u,
+                u_stride,
+                u_pixel_stride,
+                v,
+                v_stride,
+                v_pixel_stride,
+            );
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>();
 }

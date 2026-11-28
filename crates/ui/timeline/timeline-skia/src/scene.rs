@@ -279,7 +279,8 @@ impl Scene {
             }
         });
         let refresh_request = Rc::downgrade(&media_refresh);
-        preferences::connect(&preferences, move |_| {
+        preferences::connect(&preferences, move |snapshot| {
+            shrimply_video_recording::live_preview::set_enabled(snapshot.preview_video_recording);
             if let Some(request) = refresh_request.upgrade() {
                 request.redraw.set(true);
             }
@@ -291,6 +292,7 @@ impl Scene {
             .then(|| project.borrow().cursor_position)
             .flatten();
         let snapshot = preferences::snapshot(&preferences);
+        shrimply_video_recording::live_preview::set_enabled(snapshot.preview_video_recording);
         let tools = ToolState::from_preferences(&snapshot);
         view.track_controls_progress = if snapshot.editor_layout.timeline_track_controls_visible {
             1.0

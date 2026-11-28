@@ -89,6 +89,8 @@ struct RenderSessions {
     export: bool,
     resource_config: RenderResourceConfig,
     volume_revision: u64,
+    live_recording_generation: u64,
+    live_recording_frame: Option<(u64, Rc<crate::gpu::VisualFrame>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -185,11 +187,14 @@ impl RenderSessions {
             export,
             resource_config,
             volume_revision: 0,
+            live_recording_generation: 0,
+            live_recording_frame: None,
         }
     }
 
     fn clear(&mut self) {
         self.elements.clear();
+        self.live_recording_frame = None;
         self.decoders =
             crate::decode::VideoDecoderPool::new(self.resource_config.maximum_temporal_decoders);
         self.sources.clear();
@@ -723,6 +728,12 @@ fn video_compositor_worker(
         resource_config,
     );
     sessions.source_waker = Some(source_waker);
+    shrimply_video_recording::live_preview::register_waker(Arc::downgrade(
+        sessions
+            .source_waker
+            .as_ref()
+            .expect("worker source waker was set"),
+    ));
     let mut render_cache = RenderCache::default();
     let mut last_errors = Vec::new();
     let mut project_revision = 0;
@@ -732,9 +743,13 @@ fn video_compositor_worker(
     loop {
         let command = match command_rx.recv() {
             Ok(WorkerCommand::SourcesChanged) => {
-                if !sessions.elements.iter().any(|(key, source)| {
-                    sessions.active_elements.contains(key) && source.needs_update()
-                }) {
+                let live_recording_changed = sessions.live_recording_generation
+                    != shrimply_video_recording::live_preview::generation();
+                if !live_recording_changed
+                    && !sessions.elements.iter().any(|(key, source)| {
+                        sessions.active_elements.contains(key) && source.needs_update()
+                    })
+                {
                     continue;
                 }
                 let Some((position, accuracy, request_id, cancel_generation)) = last_request else {

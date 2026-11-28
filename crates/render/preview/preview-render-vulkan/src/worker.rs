@@ -88,6 +88,7 @@ pub fn worker<F: From<Frame> + Send + 'static>(
             return;
         }
     };
+    compositor.enable_live_recording();
     compositor.set_source_waker(Some(channels.source_waker.clone()));
     compositor.set_decoder_limit(config.maximum_temporal_decoders);
     let mut project = Arc::new(project);

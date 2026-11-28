@@ -93,7 +93,30 @@ pub(super) fn render_project_frame(
         }
     }
 
-    if active_items.is_empty() {
+    let mut live_recording = if matches!(mode, RenderMode::Preview { .. })
+        && item_ids.is_none()
+        && capture_track.is_none()
+        && cache_item.is_none()
+    {
+        sessions.live_recording_generation = shrimply_video_recording::live_preview::generation();
+        let active = shrimply_video_recording::live_preview::current_at(position).and_then(
+            |(track_id, frame)| {
+                project
+                    .video_tracks
+                    .iter()
+                    .position(|track| track.id == track_id && track.enabled)
+                    .map(|track_index| (track_index, frame))
+            },
+        );
+        if active.is_none() {
+            sessions.live_recording_frame = None;
+        }
+        active
+    } else {
+        None
+    };
+
+    if active_items.is_empty() && live_recording.is_none() {
         if preload_during_playback {
             preload::upcoming_videos(project, sessions, position, mode.accuracy());
         }
@@ -145,7 +168,7 @@ pub(super) fn render_project_frame(
             preload::upcoming_videos(project, renderer.sessions, position, mode.accuracy());
         }
     }
-    let mut layers = Vec::with_capacity(active_items.len());
+    let mut layers = Vec::with_capacity(active_items.len() + usize::from(live_recording.is_some()));
     let mut selected_layers = Vec::new();
     let mut morphed_items = HashSet::new();
     for (active_index, active) in active_items.iter().enumerate() {
@@ -153,6 +176,17 @@ pub(super) fn render_project_frame(
             renderer.superseded = true;
             break;
         });
+        if let Some((live_track_index, _)) = &live_recording
+            && active.track_index > *live_track_index
+            && let Some((_, frame)) = live_recording.take()
+        {
+            match renderer.render_live_recording_layer(&frame) {
+                Ok(layer) => layers.push(layer),
+                Err(error) => errors.push(format!(
+                    "Could not render live video recording preview: {error}"
+                )),
+            }
+        }
         if morphed_items.contains(&active.item.id) {
             continue;
         }
@@ -344,6 +378,18 @@ pub(super) fn render_project_frame(
         });
     }
 
+    if !renderer.loading
+        && !renderer.superseded
+        && let Some((_, frame)) = live_recording
+    {
+        match renderer.render_live_recording_layer(&frame) {
+            Ok(layer) => layers.push(layer),
+            Err(error) => errors.push(format!(
+                "Could not render live video recording preview: {error}"
+            )),
+        }
+    }
+
     let mut loading = renderer.loading;
     if audio_analysis.mouth.pending()
         && matches!(mode, RenderMode::Preview { accuracy } if accuracy.content_accurate())
@@ -454,6 +500,74 @@ pub(super) struct FrameItemRenderer<'a> {
 }
 
 impl FrameItemRenderer<'_> {
+    fn render_live_recording_layer(
+        &mut self,
+        frame: &shrimply_video_recording::live_preview::LivePreviewFrame,
+    ) -> Result<VideoLayer, String> {
+        let reuse = self
+            .sessions
+            .live_recording_frame
+            .as_ref()
+            .is_some_and(|(serial, _)| *serial == frame.serial);
+        if !reuse {
+            let gpu_frame = match self
+                .sessions
+                .live_recording_frame
+                .take()
+                .map(|(_, existing)| existing)
+            {
+                Some(existing)
+                    if existing.width() == frame.width
+                        && existing.height() == frame.height
+                        && Rc::strong_count(&existing) == 1 =>
+                {
+                    existing
+                }
+                _ => Rc::new(self.compositor.allocate_cached_rgba_layer(
+                    frame.width,
+                    frame.height,
+                    "live video recording preview",
+                )?),
+            };
+            self.compositor.upload_rgba_frame(
+                &gpu_frame,
+                &frame.rgba,
+                "live video recording preview",
+            )?;
+            self.sessions.live_recording_frame = Some((frame.serial, gpu_frame));
+        }
+        let gpu_frame = self
+            .sessions
+            .live_recording_frame
+            .as_ref()
+            .expect("live video recording preview frame was uploaded")
+            .1
+            .clone();
+        self.compositor
+            .prepare_host_backed_frame(&gpu_frame, "live video recording preview")?;
+        let mut transform = shrimply_math_geometry::ResolvedTransform2D::natural_size(
+            self.project.canvas_size,
+            frame.width,
+            frame.height,
+        );
+        if frame.rotation_degrees != 0 {
+            transform.rotation_degrees = frame.rotation_degrees as f32;
+        }
+        Ok(VideoLayer::Rgba {
+            layer: gpu_frame,
+            transform: transform.composed(),
+            motion_blur: None,
+            sample_method: VideoSampleMethod::Bilinear,
+            compositing: ResolvedCompositing {
+                opacity: 1.0,
+                blend_mode: LayerBlendMode::Normal,
+            },
+            crop: [0.0; 4],
+            padding: [0.0; 4],
+            address_mode: TextureAddressMode::Transparent,
+        })
+    }
+
     fn render_scene_background(
         &mut self,
         item: &VideoItem,

@@ -5,16 +5,16 @@ edition = "2024"
 
 [features]
 default = ["capture"]
-capture = ["dep:ffmpeg-next", "dep:shrimply-path-core", "dep:uuid", "dep:async-channel", "dep:gio", "dep:glib", "dep:hashbrown", "dep:pipewire", "dep:windows", "dep:windows-future"]
+capture = ["dep:ffmpeg-next", "dep:shrimply-path-core", "dep:async-channel", "dep:gio", "dep:glib", "dep:hashbrown", "dep:pipewire", "dep:windows", "dep:windows-future"]
 
 [dependencies]
 shrimply-math-core.workspace = true
 tracing.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 ffmpeg-next = { workspace = true, optional = true }
 shrimply-path-core = { workspace = true, optional = true }
-uuid = { workspace = true, features = ["v4"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 async-channel = { workspace = true, optional = true }

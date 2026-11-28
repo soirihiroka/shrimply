@@ -7,16 +7,48 @@ struct MorphEndpoint {
     audio_pending: bool,
 }
 
+fn rgba_image(width: u32, height: u32, pixels: &[u8], error: &str) -> Result<Image, String> {
+    let info = skia_safe::ImageInfo::new(
+        (width as i32, height as i32),
+        skia_safe::ColorType::RGBA8888,
+        skia_safe::AlphaType::Unpremul,
+        None,
+    );
+    skia_safe::images::raster_from_data(
+        &info,
+        skia_safe::Data::new_copy(pixels),
+        width as usize * size_of::<u32>(),
+    )
+    .ok_or_else(|| error.to_string())
+}
+
 impl Scene {
     pub(super) fn layers(
         &mut self,
         project: &Project,
         audio: &FrameAudioAnalysis,
         items: Vec<PreparedItem<'_>>,
+        mut live_recording: Option<(
+            usize,
+            std::sync::Arc<shrimply_video_recording::live_preview::LivePreviewFrame>,
+        )>,
     ) -> Result<Vec<Layer>, String> {
-        let mut layers = Vec::with_capacity(items.len());
+        let mut layers = Vec::with_capacity(items.len() + usize::from(live_recording.is_some()));
         let mut pending_morph = None;
         for prepared in items {
+            if let Some((live_track_index, _)) = &live_recording
+                && project
+                    .video_tracks
+                    .iter()
+                    .position(|track| track.id == prepared.address.track_id())
+                    .is_some_and(|index| index > *live_track_index)
+                && let Some((_, frame)) = live_recording.take()
+            {
+                if let Some((_, outgoing)) = pending_morph.take() {
+                    layers.push(outgoing.layer);
+                }
+                layers.push(self.live_recording_layer(project, &frame)?);
+            }
             let time = prepared.time;
             let content_time = prepared.content_time;
             let capture_host = prepared.capture_branch
@@ -32,7 +64,7 @@ impl Scene {
             let item = &prepared.item;
             let children = prepared
                 .children
-                .map(|children| self.layers(project, audio, children))
+                .map(|children| self.layers(project, audio, children, None))
                 .transpose()?;
             if children.as_ref().is_some_and(Vec::is_empty) {
                 continue;
@@ -406,21 +438,12 @@ impl Scene {
                                 project.canvas_size.height,
                                 progress,
                             )?;
-                            let info = skia_safe::ImageInfo::new(
-                                (
-                                    project.canvas_size.width as i32,
-                                    project.canvas_size.height as i32,
-                                ),
-                                skia_safe::ColorType::RGBA8888,
-                                skia_safe::AlphaType::Unpremul,
-                                None,
-                            );
-                            let image = skia_safe::images::raster_from_data(
-                                &info,
-                                skia_safe::Data::new_copy(&pixels),
-                                project.canvas_size.width as usize * size_of::<u32>(),
-                            )
-                            .ok_or("Could not create the Manim loading frame")?;
+                            let image = rgba_image(
+                                project.canvas_size.width,
+                                project.canvas_size.height,
+                                &pixels,
+                                "Could not create the Manim loading frame",
+                            )?;
                             (
                                 Source::Image(image),
                                 project.canvas_size.width,
@@ -469,21 +492,12 @@ impl Scene {
                                     shrimply_math_color::Color::new(104, 51, 12, 255),
                                     shrimply_math_color::Color::new(255, 174, 85, 255),
                                 )?;
-                                let info = skia_safe::ImageInfo::new(
-                                    (
-                                        project.canvas_size.width as i32,
-                                        project.canvas_size.height as i32,
-                                    ),
-                                    skia_safe::ColorType::RGBA8888,
-                                    skia_safe::AlphaType::Unpremul,
-                                    None,
-                                );
-                                let image = skia_safe::images::raster_from_data(
-                                    &info,
-                                    skia_safe::Data::new_copy(&pixels),
-                                    project.canvas_size.width as usize * size_of::<u32>(),
-                                )
-                                .ok_or("Could not create Blender loading frame")?;
+                                let image = rgba_image(
+                                    project.canvas_size.width,
+                                    project.canvas_size.height,
+                                    &pixels,
+                                    "Could not create Blender loading frame",
+                                )?;
                                 self.blender_loading_image = Some((project.canvas_size, image));
                             }
                             self.blender_loading_image
@@ -499,18 +513,12 @@ impl Scene {
                                 .get(&item.id)
                                 .is_none_or(|(cached, _)| !std::sync::Arc::ptr_eq(cached, &frame));
                             if replace {
-                                let info = skia_safe::ImageInfo::new(
-                                    (frame.width as i32, frame.height as i32),
-                                    skia_safe::ColorType::RGBA8888,
-                                    skia_safe::AlphaType::Unpremul,
-                                    None,
-                                );
-                                let image = skia_safe::images::raster_from_data(
-                                    &info,
-                                    skia_safe::Data::new_copy(&frame.pixels),
-                                    frame.width as usize * size_of::<u32>(),
-                                )
-                                .ok_or("Could not create Blender preview frame")?;
+                                let image = rgba_image(
+                                    frame.width,
+                                    frame.height,
+                                    &frame.pixels,
+                                    "Could not create Blender preview frame",
+                                )?;
                                 self.blender_images.insert(item.id, (frame.clone(), image));
                             }
                             self.blender_images
@@ -791,7 +799,83 @@ impl Scene {
         if let Some((_, outgoing)) = pending_morph {
             layers.push(outgoing.layer);
         }
+        if let Some((_, frame)) = live_recording {
+            layers.push(self.live_recording_layer(project, &frame)?);
+        }
         Ok(layers)
+    }
+
+    fn live_recording_layer(
+        &mut self,
+        project: &Project,
+        frame: &shrimply_video_recording::live_preview::LivePreviewFrame,
+    ) -> Result<Layer, String> {
+        let replace = self
+            .live_recording_image
+            .as_ref()
+            .is_none_or(|(serial, _)| *serial != frame.serial);
+        if replace {
+            let image = rgba_image(
+                frame.width,
+                frame.height,
+                &frame.rgba,
+                "Could not create live video recording preview frame",
+            )?;
+            self.live_recording_image = Some((frame.serial, image));
+        }
+        let image = self
+            .live_recording_image
+            .as_ref()
+            .expect("live recording preview frame was prepared")
+            .1
+            .clone();
+        let mut transform = shrimply_math_geometry::ResolvedTransform2D::natural_size(
+            project.canvas_size,
+            frame.width,
+            frame.height,
+        );
+        if frame.rotation_degrees != 0 {
+            transform.rotation_degrees = frame.rotation_degrees as f32;
+        }
+        let raster_transform = transform.matrix();
+        let inverse = shrimply_render_core::math::inverse_affine(raster_transform)
+            .unwrap_or(shrimply_render_core::math::Mat3::IDENTITY);
+        Ok(Layer {
+            stabilization: None,
+            video_mask: None,
+            alpha_mask: None,
+            transform: raster_transform,
+            motion_blur: None,
+            parameters: Nv12LayerParams {
+                crop: [0.0; 4],
+                padding: [0.0; 4],
+                y_plane: std::ptr::null(),
+                uv_plane: std::ptr::null(),
+                rgba: std::ptr::null(),
+                y_pitch: 0,
+                uv_pitch: 0,
+                rgba_pitch: frame.width as usize * size_of::<u32>(),
+                source_width: frame.width,
+                source_height: frame.height,
+                canvas_width: project.canvas_size.width,
+                inverse,
+                motion_transform_offset: 0,
+                motion_transform_count: 0,
+                motion_sample_count: 0,
+                opacity: 1.0,
+                blend_mode: shrimply_render_core::LayerBlendMode::Normal,
+                sample_method: shrimply_render_core::VideoSampleMethod::Bilinear,
+                address_mode: TextureAddressMode::Transparent,
+                kind: LayerKind::Rgba,
+                _padding_0: [0; 4],
+            },
+            source: Source::Image(image),
+            transitions: Vec::new(),
+            effects: Vec::new(),
+            render_size: (project.canvas_size.width, project.canvas_size.height),
+            output_transform: shrimply_render_core::math::Mat3::IDENTITY,
+            morph_scene: None,
+        })
     }
 
     fn morph_layer(

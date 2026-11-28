@@ -67,6 +67,7 @@ shrimply-shape-3d = { workspace = true }
 shrimply-text-3d = { workspace = true, default-features = true }
 shrimply-visual-modifiers = { workspace = true, default-features = true }
 shrimply-video-decoder = { workspace = true, features = ["cuda"] }
+shrimply-video-recording.workspace = true
 shrimply-compute-client = { workspace = true }
 skia-safe = { workspace = true, features = ["gl", "vulkan", "textlayout", "svg"] }
 tempfile.workspace = true

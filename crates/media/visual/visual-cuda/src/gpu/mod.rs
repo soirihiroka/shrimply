@@ -1228,15 +1228,16 @@ impl CudaVideoCompositor {
         )
     }
 
-    pub(crate) fn upload_blender_frame(
+    pub(crate) fn upload_rgba_frame(
         &self,
         destination: &VisualFrame,
         pixels: &[u8],
+        description: &str,
     ) -> Result<(), String> {
         self.upload_rgba_layer_into(destination, pixels)?;
         self.stream
             .synchronize()
-            .map_err(|error| format!("finish Blender frame upload: {error:?}"))
+            .map_err(|error| format!("finish {description} upload: {error:?}"))
     }
 
     pub(crate) fn composite_layered_image_layers(

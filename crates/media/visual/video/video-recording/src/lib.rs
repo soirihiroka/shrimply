@@ -2,6 +2,8 @@
 use shrimply_math_core::Time;
 use std::path::PathBuf;
 
+pub mod live_preview;
+
 #[cfg(all(feature = "capture", target_os = "linux"))]
 mod wayland;
 #[cfg(all(feature = "capture", any(target_os = "linux", windows)))]

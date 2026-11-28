@@ -142,6 +142,12 @@ pub(crate) struct ActiveVideoRecording {
     stopping: bool,
 }
 
+impl Drop for ActiveVideoRecording {
+    fn drop(&mut self) {
+        shrimply_video_recording::live_preview::clear();
+    }
+}
+
 impl Scene {
     pub fn video_recording_in_progress(&self) -> bool {
         self.active_video_recording
@@ -196,6 +202,7 @@ impl Scene {
         let fps = project.fps;
         drop(project);
         player_state::set_playing(&self.player, false);
+        shrimply_video_recording::live_preview::begin(track_id, start, stop_at);
         self.active_video_recording = Some(ActiveVideoRecording {
             track_id,
             start,

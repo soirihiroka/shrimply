@@ -471,6 +471,7 @@ fn worker(
     mut sam2_scheduler: shrimply_visual_core::sam2::analysis::Scheduler,
 ) {
     let mut renderer = compositor::Compositor::default();
+    renderer.enable_live_recording();
     renderer.set_source_waker(Some(Arc::new({
         let shared = Arc::downgrade(&shared);
         move || {

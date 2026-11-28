@@ -57,6 +57,7 @@ shrimply-preview-provider-skia.workspace = true
 shrimply-audio-engine.workspace = true
 shrimply-player-core = { workspace = true, features = ["audio"] }
 shrimply-video-decoder.workspace = true
+shrimply-video-recording.workspace = true
 jni = "0.22.4"
 rustls-platform-verifier = "0.7.1"
 ndk = { version = "0.9.0", default-features = false }

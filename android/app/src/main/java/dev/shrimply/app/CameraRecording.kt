@@ -2,18 +2,38 @@ package dev.shrimply.app
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.media.ImageReader
 import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Size
 import org.json.JSONObject
+import java.nio.ByteBuffer
+
+internal object NativeVideoRecordingPreview {
+    external fun isActive(): Boolean
+    external fun publishYuv420(
+        width: Int,
+        height: Int,
+        rotationDegrees: Int,
+        yPlane: ByteBuffer,
+        yStride: Int,
+        uPlane: ByteBuffer,
+        uStride: Int,
+        uPixelStride: Int,
+        vPlane: ByteBuffer,
+        vStride: Int,
+        vPixelStride: Int,
+    )
+}
 
 internal class CameraRecording(
     private val context: Context,
@@ -25,6 +45,7 @@ internal class CameraRecording(
     private val thread = HandlerThread("camera-recording").apply { start() }
     private val handler = Handler(thread.looper)
     private var recorder: MediaRecorder? = null
+    private var previewReader: ImageReader? = null
     private var camera: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var opening = false
@@ -67,10 +88,42 @@ internal class CameraRecording(
             CameraCharacteristics.LENS_FACING_FRONT -> deviceRotation
             else -> 0
         }
-        video.setOrientationHint((sensorRotation + relativeRotation + 360) % 360)
+        val orientationHint = (sensorRotation + relativeRotation + 360) % 360
+        video.setOrientationHint(orientationHint)
         video.setOutputFile(config.getString("path"))
         video.prepare()
         val surface = video.surface
+        val previewSizes = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?.getOutputSizes(ImageFormat.YUV_420_888).orEmpty()
+        val sameAspect = previewSizes.filter { it.width * size.height == size.width * it.height }
+        val previewCandidates = sameAspect.ifEmpty { previewSizes.toList() }
+        val previewSize = previewCandidates.filter { it.width <= 1280 && it.height <= 720 }.maxByOrNull(byArea)
+            ?: previewCandidates.minByOrNull(byArea)
+            ?: size
+        val reader = ImageReader.newInstance(previewSize.width, previewSize.height, ImageFormat.YUV_420_888, 2)
+        reader.setOnImageAvailableListener({ available ->
+            val image = available.acquireLatestImage() ?: return@setOnImageAvailableListener
+            image.use {
+                if (!NativeVideoRecordingPreview.isActive()) return@use
+                val planes = it.planes
+                if (planes.size < 3) return@use
+                NativeVideoRecordingPreview.publishYuv420(
+                    it.width,
+                    it.height,
+                    orientationHint,
+                    planes[0].buffer,
+                    planes[0].rowStride,
+                    planes[1].buffer,
+                    planes[1].rowStride,
+                    planes[1].pixelStride,
+                    planes[2].buffer,
+                    planes[2].rowStride,
+                    planes[2].pixelStride,
+                )
+            }
+        }, handler)
+        previewReader = reader
+        val previewSurface = reader.surface
         manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
             override fun onOpened(device: CameraDevice) {
                 opening = false
@@ -79,10 +132,12 @@ internal class CameraRecording(
                 attempt {
                     val request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                         addTarget(surface)
+                        addTarget(previewSurface)
                         if (range != null) set(android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
                     }.build()
                     device.createCaptureSession(SessionConfiguration(
-                        SessionConfiguration.SESSION_REGULAR, listOf(OutputConfiguration(surface)),
+                        SessionConfiguration.SESSION_REGULAR,
+                        listOf(OutputConfiguration(surface), OutputConfiguration(previewSurface)),
                         { task -> handler.post(task) }, object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(capture: CameraCaptureSession) {
                                 if (finished) { capture.close(); return }
@@ -147,6 +202,7 @@ internal class CameraRecording(
         }.getOrElse { event("failed").put("error", it.message ?: it.javaClass.simpleName) }
         session?.close()
         camera?.close()
+        previewReader?.close()
         recorder?.release()
         if (!opening) thread.quitSafely()
         deliver(result)

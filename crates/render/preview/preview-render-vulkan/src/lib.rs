@@ -167,6 +167,9 @@ impl Compositor {
     pub fn set_source_waker(&mut self, wake: Option<shrimply_visual_core::generated::SourceWake>) {
         self.scene.set_source_waker(wake);
     }
+    pub fn enable_live_recording(&mut self) {
+        self.scene.enable_live_recording();
+    }
     pub fn take_sanim_errors(&mut self) -> Vec<String> {
         self.scene.take_sanim_errors()
     }

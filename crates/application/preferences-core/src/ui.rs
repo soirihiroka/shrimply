@@ -232,13 +232,14 @@ pub enum PreferenceId {
     PreviewShadowSize,
     PreviewUpsampleMethod,
     PreviewDownsampleMethod,
+    PreviewVideoRecording,
     TemporalDecoderPoolSize,
     GpuHostMemory,
     BlenderBinary,
 }
 
 impl PreferenceId {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::CaptionFontSize,
         Self::CaptionBackgroundColor,
         Self::DefaultTextFontFamily,
@@ -250,6 +251,7 @@ impl PreferenceId {
         Self::PreviewShadowSize,
         Self::PreviewUpsampleMethod,
         Self::PreviewDownsampleMethod,
+        Self::PreviewVideoRecording,
         Self::TemporalDecoderPoolSize,
         Self::GpuHostMemory,
         Self::BlenderBinary,
@@ -272,6 +274,7 @@ impl PreferenceId {
             Self::PreviewShadowSize => "preview-shadow-size",
             Self::PreviewUpsampleMethod => "preview-upsample-method",
             Self::PreviewDownsampleMethod => "preview-downsample-method",
+            Self::PreviewVideoRecording => "preview-video-recording",
             Self::TemporalDecoderPoolSize => "temporal-decoder-pool-size",
             Self::GpuHostMemory => "gpu-host-memory",
             Self::BlenderBinary => "blender-binary",
@@ -320,6 +323,12 @@ impl PreferenceId {
                 "Filter used when the preview is smaller than the video",
                 "Preview",
                 &["Nearest", "Bilinear", "Trilinear"][..],
+            ),
+            Self::PreviewVideoRecording => (
+                "Show Video Recording in Preview",
+                "Composite active video recordings into the preview while recording",
+                "Preview",
+                &[][..],
             ),
             Self::TemporalDecoderPoolSize => (
                 "Temporal Decoder Pool Size",
@@ -446,6 +455,7 @@ pub fn integer_range(id: PreferenceId) -> Option<IntegerRange> {
         },
         PreferenceId::PreviewControlsVisible
         | PreferenceId::PreviewZoomPan
+        | PreferenceId::PreviewVideoRecording
         | PreferenceId::CaptionBackgroundColor
         | PreferenceId::DefaultTextFontFamily
         | PreferenceId::BlenderBinary => return None,
@@ -496,6 +506,9 @@ pub fn value(store: &SharedPreferences, id: PreferenceId) -> PreferenceValue {
                 PreviewDownsampleMethod::Bilinear => 1,
                 PreviewDownsampleMethod::Trilinear => 2,
             })
+        }
+        PreferenceId::PreviewVideoRecording => {
+            PreferenceValue::Boolean(snapshot.preview_video_recording)
         }
         PreferenceId::TemporalDecoderPoolSize => {
             PreferenceValue::Integer(i64::from(snapshot.temporal_decoder_pool_size))
@@ -568,6 +581,9 @@ pub fn set_value(
                 _ => return Err("Unknown preview downsample method"),
             };
             set_preview_downsample_method(store, method);
+        }
+        (PreferenceId::PreviewVideoRecording, PreferenceValue::Boolean(enabled)) => {
+            set_preview_video_recording(store, enabled);
         }
         (PreferenceId::TemporalDecoderPoolSize, PreferenceValue::Integer(value)) => {
             set_temporal_decoder_pool_size(store, value.max(0) as u32)

@@ -36,6 +36,7 @@ const KEY_PREVIEW_PADDING_PX: &str = "preview_padding_px";
 const KEY_PREVIEW_SHADOW_SIZE_PX: &str = "preview_shadow_size_px";
 const KEY_PREVIEW_UPSAMPLE_METHOD: &str = "preview_upsample_method";
 const KEY_PREVIEW_DOWNSAMPLE_METHOD: &str = "preview_downsample_method";
+const KEY_PREVIEW_VIDEO_RECORDING: &str = "preview_video_recording";
 const KEY_PREVIEW_ZOOM_PAN_ENABLED: &str = "preview_zoom_pan_enabled";
 const KEY_PREVIEW_GUIDES_VISIBLE: &str = "preview_guides_visible";
 const KEY_PREVIEW_CONTROLS_VISIBLE: &str = "preview_controls_visible";
@@ -55,6 +56,7 @@ const DEFAULT_PREVIEW_SHADOW_SIZE_PX: u32 = 20;
 const DEFAULT_PREVIEW_UPSAMPLE_METHOD: PreviewUpsampleMethod = PreviewUpsampleMethod::Bilinear;
 const DEFAULT_PREVIEW_DOWNSAMPLE_METHOD: PreviewDownsampleMethod =
     PreviewDownsampleMethod::Trilinear;
+const DEFAULT_PREVIEW_VIDEO_RECORDING: bool = true;
 const DEFAULT_PREVIEW_GUIDES_VISIBLE: bool = false;
 const DEFAULT_TEMPORAL_DECODER_POOL_SIZE: u32 = 16;
 const MAX_PREVIEW_PADDING_PX: u32 = 200;
@@ -147,6 +149,7 @@ pub struct PreferencesSnapshot {
     pub preview_shadow_size_px: u32,
     pub preview_upsample_method: PreviewUpsampleMethod,
     pub preview_downsample_method: PreviewDownsampleMethod,
+    pub preview_video_recording: bool,
     pub preview_zoom_pan_enabled: bool,
     pub preview_guides_visible: bool,
     pub preview_controls_visible: bool,
@@ -184,6 +187,7 @@ pub struct PreferencesStore {
     preview_shadow_size_px: u32,
     preview_upsample_method: PreviewUpsampleMethod,
     preview_downsample_method: PreviewDownsampleMethod,
+    preview_video_recording: bool,
     preview_zoom_pan_enabled: bool,
     preview_guides_visible: bool,
     preview_controls_visible: bool,
@@ -366,6 +370,18 @@ impl PreferencesStore {
                     ))
                     .expect("validated preview downsample method preference")
                 });
+        let preview_video_recording = conn.as_ref().is_none_or(|conn| {
+            read_string_or_default(
+                conn,
+                KEY_PREVIEW_VIDEO_RECORDING,
+                if DEFAULT_PREVIEW_VIDEO_RECORDING {
+                    "true"
+                } else {
+                    "false"
+                },
+                |value| matches!(value, "true" | "false"),
+            ) == "true"
+        });
         let preview_zoom_pan_enabled = conn.as_ref().is_none_or(|conn| {
             read_string_or_default(conn, KEY_PREVIEW_ZOOM_PAN_ENABLED, "true", |value| {
                 matches!(value, "true" | "false")
@@ -444,6 +460,7 @@ impl PreferencesStore {
             preview_shadow_size_px,
             preview_upsample_method,
             preview_downsample_method,
+            preview_video_recording,
             preview_zoom_pan_enabled,
             preview_guides_visible,
             preview_controls_visible,
@@ -629,6 +646,12 @@ pub fn set_preview_downsample_method(store: &SharedPreferences, method: PreviewD
         return;
     }
     notify_listeners(state);
+}
+
+pub fn set_preview_video_recording(store: &SharedPreferences, enabled: bool) {
+    set_boolean(store, KEY_PREVIEW_VIDEO_RECORDING, enabled, |state| {
+        &mut state.preview_video_recording
+    });
 }
 
 pub fn set_preview_guides_visible(store: &SharedPreferences, visible: bool) {
@@ -1098,6 +1121,7 @@ fn snapshot_from_state(state: &PreferencesStore) -> PreferencesSnapshot {
         preview_shadow_size_px: state.preview_shadow_size_px,
         preview_upsample_method: state.preview_upsample_method,
         preview_downsample_method: state.preview_downsample_method,
+        preview_video_recording: state.preview_video_recording,
         preview_zoom_pan_enabled: state.preview_zoom_pan_enabled,
         preview_guides_visible: state.preview_guides_visible,
         preview_controls_visible: state.preview_controls_visible,

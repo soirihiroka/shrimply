@@ -1,17 +1,22 @@
-use super::{Event, FinishedVideoRecording, RecordingDelegate};
+use super::{Event, FinishedVideoRecording, RecordingDelegate, publish_sample_buffer};
 use block2::RcBlock;
+use dispatch2::DispatchQueue;
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::{Bool, ProtocolObject};
+use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, Message, define_class, msg_send};
 use objc2_av_foundation::{
     AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceDiscoverySession, AVCaptureDeviceInput,
     AVCaptureDevicePosition, AVCaptureDeviceTypeBuiltInWideAngleCamera,
     AVCaptureDeviceTypeContinuityCamera, AVCaptureDeviceTypeExternal, AVCaptureFileOutput,
-    AVCaptureFileOutputRecordingDelegate, AVCaptureMovieFileOutput, AVCaptureSession,
+    AVCaptureFileOutputRecordingDelegate, AVCaptureMovieFileOutput, AVCaptureOutput,
+    AVCaptureSession, AVCaptureVideoDataOutput, AVCaptureVideoDataOutputSampleBufferDelegate,
     AVErrorRecordingSuccessfullyFinishedKey, AVMediaTypeVideo,
 };
-use objc2_core_media::CMVideoFormatDescriptionGetDimensions;
-use objc2_foundation::{NSArray, NSError, NSNumber, NSObject, NSObjectProtocol, NSString, NSURL};
+use objc2_core_media::{CMSampleBuffer, CMVideoFormatDescriptionGetDimensions};
+use objc2_core_video::kCVPixelFormatType_32BGRA;
+use objc2_foundation::{
+    NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString, NSURL,
+};
 use std::sync::{atomic::Ordering, mpsc};
 
 pub(in crate::macos::canvas) fn devices() -> Vec<(String, String)> {
@@ -93,6 +98,18 @@ define_class!(
                 Err(error) => recording.fail(error),
             }
             let _ = self.ivars().commands.send(Command::Finished);
+        }
+    }
+
+    unsafe impl AVCaptureVideoDataOutputSampleBufferDelegate for CameraDelegate {
+        #[unsafe(method(captureOutput:didOutputSampleBuffer:fromConnection:))]
+        unsafe fn did_output_sample_buffer(
+            &self,
+            _output: &AVCaptureOutput,
+            sample_buffer: &CMSampleBuffer,
+            _connection: &AVCaptureConnection,
+        ) {
+            publish_sample_buffer(sample_buffer);
         }
     }
 );
@@ -205,6 +222,23 @@ fn record(
             commands: control,
         });
         let delegate: Retained<CameraDelegate> = msg_send![super(delegate), init];
+        let preview_output = AVCaptureVideoDataOutput::new();
+        let format_key = NSString::from_str("PixelFormatType");
+        let format_value = NSNumber::new_u32(kCVPixelFormatType_32BGRA);
+        let preview_settings = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[&*format_key],
+            &[format_value.as_ref()],
+        );
+        preview_output.setVideoSettings(Some(&preview_settings));
+        preview_output.setAlwaysDiscardsLateVideoFrames(true);
+        let preview_queue = DispatchQueue::new("dev.shrimply.video-recording-preview", None);
+        preview_output.setSampleBufferDelegate_queue(
+            Some(ProtocolObject::from_ref(&*delegate)),
+            Some(&preview_queue),
+        );
+        if session.canAddOutput(&preview_output) {
+            session.addOutput(&preview_output);
+        }
         session.startRunning();
         if !session.isRunning() {
             return Err("Could not start the camera".into());

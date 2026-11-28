@@ -98,7 +98,7 @@ impl VisualElement for BlenderElement {
                         host.height,
                         "persistent Blender preview",
                     )?);
-                    compositor.upload_blender_frame(&frame, &host.pixels)?;
+                    compositor.upload_rgba_frame(&frame, &host.pixels, "Blender frame")?;
                     self.host_frame = Some(host.clone());
                     self.gpu_frame = Some(frame);
                 }

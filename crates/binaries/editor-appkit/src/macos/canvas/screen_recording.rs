@@ -1,14 +1,21 @@
 use block2::RcBlock;
+use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
-use objc2_core_media::CMTime;
+use objc2_core_media::{CMSampleBuffer, CMTime};
+use objc2_core_video::{
+    CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
+    CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
+    CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_32BGRA,
+    kCVReturnSuccess,
+};
 use objc2_foundation::{MainThreadMarker, NSError, NSObject, NSObjectProtocol, NSURL};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCContentSharingPicker, SCContentSharingPickerConfiguration,
     SCContentSharingPickerMode, SCContentSharingPickerObserver, SCRecordingOutput,
     SCRecordingOutputConfiguration, SCRecordingOutputDelegate, SCShareableContent, SCStream,
-    SCStreamConfiguration,
+    SCStreamConfiguration, SCStreamOutput, SCStreamOutputType,
 };
 use shrimply_timeline_skia::recording::{FinishedVideoRecording, VideoRecordingEvent as Event};
 use std::cell::{Cell, RefCell};
@@ -22,6 +29,48 @@ use super::{CanvasView, Content};
 pub(super) mod camera;
 
 const VIDEO_DIMENSION_ALIGNMENT: u32 = 2;
+
+pub(super) fn publish_sample_buffer(sample_buffer: &CMSampleBuffer) {
+    if !shrimply_video_recording::live_preview::is_capturing() {
+        return;
+    }
+    let Some(buffer) = (unsafe { sample_buffer.image_buffer() }) else {
+        return;
+    };
+    if CVPixelBufferGetPixelFormatType(&buffer) != kCVPixelFormatType_32BGRA {
+        return;
+    }
+    if unsafe { CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly) }
+        != kCVReturnSuccess
+    {
+        return;
+    }
+    let width = CVPixelBufferGetWidth(&buffer);
+    let height = CVPixelBufferGetHeight(&buffer);
+    let stride = CVPixelBufferGetBytesPerRow(&buffer);
+    let base = CVPixelBufferGetBaseAddress(&buffer);
+    if !base.is_null()
+        && let (Ok(width), Ok(height), Ok(stride_i32)) = (
+            u32::try_from(width),
+            u32::try_from(height),
+            i32::try_from(stride),
+        )
+        && let Some(len) = stride.checked_mul(height as usize)
+    {
+        let bytes = unsafe { std::slice::from_raw_parts(base.cast::<u8>(), len) };
+        shrimply_video_recording::live_preview::publish_pixels(
+            width,
+            height,
+            stride_i32,
+            shrimply_video_recording::live_preview::PixelFormat::Bgrx,
+            0,
+            bytes,
+        );
+    }
+    unsafe {
+        CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly);
+    }
+}
 
 struct RecordingDelegateIvars {
     events: mpsc::Sender<Event>,
@@ -53,6 +102,20 @@ define_class!(
         #[unsafe(method(recordingOutputDidFinishRecording:))]
         unsafe fn recording_finished(&self, output: &SCRecordingOutput) {
             self.finish_duration(unsafe { output.recordedDuration() });
+        }
+    }
+
+    unsafe impl SCStreamOutput for RecordingDelegate {
+        #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
+        unsafe fn did_output_sample_buffer(
+            &self,
+            _stream: &SCStream,
+            sample_buffer: &CMSampleBuffer,
+            output_type: SCStreamOutputType,
+        ) {
+            if output_type == SCStreamOutputType::Screen {
+                publish_sample_buffer(sample_buffer);
+            }
         }
     }
 );
@@ -207,6 +270,7 @@ impl PickerDelegate {
             configuration.setWidth(width as usize);
             configuration.setHeight(height as usize);
             configuration.setMinimumFrameInterval(CMTime::new(fps_denominator, fps_numerator));
+            configuration.setPixelFormat(kCVPixelFormatType_32BGRA);
             configuration.setShowsCursor(true);
         }
         let output_configuration = unsafe { SCRecordingOutputConfiguration::new() };
@@ -228,6 +292,15 @@ impl PickerDelegate {
                 None,
             )
         };
+        let preview_queue = DispatchQueue::new("dev.shrimply.video-recording-preview", None);
+        unsafe {
+            stream.addStreamOutput_type_sampleHandlerQueue_error(
+                ProtocolObject::from_ref(&*self.ivars().recording),
+                SCStreamOutputType::Screen,
+                Some(&preview_queue),
+            )
+        }
+        .map_err(|error| error.localizedDescription().to_string())?;
         unsafe { stream.addRecordingOutput_error(&output) }
             .map_err(|error| error.localizedDescription().to_string())?;
         self.ivars().capture.replace(Some(CaptureObjects {

@@ -283,6 +283,7 @@ impl VideoWriter {
         stride: i32,
         timestamp: Option<i64>,
     ) -> Result<(), String> {
+        let signed_stride = stride;
         let bottom_up = stride < 0;
         let stride = stride.unsigned_abs() as usize;
         let width = self.input.width as usize;
@@ -305,6 +306,22 @@ impl VideoWriter {
             .ok_or("Invalid recording frame rate")?;
         if self.last_pts.is_some_and(|last| pts <= last) {
             return Ok(());
+        }
+        if crate::live_preview::is_capturing() {
+            let format = match (self.input.pixel, self.input.alpha == Some(true)) {
+                (Pixel::RGBA, true) => crate::live_preview::PixelFormat::Rgba,
+                (Pixel::RGBA | Pixel::RGBZ, false) => crate::live_preview::PixelFormat::Rgbx,
+                (Pixel::BGRA, true) => crate::live_preview::PixelFormat::Bgra,
+                _ => crate::live_preview::PixelFormat::Bgrx,
+            };
+            crate::live_preview::publish_pixels(
+                self.input.width,
+                self.input.height,
+                signed_stride,
+                format,
+                0,
+                bytes,
+            );
         }
         let color_stride = self.color.input.stride(0);
         let color = self.color.input.data_mut(0);

@@ -164,7 +164,7 @@ pub struct Scene {
     moved_at: Option<Instant>,
     accuracy: CompositeAccuracy,
     requested_accuracy: CompositeAccuracy,
-    prepared: Option<(Time, u64, CompositeAccuracy)>,
+    prepared: Option<(Time, u64, CompositeAccuracy, Option<u64>)>,
     excluded_item_id: Option<uuid::Uuid>,
     capture_target: Option<CaptureTarget>,
     audio_sampler: shrimply_audio_engine::streaming::FrameAudioSampler,
@@ -196,9 +196,18 @@ pub struct Scene {
     gaussians: std::collections::HashMap<uuid::Uuid, shrimply_visual_core::gaussian::Source>,
     objs: std::collections::HashMap<uuid::Uuid, shrimply_visual_core::obj::State>,
     stabilization_pending: bool,
+    live_recording_enabled: bool,
+    live_recording_generation: u64,
+    live_recording_image: Option<(u64, Image)>,
 }
 
 impl Scene {
+    pub fn enable_live_recording(&mut self) {
+        self.live_recording_enabled = true;
+        if let Some(wake) = &self.source_waker {
+            shrimply_video_recording::live_preview::register_waker(std::sync::Arc::downgrade(wake));
+        }
+    }
     pub fn take_sanim_errors(&mut self) -> Vec<String> {
         std::mem::take(&mut self.sanim_errors)
     }
@@ -206,6 +215,11 @@ impl Scene {
         self.media.set_source_waker(wake.clone());
         for source in self.sanim.values_mut() {
             source.set_waker(wake.clone());
+        }
+        if self.live_recording_enabled
+            && let Some(wake) = &wake
+        {
+            shrimply_video_recording::live_preview::register_waker(std::sync::Arc::downgrade(wake));
         }
         self.source_waker = wake;
     }
@@ -250,6 +264,9 @@ impl Scene {
             || self.manim_pending
             || self.blender_loading
             || self.stabilization_pending
+            || (self.live_recording_enabled
+                && self.live_recording_generation
+                    != shrimply_video_recording::live_preview::generation())
             || self.scrubbing && self.requested_accuracy != CompositeAccuracy::FULLY_ACCURATE
     }
 
@@ -285,6 +302,7 @@ impl Scene {
         self.gaussians.clear();
         self.objs.clear();
         self.stabilization_pending = false;
+        self.live_recording_image = None;
     }
 
     pub fn prepare(&mut self, project: &Project, time: Time) -> Result<Option<FramePlan>, String> {
@@ -387,7 +405,33 @@ impl Scene {
         if !self.media.request(requests)? {
             return Ok(None);
         }
-        let key = (time, self.media.revision(), accuracy);
+        let live_recording = if self.live_recording_enabled
+            && self.capture_target.is_none()
+            && !self.strict_sources
+        {
+            self.live_recording_generation = shrimply_video_recording::live_preview::generation();
+            let active = shrimply_video_recording::live_preview::current_at(time).and_then(
+                |(track_id, frame)| {
+                    project
+                        .video_tracks
+                        .iter()
+                        .position(|track| track.id == track_id && track.enabled)
+                        .map(|track_index| (track_index, frame))
+                },
+            );
+            if active.is_none() {
+                self.live_recording_image = None;
+            }
+            active
+        } else {
+            None
+        };
+        let key = (
+            time,
+            self.media.revision(),
+            accuracy,
+            live_recording.as_ref().map(|(_, frame)| frame.serial),
+        );
         if self.prepared == Some(key)
             && !self.audio_pending
             && !self.manim_loading
@@ -410,10 +454,10 @@ impl Scene {
         for dependency in dependency_records {
             external_layers.push(ExternalLayers {
                 dependency: dependency.dependency,
-                layers: self.layers(project, &dependency.audio, dependency.items)?,
+                layers: self.layers(project, &dependency.audio, dependency.items, None)?,
             });
         }
-        let layers = self.layers(project, &audio, items)?;
+        let layers = self.layers(project, &audio, items, live_recording)?;
         if self.manim_pending || self.stabilization_pending {
             return Ok(None);
         }
