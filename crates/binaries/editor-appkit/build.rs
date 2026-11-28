@@ -20,8 +20,14 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
-    const SOURCE: &str = "src/macos/settings_form.swift";
-    println!("cargo:rerun-if-changed={SOURCE}");
+    const SOURCES: [&str; 3] = [
+        "src/macos/project_creation.swift",
+        "src/macos/settings_form.swift",
+        "src/macos/window_chrome.swift",
+    ];
+    for source in SOURCES {
+        println!("cargo:rerun-if-changed={source}");
+    }
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     let sdk = PathBuf::from(xcrun(&["--sdk", "macosx", "--show-sdk-path"]));
@@ -40,18 +46,18 @@ fn main() {
             "-static",
             "-O",
             "-module-name",
-            "ShrimplySettings",
+            "ShrimplyAppKit",
             "-target",
         ])
         .arg(format!("{arch}-apple-macosx{version}"))
         .arg("-sdk")
         .arg(&sdk)
-        .arg(SOURCE)
+        .args(SOURCES)
         .arg("-o")
-        .arg(out.join("libshrimply_settings.a"))
+        .arg(out.join("libshrimply_appkit.a"))
         .status()
         .expect("run swiftc");
-    assert!(built.success(), "SwiftUI Settings form failed to compile");
+    assert!(built.success(), "AppKit Swift sources failed to compile");
 
     let toolchain = swift
         .parent()
@@ -64,7 +70,7 @@ fn main() {
     ] {
         println!("cargo:rustc-link-search=native={}", path.display());
     }
-    println!("cargo:rustc-link-lib=static=shrimply_settings");
+    println!("cargo:rustc-link-lib=static=shrimply_appkit");
     println!("cargo:rustc-link-lib=framework=SwiftUI");
     println!("cargo:rustc-link-lib=dylib=swiftCore");
 }

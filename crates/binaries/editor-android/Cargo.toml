@@ -8,6 +8,7 @@ name = "shrimply_android"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+shrimply-launcher-ffi.workspace = true
 shrimply-profiling.workspace = true
 shrimply-preview-render-core.workspace = true
 shrimply-preview-interaction-skia.workspace = true
@@ -18,7 +19,7 @@ shrimply-components-skia.workspace = true
 shrimply-framegraph-skia.workspace = true
 shrimply-property-transfer.workspace = true
 shrimply-inspector-core = { workspace = true, default-features = false }
-shrimply-inspector-document.workspace = true
+shrimply-inspector-ffi.workspace = true
 shrimply-playback-performance.workspace = true
 shrimply-timeline-edit.workspace = true
 shrimply-editing-api = { workspace = true, features = ["local"] }
@@ -34,6 +35,7 @@ shrimply-recent-projects.workspace = true
 shrimply-project-service.workspace = true
 shrimply-path-core.workspace = true
 shrimply-preferences-core.workspace = true
+shrimply-settings-ffi.workspace = true
 shrimply-asset.workspace = true
 shrimply-resource-pipeline.workspace = true
 serde_json.workspace = true

@@ -1,5 +1,6 @@
 pub mod about;
 mod canvas;
+pub mod chrome;
 mod error_alert;
 mod fullscreen;
 mod inspector_split;
@@ -20,10 +21,9 @@ use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertSecondButtonReturn, NSAlertThirdButtonReturn, NSApplication,
-    NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType,
-    NSControlStateValueOff, NSControlStateValueOn, NSMenuItem, NSMenuItemValidation, NSToolbar,
-    NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarItem, NSUserInterfaceItemIdentification,
-    NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowToolbarStyle,
+    NSApplicationActivationPolicy, NSApplicationDelegate, NSControlStateValueOff,
+    NSControlStateValueOn, NSMenuItem, NSMenuItemValidation, NSToolbar, NSToolbarDelegate,
+    NSToolbarItem, NSUserInterfaceItemIdentification, NSWindow, NSWindowDelegate,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect,
@@ -51,7 +51,7 @@ struct EditorIvars {
     editor_layout: Cell<Option<shrimply_editor_state::preferences::EditorLayout>>,
     fullscreen_preview: Cell<bool>,
     fullscreen: RefCell<fullscreen::State>,
-    settings: OnceCell<Retained<settings::PreferencesWindow>>,
+    settings: OnceCell<Retained<settings::SettingsWindow>>,
     event_monitor: OnceCell<Retained<objc2::runtime::AnyObject>>,
     project_path: std::path::PathBuf,
     trust_requests: std::sync::mpsc::Receiver<shrimply_trust_core::Request>,
@@ -102,30 +102,13 @@ define_class!(
         fn did_finish_launching(&self, _notification: &NSNotification) {
             let mtm = self.mtm();
             let app = NSApplication::sharedApplication(mtm);
-            let window = unsafe {
-                NSWindow::initWithContentRect_styleMask_backing_defer(
-                    NSWindow::alloc(mtm),
-                    NSRect::new(NSPoint::ZERO, layout::WINDOW_SIZE),
-                    NSWindowStyleMask::Titled | NSWindowStyleMask::Closable
-                        | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable,
-                    NSBackingStoreType::Buffered,
-                    false,
-                )
-            };
-            unsafe { window.setReleasedWhenClosed(false) };
-            window.setTitle(ns_string!("Shrimply"));
-            window.setContentMinSize(layout::MINIMUM_WINDOW_SIZE);
-            window.setTabbingMode(objc2_app_kit::NSWindowTabbingMode::Disallowed);
+            let window = chrome::window(chrome::WindowRole::Editor, "Shrimply", layout::WINDOW_SIZE,
+                layout::MINIMUM_WINDOW_SIZE, mtm);
             window.setDelegate(Some(ProtocolObject::from_ref(self)));
             let loading = loading::View::new(&self.ivars().project_path, mtm);
             window.setContentView(Some(&loading.root));
             self.ivars().loading.replace(Some(loading));
-            let toolbar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), ns_string!("Editor"));
-            toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
-            toolbar.setAllowsUserCustomization(false);
-            toolbar.setDelegate(Some(ProtocolObject::from_ref(self)));
-            window.setToolbar(Some(&toolbar));
-            window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+            chrome::install_toolbar(&window, chrome::WindowRole::Editor, Some(self));
             window.center();
             window.makeKeyAndOrderFront(None);
             self.ivars().window.set(window).expect("window already installed");
@@ -497,7 +480,7 @@ impl Editor {
                     .get()
                     .expect("project loaded")
                     .preferences;
-                settings::PreferencesWindow::new(self.mtm(), Some(store.clone()))
+                settings::SettingsWindow::new(self.mtm(), Some(store.clone()))
             })
             .present();
     }
@@ -661,11 +644,11 @@ impl Editor {
 }
 
 pub fn run(path: &Path) -> Result<bool, ()> {
+    chrome::initialize_locale();
     let mtm = MainThreadMarker::new().expect("AppKit must start on the main thread");
     objc2_foundation::NSProcessInfo::processInfo().setProcessName(ns_string!("Shrimply"));
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
     let editor = Editor::alloc(mtm).set_ivars(EditorIvars {
         session: OnceCell::new(),
         imports: Rc::new(RefCell::new(media::Imports::default())),

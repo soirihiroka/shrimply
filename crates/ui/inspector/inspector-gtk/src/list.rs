@@ -18,7 +18,7 @@ pub(super) struct InspectorCategory {
 }
 
 pub(super) fn render_document(
-    document: shrimply_inspector_document::InspectorDocument,
+    document: shrimply_inspector_ffi::InspectorDocument,
     context: &InspectorContext,
     controls: super::item::RenderControls,
 ) -> Vec<gtk::Widget> {
@@ -37,12 +37,12 @@ pub(super) fn render_document(
                 .items
                 .into_iter()
                 .map(|item| match item {
-                    shrimply_inspector_document::InspectorListItem::Item(item) => {
+                    shrimply_inspector_ffi::InspectorListItem::Item(item) => {
                         InspectorListItem::Item(Box::new(super::item::DocumentItem::new(
                             *item, context, controls,
                         )))
                     }
-                    shrimply_inspector_document::InspectorListItem::Flat(section) => {
+                    shrimply_inspector_ffi::InspectorListItem::Flat(section) => {
                         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
                         for widget in controls(&section, context) {
                             content.append(&widget);

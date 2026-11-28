@@ -40,7 +40,7 @@ pub(crate) struct Runtime {
     context_menu: Option<context::Menu>,
     context_serial: u64,
     file_drop: Option<file_drop::Session>,
-    timeline_service: Option<shrimply_inspector_document::timeline_service::Session>,
+    timeline_service: Option<shrimply_inspector_ffi::timeline_service::Session>,
     video_recording: Option<video_recording::Recording>,
     camera_sources: Vec<(String, String)>,
     inspect_serial: u64,
@@ -59,14 +59,14 @@ pub(crate) struct Runtime {
     pub player: SharedPlayerState,
     pub timeline: Option<shrimply_timeline_skia::scene::Scene>,
     inspector: Option<shrimply_inspector_core::InspectorController>,
-    inspector_document: Option<shrimply_inspector_document::InspectorDocument>,
-    inspector_interaction: shrimply_inspector_document::remote::Interaction,
-    inspector_fonts: shrimply_inspector_document::remote::Fonts,
+    inspector_document: Option<shrimply_inspector_ffi::InspectorDocument>,
+    inspector_interaction: shrimply_inspector_ffi::remote::Interaction,
+    inspector_fonts: shrimply_inspector_ffi::remote::Fonts,
     inspector_status: String,
     inspector_polled_at: std::time::Instant,
-    pub framegraphs: shrimply_inspector_document::remote::graph::Graphs,
+    pub framegraphs: shrimply_inspector_ffi::remote::graph::Graphs,
     pub graph_dirty: bool,
-    preferences_ui: shrimply_inspector_document::preferences::Preferences,
+    preferences_ui: shrimply_settings_ffi::Preferences,
     preview_toolbar: shrimply_preview_render_core::playback::toolbar::Toolbar,
     pub preview_interaction: shrimply_preview_interaction_skia::surface::Surface,
     preview_size: glam::Vec2,
@@ -353,7 +353,7 @@ impl Runtime {
             "context_action" | "context_control" | "context_delete" | "context_dismiss"
             | "context_clipboard" => self.context_request(request),
             "performance" | "performance_clear" | "performance_copy" => Ok(
-                shrimply_inspector_document::remote::performance_request(operation),
+                shrimply_inspector_ffi::remote::performance_request(operation),
             ),
             "export_schema"
             | "export_destination"

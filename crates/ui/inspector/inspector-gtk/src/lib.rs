@@ -196,7 +196,7 @@ pub fn new(
     let poll_player_state = player_state.clone();
     let poll_state = state.clone();
     let mut pending_dependencies = false;
-    glib::timeout_add_local(shrimply_inspector_document::POLL_INTERVAL, move || {
+    glib::timeout_add_local(shrimply_inspector_ffi::POLL_INTERVAL, move || {
         let (Some(layout), Some(content), Some(category_bar), Some(scrolled)) = (
             poll_layout.upgrade(),
             poll_content.upgrade(),
@@ -205,7 +205,7 @@ pub fn new(
         ) else {
             return glib::ControlFlow::Break;
         };
-        pending_dependencies |= shrimply_inspector_document::poll(&poll_state.core);
+        pending_dependencies |= shrimply_inspector_ffi::poll(&poll_state.core);
         if layout.is_mapped() && pending_dependencies {
             pending_dependencies = false;
             queue_rebuild(
@@ -374,7 +374,7 @@ fn rebuild(
         category_bar: category_bar.clone(),
     };
     let preferences = shrimply_editor_state::preferences::snapshot(&state.preferences);
-    let document = shrimply_inspector_document::document(
+    let document = shrimply_inspector_ffi::document(
         &state.core,
         info::format_date,
         &preferences.compute_server_url,

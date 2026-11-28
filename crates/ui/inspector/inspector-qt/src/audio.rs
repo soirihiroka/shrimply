@@ -298,7 +298,7 @@ impl tts_qobject::TtsEditorBackend {
         if super::CONTROLLER.with_borrow(|controller| {
             controller
                 .as_ref()
-                .is_some_and(shrimply_inspector_document::poll)
+                .is_some_and(shrimply_inspector_ffi::poll)
         }) {
             super::mark_dirty();
         }

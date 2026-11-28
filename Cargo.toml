@@ -63,6 +63,7 @@ members = [
     "crates/application/path-core",
     "crates/application/trust-core",
     "crates/ui/preferences/preferences-gtk",
+    "crates/ui/preferences/settings-ffi",
     "crates/ui/preferences/preferences-qt",
     "crates/media/visual/pdf",
     "crates/math/interpolation",
@@ -109,17 +110,19 @@ members = [
     "crates/ui/keyframe-graph/keyframe-graph-skia",
     "crates/ui/keyframe-graph/discrete-keyframe-graph-skia",
     "crates/ui/inspector/inspector-core",
-    "crates/ui/inspector/inspector-document",
+    "crates/ui/inspector/inspector-ffi",
     "crates/ui/inspector/inspector-appkit",
     "crates/ui/inspector/inspector-gtk",
     "crates/ui/inspector/inspector-qt",
     "crates/ui/components/components-core",
+    "crates/ui/components/font-picker-ffi",
     "crates/ui/framegraph/framegraph-skia",
     "crates/ui/framegraph/framegraph-appkit",
     "crates/ui/components/components-demo-core",
     "crates/ui/components/components-appkit",
     "crates/ui/components/components-demo-appkit",
     "crates/ui/application/cross-ui-core",
+    "crates/ui/application/launcher-ffi",
     "crates/ui/theme/cross-ui-theme",
     "crates/i18n",
     "crates/ui/i18n/i18n-qt",
@@ -231,17 +234,19 @@ shrimply-export-metal = { path = "crates/render/export/export-metal" }
 shrimply-export-qt = { path = "crates/ui/export/export-qt" }
 shrimply-framegraph-appkit = { path = "crates/ui/framegraph/framegraph-appkit" }
 shrimply-framegraph-skia = { path = "crates/ui/framegraph/framegraph-skia" }
+shrimply-font-picker-ffi = { path = "crates/ui/components/font-picker-ffi" }
 shrimply-gpu-cuda = { path = "crates/gpu/cuda/gpu-cuda" }
 shrimply-gpu-cuda-memory = { path = "crates/gpu/cuda/gpu-cuda-memory" }
 shrimply-i18n = { path = "crates/i18n" }
 shrimply-i18n-qt = { path = "crates/ui/i18n/i18n-qt" }
 shrimply-inspector-appkit = { path = "crates/ui/inspector/inspector-appkit" }
 shrimply-inspector-core = { path = "crates/ui/inspector/inspector-core", default-features = false }
-shrimply-inspector-document = { path = "crates/ui/inspector/inspector-document" }
+shrimply-inspector-ffi = { path = "crates/ui/inspector/inspector-ffi" }
 shrimply-inspector-gtk = { path = "crates/ui/inspector/inspector-gtk" }
 shrimply-inspector-qt = { path = "crates/ui/inspector/inspector-qt" }
 shrimply-kdenlive-parser = { path = "crates/project/parser/kdenlive-parser" }
 shrimply-keyframe-graph-skia = { path = "crates/ui/keyframe-graph/keyframe-graph-skia" }
+shrimply-launcher-ffi = { path = "crates/ui/application/launcher-ffi" }
 shrimply-layered-image-loader = { path = "crates/media/visual/layered-image/layered-image-loader" }
 shrimply-local-ipc = { path = "crates/application/local-ipc" }
 shrimply-lip-sync = { path = "crates/media/audio/lip-sync" }
@@ -274,6 +279,7 @@ shrimply-perfect-freehand = { path = "crates/media/visual/paint/perfect-freehand
 shrimply-playback-performance = { path = "crates/application/playback-performance" }
 shrimply-pointer-lock-wayland = { path = "crates/ui/pointer-lock/pointer-lock-wayland" }
 shrimply-preferences-core = { path = "crates/application/preferences-core" }
+shrimply-settings-ffi = { path = "crates/ui/preferences/settings-ffi" }
 shrimply-preferences-gtk = { path = "crates/ui/preferences/preferences-gtk" }
 shrimply-preferences-qt = { path = "crates/ui/preferences/preferences-qt" }
 shrimply-preview-gtk = { path = "crates/ui/preview/preview-gtk" }

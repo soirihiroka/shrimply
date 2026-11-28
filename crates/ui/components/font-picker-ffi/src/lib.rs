@@ -6,7 +6,7 @@ use shrimply_project_document::FontFamily;
 use std::{collections::VecDeque, path::PathBuf};
 
 #[derive(Default)]
-pub(crate) struct Picker {
+pub struct Picker {
     fonts: Browser,
     open: bool,
     serial: u64,

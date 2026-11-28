@@ -6,17 +6,14 @@ use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertSecondButtonReturn, NSApplication,
-    NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize,
-    NSControlTextEditingDelegate, NSEventModifierFlags, NSFont, NSImageView, NSLayoutAttribute,
-    NSLayoutConstraint, NSLayoutRelation, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK,
-    NSOpenPanel, NSOpenSavePanelDelegate, NSPopUpArrowPosition, NSPopUpButton, NSPopUpButtonCell,
-    NSSavePanel, NSScrollView, NSScrollerStyle, NSSearchField, NSSplitViewController,
-    NSSplitViewItem, NSTableCellView, NSTableColumn, NSTableView,
-    NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
-    NSTableViewRowSizeStyle, NSTableViewStyle, NSTextField, NSTitlebarSeparatorStyle, NSToolbar,
-    NSView, NSViewController, NSWindow, NSWindowDelegate, NSWindowStyleMask,
-    NSWindowTitleVisibility, NSWindowToolbarStyle, NSWorkspace,
+    NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBezelStyle,
+    NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate, NSEventModifierFlags, NSFont,
+    NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel,
+    NSOpenSavePanelDelegate, NSPopUpArrowPosition, NSPopUpButton, NSPopUpButtonCell, NSSavePanel,
+    NSScrollView, NSScrollerStyle, NSSearchField, NSSplitViewController, NSSplitViewItem,
+    NSTableCellView, NSTableColumn, NSTableView, NSTableViewColumnAutoresizingStyle,
+    NSTableViewDataSource, NSTableViewDelegate, NSTableViewRowSizeStyle, NSTableViewStyle,
+    NSTextField, NSView, NSViewController, NSWindow, NSWindowDelegate, NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSIndexSet, NSNotification, NSObject, NSObjectProtocol, NSPoint,
@@ -24,6 +21,7 @@ use objc2_foundation::{
 };
 use shrimply_components_appkit::{bundled_symbol, column_stack, row_stack};
 use shrimply_cross_ui_core::launcher::{self, Launcher, ProjectLocation};
+use shrimply_editor_appkit::chrome::{self, WindowRole};
 use std::cell::{OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 
@@ -41,7 +39,7 @@ struct DelegateIvars {
     projects: OnceCell<Retained<NSTableView>>,
     sources: OnceCell<Retained<NSTableView>>,
     model: RefCell<Launcher>,
-    preferences: OnceCell<Retained<shrimply_editor_appkit::PreferencesWindow>>,
+    preferences: OnceCell<Retained<shrimply_editor_appkit::SettingsWindow>>,
 }
 
 define_class!(
@@ -83,28 +81,8 @@ define_class!(
             menu.addItem(&app_item);
             app.setMainMenu(Some(&menu));
 
-            let window = unsafe {
-                NSWindow::initWithContentRect_styleMask_backing_defer(
-                    NSWindow::alloc(mtm),
-                    NSRect::new(NSPoint::new(0.0, 0.0), WINDOW_SIZE),
-                    NSWindowStyleMask::Titled
-                        | NSWindowStyleMask::Closable
-                        | NSWindowStyleMask::Miniaturizable
-                        | NSWindowStyleMask::Resizable
-                        | NSWindowStyleMask::FullSizeContentView,
-                    NSBackingStoreType::Buffered,
-                    false,
-                )
-            };
-            unsafe { window.setReleasedWhenClosed(false) };
-            window.setTitle(ns_string!("Shrimply"));
-            window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-            window.setTitlebarAppearsTransparent(true);
-            window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
-            window.setToolbar(Some(&NSToolbar::init(NSToolbar::alloc(mtm))));
-            window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
-            window.setContentMinSize(MINIMUM_WINDOW_SIZE);
-            window.setMovableByWindowBackground(true);
+            let window = chrome::window(WindowRole::Launcher, "Shrimply", WINDOW_SIZE, MINIMUM_WINDOW_SIZE, mtm);
+            chrome::install_toolbar(&window, WindowRole::Launcher, None);
             window.center();
             window.setDelegate(Some(ProtocolObject::from_ref(self)));
 
@@ -140,7 +118,7 @@ define_class!(
                 NSPoint::ZERO,
                 ("open-menu-symbolic", "Main Menu"),
                 &[
-                    ("Settings", sel!(showPreferences:)),
+                    ("Settings", sel!(showSettings:)),
                     ("About Shrimply", sel!(showAbout:)),
                 ],
                 None,
@@ -265,28 +243,7 @@ define_class!(
             split.addSplitViewItem(&content_item);
             split.view().setFrame(NSRect::new(NSPoint::ZERO, WINDOW_SIZE));
             window.setContentViewController(Some(&split));
-            let titlebar = window.contentLayoutGuide().expect("launcher titlebar layout guide");
-            for constraint in [
-                unsafe {
-                    NSLayoutConstraint::constraintWithItem_attribute_relatedBy_toItem_attribute_multiplier_constant(
-                        &identity, NSLayoutAttribute::Top, NSLayoutRelation::Equal,
-                        Some(&titlebar), NSLayoutAttribute::Top, 1.0, -CONTENT_MARGIN,
-                    )
-                },
-                identity.leadingAnchor().constraintEqualToAnchor_constant(&sidebar.leadingAnchor(), CONTENT_MARGIN),
-                identity.trailingAnchor().constraintEqualToAnchor_constant(&sidebar.trailingAnchor(), -CONTENT_MARGIN),
-                identity.heightAnchor().constraintEqualToConstant(SIDEBAR_ICON_SIZE),
-                source_scroll.topAnchor().constraintEqualToAnchor_constant(&identity.bottomAnchor(), -CONTENT_MARGIN),
-                source_scroll.leadingAnchor().constraintEqualToAnchor(&identity.leadingAnchor()),
-                source_scroll.trailingAnchor().constraintEqualToAnchor(&identity.trailingAnchor()),
-                source_scroll.bottomAnchor().constraintEqualToAnchor_constant(&menu.topAnchor(), CONTENT_MARGIN),
-                menu.leadingAnchor().constraintEqualToAnchor(&identity.leadingAnchor()),
-                menu.bottomAnchor().constraintEqualToAnchor_constant(&sidebar.bottomAnchor(), CONTENT_MARGIN),
-                menu.widthAnchor().constraintEqualToConstant(MENU_SIZE),
-                menu.heightAnchor().constraintEqualToConstant(MENU_SIZE),
-            ] {
-                constraint.setActive(true);
-            }
+            chrome::layout_launcher_sidebar(&window, &sidebar, &identity, &source_scroll, &menu);
             split.view().layoutSubtreeIfNeeded();
             sources.sizeLastColumnToFit();
             self.ivars().window.set(window.clone()).expect("window must only be created once");
@@ -471,13 +428,13 @@ define_class!(
         #[unsafe(method(createProject:))]
         fn create_project(&self, _sender: &NSButton) {
             let window = self.ivars().window.get().expect("launcher window must exist");
-            let Some(request) = create_project::show(window, self.mtm()) else {
+            let Some(request) = create_project::show(window) else {
                 return;
             };
             if let Some(server) = request.server {
                 self.open_remote("Could not create project", move || {
-                    let path = launcher::create_project(
-                        ProjectLocation::Remote(server), &request.name, (request.canvas_size, request.fps), &[],
+                    let path = launcher::create_prepared_project(
+                        ProjectLocation::Remote(server), request.project,
                     )?;
                     launcher::launch_editor(&path)
                 });
@@ -487,7 +444,7 @@ define_class!(
             panel.setTitle(Some(ns_string!("Create Project")));
             panel.setPrompt(Some(ns_string!("Create")));
             panel.setNameFieldStringValue(&NSString::from_str(
-                &launcher::default_project_filename(&request.name),
+                &launcher::default_project_filename(request.project.name()),
             ));
             panel.setCanCreateDirectories(true);
             let completion = StackBlock::new({
@@ -503,8 +460,8 @@ define_class!(
                 .and_then(|url| url.path())
                 .map(|path| PathBuf::from(path.to_string()))
                 .expect("the selected save location must be a file path");
-            let path = match launcher::create_project(
-                ProjectLocation::Local(path), &request.name, (request.canvas_size, request.fps), &[],
+            let path = match launcher::create_prepared_project(
+                ProjectLocation::Local(path), request.project,
             ) {
                 Ok(path) => path,
                 Err(error) => {
@@ -515,8 +472,8 @@ define_class!(
             self.open_in_editor(&path);
         }
 
-        #[unsafe(method(showPreferences:))]
-        fn show_preferences(&self, _sender: &NSObject) {
+        #[unsafe(method(showSettings:))]
+        fn show_settings(&self, _sender: &NSObject) {
             self.settings();
         }
 
@@ -674,7 +631,7 @@ impl Delegate {
         let owner = Weak::new(self);
         self.ivars()
             .preferences
-            .get_or_init(|| shrimply_editor_appkit::PreferencesWindow::new(self.mtm(), None))
+            .get_or_init(|| shrimply_editor_appkit::SettingsWindow::new(self.mtm(), None))
             .present_from_launcher(move || {
                 if let Some(delegate) = owner.load() {
                     delegate.reload_projects();
@@ -824,9 +781,9 @@ impl Delegate {
 
 pub fn run() {
     shrimply_process_reporting::diagnostics::init();
+    chrome::initialize_locale();
     let mtm = MainThreadMarker::new().expect("AppKit must start on the main thread");
     NSProcessInfo::processInfo().setProcessName(ns_string!("Shrimply"));
-    NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let delegate = Delegate::new(mtm);

@@ -13,7 +13,7 @@ serde_json.workspace = true
 shrimply-components-core = { workspace = true }
 shrimply-project-evaluation = { workspace = true }
 shrimply-inspector-core = { workspace = true, default-features = true }
-shrimply-inspector-document.workspace = true
+shrimply-inspector-ffi.workspace = true
 shrimply-property-transfer = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-render-core = { workspace = true }

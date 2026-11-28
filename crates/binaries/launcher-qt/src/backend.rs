@@ -291,7 +291,11 @@ impl qobject::LauncherBackend {
             ProjectLocation::Remote(server)
         };
         self.open_project_async("Could not create project", move || {
-            let settings = launcher::project_settings_from_values(width, height, frame_rate_index)?;
+            let settings = shrimply_launcher_ffi::project_settings_from_values(
+                width,
+                height,
+                frame_rate_index,
+            )?;
             let path = launcher::create_project(location, &name, settings, &[])?;
             launcher::launch_editor(&path)
         });

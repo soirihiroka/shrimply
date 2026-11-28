@@ -1,7 +1,7 @@
 //! Native requests forward to the shared timeline service session.
 use super::Runtime;
 use serde_json::{Value, json};
-use shrimply_inspector_document::timeline_service::Session;
+use shrimply_inspector_ffi::timeline_service::Session;
 use shrimply_timeline_skia::ContextMenuRequest;
 
 impl Runtime {

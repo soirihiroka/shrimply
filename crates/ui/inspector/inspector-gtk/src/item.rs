@@ -33,7 +33,7 @@ pub(super) type RenderControls =
     fn(&shrimply_inspector_core::InspectorSection, &InspectorContext) -> Vec<gtk::Widget>;
 
 pub(super) struct DocumentItem {
-    model: shrimply_inspector_document::InspectorItem,
+    model: shrimply_inspector_ffi::InspectorItem,
     render: RenderControls,
     reset: Option<Rc<dyn Fn()>>,
     actions: Vec<HeaderAction>,
@@ -43,7 +43,7 @@ pub(super) struct DocumentItem {
 
 impl DocumentItem {
     pub fn new(
-        model: shrimply_inspector_document::InspectorItem,
+        model: shrimply_inspector_ffi::InspectorItem,
         context: &InspectorContext,
         render: RenderControls,
     ) -> Self {

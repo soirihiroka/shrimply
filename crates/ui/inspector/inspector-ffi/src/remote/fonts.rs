@@ -6,7 +6,8 @@ use shrimply_inspector_core::{
 };
 use shrimply_project_document::FontFamily;
 
-use crate::{InspectorDocument, font_picker::Picker};
+use crate::InspectorDocument;
+use shrimply_font_picker_ffi::Picker;
 
 #[derive(Default)]
 pub struct Fonts {

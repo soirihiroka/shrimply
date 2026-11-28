@@ -96,7 +96,7 @@ and key bindings. The left rail uses the GTK tool descriptions, preferences and
 symbolic paths; it scrolls when a narrow window cannot fit all tools.
 
 Inspector categories, cards, controls, effect menus, resets, and header actions
-come from `shrimply-inspector-document`. Its reusable native-host bridge resolves
+come from `shrimply-inspector-ffi`. Its reusable native-host bridge resolves
 commands against the current selection and stable item/effect identifiers before
 calling the existing inspector controllers. Compose supplies native widgets;
 numeric conversions, constraints, exact fractions, property changes, expressions,

@@ -8,6 +8,7 @@ name = "shrimply"
 path = "src/main.rs"
 
 [dependencies]
+shrimply-launcher-ffi.workspace = true
 shrimply-cross-ui-core = { workspace = true }
 shrimply-components-core = { workspace = true }
 shrimply-math-core = { workspace = true }

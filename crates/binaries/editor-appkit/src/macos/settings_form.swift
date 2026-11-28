@@ -41,6 +41,7 @@ private struct SettingsForm: View {
             }
         }
         .formStyle(.grouped)
+        .contentMargins(.horizontal, 20, for: .scrollContent)
         .id(page)
     }
 }

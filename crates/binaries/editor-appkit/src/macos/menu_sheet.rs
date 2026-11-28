@@ -1,7 +1,7 @@
 use objc2::{MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
-    NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType, NSButtonType,
-    NSMenu, NSScrollView, NSUserInterfaceItemIdentification, NSView, NSWindow, NSWindowStyleMask,
+    NSApplication, NSAutoresizingMaskOptions, NSBox, NSBoxType, NSButtonType, NSMenu, NSScrollView,
+    NSUserInterfaceItemIdentification, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use shrimply_components_appkit::ActionButton;
@@ -49,16 +49,7 @@ pub(super) fn present(view: &NSView, menu: &Retained<NSMenu>, point: glam::Vec2,
         parent_bounds.size.width,
         document_height.min(parent_bounds.size.height),
     );
-    let sheet = unsafe {
-        NSWindow::initWithContentRect_styleMask_backing_defer(
-            NSWindow::alloc(mtm),
-            NSRect::new(NSPoint::ZERO, size),
-            NSWindowStyleMask::Titled,
-            NSBackingStoreType::Buffered,
-            false,
-        )
-    };
-    unsafe { sheet.setReleasedWhenClosed(false) };
+    let sheet = chrome::window(chrome::WindowRole::Sheet, "", size, NSSize::ZERO, mtm);
     sheet.setIdentifier(Some(&NSString::from_str(IDENTIFIER)));
     let document = NSView::initWithFrame(
         NSView::alloc(mtm),
@@ -141,3 +132,4 @@ pub(super) fn present(view: &NSView, menu: &Retained<NSMenu>, point: glam::Vec2,
     parent.endSheet(&sheet);
     sheet.orderOut(None);
 }
+use super::chrome;

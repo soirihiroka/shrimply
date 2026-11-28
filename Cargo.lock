@@ -6464,13 +6464,15 @@ dependencies = [
  "shrimply-framegraph-skia",
  "shrimply-i18n",
  "shrimply-inspector-core",
- "shrimply-inspector-document",
+ "shrimply-inspector-ffi",
+ "shrimply-launcher-ffi",
  "shrimply-math-core",
  "shrimply-media-import",
  "shrimply-path-core",
  "shrimply-playback-performance",
  "shrimply-player-core",
  "shrimply-preferences-core",
+ "shrimply-settings-ffi",
  "shrimply-preview-interaction-skia",
  "shrimply-preview-provider-skia",
  "shrimply-preview-render-core",
@@ -6523,11 +6525,11 @@ dependencies = [
  "shrimply-export-metal",
  "shrimply-i18n",
  "shrimply-inspector-appkit",
- "shrimply-inspector-document",
  "shrimply-math-core",
  "shrimply-media-info",
  "shrimply-paint-edit-skia",
  "shrimply-playback-performance",
+ "shrimply-settings-ffi",
  "shrimply-preview-interaction-skia",
  "shrimply-preview-provider-skia",
  "shrimply-preview-render-core",
@@ -6613,9 +6615,9 @@ dependencies = [
  "shrimply-editor-state",
  "shrimply-export-qt",
  "shrimply-i18n-qt",
- "shrimply-inspector-document",
  "shrimply-inspector-qt",
  "shrimply-math-core",
+ "shrimply-settings-ffi",
  "shrimply-preferences-qt",
  "shrimply-preview-qt",
  "shrimply-preview-render-core",
@@ -6764,6 +6766,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "shrimply-font-picker-ffi"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "shrimply-i18n",
+ "shrimply-inspector-core",
+ "shrimply-project-document",
+]
+
+[[package]]
 name = "shrimply-fonts"
 version = "0.1.0"
 dependencies = [
@@ -6871,7 +6883,7 @@ dependencies = [
  "shrimply-editor-state",
  "shrimply-i18n",
  "shrimply-inspector-core",
- "shrimply-inspector-document",
+ "shrimply-inspector-ffi",
  "shrimply-math-color",
  "shrimply-math-core",
  "shrimply-preview-render-metal",
@@ -6934,7 +6946,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-inspector-document"
+name = "shrimply-inspector-ffi"
 version = "0.1.0"
 dependencies = [
  "serde_json",
@@ -6943,6 +6955,7 @@ dependencies = [
  "shrimply-components-core",
  "shrimply-components-skia",
  "shrimply-export-core",
+ "shrimply-font-picker-ffi",
  "shrimply-framegraph-skia",
  "shrimply-i18n",
  "shrimply-inspector-core",
@@ -6951,10 +6964,8 @@ dependencies = [
  "shrimply-preferences-core",
  "shrimply-preview-provider-skia",
  "shrimply-project-document",
- "shrimply-project-service",
  "shrimply-property-model",
  "shrimply-timeline-skia",
- "shrimply-trust-core",
  "shrimply-tts",
  "shrimply-visual-modifiers",
  "uuid",
@@ -6975,7 +6986,7 @@ dependencies = [
  "shrimply-components-skia",
  "shrimply-editor-state",
  "shrimply-inspector-core",
- "shrimply-inspector-document",
+ "shrimply-inspector-ffi",
  "shrimply-math-color",
  "shrimply-project-document",
  "shrimply-project-evaluation",
@@ -7009,7 +7020,7 @@ dependencies = [
  "shrimply-editor-state",
  "shrimply-i18n-qt",
  "shrimply-inspector-core",
- "shrimply-inspector-document",
+ "shrimply-inspector-ffi",
  "shrimply-math-core",
  "shrimply-media-info",
  "shrimply-preview-provider-skia",
@@ -7088,10 +7099,23 @@ dependencies = [
  "shrimply-components-core",
  "shrimply-cross-ui-core",
  "shrimply-editor-appkit",
+ "shrimply-launcher-ffi",
  "shrimply-math-core",
  "shrimply-process-reporting",
  "shrimply-project-types",
  "tracing",
+]
+
+[[package]]
+name = "shrimply-launcher-ffi"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "shrimply-components-core",
+ "shrimply-i18n",
+ "shrimply-math-core",
+ "shrimply-project-document",
+ "shrimply-project-types",
 ]
 
 [[package]]
@@ -7124,6 +7148,7 @@ dependencies = [
  "shrimply-cross-ui-core",
  "shrimply-editor-qt",
  "shrimply-i18n-qt",
+ "shrimply-launcher-ffi",
  "shrimply-process-reporting",
  "tracing",
 ]
@@ -8154,6 +8179,19 @@ dependencies = [
  "shrimply-shape-3d",
  "shrimply-text-3d",
  "uuid",
+]
+
+[[package]]
+name = "shrimply-settings-ffi"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "shrimply-components-core",
+ "shrimply-font-picker-ffi",
+ "shrimply-i18n",
+ "shrimply-preferences-core",
+ "shrimply-project-service",
+ "shrimply-trust-core",
 ]
 
 [[package]]

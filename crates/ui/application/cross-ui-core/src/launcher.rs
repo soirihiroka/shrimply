@@ -164,31 +164,22 @@ pub fn create_project(
     tags: &[String],
 ) -> Result<PathBuf, String> {
     let project = project::creation::NewProject::from_settings(name, canvas_size, fps, tags)?;
+    create_prepared_project(location, project)
+}
+
+pub fn create_prepared_project(
+    location: ProjectLocation,
+    project: project::creation::NewProject,
+) -> Result<PathBuf, String> {
     match location {
         ProjectLocation::Local(path) => project.write(path, true),
         ProjectLocation::Remote(server) => {
             use shrimply_project_service::SharedWorkspace;
-            let path = SharedWorkspace::managed_path(&default_project_filename(name))?;
+            let path = SharedWorkspace::managed_path(&default_project_filename(project.name()))?;
             SharedWorkspace::create(&path, &server, &project.into_document())?;
             Ok(path)
         }
     }
-}
-
-pub fn project_settings_from_values(
-    width: i32,
-    height: i32,
-    frame_rate_index: i32,
-) -> Result<(CanvasSize, Fraction), String> {
-    let width = u32::try_from(width).map_err(|_| "Invalid canvas width.".to_string())?;
-    let height = u32::try_from(height).map_err(|_| "Invalid canvas height.".to_string())?;
-    let frame_rate_index =
-        usize::try_from(frame_rate_index).map_err(|_| "Invalid frame rate.".to_string())?;
-    let fps = shrimply_project_types::COMMON_FRAME_RATES
-        .get(frame_rate_index)
-        .ok_or_else(|| "Invalid frame rate.".to_string())?
-        .value;
-    Ok((CanvasSize { width, height }, fps))
 }
 
 pub fn project_servers() -> Vec<String> {

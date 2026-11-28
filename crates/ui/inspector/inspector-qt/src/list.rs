@@ -1,7 +1,7 @@
 use shrimply_inspector_core::InspectorTarget;
 use shrimply_project_document::project::ItemAddress;
 
-pub(crate) use shrimply_inspector_document::InspectorCategory;
+pub(crate) use shrimply_inspector_ffi::InspectorCategory;
 
 pub(crate) use shrimply_inspector_core::list::InspectorListState;
 

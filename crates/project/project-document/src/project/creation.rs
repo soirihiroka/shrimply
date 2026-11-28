@@ -43,6 +43,10 @@ impl NewProject {
         self.0
     }
 
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
+
     pub fn write(self, mut path: PathBuf, replace: bool) -> Result<PathBuf, String> {
         if !path
             .extension()

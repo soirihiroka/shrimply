@@ -1,10 +1,9 @@
 use objc2::MainThreadOnly;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSFont,
-    NSFontWeightRegular, NSGridCellPlacement, NSGridView, NSImageScaling, NSImageView,
-    NSLayoutAttribute, NSTextAlignment, NSTextField, NSView, NSWindow, NSWindowStyleMask,
-    NSWindowTitleVisibility, NSWorkspace,
+    NSAlert, NSApplication, NSAutoresizingMaskOptions, NSColor, NSFont, NSFontWeightRegular,
+    NSGridCellPlacement, NSGridView, NSImageScaling, NSImageView, NSLayoutAttribute,
+    NSTextAlignment, NSTextField, NSView, NSWindow, NSWorkspace,
 };
 use objc2_foundation::{MainThreadMarker, NSBundle, NSPoint, NSRect, NSSize, NSString, NSURL};
 use shrimply_components_appkit::{ActionButton, EffectRole, EffectView, column_stack, row_stack};
@@ -28,24 +27,13 @@ pub fn show(mtm: MainThreadMarker) {
 
 fn build(mtm: MainThreadMarker) -> Retained<NSWindow> {
     let frame = NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH, 360.0));
-    let window = unsafe {
-        NSWindow::initWithContentRect_styleMask_backing_defer(
-            NSWindow::alloc(mtm),
-            frame,
-            NSWindowStyleMask::Titled
-                | NSWindowStyleMask::Closable
-                | NSWindowStyleMask::FullSizeContentView,
-            NSBackingStoreType::Buffered,
-            false,
-        )
-    };
-    unsafe { window.setReleasedWhenClosed(false) };
-    window.setTitle(&NSString::from_str(&text("About Shrimply")));
-    window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-    window.setTitlebarAppearsTransparent(true);
-    window.setMovableByWindowBackground(true);
-    window.setOpaque(false);
-    window.setBackgroundColor(Some(&NSColor::clearColor()));
+    let window = chrome::window(
+        chrome::WindowRole::About,
+        &text("About Shrimply"),
+        frame.size,
+        NSSize::ZERO,
+        mtm,
+    );
 
     let background = EffectView::new(frame, EffectRole::FloatingPanel, mtm);
     let content = NSView::initWithFrame(NSView::alloc(mtm), frame);
@@ -211,3 +199,4 @@ fn show_credits(window: &NSWindow, mtm: MainThreadMarker) {
     alert.addButtonWithTitle(&NSString::from_str(&text("Done")));
     alert.beginSheetModalForWindow_completionHandler(window, None);
 }
+use super::chrome;

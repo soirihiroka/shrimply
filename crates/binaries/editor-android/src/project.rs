@@ -1022,21 +1022,15 @@ pub(super) fn target_index(
 }
 
 fn settings_schema() -> Value {
-    let defaults = Project::default();
-    json!({
-        "defaults":{"name":defaults.name,"canvas_width":defaults.canvas_size.width,"canvas_height":defaults.canvas_size.height,"fps":defaults.fps.to_string(),"tags":defaults.tags},
-        "min_canvas_dimension":document::MIN_CANVAS_DIMENSION,
-        "max_canvas_dimension":document::MAX_CANVAS_DIMENSION,
-        "presets":document::PROJECT_PRESETS.iter().map(|preset|json!({"label":preset.label,"canvas_width":preset.canvas_size.width,"canvas_height":preset.canvas_size.height,"fps":preset.fps.to_string()})).collect::<Vec<_>>(),
-        "track_add":([("comment",shrimply_timeline_edit::TrackKind::Comment),("caption",shrimply_timeline_edit::TrackKind::Caption),("video",shrimply_timeline_edit::TrackKind::Video),("audio",shrimply_timeline_edit::TrackKind::Audio)].into_iter().map(|(kind_name,kind)| {
+    let mut schema = shrimply_launcher_ffi::settings_options();
+    schema["track_add"] = json!(([("comment",shrimply_timeline_edit::TrackKind::Comment),("caption",shrimply_timeline_edit::TrackKind::Caption),("video",shrimply_timeline_edit::TrackKind::Video),("audio",shrimply_timeline_edit::TrackKind::Audio)].into_iter().map(|(kind_name,kind)| {
             let entries = shrimply_timeline_edit::track_add_menu(kind).iter().map(|entry|match entry {
                 shrimply_timeline_edit::TrackAddMenuEntry::Separator => json!({"separator":true}),
                 shrimply_timeline_edit::TrackAddMenuEntry::Action(action) => json!({"action":format!("{action:?}"),"label":action.label(kind),"icon":action.icon(),"needs_file":*action==shrimply_timeline_edit::TrackAddAction::Import,"needs_text":*action==shrimply_timeline_edit::TrackAddAction::Comment}),
             }).collect::<Vec<_>>();
             (kind_name,entries)
-        }).collect::<std::collections::BTreeMap<_,_>>()),
-        "frame_rates":document::project::frame_rate_choices(defaults.fps).into_iter().map(|(value,label)|json!({"label":label,"value":value.to_string()})).collect::<Vec<_>>()
-    })
+        }).collect::<std::collections::BTreeMap<_,_>>()));
+    schema
 }
 
 #[cfg(test)]

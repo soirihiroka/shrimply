@@ -227,7 +227,7 @@ fn run_project(
             });
         let delay = [
             (runtime.foreground && runtime.timeline.is_some())
-                .then_some(shrimply_inspector_document::POLL_INTERVAL),
+                .then_some(shrimply_inspector_ffi::POLL_INTERVAL),
             playback_delay,
             (runtime.foreground
                 && viewport.visible

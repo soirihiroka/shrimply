@@ -39,6 +39,10 @@ impl EffectView {
             });
             if matches!(role, EffectRole::Window) {
                 view.setTintColor(Some(&NSColor::windowBackgroundColor()));
+            } else if matches!(role, EffectRole::FloatingPanel) {
+                view.setTintColor(Some(
+                    &NSColor::windowBackgroundColor().colorWithAlphaComponent(0.5),
+                ));
             }
             Effect::Glass(view)
         } else {

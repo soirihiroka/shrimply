@@ -1,6 +1,6 @@
 use super::Runtime;
 use serde_json::Value;
-use shrimply_inspector_document as document;
+use shrimply_inspector_ffi as document;
 use shrimply_player_core as player;
 
 impl Runtime {

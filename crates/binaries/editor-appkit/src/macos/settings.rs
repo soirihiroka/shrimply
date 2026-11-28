@@ -1,19 +1,18 @@
-use super::error_alert;
+use super::{chrome, error_alert};
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBezelStyle, NSBox, NSBoxType, NSButton, NSColor, NSControl,
-    NSControlSize, NSControlTextEditingDelegate, NSFontManager, NSImageView, NSLineBreakMode,
-    NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSSecureTextField,
-    NSSegmentSwitchTracking, NSSegmentedControl, NSSplitViewController, NSSplitViewDividerStyle,
-    NSSplitViewItem, NSSplitViewItemCollapseBehavior, NSStackView, NSStepper, NSTableCellView,
-    NSTableColumn, NSTableColumnResizingOptions, NSTableView, NSTableViewColumnAutoresizingStyle,
-    NSTableViewDataSource, NSTableViewDelegate, NSTableViewRowSizeStyle, NSTableViewStyle,
-    NSTextAlignment, NSTextField, NSTextFieldBezelStyle, NSToolbar, NSToolbarDelegate,
-    NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView, NSViewController, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask, NSWindowToolbarStyle, NSWorkspace,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBezelStyle,
+    NSBox, NSBoxType, NSButton, NSColor, NSControl, NSControlSize, NSControlTextEditingDelegate,
+    NSFontManager, NSImageView, NSLineBreakMode, NSModalResponseOK, NSOpenPanel, NSPopUpButton,
+    NSScrollView, NSSecureTextField, NSSegmentedControl, NSSplitViewController,
+    NSSplitViewDividerStyle, NSSplitViewItem, NSSplitViewItemCollapseBehavior, NSStackView,
+    NSStepper, NSTableCellView, NSTableColumn, NSTableColumnResizingOptions, NSTableView,
+    NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
+    NSTableViewRowSizeStyle, NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldBezelStyle,
+    NSToolbar, NSToolbarDelegate, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView,
+    NSViewController, NSWindow, NSWindowDelegate, NSWorkspace,
 };
 use objc2_core_graphics::CGPath;
 use objc2_foundation::{
@@ -31,8 +30,8 @@ use shrimply_editor_state::preferences::{
     self, PreferenceId, PreferencePage, PreferenceValue, SharedPreferences,
 };
 use shrimply_i18n::text;
-use shrimply_inspector_document::preferences::Preferences;
 use shrimply_math_core::fraction_new;
+use shrimply_settings_ffi::Preferences;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 
@@ -156,11 +155,11 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = PreferencesIvars]
-    pub struct PreferencesWindow;
+    pub struct SettingsWindow;
 
-    unsafe impl NSObjectProtocol for PreferencesWindow {}
+    unsafe impl NSObjectProtocol for SettingsWindow {}
 
-    unsafe impl NSWindowDelegate for PreferencesWindow {
+    unsafe impl NSWindowDelegate for SettingsWindow {
         #[unsafe(method(windowDidResize:))]
         fn window_did_resize(&self, _event: &NSNotification) {
             self.resize_navigation();
@@ -174,16 +173,16 @@ define_class!(
         }
     }
 
-    unsafe impl NSToolbarDelegate for PreferencesWindow {
+    unsafe impl NSToolbarDelegate for SettingsWindow {
         #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
         fn toolbar_items(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
             NSArray::from_slice(&[unsafe { NSToolbarSidebarTrackingSeparatorItemIdentifier }])
         }
     }
 
-    unsafe impl NSControlTextEditingDelegate for PreferencesWindow {}
+    unsafe impl NSControlTextEditingDelegate for SettingsWindow {}
 
-    unsafe impl NSTableViewDataSource for PreferencesWindow {
+    unsafe impl NSTableViewDataSource for SettingsWindow {
         #[unsafe(method(numberOfRowsInTableView:))]
         fn number_of_rows(&self, table: &NSTableView) -> isize {
             if self.is_sidebar(table) {
@@ -195,7 +194,7 @@ define_class!(
         }
     }
 
-    unsafe impl NSTableViewDelegate for PreferencesWindow {
+    unsafe impl NSTableViewDelegate for SettingsWindow {
         #[unsafe(method_id(tableView:viewForTableColumn:row:))]
         fn table_row(&self, table: &NSTableView, _column: Option<&NSTableColumn>, row: isize) -> Option<Retained<NSView>> {
             usize::try_from(row).ok().and_then(|index| {
@@ -228,7 +227,7 @@ define_class!(
         }
     }
 
-    impl PreferencesWindow {
+    impl SettingsWindow {
         #[unsafe(method(pollSettings:))]
         fn poll_settings(&self, _timer: &NSTimer) {
             self.refresh();
@@ -307,7 +306,7 @@ define_class!(
     }
 );
 
-impl PreferencesWindow {
+impl SettingsWindow {
     pub fn new(mtm: MainThreadMarker, store: Option<SharedPreferences>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(PreferencesIvars {
             store: store.unwrap_or_else(preferences::open_with_defaults),
@@ -331,11 +330,7 @@ impl PreferencesWindow {
     pub fn present(&self) {
         let layout = self.ivars().layout.get_or_init(|| self.build());
         if layout.window.toolbar().is_none() {
-            let toolbar =
-                NSToolbar::initWithIdentifier(NSToolbar::alloc(self.mtm()), ns_string!("Settings"));
-            toolbar.setDelegate(Some(ProtocolObject::from_ref(self)));
-            layout.window.setToolbar(Some(&toolbar));
-            layout.window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+            chrome::install_toolbar(&layout.window, chrome::WindowRole::Settings, Some(self));
         }
         self.resize_navigation();
         self.refresh();
@@ -366,23 +361,13 @@ impl PreferencesWindow {
     fn build(&self) -> Layout {
         let mtm = self.mtm();
         let size = NSSize::new(810.0, 600.0);
-        let rect = NSRect::new(NSPoint::ZERO, size);
-        let window = unsafe {
-            NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                rect,
-                NSWindowStyleMask::Titled
-                    | NSWindowStyleMask::Closable
-                    | NSWindowStyleMask::Miniaturizable
-                    | NSWindowStyleMask::Resizable
-                    | NSWindowStyleMask::FullSizeContentView,
-                NSBackingStoreType::Buffered,
-                false,
-            )
-        };
-        unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(&NSString::from_str(&text(preferences::SETTINGS_TITLE)));
-        window.setContentMinSize(NSSize::new(460.0, 390.0));
+        let window = chrome::window(
+            chrome::WindowRole::Settings,
+            &text(preferences::SETTINGS_TITLE),
+            size,
+            NSSize::new(460.0, 390.0),
+            mtm,
+        );
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
 
         let sidebar_width = f64::from(preferences::SETTINGS_SIDEBAR_WIDTH);
@@ -461,7 +446,7 @@ impl PreferencesWindow {
             .setDividerStyle(NSSplitViewDividerStyle::Thin);
         split.addSplitViewItem(&sidebar);
         split.addSplitViewItem(&super::layout::split_item(&detail, mtm));
-        split.view().setFrame(rect);
+        split.view().setFrame(NSRect::new(NSPoint::ZERO, size));
         window.setContentViewController(Some(&split));
         split
             .splitView()
@@ -652,28 +637,13 @@ impl PreferencesWindow {
             .constraintEqualToConstant(height * visible_rows as f64 + 8.0)
             .setActive(true);
 
-        let actions = [
-            ("list-add-symbolic", "Add Server"),
-            ("list-remove-symbolic", "Remove Server"),
-            (
-                "document-edit-symbolic",
-                if project { "Sign In" } else { "Edit Server" },
-            ),
+        let labels = [
+            "Add Server",
+            "Remove Server",
+            if project { "Sign In" } else { "Edit Server" },
         ];
-        let images = actions.map(|(icon, label)| bundled_symbol(icon, &text(label)));
-        let segments = unsafe {
-            NSSegmentedControl::segmentedControlWithImages_trackingMode_target_action(
-                &NSArray::from_retained_slice(&images),
-                NSSegmentSwitchTracking::Momentary,
-                Some(self),
-                Some(sel!(changeSettingsServerList:)),
-                mtm,
-            )
-        };
-        segments.setControlSize(NSControlSize::Small);
-        for (index, (_, label)) in actions.into_iter().enumerate() {
-            segments.setToolTip_forSegment(Some(&NSString::from_str(&text(label))), index as isize);
-        }
+        let descriptions = labels.map(|label| NSString::from_str(&text(label)));
+        let segments = chrome::settings_server_controls(self, &descriptions);
         let selected = urls.iter().position(|url| Some(*url) == selected);
         self.ivars().server_lists.borrow_mut().push(ServerList {
             table: table.clone(),

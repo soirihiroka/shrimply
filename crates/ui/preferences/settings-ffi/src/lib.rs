@@ -1,4 +1,4 @@
-//! Native preferences reuse the GTK font browser and trust operations.
+//! Shared settings commands and presentation for native UI bridges.
 #[cfg(not(target_os = "android"))]
 mod desktop;
 mod project_servers;
@@ -9,7 +9,7 @@ use shrimply_preferences_core::{self as preferences, SharedPreferences};
 #[derive(Default)]
 pub struct Preferences {
     preferences: preferences::remote::PreferencesUi,
-    fonts: crate::font_picker::Picker,
+    fonts: shrimply_font_picker_ffi::Picker,
     trust: trust::Sources,
     servers: project_servers::Settings,
     #[cfg(not(target_os = "android"))]

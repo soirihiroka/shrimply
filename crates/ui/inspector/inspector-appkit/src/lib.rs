@@ -21,7 +21,7 @@ use shrimply_components_appkit::{
 };
 use shrimply_editor_state::player_state;
 use shrimply_inspector_core::{InspectorController, InspectorSection, InspectorTarget};
-use shrimply_inspector_document::{InspectorDocument, InspectorItem, InspectorListItem};
+use shrimply_inspector_ffi::{InspectorDocument, InspectorItem, InspectorListItem};
 use shrimply_project_document::project::Project;
 use shrimply_timeline_edit::selection_state;
 use std::cell::{Cell, RefCell};
@@ -191,7 +191,7 @@ impl Inspector {
     }
 
     pub fn poll(&self, mtm: MainThreadMarker) -> Vec<String> {
-        if shrimply_inspector_document::poll(&self.state.controller) {
+        if shrimply_inspector_ffi::poll(&self.state.controller) {
             self.state.dirty.set(true);
         }
         let errors = shrimply_inspector_core::manim_parameters::take_scene_errors();
@@ -256,7 +256,7 @@ impl State {
             self.dirty.set(true);
             return;
         }
-        let document = shrimply_inspector_document::document(
+        let document = shrimply_inspector_ffi::document(
             &self.controller,
             info::format_date,
             &self.server_url.borrow(),

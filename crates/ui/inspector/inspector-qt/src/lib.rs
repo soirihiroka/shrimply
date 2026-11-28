@@ -159,7 +159,7 @@ fn take_document() -> Option<InspectorDocument> {
     if CONTROLLER.with_borrow(|controller| {
         controller
             .as_ref()
-            .is_some_and(shrimply_inspector_document::poll)
+            .is_some_and(shrimply_inspector_ffi::poll)
     }) {
         mark_dirty();
     }
@@ -175,7 +175,7 @@ fn take_document() -> Option<InspectorDocument> {
                     .expect("Qt inspector preferences are installed"),
             )
         });
-        let shared = shrimply_inspector_document::document(
+        let shared = shrimply_inspector_ffi::document(
             controller,
             info::format_date,
             &preferences.compute_server_url,
