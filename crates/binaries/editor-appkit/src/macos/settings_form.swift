@@ -74,7 +74,6 @@ private struct SettingsRow: View {
         if let list = parts.first as? NSScrollView {
             ServerRows(list: list, actions: parts[1] as! [NSButton], check: parts.dropFirst(2).first as? NSButton)
                 .id(ObjectIdentifier(list))
-                .listRowInsets(EdgeInsets())
         } else {
             let title = parts.first as? String ?? ""
             let subtitle = parts.dropFirst().first as? String ?? ""

@@ -166,8 +166,16 @@ define_class!(
 
     unsafe impl NSToolbarDelegate for SettingsWindow {
         #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
-        fn toolbar_items(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
-            NSArray::from_slice(&[unsafe { NSToolbarSidebarTrackingSeparatorItemIdentifier }])
+        fn toolbar_items(&self, toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
+            self.allowed_toolbar_items(toolbar)
+        }
+
+        #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
+        fn allowed_toolbar_items(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
+            NSArray::from_slice(&[
+                unsafe { NSToolbarSidebarTrackingSeparatorItemIdentifier },
+                ns_string!("SettingsPage"),
+            ])
         }
 
         #[unsafe(method_id(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
@@ -178,6 +186,7 @@ define_class!(
             }
             let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), identifier);
             item.setView(Some(&layout.compact));
+            item.setHidden(!layout.sidebar.isCollapsed());
             Some(item)
         }
     }
@@ -458,16 +467,13 @@ impl SettingsWindow {
                 layout.window.frame().size.width >= f64::from(preferences::SETTINGS_WIDE_WIDTH);
             if layout.sidebar.isCollapsed() == wide {
                 layout.sidebar.setCollapsed(!wide);
-                if let Some(toolbar) = layout.window.toolbar() {
-                    let identifier = ns_string!("SettingsPage");
-                    if wide {
-                        toolbar.removeItemWithItemIdentifier(identifier);
-                    } else {
-                        toolbar.insertItemWithItemIdentifier_atIndex(
-                            identifier,
-                            toolbar.items().count() as isize,
-                        );
-                    }
+                if let Some(item) = layout.window.toolbar().and_then(|toolbar| {
+                    toolbar
+                        .items()
+                        .iter()
+                        .find(|item| &*item.itemIdentifier() == ns_string!("SettingsPage"))
+                }) {
+                    item.setHidden(wide);
                 }
             }
         }
