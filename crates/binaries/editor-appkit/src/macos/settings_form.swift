@@ -152,7 +152,15 @@ private struct AppKitControl: NSViewRepresentable {
     let fullWidth: Bool
     var fullHeight = false
 
-    func makeNSView(context: Context) -> NSView { view }
+    func makeNSView(context: Context) -> NSView {
+        guard view is NSButton else { return view }
+        // Rust updates the native button's enabled state as the table selection changes.
+        let container = NSView(frame: view.frame)
+        view.frame = container.bounds
+        view.autoresizingMask = [.width, .height]
+        container.addSubview(view)
+        return container
+    }
 
     func updateNSView(_ nsView: NSView, context: Context) {
         guard nsView !== view, let current = nsView as? NSStackView,
@@ -169,7 +177,7 @@ private struct AppKitControl: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
-        let size = nsView.fittingSize
+        let size = (view is NSButton ? view : nsView).fittingSize
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? size.width
         let height = proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? size.height
         return CGSize(width: max(0, fullWidth ? width : min(width, size.width)),
