@@ -46,7 +46,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.json.JSONArray
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import org.json.JSONObject
 
@@ -64,12 +63,12 @@ internal fun ColorInput(control: JSONObject, enabled: Boolean, send: (JSONObject
     val input = LocalMenuInputSource.current
     var bottomSheet by remember { mutableStateOf(false) }
     InspectorField(control.getString("label")) { modifier ->
-        InspectorInput(modifier.clickable(enabled = enabled, role = Role.Button) {
+        InspectorInput(modifier, enabled, onClick = {
             bottomSheet = NativeLayout.menuUsesBottomSheet(input.value)
             val request = JSONObject(control.getJSONObject("picker").toString())
                 .put("recent", JSONArray(storage.getString("recent", "[]")))
             picker = JSONObject(NativeColor.request(request.toString()))
-        }, enabled) {
+        }) {
             Canvas(Modifier.size(22.dp).clip(RoundedCornerShape(4.dp))) {
                 checkerboard(control)
                 drawRect(Color(control.getLong("argb").toInt()))

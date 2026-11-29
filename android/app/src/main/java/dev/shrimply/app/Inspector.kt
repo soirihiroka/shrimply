@@ -361,7 +361,7 @@ private fun InspectorEditorButton(label: String, value: String, enabled: Boolean
 
 @Composable
 private fun InspectorNavigationInput(value: String, google: Boolean, enabled: Boolean, modifier: Modifier, open: () -> Unit) {
-    InspectorInput(modifier.clickable(enabled = enabled, role = Role.Button, onClick = open), enabled) {
+    InspectorInput(modifier, enabled, onClick = open) {
         Text(value, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodyMedium)
         if (google) GoogleFontIcon()

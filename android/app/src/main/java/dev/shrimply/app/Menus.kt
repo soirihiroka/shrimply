@@ -111,10 +111,12 @@ internal fun AdaptiveMenuButton(enabled: Boolean, modifier: Modifier = Modifier,
 
 @Composable
 internal fun InspectorInput(
-    modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit,
+    modifier: Modifier = Modifier, enabled: Boolean = true, onClick: (() -> Unit)? = null,
+    content: @Composable RowScope.() -> Unit,
 ) {
     Surface(modifier, shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 8.dp).alpha(if (enabled) 1f else 0.38f),
+        val hitTarget = if (onClick == null) Modifier else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        Row(hitTarget.heightIn(min = 40.dp).padding(horizontal = 8.dp).alpha(if (enabled) 1f else 0.38f),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
             content = content)
     }
@@ -140,7 +142,7 @@ internal fun ChoiceInput(label: String, selected: String, labels: List<String>, 
                 Text(label)
             }
         } else InspectorField(label) { modifier ->
-            InspectorInput(modifier.clickable(enabled = active, role = Role.Button, onClick = open), active) {
+            InspectorInput(modifier, active, onClick = open) {
                 Text(selected, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium)
                 Icon(iconVector("go-down-symbolic"), null, Modifier.size(16.dp))
