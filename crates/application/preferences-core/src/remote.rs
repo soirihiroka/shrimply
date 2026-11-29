@@ -156,7 +156,15 @@ impl PreferencesUi {
             let controls = id.groups().iter().filter_map(|label| groups.remove(label).map(|controls| json!({"widget":"group","label":text(label),"controls":controls}))).collect::<Vec<_>>();
             page(id, controls)
         });
-        json!({"title":text(SETTINGS_TITLE),"wide_width":SETTINGS_WIDE_WIDTH,"sidebar_width":SETTINGS_SIDEBAR_WIDTH,"back_label":text("Back"),"close_label":text("Close"),"controls":controls})
+        json!({
+            "title":text(SETTINGS_TITLE),
+            "wide_width":SETTINGS_WIDE_WIDTH,
+            "sidebar_width":SETTINGS_SIDEBAR_WIDTH,
+            "back_label":text("Back"),
+            "close_label":text("Close"),
+            "controls":controls,
+            "about":{"label":text("About Shrimply"),"icon":"help-about-symbolic","color":"#007184"},
+        })
     }
 
     fn compute_servers(&self, store: &SharedPreferences) -> Vec<(&'static str, Vec<Value>)> {

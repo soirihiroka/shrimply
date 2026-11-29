@@ -299,23 +299,20 @@ open class SettingsActivity : ComponentActivity() {
                         pages.forEach { page ->
                             val id = page.getString("id")
                             val selected = split && id == model.settingsCategory
-                            val iconColor = Color(android.graphics.Color.parseColor(page.getString("color")))
                             SettingsRow(page.getString("label"), page.getString("summary"), enabled,
                                 modifier = Modifier
                                     .then(if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
                                     .selectable(selected = selected, enabled = enabled, role = Role.Button) { openPage(id) },
-                                leading = { SettingsIcon(page.getString("icon"), iconColor) })
+                                leading = { SettingsIcon(page) })
                         }
                     }
+                    val about = current.getJSONObject("about")
                     SettingsGroup {
-                        SettingsRow(tr("About Shrimply"),
+                        SettingsRow(about.getString("label"),
                             modifier = Modifier.clickable(role = Role.Button) {
                                 startActivity(Intent(context, AboutActivity::class.java))
                             },
-                            leading = {
-                                val colors = MaterialTheme.colorScheme
-                                SettingsIcon("help-about-symbolic", colors.tertiary, colors.onTertiary)
-                            })
+                            leading = { SettingsIcon(about) })
                     }
                 }
                 else -> sections.forEach { section ->
@@ -346,13 +343,13 @@ private fun SettingsTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SettingsIcon(icon: String, color: Color, contentColor: Color = Color.White) {
+private fun SettingsIcon(entry: JSONObject) {
     Surface(
         Modifier.size(40.dp), shape = CircleShape,
-        color = color,
-        contentColor = contentColor,
+        color = Color(android.graphics.Color.parseColor(entry.getString("color"))),
+        contentColor = Color.White,
     ) {
-        Box(contentAlignment = Alignment.Center) { Icon(iconVector(icon), null, Modifier.size(20.dp)) }
+        Box(contentAlignment = Alignment.Center) { Icon(iconVector(entry.getString("icon")), null, Modifier.size(20.dp)) }
     }
 }
 
