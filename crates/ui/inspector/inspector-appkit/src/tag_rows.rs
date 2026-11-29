@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 const SPACING: f64 = 4.0;
 
-struct Ivars {
+pub(super) struct Ivars {
     buttons: Vec<(Retained<NSButton>, NSSize)>,
     height: Cell<f64>,
 }
