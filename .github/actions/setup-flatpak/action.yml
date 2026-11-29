@@ -37,20 +37,22 @@ runs:
           fi
         done
         sudo apt-get update
-        sudo apt-get install --yes --no-install-recommends \
-          ca-certificates \
-          clang \
-          curl \
-          flatpak \
-          flatpak-builder \
-          g++ \
-          git \
-          gnupg \
-          ostree \
-          libclang-dev \
-          librsvg2-common \
-          make \
+        install_host_dependencies=(sudo apt-get install --yes --no-install-recommends
+          ca-certificates
+          clang
+          curl
+          flatpak
+          flatpak-builder
+          g++
+          git
+          gnupg
+          ostree
+          libclang-dev
+          librsvg2-common
+          make
           pkg-config
+        )
+        "${install_host_dependencies[@]}" || "${install_host_dependencies[@]}"
 
         cuda_keyring="${RUNNER_TEMP}/cuda-keyring.deb"
         curl --fail --location --silent --show-error \
