@@ -488,6 +488,7 @@ fn attach_frame_pump(
                     unreachable!()
                 }
             }
+            video_surface.schedule_live_base(&player_state);
         }
 
         let frame_step = project.borrow().frame_step();

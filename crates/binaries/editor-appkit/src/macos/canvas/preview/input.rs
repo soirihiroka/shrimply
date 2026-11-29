@@ -303,10 +303,13 @@ impl CanvasView {
                 .surface
                 .project_committed(player_state::snapshot(&session.player_state).revision);
         }
+        if self.refresh_live_preview() {
+            self.poll_preview()?;
+        }
         Ok(())
     }
 
-    pub(in crate::macos::canvas) fn refresh_live_preview(&self) {
+    pub(in crate::macos::canvas) fn refresh_live_preview(&self) -> bool {
         let requested = match &mut *self.ivars().content.borrow_mut() {
             Content::Preview(state) => state.surface.take_live_base_request(),
             _ => false,
@@ -327,6 +330,7 @@ impl CanvasView {
                     .live_base_requested(player_state::snapshot(player).revision);
             }
         }
+        requested
     }
 
     pub(super) fn set_preview_cursor(&self, update: CursorUpdate) {

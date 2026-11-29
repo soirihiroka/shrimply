@@ -15,10 +15,40 @@ use uuid::Uuid;
 
 const PREVIEW_DISPLAY_SURFACES: usize = shrimply_render_core::PREVIEW_FRAMES_IN_FLIGHT;
 
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub enum ProjectInvalidation {
+    #[default]
+    Visual,
+    Audio,
+    Assets,
+}
+
+impl ProjectInvalidation {
+    pub const fn from_change(change: &shrimply_editor_state::player_state::ProjectChange) -> Self {
+        if change.asset_contents || change.remote_media_reconnected {
+            Self::Assets
+        } else if change.audio || change.frame_rate.is_some() {
+            Self::Audio
+        } else {
+            Self::Visual
+        }
+    }
+
+    pub const fn invalidates_audio(self) -> bool {
+        !matches!(self, Self::Visual)
+    }
+
+    pub const fn invalidates_assets(self) -> bool {
+        matches!(self, Self::Assets)
+    }
+}
+
 pub enum VideoCommand {
     SetProject {
         project: Arc<Project>,
         revision: u64,
+        invalidation: ProjectInvalidation,
+        live_preview: bool,
     },
     SetPreviewExclusion(Option<Uuid>),
     ConfigureResources(RenderResourceConfig),
@@ -30,8 +60,18 @@ pub enum VideoCommand {
 }
 
 impl VideoCommand {
-    pub fn set_project(project: Arc<Project>, revision: u64) -> Self {
-        Self::SetProject { project, revision }
+    pub fn set_project(
+        project: Arc<Project>,
+        revision: u64,
+        invalidation: ProjectInvalidation,
+        live_preview: bool,
+    ) -> Self {
+        Self::SetProject {
+            project,
+            revision,
+            invalidation,
+            live_preview,
+        }
     }
 }
 
@@ -51,15 +91,20 @@ impl Default for RenderResourceConfig {
     }
 }
 
-pub type PendingProject = Arc<Mutex<Option<(Arc<Project>, u64, u64)>>>;
+pub struct PendingProjectUpdate {
+    pub project: Arc<Project>,
+    pub revision: u64,
+    pub invalidation: ProjectInvalidation,
+}
+
+pub type PendingProject = Arc<Mutex<Option<PendingProjectUpdate>>>;
 
 #[derive(Clone)]
 pub struct VideoCommandSender {
     sender: Sender<WorkerCommand>,
     next_request_id: Arc<AtomicU64>,
     cancel_generation: Arc<AtomicU64>,
-    last_render: Arc<Mutex<Option<CompositeAccuracy>>>,
-    latest_project_generation: Arc<AtomicU64>,
+    last_render: Arc<Mutex<Option<(Time, CompositeAccuracy)>>>,
     pending_project: PendingProject,
     project_notification_pending: Arc<AtomicBool>,
     playback_observer: Option<PlaybackRenderObserver>,
@@ -76,21 +121,35 @@ impl VideoCommandSender {
 
     pub fn send(&self, command: VideoCommand) -> Result<(), mpsc::SendError<Box<VideoCommand>>> {
         let worker_command = match command {
-            VideoCommand::SetProject { project, revision } => {
-                self.cancel_generation.fetch_add(1, Ordering::AcqRel);
-                self.last_render
-                    .lock()
-                    .expect("last video render mutex poisoned")
-                    .take();
+            VideoCommand::SetProject {
+                project,
+                revision,
+                invalidation,
+                live_preview,
+            } => {
+                // Live visual edits let an in-flight GPU composite finish and
+                // display while replacing the next queued frame with the latest
+                // project state. Non-live or audio/asset edits fence old frames.
+                if !live_preview || invalidation.invalidates_audio() {
+                    self.cancel_generation.fetch_add(1, Ordering::AcqRel);
+                    self.last_render
+                        .lock()
+                        .expect("last video render mutex poisoned")
+                        .take();
+                }
                 let mut pending = self
                     .pending_project
                     .lock()
                     .expect("pending video project mutex poisoned");
-                let project_generation = self
-                    .latest_project_generation
-                    .fetch_add(1, Ordering::AcqRel)
-                    + 1;
-                let previous = pending.replace((project, revision, project_generation));
+                let previous = pending.take();
+                let merged_invalidation = previous
+                    .as_ref()
+                    .map_or(invalidation, |prev| prev.invalidation.max(invalidation));
+                *pending = Some(PendingProjectUpdate {
+                    project,
+                    revision,
+                    invalidation: merged_invalidation,
+                });
                 if self
                     .project_notification_pending
                     .swap(true, Ordering::AcqRel)
@@ -102,13 +161,15 @@ impl VideoCommandSender {
                 if self.sender.send(WorkerCommand::SetProject).is_err() {
                     self.project_notification_pending
                         .store(false, Ordering::Release);
-                    let (project, revision, _) = pending
+                    let update = pending
                         .take()
                         .expect("pending video project disappeared while sending notification");
                     *pending = previous;
                     return Err(mpsc::SendError(Box::new(VideoCommand::SetProject {
-                        project,
-                        revision,
+                        project: update.project,
+                        revision: update.revision,
+                        invalidation,
+                        live_preview,
                     })));
                 }
                 drop(pending);
@@ -130,12 +191,16 @@ impl VideoCommandSender {
                     .last_render
                     .lock()
                     .expect("last video render mutex poisoned");
-                let continuous = previous.is_some_and(|previous| previous == accuracy)
-                    && accuracy.continuous_playback();
+                let continuous = previous.is_some_and(|(prev_pos, prev_acc)| {
+                    prev_acc == accuracy
+                        && (accuracy.continuous_playback()
+                            || (prev_pos == position
+                                && accuracy == CompositeAccuracy::TIME_ACCURATE))
+                });
                 if !continuous {
                     self.cancel_generation.fetch_add(1, Ordering::AcqRel);
                 }
-                *previous = Some(accuracy);
+                *previous = Some((position, accuracy));
                 let cancel_generation = self.cancel_generation.load(Ordering::Acquire);
                 if accuracy.continuous_playback()
                     && let Some(observer) = &self.playback_observer
@@ -298,7 +363,6 @@ pub fn channels<F>(
     let next_request_id = Arc::new(AtomicU64::new(0));
     let cancel_generation = Arc::new(AtomicU64::new(0));
     let last_render = Arc::new(Mutex::new(None));
-    let latest_project_generation = Arc::new(AtomicU64::new(0));
     let pending_project = Arc::new(Mutex::new(None));
     let project_notification_pending = Arc::new(AtomicBool::new(false));
     let sam2_scheduler = shrimply_visual_core::sam2::analysis::Scheduler::new({
@@ -318,7 +382,6 @@ pub fn channels<F>(
         next_request_id,
         cancel_generation: cancel_generation.clone(),
         last_render,
-        latest_project_generation: latest_project_generation.clone(),
         pending_project: pending_project.clone(),
         project_notification_pending: project_notification_pending.clone(),
         playback_observer: playback_observer.clone(),
@@ -329,7 +392,6 @@ pub fn channels<F>(
         sam2_scheduler,
         event_tx,
         cancel_generation,
-        latest_project_generation,
         pending_project,
         project_notification_pending,
         playback_observer,
@@ -343,16 +405,15 @@ pub struct VideoWorkerChannels<F> {
     pub sam2_scheduler: shrimply_visual_core::sam2::analysis::Scheduler,
     pub event_tx: EventSender<VideoEvent<F>>,
     pub cancel_generation: Arc<AtomicU64>,
-    pub latest_project_generation: Arc<AtomicU64>,
     pub pending_project: PendingProject,
     pub project_notification_pending: Arc<AtomicBool>,
     pub playback_observer: Option<PlaybackRenderObserver>,
 }
 
 pub fn take_pending_project(
-    pending: &Mutex<Option<(Arc<Project>, u64, u64)>>,
+    pending: &PendingProject,
     notification_pending: &AtomicBool,
-) -> Option<(Arc<Project>, u64, u64)> {
+) -> Option<PendingProjectUpdate> {
     let mut pending = pending
         .lock()
         .expect("pending video project mutex poisoned");
@@ -390,7 +451,6 @@ mod cancellation_tests {
             next_request_id: Arc::new(AtomicU64::new(0)),
             cancel_generation: cancel_generation.clone(),
             last_render: Arc::new(Mutex::new(None)),
-            latest_project_generation: Arc::new(AtomicU64::new(0)),
             pending_project: Arc::new(Mutex::new(None)),
             project_notification_pending: Arc::new(AtomicBool::new(false)),
             playback_observer: None,

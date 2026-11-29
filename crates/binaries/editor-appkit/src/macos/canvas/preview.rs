@@ -1,22 +1,16 @@
 use super::*;
 use shrimply_preview_interaction_skia::surface::Surface;
+use shrimply_preview_render_core::ProjectInvalidation;
 
 pub(super) mod captions;
 mod context_menu;
 mod input;
 
-#[derive(Clone, Copy, Default, Eq, Ord, PartialEq, PartialOrd)]
-enum MediaUpdate {
-    #[default]
-    None,
-    Audio,
-    Assets,
-}
-
 pub struct State {
     pub renderer: shrimply_preview_render_metal::Renderer,
     pub surface: Surface,
-    media_update: Rc<Cell<MediaUpdate>>,
+    media_update: Rc<Cell<Option<ProjectInvalidation>>>,
+    live_preview: Rc<Cell<bool>>,
     pub guides_visible: bool,
     pub fullscreen: bool,
     pub caption_bottom_inset: f32,
@@ -48,6 +42,7 @@ impl State {
             renderer,
             surface: Surface::default(),
             media_update: Rc::default(),
+            live_preview: Rc::default(),
             guides_visible: false,
             fullscreen: false,
             caption_bottom_inset: 0.0,
@@ -116,9 +111,9 @@ impl State {
 
     fn update_project(&mut self, revision: u64) {
         match self.media_update.take() {
-            MediaUpdate::None => {}
-            MediaUpdate::Audio => self.renderer.invalidate_audio(),
-            MediaUpdate::Assets => self.renderer.invalidate(),
+            None | Some(ProjectInvalidation::Visual) => {}
+            Some(ProjectInvalidation::Audio) => self.renderer.invalidate_audio(),
+            Some(ProjectInvalidation::Assets) => self.renderer.invalidate(),
         }
         self.renderer.set_project_revision(revision);
     }
@@ -142,6 +137,7 @@ impl CanvasView {
             unreachable!("preview redraw listener requires a preview canvas");
         };
         let media = Rc::downgrade(&preview.media_update);
+        let live = Rc::downgrade(&preview.live_preview);
         player_state::connect_while_alive_named(
             &session.player_state,
             "preview redraw",
@@ -150,17 +146,23 @@ impl CanvasView {
                 if let Some(dirty) = dirty.upgrade() {
                     dirty.set(true);
                 }
-                if let player_state::PlayerEvent::Project(change) = event
-                    && let Some(media) = media.upgrade()
-                {
-                    let update = if change.asset_contents || change.remote_media_reconnected {
-                        MediaUpdate::Assets
-                    } else if change.audio || change.frame_rate.is_some() {
-                        MediaUpdate::Audio
-                    } else {
-                        MediaUpdate::None
-                    };
-                    media.set(media.get().max(update));
+                match event {
+                    player_state::PlayerEvent::Project(change) if change.audio || change.video => {
+                        if let Some(live) = live.upgrade() {
+                            live.set(change.live_preview);
+                        }
+                        if let Some(media) = media.upgrade() {
+                            let update = ProjectInvalidation::from_change(&change);
+                            media.set(Some(media.get().map_or(update, |prev| prev.max(update))));
+                        }
+                    }
+                    player_state::PlayerEvent::Project(_) => {}
+                    player_state::PlayerEvent::State(_) => {
+                        if let Some(live) = live.upgrade() {
+                            live.set(false);
+                        }
+                    }
+                    player_state::PlayerEvent::Presence => {}
                 }
             },
         );
@@ -205,9 +207,11 @@ impl CanvasView {
             let player = shrimply_editor_state::player_state::snapshot(&session.player_state);
             let prefs = shrimply_editor_state::preferences::snapshot(&session.preferences);
             let project = session.project.borrow();
-            preview
-                .renderer
-                .set_interaction(player.playing, player.scrubbing);
+            preview.renderer.set_interaction(
+                player.playing,
+                player.scrubbing,
+                preview.live_preview.get(),
+            );
             preview.update_project(player.revision);
             preview
                 .renderer

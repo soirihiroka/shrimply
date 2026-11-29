@@ -1,7 +1,7 @@
 pub mod toolbar;
 
 use crate::{
-    CompositeAccuracy,
+    CompositeAccuracy, ProjectInvalidation,
     worker::{
         PlaybackRenderObserver, RenderResourceConfig, VideoCommand, VideoCommandSender, VideoEvent,
     },
@@ -46,10 +46,12 @@ struct State<F> {
     project: Rc<RefCell<Project>>,
     player_state: SharedPlayerState,
     expected_revision: Cell<u64>,
+    latest_revision: Cell<u64>,
     step_direction: Rc<Cell<Option<StepDirection>>>,
     settled: RefCell<Option<SettledRender>>,
     retry: RefCell<Option<(Instant, Time)>>,
     generation: Cell<u64>,
+    generation_completed: Cell<bool>,
     stopped: Cell<bool>,
     visible: Cell<bool>,
 }
@@ -101,10 +103,12 @@ impl<F: 'static> PreviewMedia<F> {
                 project: project.clone(),
                 player_state: player_state.clone(),
                 expected_revision: Cell::new(snapshot.revision),
+                latest_revision: Cell::new(snapshot.revision),
                 step_direction: Rc::new(Cell::new(None)),
                 settled: RefCell::new(None),
                 retry: RefCell::new(None),
                 generation: Cell::new(0),
+                generation_completed: Cell::new(false),
                 stopped: Cell::new(false),
                 visible: Cell::new(true),
             }),
@@ -130,7 +134,12 @@ impl<F: 'static> PreviewMedia<F> {
         media.connect();
         send(
             &media.inner.video_tx,
-            VideoCommand::set_project(Arc::new(project.borrow().clone()), snapshot.revision),
+            VideoCommand::set_project(
+                Arc::new(project.borrow().clone()),
+                snapshot.revision,
+                ProjectInvalidation::Assets,
+                false,
+            ),
         );
         send(
             &media.inner.video_tx,
@@ -201,9 +210,15 @@ impl<F: 'static> PreviewMedia<F> {
                     .video_tx
                     .render_generation_is_current(render_generation) =>
                 {
+                    if revision >= self.inner.latest_revision.get() {
+                        self.inner.generation_completed.set(true);
+                    }
+                    if settled {
+                        self.inner.retry.borrow_mut().take();
+                    }
                     update.render_loading = Some(!settled);
                     update.render_elapsed = Some(render_elapsed);
-                    if revision == self.inner.expected_revision.get() {
+                    if revision >= self.inner.expected_revision.get() {
                         update.visual = Some(event);
                     } else {
                         shrimply_profiling::increment("Preview / Stale project frames discarded");
@@ -219,9 +234,13 @@ impl<F: 'static> PreviewMedia<F> {
                     .video_tx
                     .render_generation_is_current(render_generation) =>
                 {
+                    if revision >= self.inner.latest_revision.get() {
+                        self.inner.generation_completed.set(true);
+                    }
+                    self.inner.retry.borrow_mut().take();
                     update.render_loading = Some(false);
                     update.render_elapsed = Some(render_elapsed);
-                    if revision == self.inner.expected_revision.get() {
+                    if revision >= self.inner.expected_revision.get() {
                         update.visual = Some(event);
                     }
                 }
@@ -232,6 +251,7 @@ impl<F: 'static> PreviewMedia<F> {
                 ),
                 VideoEvent::Error(error) => {
                     tracing::error!(%error, "video compositor error");
+                    self.inner.generation_completed.set(true);
                     update.render_loading = Some(false);
                     update.errors.push(error);
                 }
@@ -271,7 +291,17 @@ impl<F: 'static> PreviewMedia<F> {
         }
         let now = Instant::now();
         [
-            self.inner.settled.borrow().map(|(deadline, ..)| deadline),
+            self.inner
+                .generation_completed
+                .get()
+                .then(|| {
+                    self.inner
+                        .settled
+                        .borrow()
+                        .filter(|(_, generation, ..)| *generation == self.inner.generation.get())
+                        .map(|(deadline, ..)| deadline)
+                })
+                .flatten(),
             self.inner.retry.borrow().map(|(deadline, _)| deadline),
         ]
         .into_iter()
@@ -286,6 +316,7 @@ impl<F: 'static> PreviewMedia<F> {
         }
         let settled = *self.inner.settled.borrow();
         if let Some((deadline, generation, position, accuracy)) = settled
+            && self.inner.generation_completed.get()
             && Instant::now() >= deadline
         {
             self.inner.settled.borrow_mut().take();
@@ -357,12 +388,21 @@ impl<F: 'static> PreviewMedia<F> {
                 if let Some(change) = project_change
                     && (change.audio || change.video)
                 {
+                    let invalidation = ProjectInvalidation::from_change(&change);
                     let next_project = Arc::new(media.inner.project.borrow().clone());
                     send(
                         &media.inner.video_tx,
-                        VideoCommand::set_project(next_project, snapshot.revision),
+                        VideoCommand::set_project(
+                            next_project,
+                            snapshot.revision,
+                            invalidation,
+                            change.live_preview,
+                        ),
                     );
-                    media.inner.expected_revision.set(snapshot.revision);
+                    media.inner.latest_revision.set(snapshot.revision);
+                    if !change.live_preview || invalidation.invalidates_audio() {
+                        media.inner.expected_revision.set(snapshot.revision);
+                    }
                 }
                 if media.inner.visible.get()
                     && (position_changed
@@ -402,7 +442,7 @@ impl<F: 'static> PreviewMedia<F> {
                     } else if project_change
                         .is_some_and(|change| change.video && change.live_preview)
                     {
-                        CompositeAccuracy::CONTINUOUS_TIME_ACCURATE
+                        CompositeAccuracy::TIME_ACCURATE
                     } else if project_change.is_some_and(|change| change.video) {
                         CompositeAccuracy::BEST_EFFORT
                     } else if position_changed && step.is_none() {
@@ -418,6 +458,7 @@ impl<F: 'static> PreviewMedia<F> {
                     };
                     let generation = media.inner.generation.get().wrapping_add(1);
                     media.inner.generation.set(generation);
+                    media.inner.generation_completed.set(false);
                     send(
                         &media.inner.video_tx,
                         VideoCommand::Render {
@@ -437,6 +478,8 @@ impl<F: 'static> PreviewMedia<F> {
                             snapshot.position,
                             final_accuracy,
                         ));
+                    } else {
+                        media.inner.settled.borrow_mut().take();
                     }
                 }
                 if position_changed || playing_changed {

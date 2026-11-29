@@ -420,6 +420,7 @@ fn run_project(
         }
         let before = player::snapshot(&runtime.player);
         let mut requests = None;
+        let mut preview_input = false;
         if reset {
             if let Some(scene) = runtime.timeline.as_mut() {
                 scene.event(shrimply_timeline_skia::scene::Event::Cancel);
@@ -468,6 +469,7 @@ fn run_project(
                     changed = true;
                     continue;
                 }
+                let graph_event = matches!(&event, Input::Graph(..));
                 let timeline_event = !matches!(
                     &event,
                     crate::input::Input::Graph(..)
@@ -520,13 +522,21 @@ fn run_project(
                         }
                     }
                     crate::input::Input::PreviewTouch { changes, size } => {
+                        preview_input = true;
                         match runtime.preview_touch(&changes, size) {
-                            Ok(timeline_changed) => picture_dirty |= timeline_changed,
-                            Err(error) => runtime.error = Some(error),
+                            Ok(timeline_changed) => {
+                                picture_dirty |= timeline_changed;
+                                changed |= timeline_changed || begins_edit;
+                            }
+                            Err(error) => {
+                                runtime.error = Some(error);
+                                changed = true;
+                            }
                         }
                     }
                     crate::input::Input::PreviewContext { point, touch } => {
-                        runtime.show_preview_context(point, touch)
+                        runtime.show_preview_context(point, touch);
+                        changed = true;
                     }
                     crate::input::Input::PreviewKey { event, character } => {
                         use shrimply_preview_interaction_skia::surface::{KeyState, Modifiers};
@@ -549,6 +559,7 @@ fn run_project(
                             Ok(_) => {}
                             Err(error) => runtime.error = Some(error),
                         }
+                        changed = true;
                     }
                     crate::input::Input::PreviewPen {
                         phase,
@@ -556,8 +567,13 @@ fn run_project(
                         size,
                         samples,
                     } => {
-                        if let Err(error) = runtime.preview_pen(phase, flags, size, &samples) {
-                            runtime.error = Some(error);
+                        preview_input = true;
+                        match runtime.preview_pen(phase, flags, size, &samples) {
+                            Ok(committed) => changed |= committed || begins_edit,
+                            Err(error) => {
+                                runtime.error = Some(error);
+                                changed = true;
+                            }
                         }
                     }
                     crate::input::Input::PreviewScroll {
@@ -565,8 +581,13 @@ fn run_project(
                         delta,
                         flags,
                     } => {
-                        if let Err(error) = runtime.preview_scroll(position, delta, flags) {
-                            runtime.error = Some(error);
+                        preview_input = true;
+                        match runtime.preview_scroll(position, delta, flags) {
+                            Ok(committed) => changed |= committed,
+                            Err(error) => {
+                                runtime.error = Some(error);
+                                changed = true;
+                            }
                         }
                     }
                     crate::input::Input::Preview {
@@ -574,13 +595,19 @@ fn run_project(
                         position,
                         size,
                         flags,
-                    } => match runtime.preview_native_pointer(phase, position, size, flags) {
-                        Ok(_) => {}
-                        Err(error) => runtime.error = Some(error),
-                    },
+                    } => {
+                        preview_input = true;
+                        match runtime.preview_native_pointer(phase, position, size, flags) {
+                            Ok(committed) => changed |= committed || begins_edit,
+                            Err(error) => {
+                                runtime.error = Some(error);
+                                changed = true;
+                            }
+                        }
+                    }
                 }
                 picture_dirty |= timeline_event;
-                changed = true;
+                changed |= timeline_event || graph_event;
             }
         }
         changed |= runtime.poll_preview_input();
@@ -772,7 +799,7 @@ fn run_project(
             }
             runtime.graph_dirty = false;
         }
-        let mut preview_dirty = reset || changed;
+        let mut preview_dirty = reset || changed || preview_input;
         if let Some(media) = &runtime.media {
             let update = media.poll();
             changed |= runtime.preview_render_update(update.render_loading, update.render_elapsed);

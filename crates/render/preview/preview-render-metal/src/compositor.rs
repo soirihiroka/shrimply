@@ -173,12 +173,14 @@ impl Compositor {
         self.scene.set_exclusion(excluded_item_id);
     }
 
-    pub fn set_interaction(&mut self, playing: bool, scrubbing: bool) {
+    pub fn set_interaction(&mut self, playing: bool, scrubbing: bool, live_preview: bool) {
         use shrimply_preview_render_core::CompositeAccuracy;
         self.scene.set_interaction(if playing {
             CompositeAccuracy::CONTINUOUS_TIME_ACCURATE
         } else if scrubbing {
             CompositeAccuracy::BEST_EFFORT
+        } else if live_preview {
+            CompositeAccuracy::TIME_ACCURATE
         } else {
             CompositeAccuracy::FULLY_ACCURATE
         });
@@ -203,7 +205,7 @@ impl Compositor {
         self.sam2_proxy_ready.take()
     }
 
-    pub fn request_frame(&mut self, audio_changed: bool) {
+    pub fn request_project_frame(&mut self, audio_changed: bool) {
         self.scene.request_project_frame(audio_changed);
         self.raster_morphs.clear();
         self.queued = None;
@@ -248,6 +250,9 @@ impl Compositor {
     }
     pub fn enable_live_recording(&mut self) {
         self.scene.enable_live_recording();
+    }
+    pub fn enable_auto_settle(&mut self) {
+        self.scene.enable_auto_settle();
     }
     pub fn take_sanim_errors(&mut self) -> Vec<String> {
         self.scene.take_sanim_errors()

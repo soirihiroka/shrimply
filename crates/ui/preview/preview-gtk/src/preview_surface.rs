@@ -390,6 +390,10 @@ impl PreviewController {
         self.area.queue_render();
     }
 
+    pub fn schedule_live_base(&self, player_state: &SharedPlayerState) {
+        dispatch::schedule_live_base(player_state, &self.surface.state);
+    }
+
     pub fn clear_frame(
         &self,
         audio_analysis: FrameAudioAnalysis,

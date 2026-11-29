@@ -45,6 +45,23 @@ pub struct Request {
     accuracy: CompositeAccuracy,
 }
 
+fn decode_equivalent(a: CompositeAccuracy, b: CompositeAccuracy) -> bool {
+    a == b
+        || (a.time_accurate()
+            && b.time_accurate()
+            && !a.continuous_playback()
+            && !b.continuous_playback())
+}
+
+impl Request {
+    fn matches_decode(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.source == other.source
+            && self.time == other.time
+            && decode_equivalent(self.accuracy, other.accuracy)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Plane {
     Content,
@@ -257,7 +274,11 @@ impl Media {
                 Err(error) => self.error = Some(error),
             }
         }
-        let changed = requests != self.requested;
+        let changed = requests.len() != self.requested.len()
+            || requests
+                .iter()
+                .zip(&self.requested)
+                .any(|(left, right)| !left.matches_decode(right));
         if changed {
             self.error = None;
             // Continuous playback may finish its active frame. Interactive
@@ -288,7 +309,7 @@ impl Media {
                 !request.accuracy.time_accurate()
                     || (request.accuracy.continuous_playback()
                         && !request.accuracy.content_accurate())
-                    || completed == request
+                    || completed.matches_decode(request)
             })
         });
         if changed {
@@ -476,7 +497,7 @@ fn load(
     let entry = cache.get(&request.id).expect("preview cache inserted");
     if let Some((time, accuracy, frame)) = &entry.frame
         && (!matches!(source.kind, Kind::Video | Kind::Animation)
-            || (*time == request.time && *accuracy == request.accuracy))
+            || (*time == request.time && decode_equivalent(*accuracy, request.accuracy)))
     {
         return frame.clone();
     }

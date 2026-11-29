@@ -126,7 +126,6 @@ impl ToolkitPreview {
         self.prepare_invalidation();
         let background_color =
             shrimply_preview_runtime_cuda::background_color(background_color, fullscreen);
-        self.schedule_live_base();
         let update = self.media.poll();
         assert!(update.running, "video compositor stopped unexpectedly");
         if let Some(label) = update.render_elapsed.and_then(rendered_frame_rate_label) {
@@ -275,6 +274,7 @@ impl ToolkitPreview {
             self.surface
                 .project_committed(player_state::snapshot(&self.player_state).revision);
         }
+        self.schedule_live_base();
     }
 
     fn dispatch_pointer(&mut self, size: glam::Vec2, event: PointerEvent<'_>) -> PreviewResponse {

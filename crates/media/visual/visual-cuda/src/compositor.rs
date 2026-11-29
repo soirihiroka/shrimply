@@ -1,9 +1,9 @@
 use hashbrown::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -48,8 +48,8 @@ mod sam2;
 use render::{FrameItemRenderer, render_project_frame};
 
 use shrimply_preview_render_core::worker::{
-    EventSender as SyncSender, PendingProjectReset, WorkerCommand, publish_render_event,
-    take_pending_project,
+    EventSender as SyncSender, PendingProject, PendingProjectReset, ProjectInvalidation,
+    WorkerCommand, publish_render_event, take_pending_project,
 };
 pub use shrimply_preview_render_core::worker::{
     PlaybackRenderEvent, PlaybackRenderObserver, RenderResourceConfig, VideoCommand,
@@ -697,7 +697,7 @@ pub fn spawn_worker_with_resources_and_observer(
 }
 
 fn video_compositor_worker(
-    mut project: Project,
+    project: Project,
     resource_config: RenderResourceConfig,
     channels: VideoWorkerChannels,
 ) {
@@ -712,7 +712,6 @@ fn video_compositor_worker(
         mut sam2_scheduler,
         event_tx,
         cancel_generation,
-        latest_project_generation,
         pending_project,
         project_notification_pending,
         playback_observer,
@@ -721,6 +720,7 @@ fn video_compositor_worker(
         project: pending_project.clone(),
         notification: project_notification_pending.clone(),
     };
+    let mut project = Arc::new(project);
     let mut compositor = None;
     let mut sessions = RenderSessions::new(
         shrimply_audio_engine::streaming::EXPRESSION_SAMPLE_RATE_HZ,
@@ -737,9 +737,9 @@ fn video_compositor_worker(
     let mut render_cache = RenderCache::default();
     let mut last_errors = Vec::new();
     let mut project_revision = 0;
-    let mut project_generation = 0;
     let mut preview_exclusion = None;
     let mut last_request = None;
+    schedule_sam2_analysis(&project, &mut sam2_scheduler, &event_tx);
     loop {
         let command = match command_rx.recv() {
             Ok(WorkerCommand::SourcesChanged) => {
@@ -770,16 +770,15 @@ fn video_compositor_worker(
             WorkerCommand::SetProject => {
                 let _span = tracing::debug_span!("video_compositor.set_project").entered();
                 let _measurement = shrimply_profiling::measure("Video / Project update");
-                if let Some((next_project, next_revision, next_generation)) =
+                if let Some(update) =
                     take_pending_project(&pending_project, &project_notification_pending)
                 {
-                    project = (*next_project).clone();
-                    project_revision = next_revision;
-                    project_generation = next_generation;
+                    project = update.project;
+                    project_revision = update.revision;
                     render_cache.morphs.clear();
                     let _measurement =
                         shrimply_profiling::measure("Video / Retain project sessions");
-                    retain_project_sessions(&project, &mut sessions);
+                    retain_project_sessions(&project, &mut sessions, update.invalidation);
                     schedule_sam2_analysis(&project, &mut sam2_scheduler, &event_tx);
                 }
             }
@@ -804,7 +803,6 @@ fn video_compositor_worker(
                         render_generation,
                         &mut project,
                         &mut project_revision,
-                        &mut project_generation,
                         &mut preview_exclusion,
                         &mut sessions,
                         &mut render_cache,
@@ -814,12 +812,15 @@ fn video_compositor_worker(
                         &sam2_scheduler,
                     )
                 };
-                let Some((position, accuracy, request_id, render_generation)) = coalesced else {
+                let Some((position, accuracy, request_id, render_generation, needs_analysis)) =
+                    coalesced
+                else {
                     return;
                 };
                 last_request = Some((position, accuracy, request_id, render_generation));
-                schedule_sam2_analysis(&project, &mut sam2_scheduler, &event_tx);
-                let render_project_generation = project_generation;
+                if needs_analysis {
+                    schedule_sam2_analysis(&project, &mut sam2_scheduler, &event_tx);
+                }
                 let decode_control =
                     DecodeControl::new(render_generation, cancel_generation.clone());
                 if decode_control.superseded() {
@@ -934,12 +935,6 @@ fn video_compositor_worker(
                     if event_tx.send(VideoEvent::Manim(update)).is_err() {
                         return;
                     }
-                }
-                if latest_project_generation.load(Ordering::Acquire) != render_project_generation {
-                    shrimply_profiling::increment(
-                        "Video / Project-superseded frames not published",
-                    );
-                    continue;
                 }
                 if rendered.superseded || decode_control.superseded() {
                     shrimply_profiling::increment("Video / Superseded frames not published");
@@ -1062,35 +1057,36 @@ fn coalesce_pending_commands(
     mut accuracy: CompositeAccuracy,
     mut request_id: u64,
     mut render_generation: u64,
-    project: &mut Project,
+    project: &mut Arc<Project>,
     project_revision: &mut u64,
-    project_generation: &mut u64,
     preview_exclusion: &mut Option<Uuid>,
     sessions: &mut RenderSessions,
     render_cache: &mut RenderCache,
     command_rx: &Receiver<WorkerCommand>,
-    pending_project: &Mutex<Option<(Arc<Project>, u64, u64)>>,
+    pending_project: &PendingProject,
     project_notification_pending: &AtomicBool,
     sam2_scheduler: &crate::sam2_analysis::Scheduler,
-) -> Option<(Time, CompositeAccuracy, u64, u64)> {
+) -> Option<(Time, CompositeAccuracy, u64, u64, bool)> {
+    let mut needs_analysis = false;
     while let Ok(next) = command_rx.try_recv() {
         match next {
             WorkerCommand::SourcesChanged => {}
             WorkerCommand::SetProject => {
-                if let Some((next_project, next_revision, next_generation)) =
+                if let Some(update) =
                     take_pending_project(pending_project, project_notification_pending)
                 {
-                    *project = (*next_project).clone();
-                    *project_revision = next_revision;
-                    *project_generation = next_generation;
+                    *project = update.project;
+                    *project_revision = update.revision;
                     render_cache.morphs.clear();
-                    retain_project_sessions(project, sessions);
+                    retain_project_sessions(project, sessions, update.invalidation);
+                    needs_analysis = true;
                 }
             }
             WorkerCommand::SetPreviewExclusion(item_id) => *preview_exclusion = item_id,
             WorkerCommand::ConfigureResources(config) => sessions.configure_resources(config),
             WorkerCommand::ScheduleSam2Analysis => {
                 sam2_scheduler.consume_notification();
+                needs_analysis = true;
             }
             WorkerCommand::Render {
                 position: next_position,
@@ -1106,7 +1102,13 @@ fn coalesce_pending_commands(
             WorkerCommand::Stop => return None,
         }
     }
-    Some((position, accuracy, request_id, render_generation))
+    Some((
+        position,
+        accuracy,
+        request_id,
+        render_generation,
+        needs_analysis,
+    ))
 }
 
 fn schedule_sam2_analysis(
@@ -1119,7 +1121,11 @@ fn schedule_sam2_analysis(
     }
 }
 
-fn retain_project_sessions(project: &Project, sessions: &mut RenderSessions) {
+fn retain_project_sessions(
+    project: &Project,
+    sessions: &mut RenderSessions,
+    invalidation: ProjectInvalidation,
+) {
     let tracks = scoped_video_tracks(project);
     sessions.sources.retain(
         |sequence_path, track_id, item_id, media_track_id| {
@@ -1242,7 +1248,9 @@ fn retain_project_sessions(project: &Project, sessions: &mut RenderSessions) {
                 .iter()
                 .map(move |item| (scope.sequence_path.as_slice(), scope.track_id, item))
         }));
-    sessions.volume_revision = sessions.volume_revision.wrapping_add(1);
+    if invalidation.invalidates_audio() {
+        sessions.volume_revision = sessions.volume_revision.wrapping_add(1);
+    }
 }
 
 fn scoped_video_tracks(

@@ -156,8 +156,14 @@ impl EditorSession {
         });
         let watched_project = project.clone();
         player_state::connect_named(&player_state, "watch project assets", move |event| {
-            if matches!(event, player_state::PlayerEvent::Project(_))
-                && let Err(error) = watched_project.borrow().watch_assets()
+            if matches!(
+                event,
+                player_state::PlayerEvent::Project(change)
+                    if !change.live_preview
+                        || change.inspector
+                        || change.asset_contents
+                        || change.remote_media_reconnected
+            ) && let Err(error) = watched_project.borrow().watch_assets()
             {
                 tracing::error!(%error, "could not watch project assets");
             }

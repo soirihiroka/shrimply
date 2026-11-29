@@ -982,8 +982,10 @@ impl CanvasView {
         {
             return Ok(());
         }
-        self.refresh_live_preview();
         self.poll_preview()?;
+        if self.refresh_live_preview() {
+            self.poll_preview()?;
+        }
         {
             let _timing =
                 shrimply_process_reporting::diagnostics::timing("Preview provider preparation");

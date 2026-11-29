@@ -73,6 +73,7 @@ struct Target {
     time: Time,
     playing: bool,
     scrubbing: bool,
+    live_preview: bool,
 }
 
 struct Request {
@@ -134,6 +135,7 @@ pub struct Renderer {
     revision: u64,
     playing: bool,
     scrubbing: bool,
+    live_preview: bool,
     render_elapsed: Option<Duration>,
     next_request_id: u64,
     manim_updates: Vec<shrimply_manim_state::Update>,
@@ -188,6 +190,7 @@ impl Renderer {
             revision: 0,
             playing: false,
             scrubbing: false,
+            live_preview: false,
             render_elapsed: None,
             next_request_id: 0,
             manim_updates: Vec::new(),
@@ -241,9 +244,10 @@ impl Renderer {
             })
     }
 
-    pub fn set_interaction(&mut self, playing: bool, scrubbing: bool) {
+    pub fn set_interaction(&mut self, playing: bool, scrubbing: bool, live_preview: bool) {
         self.playing = playing;
         self.scrubbing = scrubbing;
+        self.live_preview = live_preview;
     }
 
     pub fn invalidate(&mut self) {
@@ -351,6 +355,7 @@ impl Renderer {
             time,
             playing: self.playing,
             scrubbing: self.scrubbing,
+            live_preview: self.live_preview,
         };
         let mut slots = self
             .shared
@@ -364,6 +369,7 @@ impl Renderer {
         // Present a completed scrub frame before replacing the requested target.
         if let Some((completed_target, result)) = slots.completed.take()
             && completed_target.revision == self.revision
+            && completed_target.audio_revision == self.audio_revision
             && completed_target.excluded_item_id == self.excluded_item_id
         {
             match result {
@@ -379,10 +385,7 @@ impl Renderer {
                     self.presented_target = Some(completed_target);
                     self.error = None;
                 }
-                Err(error)
-                    if completed_target.project_revision == self.project_revision
-                        && completed_target.audio_revision == self.audio_revision =>
-                {
+                Err(error) if completed_target.project_revision == self.project_revision => {
                     self.error = Some(error);
                 }
                 Err(_) => {}
@@ -461,8 +464,12 @@ impl Renderer {
             } else {
                 requested.time != presented.time
                     || self.presented.as_ref().is_none_or(|frame| {
-                        frame.accuracy
-                            != shrimply_preview_render_core::CompositeAccuracy::FULLY_ACCURATE
+                        if requested.live_preview {
+                            !frame.accuracy.time_accurate()
+                        } else {
+                            frame.accuracy
+                                != shrimply_preview_render_core::CompositeAccuracy::FULLY_ACCURATE
+                        }
                     })
             }
     }
@@ -487,6 +494,7 @@ fn worker(
 ) {
     let mut renderer = compositor::Compositor::default();
     renderer.enable_live_recording();
+    renderer.enable_auto_settle();
     renderer.set_source_waker(Some(Arc::new({
         let shared = Arc::downgrade(&shared);
         move || {
@@ -557,10 +565,14 @@ fn worker(
                     || previous.target.project_revision != request.target.project_revision
                     || previous.target.excluded_item_id != request.target.excluded_item_id
                 {
-                    renderer.request_frame(audio_changed);
+                    renderer.request_project_frame(audio_changed);
                 }
             }
-            renderer.set_interaction(request.target.playing, request.target.scrubbing);
+            renderer.set_interaction(
+                request.target.playing,
+                request.target.scrubbing,
+                request.target.live_preview,
+            );
             renderer.set_exclusion(request.target.excluded_item_id);
             request_started = Instant::now();
             timings.insert(

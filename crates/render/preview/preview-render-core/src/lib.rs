@@ -12,6 +12,7 @@ mod media;
 pub use shrimply_drawing_skia::media::rgba_pixels;
 pub mod playback;
 pub mod worker;
+pub use worker::ProjectInvalidation;
 
 pub use shrimply_project_evaluation::FrameAudioAnalysis;
 pub use shrimply_video_recording::live_preview::{LivePreviewFrame, LivePreviewPixels};
@@ -200,6 +201,7 @@ pub struct Scene {
     stabilization_pending: bool,
     live_recording_enabled: bool,
     live_recording_generation: u64,
+    auto_settle: bool,
 }
 
 pub fn active_live_recording(
@@ -247,6 +249,9 @@ impl Scene {
         if let Some(wake) = &self.source_waker {
             shrimply_video_recording::live_preview::register_waker(std::sync::Arc::downgrade(wake));
         }
+    }
+    pub fn enable_auto_settle(&mut self) {
+        self.auto_settle = true;
     }
     pub fn take_sanim_errors(&mut self) -> Vec<String> {
         std::mem::take(&mut self.sanim_errors)
@@ -307,12 +312,14 @@ impl Scene {
             || (self.live_recording_active()
                 && self.live_recording_generation
                     != shrimply_video_recording::live_preview::generation())
-            || self.scrubbing && self.requested_accuracy != CompositeAccuracy::FULLY_ACCURATE
+            || (self.auto_settle
+                && self.scrubbing
+                && self.requested_accuracy != CompositeAccuracy::FULLY_ACCURATE)
     }
 
     pub fn set_interaction(&mut self, accuracy: CompositeAccuracy) {
         self.playing = accuracy.continuous_playback();
-        self.scrubbing = !accuracy.time_accurate();
+        self.scrubbing = !accuracy.content_accurate() && !self.playing;
         self.requested_accuracy = accuracy;
     }
 
@@ -330,6 +337,7 @@ impl Scene {
             self.sampled_audio.clear();
         }
         self.morphs.clear();
+        self.moved_at = Some(Instant::now());
         self.request_frame();
     }
 
@@ -338,8 +346,8 @@ impl Scene {
         self.paint_caches.clear();
         self.expressions = TransformExpressionCache::default();
         self.previous_time = None;
-        self.moved_at = None;
         self.request_project_frame(true);
+        self.moved_at = None;
         self.manim_loading = false;
         self.sanim_loading = false;
         self.manim_pending = false;
@@ -353,6 +361,11 @@ impl Scene {
     }
 
     pub fn prepare(&mut self, project: &Project, time: Time) -> Result<Option<FramePlan>, String> {
+        self.paint_caches.retain(|item_id, _| {
+            project
+                .video_item_by_id(*item_id)
+                .is_some_and(|item| matches!(item.content, VideoItemContent::Paint(_)))
+        });
         self.sanim.retain(|item_id, _| {
             project
                 .video_item_by_id(*item_id)
@@ -397,10 +410,22 @@ impl Scene {
             .is_none_or(|moved| now.duration_since(moved) >= FINAL_PREVIEW_DELAY);
         let accuracy = if self.playing {
             self.requested_accuracy
-        } else if !self.scrubbing || settled {
-            CompositeAccuracy::FULLY_ACCURATE
+        } else if !self.scrubbing {
+            if self.requested_accuracy.content_accurate() {
+                self.requested_accuracy
+            } else {
+                CompositeAccuracy::FULLY_ACCURATE
+            }
+        } else if self.auto_settle {
+            if settled {
+                CompositeAccuracy::FULLY_ACCURATE
+            } else if self.requested_accuracy.time_accurate() {
+                self.requested_accuracy
+            } else {
+                self.accuracy
+            }
         } else {
-            self.accuracy
+            self.requested_accuracy
         };
         self.previous_time = Some(time);
         self.requested_accuracy = accuracy;

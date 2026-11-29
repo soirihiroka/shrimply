@@ -148,6 +148,11 @@ impl Compositor {
     ) {
         self.scene.set_capture_target(target);
     }
+    pub fn request_project_frame(&mut self, audio_changed: bool) {
+        self.presentation = None;
+        self.scene.request_project_frame(audio_changed);
+        self.morphs.clear();
+    }
     pub fn invalidate(&mut self) {
         self.presentation = None;
         self.scene.invalidate();

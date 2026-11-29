@@ -1,15 +1,35 @@
 use super::*;
 
+pub(super) fn schedule_live_base(
+    player_state: &SharedPlayerState,
+    state: &Rc<RefCell<VideoSurfaceState>>,
+) {
+    if !state.borrow_mut().surface.take_live_base_request() {
+        return;
+    }
+    player_state::refresh_project(
+        player_state,
+        player_state::ProjectChange {
+            video: true,
+            live_preview: true,
+            ..Default::default()
+        },
+    );
+    state
+        .borrow_mut()
+        .surface
+        .live_base_requested(player_state::snapshot(player_state).revision);
+}
+
 pub(super) fn attach_frame_scheduler(
     area: &gtk::GLArea,
     player_state: SharedPlayerState,
     state: Rc<RefCell<VideoSurfaceState>>,
 ) {
     area.add_tick_callback(move |area, _| {
-        let (live_base_pending, frame_pending, context_point) = {
+        let (frame_pending, context_point) = {
             let mut state = state.borrow_mut();
             (
-                state.surface.take_live_base_request(),
                 state.surface.take_frame_pending(),
                 state.surface.poll_context(),
             )
@@ -21,20 +41,7 @@ pub(super) fn attach_frame_scheduler(
             )
             .expect("preview context menu is installed");
         }
-        if live_base_pending {
-            player_state::refresh_project(
-                &player_state,
-                player_state::ProjectChange {
-                    video: true,
-                    live_preview: true,
-                    ..Default::default()
-                },
-            );
-            state
-                .borrow_mut()
-                .surface
-                .live_base_requested(player_state::snapshot(&player_state).revision);
-        }
+        schedule_live_base(&player_state, &state);
         if frame_pending {
             area.queue_render();
         }
@@ -71,6 +78,7 @@ pub(super) fn apply_response(
             .surface
             .project_committed(player_state::snapshot(player_state).revision);
     }
+    schedule_live_base(player_state, state);
     if response.redraw {
         area.queue_render();
     }

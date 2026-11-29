@@ -66,7 +66,6 @@ struct Pending {
     frame: Presented,
     request: Request,
     revision: u64,
-    project_generation: u64,
     exclusion: Option<Uuid>,
     started: Instant,
     submitted: Instant,
@@ -93,12 +92,12 @@ pub fn worker<F: From<Frame> + Send + 'static>(
     compositor.set_decoder_limit(config.maximum_temporal_decoders);
     let mut project = Arc::new(project);
     let mut revision = 0;
-    let mut project_generation = 0;
     let mut exclusion = None;
     let mut request = None;
     let mut last_request = None;
     let mut pending: VecDeque<Pending> = VecDeque::new();
     let mut serial = 0_u64;
+    schedule_analysis(&project, &mut channels);
     loop {
         let next = if request.is_some() || !pending.is_empty() {
             match channels.command_rx.recv_timeout(GPU_POLL_INTERVAL) {
@@ -116,6 +115,7 @@ pub fn worker<F: From<Frame> + Send + 'static>(
             .into_iter()
             .chain(channels.command_rx.try_iter())
             .collect::<Vec<_>>();
+        let mut needs_analysis = false;
         for command in commands {
             match command {
                 WorkerCommand::Stop => return,
@@ -125,16 +125,20 @@ pub fn worker<F: From<Frame> + Send + 'static>(
                     }
                 }
                 WorkerCommand::SetProject => {
-                    if let Some((next, next_revision, next_generation)) = take_pending_project(
+                    if let Some(update) = take_pending_project(
                         &channels.pending_project,
                         &channels.project_notification_pending,
                     ) {
-                        project = next;
-                        revision = next_revision;
-                        project_generation = next_generation;
-                        compositor.invalidate();
+                        project = update.project;
+                        revision = update.revision;
+                        if update.invalidation.invalidates_assets() {
+                            compositor.invalidate();
+                        } else {
+                            compositor
+                                .request_project_frame(update.invalidation.invalidates_audio());
+                        }
                         request = None;
-                        schedule_analysis(&project, &mut channels);
+                        needs_analysis = true;
                     }
                 }
                 WorkerCommand::SetPreviewExclusion(item) => {
@@ -146,7 +150,7 @@ pub fn worker<F: From<Frame> + Send + 'static>(
                 }
                 WorkerCommand::ScheduleSam2Analysis => {
                     channels.sam2_scheduler.consume_notification();
-                    schedule_analysis(&project, &mut channels);
+                    needs_analysis = true;
                 }
                 WorkerCommand::Render {
                     position,
@@ -154,7 +158,6 @@ pub fn worker<F: From<Frame> + Send + 'static>(
                     request_id,
                     cancel_generation,
                 } => {
-                    schedule_analysis(&project, &mut channels);
                     // A prior submission at this position may be cancelled
                     // before publication. An explicit request must render again.
                     compositor.scene.request_frame();
@@ -168,6 +171,9 @@ pub fn worker<F: From<Frame> + Send + 'static>(
                     last_request = request;
                 }
             }
+        }
+        if needs_analysis {
+            schedule_analysis(&project, &mut channels);
         }
         while let Some(frame) = pending.front() {
             match frame.frame.completed() {
@@ -188,9 +194,6 @@ pub fn worker<F: From<Frame> + Send + 'static>(
             );
             let current = pending_frame.request;
             if channels.cancel_generation.load(Ordering::Acquire) == current.generation
-                && channels.latest_project_generation.load(Ordering::Acquire)
-                    == pending_frame.project_generation
-                && pending_frame.revision == revision
                 && pending_frame.exclusion == exclusion
             {
                 shrimply_profiling::increment("Vulkan compositor / GPU frames completed");
@@ -231,7 +234,7 @@ pub fn worker<F: From<Frame> + Send + 'static>(
                         frame,
                         audio_analysis,
                         position: current.position,
-                        revision,
+                        revision: pending_frame.revision,
                         excluded_item_id: exclusion,
                         settled,
                         render_elapsed: elapsed,
@@ -304,7 +307,6 @@ pub fn worker<F: From<Frame> + Send + 'static>(
                     frame,
                     request: current,
                     revision,
-                    project_generation,
                     exclusion,
                     started: current.started,
                     submitted: Instant::now(),
