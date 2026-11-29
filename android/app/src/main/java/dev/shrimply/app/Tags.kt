@@ -12,6 +12,7 @@ import org.json.JSONObject
 @Composable
 internal fun Tags(control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit) {
     var draft by rememberSaveable(control.getString("id")) { mutableStateOf("") }
+    val tags = control.getJSONArray("tags").objects()
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         InspectorField(control.getString("label")) { modifier ->
             InspectorInput(modifier, enabled) {
@@ -24,8 +25,8 @@ internal fun Tags(control: JSONObject, enabled: Boolean, send: (JSONObject) -> U
                 }
             }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            control.getJSONArray("tags").objects().forEach { tag -> key(tag.getString("value")) {
+        if (tags.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            tags.forEach { tag -> key(tag.getString("value")) {
                 InputChip(selected = false, onClick = { send(tag.getJSONObject("command")) }, enabled = enabled,
                     shape = MaterialTheme.shapes.small, border = null,
                     colors = InputChipDefaults.inputChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),

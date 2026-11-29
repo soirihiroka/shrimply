@@ -421,7 +421,7 @@ internal fun ProjectApp(
                 }
             }
             OutlinedTextField(name, { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text(tr("Project Name")) }, singleLine = true, enabled = !busy)
-            OutlinedTextField(tags, { tags = it }, modifier = Modifier.fillMaxWidth(), label = { Text(tr("Tags")) }, enabled = !busy)
+            OutlinedTextField(tags, { tags = it }, modifier = Modifier.fillMaxWidth(), label = { Text(tr("Tags")) }, singleLine = true, enabled = !busy)
             val presets = schema.getJSONArray("presets").objects()
             ChoiceInput(tr("Preset"), presets.getOrNull(presetIndex)?.getString("label") ?: tr("Custom"),
                 presets.map { it.getString("label") }, !busy) { index ->
