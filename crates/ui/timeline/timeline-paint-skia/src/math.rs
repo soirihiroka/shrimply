@@ -6,9 +6,13 @@ pub fn track_index_width(project: &crate::Project) -> f64 {
     use crate::TrackKind::{Audio, Caption, Comment, Video};
 
     let font = crate::FontId::proportional(crate::LABEL_FONT_SIZE).skia_font();
+    let glyph_width = |character: char| {
+        let (advance, bounds) = font.measure_str(character.encode_utf8(&mut [0; 4]), None);
+        advance.max(bounds.right) - bounds.left.min(0.0)
+    };
     let digit_width = "0123456789"
         .chars()
-        .map(|digit| font.measure_str(digit.encode_utf8(&mut [0; 4]), None).0)
+        .map(glyph_width)
         .fold(0.0_f32, f32::max);
     [
         (Video, project.video_tracks.len()),
@@ -21,7 +25,7 @@ pub fn track_index_width(project: &crate::Project) -> f64 {
         let index = count.checked_sub(1)?;
         let digits = index.checked_ilog10().unwrap_or(0) + 1;
         let prefix = crate::track_controls::track_index_prefix(kind);
-        let prefix_width = font.measure_str(prefix.encode_utf8(&mut [0; 4]), None).0;
+        let prefix_width = glyph_width(prefix);
         Some(
             crate::TRACK_INDEX_LEFT
                 + f64::from((prefix_width + digits as f32 * digit_width).ceil()),

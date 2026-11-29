@@ -43,11 +43,11 @@ impl Align2 {
     pub const LEFT_TOP: Self = Self::LeftTop;
     pub const CENTER_CENTER: Self = Self::CenterCenter;
 
-    fn anchor_size(self, pos: Vec2, size: Vec2) -> Rect {
+    fn baseline_origin(self, pos: Vec2, layout: &CachedText) -> Vec2 {
         match self {
-            Self::LeftTop => Rect::from_min_size(pos, size),
-            Self::LeftCenter => Rect::from_min_size(pos - vec2(0.0, size.y * 0.5), size),
-            Self::CenterCenter => Rect::from_center_size(pos, size),
+            Self::LeftTop => pos + vec2(0.0, layout.baseline),
+            Self::LeftCenter => pos - vec2(layout.ink_bounds.left, layout.ink_bounds.center_y()),
+            Self::CenterCenter => pos - layout.size * 0.5 + vec2(0.0, layout.baseline),
         }
     }
 }
@@ -74,6 +74,7 @@ struct CachedText {
     blob: TextBlob,
     size: Vec2,
     baseline: f32,
+    ink_bounds: skia_safe::Rect,
 }
 
 type TextCache = LruCache<(String, u32), CachedText>;
@@ -101,6 +102,7 @@ fn text_layout(text: &str, font_id: FontId) -> CachedText {
                         .expect("nonempty text must produce a glyph blob"),
                     size: vec2(width, bounds.height().max(font_id.size.max(1.0))),
                     baseline: -metrics.ascent,
+                    ink_bounds: bounds,
                 }
             })
             .clone()
@@ -223,18 +225,15 @@ impl TimelinePainterInner {
         if layout.size.x <= 0.0 {
             return;
         }
-        let anchored = align.anchor_size(pos, layout.size);
+        let origin = align.baseline_origin(pos, &layout);
         let mut paint = Paint::default();
         paint.set_anti_alias(true);
         paint.set_color(color);
         self.canvas().save();
         self.canvas()
             .rotate(rotation_degrees, Some((pos.x, pos.y).into()));
-        self.canvas().draw_text_blob(
-            &layout.blob,
-            (anchored.min.x, anchored.min.y + layout.baseline),
-            &paint,
-        );
+        self.canvas()
+            .draw_text_blob(&layout.blob, point(origin), &paint);
         self.canvas().restore();
     }
 
