@@ -5,6 +5,7 @@ use crate::items::ItemEdge;
 pub struct TimelineViewState {
     pub scroll_seconds: f64,
     pub scroll_y: f64,
+    pub track_index_width: f64,
     pub track_controls_progress: f64,
     pub seconds_per_pixel: f64,
     pub drag_start_x: f64,
@@ -98,6 +99,7 @@ impl Default for TimelineViewState {
         Self {
             scroll_seconds: 0.0,
             scroll_y: 0.0,
+            track_index_width: shrimply_timeline_paint_skia::MIN_TRACK_INDEX_WIDTH,
             track_controls_progress: 1.0,
             seconds_per_pixel: 1.0 / 60.0,
             drag_start_x: 0.0,
@@ -115,7 +117,10 @@ impl Default for TimelineViewState {
 
 impl TimelineViewState {
     pub fn label_width(self) -> f64 {
-        shrimply_timeline_paint_skia::math::track_label_width(self.track_controls_progress)
+        shrimply_timeline_paint_skia::math::track_label_width(
+            self.track_index_width,
+            self.track_controls_progress,
+        )
     }
 
     pub fn timeline_x(self) -> f64 {
@@ -264,6 +269,7 @@ impl From<TimelineViewState> for shrimply_timeline_paint_skia::Viewport {
         Self {
             scale: crate::geometry::ruler_scale(view),
             scroll_y: view.scroll_y,
+            track_index_width: view.track_index_width,
             track_controls_progress: view.track_controls_progress,
         }
     }

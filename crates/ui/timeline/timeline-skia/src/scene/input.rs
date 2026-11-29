@@ -602,6 +602,8 @@ impl Scene {
             || self.expanded_paths != self.project.borrow().expanded_sequence_paths
         {
             let project = self.project.borrow();
+            self.view.track_index_width =
+                shrimply_timeline_paint_skia::math::track_index_width(&project);
             self.timeline_end = folded_sequence::expanded_timeline_end(&project);
             self.expanded_paths
                 .clone_from(&project.expanded_sequence_paths);

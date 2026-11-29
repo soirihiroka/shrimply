@@ -2,8 +2,38 @@ use shrimply_math_core::{Fraction, fraction_as_f64};
 
 const TARGET_TICK_PIXELS: f64 = 120.0;
 
-pub fn track_label_width(controls_progress: f64) -> f64 {
-    crate::COMPACT_LABEL_WIDTH + 2.0 * crate::TRACK_LABEL_BUTTON_STRIDE * controls_progress
+pub fn track_index_width(project: &crate::Project) -> f64 {
+    use crate::TrackKind::{Audio, Caption, Comment, Video};
+
+    let font = crate::FontId::proportional(crate::LABEL_FONT_SIZE).skia_font();
+    let digit_width = "0123456789"
+        .chars()
+        .map(|digit| font.measure_str(digit.encode_utf8(&mut [0; 4]), None).0)
+        .fold(0.0_f32, f32::max);
+    [
+        (Video, project.video_tracks.len()),
+        (Audio, project.audio_tracks.len()),
+        (Caption, project.caption_tracks.len()),
+        (Comment, project.comment_tracks.len()),
+    ]
+    .into_iter()
+    .filter_map(|(kind, count)| {
+        let index = count.checked_sub(1)?;
+        let digits = index.checked_ilog10().unwrap_or(0) + 1;
+        let prefix = crate::track_controls::track_index_prefix(kind);
+        let prefix_width = font.measure_str(prefix.encode_utf8(&mut [0; 4]), None).0;
+        Some(
+            crate::TRACK_INDEX_LEFT
+                + f64::from((prefix_width + digits as f32 * digit_width).ceil()),
+        )
+    })
+    .fold(crate::MIN_TRACK_INDEX_WIDTH, f64::max)
+}
+
+pub fn track_label_width(index_width: f64, controls_progress: f64) -> f64 {
+    index_width
+        + crate::TRACK_LABEL_BUTTON_GAP
+        + crate::TRACK_LABEL_BUTTON_STRIDE * (1.0 + 2.0 * controls_progress)
 }
 
 pub fn track_button_bounds(
@@ -20,7 +50,9 @@ pub fn track_button_bounds(
         _ => return None,
     };
     Some(crate::rect(
-        crate::TRACK_LABEL_BUTTON_START_X + slot * crate::TRACK_LABEL_BUTTON_STRIDE,
+        view.track_index_width
+            + crate::TRACK_LABEL_BUTTON_GAP
+            + slot * crate::TRACK_LABEL_BUTTON_STRIDE,
         track_label_button_y(row_screen_y(row, view)),
         crate::TRACK_LABEL_BUTTON_SIZE,
         crate::TRACK_LABEL_BUTTON_SIZE,

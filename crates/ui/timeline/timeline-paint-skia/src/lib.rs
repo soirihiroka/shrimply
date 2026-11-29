@@ -30,12 +30,11 @@ pub const FRAME_TICK_MIN_WIDTH: f64 = 8.0;
 pub const RULER_LABEL_ALPHA: f32 = 0.55;
 pub const TRACK_SELECTION_LABEL_ALPHA: f32 = 0.24;
 const TRACK_LABEL_BUTTON_SIZE: f64 = 26.0;
-const TRACK_INDEX_COLUMN_WIDTH: f64 = 40.0;
 const TRACK_LABEL_ACCENT_WIDTH: f64 = 3.0;
+const TRACK_INDEX_LEFT: f64 = 12.0;
+pub const MIN_TRACK_INDEX_WIDTH: f64 = 28.0;
 const TRACK_LABEL_BUTTON_GAP: f64 = 6.0;
 const TRACK_LABEL_BUTTON_STRIDE: f64 = TRACK_LABEL_BUTTON_SIZE + TRACK_LABEL_BUTTON_GAP;
-const TRACK_LABEL_BUTTON_START_X: f64 = TRACK_INDEX_COLUMN_WIDTH + TRACK_LABEL_BUTTON_GAP;
-const COMPACT_LABEL_WIDTH: f64 = TRACK_LABEL_BUTTON_START_X + TRACK_LABEL_BUTTON_STRIDE;
 const LABEL_FONT_SIZE: f32 = 12.0;
 const ITEM_LABEL_FONT_SIZE: f32 = 10.0;
 const LABEL_INSET: f32 = 4.0;
@@ -44,12 +43,13 @@ const LABEL_INSET: f32 = 4.0;
 pub struct Viewport {
     pub scale: ruler::TimelineScale,
     pub scroll_y: f64,
+    pub track_index_width: f64,
     pub track_controls_progress: f64,
 }
 
 impl Viewport {
     pub fn label_width(self) -> f64 {
-        math::track_label_width(self.track_controls_progress)
+        math::track_label_width(self.track_index_width, self.track_controls_progress)
     }
 }
 
@@ -80,19 +80,21 @@ pub enum PreviewTimeMode {
     Resize,
 }
 
-pub struct TrackLabel<'a> {
-    pub y: f64,
-    pub width: f64,
-    pub text: &'a str,
-    pub accent: Color,
-    pub selected: bool,
-    pub theme: &'a shrimply_cross_ui_theme::Theme,
+struct TrackLabel<'a> {
+    y: f64,
+    width: f64,
+    index_width: f64,
+    text: &'a str,
+    accent: Color,
+    selected: bool,
+    theme: &'a shrimply_cross_ui_theme::Theme,
 }
 
-pub fn draw_track_label(painter: &TimelinePainter, label: TrackLabel<'_>) {
+fn draw_track_label(painter: &TimelinePainter, label: TrackLabel<'_>) {
     let TrackLabel {
         y,
         width,
+        index_width,
         text,
         accent,
         selected,
@@ -115,15 +117,12 @@ pub fn draw_track_label(painter: &TimelinePainter, label: TrackLabel<'_>) {
         .with_clip_rect(rect(
             TRACK_LABEL_ACCENT_WIDTH,
             y,
-            TRACK_INDEX_COLUMN_WIDTH - TRACK_LABEL_ACCENT_WIDTH,
+            index_width - TRACK_LABEL_ACCENT_WIDTH,
             TRACK_HEIGHT,
         ))
         .text(
-            vec2(
-                TRACK_INDEX_COLUMN_WIDTH as f32,
-                (y + TRACK_HEIGHT / 2.0) as f32,
-            ),
-            Align2::RightCenter,
+            vec2(TRACK_INDEX_LEFT as f32, (y + TRACK_HEIGHT / 2.0) as f32),
+            Align2::LeftCenter,
             text,
             FontId::proportional(LABEL_FONT_SIZE),
             accent,

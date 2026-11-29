@@ -46,17 +46,13 @@ pub fn draw_track_label_pane(
             continue;
         };
 
-        let prefix = match key.kind {
-            TrackKind::Comment => 'C',
-            TrackKind::Caption => 'S',
-            TrackKind::Video => 'V',
-            TrackKind::Audio => 'A',
-        };
+        let prefix = track_index_prefix(key.kind);
         crate::draw_track_label(
             &row_painter,
             crate::TrackLabel {
                 y,
                 width: label_width,
+                index_width: view.track_index_width,
                 text: &format!("{prefix}{}", key.track_index),
                 accent: track_kind_label_color(key.kind),
                 selected: selected_tracks.contains(&track_row.address),
@@ -120,6 +116,15 @@ pub fn draw_track_label_pane(
     );
 }
 
+pub(crate) fn track_index_prefix(kind: TrackKind) -> char {
+    match kind {
+        TrackKind::Comment => 'C',
+        TrackKind::Caption => 'S',
+        TrackKind::Video => 'V',
+        TrackKind::Audio => 'A',
+    }
+}
+
 fn draw_folded_track_label(
     painter: &TimelinePainter,
     y: f64,
@@ -129,7 +134,7 @@ fn draw_folded_track_label(
 ) {
     const INDENT: f32 = 8.0;
     const BRANCH_LENGTH: f32 = 12.0;
-    let branch_x = TRACK_INDEX_COLUMN_WIDTH as f32 * 0.5 + depth.saturating_sub(1) as f32 * INDENT;
+    let branch_x = TRACK_INDEX_LEFT as f32 + depth as f32 * INDENT;
     let center_y = (y + TRACK_HEIGHT * 0.5) as f32;
     painter.rect_filled(
         rect(0.0, y, label_width, TRACK_HEIGHT - 1.0),

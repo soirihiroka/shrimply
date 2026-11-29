@@ -35,8 +35,8 @@ pub enum StrokeKind {
 #[derive(Clone, Copy)]
 pub enum Align2 {
     LeftTop,
+    LeftCenter,
     CenterCenter,
-    RightCenter,
 }
 
 impl Align2 {
@@ -46,8 +46,8 @@ impl Align2 {
     fn anchor_size(self, pos: Vec2, size: Vec2) -> Rect {
         match self {
             Self::LeftTop => Rect::from_min_size(pos, size),
+            Self::LeftCenter => Rect::from_min_size(pos - vec2(0.0, size.y * 0.5), size),
             Self::CenterCenter => Rect::from_center_size(pos, size),
-            Self::RightCenter => Rect::from_min_size(pos - vec2(size.x, size.y * 0.5), size),
         }
     }
 }
@@ -60,6 +60,10 @@ pub struct FontId {
 impl FontId {
     pub fn proportional(size: f32) -> Self {
         Self { size }
+    }
+
+    pub fn skia_font(&self) -> skia_safe::Font {
+        crate::skia_font::font_with_families(&[], 400.0, self.size)
     }
 }
 
@@ -89,7 +93,7 @@ fn text_layout(text: &str, font_id: FontId) -> CachedText {
         cache
             .1
             .cache_get_or_set_with((text.to_owned(), font_id.size.to_bits()), || {
-                let font = crate::skia_font::font_with_families(&[], 400.0, font_id.size);
+                let font = font_id.skia_font();
                 let (width, bounds) = font.measure_str(text, None);
                 let (_, metrics) = font.metrics();
                 CachedText {
