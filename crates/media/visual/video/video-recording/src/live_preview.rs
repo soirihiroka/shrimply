@@ -261,8 +261,10 @@ pub fn publish_pixels(
             PixelFormat::Rgba => dst.copy_from_slice(src),
             PixelFormat::Rgbx => {
                 for (dst, src) in dst
-                    .chunks_exact_mut(BYTES_PER_PIXEL)
-                    .zip(src.chunks_exact(BYTES_PER_PIXEL))
+                    .as_chunks_mut::<BYTES_PER_PIXEL>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<BYTES_PER_PIXEL>().0)
                 {
                     dst[0] = src[0];
                     dst[1] = src[1];
@@ -272,8 +274,10 @@ pub fn publish_pixels(
             }
             PixelFormat::Bgra => {
                 for (dst, src) in dst
-                    .chunks_exact_mut(BYTES_PER_PIXEL)
-                    .zip(src.chunks_exact(BYTES_PER_PIXEL))
+                    .as_chunks_mut::<BYTES_PER_PIXEL>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<BYTES_PER_PIXEL>().0)
                 {
                     dst[0] = src[2];
                     dst[1] = src[1];
@@ -283,8 +287,10 @@ pub fn publish_pixels(
             }
             PixelFormat::Bgrx => {
                 for (dst, src) in dst
-                    .chunks_exact_mut(BYTES_PER_PIXEL)
-                    .zip(src.chunks_exact(BYTES_PER_PIXEL))
+                    .as_chunks_mut::<BYTES_PER_PIXEL>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<BYTES_PER_PIXEL>().0)
                 {
                     dst[0] = src[2];
                     dst[1] = src[1];
