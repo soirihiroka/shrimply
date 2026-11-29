@@ -10,6 +10,7 @@ mod info;
 mod layered;
 #[cfg(debug_assertions)]
 mod layout_debug;
+mod tag_rows;
 mod tts;
 
 use objc2::ClassType;

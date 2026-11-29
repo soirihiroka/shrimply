@@ -1,6 +1,9 @@
 use objc2::ClassType;
 use objc2::rc::{Retained, Weak};
-use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSStackView, NSView, NSWorkspace};
+use objc2_app_kit::{
+    NSAccessibility, NSAlert, NSAlertSecondButtonReturn, NSControlSize, NSLineBreakMode,
+    NSStackView, NSView, NSWorkspace,
+};
 use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
 use shrimply_components_appkit::{
     ActionButton, ColorPicker, MultilineTextInput, Number2Picker, Number3Picker, NumberPicker,
@@ -445,23 +448,34 @@ fn tags(control: &InspectorControl, context: &Context, mtm: MainThreadMarker) ->
     );
     let column = column_stack(4.0, mtm);
     column_append(&column, &labelled(control, input.view().into(), mtm));
-    for tag in &control.values {
-        let remove = context.clone();
-        let value = tag.clone();
-        let pill = ActionButton::new(
-            &format!("{tag} ×"),
-            move || {
-                remove.controller.edit_project_tag(TagEdit::Remove(&value));
-                remove.dirty.set(true);
-            },
-            mtm,
-        );
-        pill.view()
-            .setToolTip(Some(&NSString::from_str(&shrimply_i18n::text_args(
+    let pills = control
+        .values
+        .iter()
+        .map(|tag| {
+            let remove = context.clone();
+            let value = tag.clone();
+            let pill = ActionButton::new(
+                &format!("{tag} ×"),
+                move || {
+                    remove.controller.edit_project_tag(TagEdit::Remove(&value));
+                    remove.dirty.set(true);
+                },
+                mtm,
+            );
+            let label = NSString::from_str(&shrimply_i18n::text_args(
                 "Remove tag %{tag}",
                 &[("tag", tag.clone())],
-            ))));
-        column_append_intrinsic(&column, pill.view());
+            ));
+            pill.view().setToolTip(Some(&label));
+            pill.view().setAccessibilityLabel(Some(&label));
+            pill.view().setControlSize(NSControlSize::Small);
+            pill.view()
+                .setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+            Retained::from(pill.view())
+        })
+        .collect::<Vec<_>>();
+    if !pills.is_empty() {
+        column_append_intrinsic(&column, &super::tag_rows::TagRows::new(pills, mtm));
     }
     column.into_super()
 }
