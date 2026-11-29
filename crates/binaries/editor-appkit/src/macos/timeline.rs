@@ -7,6 +7,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSRect};
 use shrimply_components_appkit::{EffectRole, EffectView};
+use shrimply_timeline_skia::TimelineTool;
 
 // Match the GTK timeline's tool rail, track labels, ruler, and audio-meter widths.
 const AUDIO_METER_WIDTH: f64 = shrimply_components_skia::audio_meter::DEFAULT_WIDTH as f64;
@@ -66,46 +67,6 @@ fn clipped(
     (container, constraint)
 }
 
-#[derive(Clone, Copy)]
-#[repr(isize)]
-pub enum Tool {
-    Magnet,
-    BeatGrid,
-    Pointer,
-    Cut,
-    Overwrite,
-    Block,
-    NewTrack,
-}
-
-impl Tool {
-    pub fn selected(self, state: shrimply_timeline_skia::ToolState) -> bool {
-        use shrimply_timeline_skia::{CursorTool, DragCollisionMode};
-        match self {
-            Self::Magnet => state.magnet,
-            Self::BeatGrid => state.beat_grid,
-            Self::Pointer => state.cursor == CursorTool::Pointer,
-            Self::Cut => state.cursor == CursorTool::Cut,
-            Self::Overwrite => state.drag_collision == DragCollisionMode::Overwrite,
-            Self::Block => state.drag_collision == DragCollisionMode::Block,
-            Self::NewTrack => state.drag_collision == DragCollisionMode::NewTrack,
-        }
-    }
-
-    pub fn activate(self, tools: &shrimply_timeline_skia::TimelineTools) {
-        use shrimply_timeline_skia::{CursorTool, DragCollisionMode};
-        match self {
-            Self::Magnet => tools.set_magnet(!tools.state().magnet),
-            Self::BeatGrid => tools.set_beat_grid(!tools.state().beat_grid),
-            Self::Pointer => tools.set_cursor(CursorTool::Pointer),
-            Self::Cut => tools.set_cursor(CursorTool::Cut),
-            Self::Overwrite => tools.set_drag_collision(DragCollisionMode::Overwrite),
-            Self::Block => tools.set_drag_collision(DragCollisionMode::Block),
-            Self::NewTrack => tools.set_drag_collision(DragCollisionMode::NewTrack),
-        }
-    }
-}
-
 pub fn build(
     session: std::rc::Rc<shrimply_cross_ui_core::editor::EditorSession>,
     imports: std::rc::Rc<std::cell::RefCell<super::media::Imports>>,
@@ -142,25 +103,9 @@ pub fn build(
         .widthAnchor()
         .constraintEqualToConstant(TOOLBAR_WIDTH)
         .setActive(true);
-    for group in [
-        &[
-            (Tool::Magnet, "paperclip", "Magnet"),
-            (Tool::BeatGrid, "metronome", "Beat Grid"),
-        ][..],
-        &[
-            (Tool::Pointer, "cursorarrow", "Pointer"),
-            (Tool::Cut, "scissors", "Cut"),
-        ][..],
-        &[
-            (
-                Tool::Overwrite,
-                "rectangle.on.rectangle",
-                "Overwrite/Insert",
-            ),
-            (Tool::Block, "pause.rectangle", "Block"),
-            (Tool::NewTrack, "rectangle.badge.plus", "New Track"),
-        ][..],
-    ] {
+    for group in TimelineTool::ALL
+        .chunk_by(|left, right| left.description().section == right.description().section)
+    {
         if tools.arrangedSubviews().count() != 0 {
             let divider = NSBox::initWithFrame(NSBox::alloc(mtm), NSRect::ZERO);
             divider.setBoxType(NSBoxType::Separator);
@@ -182,16 +127,17 @@ pub fn build(
             bottom: TOOL_GAP,
             right: TOOL_GAP,
         });
-        for (tool, icon, label) in group {
-            let button = button(icon, label, mtm);
+        for &tool in group {
+            let description = tool.description();
+            let button = button(description.icon, description.label, mtm);
             button.setEnabled(true);
             button.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
-            button.setTag(*tool as isize);
+            button.setTag(tool as isize);
             unsafe {
                 button.setTarget(Some(&*tracks));
                 button.setAction(Some(sel!(changeTimelineTool:)));
             }
-            tracks.register_tool(*tool, button.clone());
+            tracks.register_tool(tool, button.clone());
             buttons.addArrangedSubview(&button);
         }
         let effect = EffectView::new(NSRect::ZERO, EffectRole::Controls, mtm);

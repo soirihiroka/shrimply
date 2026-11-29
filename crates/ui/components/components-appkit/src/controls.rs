@@ -1899,7 +1899,7 @@ pub fn bundled_symbol(name: &str, label: &str) -> Retained<NSImage> {
     image
 }
 
-pub(crate) fn symbol(name: &str, label: &str) -> Retained<NSImage> {
+pub fn symbol(name: &str, label: &str) -> Retained<NSImage> {
     if shrimply_components_core::icons::svg(name).is_some() {
         return bundled_symbol(name, label);
     }

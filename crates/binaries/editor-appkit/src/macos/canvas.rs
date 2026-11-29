@@ -1,10 +1,10 @@
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained};
 use objc2_app_kit::{
-    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSDragOperation,
-    NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags, NSPasteboard,
-    NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF,
-    NSPasteboardTypeURL, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSButton,
+    NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags,
+    NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeString,
+    NSPasteboardTypeTIFF, NSPasteboardTypeURL, NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSRect, NSSize, NSString, NSURL};
 use objc2_foundation::{NSArray, NSObjectProtocol};
@@ -12,6 +12,7 @@ use shrimply_components_skia::audio_meter::AudioMeter;
 use shrimply_cross_ui_core::editor::EditorSession;
 use shrimply_preview_provider_skia::{KeyState, PointerEvent};
 use shrimply_surface_metal_skia::Renderer;
+use shrimply_timeline_skia::TimelineTool;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -57,7 +58,7 @@ pub struct CanvasState {
     frame_capture: RefCell<Option<context_frame::FrameCapture>>,
     video_recording: RefCell<Option<screen_recording::VideoRecording>>,
     drop_source: RefCell<Option<(std::path::PathBuf, super::media::ScopedUrl)>>,
-    tools: RefCell<Vec<(super::timeline::Tool, Retained<objc2_app_kit::NSButton>)>>,
+    tools: RefCell<Vec<(TimelineTool, Retained<NSButton>)>>,
     timeline_chrome: RefCell<Option<super::timeline::Chrome>>,
     paint_tools: RefCell<Vec<(PaintTool, Retained<objc2_app_kit::NSButton>)>>,
 }
@@ -619,11 +620,7 @@ impl CanvasView {
         self.ivars().timeline_chrome.replace(Some(chrome));
     }
 
-    pub(super) fn register_tool(
-        &self,
-        tool: super::timeline::Tool,
-        button: Retained<objc2_app_kit::NSButton>,
-    ) {
+    pub(super) fn register_tool(&self, tool: TimelineTool, button: Retained<NSButton>) {
         self.ivars().tools.borrow_mut().push((tool, button));
         self.sync_tools();
     }
@@ -639,7 +636,7 @@ impl CanvasView {
         for (tool, button) in tools.iter() {
             super::layout::set_toggle_selected(
                 button,
-                tool.selected(state),
+                tool.active(state),
                 super::layout::ToggleStyle::Grouped,
             );
         }

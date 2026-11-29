@@ -3,13 +3,14 @@ use objc2::DefinedClass;
 use objc2::rc::Retained;
 use objc2::{MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSBezelStyle, NSButton, NSColor, NSFont, NSImage, NSLayoutAttribute, NSLayoutConstraint,
+    NSBezelStyle, NSButton, NSColor, NSFont, NSLayoutAttribute, NSLayoutConstraint,
     NSLayoutConstraintOrientation, NSLayoutPriorityDefaultLow, NSProgressIndicator,
     NSProgressIndicatorStyle, NSSlider, NSSplitViewController, NSSplitViewDividerStyle,
     NSSplitViewItem, NSStackView, NSStackViewDistribution, NSTextField,
     NSUserInterfaceLayoutOrientation, NSView, NSViewController,
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
+pub use shrimply_components_appkit::symbol;
 use shrimply_components_appkit::{EffectRole, EffectView};
 
 const PREVIEW_LOADING_INDICATOR_SIZE: f64 = 16.0;
@@ -64,14 +65,6 @@ impl Layout {
             }
         }
     }
-}
-
-pub fn symbol(name: &str, label: &str) -> Retained<NSImage> {
-    NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        &NSString::from_str(name),
-        Some(&NSString::from_str(label)),
-    )
-    .unwrap_or_else(|| panic!("macOS must provide the {name} system symbol"))
 }
 
 pub fn button(icon: &str, label: &str, mtm: MainThreadMarker) -> Retained<NSButton> {

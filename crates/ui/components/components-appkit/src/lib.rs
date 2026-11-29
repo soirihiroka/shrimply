@@ -19,7 +19,7 @@ pub use controls::{
     StringChoice, StringSelector, Switch, Tab, Tabs, bundled_symbol, choice_menu, column_append,
     column_append_intrinsic, column_stack, control_row, control_row_with_suffix, group_box, inset,
     live_performance, modifier_menu, playback_shortcuts, row_stack, show_searchable_menu_at,
-    show_searchable_popover_at, split_button, switch_row, table_cell,
+    show_searchable_popover_at, split_button, switch_row, symbol, table_cell,
 };
 pub use effect::{EffectRole, EffectView};
 pub use font_picker::{FontPicker, FontPickerBuilder, FontPickerItem};
