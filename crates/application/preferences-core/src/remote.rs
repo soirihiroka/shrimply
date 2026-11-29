@@ -111,7 +111,8 @@ fn preference(store: &SharedPreferences, id: Id) -> Value {
             widget
         }
         StoredValue::FontFamily(family) => {
-            json!({"widget":"font","label":text(presentation.label),"display":family.name(),"command":{"action":"font_open"}})
+            json!({"widget":"font","label":text(presentation.label),"display":family.name(),
+                "google":matches!(family, crate::FontFamily::GoogleFonts { .. }),"command":{"action":"font_open"}})
         }
     };
     control["subtitle"] = json!(text(presentation.subtitle));

@@ -3,10 +3,10 @@ use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAutoresizingMaskOptions, NSBezelStyle, NSButton, NSColor,
-    NSControl, NSControlSize, NSControlTextEditingDelegate, NSFontManager, NSImageView,
-    NSLineBreakMode, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView,
-    NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
+    NSAccessibility, NSAlert, NSAutoresizingMaskOptions, NSBezelStyle, NSButton,
+    NSCellImagePosition, NSColor, NSControl, NSControlSize, NSControlTextEditingDelegate, NSImage,
+    NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel,
+    NSPopUpButton, NSScrollView, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
     NSSplitViewItemCollapseBehavior, NSStackView, NSStepper, NSTableColumn,
     NSTableColumnResizingOptions, NSTableView, NSTableViewColumnAutoresizingStyle,
     NSTableViewDataSource, NSTableViewDelegate, NSTableViewGridLineStyle, NSTableViewRowSizeStyle,
@@ -69,58 +69,49 @@ struct Layout {
     form: Retained<NSView>,
 }
 
-struct ServerList {
-    table: Retained<NSTableView>,
-    buttons: Retained<NSArray<NSButton>>,
-    controls: Vec<Value>,
-    urls: Vec<String>,
-    project: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListKind {
+    ProjectServers,
+    InferenceServers,
+    Trust,
 }
 
-impl ServerList {
-    fn selected(&self) -> Option<&str> {
-        self.urls
+struct ListEntry {
+    label: String,
+    remove: Value,
+    details: Value,
+    select: Option<Value>,
+}
+
+struct SettingsList {
+    table: Retained<NSTableView>,
+    buttons: Retained<NSArray<NSButton>>,
+    rows: Vec<ListEntry>,
+    kind: ListKind,
+    add: Value,
+}
+
+impl SettingsList {
+    fn selected(&self) -> Option<&ListEntry> {
+        self.rows
             .get(usize::try_from(self.table.selectedRow()).ok()?)
-            .map(String::as_str)
     }
 
     fn action(&self, index: isize) -> Option<&Value> {
-        self.controls
-            .iter()
-            .find(|control| {
-                let command = settings_command(control);
-                match (self.project, index, command["action"].as_str()) {
-                    (true, 0, Some("project_server_sign_in")) => command["url"].is_null(),
-                    (false, 0, Some("server_add")) => true,
-                    (true, 1, Some("project_server_remove"))
-                    | (true, 2, Some("project_server_sign_in"))
-                    | (false, 1, Some("server_remove"))
-                    | (false, 2, Some("server_edit")) => {
-                        self.selected().is_some_and(|url| command["url"] == url)
-                    }
-                    _ => false,
-                }
-            })
-            .filter(|control| control["enabled"] != false)
+        Some(match index {
+            0 => &self.add,
+            1 => &self.selected()?.remove,
+            2 => &self.selected()?.details,
+            _ => return None,
+        })
+        .filter(|control| !control.is_null() && control["enabled"] != false)
     }
 
     fn update_actions(&self) -> Option<Value> {
         for button in self.buttons.iter() {
             button.setEnabled(self.action(button.tag()).is_some());
         }
-        let selector = self
-            .controls
-            .iter()
-            .find(|control| settings_action(control) == "server_select")?;
-        let selected = self.selected()?;
-        if selector["display"] == selected {
-            return None;
-        }
-        items(&selector["choices"])
-            .iter()
-            .map(|choice| &choice["command"])
-            .find(|command| command["url"] == selected)
-            .cloned()
+        self.selected()?.select.clone()
     }
 }
 
@@ -130,7 +121,7 @@ pub struct PreferencesIvars {
     layout: OnceCell<Layout>,
     selected: Cell<usize>,
     displayed: RefCell<Value>,
-    server_lists: RefCell<Vec<ServerList>>,
+    lists: RefCell<Vec<SettingsList>>,
     editor_command: RefCell<Option<Value>>,
     signing_in: Cell<bool>,
     timer: RefCell<Option<Retained<NSTimer>>>,
@@ -192,9 +183,9 @@ define_class!(
             if self.is_sidebar(table) {
                 return PreferencePage::ALL.len() as isize;
             }
-            self.ivars().server_lists.borrow().iter()
+            self.ivars().lists.borrow().iter()
                 .find(|list| &*list.table == table)
-                .map_or(0, |list| list.urls.len() as isize)
+                .map_or(0, |list| list.rows.len() as isize)
         }
     }
 
@@ -205,9 +196,9 @@ define_class!(
                 if self.is_sidebar(table) {
                     return PreferencePage::ALL.get(index).map(|page| sidebar_row(*page, self.mtm()));
                 }
-                let lists = self.ivars().server_lists.borrow();
-                let server = lists.iter().find(|list| &*list.table == table)?.urls.get(index)?;
-                let label = settings_label(server, self.mtm());
+                let lists = self.ivars().lists.borrow();
+                let row = lists.iter().find(|list| &*list.table == table)?.rows.get(index)?;
+                let label = settings_label(&row.label, self.mtm());
                 Some(table_cell(&label, &label, 5.0, self.mtm()).into_super())
             })
         }
@@ -223,8 +214,8 @@ define_class!(
                 }
                 return;
             }
-            let select = self.ivars().server_lists.borrow().iter()
-                .find(|list| list.table == table).and_then(ServerList::update_actions);
+            let select = self.ivars().lists.borrow().iter()
+                .find(|list| list.table == table).and_then(SettingsList::update_actions);
             if let Some(command) = select {
                 self.apply(&command);
             }
@@ -250,8 +241,8 @@ define_class!(
         }
 
         #[unsafe(method(chooseSettingsFont:))]
-        fn choose_settings_font(&self, sender: &NSButton) {
-            self.choose_font(sender);
+        fn choose_settings_font(&self, _sender: &NSButton) {
+            self.choose_font();
         }
 
         #[unsafe(method(setSettingsNumber:))]
@@ -273,17 +264,27 @@ define_class!(
             }
         }
 
-        #[unsafe(method(changeSettingsServerList:))]
-        fn change_settings_server_list(&self, sender: &NSButton) {
-            let action = self.ivars().server_lists.borrow().iter()
+        #[unsafe(method(changeSettingsList:))]
+        fn change_settings_list(&self, sender: &NSButton) {
+            let action = self.ivars().lists.borrow().iter()
                 .find(|list| list.buttons.iter().any(|button| &*button == sender))
                 .and_then(|list| list.action(sender.tag())).cloned();
             if let Some(action) = action {
                 if action["widget"] == "editor" {
                     self.edit(&action["editor"]);
+                } else if !items(&action["choices"]).is_empty() {
+                    self.list_menu(sender, items(&action["choices"]));
                 } else {
                     self.apply(&action["command"]);
                 }
+            }
+        }
+
+        #[unsafe(method(applySettingsMenuItem:))]
+        fn apply_settings_menu_item(&self, sender: &NSMenuItem) {
+            if let Some(command) = sender.representedObject()
+                .and_then(|value| value.downcast::<NSString>().ok()) {
+                self.apply(&serde_json::from_str(&command.to_string()).expect("settings menu command"));
             }
         }
 
@@ -310,7 +311,7 @@ impl SettingsWindow {
             layout: OnceCell::new(),
             selected: Cell::new(0),
             displayed: RefCell::new(Value::Null),
-            server_lists: RefCell::new(Vec::new()),
+            lists: RefCell::new(Vec::new()),
             editor_command: RefCell::new(None),
             signing_in: Cell::new(false),
             timer: RefCell::new(None),
@@ -510,17 +511,13 @@ impl SettingsWindow {
         }
         layout.compact.selectItemAtIndex(index as isize);
         self.ivars().displayed.replace(page.clone());
-        let previous_lists = self.ivars().server_lists.take();
-        let selected_project_server = previous_lists
-            .iter()
-            .find(|list| list.project)
-            .and_then(ServerList::selected);
+        let previous_lists = self.ivars().lists.take();
         let focused = layout.window.firstResponder().and_then(|view| {
             let table = view.downcast::<NSTableView>().ok()?;
             previous_lists
                 .iter()
                 .find(|list| list.table == table)
-                .map(|list| list.project)
+                .map(|list| list.kind)
         });
         let sections: Vec<Retained<FormParts>> = items(&page["controls"])
             .iter()
@@ -531,17 +528,22 @@ impl SettingsWindow {
                     string(&section["label"])
                 });
                 let controls = items(&section["controls"]);
-                let list = self.server_list(controls, selected_project_server);
-                let has_server_list = list.is_some();
-                let rows: Vec<_> = list
-                    .into_iter()
-                    .chain(
-                        controls
-                            .iter()
-                            .filter(|control| !has_server_list || !is_server_list_control(control))
-                            .map(|control| self.control(control)),
-                    )
-                    .collect();
+                let list = self.settings_list(controls, &previous_lists);
+                let has_list = list.is_some();
+                let rows: Vec<_> =
+                    list.into_iter()
+                        .chain(controls.iter().filter_map(|control| {
+                            match settings_action(control) {
+                                "trust_pick" if has_list => Some(settings_row(
+                                    "",
+                                    string(&control["choice_description"]),
+                                    None,
+                                )),
+                                _ if has_list && is_list_control(control) => None,
+                                _ => Some(self.control(control)),
+                            }
+                        }))
+                        .collect();
                 let contents: Vec<&AnyObject> = std::iter::once(title.as_ref())
                     .chain(rows.iter().map(|row| (**row).as_ref()))
                     .collect();
@@ -559,69 +561,172 @@ impl SettingsWindow {
             )
         }
         layout.form.layoutSubtreeIfNeeded();
-        for list in self.ivars().server_lists.borrow().iter() {
+        for list in self.ivars().lists.borrow().iter() {
             let row = list.table.selectedRow();
             if row >= 0 {
                 list.table.scrollRowToVisible(row);
             }
-            if focused == Some(list.project) {
+            if focused == Some(list.kind) {
                 layout.window.makeFirstResponder(Some(&list.table));
             }
         }
     }
 
-    fn server_list(
+    fn list_menu(&self, anchor: &NSButton, choices: &[Value]) {
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(self.mtm()), ns_string!(""));
+        for choice in choices {
+            let command = NSString::from_str(&choice["command"].to_string());
+            unsafe {
+                let item = menu.addItemWithTitle_action_keyEquivalent(
+                    &NSString::from_str(string(&choice["label"])),
+                    Some(sel!(applySettingsMenuItem:)),
+                    ns_string!(""),
+                );
+                item.setTarget(Some(self));
+                item.setRepresentedObject(Some(&command));
+            }
+        }
+        let bounds = anchor.bounds();
+        menu.popUpMenuPositioningItem_atLocation_inView(
+            None,
+            NSPoint::new(bounds.origin.x, bounds.origin.y),
+            Some(anchor),
+        );
+    }
+
+    fn settings_list(
         &self,
         controls: &[Value],
-        previous_project_server: Option<&str>,
+        previous: &[SettingsList],
     ) -> Option<Retained<FormParts>> {
-        let project = controls
-            .iter()
-            .any(|control| settings_action(control) == "project_server_sign_in");
-        let (urls, selected) = if project {
-            let urls = controls
+        let find = |action| {
+            controls
                 .iter()
-                .filter(|control| settings_action(control) == "project_server_sign_in")
-                .filter_map(|control| settings_command(control)["url"].as_str());
-            (urls.collect::<Vec<_>>(), previous_project_server)
-        } else {
-            let selector = controls
-                .iter()
-                .find(|control| settings_action(control) == "server_select")?;
-            let urls = items(&selector["choices"])
-                .iter()
-                .filter_map(|choice| choice["command"]["url"].as_str());
-            (urls.collect(), selector["display"].as_str())
+                .find(|control| settings_action(control) == action)
         };
+        let (kind, add, rows, labels, symbol, selected) = if let Some(add) = find("trust_pick") {
+            let rows = controls.iter().filter(|row| settings_action(row) == "trust_info").map(|row| {
+                let choices = items(&row["choices"]);
+                ListEntry {
+                    label: format!("{} · {}", string(&row["label"]), string(&row["display"])),
+                    remove: choices.iter().find(|choice| choice["command"]["action"] == "trust_remove").cloned().unwrap_or_default(),
+                    details: json!({"choices":choices.iter().filter(|choice| choice["command"]["action"] != "trust_remove").collect::<Vec<_>>() }),
+                    select: None,
+                }
+            }).collect::<Vec<_>>();
+            (
+                ListKind::Trust,
+                add,
+                rows,
+                ["Add source", "Remove", "Trusted sources"],
+                "ellipsis",
+                None,
+            )
+        } else {
+            let project_add = controls.iter().find(|control| {
+                settings_action(control) == "project_server_sign_in"
+                    && settings_command(control)["url"].is_null()
+            });
+            let (kind, add, choices, active, remove, edit, title) = if let Some(add) = project_add {
+                (
+                    ListKind::ProjectServers,
+                    add,
+                    controls,
+                    None,
+                    "project_server_remove",
+                    "project_server_sign_in",
+                    "Sign In",
+                )
+            } else {
+                let selector = find("server_select")?;
+                (
+                    ListKind::InferenceServers,
+                    find("server_add")?,
+                    items(&selector["choices"]),
+                    selector["display"].as_str(),
+                    "server_remove",
+                    "server_edit",
+                    "Edit Server",
+                )
+            };
+            let rows = choices
+                .iter()
+                .filter_map(|choice| {
+                    let command = settings_command(choice);
+                    let url = command["url"].as_str()?;
+                    if command["action"]
+                        != if kind == ListKind::ProjectServers {
+                            "project_server_sign_in"
+                        } else {
+                            "server_select"
+                        }
+                    {
+                        return None;
+                    }
+                    let control_for = |action| {
+                        controls
+                            .iter()
+                            .find(|control| {
+                                let command = settings_command(control);
+                                command["action"] == action && command["url"] == url
+                            })
+                            .cloned()
+                            .unwrap_or_default()
+                    };
+                    Some(ListEntry {
+                        label: url.to_owned(),
+                        remove: control_for(remove),
+                        details: control_for(edit),
+                        select: (kind == ListKind::InferenceServers && Some(url) != active)
+                            .then(|| command.clone()),
+                    })
+                })
+                .collect();
+            (
+                kind,
+                add,
+                rows,
+                ["Add Server", "Remove Server", title],
+                "pencil",
+                active,
+            )
+        };
+        let prior = previous
+            .iter()
+            .find(|list| list.kind == kind)
+            .and_then(SettingsList::selected);
         let mtm = self.mtm();
         let table = settings_table(NSRect::ZERO, NSTableViewStyle::Plain, 26.0, mtm);
         table.setGridStyleMask(NSTableViewGridLineStyle::SolidHorizontalGridLineMask);
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::ZERO);
         scroll.setDrawsBackground(false);
-        scroll.setHasVerticalScroller(urls.len() > 4);
+        scroll.setHasVerticalScroller(rows.len() > 4);
         scroll.setAutohidesScrollers(true);
         scroll.setDocumentView(Some(&table));
-        let visible_rows = urls.len().clamp(1, 4);
         let height = table.rowHeight() + table.intercellSpacing().height;
         scroll
             .heightAnchor()
-            .constraintEqualToConstant(height * visible_rows as f64)
+            .constraintEqualToConstant(height * rows.len().clamp(1, 4) as f64)
             .setActive(true);
 
-        let labels = [
-            "Add Server",
-            "Remove Server",
-            if project { "Sign In" } else { "Edit Server" },
-        ];
         let descriptions = labels.map(|label| NSString::from_str(&text(label)));
-        let buttons = chrome::settings_server_controls(self, &descriptions);
-        let selected = urls.iter().position(|url| Some(*url) == selected);
-        self.ivars().server_lists.borrow_mut().push(ServerList {
+        let buttons =
+            chrome::settings_list_controls(self, &descriptions, &NSString::from_str(symbol));
+        let selected = rows.iter().position(|row| {
+            if let Some(selected) = selected {
+                row.label == selected
+            } else {
+                prior.is_some_and(|prior| {
+                    row.label == prior.label && row.remove["command"] == prior.remove["command"]
+                })
+            }
+        });
+        self.ivars().lists.borrow_mut().push(SettingsList {
             table: table.clone(),
             buttons: buttons.clone(),
-            controls: controls.to_vec(),
-            urls: urls.into_iter().map(str::to_owned).collect(),
-            project,
+            rows,
+            kind,
+            add: add.clone(),
         });
         unsafe {
             table.setDataSource(Some(ProtocolObject::from_ref(self)));
@@ -634,14 +739,12 @@ impl SettingsWindow {
                 false,
             );
         }
-        let _ = self
-            .ivars()
-            .server_lists
+        self.ivars()
+            .lists
             .borrow()
             .last()
-            .expect("server list installed")
+            .expect("settings list installed")
             .update_actions();
-
         Some(NSArray::from_slice(&[scroll.as_ref(), buttons.as_ref()]))
     }
 
@@ -744,6 +847,16 @@ impl SettingsWindow {
                 button.setBezelStyle(NSBezelStyle::Push);
                 button.setEnabled(enabled);
                 button.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+                if control["google"] == true {
+                    button.setImage(
+                        NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                            ns_string!("cloud"),
+                            Some(&NSString::from_str(&text("Google Fonts"))),
+                        )
+                        .as_deref(),
+                    );
+                    button.setImagePosition(NSCellImagePosition::ImageLeading);
+                }
                 settings_row(title, subtitle, Some((*button).as_ref()))
             }
             "button" => {
@@ -932,34 +1045,25 @@ impl SettingsWindow {
         }
     }
 
-    fn choose_font(&self, anchor: &NSButton) {
-        let mtm = self.mtm();
+    fn choose_font(&self) {
+        let window = &self.ivars().layout.get().expect("settings layout").window;
         let current = preferences::snapshot(&self.ivars().store).default_text_font_family;
-        let choices = NSFontManager::sharedFontManager(mtm)
-            .availableFontFamilies()
-            .iter()
-            .map(|family| StringChoice {
-                label: family.to_string(),
-                value: family.to_string(),
-            })
-            .collect();
         let weak = Weak::new(self);
-        let bounds = anchor.bounds();
-        shrimply_components_appkit::show_searchable_menu_at(
-            anchor,
-            (
-                NSPoint::new(bounds.origin.x + bounds.size.width / 2.0, bounds.origin.y),
-                false,
-            ),
-            &text("Search Fonts"),
-            choices,
-            current.name().to_owned(),
-            move |name| {
+        shrimply_inspector_appkit::font_picker::show(
+            window,
+            Some(current),
+            move |family| {
                 if let Some(settings) = weak.load() {
-                    settings.apply(&json!({"action":"desktop_font","name":name}));
+                    let store = &settings.ivars().store;
+                    preferences::set_default_text_font_family(store, family.clone());
+                    if preferences::snapshot(store).default_text_font_family != family {
+                        return Err(text("Could not save the default text font").into_owned());
+                    }
+                    settings.refresh();
                 }
+                Ok(())
             },
-            mtm,
+            self.mtm(),
         );
     }
 
@@ -1048,7 +1152,7 @@ fn settings_action(control: &Value) -> &str {
     string(&settings_command(control)["action"])
 }
 
-fn is_server_list_control(control: &Value) -> bool {
+fn is_list_control(control: &Value) -> bool {
     matches!(
         settings_action(control),
         "project_server_sign_in"
@@ -1057,6 +1161,8 @@ fn is_server_list_control(control: &Value) -> bool {
             | "server_edit"
             | "server_remove"
             | "server_select"
+            | "trust_pick"
+            | "trust_info"
     )
 }
 

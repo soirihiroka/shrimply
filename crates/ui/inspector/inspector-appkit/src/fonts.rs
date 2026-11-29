@@ -1,5 +1,3 @@
-mod picker;
-
 use super::control::Context;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{NSCellImagePosition, NSImage, NSTextField, NSView};
@@ -14,7 +12,7 @@ pub(super) fn view(
     mtm: MainThreadMarker,
 ) -> Retained<NSView> {
     let root = column_stack(6.0, mtm);
-    let families: Vec<shrimply_project_document::project::FontFamily> =
+    let families: Vec<FontFamily> =
         serde_json::from_str(&control.value).expect("font presentation is valid");
     if families.is_empty() {
         column_append_intrinsic(
@@ -100,7 +98,39 @@ fn picker_button(
         move || {
             context.end_editing();
             if let Some(window) = root.load().and_then(|root| root.window()) {
-                picker::show(&window, selected.clone(), &control, &context, mtm);
+                let controller = context.controller.clone();
+                let target = context.target.clone();
+                let control = control.clone();
+                let dirty = context.dirty.clone();
+                let index = selected.as_ref().map(|(index, _)| *index);
+                let current = selected.as_ref().map(|(_, family)| family.clone());
+                let Ok(families) = controller.control_font_families(&target, &control) else {
+                    return;
+                };
+                if index.is_some_and(|index| families.get(index) != current.as_ref()) {
+                    return;
+                }
+                super::font_picker::show(
+                    &window,
+                    current,
+                    move |family| {
+                        if controller.target() != target
+                            || controller.control_font_families(&target, &control)? != families
+                        {
+                            return Err(
+                                shrimply_i18n::text("Inspector font list changed").into_owned()
+                            );
+                        }
+                        let edit = match index {
+                            Some(index) => FamilyEdit::Replace { index, family },
+                            None => FamilyEdit::Append(family),
+                        };
+                        controller.edit_control_font_family(&target, &control, edit)?;
+                        dirty.set(true);
+                        Ok(())
+                    },
+                    mtm,
+                );
             }
         },
         mtm,

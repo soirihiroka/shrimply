@@ -12,6 +12,7 @@ use objc2_app_kit::{
 use objc2_foundation::{
     MainThreadMarker, NSIndexPath, NSPoint, NSRect, NSSet, NSSize, NSString, NSTimer,
 };
+use shrimply_i18n::{text, text_args};
 use skia_safe::Typeface;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -82,9 +83,9 @@ impl FontPicker {
     }
 
     pub fn set_items(&self, items: Vec<FontPickerItem>) {
-        self.0.count.setStringValue(&NSString::from_str(&format!(
-            "{} font families",
-            items.len()
+        self.0.count.setStringValue(&NSString::from_str(&text_args(
+            "%{count} font families",
+            &[("count", items.len().to_string())],
         )));
         self.0.items.replace(items);
         self.0.grid.reloadData();
@@ -179,11 +180,11 @@ impl FontPickerBuilder {
         unsafe {
             window.setReleasedWhenClosed(false);
         }
-        window.setTitle(&NSString::from_str("Fonts"));
+        window.setTitle(&NSString::from_str(&text("Fonts")));
         window.setContentMinSize(MINIMUM_SIZE);
         let root =
             NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, WINDOW_SIZE));
-        let title = NSTextField::labelWithString(&NSString::from_str("All Fonts"), mtm);
+        let title = NSTextField::labelWithString(&NSString::from_str(&text("Choose font")), mtm);
         title.setFont(Some(&NSFont::boldSystemFontOfSize(20.0)));
         title.setFrame(NSRect::new(
             NSPoint::new(INSET, WINDOW_SIZE.height - 38.0),
@@ -215,9 +216,9 @@ impl FontPickerBuilder {
                 NSSize::new(WINDOW_SIZE.width - 350.0 - INSET, 32.0),
             ),
         );
-        search.setPlaceholderString(Some(&NSString::from_str(
-            "Search fonts or paste a Google Fonts URL",
-        )));
+        search.setPlaceholderString(Some(&NSString::from_str(&text(
+            "Search fonts or paste a Google Fonts specimen URL",
+        ))));
         search.setSendsWholeSearchString(true);
         search.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewMinYMargin | NSAutoresizingMaskOptions::ViewWidthSizable,
@@ -265,7 +266,7 @@ impl FontPickerBuilder {
         }));
         let weak = Rc::downgrade(&picker.0);
         let cancel = ActionButton::new(
-            "Cancel",
+            &text("Cancel"),
             move || {
                 if let Some(state) = weak.upgrade() {
                     FontPicker(state).close();

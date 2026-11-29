@@ -52,17 +52,20 @@ public func updateSettingsEditor(_ host: UnsafeRawPointer, _ pending: Bool, _ me
 }
 
 @MainActor
-@_cdecl("shrimply_settings_server_controls")
-public func makeServerControls(_ owner: UnsafeRawPointer, _ descriptions: UnsafeRawPointer) -> UnsafeMutableRawPointer {
+@_cdecl("shrimply_settings_list_controls")
+public func makeListControls(
+    _ owner: UnsafeRawPointer, _ descriptions: UnsafeRawPointer, _ detailSymbol: UnsafeRawPointer
+) -> UnsafeMutableRawPointer {
     let target = Unmanaged<AnyObject>.fromOpaque(owner).takeUnretainedValue()
     let labels = Unmanaged<NSArray>.fromOpaque(descriptions).takeUnretainedValue() as! [String]
+    let symbol = Unmanaged<NSString>.fromOpaque(detailSymbol).takeUnretainedValue() as String
     let images = [
         NSImage(named: NSImage.addTemplateName)!,
         NSImage(named: NSImage.removeTemplateName)!,
-        NSImage(systemSymbolName: "pencil", accessibilityDescription: labels[2])!,
+        NSImage(systemSymbolName: symbol, accessibilityDescription: labels[2])!,
     ]
     let buttons = zip(images, labels).enumerated().map { index, pair in
-        let button = NSButton(image: pair.0, target: target, action: NSSelectorFromString("changeSettingsServerList:"))
+        let button = NSButton(image: pair.0, target: target, action: NSSelectorFromString("changeSettingsList:"))
         button.isBordered = false
         button.tag = index
         button.toolTip = pair.1
@@ -78,13 +81,13 @@ private struct SettingsForm: View {
     var sections: [[Any]] = []
     @ObservedObject var editor = SettingsEditor()
 
-    private var hasServerLists: Bool {
+    private var hasLists: Bool {
         sections.contains { ($0.dropFirst().first as? [Any])?.first is NSScrollView }
     }
 
     var body: some View {
         Group {
-            if hasServerLists {
+            if hasLists {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         groups
@@ -108,7 +111,7 @@ private struct SettingsForm: View {
         ForEach(sections.indices, id: \.self) { index in
             let section = sections[index]
             let title = section.first as? String ?? ""
-            if hasServerLists {
+            if hasLists {
                 VStack(alignment: .leading, spacing: 8) {
                     if !title.isEmpty {
                         Text(title).font(.headline)
@@ -134,8 +137,8 @@ private struct SettingsForm: View {
     private func rows(_ section: [Any]) -> some View {
         ForEach(section.indices.dropFirst(), id: \.self) { row in
             let parts = section[row] as? [Any] ?? []
-            let inset = hasServerLists && !(parts.first is NSScrollView)
-            if hasServerLists && row > 1 {
+            let inset = hasLists && !(parts.first is NSScrollView)
+            if hasLists && row > 1 {
                 Divider()
             }
             SettingsRow(parts: parts)
@@ -150,7 +153,7 @@ private struct SettingsRow: View {
 
     var body: some View {
         if let list = parts.first as? NSScrollView {
-            ServerRows(list: list, actions: parts[1] as! [NSButton])
+            SettingsListRows(list: list, actions: parts[1] as! [NSButton])
                 .id(ObjectIdentifier(list))
         } else {
             let title = parts.first as? String ?? ""
@@ -210,7 +213,7 @@ private struct CenteredSettingsRow: LabeledContentStyle {
     }
 }
 
-private struct ServerRows: View {
+private struct SettingsListRows: View {
     let list: NSScrollView
     let actions: [NSButton]
 

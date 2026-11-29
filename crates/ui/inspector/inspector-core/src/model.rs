@@ -244,7 +244,7 @@ pub struct InspectorController {
     pub(crate) project: Rc<RefCell<Project>>,
     pub(crate) player_state: SharedPlayerState,
     selection_state: SharedSelectionState,
-    default_text_font: Option<shrimply_property_model::FontFamily>,
+    default_text_font: Rc<RefCell<Option<shrimply_property_model::FontFamily>>>,
     pub(crate) property_clipboard: shrimply_property_transfer::SharedClipboard,
     pub(crate) keyframe_clipboard: Rc<crate::keyframe_model::KeyframeClipboardCache>,
     pub(crate) expression_cache: Rc<RefCell<shrimply_project_evaluation::TransformExpressionCache>>,
@@ -305,7 +305,7 @@ impl InspectorController {
             project,
             player_state,
             selection_state,
-            default_text_font: None,
+            default_text_font: Rc::default(),
             property_clipboard: shrimply_property_transfer::new_clipboard(),
             keyframe_clipboard: Rc::new(crate::keyframe_model::KeyframeClipboardCache::new()),
             expression_cache: Rc::new(RefCell::new(Default::default())),
@@ -341,9 +341,13 @@ impl InspectorController {
         self
     }
 
-    pub fn with_default_text_font(mut self, font: shrimply_property_model::FontFamily) -> Self {
-        self.default_text_font = Some(font);
+    pub fn with_default_text_font(self, font: shrimply_property_model::FontFamily) -> Self {
+        self.set_default_text_font(font);
         self
+    }
+
+    pub fn set_default_text_font(&self, font: shrimply_property_model::FontFamily) {
+        self.default_text_font.replace(Some(font));
     }
 
     pub fn with_analysis_backend(mut self, backend: InspectorAnalysisBackend) -> Self {
@@ -483,7 +487,7 @@ impl InspectorController {
                     item,
                     runtime,
                     camera_models,
-                    self.default_text_font.as_ref(),
+                    self.default_text_font.borrow().as_ref(),
                 );
                 if let Some(card) = self.sanim_card(item) {
                     video.visual.insert(0, card);

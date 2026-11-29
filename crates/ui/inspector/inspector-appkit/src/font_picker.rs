@@ -1,57 +1,39 @@
-use super::super::control::Context;
 use objc2_app_kit::NSWindow;
 use objc2_foundation::MainThreadMarker;
 use shrimply_components_appkit::{FontPicker, FontPickerItem};
+use shrimply_i18n::text;
 use shrimply_inspector_core::{
-    InspectorControl,
     font_cache::{self, FontFamily, FontSource, GoogleFamily},
-    font_selector::{Browser, FamilyEdit},
+    font_selector::{Browser, GOOGLE_LOOKUP_DELAY},
 };
-use shrimply_project_document::project::FontFamily as ProjectFontFamily;
+use shrimply_project_document::FontFamily as ProjectFontFamily;
 use skia_safe::{FontMgr, FontStyle};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
-const GOOGLE_LOOKUP_DELAY: Duration = Duration::from_millis(500);
 type Sources = Arc<Mutex<HashMap<String, (FontFamily, Option<GoogleFamily>)>>>;
 
-pub(super) fn show(
+pub fn show(
     parent: &NSWindow,
-    selected: Option<(usize, ProjectFontFamily)>,
-    control: &InspectorControl,
-    context: &Context,
+    selected: Option<ProjectFontFamily>,
+    choose: impl Fn(ProjectFontFamily) -> Result<(), String> + 'static,
     mtm: MainThreadMarker,
 ) {
     let browser = Rc::new(RefCell::new(Browser::default()));
     browser.borrow_mut().open();
     let sources = Sources::default();
     let deadline = Rc::new(Cell::new(None::<(Instant, u64)>));
-    let apply = Rc::new({
-        let controller = context.controller.clone();
-        let target = context.target.clone();
-        let dirty = context.dirty.clone();
-        let control = control.clone();
-        let index = selected.as_ref().map(|(index, _)| *index);
-        move |picker: &FontPicker, family: FontFamily| {
-            let family = font_cache::project_family(&family);
-            let edit = match index {
-                Some(index) => FamilyEdit::Replace { index, family },
-                None => FamilyEdit::Append(family),
-            };
-            match controller.edit_control_font_family(&target, &control, edit) {
-                Ok(()) => {
-                    dirty.set(true);
-                    picker.close();
-                }
-                Err(error) => {
-                    picker.set_busy(false);
-                    picker.set_status(&error);
-                }
+    let apply = Rc::new(move |picker: &FontPicker, family: FontFamily| {
+        match choose(font_cache::project_family(&family)) {
+            Ok(()) => picker.close(),
+            Err(error) => {
+                picker.set_busy(false);
+                picker.set_status(&error);
             }
         }
     });
@@ -90,12 +72,7 @@ pub(super) fn show(
             } else {
                 deadline.set(Some((Instant::now() + GOOGLE_LOOKUP_DELAY, generation)));
             }
-            refresh(
-                picker,
-                &browser,
-                &sources,
-                selected.as_ref().map(|(_, family)| family),
-            );
+            refresh(picker, &browser, &sources, selected.as_ref());
         }
     })
     .on_choose({
@@ -119,7 +96,7 @@ pub(super) fn show(
             match result {
                 Ok(()) => {
                     picker.set_busy(true);
-                    picker.set_status(browser.borrow().status());
+                    picker.set_status(&text(browser.borrow().status()));
                 }
                 Err(error) => picker.set_status(&error),
             }
@@ -131,18 +108,13 @@ pub(super) fn show(
         {
             deadline.set(None);
             browser.borrow_mut().begin_lookup(generation);
-            picker.set_status(browser.borrow().status());
+            picker.set_status(&text(browser.borrow().status()));
         }
         let update = browser.borrow_mut().poll();
         if update.visible_changed {
-            refresh(
-                picker,
-                &browser.borrow(),
-                &sources,
-                selected.as_ref().map(|(_, family)| family),
-            );
+            refresh(picker, &browser.borrow(), &sources, selected.as_ref());
         } else if update.changed {
-            picker.set_status(browser.borrow().status());
+            picker.set_status(&text(browser.borrow().status()));
         }
         for result in update.activations {
             match result {
@@ -155,7 +127,7 @@ pub(super) fn show(
         }
     })
     .show(parent, mtm)
-    .set_status("Loading fonts…");
+    .set_status(&text("Loading installed fonts…"));
 }
 
 fn refresh(
@@ -184,7 +156,8 @@ fn refresh(
             }) {
                 selected_id = Some(id.clone());
             }
-            registry.insert(id.clone(), (family.clone(), browser.lookup().cloned()));
+            let lookup = browser.lookup().filter(|_| family.revision < 0).cloned();
+            registry.insert(id.clone(), (family.clone(), lookup));
             FontPickerItem {
                 id,
                 name: family.name.clone(),
@@ -195,11 +168,11 @@ fn refresh(
     drop(registry);
     picker.set_items(items);
     picker.set_selected(selected_id);
-    picker.set_status(
+    picker.set_status(&text(
         if browser.visible().is_empty() && browser.status().is_empty() {
             "No matching fonts"
         } else {
             browser.status()
         },
-    );
+    ));
 }

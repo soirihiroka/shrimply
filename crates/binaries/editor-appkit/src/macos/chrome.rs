@@ -29,9 +29,10 @@ unsafe extern "C" {
         sources: *const NSView,
         settings: *const NSView,
     );
-    fn shrimply_settings_server_controls(
+    fn shrimply_settings_list_controls(
         owner: *const AnyObject,
         descriptions: *const NSArray<NSString>,
+        detail_symbol: *const NSString,
     ) -> *mut NSArray<NSButton>;
 }
 
@@ -80,11 +81,18 @@ pub fn layout_launcher_sidebar(
     unsafe { shrimply_launcher_sidebar_layout(window, sidebar, identity, sources, settings) };
 }
 
-pub(super) fn settings_server_controls(
+pub(super) fn settings_list_controls(
     owner: &AnyObject,
     descriptions: &[Retained<NSString>; 3],
+    detail_symbol: &NSString,
 ) -> Retained<NSArray<NSButton>> {
     let descriptions = NSArray::from_retained_slice(descriptions);
-    unsafe { Retained::from_raw(shrimply_settings_server_controls(owner, &*descriptions)) }
-        .expect("native server controls")
+    unsafe {
+        Retained::from_raw(shrimply_settings_list_controls(
+            owner,
+            &*descriptions,
+            detail_symbol,
+        ))
+    }
+    .expect("native list controls")
 }

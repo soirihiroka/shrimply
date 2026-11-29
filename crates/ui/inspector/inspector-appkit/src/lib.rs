@@ -4,6 +4,7 @@ mod control;
 mod editing;
 mod files;
 mod focus;
+pub mod font_picker;
 mod fonts;
 mod info;
 mod layered;
@@ -52,6 +53,7 @@ struct State {
     focus: Rc<focus::FocusMap>,
     visible_document: RefCell<Option<InspectorDocument>>,
     visible_scroll: Rc<RefCell<Option<ScrollingColumn>>>,
+    font_activation: RefCell<Option<shrimply_inspector_core::font_cache::ProjectFontActivation>>,
 }
 
 struct CardBody {
@@ -134,9 +136,13 @@ impl Inspector {
                 }
             }
         });
-        let server_url =
-            shrimply_editor_state::preferences::snapshot(&preferences).compute_server_url;
+        let snapshot = shrimply_editor_state::preferences::snapshot(&preferences);
+        let font_activation = shrimply_inspector_core::font_cache::activate_project_google_fonts(
+            &project.borrow(),
+            &snapshot.default_text_font_family,
+        );
         let controller = InspectorController::new(project, player.clone(), selection)
+            .with_default_text_font(snapshot.default_text_font_family)
             .with_property_clipboard(clipboard)
             .with_analysis_backend(
                 shrimply_inspector_core::InspectorAnalysisBackend::default()
@@ -151,7 +157,7 @@ impl Inspector {
             layout_diagnostic_pending: Cell::new(
                 std::env::var_os("SHRIMPLY_INSPECTOR_LAYOUT_DEBUG").is_some(),
             ),
-            server_url: Rc::new(RefCell::new(server_url)),
+            server_url: Rc::new(RefCell::new(snapshot.compute_server_url)),
             preferences: preferences.clone(),
             controller: controller.clone(),
             player,
@@ -164,6 +170,7 @@ impl Inspector {
             list: Rc::new(RefCell::new(Default::default())),
             visible_document: RefCell::new(None),
             visible_scroll: Rc::new(RefCell::new(None)),
+            font_activation: RefCell::new(font_activation),
         });
         shrimply_editor_state::preferences::connect(&preferences, {
             let state = Rc::downgrade(&state);
@@ -174,6 +181,9 @@ impl Inspector {
                 if *state.server_url.borrow() != preferences.compute_server_url {
                     state.server_url.replace(preferences.compute_server_url);
                 }
+                state
+                    .controller
+                    .set_default_text_font(preferences.default_text_font_family);
                 state.dirty.set(true);
             }
         });
@@ -191,6 +201,16 @@ impl Inspector {
     }
 
     pub fn poll(&self, mtm: MainThreadMarker) -> Vec<String> {
+        if self
+            .state
+            .font_activation
+            .borrow()
+            .as_ref()
+            .is_some_and(|fonts| fonts.finished())
+        {
+            self.state.font_activation.take();
+            self.state.controller.refresh_video();
+        }
         if shrimply_inspector_ffi::poll(&self.state.controller) {
             self.state.dirty.set(true);
         }
