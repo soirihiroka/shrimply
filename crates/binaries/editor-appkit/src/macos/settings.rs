@@ -7,7 +7,7 @@ use objc2_app_kit::{
     NSControl, NSControlSize, NSControlTextEditingDelegate, NSFontManager, NSImageView,
     NSLineBreakMode, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView,
     NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
-    NSSplitViewItemCollapseBehavior, NSStackView, NSStepper, NSTableCellView, NSTableColumn,
+    NSSplitViewItemCollapseBehavior, NSStackView, NSStepper, NSTableColumn,
     NSTableColumnResizingOptions, NSTableView, NSTableViewColumnAutoresizingStyle,
     NSTableViewDataSource, NSTableViewDelegate, NSTableViewGridLineStyle, NSTableViewRowSizeStyle,
     NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldBezelStyle, NSToolbar,
@@ -24,6 +24,7 @@ use objc2_quartz_core::{CAGradientLayer, kCACornerCurveContinuous};
 use serde_json::{Value, json};
 use shrimply_components_appkit::{
     ActionButton, ColorPicker, StringChoice, StringSelector, Switch, bundled_symbol, row_stack,
+    table_cell,
 };
 use shrimply_editor_state::preferences::{
     self, PreferenceId, PreferencePage, PreferenceValue, SharedPreferences,
@@ -207,7 +208,7 @@ define_class!(
                 let lists = self.ivars().server_lists.borrow();
                 let server = lists.iter().find(|list| &*list.table == table)?.urls.get(index)?;
                 let label = settings_label(server, self.mtm());
-                Some(settings_table_cell(&label, &label, 5.0, self.mtm()))
+                Some(table_cell(&label, &label, 5.0, self.mtm()).into_super())
             })
         }
 
@@ -1162,30 +1163,7 @@ fn sidebar_row(page: PreferencePage, mtm: MainThreadMarker) -> Retained<NSView> 
     let label = settings_label(&title, mtm);
     row.addArrangedSubview(&tile);
     row.addArrangedSubview(&label);
-    settings_table_cell(&row, &label, 2.0, mtm)
-}
-
-fn settings_table_cell(
-    view: &NSView,
-    label: &NSTextField,
-    inset: f64,
-    mtm: MainThreadMarker,
-) -> Retained<NSView> {
-    let cell = NSTableCellView::new(mtm);
-    cell.addSubview(view);
-    unsafe { cell.setTextField(Some(label)) };
-    view.setTranslatesAutoresizingMaskIntoConstraints(false);
-    for constraint in [
-        view.leadingAnchor()
-            .constraintEqualToAnchor_constant(&cell.leadingAnchor(), inset),
-        view.trailingAnchor()
-            .constraintEqualToAnchor_constant(&cell.trailingAnchor(), -inset),
-        view.centerYAnchor()
-            .constraintEqualToAnchor(&cell.centerYAnchor()),
-    ] {
-        constraint.setActive(true);
-    }
-    cell.into_super()
+    table_cell(&row, &label, 2.0, mtm).into_super()
 }
 
 fn settings_label(title: &str, mtm: MainThreadMarker) -> Retained<NSTextField> {

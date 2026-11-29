@@ -529,7 +529,7 @@ private fun Launcher(projects: List<JSONObject>, filters: List<ProjectFilter>?, 
     var search by rememberSaveable { mutableStateOf("") }
     var pendingDelete by remember { mutableStateOf<JSONObject?>(null) }
     val settingsButton: @Composable () -> Unit = {
-        ActionIcon("preferences-system-symbolic", "Settings", enabled, action = settings)
+        ActionIcon("applications-system-symbolic", "Settings", enabled, action = settings)
     }
     var source by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(filters) {

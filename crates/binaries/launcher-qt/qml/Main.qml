@@ -104,7 +104,7 @@ ApplicationWindow {
             ToolButton {
                 text: backend.text("Settings")
                 display: AbstractButton.IconOnly
-                icon.source: "qrc:/shrimply/icons/preferences-system-symbolic.svg"
+                icon.source: "qrc:/shrimply/icons/applications-system-symbolic.svg"
                 ToolTip.visible: hovered
                 ToolTip.text: text
                 onClicked: preferencesWindow.openPreferences()

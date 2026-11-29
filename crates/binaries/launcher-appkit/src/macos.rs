@@ -11,15 +11,15 @@ use objc2_app_kit::{
     NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel,
     NSOpenSavePanelDelegate, NSPopUpArrowPosition, NSPopUpButton, NSPopUpButtonCell, NSSavePanel,
     NSScrollView, NSScrollerStyle, NSSearchField, NSSplitViewController, NSSplitViewItem,
-    NSTableCellView, NSTableColumn, NSTableView, NSTableViewColumnAutoresizingStyle,
-    NSTableViewDataSource, NSTableViewDelegate, NSTableViewRowSizeStyle, NSTableViewStyle,
-    NSTextField, NSView, NSViewController, NSWindow, NSWindowDelegate, NSWorkspace,
+    NSTableColumn, NSTableView, NSTableViewColumnAutoresizingStyle, NSTableViewDataSource,
+    NSTableViewDelegate, NSTableViewRowSizeStyle, NSTableViewStyle, NSTextField, NSView,
+    NSViewController, NSWindow, NSWindowDelegate, NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSIndexSet, NSNotification, NSObject, NSObjectProtocol, NSPoint,
     NSProcessInfo, NSRect, NSRectEdge, NSSize, NSString, NSTimer, NSURL, ns_string,
 };
-use shrimply_components_appkit::{bundled_symbol, column_stack, row_stack};
+use shrimply_components_appkit::{bundled_symbol, column_stack, row_stack, table_cell};
 use shrimply_cross_ui_core::editor::project_menu::Action;
 use shrimply_cross_ui_core::launcher::{self, Launcher, ProjectLocation};
 use shrimply_editor_appkit::chrome::{self, WindowRole};
@@ -118,7 +118,7 @@ define_class!(
             let settings_label = shrimply_i18n::text("Settings");
             let settings = unsafe {
                 NSButton::buttonWithImage_target_action(
-                    &bundled_symbol("preferences-system-symbolic", &settings_label),
+                    &bundled_symbol("applications-system-symbolic", &settings_label),
                     Some(self), Some(sel!(showSettings:)), mtm,
                 )
             };
@@ -340,29 +340,16 @@ define_class!(
                     label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
                     let icon = NSImageView::imageViewWithImage(&bundled_symbol(filter.icon, &filter.name), self.mtm());
                     icon.setAccessibilityElement(false);
-                    let cell = NSTableCellView::new(self.mtm());
+                    let row = row_stack(10.0, self.mtm());
+                    row.addArrangedSubview(&icon);
+                    row.addArrangedSubview(&label);
+                    icon.widthAnchor().constraintEqualToConstant(16.0).setActive(true);
+                    icon.heightAnchor().constraintEqualToAnchor(&icon.widthAnchor()).setActive(true);
+                    let cell = table_cell(&row, &label, 8.0, self.mtm());
                     if filter.url.starts_with("http") {
                         cell.setToolTip(Some(&NSString::from_str(filter.url)));
                     }
-                    icon.setTranslatesAutoresizingMaskIntoConstraints(false);
-                    label.setTranslatesAutoresizingMaskIntoConstraints(false);
-                    cell.addSubview(&icon);
-                    cell.addSubview(&label);
-                    unsafe {
-                        cell.setImageView(Some(&icon));
-                        cell.setTextField(Some(&label));
-                    }
-                    for constraint in [
-                        icon.leadingAnchor().constraintEqualToAnchor_constant(&cell.leadingAnchor(), 8.0),
-                        icon.centerYAnchor().constraintEqualToAnchor(&cell.centerYAnchor()),
-                        icon.widthAnchor().constraintEqualToConstant(16.0),
-                        icon.heightAnchor().constraintEqualToAnchor(&icon.widthAnchor()),
-                        label.leadingAnchor().constraintEqualToAnchor_constant(&icon.trailingAnchor(), 10.0),
-                        label.trailingAnchor().constraintEqualToAnchor_constant(&cell.trailingAnchor(), -8.0),
-                        label.centerYAnchor().constraintEqualToAnchor(&cell.centerYAnchor()),
-                    ] {
-                        constraint.setActive(true);
-                    }
+                    unsafe { cell.setImageView(Some(&icon)) };
                     return Some(cell.into_super());
                 }
                 let project = model.project(index)?;

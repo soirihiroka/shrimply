@@ -127,7 +127,7 @@ fn build_ui(app: &adw::Application) {
         .build();
 
     let settings = gtk::Button::builder()
-        .icon_name("preferences-system-symbolic")
+        .icon_name("applications-system-symbolic")
         .tooltip_text(tr!("Settings").as_ref())
         .action_name("win.preferences")
         .halign(gtk::Align::Start)

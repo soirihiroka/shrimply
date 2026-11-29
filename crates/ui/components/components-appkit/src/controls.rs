@@ -10,7 +10,8 @@ use objc2_app_kit::{
     NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired, NSPasteboard, NSPasteboardTypeString,
     NSPopover, NSPopoverBehavior, NSProgressIndicator, NSProgressIndicatorStyle, NSScrollView,
     NSSearchField, NSSegmentedControl, NSStackView, NSStackViewDistribution, NSSwitch,
-    NSTextAlignment, NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
+    NSTableCellView, NSTextAlignment, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
+    NSViewController,
 };
 use objc2_foundation::{
     MainThreadMarker, NSEdgeInsets, NSObjectProtocol, NSPoint, NSRect, NSRectEdge, NSSize,
@@ -29,6 +30,7 @@ const SEARCH_FIELD_VERTICAL_INSET: f64 = 8.0;
 const SEARCH_ROW_HORIZONTAL_INSET: f64 = 8.0;
 const SEARCH_VISIBLE_ROWS: usize = 8;
 static SEARCH_POPOVER_KEY: u8 = 0;
+static TABLE_CELL_LABEL_KEY: u8 = 0;
 
 pub fn row_stack(spacing: f64, mtm: MainThreadMarker) -> Retained<NSStackView> {
     let view = NSStackView::initWithFrame(NSStackView::alloc(mtm), NSRect::ZERO);
@@ -46,6 +48,38 @@ pub fn column_stack(spacing: f64, mtm: MainThreadMarker) -> Retained<NSStackView
     view.setSpacing(spacing);
     view.setDistribution(NSStackViewDistribution::Fill);
     view
+}
+
+pub fn table_cell(
+    view: &NSView,
+    label: &NSTextField,
+    inset: f64,
+    mtm: MainThreadMarker,
+) -> Retained<NSTableCellView> {
+    let cell = NSTableCellView::new(mtm);
+    cell.addSubview(view);
+    // AppKit's text-field outlet is unretained, including when the view is reparented.
+    unsafe {
+        objc_setAssociatedObject(
+            Retained::as_ptr(&cell).cast_mut().cast(),
+            std::ptr::from_ref(&TABLE_CELL_LABEL_KEY).cast(),
+            std::ptr::from_ref(label).cast_mut().cast(),
+            OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+        );
+        cell.setTextField(Some(label));
+    }
+    view.setTranslatesAutoresizingMaskIntoConstraints(false);
+    for constraint in [
+        view.leadingAnchor()
+            .constraintEqualToAnchor_constant(&cell.leadingAnchor(), inset),
+        view.trailingAnchor()
+            .constraintEqualToAnchor_constant(&cell.trailingAnchor(), -inset),
+        view.centerYAnchor()
+            .constraintEqualToAnchor(&cell.centerYAnchor()),
+    ] {
+        constraint.setActive(true);
+    }
+    cell
 }
 
 pub fn group_box(mtm: MainThreadMarker) -> Retained<NSBox> {

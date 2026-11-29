@@ -22,7 +22,7 @@ pub struct ProjectFilter<'a> {
 
 pub fn project_filters(servers: &[ProjectSource]) -> impl Iterator<Item = ProjectFilter<'_>> {
     [
-        ("", "All", "folder-projects-symbolic"),
+        ("", "All", "view-grid-symbolic"),
         (LOCAL_SOURCE, "Local", "computer-symbolic"),
     ]
     .into_iter()
