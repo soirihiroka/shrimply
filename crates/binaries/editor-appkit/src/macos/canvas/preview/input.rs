@@ -171,7 +171,7 @@ impl CanvasView {
             let selected =
                 selection_state::focused_video_address(&session.selection_state, &project);
             let configuration = self.preview_configuration(preview, &prefs);
-            let response = match preview.surface.keyboard(
+            match preview.surface.keyboard(
                 &mut project,
                 selected.as_ref(),
                 clock,
@@ -185,8 +185,7 @@ impl CanvasView {
                     self.show_error(&error);
                     return true;
                 }
-            };
-            response
+            }
         };
         self.apply_preview_response(response);
         response.handled

@@ -285,7 +285,7 @@ pub fn build(editor: &Editor) -> Layout {
             loading_done,
             loading_spinner,
             frame_rate,
-            &session,
+            session,
         ))),
         session.clone(),
         editor.ivars().imports.clone(),
