@@ -43,7 +43,6 @@ pub(super) fn attach(preview: &PreviewController) {
                     state
                         .surface
                         .touch(&mut project, selected.as_ref(), clock, config, &[change]);
-                state.send_exclusion_update(clock.position);
                 match result {
                     Ok(output) => output,
                     Err(error) => {
@@ -52,7 +51,7 @@ pub(super) fn attach(preview: &PreviewController) {
                     }
                 }
             };
-            apply_response(&area, &player, &state, output.response);
+            apply_response(&area, &state, output.response);
             if let Some(redo) = output.history {
                 player_state::change_history(
                     &project,
@@ -68,7 +67,7 @@ pub(super) fn attach(preview: &PreviewController) {
         }
     });
     let cancel = Rc::new(move |area: &gtk::GLArea| {
-        cancel_provider(area, &project, &player, &state, true);
+        cancel_provider(area, &project, &state, true);
         area.set_cursor_from_name(None);
     });
     area.connect_unmap({

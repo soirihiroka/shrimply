@@ -800,12 +800,9 @@ fn run_project(
             runtime.graph_dirty = false;
         }
         let mut preview_dirty = reset || changed || preview_input;
-        if let Some(media) = &runtime.media {
-            let update = media.poll();
+        if let Some(update) = runtime.poll_preview_media() {
             changed |= runtime.preview_render_update(update.render_loading, update.render_elapsed);
-            if let Some(event) = update.visual
-                && runtime.preview_presented(&event)
-            {
+            if let Some(event) = update.visual {
                 use shrimply_preview_render_core::worker::VideoEvent;
                 preview_texture = match event {
                     VideoEvent::Frame { frame, .. } => {

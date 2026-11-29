@@ -139,9 +139,6 @@ impl Compositor {
                 .expect("video context limit overflow"),
         );
     }
-    pub fn set_exclusion(&mut self, item: Option<uuid::Uuid>) {
-        self.scene.set_exclusion(item);
-    }
     pub fn set_capture_target(
         &mut self,
         target: Option<shrimply_preview_render_core::CaptureTarget>,
@@ -179,26 +176,13 @@ impl Compositor {
         updates.append(&mut self.manim_updates);
         updates
     }
-    pub fn needs_update(&self) -> bool {
-        self.scene.needs_update()
-    }
-    pub fn set_source_waker(&mut self, wake: Option<shrimply_visual_core::generated::SourceWake>) {
-        self.scene.set_source_waker(wake);
-    }
-    pub fn enable_live_recording(&mut self) {
-        self.scene.enable_live_recording();
-    }
-    pub fn take_sanim_errors(&mut self) -> Vec<String> {
-        self.scene.take_sanim_errors()
-    }
     pub fn prepare(
         &mut self,
         project: &Project,
         time: Time,
         accuracy: shrimply_preview_render_core::CompositeAccuracy,
     ) -> Result<Option<FramePlan>, String> {
-        self.scene.set_interaction(accuracy);
-        self.scene.prepare(project, time)
+        self.scene.prepare(project, time, accuracy)
     }
     pub fn render(&mut self, plan: FramePlan) -> Result<Presented, String> {
         let continuous = plan.accuracy.continuous_playback();

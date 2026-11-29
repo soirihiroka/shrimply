@@ -16,7 +16,7 @@ pub use shrimply_preview_interaction_skia::{geometry, guides, navigation, provid
 mod media;
 pub mod renderer;
 
-pub use media::{PreviewMedia, PreviewMediaUpdate, StepDirection};
+pub use media::{PreviewMedia, PreviewMediaUpdate};
 
 pub mod preferences {
     pub use shrimply_editor_state::preferences as store;

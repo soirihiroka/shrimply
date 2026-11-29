@@ -7737,6 +7737,7 @@ dependencies = [
  "shrimply-pdf",
  "shrimply-playback-performance",
  "shrimply-preferences-core",
+ "shrimply-preview-interaction-skia",
  "shrimply-preview-provider-skia",
  "shrimply-profiling",
  "shrimply-project-document",

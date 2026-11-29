@@ -1,15 +1,17 @@
 //! Shared preview request ordering, cancellation, publication and worker ownership.
 use crate::CompositeAccuracy;
 use shrimply_math_core::{Fraction, Time};
+use shrimply_preview_provider_skia::accuracy::LOCAL_SCRUB_WINDOW_SECONDS;
 use shrimply_project_document::project::Project;
 use shrimply_project_evaluation::FrameAudioAnalysis;
 use std::{
+    collections::VecDeque,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -191,13 +193,16 @@ impl VideoCommandSender {
                     .last_render
                     .lock()
                     .expect("last video render mutex poisoned");
-                let continuous = previous.is_some_and(|(prev_pos, prev_acc)| {
+                let coalesces = previous.is_some_and(|(prev_pos, prev_acc)| {
                     prev_acc == accuracy
                         && (accuracy.continuous_playback()
                             || (prev_pos == position
-                                && accuracy == CompositeAccuracy::TIME_ACCURATE))
+                                && accuracy == CompositeAccuracy::TIME_ACCURATE)
+                            || (accuracy == CompositeAccuracy::LOCAL_TIME_ACCURATE
+                                && position.abs_diff(prev_pos)
+                                    <= Time::from_seconds(LOCAL_SCRUB_WINDOW_SECONDS)))
                 });
-                if !continuous {
+                if !coalesces {
                     self.cancel_generation.fetch_add(1, Ordering::AcqRel);
                 }
                 *previous = Some((position, accuracy));
@@ -217,10 +222,7 @@ impl VideoCommandSender {
                     cancel_generation,
                 }
             }
-            VideoCommand::ConfigureResources(config) => {
-                self.cancel_generation.fetch_add(1, Ordering::AcqRel);
-                WorkerCommand::ConfigureResources(config)
-            }
+            VideoCommand::ConfigureResources(config) => WorkerCommand::ConfigureResources(config),
             VideoCommand::Stop => {
                 self.cancel_generation.fetch_add(1, Ordering::AcqRel);
                 WorkerCommand::Stop
@@ -434,6 +436,309 @@ impl Drop for PendingProjectReset {
             .expect("pending video project mutex poisoned")
             .take();
         self.notification.store(false, Ordering::Release);
+    }
+}
+
+const GPU_POLL_INTERVAL: Duration = Duration::from_millis(1);
+
+pub trait PendingGpuFrame {
+    type Frame: Send + 'static;
+
+    fn completed(&self) -> Result<bool, String>;
+    fn loading(&self) -> bool;
+    fn settled(&self) -> bool;
+    fn into_frame(self, serial: u64) -> (Self::Frame, FrameAudioAnalysis);
+}
+
+pub trait GpuCompositor {
+    type Pending: PendingGpuFrame;
+
+    fn scene(&mut self) -> &mut crate::Scene;
+    fn set_decoder_limit(&mut self, maximum: usize);
+    fn invalidate(&mut self);
+    fn request_project_frame(&mut self, audio_changed: bool);
+    fn needs_update(&mut self) -> bool {
+        self.scene().needs_update()
+    }
+    fn take_manim_updates(&mut self) -> Vec<shrimply_manim_state::Update>;
+    fn poll_deferred(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn schedule_analysis<F: Send + 'static>(
+        &self,
+        project: &Project,
+        channels: &mut VideoWorkerChannels<F>,
+    );
+    fn render(
+        &mut self,
+        project: &Project,
+        position: Time,
+        accuracy: CompositeAccuracy,
+    ) -> Result<Option<Self::Pending>, String>;
+}
+
+pub fn schedule_sam2_analysis<F, S, Build>(
+    project: &Project,
+    channels: &mut VideoWorkerChannels<F>,
+    build: Build,
+) where
+    F: Send + 'static,
+    S: shrimply_visual_core::sam2::analysis::ProxyFrameSource + Send + 'static,
+    Build: FnOnce() -> Result<S, String> + Send + 'static,
+{
+    let event_tx = channels.event_tx.clone();
+    if let Err(error) = channels
+        .sam2_scheduler
+        .schedule_next_with(project, build, move |error| {
+            let _ = event_tx.try_send(VideoEvent::Error(error));
+        })
+    {
+        let _ = channels.event_tx.try_send(VideoEvent::Error(error));
+    }
+}
+
+#[derive(Clone, Copy)]
+struct GpuRequest {
+    position: Time,
+    accuracy: CompositeAccuracy,
+    id: u64,
+    generation: u64,
+    started: Instant,
+}
+
+struct PendingSubmission<P> {
+    frame: P,
+    request: GpuRequest,
+    revision: u64,
+    exclusion: Option<Uuid>,
+    submitted: Instant,
+}
+
+/// Shared non-blocking GPU preview worker loop used by Vulkan and Metal backends.
+pub fn run_gpu_worker<C, F>(
+    mut compositor: C,
+    project: Project,
+    config: RenderResourceConfig,
+    mut channels: VideoWorkerChannels<F>,
+) where
+    C: GpuCompositor,
+    F: From<<C::Pending as PendingGpuFrame>::Frame> + Send + 'static,
+{
+    let _reset = PendingProjectReset {
+        project: channels.pending_project.clone(),
+        notification: channels.project_notification_pending.clone(),
+    };
+    compositor.scene().enable_live_recording();
+    compositor
+        .scene()
+        .set_source_waker(Some(channels.source_waker.clone()));
+    compositor.set_decoder_limit(config.maximum_temporal_decoders);
+    let mut project = Arc::new(project);
+    let mut revision = 0;
+    let mut exclusion = None;
+    let mut request: Option<GpuRequest> = None;
+    let mut last_request: Option<GpuRequest> = None;
+    let mut pending: VecDeque<PendingSubmission<C::Pending>> = VecDeque::new();
+    let mut serial = 0_u64;
+    compositor.schedule_analysis(&project, &mut channels);
+    loop {
+        let next = if request.is_some() || !pending.is_empty() {
+            match channels.command_rx.recv_timeout(GPU_POLL_INTERVAL) {
+                Ok(command) => Some(command),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match channels.command_rx.recv() {
+                Ok(command) => Some(command),
+                Err(_) => return,
+            }
+        };
+        let mut needs_analysis = false;
+        for command in next.into_iter().chain(channels.command_rx.try_iter()) {
+            match command {
+                WorkerCommand::Stop => return,
+                WorkerCommand::SourcesChanged => {
+                    if request.is_none() && compositor.needs_update() {
+                        request = last_request;
+                    }
+                }
+                WorkerCommand::SetProject => {
+                    if let Some(update) = take_pending_project(
+                        &channels.pending_project,
+                        &channels.project_notification_pending,
+                    ) {
+                        project = update.project;
+                        revision = update.revision;
+                        if update.invalidation.invalidates_assets() {
+                            compositor.invalidate();
+                        } else {
+                            compositor
+                                .request_project_frame(update.invalidation.invalidates_audio());
+                        }
+                        request = None;
+                        needs_analysis = true;
+                    }
+                }
+                WorkerCommand::SetPreviewExclusion(item) => {
+                    exclusion = item;
+                    compositor.scene().set_exclusion(item);
+                }
+                WorkerCommand::ConfigureResources(config) => {
+                    compositor.set_decoder_limit(config.maximum_temporal_decoders);
+                }
+                WorkerCommand::ScheduleSam2Analysis => {
+                    channels.sam2_scheduler.consume_notification();
+                    needs_analysis = true;
+                }
+                WorkerCommand::Render {
+                    position,
+                    accuracy,
+                    request_id,
+                    cancel_generation,
+                } => {
+                    // A prior submission at this position may be cancelled
+                    // before publication. An explicit request must render again.
+                    compositor.scene().request_frame();
+                    request = Some(GpuRequest {
+                        position,
+                        accuracy,
+                        id: request_id,
+                        generation: cancel_generation,
+                        started: Instant::now(),
+                    });
+                    last_request = request;
+                }
+            }
+        }
+        if needs_analysis {
+            compositor.schedule_analysis(&project, &mut channels);
+        }
+        if let Err(error) = compositor.poll_deferred() {
+            let _ = channels.event_tx.try_send(VideoEvent::Error(error));
+        }
+        while let Some(frame) = pending.front() {
+            match frame.frame.completed() {
+                Ok(false) => break,
+                Err(error) => {
+                    let _ = channels.event_tx.try_send(VideoEvent::Error(error));
+                    pending.pop_front();
+                    continue;
+                }
+                Ok(true) => {}
+            }
+            let pending_frame = pending.pop_front().expect("polled GPU frame disappeared");
+            shrimply_profiling::record(
+                "GPU compositor / GPU completion and polling",
+                pending_frame.submitted.elapsed(),
+            );
+            let current = pending_frame.request;
+            if channels.cancel_generation.load(Ordering::Acquire) == current.generation
+                && pending_frame.exclusion == exclusion
+            {
+                shrimply_profiling::increment("GPU compositor / GPU frames completed");
+                let elapsed = current.started.elapsed();
+                let loading = pending_frame.frame.loading();
+                let settled = pending_frame.frame.settled();
+                serial = serial
+                    .checked_add(1)
+                    .expect("GPU presentation serial overflow");
+                let (frame, audio_analysis) = pending_frame.frame.into_frame(serial);
+                let frame = F::from(frame);
+                if current.accuracy.continuous_playback()
+                    && let Some(observer) = &channels.playback_observer
+                {
+                    observer(PlaybackRenderEvent::Completed {
+                        request_id: current.id,
+                        position: current.position,
+                        elapsed,
+                        project_fps: project.fps,
+                    });
+                }
+                publish_render_event(
+                    &channels.event_tx,
+                    VideoEvent::Frame {
+                        frame,
+                        audio_analysis,
+                        position: current.position,
+                        revision: pending_frame.revision,
+                        excluded_item_id: exclusion,
+                        settled,
+                        render_elapsed: elapsed,
+                        render_generation: current.generation,
+                    },
+                    current.accuracy,
+                );
+                if loading {
+                    publish_render_event(
+                        &channels.event_tx,
+                        VideoEvent::Loading {
+                            position: current.position,
+                            show_spinner: true,
+                            render_elapsed: elapsed,
+                            render_generation: current.generation,
+                        },
+                        current.accuracy,
+                    );
+                } else if request.is_some_and(|request| request.id == current.id)
+                    && !compositor.needs_update()
+                {
+                    request = None;
+                }
+            }
+        }
+        let Some(current) = request else {
+            continue;
+        };
+        if pending.len() >= PREVIEW_DISPLAY_SURFACES
+            || pending
+                .iter()
+                .any(|pending| pending.request.id == current.id)
+        {
+            continue;
+        }
+        if channels.cancel_generation.load(Ordering::Acquire) != current.generation {
+            request = None;
+            continue;
+        }
+        let rendered = compositor.render(&project, current.position, current.accuracy);
+        for error in compositor.scene().take_sanim_errors() {
+            let _ = channels.event_tx.try_send(VideoEvent::Error(error));
+        }
+        for update in compositor.take_manim_updates() {
+            if channels.event_tx.send(VideoEvent::Manim(update)).is_err() {
+                return;
+            }
+        }
+        match rendered {
+            Ok(Some(frame)) => {
+                if current.accuracy.continuous_playback()
+                    && !frame.loading()
+                    && let Some(observer) = &channels.playback_observer
+                {
+                    observer(PlaybackRenderEvent::Submitted {
+                        request_id: current.id,
+                        position: current.position,
+                    });
+                }
+                pending.push_back(PendingSubmission {
+                    frame,
+                    request: current,
+                    revision,
+                    exclusion,
+                    submitted: Instant::now(),
+                });
+            }
+            Ok(None) => {
+                if !compositor.needs_update() {
+                    request = None;
+                }
+            }
+            Err(error) => {
+                let _ = channels.event_tx.try_send(VideoEvent::Error(error));
+                request = None;
+            }
+        }
     }
 }
 

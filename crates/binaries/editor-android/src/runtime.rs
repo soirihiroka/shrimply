@@ -541,15 +541,6 @@ impl Runtime {
                             let step = request["frames"]
                                 .as_i64()
                                 .ok_or("frames must be a signed integer")?;
-                            #[cfg(target_os = "android")]
-                            if let Some(media) = &self.media {
-                                use shrimply_preview_render_core::playback::StepDirection;
-                                media.mark_step(if step < 0 {
-                                    StepDirection::Backward
-                                } else {
-                                    StepDirection::Forward
-                                });
-                            }
                             snapshot
                                 .position
                                 .as_frame(snapshot.frame_rate)
@@ -563,7 +554,12 @@ impl Runtime {
                         let time = time_from_frame(frame, snapshot.frame_rate)
                             .ok_or("frame exceeds exact timeline range")?;
                         player::set_playing(&self.player, false);
-                        player::seek_time(&self.player, time.clamp(Time::ZERO, snapshot.duration));
+                        let time = time.clamp(Time::ZERO, snapshot.duration);
+                        if operation == "step" {
+                            player::seek_step(&self.player, time);
+                        } else {
+                            player::seek_time(&self.player, time);
+                        }
                     }
                     _ => unreachable!(),
                 }

@@ -129,7 +129,9 @@ impl Inspector {
                 ) || matches!(
                     event,
                     player_state::PlayerEvent::State(player_state::StateChange {
-                        position: Some(player_state::PositionChange::Seek),
+                        position: Some(
+                            player_state::PositionChange::Seek | player_state::PositionChange::Step
+                        ),
                         ..
                     })
                 ) {

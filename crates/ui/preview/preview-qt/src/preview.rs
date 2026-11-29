@@ -3,7 +3,7 @@ use shrimply_editor_state::preview_focus::{self, SharedPreviewFocus};
 use shrimply_paint_edit_skia::{PAINT_PREVIEW_STATE, PaintPreviewMode, PaintPreviewState};
 use shrimply_preview_provider_skia::{
     Cursor, Key, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerInput,
-    PointerSample, PointerTool, PreviewRefresh, PreviewResponse,
+    PointerSample, PointerTool, PreviewResponse,
 };
 use shrimply_preview_runtime_cuda::surface::{Clock, Configuration, Surface};
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
@@ -16,7 +16,6 @@ pub struct ToolkitPreview {
     preview_focus: SharedPreviewFocus,
     preferences: preferences_store::SharedPreferences,
     media: PreviewMedia,
-    video_tx: VideoCommandSender,
     audio_player: Rc<AudioPlayer>,
     renderer: Option<renderer::ToolkitPreviewRenderer>,
     surface: Surface,
@@ -43,7 +42,6 @@ impl ToolkitPreview {
             preferences.clone(),
             shrimply_visual_cuda::compositor::spawn_worker_with_resources_and_observer,
         );
-        let video_tx = media.sender();
         let provider_invalidated = Rc::new(Cell::new(false));
         let selection_invalidated = provider_invalidated.clone();
         selection_state::connect_named(
@@ -62,7 +60,6 @@ impl ToolkitPreview {
             preview_focus,
             preferences,
             media,
-            video_tx,
             audio_player,
             renderer: None,
             surface: Surface::default(),
@@ -126,42 +123,18 @@ impl ToolkitPreview {
         self.prepare_invalidation();
         let background_color =
             shrimply_preview_runtime_cuda::background_color(background_color, fullscreen);
-        let update = self.media.poll();
+        let media = self.media.clone();
+        let update = media.poll_with_surface(|apply| apply(&mut self.surface));
         assert!(update.running, "video compositor stopped unexpectedly");
         if let Some(label) = update.render_elapsed.and_then(rendered_frame_rate_label) {
             self.frame_rate_label = label;
         }
         match update.visual {
-            Some(VideoEvent::Frame {
-                frame,
-                audio_analysis,
-                position,
-                revision,
-                excluded_item_id,
-                ..
-            }) if self
-                .surface
-                .presented(revision, position, excluded_item_id, &audio_analysis) =>
-            {
-                self.frame = Some(frame);
-            }
-            Some(VideoEvent::Clear {
-                audio_analysis,
-                position,
-                revision,
-                excluded_item_id,
-                ..
-            }) if self
-                .surface
-                .presented(revision, position, excluded_item_id, &audio_analysis) =>
-            {
-                self.frame = None;
-            }
-            Some(VideoEvent::Frame { .. } | VideoEvent::Clear { .. }) => {}
+            Some(VideoEvent::Frame { frame, .. }) => self.frame = Some(frame),
+            Some(VideoEvent::Clear { .. }) => self.frame = None,
             Some(_) => unreachable!(),
             None => {}
         }
-        self.schedule_live_base();
         if self.renderer.is_none() {
             self.renderer = Some(renderer::ToolkitPreviewRenderer::new()?);
         }
@@ -177,7 +150,7 @@ impl ToolkitPreview {
         let configuration = self.configuration(&preferences, logical_surface);
         self.surface
             .ensure_readonly(&project, selected.as_ref(), clock, configuration)?;
-        self.update_base_exclusion(clock.position);
+        self.media.sync_exclusion(self.surface.exclusion_update());
         let layout = self.surface.layout(&project, configuration);
         let appearance = Appearance {
             content_rect: layout.viewport.content_rect,
@@ -224,57 +197,9 @@ impl ToolkitPreview {
         draw_result
     }
 
-    fn update_base_exclusion(&mut self, position: Time) {
-        let Some(exclusion) = self.surface.exclusion_update() else {
-            return;
-        };
-        for command in [
-            VideoCommand::SetPreviewExclusion(exclusion),
-            VideoCommand::Render {
-                position,
-                accuracy: CompositeAccuracy::FULLY_ACCURATE,
-            },
-        ] {
-            if let Err(error) = self.video_tx.send(command) {
-                tracing::error!(%error, "could not update the Qt preview base frame");
-            }
-        }
-    }
-
-    fn schedule_live_base(&mut self) {
-        if !self.surface.take_live_base_request() {
-            return;
-        }
-        player_state::refresh_project(
-            &self.player_state,
-            player_state::ProjectChange {
-                video: true,
-                live_preview: true,
-                ..Default::default()
-            },
-        );
-        self.surface
-            .live_base_requested(player_state::snapshot(&self.player_state).revision);
-    }
-
     fn apply_provider_response(&mut self, response: PreviewResponse) {
-        let _ = self.surface.take_committed();
-        if response.edit.refresh != PreviewRefresh::NONE {
-            player_state::refresh_project(
-                &self.player_state,
-                player_state::ProjectChange {
-                    video: response.edit.refresh.contains(PreviewRefresh::PREVIEW),
-                    live_preview: response.edit.is_live(),
-                    inspector: response.edit.refresh.contains(PreviewRefresh::INSPECTOR),
-                    ..Default::default()
-                },
-            );
-        }
-        if response.edit.commits() {
-            self.surface
-                .project_committed(player_state::snapshot(&self.player_state).revision);
-        }
-        self.schedule_live_base();
+        let media = self.media.clone();
+        let _ = media.apply_interaction(&response, |apply| apply(&mut self.surface));
     }
 
     fn dispatch_pointer(&mut self, size: glam::Vec2, event: PointerEvent<'_>) -> PreviewResponse {
@@ -314,14 +239,6 @@ impl ToolkitPreview {
             renderer.destroy();
         }
         self.renderer = None;
-    }
-
-    pub fn mark_step(&self, delta: i32) {
-        self.media.mark_step(if delta < 0 {
-            StepDirection::Backward
-        } else {
-            StepDirection::Forward
-        });
     }
 
     pub fn frame_rate_label(&self) -> &str {

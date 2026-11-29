@@ -8,20 +8,19 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use shrimply_preview_provider_skia::{
     CursorUpdate, Key, KeyState, KeyboardEvent, Modifiers, PointerButton, PointerEvent,
-    PointerInput, PointerSample, PointerTool, PreviewExtensionKey, PreviewRefresh, PreviewResponse,
+    PointerInput, PointerSample, PointerTool, PreviewExtensionKey, PreviewResponse,
 };
 use shrimply_preview_runtime_cuda::captions::{self, CaptionAppearance};
 use shrimply_preview_runtime_cuda::renderer::{Appearance, VideoRenderer};
 use shrimply_preview_runtime_cuda::surface::{Clock, Configuration, Surface};
 
+use crate::PreviewMedia;
 use crate::player_state::{self, SharedPlayerState};
 use crate::preferences::store as preferences_store;
 use crate::preview_focus::{self, SharedPreviewFocus};
 use crate::project::{ItemAddress, Project, Time};
 use crate::selection_state::{self, SharedSelectionState};
 use crate::timeline::renderer::{Color, Rect, vec2};
-use crate::transform_eval::FrameAudioAnalysis;
-use crate::video::compositor::{CompositeAccuracy, VideoCommand, VideoCommandSender};
 use crate::video::gpu::CompositedVideoFrame;
 
 #[path = "preview_surface/dispatch.rs"]
@@ -68,7 +67,7 @@ struct VideoSurfaceState {
     renderer: Option<VideoRenderer>,
     frame: Option<CompositedVideoFrame>,
     surface: Surface,
-    video_tx: VideoCommandSender,
+    media: PreviewMedia,
     guides_visible: bool,
     snap_enabled: bool,
     snap_radius_px: u32,
@@ -101,23 +100,6 @@ impl VideoSurfaceState {
         self.surface.focus(
             preview_focus::snapshot(preview_focus).map(|focused| (focused.item, focused.target)),
         );
-    }
-
-    fn send_exclusion_update(&mut self, position: Time) {
-        let Some(item_id) = self.surface.exclusion_update() else {
-            return;
-        };
-        for command in [
-            VideoCommand::SetPreviewExclusion(item_id),
-            VideoCommand::Render {
-                position,
-                accuracy: CompositeAccuracy::FULLY_ACCURATE,
-            },
-        ] {
-            if let Err(error) = self.video_tx.send(command) {
-                tracing::error!(%error, "could not update the preview base frame");
-            }
-        }
     }
 }
 
@@ -157,7 +139,7 @@ impl PreviewController {
         selection_state: SharedSelectionState,
         preview_focus: SharedPreviewFocus,
         preferences: preferences_store::SharedPreferences,
-        video_tx: VideoCommandSender,
+        media: PreviewMedia,
     ) -> Self {
         let area = gtk::GLArea::builder()
             .allowed_apis(gdk::GLAPI::GL)
@@ -176,7 +158,7 @@ impl PreviewController {
             renderer: None,
             frame: None,
             surface: Surface::default(),
-            video_tx,
+            media,
             guides_visible: preference.preview_guides_visible,
             snap_enabled: preference.timeline_magnet == "true",
             snap_radius_px: preference.timeline_snap_radius_px,
@@ -211,7 +193,7 @@ impl PreviewController {
             state.clone(),
         );
         attach_input(&preview);
-        attach_frame_scheduler(&area, player_state.clone(), state.clone());
+        attach_frame_scheduler(&area, state.clone());
         let resize_state = state.clone();
         area.connect_resize(move |_, _, _| resize_state.borrow().sanim_inspector.dismiss());
 
@@ -231,32 +213,23 @@ impl PreviewController {
         });
         let selection_area = area.clone();
         let selection_project = project.clone();
-        let selection_player = player_state.clone();
         let selection_surface = state.clone();
         selection_state::connect_named(&selection_state, "preview provider selection", move || {
             let area = selection_area.clone();
             let project = selection_project.clone();
-            let player = selection_player.clone();
             let surface = selection_surface.clone();
             glib::idle_add_local_once(move || {
                 surface.borrow().sanim_inspector.dismiss();
-                cancel_provider(&area, &project, &player, &surface, false);
+                cancel_provider(&area, &project, &surface, false);
                 area.queue_render();
             });
         });
         let focus_area = area.clone();
         let focus_project = project.clone();
-        let focus_player = player_state.clone();
         let focus_surface = state.clone();
         preview_focus::connect_named(&preview_focus, "preview provider focus", move || {
             focus_surface.borrow().sanim_inspector.dismiss();
-            cancel_provider(
-                &focus_area,
-                &focus_project,
-                &focus_player,
-                &focus_surface,
-                false,
-            );
+            cancel_provider(&focus_area, &focus_project, &focus_surface, false);
             focus_area.set_cursor_from_name(None);
             focus_area.queue_render();
         });
@@ -362,22 +335,19 @@ impl PreviewController {
         output.expect("preview state updated")
     }
 
+    pub fn poll_media(&self) -> shrimply_preview_runtime_cuda::PreviewMediaUpdate {
+        let media = self.surface.state.borrow().media.clone();
+        media.poll_with_surface(|apply| apply(&mut self.surface.state.borrow_mut().surface))
+    }
+
     pub fn set_frame(
         &self,
         frame: CompositedVideoFrame,
-        audio_analysis: FrameAudioAnalysis,
         position: Time,
         revision: u64,
-        excluded_item_id: Option<uuid::Uuid>,
         settled: bool,
     ) {
         let mut state = self.surface.state.borrow_mut();
-        if !state
-            .surface
-            .presented(revision, position, excluded_item_id, &audio_analysis)
-        {
-            return;
-        }
         state.presentation = Some(Presentation {
             position,
             revision,
@@ -390,23 +360,8 @@ impl PreviewController {
         self.area.queue_render();
     }
 
-    pub fn schedule_live_base(&self, player_state: &SharedPlayerState) {
-        dispatch::schedule_live_base(player_state, &self.surface.state);
-    }
-
-    pub fn clear_frame(
-        &self,
-        audio_analysis: FrameAudioAnalysis,
-        revision: u64,
-        excluded_item_id: Option<uuid::Uuid>,
-    ) {
+    pub fn clear_frame(&self) {
         let mut state = self.surface.state.borrow_mut();
-        if !state
-            .surface
-            .presented(revision, Time::ZERO, excluded_item_id, &audio_analysis)
-        {
-            return;
-        }
         state.sanim_inspector.dismiss();
         state.presentation = None;
         state.frame = None;
@@ -511,7 +466,8 @@ fn attach_render(
             tracing::error!(%error, "Could not prepare preview provider");
             return glib::Propagation::Stop;
         }
-        state.send_exclusion_update(clock.position);
+        let exclusion = state.surface.exclusion_update();
+        state.media.sync_exclusion(exclusion);
         let layout = state.surface.layout(&project, configuration);
         let background_color = shrimply_preview_runtime_cuda::background_color(
             geometry::theme_window_color(area),
@@ -605,7 +561,6 @@ fn dispatch_pointer(surface: ProviderDispatch<'_>, event: PointerEvent<'_>) -> P
         let result = state
             .surface
             .pointer(&mut project, selected.as_ref(), clock, config, event);
-        state.send_exclusion_update(clock.position);
         match result {
             Ok(response) => response,
             Err(error) => {
@@ -617,7 +572,7 @@ fn dispatch_pointer(surface: ProviderDispatch<'_>, event: PointerEvent<'_>) -> P
     if response.redraw && surface.state.borrow().surface.navigation_active() {
         surface.state.borrow().sanim_inspector.dismiss();
     }
-    apply_response(surface.area, surface.player_state, surface.state, response);
+    apply_response(surface.area, surface.state, response);
     response
 }
 
@@ -632,7 +587,6 @@ fn dispatch_keyboard(surface: ProviderDispatch<'_>, event: KeyboardEvent) -> Pre
         let result = state
             .surface
             .keyboard(&mut project, selected.as_ref(), clock, config, event);
-        state.send_exclusion_update(clock.position);
         match result {
             Ok(response) => response,
             Err(error) => {
@@ -641,26 +595,22 @@ fn dispatch_keyboard(surface: ProviderDispatch<'_>, event: KeyboardEvent) -> Pre
             }
         }
     };
-    apply_response(surface.area, surface.player_state, surface.state, response);
+    apply_response(surface.area, surface.state, response);
     response
 }
 
 fn cancel_provider(
     area: &gtk::GLArea,
     project: &Rc<RefCell<Project>>,
-    player_state: &SharedPlayerState,
     state: &Rc<RefCell<VideoSurfaceState>>,
     teardown: bool,
 ) {
-    let position = player_state::snapshot(player_state).position;
     let response = {
         let mut project = project.borrow_mut();
         let mut state = state.borrow_mut();
-        let response = state.surface.cancel_with(&mut project, teardown);
-        state.send_exclusion_update(position);
-        response
+        state.surface.cancel_with(&mut project, teardown)
     };
-    apply_response(area, player_state, state, response);
+    apply_response(area, state, response);
 }
 
 fn attach_input(preview: &PreviewController) {

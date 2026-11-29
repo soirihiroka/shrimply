@@ -44,6 +44,7 @@ pub struct ProjectChange {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PositionChange {
     Seek,
+    Step,
     Playback,
 }
 
@@ -185,7 +186,24 @@ pub fn refresh_project(state: &SharedPlayerState, change: ProjectChange) {
 }
 
 pub fn seek_time(state: &SharedPlayerState, requested: Time) {
-    update(state, |state| seek_inner(state, requested));
+    update(state, |state| {
+        seek_inner(state, requested, PositionChange::Seek)
+    });
+}
+
+pub fn seek_step(state: &SharedPlayerState, requested: Time) {
+    update(state, |state| {
+        seek_inner(state, requested, PositionChange::Step)
+    });
+}
+
+pub fn step_frames(state: &SharedPlayerState, delta: i32) {
+    let snapshot = snapshot(state);
+    let frame = frame_index(snapshot.position, snapshot.frame_rate).unwrap_or(0);
+    let target = frame.saturating_add(i64::from(delta)).max(0);
+    if let Some(position) = time_from_signed_frame(target, snapshot.frame_rate) {
+        seek_step(state, position);
+    }
 }
 
 /// Interaction quality hint; seeking itself remains the source of position events.
@@ -352,7 +370,11 @@ fn snapshot_inner(state: &PlayerState) -> Snapshot {
     }
 }
 
-fn seek_inner(state: &mut PlayerState, requested: Time) -> Option<PlayerEvent> {
+fn seek_inner(
+    state: &mut PlayerState,
+    requested: Time,
+    change: PositionChange,
+) -> Option<PlayerEvent> {
     let position = requested
         .max(Time::ZERO)
         .snapped(frame_step(state.frame_rate));
@@ -368,7 +390,7 @@ fn seek_inner(state: &mut PlayerState, requested: Time) -> Option<PlayerEvent> {
         position.as_label()
     );
     Some(PlayerEvent::State(StateChange {
-        position: Some(PositionChange::Seek),
+        position: Some(change),
         ..StateChange::default()
     }))
 }

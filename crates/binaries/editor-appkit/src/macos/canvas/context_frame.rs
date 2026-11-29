@@ -67,7 +67,7 @@ impl CanvasView {
             let Content::Preview(state) = &*content else {
                 return Ok(());
             };
-            state.renderer.capture_image()?
+            state.presenter.capture_image()?
         };
         let Some(image) = image else {
             return Ok(());

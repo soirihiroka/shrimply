@@ -11,12 +11,10 @@ use shrimply_playback_performance as playback_performance;
 use shrimply_preview_runtime_cuda::captions::CaptionAppearance;
 use shrimply_preview_runtime_cuda::preferences::store as preferences_store;
 use shrimply_preview_runtime_cuda::renderer::{Appearance, VideoRenderer};
-use shrimply_preview_runtime_cuda::{PreviewMedia, StepDirection, rendered_frame_rate_label};
+use shrimply_preview_runtime_cuda::{PreviewMedia, rendered_frame_rate_label};
 use shrimply_project_document::project::{Project, Time};
 use shrimply_surface_gl_skia::GlAudioMeter;
-use shrimply_visual_cuda::compositor::{
-    CompositeAccuracy, VideoCommand, VideoCommandSender, VideoEvent,
-};
+use shrimply_visual_cuda::compositor::VideoEvent;
 use shrimply_visual_cuda::gpu::CompositedVideoFrame;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -544,14 +542,6 @@ pub extern "C" fn shrimply_qt_render_audio_meter(
             "audio meter",
         )
     })
-}
-
-pub fn mark_preview_step(delta: i32) {
-    SURFACES.with_borrow(|surfaces| {
-        if let Some(surfaces) = surfaces.as_ref() {
-            surfaces.preview.mark_step(delta);
-        }
-    });
 }
 
 pub fn preview_frame_rate_label() -> String {

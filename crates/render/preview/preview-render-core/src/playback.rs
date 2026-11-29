@@ -9,6 +9,8 @@ use crate::{
 use shrimply_editor_state::player_state::{self, SharedPlayerState};
 use shrimply_playback_performance as playback_performance;
 use shrimply_preferences_core as preferences_store;
+use shrimply_preview_interaction_skia::surface::Surface;
+use shrimply_preview_provider_skia::{PreviewRefresh, PreviewResponse};
 use shrimply_project_document::project::{Project, Time};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::{
@@ -22,18 +24,39 @@ use shrimply_preview_provider_skia::accuracy::{FINAL_PREVIEW_DELAY, LOCAL_SCRUB_
 const SETTLED_RENDER_RETRY_DELAY: Duration = Duration::from_millis(100);
 type SettledRender = (Instant, u64, Time, CompositeAccuracy);
 
+/// Apply a preview interaction response to player state and interaction
+/// history without holding the caller's surface borrow across player callbacks.
+pub fn apply_interaction_edit(
+    player_state: &SharedPlayerState,
+    response: &PreviewResponse,
+    mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
+) -> bool {
+    let mut committed = false;
+    with_surface(&mut |surface| committed = surface.take_committed());
+    if response.edit.refresh != PreviewRefresh::NONE {
+        player_state::refresh_project(
+            player_state,
+            player_state::ProjectChange {
+                video: response.edit.refresh.contains(PreviewRefresh::PREVIEW),
+                live_preview: response.edit.is_live(),
+                inspector: response.edit.refresh.contains(PreviewRefresh::INSPECTOR),
+                ..Default::default()
+            },
+        );
+    }
+    if response.edit.commits() {
+        let revision = player_state::snapshot(player_state).revision;
+        with_surface(&mut |surface| surface.project_committed(revision));
+    }
+    committed
+}
+
 pub struct PreviewMediaUpdate<F> {
     pub visual: Option<VideoEvent<F>>,
     pub render_loading: Option<bool>,
     pub render_elapsed: Option<Duration>,
     pub running: bool,
     pub errors: Vec<String>,
-}
-
-#[derive(Clone, Copy)]
-pub enum StepDirection {
-    Backward,
-    Forward,
 }
 
 pub struct PreviewMedia<F> {
@@ -47,7 +70,6 @@ struct State<F> {
     player_state: SharedPlayerState,
     expected_revision: Cell<u64>,
     latest_revision: Cell<u64>,
-    step_direction: Rc<Cell<Option<StepDirection>>>,
     settled: RefCell<Option<SettledRender>>,
     retry: RefCell<Option<(Instant, Time)>>,
     generation: Cell<u64>,
@@ -104,7 +126,6 @@ impl<F: 'static> PreviewMedia<F> {
                 player_state: player_state.clone(),
                 expected_revision: Cell::new(snapshot.revision),
                 latest_revision: Cell::new(snapshot.revision),
-                step_direction: Rc::new(Cell::new(None)),
                 settled: RefCell::new(None),
                 retry: RefCell::new(None),
                 generation: Cell::new(0),
@@ -155,15 +176,108 @@ impl<F: 'static> PreviewMedia<F> {
         self.inner.video_tx.clone()
     }
 
-    pub fn step_direction(&self) -> Rc<Cell<Option<StepDirection>>> {
-        self.inner.step_direction.clone()
+    pub fn accepts_revision(&self, revision: u64) -> bool {
+        revision >= self.inner.expected_revision.get()
     }
 
-    pub fn mark_step(&self, direction: StepDirection) {
-        self.inner.step_direction.set(Some(direction));
+    pub fn sync_exclusion(&self, exclusion: Option<Option<uuid::Uuid>>) {
+        if let Some(exclusion) = exclusion {
+            send(
+                &self.inner.video_tx,
+                VideoCommand::SetPreviewExclusion(exclusion),
+            );
+            self.request_current_frame();
+        }
     }
 
-    pub fn poll(&self) -> PreviewMediaUpdate<F> {
+    /// Apply a preview interaction response and dispatch any ready live base
+    /// request directly, without holding the caller's surface borrow across
+    /// synchronous player-state notifications.
+    pub fn apply_interaction(
+        &self,
+        response: &PreviewResponse,
+        mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
+    ) -> bool {
+        let mut exclusion = None;
+        with_surface(&mut |surface| exclusion = surface.exclusion_update());
+        if let Some(exclusion) = exclusion {
+            send(
+                &self.inner.video_tx,
+                VideoCommand::SetPreviewExclusion(exclusion),
+            );
+        }
+        let committed = apply_interaction_edit(&self.inner.player_state, response, |apply| {
+            with_surface(apply);
+        });
+        let live_render = self.flush_live_base(with_surface);
+        if exclusion.is_some()
+            && !live_render
+            && !response.edit.refresh.contains(PreviewRefresh::PREVIEW)
+        {
+            self.request_current_frame();
+        }
+        committed
+    }
+
+    fn flush_live_base(&self, mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface))) -> bool {
+        if !self.inner.visible.get() {
+            return false;
+        }
+        let mut requested = false;
+        with_surface(&mut |surface| requested = surface.take_live_base_request());
+        if !requested {
+            return false;
+        }
+        player_state::refresh_project(
+            &self.inner.player_state,
+            player_state::ProjectChange {
+                video: true,
+                live_preview: true,
+                ..Default::default()
+            },
+        );
+        let revision = player_state::snapshot(&self.inner.player_state).revision;
+        with_surface(&mut |surface| surface.live_base_requested(revision));
+        true
+    }
+
+    /// Poll completed preview frames, notify the interaction surface, and
+    /// immediately dispatch the next queued live edit if one is waiting.
+    pub fn poll_with_surface(
+        &self,
+        mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
+    ) -> PreviewMediaUpdate<F> {
+        let mut update = self.poll();
+        if let Some(event) = &update.visual {
+            let mut accepted = false;
+            with_surface(&mut |surface| {
+                accepted = match event {
+                    VideoEvent::Frame {
+                        audio_analysis,
+                        position,
+                        revision,
+                        excluded_item_id,
+                        ..
+                    }
+                    | VideoEvent::Clear {
+                        audio_analysis,
+                        position,
+                        revision,
+                        excluded_item_id,
+                        ..
+                    } => surface.presented(*revision, *position, *excluded_item_id, audio_analysis),
+                    _ => false,
+                };
+            });
+            if !accepted {
+                update.visual = None;
+            }
+        }
+        self.flush_live_base(with_surface);
+        update
+    }
+
+    fn poll(&self) -> PreviewMediaUpdate<F> {
         self.poll_deferred_renders();
         let mut update = PreviewMediaUpdate {
             visual: None,
@@ -218,7 +332,7 @@ impl<F: 'static> PreviewMedia<F> {
                     }
                     update.render_loading = Some(!settled);
                     update.render_elapsed = Some(render_elapsed);
-                    if revision >= self.inner.expected_revision.get() {
+                    if self.accepts_revision(revision) {
                         update.visual = Some(event);
                     } else {
                         shrimply_profiling::increment("Preview / Stale project frames discarded");
@@ -240,7 +354,7 @@ impl<F: 'static> PreviewMedia<F> {
                     self.inner.retry.borrow_mut().take();
                     update.render_loading = Some(false);
                     update.render_elapsed = Some(render_elapsed);
-                    if revision >= self.inner.expected_revision.get() {
+                    if self.accepts_revision(revision) {
                         update.visual = Some(event);
                     }
                 }
@@ -274,7 +388,11 @@ impl<F: 'static> PreviewMedia<F> {
         }
         self.inner.settled.borrow_mut().take();
         self.inner.retry.borrow_mut().take();
-        if visible && !self.inner.stopped.get() {
+        self.request_current_frame();
+    }
+
+    fn request_current_frame(&self) {
+        if self.inner.visible.get() && !self.inner.stopped.get() {
             send(
                 &self.inner.video_tx,
                 VideoCommand::Render {
@@ -367,11 +485,13 @@ impl<F: 'static> PreviewMedia<F> {
                 let snapshot = player_state::snapshot(&media.inner.player_state);
                 let position_changed = last_position.get() != snapshot.position;
                 let playing_changed = last_playing.get() != snapshot.playing;
-                let step = if position_changed && !snapshot.playing {
-                    media.inner.step_direction.replace(None)
-                } else {
-                    None
-                };
+                let step = matches!(
+                    event,
+                    player_state::PlayerEvent::State(player_state::StateChange {
+                        position: Some(player_state::PositionChange::Step),
+                        ..
+                    })
+                );
                 let project_change = match event {
                     player_state::PlayerEvent::Project(change) => Some(change),
                     player_state::PlayerEvent::State(_) | player_state::PlayerEvent::Presence => {
@@ -445,7 +565,7 @@ impl<F: 'static> PreviewMedia<F> {
                         CompositeAccuracy::TIME_ACCURATE
                     } else if project_change.is_some_and(|change| change.video) {
                         CompositeAccuracy::BEST_EFFORT
-                    } else if position_changed && step.is_none() {
+                    } else if position_changed && !step {
                         if local_scrub {
                             CompositeAccuracy::LOCAL_TIME_ACCURATE
                         } else {

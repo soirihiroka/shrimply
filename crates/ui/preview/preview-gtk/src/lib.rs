@@ -11,7 +11,7 @@ mod paint_toolbar;
 mod preview_surface;
 mod transport;
 use shrimply_preview_render_core::playback::toolbar::{self as preview_toolbar, ContextAction};
-use shrimply_preview_runtime_cuda::{PreviewMedia, StepDirection};
+use shrimply_preview_runtime_cuda::PreviewMedia;
 pub use shrimply_preview_runtime_cuda::{
     playback_speed_label, playback_time_label, rendered_frame_rate_label,
 };
@@ -102,14 +102,13 @@ fn player(
         preferences.clone(),
         shrimply_visual_cuda::compositor::spawn_worker_with_resources_and_observer,
     );
-    let video_tx = media.sender();
     let video_surface = PreviewController::new(
         project.clone(),
         player_state.clone(),
         selection_state.clone(),
         preview_focus,
         preferences.clone(),
-        video_tx.clone(),
+        media.clone(),
     );
 
     let duration = initial_project.duration();
@@ -329,10 +328,7 @@ fn player(
         },
         project.clone(),
         player_state.clone(),
-        media.clone(),
     );
-
-    let step_direction = media.step_direction();
 
     let caption_surface = video_surface.clone();
     player_state::connect_named(&player_state, "video player caption render", move |event| {
@@ -374,18 +370,8 @@ fn player(
         player_state::toggle_playing(&play_state);
     });
 
-    attach_step_button(
-        &step_back_button,
-        player_state.clone(),
-        step_direction.clone(),
-        StepDirection::Backward,
-    );
-    attach_step_button(
-        &step_forward_button,
-        player_state.clone(),
-        step_direction.clone(),
-        StepDirection::Forward,
-    );
+    attach_step_button(&step_back_button, player_state.clone(), -1);
+    attach_step_button(&step_forward_button, player_state.clone(), 1);
     fullscreen::attach(
         fullscreen::Widgets {
             layout: layout.clone(),
@@ -423,7 +409,6 @@ fn attach_frame_pump(
     widgets: PreviewFramePumpWidgets,
     project: Rc<RefCell<Project>>,
     player_state: SharedPlayerState,
-    media: PreviewMedia,
 ) {
     let PreviewFramePumpWidgets {
         preview_area,
@@ -438,7 +423,7 @@ fn attach_frame_pump(
     let loading = LoadingIndicator::default();
     preview_area.add_tick_callback(move |_, _| {
         playbar_seek.flush(&player_state);
-        let update = media.poll();
+        let update = video_surface.poll_media();
         if !update.running {
             return glib::ControlFlow::Break;
         }
@@ -455,40 +440,22 @@ fn attach_frame_pump(
             match event {
                 VideoEvent::Frame {
                     frame,
-                    audio_analysis,
                     position,
                     revision,
-                    excluded_item_id,
                     settled,
-                    render_elapsed: _,
-                    render_generation: _,
+                    ..
                 } => {
                     displayed_position.set(Some(position));
-                    video_surface.set_frame(
-                        frame,
-                        audio_analysis,
-                        position,
-                        revision,
-                        excluded_item_id,
-                        settled,
-                    );
+                    video_surface.set_frame(frame, position, revision, settled);
                 }
-                VideoEvent::Clear {
-                    audio_analysis,
-                    position,
-                    revision,
-                    excluded_item_id,
-                    render_elapsed: _,
-                    render_generation: _,
-                } => {
+                VideoEvent::Clear { position, .. } => {
                     displayed_position.set(Some(position));
-                    video_surface.clear_frame(audio_analysis, revision, excluded_item_id);
+                    video_surface.clear_frame();
                 }
                 VideoEvent::Loading { .. } | VideoEvent::Manim(_) | VideoEvent::Error(_) => {
                     unreachable!()
                 }
             }
-            video_surface.schedule_live_base(&player_state);
         }
 
         let frame_step = project.borrow().frame_step();
@@ -743,34 +710,29 @@ fn update_controls(
     playbar_seek.sync(progress_scale, snapshot);
 }
 
-fn attach_step_button(
-    button: &gtk::Button,
-    player_state: SharedPlayerState,
-    step_direction: Rc<Cell<Option<StepDirection>>>,
-    direction: StepDirection,
-) {
+fn attach_step_button(button: &gtk::Button, player_state: SharedPlayerState, delta: i32) {
     let press_generation = Rc::new(Cell::new(0u64));
     let click = gtk::GestureClick::new();
     click.set_button(1);
     click.set_propagation_phase(gtk::PropagationPhase::Capture);
 
     let pressed_state = player_state.clone();
-    let pressed_step_direction = step_direction.clone();
     let pressed_generation = press_generation.clone();
     click.connect_pressed(move |_, _, _, _| {
         let generation = pressed_generation.get().wrapping_add(1);
         pressed_generation.set(generation);
-        step_by_frame(&pressed_state, &pressed_step_direction, direction);
+        player_state::set_playing(&pressed_state, false);
+        player_state::step_frames(&pressed_state, delta);
 
         let repeat_state = pressed_state.clone();
-        let repeat_step_direction = pressed_step_direction.clone();
         let repeat_generation = pressed_generation.clone();
         glib::timeout_add_local(STEP_REPEAT_TICK, move || {
             if repeat_generation.get() != generation {
                 return glib::ControlFlow::Break;
             }
 
-            step_by_frame(&repeat_state, &repeat_step_direction, direction);
+            player_state::set_playing(&repeat_state, false);
+            player_state::step_frames(&repeat_state, delta);
             glib::ControlFlow::Continue
         });
     });
@@ -786,28 +748,4 @@ fn attach_step_button(
     });
 
     button.add_controller(click);
-}
-
-fn step_by_frame(
-    player_state: &SharedPlayerState,
-    step_direction: &Rc<Cell<Option<StepDirection>>>,
-    direction: StepDirection,
-) {
-    player_state::set_playing(player_state, false);
-    let snapshot = player_state::snapshot(player_state);
-    let step = shrimply_math_core::time_from_frame(1, snapshot.frame_rate)
-        .expect("validated project FPS must produce an exact frame step");
-    let position = match direction {
-        StepDirection::Backward => snapshot.position.saturating_sub(step),
-        StepDirection::Forward => snapshot.position.saturating_add(step),
-    };
-    if position != snapshot.position {
-        step_direction.set(Some(direction));
-    }
-    player_state::seek_time(player_state, position);
-    tracing::debug!(
-        "Exact frame step to {} from {}",
-        position.as_label(),
-        snapshot.position.as_label()
-    );
 }

@@ -975,16 +975,16 @@ impl CanvasView {
             }
         }
         self.ivars().pointer_active.set(pointer_active);
-        if self.window().is_none()
-            || self.isHiddenOrHasHiddenAncestor()
-            || size.width <= 0.0
-            || size.height <= 0.0
-        {
-            return Ok(());
+        let visible = self.window().is_some()
+            && !self.isHiddenOrHasHiddenAncestor()
+            && size.width > 0.0
+            && size.height > 0.0;
+        if let Some(media) = self.preview_media() {
+            media.set_visible(visible);
         }
         self.poll_preview()?;
-        if self.refresh_live_preview() {
-            self.poll_preview()?;
+        if !visible {
+            return Ok(());
         }
         {
             let _timing =
@@ -1130,7 +1130,7 @@ impl CanvasView {
                             let _timing = shrimply_process_reporting::diagnostics::timing(
                                 "Preview paint / image and mipmaps",
                             );
-                            result = preview.renderer.draw(canvas, sampling);
+                            result = preview.presenter.draw(canvas, sampling);
                         }
                         canvas.restore();
                         let focused_video =

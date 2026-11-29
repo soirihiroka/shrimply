@@ -533,13 +533,7 @@ impl qobject::EditorBackend {
         let Some(session) = self.session.as_deref() else {
             return;
         };
-        let snapshot = player_state::snapshot(&session.player_state);
-        let current = frame_index(snapshot.position, snapshot.frame_rate).unwrap_or(0);
-        let target = current.saturating_add(i64::from(delta)).max(0);
-        if let Some(position) = time_from_signed_frame(target, snapshot.frame_rate) {
-            shrimply_preview_qt::mark_preview_step(delta);
-            player_state::seek_time(&session.player_state, position);
-        }
+        player_state::step_frames(&session.player_state, delta);
     }
 
     pub fn seek_frame(self: Pin<&mut Self>, frame: i64) {

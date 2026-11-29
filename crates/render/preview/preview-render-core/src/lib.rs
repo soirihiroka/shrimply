@@ -19,7 +19,6 @@ pub use shrimply_video_recording::live_preview::{LivePreviewFrame, LivePreviewPi
 
 use shrimply_math_core::Time;
 pub use shrimply_preview_provider_skia::accuracy::CompositeAccuracy;
-use shrimply_preview_provider_skia::accuracy::{FINAL_PREVIEW_DELAY, LOCAL_SCRUB_WINDOW_SECONDS};
 use shrimply_project_document::project::{
     ItemAddress, Project, TrackAddress, VideoItemContent, video_source_time_at,
 };
@@ -28,7 +27,6 @@ use shrimply_project_evaluation::{
 };
 use shrimply_render_core::{LayerKind, Nv12LayerParams, TextureAddressMode};
 use skia_safe::Image;
-use std::time::Instant;
 
 pub struct Layer {
     pub parameters: Nv12LayerParams,
@@ -161,11 +159,6 @@ pub struct Scene {
     media: media::Media,
     /// Evaluation and vector drawing share one engine and compiled-expression lifetime.
     pub expressions: TransformExpressionCache,
-    previous_time: Option<Time>,
-    playing: bool,
-    scrubbing: bool,
-    moved_at: Option<Instant>,
-    accuracy: CompositeAccuracy,
     requested_accuracy: CompositeAccuracy,
     prepared: Option<(Time, u64, CompositeAccuracy, Option<u64>)>,
     excluded_item_id: Option<uuid::Uuid>,
@@ -201,7 +194,6 @@ pub struct Scene {
     stabilization_pending: bool,
     live_recording_enabled: bool,
     live_recording_generation: u64,
-    auto_settle: bool,
 }
 
 pub fn active_live_recording(
@@ -249,9 +241,6 @@ impl Scene {
         if let Some(wake) = &self.source_waker {
             shrimply_video_recording::live_preview::register_waker(std::sync::Arc::downgrade(wake));
         }
-    }
-    pub fn enable_auto_settle(&mut self) {
-        self.auto_settle = true;
     }
     pub fn take_sanim_errors(&mut self) -> Vec<String> {
         std::mem::take(&mut self.sanim_errors)
@@ -312,15 +301,6 @@ impl Scene {
             || (self.live_recording_active()
                 && self.live_recording_generation
                     != shrimply_video_recording::live_preview::generation())
-            || (self.auto_settle
-                && self.scrubbing
-                && self.requested_accuracy != CompositeAccuracy::FULLY_ACCURATE)
-    }
-
-    pub fn set_interaction(&mut self, accuracy: CompositeAccuracy) {
-        self.playing = accuracy.continuous_playback();
-        self.scrubbing = !accuracy.content_accurate() && !self.playing;
-        self.requested_accuracy = accuracy;
     }
 
     /// Request another frame without discarding decoder or source caches.
@@ -337,7 +317,6 @@ impl Scene {
             self.sampled_audio.clear();
         }
         self.morphs.clear();
-        self.moved_at = Some(Instant::now());
         self.request_frame();
     }
 
@@ -345,9 +324,7 @@ impl Scene {
         self.media.invalidate();
         self.paint_caches.clear();
         self.expressions = TransformExpressionCache::default();
-        self.previous_time = None;
         self.request_project_frame(true);
-        self.moved_at = None;
         self.manim_loading = false;
         self.sanim_loading = false;
         self.manim_pending = false;
@@ -360,7 +337,12 @@ impl Scene {
         self.stabilization_pending = false;
     }
 
-    pub fn prepare(&mut self, project: &Project, time: Time) -> Result<Option<FramePlan>, String> {
+    pub fn prepare(
+        &mut self,
+        project: &Project,
+        time: Time,
+        accuracy: CompositeAccuracy,
+    ) -> Result<Option<FramePlan>, String> {
         self.paint_caches.retain(|item_id, _| {
             project
                 .video_item_by_id(*item_id)
@@ -393,41 +375,6 @@ impl Scene {
                 .video_item_by_id(*item_id)
                 .is_some_and(|item| state.matches(item))
         });
-        let now = Instant::now();
-        if self.previous_time != Some(time) {
-            let local = self.previous_time.is_some_and(|previous| {
-                time.abs_diff(previous) <= Time::from_seconds(LOCAL_SCRUB_WINDOW_SECONDS)
-            });
-            self.accuracy = if local {
-                CompositeAccuracy::LOCAL_TIME_ACCURATE
-            } else {
-                CompositeAccuracy::BEST_EFFORT
-            };
-            self.moved_at = Some(now);
-        }
-        let settled = self
-            .moved_at
-            .is_none_or(|moved| now.duration_since(moved) >= FINAL_PREVIEW_DELAY);
-        let accuracy = if self.playing {
-            self.requested_accuracy
-        } else if !self.scrubbing {
-            if self.requested_accuracy.content_accurate() {
-                self.requested_accuracy
-            } else {
-                CompositeAccuracy::FULLY_ACCURATE
-            }
-        } else if self.auto_settle {
-            if settled {
-                CompositeAccuracy::FULLY_ACCURATE
-            } else if self.requested_accuracy.time_accurate() {
-                self.requested_accuracy
-            } else {
-                self.accuracy
-            }
-        } else {
-            self.requested_accuracy
-        };
-        self.previous_time = Some(time);
         self.requested_accuracy = accuracy;
         let audio = self
             .audio_sampler

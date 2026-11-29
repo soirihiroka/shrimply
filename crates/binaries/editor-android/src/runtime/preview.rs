@@ -280,7 +280,6 @@ impl Runtime {
             }
         };
         let changed = self.apply_preview_response(output.response)?;
-        self.schedule_preview_base()?;
         if let Some(redo) = output.history {
             self.request(&json!({"op":if redo {"redo"} else {"undo"}}))?;
             return Ok((true, true));
@@ -290,22 +289,19 @@ impl Runtime {
 
     fn apply_preview_response(&mut self, response: PreviewResponse) -> Result<bool, String> {
         use shrimply_preview_interaction_skia::surface::PreviewRefresh;
-        let committed = self.preview_interaction.take_committed();
-        if response.edit.refresh != PreviewRefresh::NONE {
-            player::refresh_project(
+        #[cfg(target_os = "android")]
+        let committed = self.media.clone().map(|media| {
+            media.apply_interaction(&response, |apply| apply(&mut self.preview_interaction))
+        });
+        #[cfg(not(target_os = "android"))]
+        let committed = None;
+        let committed = committed.unwrap_or_else(|| {
+            shrimply_preview_render_core::playback::apply_interaction_edit(
                 &self.player,
-                player::ProjectChange {
-                    video: response.edit.refresh.contains(PreviewRefresh::PREVIEW),
-                    live_preview: response.edit.is_live(),
-                    inspector: response.edit.refresh.contains(PreviewRefresh::INSPECTOR),
-                    ..Default::default()
-                },
-            );
-        }
-        if response.edit.commits() {
-            self.preview_interaction
-                .project_committed(player::snapshot(&self.player).revision);
-        }
+                &response,
+                |apply| apply(&mut self.preview_interaction),
+            )
+        });
         if committed {
             self.inspector_stamp = None;
             if response.edit.refresh == PreviewRefresh::NONE {
@@ -315,65 +311,16 @@ impl Runtime {
         Ok(committed)
     }
 
-    fn schedule_preview_base(&mut self) -> Result<(), String> {
-        #[cfg(target_os = "android")]
-        if let Some(media) = &self.media {
-            use shrimply_preview_render_core::{CompositeAccuracy, worker::VideoCommand};
-            if let Some(exclusion) = self.preview_interaction.exclusion_update() {
-                let sender = media.sender();
-                sender
-                    .send(VideoCommand::SetPreviewExclusion(exclusion))
-                    .map_err(|error| error.to_string())?;
-                sender
-                    .send(VideoCommand::Render {
-                        position: player::current_time(&self.player),
-                        accuracy: CompositeAccuracy::FULLY_ACCURATE,
-                    })
-                    .map_err(|error| error.to_string())?;
-            }
-            if self.preview_interaction.take_live_base_request() {
-                player::refresh_project(
-                    &self.player,
-                    player::ProjectChange {
-                        video: true,
-                        live_preview: true,
-                        ..Default::default()
-                    },
-                );
-                self.preview_interaction
-                    .live_base_requested(player::snapshot(&self.player).revision);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn preview_presented<F>(
+    #[cfg(target_os = "android")]
+    pub fn poll_preview_media(
         &mut self,
-        event: &shrimply_preview_render_core::worker::VideoEvent<F>,
-    ) -> bool {
-        use shrimply_preview_render_core::worker::VideoEvent;
-        match event {
-            VideoEvent::Frame {
-                revision,
-                position,
-                excluded_item_id,
-                audio_analysis,
-                ..
-            }
-            | VideoEvent::Clear {
-                revision,
-                position,
-                excluded_item_id,
-                audio_analysis,
-                ..
-            } => self.preview_interaction.presented(
-                *revision,
-                *position,
-                *excluded_item_id,
-                audio_analysis,
-            ),
-            _ => false,
-        }
+    ) -> Option<
+        shrimply_preview_render_core::playback::PreviewMediaUpdate<
+            shrimply_preview_render_vulkan::worker::Frame,
+        >,
+    > {
+        let media = self.media.clone()?;
+        Some(media.poll_with_surface(|apply| apply(&mut self.preview_interaction)))
     }
 
     pub fn preview_position(&self) -> shrimply_math_core::Time {
@@ -394,9 +341,7 @@ impl Runtime {
             return Ok(false);
         };
         let response = self.preview_interaction.cancel(&mut project.borrow_mut());
-        let changed = self.apply_preview_response(response)?;
-        self.schedule_preview_base()?;
-        Ok(changed)
+        self.apply_preview_response(response)
     }
 }
 

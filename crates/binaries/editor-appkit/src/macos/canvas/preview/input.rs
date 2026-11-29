@@ -3,7 +3,7 @@ use shrimply_editor_state::{player_state, preferences, preview_focus};
 use shrimply_preview_interaction_skia::surface::{Clock, Configuration};
 use shrimply_preview_provider_skia::{
     Cursor, CursorUpdate, Key, KeyState, KeyboardEvent, Modifiers, PointerButton, PointerEvent,
-    PointerInput, PointerSample, PointerTool, PreviewRefresh, PreviewResponse,
+    PointerInput, PointerSample, PointerTool, PreviewResponse,
 };
 use shrimply_timeline_skia::selection_state;
 
@@ -66,17 +66,9 @@ impl CanvasView {
             if had_provider != state.surface.provider().is_some() || invalidated {
                 self.ivars().surface_dirty.set(true);
             }
-            if let Some(exclusion) = state.surface.exclusion_update() {
-                state.renderer.set_exclusion(exclusion);
-            }
             response
         };
-        if response.redraw
-            || response.cursor != CursorUpdate::Keep
-            || response.edit.refresh != PreviewRefresh::NONE
-        {
-            self.apply_preview_response(response)?;
-        }
+        self.apply_preview_response(response);
         Ok(())
     }
 
@@ -119,15 +111,12 @@ impl CanvasView {
                     configuration,
                     event,
                 )?;
-                if let Some(exclusion) = state.surface.exclusion_update() {
-                    state.renderer.set_exclusion(exclusion);
-                }
                 if response.redraw && state.surface.navigation_active() {
                     state.caption_split_hover = None;
                 }
                 response
             };
-            self.apply_preview_response(response)?;
+            self.apply_preview_response(response);
             Ok(response.handled)
         });
         match result {
@@ -197,14 +186,9 @@ impl CanvasView {
                     return true;
                 }
             };
-            if let Some(exclusion) = preview.surface.exclusion_update() {
-                preview.renderer.set_exclusion(exclusion);
-            }
             response
         };
-        if let Err(error) = self.apply_preview_response(response) {
-            self.show_error(&error);
-        }
+        self.apply_preview_response(response);
         response.handled
     }
 
@@ -273,64 +257,18 @@ impl CanvasView {
         }
     }
 
-    pub(in crate::macos::canvas) fn apply_preview_response(
-        &self,
-        response: PreviewResponse,
-    ) -> Result<(), String> {
+    pub(in crate::macos::canvas) fn apply_preview_response(&self, response: PreviewResponse) {
         if response.redraw {
             self.ivars().surface_dirty.set(true);
         }
         self.set_preview_cursor(response.cursor);
-        let session = &self.ivars().session;
-        if let Content::Preview(state) = &mut *self.ivars().content.borrow_mut() {
-            let _ = state.surface.take_committed();
+        if let Some(media) = self.preview_media() {
+            let _ = media.apply_interaction(&response, |apply| {
+                if let Content::Preview(state) = &mut *self.ivars().content.borrow_mut() {
+                    apply(&mut state.surface);
+                }
+            });
         }
-        if response.edit.refresh != PreviewRefresh::NONE {
-            player_state::refresh_project(
-                &session.player_state,
-                player_state::ProjectChange {
-                    video: response.edit.refresh.contains(PreviewRefresh::PREVIEW),
-                    live_preview: response.edit.is_live(),
-                    inspector: response.edit.refresh.contains(PreviewRefresh::INSPECTOR),
-                    ..Default::default()
-                },
-            );
-        }
-        if response.edit.commits()
-            && let Content::Preview(state) = &mut *self.ivars().content.borrow_mut()
-        {
-            state
-                .surface
-                .project_committed(player_state::snapshot(&session.player_state).revision);
-        }
-        if self.refresh_live_preview() {
-            self.poll_preview()?;
-        }
-        Ok(())
-    }
-
-    pub(in crate::macos::canvas) fn refresh_live_preview(&self) -> bool {
-        let requested = match &mut *self.ivars().content.borrow_mut() {
-            Content::Preview(state) => state.surface.take_live_base_request(),
-            _ => false,
-        };
-        if requested {
-            let player = &self.ivars().session.player_state;
-            player_state::refresh_project(
-                player,
-                player_state::ProjectChange {
-                    video: true,
-                    live_preview: true,
-                    ..Default::default()
-                },
-            );
-            if let Content::Preview(state) = &mut *self.ivars().content.borrow_mut() {
-                state
-                    .surface
-                    .live_base_requested(player_state::snapshot(player).revision);
-            }
-        }
-        requested
     }
 
     pub(super) fn set_preview_cursor(&self, update: CursorUpdate) {

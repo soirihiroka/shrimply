@@ -1,31 +1,6 @@
 use super::*;
 
-pub(super) fn schedule_live_base(
-    player_state: &SharedPlayerState,
-    state: &Rc<RefCell<VideoSurfaceState>>,
-) {
-    if !state.borrow_mut().surface.take_live_base_request() {
-        return;
-    }
-    player_state::refresh_project(
-        player_state,
-        player_state::ProjectChange {
-            video: true,
-            live_preview: true,
-            ..Default::default()
-        },
-    );
-    state
-        .borrow_mut()
-        .surface
-        .live_base_requested(player_state::snapshot(player_state).revision);
-}
-
-pub(super) fn attach_frame_scheduler(
-    area: &gtk::GLArea,
-    player_state: SharedPlayerState,
-    state: Rc<RefCell<VideoSurfaceState>>,
-) {
+pub(super) fn attach_frame_scheduler(area: &gtk::GLArea, state: Rc<RefCell<VideoSurfaceState>>) {
     area.add_tick_callback(move |area, _| {
         let (frame_pending, context_point) = {
             let mut state = state.borrow_mut();
@@ -41,7 +16,6 @@ pub(super) fn attach_frame_scheduler(
             )
             .expect("preview context menu is installed");
         }
-        schedule_live_base(&player_state, &state);
         if frame_pending {
             area.queue_render();
         }
@@ -51,7 +25,6 @@ pub(super) fn attach_frame_scheduler(
 
 pub(super) fn apply_response(
     area: &gtk::GLArea,
-    player_state: &SharedPlayerState,
     state: &Rc<RefCell<VideoSurfaceState>>,
     response: PreviewResponse,
 ) {
@@ -60,25 +33,8 @@ pub(super) fn apply_response(
         CursorUpdate::Set(value) => area.set_cursor_from_name(Some(cursor_name(value))),
         CursorUpdate::Clear => area.set_cursor_from_name(None),
     }
-    let _ = state.borrow_mut().surface.take_committed();
-    if response.edit.refresh != PreviewRefresh::NONE {
-        player_state::refresh_project(
-            player_state,
-            player_state::ProjectChange {
-                video: response.edit.refresh.contains(PreviewRefresh::PREVIEW),
-                live_preview: response.edit.is_live(),
-                inspector: response.edit.refresh.contains(PreviewRefresh::INSPECTOR),
-                ..Default::default()
-            },
-        );
-    }
-    if response.edit.commits() {
-        state
-            .borrow_mut()
-            .surface
-            .project_committed(player_state::snapshot(player_state).revision);
-    }
-    schedule_live_base(player_state, state);
+    let media = state.borrow().media.clone();
+    let _ = media.apply_interaction(&response, |apply| apply(&mut state.borrow_mut().surface));
     if response.redraw {
         area.queue_render();
     }

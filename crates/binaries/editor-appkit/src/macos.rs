@@ -555,16 +555,7 @@ impl Editor {
     fn step(&self, forward: bool) {
         let session = self.ivars().session.get().expect("project loaded");
         player_state::set_playing(&session.player_state, false);
-        let time = player_state::current_time(&session.player_state);
-        let step = session.project.borrow().frame_step();
-        player_state::seek_time(
-            &session.player_state,
-            if forward {
-                time.saturating_add(step)
-            } else {
-                time.saturating_sub(step)
-            },
-        );
+        player_state::step_frames(&session.player_state, if forward { 1 } else { -1 });
     }
 
     fn update_editor_layout(

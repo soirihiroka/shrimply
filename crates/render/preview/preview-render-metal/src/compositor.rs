@@ -1,7 +1,7 @@
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::MTLTexture;
 use shrimply_math_core::Time;
-use shrimply_preview_render_core::{FramePlan, Scene, Source};
+use shrimply_preview_render_core::{CompositeAccuracy, FramePlan, Scene, Source};
 use shrimply_project_document::project::Project;
 use skia_safe::Image;
 use std::collections::{HashMap, HashSet};
@@ -40,9 +40,8 @@ pub fn render_png_cancelable(
     })
 }
 
-struct Pending {
+pub(super) struct Pending {
     request_id: u64,
-    started: std::time::Instant,
     time: Time,
     accuracy: shrimply_preview_render_core::CompositeAccuracy,
     loading: bool,
@@ -53,6 +52,45 @@ struct Pending {
     height: u32,
     revision: u64,
     effect_submissions: Vec<shrimply_render_metal::Submission>,
+}
+
+impl Pending {
+    pub(super) fn completed(&self) -> Result<bool, String> {
+        objc2::rc::autoreleasepool(|_| {
+            let effects_ready = self
+                .effect_submissions
+                .iter()
+                .try_fold(true, |ready, submission| {
+                    submission.completed().map(|complete| ready && complete)
+                })?;
+            Ok(effects_ready && self.frame.completed()?)
+        })
+    }
+
+    pub(super) fn loading(&self) -> bool {
+        self.loading
+    }
+
+    pub(super) fn settled(&self) -> bool {
+        self.accuracy.settled(self.loading)
+    }
+
+    pub(super) fn into_frame(
+        self,
+    ) -> (
+        super::Frame,
+        shrimply_preview_render_core::FrameAudioAnalysis,
+    ) {
+        let (buffer, _submission) = self.frame.into_parts();
+        (
+            super::Frame {
+                buffer,
+                texture: self.texture,
+                size: (self.width, self.height),
+            },
+            self.audio_analysis,
+        )
+    }
 }
 
 struct MaterializedMorphEndpoint {
@@ -82,25 +120,15 @@ enum RasterMorphState {
 pub(super) struct Presented {
     pub request_id: u64,
     pub buffer: shrimply_render_metal::Buffer,
-    pub texture: Retained<ProtocolObject<dyn MTLTexture>>,
     pub size: (u32, u32),
     pub time: Time,
-    pub render_elapsed: Duration,
     pub accuracy: shrimply_preview_render_core::CompositeAccuracy,
     pub loading: bool,
-    pub audio_analysis: shrimply_preview_render_core::FrameAudioAnalysis,
 }
-
-// SAFETY: Constructed only after the composite and presentation blit (including
-// mipmap generation) have completed. These resources are immutable from publication on;
-// no command encoder or Skia context crosses threads. Ownership moves through
-// the slots mutex to the UI, which only samples the texture or reads the buffer
-// for explicit capture. This does not make mutable Buffer/MTLTexture generally Send.
-unsafe impl Send for Presented {}
 
 #[derive(Default)]
 pub(super) struct Compositor {
-    scene: Scene,
+    pub(super) scene: Scene,
     manim_updates: Vec<shrimply_manim_state::Update>,
     compute: Option<shrimply_render_metal::Renderer>,
     pending: Option<Pending>,
@@ -169,23 +197,6 @@ impl Compositor {
         }
     }
 
-    pub fn set_exclusion(&mut self, excluded_item_id: Option<uuid::Uuid>) {
-        self.scene.set_exclusion(excluded_item_id);
-    }
-
-    pub fn set_interaction(&mut self, playing: bool, scrubbing: bool, live_preview: bool) {
-        use shrimply_preview_render_core::CompositeAccuracy;
-        self.scene.set_interaction(if playing {
-            CompositeAccuracy::CONTINUOUS_TIME_ACCURATE
-        } else if scrubbing {
-            CompositeAccuracy::BEST_EFFORT
-        } else if live_preview {
-            CompositeAccuracy::TIME_ACCURATE
-        } else {
-            CompositeAccuracy::FULLY_ACCURATE
-        });
-    }
-
     pub fn set_sam2_analysis_target(
         &mut self,
         target: shrimply_visual_core::sam2::analysis::AnalysisTarget,
@@ -209,13 +220,6 @@ impl Compositor {
         self.scene.request_project_frame(audio_changed);
         self.raster_morphs.clear();
         self.queued = None;
-    }
-
-    pub fn frame_requests(&self) -> impl Iterator<Item = u64> + '_ {
-        self.pending
-            .iter()
-            .map(|frame| frame.request_id)
-            .chain(self.queued.iter().map(|(id, _)| *id))
     }
 
     pub fn invalidate(&mut self) {
@@ -245,35 +249,40 @@ impl Compositor {
     pub fn needs_update(&self) -> bool {
         self.pending.is_some() || self.queued.is_some() || self.scene.needs_update()
     }
-    pub fn set_source_waker(&mut self, wake: Option<shrimply_visual_core::generated::SourceWake>) {
-        self.scene.set_source_waker(wake);
+    pub fn poll_deferred(&mut self) -> Result<(), String> {
+        objc2::rc::autoreleasepool(|_| {
+            let mut deferred_submissions = Vec::with_capacity(self.deferred_submissions.len());
+            for submission in std::mem::take(&mut self.deferred_submissions) {
+                if !submission.completed()? {
+                    deferred_submissions.push(submission);
+                }
+            }
+            self.deferred_submissions = deferred_submissions;
+            Ok(())
+        })
     }
-    pub fn enable_live_recording(&mut self) {
-        self.scene.enable_live_recording();
-    }
-    pub fn enable_auto_settle(&mut self) {
-        self.scene.enable_auto_settle();
-    }
-    pub fn take_sanim_errors(&mut self) -> Vec<String> {
-        self.scene.take_sanim_errors()
+
+    pub fn render_preview(
+        &mut self,
+        project: &Project,
+        time: Time,
+        accuracy: shrimply_preview_render_core::CompositeAccuracy,
+    ) -> Result<Option<Pending>, String> {
+        objc2::rc::autoreleasepool(|_| {
+            if let Some(plan) = self.scene.prepare(project, time, accuracy)? {
+                self.queued = Some((0, plan));
+            }
+            let Some((_, plan)) = self.queued.take() else {
+                return Ok(None);
+            };
+            self.render_plan(0, plan)
+        })
     }
 
     pub fn update(&mut self, project: &Project, time: Time, request_id: u64) -> Result<(), String> {
-        let mut deferred_submissions = Vec::with_capacity(self.deferred_submissions.len());
-        for submission in std::mem::take(&mut self.deferred_submissions) {
-            if !submission.completed()? {
-                deferred_submissions.push(submission);
-            }
-        }
-        self.deferred_submissions = deferred_submissions;
+        self.poll_deferred()?;
         if let Some(pending) = self.pending.take() {
-            let effects_ready = pending
-                .effect_submissions
-                .iter()
-                .try_fold(true, |ready, submission| {
-                    submission.completed().map(|complete| ready && complete)
-                })?;
-            if effects_ready && pending.frame.completed()? {
+            if pending.completed()? {
                 if pending.revision == self.revision {
                     if pending.loading {
                         self.sam2_proxy_buffer = None;
@@ -284,12 +293,9 @@ impl Compositor {
                     self.presented = Some(Presented {
                         request_id: pending.request_id,
                         time: pending.time,
-                        render_elapsed: pending.started.elapsed(),
                         accuracy: pending.accuracy,
                         loading: pending.loading,
-                        audio_analysis: pending.audio_analysis,
                         buffer,
-                        texture: pending.texture,
                         size: (pending.width, pending.height),
                     });
                 }
@@ -297,7 +303,10 @@ impl Compositor {
                 self.pending = Some(pending);
             }
         }
-        if let Some(plan) = self.scene.prepare(project, time)? {
+        if let Some(plan) = self
+            .scene
+            .prepare(project, time, CompositeAccuracy::FULLY_ACCURATE)?
+        {
             self.queued = Some((request_id, plan));
         }
         if self.pending.is_some() {
@@ -306,6 +315,13 @@ impl Compositor {
         let Some((request_id, plan)) = self.queued.take() else {
             return Ok(());
         };
+        if let Some(pending) = self.render_plan(request_id, plan)? {
+            self.pending = Some(pending);
+        }
+        Ok(())
+    }
+
+    fn render_plan(&mut self, request_id: u64, plan: FramePlan) -> Result<Option<Pending>, String> {
         if self.compute.is_none() {
             self.compute = Some(shrimply_render_metal::Renderer::new()?);
         }
@@ -313,7 +329,6 @@ impl Compositor {
         self.sources.begin_frame();
         let mut used_manim = HashSet::new();
         self.used_layered_sources.clear();
-        let started = std::time::Instant::now();
         let mut external_masks = ExternalMaskBuffers::new();
         for external in &plan.external_layers {
             let Some(layers) = self.render_layers(
@@ -326,7 +341,7 @@ impl Compositor {
             else {
                 self.deferred_submissions.append(&mut effect_submissions);
                 self.queued = Some((request_id, plan));
-                return Ok(());
+                return Ok(None);
             };
             let (buffer, submission) = self
                 .compute
@@ -349,7 +364,7 @@ impl Compositor {
         let Some(layers) = rendered else {
             self.deferred_submissions.append(&mut effect_submissions);
             self.queued = Some((request_id, plan));
-            return Ok(());
+            return Ok(None);
         };
         effect_submissions.append(&mut self.deferred_submissions);
         self.sources.retain_used();
@@ -375,9 +390,8 @@ impl Compositor {
             .expect("initialized Metal compositor")
             .presentation_texture(&frame, (plan.width, plan.height))?;
         effect_submissions.push(presentation);
-        self.pending = Some(Pending {
+        Ok(Some(Pending {
             request_id,
-            started,
             time: plan.time,
             accuracy: plan.accuracy,
             loading: plan.loading,
@@ -388,8 +402,7 @@ impl Compositor {
             height: plan.height,
             revision: self.revision,
             effect_submissions,
-        });
-        Ok(())
+        }))
     }
     fn render_layers(
         &mut self,

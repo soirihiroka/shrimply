@@ -6,7 +6,7 @@ use shrimply_preview_render_core::playback::toolbar::{self, ContextRequest};
 
 impl CanvasView {
     pub(in crate::macos::canvas) fn open_preview_context_menu(&self, event: &NSEvent) {
-        let enabled = matches!(&*self.ivars().content.borrow(), Content::Preview(state) if state.renderer.presented_frame().is_some());
+        let enabled = matches!(&*self.ivars().content.borrow(), Content::Preview(state) if state.presenter.has_frame());
         self.ivars().menu_choice.set(None);
         let menu = NSMenu::initWithTitle(NSMenu::alloc(self.mtm()), ns_string!("Preview"));
         menu.setAutoenablesItems(false);

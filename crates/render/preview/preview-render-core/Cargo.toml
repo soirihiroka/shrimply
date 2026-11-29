@@ -28,6 +28,7 @@ shrimply-background = { workspace = true }
 uuid.workspace = true
 tracing.workspace = true
 shrimply-preview-provider-skia = { workspace = true }
+shrimply-preview-interaction-skia = { workspace = true }
 shrimply-visual-core = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, default-features = true }
 shrimply-math-geometry = { workspace = true }

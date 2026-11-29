@@ -1,16 +1,19 @@
 use super::*;
 use shrimply_preview_interaction_skia::surface::Surface;
-use shrimply_preview_render_core::ProjectInvalidation;
+use shrimply_preview_render_core::{playback::PreviewMedia, worker::VideoEvent};
 
 pub(super) mod captions;
 mod context_menu;
 mod input;
 
 pub struct State {
-    pub renderer: shrimply_preview_render_metal::Renderer,
+    pub media: PreviewMedia<shrimply_preview_render_metal::Frame>,
+    pub presenter: shrimply_preview_render_metal::Presenter,
+    startup: shrimply_preview_render_metal::Startup,
+    displayed_position: Option<shrimply_math_core::Time>,
+    presented_revision: Option<u64>,
+    render_loading: bool,
     pub surface: Surface,
-    media_update: Rc<Cell<Option<ProjectInvalidation>>>,
-    live_preview: Rc<Cell<bool>>,
     pub guides_visible: bool,
     pub fullscreen: bool,
     pub caption_bottom_inset: f32,
@@ -19,7 +22,6 @@ pub struct State {
     pub loading_spinner: Option<Retained<objc2_app_kit::NSProgressIndicator>>,
     pub frame_rate_label: Option<Retained<objc2_app_kit::NSTextField>>,
     pub loading_indicator: shrimply_preview_provider_skia::playback::LoadingIndicator,
-    pub presented_frame: Option<u32>,
     pub cursor_hidden: bool,
     pub last_sample: Option<shrimply_preview_provider_skia::PointerSample>,
     pub modifiers: shrimply_preview_provider_skia::Modifiers,
@@ -32,17 +34,29 @@ impl State {
         loading_done: Retained<objc2_app_kit::NSButton>,
         loading_spinner: Retained<objc2_app_kit::NSProgressIndicator>,
         frame_rate_label: Retained<objc2_app_kit::NSTextField>,
-        playback_performance: shrimply_playback_performance::SharedCollector,
+        session: &EditorSession,
     ) -> Self {
-        let renderer =
-            shrimply_preview_render_metal::Renderer::new(Some(std::sync::Arc::new(move |event| {
-                shrimply_playback_performance::record_render_event(&playback_performance, event);
-            })));
+        let mut startup = None;
+        let media = PreviewMedia::new(
+            session.project.clone(),
+            session.player_state.clone(),
+            session.playback_performance.clone(),
+            session.preferences.clone(),
+            |project, config, observer| {
+                let (tx, rx, state) =
+                    shrimply_preview_render_metal::spawn_worker(project, config, observer, None);
+                startup = Some(state);
+                (tx, rx)
+            },
+        );
         Self {
-            renderer,
+            media,
+            presenter: Default::default(),
+            startup: startup.expect("Metal preview worker spawned"),
+            displayed_position: None,
+            presented_revision: None,
+            render_loading: false,
             surface: Surface::default(),
-            media_update: Rc::default(),
-            live_preview: Rc::default(),
             guides_visible: false,
             fullscreen: false,
             caption_bottom_inset: 0.0,
@@ -51,7 +65,6 @@ impl State {
             loading_spinner: Some(loading_spinner),
             frame_rate_label: Some(frame_rate_label),
             loading_indicator: Default::default(),
-            presented_frame: None,
             cursor_hidden: false,
             last_sample: None,
             modifiers: shrimply_preview_provider_skia::Modifiers::NONE,
@@ -59,10 +72,14 @@ impl State {
         }
     }
 
-    pub fn sync_loading(&mut self, tolerance: shrimply_math_core::Time) {
-        if let Some(label) = self
-            .renderer
-            .render_elapsed()
+    pub fn sync_loading(
+        &mut self,
+        render_elapsed: Option<std::time::Duration>,
+        playing: bool,
+        position: shrimply_math_core::Time,
+        tolerance: shrimply_math_core::Time,
+    ) {
+        if let Some(label) = render_elapsed
             .and_then(shrimply_preview_provider_skia::playback::rendered_frame_rate_label)
         {
             let field = self
@@ -74,9 +91,15 @@ impl State {
                 field.setStringValue(&label);
             }
         }
+        let lagging = shrimply_preview_provider_skia::playback::playback_lagging(
+            playing,
+            position,
+            self.displayed_position,
+            tolerance,
+        );
         let visible = self
             .loading_indicator
-            .update(self.renderer.loading(tolerance));
+            .update(self.render_loading || lagging);
         let spinner = self
             .loading_spinner
             .as_ref()
@@ -108,15 +131,6 @@ impl State {
             );
         }
     }
-
-    fn update_project(&mut self, revision: u64) {
-        match self.media_update.take() {
-            None | Some(ProjectInvalidation::Visual) => {}
-            Some(ProjectInvalidation::Audio) => self.renderer.invalidate_audio(),
-            Some(ProjectInvalidation::Assets) => self.renderer.invalidate(),
-        }
-        self.renderer.set_project_revision(revision);
-    }
 }
 
 impl Drop for State {
@@ -128,41 +142,27 @@ impl Drop for State {
 }
 
 impl CanvasView {
+    pub(in crate::macos) fn preview_media(
+        &self,
+    ) -> Option<PreviewMedia<shrimply_preview_render_metal::Frame>> {
+        match &*self.ivars().content.borrow() {
+            Content::Preview(preview) => Some(preview.media.clone()),
+            _ => None,
+        }
+    }
+
     pub(super) fn connect_preview_redraw(&self) {
         use shrimply_editor_state::{player_state, preferences, preview_focus};
         let session = &self.ivars().session;
         let dirty = Rc::downgrade(&self.ivars().surface_dirty);
         let alive = dirty.clone();
-        let Content::Preview(preview) = &*self.ivars().content.borrow() else {
-            unreachable!("preview redraw listener requires a preview canvas");
-        };
-        let media = Rc::downgrade(&preview.media_update);
-        let live = Rc::downgrade(&preview.live_preview);
         player_state::connect_while_alive_named(
             &session.player_state,
             "preview redraw",
             move || alive.strong_count() > 0,
-            move |event| {
+            move |_| {
                 if let Some(dirty) = dirty.upgrade() {
                     dirty.set(true);
-                }
-                match event {
-                    player_state::PlayerEvent::Project(change) if change.audio || change.video => {
-                        if let Some(live) = live.upgrade() {
-                            live.set(change.live_preview);
-                        }
-                        if let Some(media) = media.upgrade() {
-                            let update = ProjectInvalidation::from_change(&change);
-                            media.set(Some(media.get().map_or(update, |prev| prev.max(update))));
-                        }
-                    }
-                    player_state::PlayerEvent::Project(_) => {}
-                    player_state::PlayerEvent::State(_) => {
-                        if let Some(live) = live.upgrade() {
-                            live.set(false);
-                        }
-                    }
-                    player_state::PlayerEvent::Presence => {}
                 }
             },
         );
@@ -198,51 +198,61 @@ impl CanvasView {
 
     // Worker progress and native loading indicators must not depend on painting a drawable.
     pub(super) fn poll_preview(&self) -> Result<(), String> {
-        let session = &self.ivars().session;
-        let (result, updates) = {
-            let mut content = self.ivars().content.borrow_mut();
-            let Content::Preview(preview) = &mut *content else {
-                return Ok(());
-            };
-            let player = shrimply_editor_state::player_state::snapshot(&session.player_state);
-            let prefs = shrimply_editor_state::preferences::snapshot(&session.preferences);
-            let project = session.project.borrow();
-            preview.renderer.set_interaction(
-                player.playing,
-                player.scrubbing,
-                preview.live_preview.get(),
-            );
-            preview.update_project(player.revision);
-            preview
-                .renderer
-                .set_decoder_limit(prefs.temporal_decoder_pool_size as usize);
-            let previous = preview.renderer.presented_frame();
-            let result = preview.renderer.prepare(&project, player.position);
-            if previous != preview.renderer.presented_frame() {
-                self.ivars().surface_dirty.set(true);
-            }
-            if let Some((id, revision, exclusion)) = preview.renderer.presented_frame()
-                && preview.presented_frame != Some(id)
-                && let Some((time, audio)) = preview.renderer.presented_audio()
-                && preview.surface.presented(revision, time, exclusion, audio)
-            {
-                preview.presented_frame = Some(id);
-                self.ivars().surface_dirty.set(true);
-            }
-            preview.sync_loading(shrimply_project_document::project::scaled_time_delta(
-                project.frame_step(),
-                player.playback_speed,
-            ));
-            (result, preview.renderer.take_manim_updates())
+        let Some(media) = self.preview_media() else {
+            return Ok(());
         };
-        for update in updates {
-            shrimply_editor_state::manim_status::apply(
-                &session.project,
-                &session.player_state,
-                update,
+        let update = media.poll_with_surface(|apply| {
+            if let Content::Preview(preview) = &mut *self.ivars().content.borrow_mut() {
+                apply(&mut preview.surface);
+            }
+        });
+        let session = &self.ivars().session;
+        let player = shrimply_editor_state::player_state::snapshot(&session.player_state);
+        let tolerance = shrimply_project_document::project::scaled_time_delta(
+            session.project.borrow().frame_step(),
+            player.playback_speed,
+        );
+        if let Content::Preview(preview) = &mut *self.ivars().content.borrow_mut() {
+            if let Some(loading) = update.render_loading {
+                preview.render_loading = loading;
+            }
+            match update.visual {
+                Some(VideoEvent::Frame {
+                    frame,
+                    position,
+                    revision,
+                    ..
+                }) => {
+                    preview.presenter.set_frame(frame);
+                    preview.displayed_position = Some(position);
+                    preview.presented_revision = Some(revision);
+                    self.ivars().surface_dirty.set(true);
+                }
+                Some(VideoEvent::Clear {
+                    position, revision, ..
+                }) => {
+                    preview.presenter.clear();
+                    preview.displayed_position = Some(position);
+                    preview.presented_revision = Some(revision);
+                    self.ivars().surface_dirty.set(true);
+                }
+                Some(_) => unreachable!(),
+                None => {}
+            }
+            preview.sync_loading(
+                update.render_elapsed,
+                player.playing,
+                player.position,
+                tolerance,
             );
         }
-        result
+        if let Some(error) = update.errors.into_iter().next_back() {
+            return Err(error);
+        }
+        if !update.running {
+            return Err("Metal preview worker stopped unexpectedly".into());
+        }
+        Ok(())
     }
 
     pub(super) fn cancel_preview_pointer(&self) {
@@ -260,13 +270,11 @@ impl CanvasView {
         let response = if let Content::Preview(state) = &mut *self.ivars().content.borrow_mut() {
             state.last_sample = None;
             state.caption_split_hover = None;
-            let response = state
-                .surface
-                .cancel_with(&mut self.ivars().session.project.borrow_mut(), teardown);
-            if let Some(exclusion) = state.surface.exclusion_update() {
-                state.renderer.set_exclusion(exclusion);
-            }
-            Some(response)
+            Some(
+                state
+                    .surface
+                    .cancel_with(&mut self.ivars().session.project.borrow_mut(), teardown),
+            )
         } else {
             None
         };
@@ -274,10 +282,8 @@ impl CanvasView {
             self.ivars().secondary_preview_active.set(false);
             self.ivars().suppress_primary.set(false);
         }
-        if let Some(response) = response
-            && let Err(error) = self.apply_preview_response(response)
-        {
-            self.show_error(&error);
+        if let Some(response) = response {
+            self.apply_preview_response(response);
         }
         if reset_cursor {
             self.set_preview_cursor(shrimply_preview_provider_skia::CursorUpdate::Clear);
@@ -303,40 +309,28 @@ impl CanvasView {
     }
 
     pub fn poll_startup(&self) -> Result<shrimply_preview_render_metal::StartupStatus, String> {
-        use shrimply_editor_state::player_state;
         use shrimply_preview_render_metal::StartupStatus;
 
-        let session = &self.ivars().session;
-        let player = player_state::snapshot(&session.player_state);
-        let (result, updates) = {
-            let mut content = self.ivars().content.borrow_mut();
-            let Content::Preview(preview) = &mut *content else {
-                return Ok(StartupStatus::Ready);
-            };
-            preview.renderer.set_decoder_limit(
-                shrimply_editor_state::preferences::snapshot(&session.preferences)
-                    .temporal_decoder_pool_size as usize,
-            );
-            preview.update_project(player.revision);
-            let result = preview
-                .renderer
-                .prepare(&session.project.borrow(), player.position);
-            (result, preview.renderer.take_manim_updates())
-        };
-        for update in updates {
-            shrimply_editor_state::manim_status::apply(
-                &session.project,
-                &session.player_state,
-                update,
-            );
+        if self.preview_media().is_none() {
+            return Ok(StartupStatus::Ready);
         }
-        result?;
-        let mut content = self.ivars().content.borrow_mut();
-        let Content::Preview(preview) = &mut *content else {
-            unreachable!()
+        self.poll_preview()?;
+        let content = self.ivars().content.borrow();
+        let Content::Preview(preview) = &*content else {
+            return Ok(StartupStatus::Ready);
         };
-        // Manim preparation can revise the project; wait for the matching frame.
-        preview.update_project(player_state::snapshot(&session.player_state).revision);
-        preview.renderer.startup_status()
+        if !preview.startup.shaders_ready()? {
+            return Ok(StartupStatus::CompilingShaders);
+        }
+        if preview.presenter.has_frame()
+            && !preview.render_loading
+            && preview
+                .presented_revision
+                .is_some_and(|revision| preview.media.accepts_revision(revision))
+        {
+            Ok(StartupStatus::Ready)
+        } else {
+            Ok(StartupStatus::PreparingPreview)
+        }
     }
 }
