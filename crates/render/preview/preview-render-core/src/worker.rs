@@ -483,7 +483,7 @@ pub fn schedule_sam2_analysis<F, S, Build>(
     build: Build,
 ) where
     F: Send + 'static,
-    S: shrimply_visual_core::sam2::analysis::ProxyFrameSource + Send + 'static,
+    S: shrimply_visual_core::sam2::analysis::ProxyFrameSource + 'static,
     Build: FnOnce() -> Result<S, String> + Send + 'static,
 {
     let event_tx = channels.event_tx.clone();
