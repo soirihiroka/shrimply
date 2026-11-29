@@ -29,20 +29,13 @@ pub const PLAYHEAD_HANDLE_TRIANGLE_HEIGHT: f64 = 5.0;
 pub const FRAME_TICK_MIN_WIDTH: f64 = 8.0;
 pub const RULER_LABEL_ALPHA: f32 = 0.55;
 pub const TRACK_SELECTION_LABEL_ALPHA: f32 = 0.24;
-pub const TRACK_LABEL_BUTTON_SIZE: f64 = 26.0;
-pub const TRACK_INDEX_COLUMN_WIDTH: f64 = 40.0;
-pub const TRACK_LABEL_PADDING_X: f64 = 14.0;
-pub const TRACK_LABEL_BUTTON_START_X: f64 = TRACK_INDEX_COLUMN_WIDTH + TRACK_LABEL_PADDING_X;
-pub const TRACK_LABEL_BUTTON_GAP: f64 = 6.0;
-pub const TRACK_LABEL_BUTTON_STRIDE: f64 = TRACK_LABEL_BUTTON_SIZE + TRACK_LABEL_BUTTON_GAP;
-pub const TRACK_LABEL_TOGGLE_X: f64 = TRACK_LABEL_BUTTON_START_X;
-pub const TRACK_LABEL_ADD_X: f64 = TRACK_LABEL_BUTTON_START_X + TRACK_LABEL_BUTTON_STRIDE;
-pub const TRACK_LABEL_RECORD_X: f64 = TRACK_LABEL_BUTTON_START_X + TRACK_LABEL_BUTTON_STRIDE * 2.0;
-pub const LABEL_WIDTH: f64 = TRACK_LABEL_RECORD_X + TRACK_LABEL_BUTTON_SIZE + TRACK_LABEL_PADDING_X;
-pub const COMPACT_LABEL_WIDTH: f64 =
-    TRACK_INDEX_COLUMN_WIDTH + TRACK_LABEL_BUTTON_SIZE + TRACK_LABEL_BUTTON_GAP;
-pub const TIMELINE_PADDING_LEFT: f64 = 2.0;
-pub const TIMELINE_X: f64 = LABEL_WIDTH + TIMELINE_PADDING_LEFT;
+const TRACK_LABEL_BUTTON_SIZE: f64 = 26.0;
+const TRACK_INDEX_COLUMN_WIDTH: f64 = 40.0;
+const TRACK_LABEL_ACCENT_WIDTH: f64 = 3.0;
+const TRACK_LABEL_BUTTON_GAP: f64 = 6.0;
+const TRACK_LABEL_BUTTON_STRIDE: f64 = TRACK_LABEL_BUTTON_SIZE + TRACK_LABEL_BUTTON_GAP;
+const TRACK_LABEL_BUTTON_START_X: f64 = TRACK_INDEX_COLUMN_WIDTH + TRACK_LABEL_BUTTON_GAP;
+const COMPACT_LABEL_WIDTH: f64 = TRACK_LABEL_BUTTON_START_X + TRACK_LABEL_BUTTON_STRIDE;
 const LABEL_FONT_SIZE: f32 = 12.0;
 const ITEM_LABEL_FONT_SIZE: f32 = 10.0;
 const LABEL_INSET: f32 = 4.0;
@@ -57,10 +50,6 @@ pub struct Viewport {
 impl Viewport {
     pub fn label_width(self) -> f64 {
         math::track_label_width(self.track_controls_progress)
-    }
-
-    pub fn timeline_x(self) -> f64 {
-        self.label_width() + TIMELINE_PADDING_LEFT
     }
 }
 
@@ -94,7 +83,6 @@ pub enum PreviewTimeMode {
 pub struct TrackLabel<'a> {
     pub y: f64,
     pub width: f64,
-    pub index_x: f64,
     pub text: &'a str,
     pub accent: Color,
     pub selected: bool,
@@ -105,7 +93,6 @@ pub fn draw_track_label(painter: &TimelinePainter, label: TrackLabel<'_>) {
     let TrackLabel {
         y,
         width,
-        index_x,
         text,
         accent,
         selected,
@@ -118,15 +105,29 @@ pub fn draw_track_label(painter: &TimelinePainter, label: TrackLabel<'_>) {
             theme.view_fg.alpha_multiply(TRACK_SELECTION_LABEL_ALPHA),
         );
     }
-    painter.rect_filled(rect(0.0, y, 3.0, TRACK_HEIGHT - 1.0), 0, accent);
-    draw_track_divider(painter, 0.0, y, width, theme.sidebar_shade);
-    painter.text(
-        vec2(index_x as f32, (y + TRACK_HEIGHT / 2.0) as f32),
-        Align2::CENTER_CENTER,
-        text,
-        FontId::proportional(LABEL_FONT_SIZE),
+    painter.rect_filled(
+        rect(0.0, y, TRACK_LABEL_ACCENT_WIDTH, TRACK_HEIGHT - 1.0),
+        0,
         accent,
     );
+    draw_track_divider(painter, 0.0, y, width, theme.sidebar_shade);
+    painter
+        .with_clip_rect(rect(
+            TRACK_LABEL_ACCENT_WIDTH,
+            y,
+            TRACK_INDEX_COLUMN_WIDTH - TRACK_LABEL_ACCENT_WIDTH,
+            TRACK_HEIGHT,
+        ))
+        .text(
+            vec2(
+                TRACK_INDEX_COLUMN_WIDTH as f32,
+                (y + TRACK_HEIGHT / 2.0) as f32,
+            ),
+            Align2::RightCenter,
+            text,
+            FontId::proportional(LABEL_FONT_SIZE),
+            accent,
+        );
 }
 
 pub fn draw_label(painter: &TimelinePainter, bounds: Rect, text: &str, color: Color) {

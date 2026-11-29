@@ -58,7 +58,6 @@ pub(crate) fn track_button_bounds(
     shrimply_timeline_paint_skia::math::track_button_bounds(view.into(), row, action)
 }
 
-pub use shrimply_timeline_paint_skia::math::track_label_button_y;
 pub use shrimply_timeline_paint_skia::track_controls::track_enabled;
 
 pub fn toggle_track_enabled(project: &mut Project, key: TrackKey) -> bool {

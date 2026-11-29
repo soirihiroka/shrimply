@@ -119,7 +119,7 @@ impl TimelineViewState {
     }
 
     pub fn timeline_x(self) -> f64 {
-        self.label_width() + TIMELINE_PADDING_LEFT
+        self.label_width()
     }
 
     pub fn restore_zoom(&mut self, zoom: Option<Time>) {

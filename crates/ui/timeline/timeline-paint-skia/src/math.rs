@@ -3,13 +3,7 @@ use shrimply_math_core::{Fraction, fraction_as_f64};
 const TARGET_TICK_PIXELS: f64 = 120.0;
 
 pub fn track_label_width(controls_progress: f64) -> f64 {
-    crate::COMPACT_LABEL_WIDTH
-        + (crate::LABEL_WIDTH - crate::COMPACT_LABEL_WIDTH) * controls_progress
-}
-
-pub fn track_label_add_x(controls_progress: f64) -> f64 {
-    crate::TRACK_INDEX_COLUMN_WIDTH
-        + (crate::TRACK_LABEL_ADD_X - crate::TRACK_INDEX_COLUMN_WIDTH) * controls_progress
+    crate::COMPACT_LABEL_WIDTH + 2.0 * crate::TRACK_LABEL_BUTTON_STRIDE * controls_progress
 }
 
 pub fn track_button_bounds(
@@ -18,20 +12,15 @@ pub fn track_button_bounds(
     action: crate::TrackLabelAction,
 ) -> Option<crate::canvas::Rect> {
     use crate::TrackLabelAction;
-    let x = match action {
-        TrackLabelAction::Add => track_label_add_x(view.track_controls_progress),
-        TrackLabelAction::Toggle if view.track_controls_progress >= 1.0 => {
-            crate::TRACK_LABEL_TOGGLE_X
-        }
-        TrackLabelAction::AudioRecord | TrackLabelAction::VideoRecord
-            if view.track_controls_progress >= 1.0 =>
-        {
-            crate::TRACK_LABEL_RECORD_X
-        }
+    let progress = view.track_controls_progress;
+    let slot = match action {
+        TrackLabelAction::Toggle if progress >= 1.0 => 0.0,
+        TrackLabelAction::Add if progress >= 1.0 => 1.0,
+        TrackLabelAction::AudioRecord | TrackLabelAction::VideoRecord => 2.0 * progress,
         _ => return None,
     };
     Some(crate::rect(
-        x,
+        crate::TRACK_LABEL_BUTTON_START_X + slot * crate::TRACK_LABEL_BUTTON_STRIDE,
         track_label_button_y(row_screen_y(row, view)),
         crate::TRACK_LABEL_BUTTON_SIZE,
         crate::TRACK_LABEL_BUTTON_SIZE,
@@ -99,6 +88,6 @@ pub fn row_screen_y(row: usize, view: crate::Viewport) -> f64 {
     crate::RULER_HEIGHT + row as f64 * crate::TRACK_HEIGHT - view.scroll_y
 }
 
-pub fn track_label_button_y(row_y: f64) -> f64 {
+fn track_label_button_y(row_y: f64) -> f64 {
     row_y + ((crate::TRACK_HEIGHT - crate::TRACK_LABEL_BUTTON_SIZE) / 2.0).max(0.0)
 }

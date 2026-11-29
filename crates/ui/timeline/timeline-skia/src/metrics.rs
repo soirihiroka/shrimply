@@ -5,14 +5,8 @@ pub use shrimply_timeline_paint_skia::{
 };
 use std::time::Duration;
 
-pub use shrimply_timeline_paint_skia::{
-    LABEL_WIDTH, TRACK_INDEX_COLUMN_WIDTH, TRACK_LABEL_ADD_X, TRACK_LABEL_BUTTON_GAP,
-    TRACK_LABEL_BUTTON_SIZE, TRACK_LABEL_BUTTON_START_X, TRACK_LABEL_BUTTON_STRIDE,
-    TRACK_LABEL_PADDING_X, TRACK_LABEL_RECORD_X, TRACK_LABEL_TOGGLE_X,
-};
 pub const TRACK_SELECTION_ROW_ALPHA: f32 = 0.18;
 pub const TRACK_SELECTION_EDGE_ALPHA: f32 = 0.44;
-pub use shrimply_timeline_paint_skia::TIMELINE_PADDING_LEFT;
 pub const TIMELINE_PADDING_RIGHT: f64 = 2.0;
 pub const PLAYHEAD_SCROLL_MARGIN_PX: f64 = 96.0;
 pub const ITEM_PADDING_X: f64 = 2.0;

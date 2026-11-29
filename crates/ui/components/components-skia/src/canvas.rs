@@ -36,6 +36,7 @@ pub enum StrokeKind {
 pub enum Align2 {
     LeftTop,
     CenterCenter,
+    RightCenter,
 }
 
 impl Align2 {
@@ -46,6 +47,7 @@ impl Align2 {
         match self {
             Self::LeftTop => Rect::from_min_size(pos, size),
             Self::CenterCenter => Rect::from_center_size(pos, size),
+            Self::RightCenter => Rect::from_min_size(pos - vec2(size.x, size.y * 0.5), size),
         }
     }
 }
