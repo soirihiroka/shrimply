@@ -1,48 +1,38 @@
 use super::*;
 
-pub fn draw_item_box(
+pub(super) fn draw_labeled_item_box(
     painter: &TimelinePainter,
     item_rect: Rect,
     fill: Color,
-    selected: bool,
-    selected_border_color: Color,
-    border_color: Color,
+    highlight: Option<Color>,
+    label: &str,
 ) {
     if item_rect.width() <= 0.0 || item_rect.height() <= 0.0 {
         return;
     }
 
-    draw_item_fill(painter, item_rect, fill);
-    draw_item_border(
-        painter,
-        item_rect,
-        selected,
-        selected_border_color,
-        border_color,
-    );
-}
-
-pub fn draw_item_fill(painter: &TimelinePainter, item_rect: Rect, fill: Color) {
+    let fill = item_fill(fill, highlight);
     painter.rect_filled(item_rect, 0, fill);
+    draw_item_border(painter, item_rect, highlight);
+    // Above this relative luminance, black has higher contrast than white.
+    let text_color = if fill.to_linear().rec709_luma() >= 0.179 {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    };
+    draw_label(painter, item_rect, label, text_color);
 }
 
-pub fn draw_item_border(
+pub fn item_fill(fill: Color, highlight: Option<Color>) -> Color {
+    highlight.map_or(fill, |color| fill.lerp(color.with_alpha(fill.a), 0.30))
+}
+
+pub(super) fn draw_item_border(
     painter: &TimelinePainter,
     item_rect: Rect,
-    selected: bool,
-    selected_border_color: Color,
-    border_color: Color,
+    highlight: Option<Color>,
 ) {
-    if item_rect.width() <= 0.0 || item_rect.height() <= 0.0 {
-        return;
-    }
-
-    let border_color = if selected {
-        selected_border_color
-    } else {
-        border_color
-    };
-
+    let border_color = highlight.unwrap_or_else(|| theme::current().sidebar_border);
     let border = f64::from(ITEM_BORDER_STROKE_WIDTH)
         .min(f64::from(item_rect.width()) * 0.5)
         .min(f64::from(item_rect.height()) * 0.5);

@@ -47,12 +47,7 @@ pub fn draw(
             y,
             timeline_width,
         );
-        let mut tiny_item_columns = vec![false; timeline_width.ceil() as usize];
-        let mut tiny_item_outline_columns = vec![false; tiny_item_columns.len()];
-        let mut tiny_selected_outline_columns = vec![false; tiny_item_columns.len()];
-        let mut tiny_item_edges = vec![false; tiny_item_columns.len() + 1];
-        let mut tiny_selected_edges = vec![false; tiny_item_columns.len() + 1];
-        let mut selected_subpixel_columns = vec![false; tiny_item_columns.len()];
+        let mut tiny_items = TinyItems::new(timeline_x, timeline_width);
         let mut waveform_columns = vec![0.0; timeline_width.ceil() as usize];
         let mut clip_transitions = Vec::new();
         for (index, item) in timeline_search::overlapping_disjoint(
@@ -82,37 +77,8 @@ pub fn draw(
             let selected = is_item_selected(selected_items, key.kind, track_index, index);
             if !dragged && !resizing {
                 let detailed = item_width >= MIN_DETAILED_ITEM_WIDTH;
-                let selected_subpixel = selected && item_pixel_width < SUBPIXEL_ITEM_WIDTH;
-                if selected_subpixel {
-                    add_tiny_item_fill(
-                        &mut selected_subpixel_columns,
-                        timeline_x,
-                        item_x,
-                        item_width,
-                    );
-                } else if !detailed {
-                    add_tiny_item(
-                        &mut tiny_item_columns,
-                        if selected {
-                            &mut tiny_selected_edges
-                        } else {
-                            &mut tiny_item_edges
-                        },
-                        timeline_x,
-                        item_x,
-                        item_width,
-                    );
-                    add_tiny_item_fill(
-                        if selected {
-                            &mut tiny_selected_outline_columns
-                        } else {
-                            &mut tiny_item_outline_columns
-                        },
-                        timeline_x,
-                        item_x,
-                        item_width,
-                    );
-                }
+                let selected_subpixel =
+                    !detailed && tiny_items.add(item_x, item_width, item_pixel_width, selected);
                 if !selected_subpixel {
                     if matches!(&item.source, crate::project::AudioSource::FoldedSequence(_)) {
                         let sequence_expanded = folded_sequence::expanded(project, &[item.id]);
@@ -182,7 +148,7 @@ pub fn draw(
                         );
                     }
                 }
-                if detailed && !selected_subpixel {
+                if detailed {
                     draw_item_transitions(
                         painter,
                         &address,
@@ -203,51 +169,14 @@ pub fn draw(
                 }
             }
         }
-        draw_tiny_item_fill(
+        tiny_items.draw_fills(
             painter,
-            &tiny_item_columns,
-            timeline_x,
             y,
             Color::GREEN5.alpha_multiply(0.55),
+            Color::GREEN1,
         );
         draw_waveform_columns(painter, &waveform_columns, timeline_x, y, Color::GREEN1);
-        draw_tiny_item_edges(
-            painter,
-            &tiny_item_edges,
-            timeline_x,
-            y,
-            ITEM_BORDER_STROKE_WIDTH,
-            crate::theme::current().sidebar_border,
-        );
-        draw_tiny_item_horizontal_edges(
-            painter,
-            &tiny_item_outline_columns,
-            timeline_x,
-            y,
-            crate::theme::current().sidebar_border,
-        );
-        draw_tiny_item_edges(
-            painter,
-            &tiny_selected_edges,
-            timeline_x,
-            y,
-            ITEM_BORDER_STROKE_WIDTH,
-            Color::GREEN1,
-        );
-        draw_tiny_item_horizontal_edges(
-            painter,
-            &tiny_selected_outline_columns,
-            timeline_x,
-            y,
-            Color::GREEN1,
-        );
-        draw_tiny_item_fill(
-            painter,
-            &selected_subpixel_columns,
-            timeline_x,
-            y,
-            Color::GREEN1,
-        );
+        tiny_items.draw_borders(painter, y, Color::GREEN1);
         for (address, cut, duration) in clip_transitions {
             draw_clip_transition(
                 painter,

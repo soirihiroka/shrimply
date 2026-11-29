@@ -534,17 +534,31 @@ fn draw_collaborators(
         let label_width = if in_sequence { 180.0_f64 } else { 110.0 }.min(right - origin);
         let label = rect(x.min(right - label_width), 2.0, label_width, 17.0);
         painter.rect_filled(label, 2, color);
-        let playback = if peer.playing { "▶ " } else { "" };
+        let mut name_bounds = label;
+        const PLAY_ICON_SIZE: f32 = 12.0;
+        const PLAY_ICON_PADDING: f32 = 4.0;
+        if peer.playing && label.width() >= PLAY_ICON_SIZE + 2.0 * PLAY_ICON_PADDING {
+            let icon = Rect::from_min_size(
+                vec2(
+                    label.min.x + PLAY_ICON_PADDING,
+                    label.center().y - PLAY_ICON_SIZE * 0.5,
+                ),
+                vec2(PLAY_ICON_SIZE, PLAY_ICON_SIZE),
+            );
+            draw_icon(
+                painter,
+                icon,
+                Icon("media-playback-start-symbolic"),
+                Color::BLACK,
+            );
+            name_bounds.min.x = icon.max.x;
+        }
         let name = if in_sequence {
-            format!(
-                "{playback}{} · {}",
-                peer.name,
-                shrimply_i18n::text("Folded Sequence")
-            )
+            format!("{} · {}", peer.name, shrimply_i18n::text("Folded Sequence")).into()
         } else {
-            format!("{playback}{}", peer.name)
+            std::borrow::Cow::Borrowed(peer.name.as_str())
         };
-        shrimply_timeline_paint_skia::draw_label(painter, label, &name, Color::BLACK);
+        shrimply_timeline_paint_skia::draw_label(painter, name_bounds, &name, Color::BLACK);
     }
 }
 

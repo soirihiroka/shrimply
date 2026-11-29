@@ -30,10 +30,9 @@ pub const FRAME_TICK_MIN_WIDTH: f64 = 8.0;
 pub const RULER_LABEL_ALPHA: f32 = 0.55;
 pub const TRACK_SELECTION_LABEL_ALPHA: f32 = 0.24;
 const TRACK_LABEL_BUTTON_SIZE: f64 = 26.0;
-const TRACK_LABEL_ACCENT_WIDTH: f64 = 3.0;
 const TRACK_LABEL_BUTTON_GAP: f64 = 6.0;
-const TRACK_INDEX_LEFT: f64 = TRACK_LABEL_ACCENT_WIDTH + TRACK_LABEL_BUTTON_GAP;
-pub const MIN_TRACK_INDEX_WIDTH: f64 = TRACK_INDEX_LEFT + 16.0;
+const TRACK_INDEX_PADDING: f64 = TRACK_LABEL_BUTTON_GAP;
+pub const MIN_TRACK_INDEX_WIDTH: f64 = 2.0 * TRACK_INDEX_PADDING + 16.0;
 const TRACK_LABEL_BUTTON_STRIDE: f64 = TRACK_LABEL_BUTTON_SIZE + TRACK_LABEL_BUTTON_GAP;
 const LABEL_FONT_SIZE: f32 = 12.0;
 const ITEM_LABEL_FONT_SIZE: f32 = 10.0;
@@ -107,26 +106,25 @@ fn draw_track_label(painter: &TimelinePainter, label: TrackLabel<'_>) {
             theme.view_fg.alpha_multiply(TRACK_SELECTION_LABEL_ALPHA),
         );
     }
-    painter.rect_filled(
-        rect(0.0, y, TRACK_LABEL_ACCENT_WIDTH, TRACK_HEIGHT - 1.0),
-        0,
-        accent,
+    let badge = rect(0.0, y, index_width, TRACK_HEIGHT - 1.0);
+    let square = skia_safe::Vector::default();
+    let rounded = skia_safe::Vector::new(TRACK_INDEX_PADDING as f32, TRACK_INDEX_PADDING as f32);
+    let shape = skia_safe::RRect::new_rect_radii(
+        skia_safe::Rect::from(badge),
+        &[square, rounded, rounded, square],
+    );
+    painter.path_filled(
+        &skia_safe::Path::rrect(shape, None),
+        accent.lerp(Color::BLACK, 0.36),
     );
     draw_track_divider(painter, 0.0, y, width, theme.sidebar_shade);
-    painter
-        .with_clip_rect(rect(
-            TRACK_LABEL_ACCENT_WIDTH,
-            y,
-            index_width - TRACK_LABEL_ACCENT_WIDTH,
-            TRACK_HEIGHT,
-        ))
-        .text(
-            vec2(TRACK_INDEX_LEFT as f32, (y + TRACK_HEIGHT / 2.0) as f32),
-            Align2::LeftCenter,
-            text,
-            FontId::proportional(LABEL_FONT_SIZE),
-            accent,
-        );
+    painter.with_clip_rect(badge).text(
+        vec2(TRACK_INDEX_PADDING as f32, (y + TRACK_HEIGHT / 2.0) as f32),
+        Align2::LeftCenter,
+        text,
+        FontId::proportional(LABEL_FONT_SIZE),
+        Color::WHITE,
+    );
 }
 
 pub fn draw_label(painter: &TimelinePainter, bounds: Rect, text: &str, color: Color) {

@@ -27,7 +27,7 @@ pub fn track_index_width(project: &crate::Project) -> f64 {
         let prefix = crate::track_controls::track_index_prefix(kind);
         let prefix_width = glyph_width(prefix);
         Some(
-            crate::TRACK_INDEX_LEFT
+            2.0 * crate::TRACK_INDEX_PADDING
                 + f64::from((prefix_width + digits as f32 * digit_width).ceil()),
         )
     })

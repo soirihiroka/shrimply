@@ -73,19 +73,12 @@ pub fn draw_comment_item(
         crate::project::CommentColor::Blue => (Color::BLUE5, Color::BLUE1),
         crate::project::CommentColor::Purple => (Color::PURPLE5, Color::PURPLE1),
     };
-    decoration::draw_item_box(
+    decoration::draw_labeled_item_box(
         painter,
         rect(clip_x, y, clip_width, TRACK_HEIGHT),
         accent_color,
-        selected,
-        border_color,
-        theme::current().sidebar_border,
-    );
-    crate::draw_label(
-        painter,
-        rect(clip_x, y, clip_width, TRACK_HEIGHT),
+        selected.then_some(border_color),
         &item.text,
-        crate::theme::current().view_fg,
     );
 }
 
@@ -99,20 +92,12 @@ pub fn draw_caption_item(
 ) {
     let view = view.into();
     let (clip_x, clip_width) = item_rect(item.start, item.end, x, view);
-    let accent_color = Color::YELLOW5;
-    decoration::draw_item_box(
+    decoration::draw_labeled_item_box(
         painter,
         rect(clip_x, y, clip_width, TRACK_HEIGHT),
-        accent_color,
-        selected,
-        Color::YELLOW1,
-        theme::current().sidebar_border,
-    );
-    crate::draw_label(
-        painter,
-        rect(clip_x, y, clip_width, TRACK_HEIGHT),
+        Color::YELLOW5,
+        selected.then_some(Color::YELLOW1),
         &item.text,
-        crate::theme::current().view_fg,
     );
 }
 

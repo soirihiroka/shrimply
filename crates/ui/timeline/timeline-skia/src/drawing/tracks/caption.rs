@@ -32,12 +32,7 @@ pub fn draw(input: TrackDrawInput<'_>, first_visible_row: usize, last_visible_ro
             y,
             timeline_width,
         );
-        let mut tiny_item_columns = vec![false; timeline_width.ceil() as usize];
-        let mut tiny_item_outline_columns = vec![false; tiny_item_columns.len()];
-        let mut tiny_selected_outline_columns = vec![false; tiny_item_columns.len()];
-        let mut tiny_item_edges = vec![false; tiny_item_columns.len() + 1];
-        let mut tiny_selected_edges = vec![false; tiny_item_columns.len() + 1];
-        let mut selected_subpixel_columns = vec![false; tiny_item_columns.len()];
+        let mut tiny_items = TinyItems::new(timeline_x, timeline_width);
         for (index, item) in timeline_search::overlapping_disjoint(
             &track.items,
             input.visible_times.0,
@@ -61,76 +56,13 @@ pub fn draw(input: TrackDrawInput<'_>, first_visible_row: usize, last_visible_ro
             if !dragged && !resizing {
                 if item_width >= MIN_DETAILED_ITEM_WIDTH {
                     draw_caption_item(painter, item, timeline_x, y, view, selected);
-                } else if selected && item_pixel_width < SUBPIXEL_ITEM_WIDTH {
-                    add_tiny_item_fill(
-                        &mut selected_subpixel_columns,
-                        timeline_x,
-                        item_x,
-                        item_width,
-                    );
                 } else {
-                    add_tiny_item(
-                        &mut tiny_item_columns,
-                        if selected {
-                            &mut tiny_selected_edges
-                        } else {
-                            &mut tiny_item_edges
-                        },
-                        timeline_x,
-                        item_x,
-                        item_width,
-                    );
-                    add_tiny_item_fill(
-                        if selected {
-                            &mut tiny_selected_outline_columns
-                        } else {
-                            &mut tiny_item_outline_columns
-                        },
-                        timeline_x,
-                        item_x,
-                        item_width,
-                    );
+                    tiny_items.add(item_x, item_width, item_pixel_width, selected);
                 }
             }
         }
-        draw_tiny_item_fill(painter, &tiny_item_columns, timeline_x, y, Color::YELLOW5);
-        draw_tiny_item_edges(
-            painter,
-            &tiny_item_edges,
-            timeline_x,
-            y,
-            ITEM_BORDER_STROKE_WIDTH,
-            crate::theme::current().sidebar_border,
-        );
-        draw_tiny_item_horizontal_edges(
-            painter,
-            &tiny_item_outline_columns,
-            timeline_x,
-            y,
-            crate::theme::current().sidebar_border,
-        );
-        draw_tiny_item_edges(
-            painter,
-            &tiny_selected_edges,
-            timeline_x,
-            y,
-            ITEM_BORDER_STROKE_WIDTH,
-            Color::YELLOW1,
-        );
-        draw_tiny_item_horizontal_edges(
-            painter,
-            &tiny_selected_outline_columns,
-            timeline_x,
-            y,
-            Color::YELLOW1,
-        );
-        draw_tiny_item_fill(
-            painter,
-            &selected_subpixel_columns,
-            timeline_x,
-            y,
-            Color::YELLOW1,
-        );
+        tiny_items.draw_fills(painter, y, Color::YELLOW5, Color::YELLOW1);
+        tiny_items.draw_borders(painter, y, Color::YELLOW1);
         draw_track_divider(painter, timeline_x, y, timeline_width);
     }
 }

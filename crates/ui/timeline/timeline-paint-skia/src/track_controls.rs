@@ -134,7 +134,7 @@ fn draw_folded_track_label(
 ) {
     const INDENT: f32 = 8.0;
     const BRANCH_LENGTH: f32 = 12.0;
-    let branch_x = TRACK_INDEX_LEFT as f32 + depth as f32 * INDENT;
+    let branch_x = TRACK_INDEX_PADDING as f32 + depth as f32 * INDENT;
     let center_y = (y + TRACK_HEIGHT * 0.5) as f32;
     painter.rect_filled(
         rect(0.0, y, label_width, TRACK_HEIGHT - 1.0),

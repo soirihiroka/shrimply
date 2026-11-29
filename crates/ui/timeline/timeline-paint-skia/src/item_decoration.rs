@@ -1,5 +1,4 @@
 use crate::*;
-use decoration::draw_item_fill;
 
 pub fn draw_natural_end_marker(
     painter: &TimelinePainter,
@@ -53,35 +52,31 @@ pub fn draw_timed_item_box(painter: &TimelinePainter, item: TimedItemBox) {
     }
 
     let real_span = marker_real_span(item.marker);
-    draw_item_fill(
-        painter,
+    let highlight = item.selected.then_some(item.selected_border_color);
+    let fill = decoration::item_fill(item.fill, highlight);
+    painter.rect_filled(
         item.bounds,
+        0,
         if real_span.is_some() {
-            item.fill.alpha_multiply(0.45)
+            fill.alpha_multiply(0.45)
         } else {
-            item.fill
+            fill
         },
     );
     if let Some((real_start, real_end)) = real_span {
         let (real_x, real_width) = item_rect(real_start, real_end, item.timeline_x, item.view);
-        draw_item_fill(
-            painter,
+        painter.rect_filled(
             rect(
                 real_x,
                 f64::from(item.bounds.min.y),
                 real_width,
                 f64::from(item.bounds.height()),
             ),
-            item.fill,
+            0,
+            fill,
         );
     }
-    decoration::draw_item_border(
-        painter,
-        item.bounds,
-        item.selected,
-        item.selected_border_color,
-        theme::current().sidebar_border,
-    );
+    decoration::draw_item_border(painter, item.bounds, highlight);
 }
 
 pub fn marker_real_span(marker: NaturalEndMarker) -> Option<(Time, Time)> {

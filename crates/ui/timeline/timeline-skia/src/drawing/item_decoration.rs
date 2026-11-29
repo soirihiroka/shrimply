@@ -152,7 +152,86 @@ pub(in crate::drawing) fn draw_track_divider(
     );
 }
 
-pub(in crate::drawing) fn add_tiny_item(
+pub(in crate::drawing) struct TinyItems {
+    timeline_x: f64,
+    normal: TinyItemColumns,
+    selected: TinyItemColumns,
+    selected_subpixel: Vec<bool>,
+}
+
+struct TinyItemColumns {
+    fill: Vec<bool>,
+    edges: Vec<bool>,
+}
+
+impl TinyItems {
+    pub fn new(timeline_x: f64, timeline_width: f64) -> Self {
+        let width = timeline_width.ceil() as usize;
+        let columns = || TinyItemColumns {
+            fill: vec![false; width],
+            edges: vec![false; width + 1],
+        };
+        Self {
+            timeline_x,
+            normal: columns(),
+            selected: columns(),
+            selected_subpixel: vec![false; width],
+        }
+    }
+
+    pub fn add(&mut self, x: f64, width: f64, pixel_width: f64, selected: bool) -> bool {
+        if selected && pixel_width < SUBPIXEL_ITEM_WIDTH {
+            add_tiny_item_fill(&mut self.selected_subpixel, self.timeline_x, x, width);
+            return true;
+        }
+
+        let columns = if selected {
+            &mut self.selected
+        } else {
+            &mut self.normal
+        };
+        add_tiny_item(
+            &mut columns.fill,
+            &mut columns.edges,
+            self.timeline_x,
+            x,
+            width,
+        );
+        false
+    }
+
+    pub fn draw_fills(&self, painter: &TimelinePainter, y: f64, fill: Color, highlight: Color) {
+        use shrimply_timeline_paint_skia::decoration::item_fill;
+
+        draw_tiny_item_fill(painter, &self.normal.fill, self.timeline_x, y, fill);
+        draw_tiny_item_fill(
+            painter,
+            &self.selected.fill,
+            self.timeline_x,
+            y,
+            item_fill(fill, Some(highlight)),
+        );
+    }
+
+    pub fn draw_borders(&self, painter: &TimelinePainter, y: f64, highlight: Color) {
+        for (columns, color) in [
+            (&self.normal, crate::theme::current().sidebar_border),
+            (&self.selected, highlight),
+        ] {
+            draw_tiny_item_edges(painter, &columns.edges, self.timeline_x, y, color);
+            draw_tiny_item_horizontal_edges(painter, &columns.fill, self.timeline_x, y, color);
+        }
+        draw_tiny_item_fill(
+            painter,
+            &self.selected_subpixel,
+            self.timeline_x,
+            y,
+            highlight,
+        );
+    }
+}
+
+fn add_tiny_item(
     columns: &mut [bool],
     edges: &mut [bool],
     timeline_x: f64,
@@ -166,18 +245,13 @@ pub(in crate::drawing) fn add_tiny_item(
     }
 }
 
-pub(in crate::drawing) fn add_tiny_item_fill(
-    columns: &mut [bool],
-    timeline_x: f64,
-    item_x: f64,
-    item_width: f64,
-) {
+fn add_tiny_item_fill(columns: &mut [bool], timeline_x: f64, item_x: f64, item_width: f64) {
     let first = ((item_x - timeline_x).floor().max(0.0) as usize).min(columns.len());
     let end = ((item_x + item_width - timeline_x).ceil().max(0.0) as usize).min(columns.len());
     columns[first..end].fill(true);
 }
 
-pub(in crate::drawing) fn draw_tiny_item_fill(
+fn draw_tiny_item_fill(
     painter: &TimelinePainter,
     columns: &[bool],
     timeline_x: f64,
@@ -204,12 +278,11 @@ pub(in crate::drawing) fn draw_tiny_item_fill(
     painter.line_segments(&segments, Stroke::new(TRACK_HEIGHT as f32, color));
 }
 
-pub(in crate::drawing) fn draw_tiny_item_edges(
+fn draw_tiny_item_edges(
     painter: &TimelinePainter,
     edges: &[bool],
     timeline_x: f64,
     y: f64,
-    width: f32,
     color: Color,
 ) {
     let mut segments = Vec::new();
@@ -220,10 +293,10 @@ pub(in crate::drawing) fn draw_tiny_item_edges(
         let x = (timeline_x + column as f64) as f32;
         segments.extend([vec2(x, y as f32), vec2(x, (y + TRACK_HEIGHT) as f32)]);
     }
-    painter.line_segments(&segments, Stroke::new(width, color));
+    painter.line_segments(&segments, Stroke::new(ITEM_BORDER_STROKE_WIDTH, color));
 }
 
-pub(in crate::drawing) fn draw_tiny_item_horizontal_edges(
+fn draw_tiny_item_horizontal_edges(
     painter: &TimelinePainter,
     columns: &[bool],
     timeline_x: f64,
