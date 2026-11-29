@@ -93,13 +93,13 @@ public func installToolbar(
 public func layoutLauncherSidebar(
     _ windowPointer: UnsafeRawPointer, _ sidebarPointer: UnsafeRawPointer,
     _ identityPointer: UnsafeRawPointer, _ sourcesPointer: UnsafeRawPointer,
-    _ menuPointer: UnsafeRawPointer
+    _ settingsPointer: UnsafeRawPointer
 ) {
     let window = Unmanaged<NSWindow>.fromOpaque(windowPointer).takeUnretainedValue()
     let sidebar = Unmanaged<NSView>.fromOpaque(sidebarPointer).takeUnretainedValue()
     let identity = Unmanaged<NSView>.fromOpaque(identityPointer).takeUnretainedValue()
     let sources = Unmanaged<NSView>.fromOpaque(sourcesPointer).takeUnretainedValue()
-    let menu = Unmanaged<NSView>.fromOpaque(menuPointer).takeUnretainedValue()
+    let settings = Unmanaged<NSView>.fromOpaque(settingsPointer).takeUnretainedValue()
     NSLayoutConstraint.activate([
         NSLayoutConstraint(item: identity, attribute: .top, relatedBy: .equal,
                            toItem: window.contentLayoutGuide, attribute: .top, multiplier: 1, constant: 12),
@@ -109,10 +109,10 @@ public func layoutLauncherSidebar(
         sources.topAnchor.constraint(equalTo: identity.bottomAnchor, constant: 8),
         sources.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 4),
         sources.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -4),
-        sources.bottomAnchor.constraint(equalTo: menu.topAnchor, constant: -8),
-        menu.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 12),
-        menu.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -20),
-        menu.widthAnchor.constraint(equalToConstant: 40),
-        menu.heightAnchor.constraint(equalToConstant: 36),
+        sources.bottomAnchor.constraint(equalTo: settings.topAnchor, constant: -8),
+        settings.leadingAnchor.constraint(equalTo: identity.leadingAnchor),
+        settings.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -12),
+        settings.widthAnchor.constraint(equalToConstant: 32),
+        settings.heightAnchor.constraint(equalTo: settings.widthAnchor),
     ])
 }

@@ -150,15 +150,20 @@ impl qobject::LauncherBackend {
         let sources = self
             .core
             .sources()
-            .map(|(url, name)| {
-                let name = if url.starts_with("http") {
-                    QString::from(name)
-                } else {
-                    shrimply_i18n_qt::text(name)
-                };
+            .map(|filter| {
                 let entry: QMap<QMapPair_QString_QVariant> = [
-                    (QString::from("name"), QVariant::from(&name)),
-                    (QString::from("url"), QVariant::from(&QString::from(url))),
+                    (
+                        QString::from("name"),
+                        QVariant::from(&QString::from(filter.name.as_ref())),
+                    ),
+                    (
+                        QString::from("url"),
+                        QVariant::from(&QString::from(filter.url)),
+                    ),
+                    (
+                        QString::from("icon"),
+                        QVariant::from(&QString::from(filter.icon)),
+                    ),
                 ]
                 .into_iter()
                 .collect();

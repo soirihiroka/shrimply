@@ -6291,6 +6291,7 @@ dependencies = [
  "shrimply-editor-state",
  "shrimply-i18n",
  "shrimply-kdenlive-parser",
+ "shrimply-launcher-ffi",
  "shrimply-math-core",
  "shrimply-media-import",
  "shrimply-otio-parser",
@@ -7100,6 +7101,7 @@ dependencies = [
  "shrimply-components-core",
  "shrimply-cross-ui-core",
  "shrimply-editor-appkit",
+ "shrimply-i18n",
  "shrimply-launcher-ffi",
  "shrimply-math-core",
  "shrimply-process-reporting",
@@ -7111,11 +7113,13 @@ dependencies = [
 name = "shrimply-launcher-ffi"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
  "shrimply-components-core",
  "shrimply-i18n",
  "shrimply-math-core",
  "shrimply-project-document",
+ "shrimply-project-service",
  "shrimply-project-types",
 ]
 

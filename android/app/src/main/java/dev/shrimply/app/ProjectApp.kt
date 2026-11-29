@@ -86,7 +86,7 @@ internal fun ProjectApp(
     val servers = status.optJSONArray("project_servers")?.let { values ->
         List(values.length()) { values.getString(it) }
     }.orEmpty()
-    var projectSources by remember { mutableStateOf<List<JSONObject>?>(null) }
+    var projectFilters by remember { mutableStateOf<List<ProjectFilter>?>(null) }
     var version by remember { mutableStateOf("") }
     var projects by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var catalogRevision by remember { mutableIntStateOf(0) }
@@ -140,7 +140,9 @@ internal fun ProjectApp(
                 val response = withContext(Dispatchers.IO) { JSONObject(NativeTimeline.listProjects(includeRemote)) }
                 check(!response.has("error")) { response.getString("error") }
                 projects = response.getJSONArray("projects").objects()
-                projectSources = response.getJSONArray("servers").objects()
+                projectFilters = response.getJSONArray("sources").objects().map {
+                    ProjectFilter(it.getString("url"), it.getString("name"), it.getString("icon"))
+                }
                 version = response.getString("version")
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -334,7 +336,7 @@ internal fun ProjectApp(
     workspaceState.SaveableStateProvider(workspaceKey) {
     Box(Modifier.fillMaxSize().then(if (project == null) Modifier.safeDrawingPadding() else Modifier)) {
         if (project == null) {
-            Launcher(projects, projectSources, version, !busy && schema.has("defaults"),
+            Launcher(projects, projectFilters, version, !busy && schema.has("defaults"),
                 ::showCreateProject, ::showOpenProject,
                 openSettings,
                 { entry -> action {
@@ -511,8 +513,10 @@ private fun targetArguments(saved: String): Array<Pair<String, Any>> {
         .map { it to target.get(it) }.toTypedArray()
 }
 
+private data class ProjectFilter(val url: String, val name: String, val icon: String)
+
 @Composable
-private fun Launcher(projects: List<JSONObject>, servers: List<JSONObject>?, version: String, enabled: Boolean,
+private fun Launcher(projects: List<JSONObject>, filters: List<ProjectFilter>?, version: String, enabled: Boolean,
     create: () -> Unit, open: () -> Unit, settings: () -> Unit, delete: (JSONObject) -> Unit, select: (JSONObject) -> Unit) {
     val resources = LocalResources.current
     val configuration = LocalConfiguration.current
@@ -523,21 +527,13 @@ private fun Launcher(projects: List<JSONObject>, servers: List<JSONObject>?, ver
         resources.getDrawable(R.mipmap.ic_launcher, theme).toBitmap(logoPixels, logoPixels).asImageBitmap()
     }
     var search by rememberSaveable { mutableStateOf("") }
-    var showMenu by rememberSaveable { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<JSONObject?>(null) }
-    val settingsMenu: @Composable () -> Unit = {
-        Box {
-            ActionIcon("open-menu-symbolic", "Main Menu", enabled) { showMenu = true }
-            DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                DropdownMenuItem(text = { Text(tr("Settings")) }, onClick = { showMenu = false; settings() })
-            }
-        }
+    val settingsButton: @Composable () -> Unit = {
+        ActionIcon("preferences-system-symbolic", "Settings", enabled, action = settings)
     }
-    val sources = listOf("" to tr("All"), "local" to tr("Local")) +
-        servers.orEmpty().map { it.getString("url") to it.getString("name") }
     var source by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(servers) {
-        if (servers != null && sources.none { it.first == source }) source = ""
+    LaunchedEffect(filters) {
+        if (filters != null && filters.none { it.url == source }) source = ""
     }
     val appIdentity: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -610,12 +606,13 @@ private fun Launcher(projects: List<JSONObject>, servers: List<JSONObject>?, ver
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 appIdentity()
                 LazyColumn(sourceListSpacing.weight(1f)) {
-                    items(sources, key = { it.first }) { (key, label) ->
-                        NavigationDrawerItem(label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            selected = source == key, onClick = { source = key })
+                    items(filters.orEmpty(), key = { it.url }) { filter ->
+                        NavigationDrawerItem(label = { Text(filter.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            icon = { Icon(iconVector(filter.icon), null, Modifier.size(20.dp)) },
+                            selected = source == filter.url, onClick = { source = filter.url })
                     }
                 }
-                settingsMenu()
+                settingsButton()
             }
             Column(Modifier.weight(1f).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLow),
                 verticalArrangement = Arrangement.spacedBy(8.dp), content = projectsPane)
@@ -623,12 +620,13 @@ private fun Launcher(projects: List<JSONObject>, servers: List<JSONObject>?, ver
             Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1f)) { appIdentity() }
-                settingsMenu()
+                settingsButton()
             }
             LazyRow(modifier = sourceListSpacing, contentPadding = PaddingValues(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(sources, key = { it.first }) { (key, label) ->
-                    FilterChip(selected = source == key, onClick = { source = key }, label = { Text(label) })
+                items(filters.orEmpty(), key = { it.url }) { filter ->
+                    FilterChip(selected = source == filter.url, onClick = { source = filter.url },
+                        label = { Text(filter.name) }, leadingIcon = { Icon(iconVector(filter.icon), null, Modifier.size(18.dp)) })
                 }
             }
             projectsPane()

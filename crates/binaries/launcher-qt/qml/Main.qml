@@ -90,6 +90,11 @@ ApplicationWindow {
                     required property var modelData
                     width: ListView.view.width
                     text: modelData.name
+                    display: AbstractButton.TextBesideIcon
+                    icon.source: "qrc:/shrimply/icons/" + modelData.icon + ".svg"
+                    icon.width: 16
+                    icon.height: 16
+                    icon.color: highlighted ? palette.highlightedText : palette.buttonText
                     highlighted: backend.selectedSource === modelData.url
                     ToolTip.visible: hovered && modelData.url.startsWith("http")
                     ToolTip.text: modelData.url
@@ -97,14 +102,12 @@ ApplicationWindow {
                 }
             }
             ToolButton {
-                id: mainMenuButton
-                text: backend.text("Main Menu")
+                text: backend.text("Settings")
                 display: AbstractButton.IconOnly
-                icon.source: "qrc:/shrimply/icons/open-menu-symbolic.svg"
+                icon.source: "qrc:/shrimply/icons/preferences-system-symbolic.svg"
                 ToolTip.visible: hovered
                 ToolTip.text: text
-                MenuInput { id: mainMenuInput }
-                onClicked: mainMenu.presentForInput(mainMenuButton, mainMenuInput.takeTouch())
+                onClicked: preferencesWindow.openPreferences()
             }
         }
         Pane {
@@ -218,12 +221,6 @@ ApplicationWindow {
         id: settingsBackend
     }
 
-    AboutWindow {
-        id: aboutWindow
-        backend: settingsBackend
-        owner: window
-    }
-
     PreferencesWindow {
         id: preferencesWindow
         backend: settingsBackend
@@ -237,16 +234,9 @@ ApplicationWindow {
     }
 
     AdaptiveMenu {
-        id: mainMenu
-        pointerPopupType: Qt.platform.os === "windows" ? Popup.Item : Popup.Window
-        Action { text: backend.text("Settings"); onTriggered: preferencesWindow.openPreferences() }
-        Action { text: backend.text("About Shrimply"); onTriggered: aboutWindow.openAbout() }
-    }
-
-    AdaptiveMenu {
         id: projectMenu
         property var project: ({})
-        pointerPopupType: mainMenu.pointerPopupType
+        pointerPopupType: Qt.platform.os === "windows" ? Popup.Item : Popup.Window
 
         Action {
             text: backend.text("Project Information")

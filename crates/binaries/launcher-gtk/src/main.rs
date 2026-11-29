@@ -126,13 +126,12 @@ fn build_ui(app: &adw::Application) {
         .child(&toolbar)
         .build();
 
-    let menu = gio::Menu::new();
-    menu.append(Some(tr!("Settings").as_ref()), Some("win.preferences"));
-    menu.append(Some(tr!("About Shrimply").as_ref()), Some("win.about"));
-    let menu_button = gtk::MenuButton::builder()
-        .icon_name("open-menu-symbolic")
-        .tooltip_text(tr!("Main Menu").as_ref())
-        .menu_model(&menu)
+    let settings = gtk::Button::builder()
+        .icon_name("preferences-system-symbolic")
+        .tooltip_text(tr!("Settings").as_ref())
+        .action_name("win.preferences")
+        .halign(gtk::Align::Start)
+        .margin_start(12)
         .has_frame(false)
         .build();
     let icon = gtk::Image::builder()
@@ -173,9 +172,7 @@ fn build_ui(app: &adw::Application) {
             .child(&sources)
             .build(),
     );
-    menu_button.set_halign(gtk::Align::Start);
-    menu_button.set_margin_start(12);
-    actions.append(&menu_button);
+    actions.append(&settings);
     let actions = adw::NavigationPage::builder()
         .title(tr!("Shrimply").as_ref())
         .child(&actions)
@@ -194,7 +191,6 @@ fn build_ui(app: &adw::Application) {
         .default_height(DEFAULT_HEIGHT)
         .content(&split)
         .build();
-    adaptive_menu(&menu_button, "win", &window);
     factory.connect_bind({
         let window = window.downgrade();
         move |_, item| {
@@ -224,24 +220,22 @@ fn build_ui(app: &adw::Application) {
             }
             let model = model.borrow();
             let mut selected = None;
-            for (source, name) in model.sources() {
-                let remote = source.starts_with("http");
-                let name = if remote {
-                    std::borrow::Cow::Borrowed(name)
-                } else {
-                    tr!(name)
-                };
+            for filter in model.sources() {
+                let source = filter.url;
+                let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                content.set_margin_top(8);
+                content.set_margin_bottom(8);
+                content.set_margin_start(8);
+                content.set_margin_end(8);
+                content.append(&gtk::Image::from_icon_name(filter.icon));
                 let label = gtk::Label::builder()
-                    .label(name.as_ref())
+                    .label(filter.name.as_ref())
                     .xalign(0.0)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .margin_top(8)
-                    .margin_bottom(8)
-                    .margin_start(8)
-                    .margin_end(8)
                     .build();
-                let row = gtk::ListBoxRow::builder().child(&label).build();
-                row.set_tooltip_text(remote.then_some(source));
+                content.append(&label);
+                let row = gtk::ListBoxRow::builder().child(&content).build();
+                row.set_tooltip_text(source.starts_with("http").then_some(source));
                 sources.append(&row);
                 if model.source() == source {
                     selected = Some(row);
@@ -330,7 +324,7 @@ fn build_ui(app: &adw::Application) {
             let source = model
                 .sources()
                 .nth(row.index() as usize)
-                .map(|(source, _)| source.to_owned());
+                .map(|filter| filter.url.to_owned());
             if let Some(source) = source
                 && model.source() != source
             {
@@ -385,13 +379,6 @@ fn build_ui(app: &adw::Application) {
                 shrimply_preferences_gtk::store::open_with_defaults(),
             )
             .connect_closed(move |_| reload());
-            None
-        }
-    }));
-    window.add_action(&menu_action("about", None, {
-        let window = window.downgrade();
-        move || {
-            shrimply_components_gtk::about::show(&window.upgrade()?, env!("CARGO_PKG_VERSION"));
             None
         }
     }));

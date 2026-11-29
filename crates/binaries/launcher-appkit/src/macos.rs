@@ -115,17 +115,19 @@ define_class!(
             identity.setTranslatesAutoresizingMaskIntoConstraints(false);
             sidebar.addSubview(&identity);
 
-            let menu = self.popup(
-                NSPoint::ZERO,
-                ("open-menu-symbolic", "Main Menu"),
-                &[
-                    ("Settings", sel!(showSettings:)),
-                    ("About Shrimply", sel!(showAbout:)),
-                ],
-                None,
-            );
-            menu.setTranslatesAutoresizingMaskIntoConstraints(false);
-            sidebar.addSubview(&menu);
+            let settings_label = shrimply_i18n::text("Settings");
+            let settings = unsafe {
+                NSButton::buttonWithImage_target_action(
+                    &bundled_symbol("preferences-system-symbolic", &settings_label),
+                    Some(self), Some(sel!(showSettings:)), mtm,
+                )
+            };
+            let settings_label = NSString::from_str(&settings_label);
+            settings.setToolTip(Some(&settings_label));
+            settings.setAccessibilityLabel(Some(&settings_label));
+            settings.setBordered(false);
+            settings.setTranslatesAutoresizingMaskIntoConstraints(false);
+            sidebar.addSubview(&settings);
             let source_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::ZERO);
             source_scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
             source_scroll.setAutomaticallyAdjustsContentInsets(false);
@@ -138,6 +140,8 @@ define_class!(
             sources.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
             sources.setHeaderView(None);
             sources.setStyle(NSTableViewStyle::Inset);
+            sources.setRowSizeStyle(NSTableViewRowSizeStyle::Custom);
+            sources.setRowHeight(28.0);
             sources.setBackgroundColor(&NSColor::clearColor());
             sources.setColumnAutoresizingStyle(NSTableViewColumnAutoresizingStyle::LastColumnOnlyAutoresizingStyle);
             let column = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("source"));
@@ -249,7 +253,7 @@ define_class!(
             split.addSplitViewItem(&content_item);
             split.view().setFrame(NSRect::new(NSPoint::ZERO, WINDOW_SIZE));
             window.setContentViewController(Some(&split));
-            chrome::layout_launcher_sidebar(&window, &sidebar, &identity, &source_scroll, &menu);
+            chrome::layout_launcher_sidebar(&window, &sidebar, &identity, &source_scroll, &settings);
             split.view().layoutSubtreeIfNeeded();
             sources.sizeLastColumnToFit();
             self.ivars().window.set(window.clone()).expect("window must only be created once");
@@ -313,8 +317,8 @@ define_class!(
                 return;
             }
             let mut model = self.ivars().model.borrow_mut();
-            let Some((source, _)) = model.sources().nth(sources.selectedRow() as usize) else { return; };
-            let source = source.to_owned();
+            let Some(source) = model.sources().nth(sources.selectedRow() as usize)
+                .map(|filter| filter.url.to_owned()) else { return; };
             if model.source() != source {
                 model.set_source(source);
                 drop(model);
@@ -331,18 +335,29 @@ define_class!(
             let model = self.ivars().model.borrow();
             usize::try_from(row).ok().and_then(|index| {
                 if self.ivars().sources.get().is_some_and(|sources| std::ptr::eq(&**sources, table)) {
-                    let (url, name) = model.sources().nth(index)?;
-                    let label = NSTextField::labelWithString(&NSString::from_str(name), self.mtm());
+                    let filter = model.sources().nth(index)?;
+                    let label = NSTextField::labelWithString(&NSString::from_str(&filter.name), self.mtm());
                     label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-                    if url.starts_with("http") {
-                        label.setToolTip(Some(&NSString::from_str(url)));
-                    }
+                    let icon = NSImageView::imageViewWithImage(&bundled_symbol(filter.icon, &filter.name), self.mtm());
+                    icon.setAccessibilityElement(false);
                     let cell = NSTableCellView::new(self.mtm());
+                    if filter.url.starts_with("http") {
+                        cell.setToolTip(Some(&NSString::from_str(filter.url)));
+                    }
+                    icon.setTranslatesAutoresizingMaskIntoConstraints(false);
                     label.setTranslatesAutoresizingMaskIntoConstraints(false);
+                    cell.addSubview(&icon);
                     cell.addSubview(&label);
-                    unsafe { cell.setTextField(Some(&label)) };
+                    unsafe {
+                        cell.setImageView(Some(&icon));
+                        cell.setTextField(Some(&label));
+                    }
                     for constraint in [
-                        label.leadingAnchor().constraintEqualToAnchor_constant(&cell.leadingAnchor(), 8.0),
+                        icon.leadingAnchor().constraintEqualToAnchor_constant(&cell.leadingAnchor(), 8.0),
+                        icon.centerYAnchor().constraintEqualToAnchor(&cell.centerYAnchor()),
+                        icon.widthAnchor().constraintEqualToConstant(16.0),
+                        icon.heightAnchor().constraintEqualToAnchor(&icon.widthAnchor()),
+                        label.leadingAnchor().constraintEqualToAnchor_constant(&icon.trailingAnchor(), 10.0),
                         label.trailingAnchor().constraintEqualToAnchor_constant(&cell.trailingAnchor(), -8.0),
                         label.centerYAnchor().constraintEqualToAnchor(&cell.centerYAnchor()),
                     ] {
@@ -411,10 +426,9 @@ define_class!(
                     ]);
                 }
                 items.push(("Delete Project…", sel!(deleteProject:)));
-                let options = self.popup(
+                let options = self.project_popup(
                     NSPoint::new(width - MENU_SIZE - CONTENT_MARGIN, (height - MENU_SIZE) / 2.0),
-                    ("view-more-symbolic", "Project options"),
-                    &items, Some(&project.key()),
+                    &items, &project.key(),
                 );
                 options.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
                 view.addSubview(&options);
@@ -486,12 +500,15 @@ define_class!(
 
         #[unsafe(method(showSettings:))]
         fn show_settings(&self, _sender: &NSObject) {
-            self.settings();
-        }
-
-        #[unsafe(method(showAbout:))]
-        fn show_about(&self, _sender: &NSObject) {
-            shrimply_editor_appkit::show_about(self.mtm());
+            let owner = Weak::new(self);
+            self.ivars()
+                .preferences
+                .get_or_init(|| shrimply_editor_appkit::SettingsWindow::new(self.mtm(), None))
+                .present_from_launcher(move || {
+                    if let Some(delegate) = owner.load() {
+                        delegate.reload_projects();
+                    }
+                });
         }
 
         #[unsafe(method(showProjectInfo:))]
@@ -639,18 +656,6 @@ impl Delegate {
         });
     }
 
-    fn settings(&self) {
-        let owner = Weak::new(self);
-        self.ivars()
-            .preferences
-            .get_or_init(|| shrimply_editor_appkit::SettingsWindow::new(self.mtm(), None))
-            .present_from_launcher(move || {
-                if let Some(delegate) = owner.load() {
-                    delegate.reload_projects();
-                }
-            });
-    }
-
     fn open_remote(
         &self,
         heading: &'static str,
@@ -684,7 +689,7 @@ impl Delegate {
             let model = self.ivars().model.borrow();
             model
                 .sources()
-                .position(|(url, _)| url == model.source())
+                .position(|filter| filter.url == model.source())
                 .unwrap_or(0)
         };
         sources.reloadData();
@@ -721,12 +726,11 @@ impl Delegate {
         let _ = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.1, true, &poll) };
     }
 
-    fn popup(
+    fn project_popup(
         &self,
         origin: NSPoint,
-        (symbol, tooltip): (&str, &str),
         items: &[(&str, Sel)],
-        key: Option<&str>,
+        key: &str,
     ) -> Retained<NSPopUpButton> {
         let button = shrimply_components_appkit::menu::popup(
             NSRect::new(origin, NSSize::new(MENU_SIZE, MENU_SIZE)),
@@ -740,15 +744,14 @@ impl Delegate {
             .and_then(|cell| cell.downcast::<NSPopUpButtonCell>().ok())
             .expect("pull-down button cell")
             .setArrowPosition(NSPopUpArrowPosition::NoArrow);
-        let icon = bundled_symbol(symbol, tooltip);
-        let tooltip = NSString::from_str(tooltip);
-        button.setToolTip(Some(&tooltip));
-        button.setAccessibilityLabel(Some(&tooltip));
+        let icon = bundled_symbol("view-more-symbolic", "Project options");
+        button.setToolTip(Some(ns_string!("Project options")));
+        button.setAccessibilityLabel(Some(ns_string!("Project options")));
         let menu = button.menu().expect("pop-up button menu");
         button.addItemWithTitle(ns_string!(""));
         let heading = button.itemAtIndex(0).expect("pop-up button label");
         heading.setImage(Some(&icon));
-        let key = key.map(NSString::from_str);
+        let key = NSString::from_str(key);
         for (label, action) in items {
             unsafe {
                 let item = menu.addItemWithTitle_action_keyEquivalent(
@@ -757,7 +760,7 @@ impl Delegate {
                     ns_string!(""),
                 );
                 item.setTarget(Some(self));
-                item.setRepresentedObject(key.as_deref().map(|key| key.as_ref()));
+                item.setRepresentedObject(Some(&key));
             }
         }
         button

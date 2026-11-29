@@ -1461,7 +1461,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_listProjects<'caller
             let payload = match result {
                 Ok(catalog) => json!({
                     "projects": catalog.projects,
-                    "servers": catalog.servers,
+                    "sources": shrimply_launcher_ffi::project_filters(&catalog.servers).collect::<Vec<_>>(),
                     "version": shrimply_editing_api::protocol::BuildVersion::current().to_string(),
                 }),
                 Err(error) => json!({ "error": error }),

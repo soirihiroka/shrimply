@@ -1,12 +1,42 @@
-//! Project creation data and validation shared by native launcher frontends.
+//! Project filters, creation data, and validation shared by native launchers.
+use serde::Serialize;
 use serde_json::{Value, json};
 use shrimply_components_core::project_settings::ProjectSettings;
 use shrimply_i18n::text;
 use shrimply_math_core::Fraction;
 use shrimply_project_document::{Project, project::frame_rate_choices};
+use shrimply_project_service::catalog::ProjectSource;
 use shrimply_project_types::{
     COMMON_FRAME_RATES, CanvasSize, MAX_CANVAS_DIMENSION, MIN_CANVAS_DIMENSION, PROJECT_PRESETS,
 };
+use std::borrow::Cow;
+
+pub const LOCAL_SOURCE: &str = "local";
+
+#[derive(Serialize)]
+pub struct ProjectFilter<'a> {
+    pub url: &'a str,
+    pub name: Cow<'a, str>,
+    pub icon: &'static str,
+}
+
+pub fn project_filters(servers: &[ProjectSource]) -> impl Iterator<Item = ProjectFilter<'_>> {
+    [
+        ("", "All", "folder-projects-symbolic"),
+        (LOCAL_SOURCE, "Local", "computer-symbolic"),
+    ]
+    .into_iter()
+    .map(|(url, name, icon)| ProjectFilter {
+        url,
+        name: text(name),
+        icon,
+    })
+    .chain(servers.iter().map(|server| ProjectFilter {
+        url: &server.url,
+        name: Cow::Borrowed(&server.name),
+        icon: "network-server-symbolic",
+    }))
+}
 
 pub fn settings_options() -> Value {
     let defaults = Project::default();

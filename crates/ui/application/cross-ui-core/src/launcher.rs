@@ -1,5 +1,6 @@
 use shrimply_editing_runtime::attached::BuildVersion;
 pub use shrimply_editing_runtime::attached::restart_local_service;
+use shrimply_launcher_ffi::{LOCAL_SOURCE, ProjectFilter, project_filters};
 use shrimply_math_core::Fraction;
 use shrimply_project_document::project;
 pub use shrimply_project_service::catalog::{
@@ -35,8 +36,6 @@ pub fn version() -> String {
 }
 
 pub const EDITOR_OPEN_CANCELED_EXIT_CODE: u8 = 2;
-
-pub const LOCAL_SOURCE: &str = "local";
 
 pub const PROJECT_FILE_PATTERNS: [&str; 5] =
     ["*.shrimp", "*.sjson", "*.json", "*.otio", "*.kdenlive"];
@@ -125,12 +124,8 @@ impl Launcher {
         self.refresh_visible();
     }
 
-    pub fn sources(&self) -> impl Iterator<Item = (&str, &str)> {
-        [("", "All"), (LOCAL_SOURCE, "Local")].into_iter().chain(
-            self.servers
-                .iter()
-                .map(|server| (server.url.as_str(), server.name.as_str())),
-        )
+    pub fn sources(&self) -> impl Iterator<Item = ProjectFilter<'_>> {
+        project_filters(&self.servers)
     }
 
     pub fn source(&self) -> &str {

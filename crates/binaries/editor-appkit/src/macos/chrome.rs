@@ -27,7 +27,7 @@ unsafe extern "C" {
         sidebar: *const NSView,
         identity: *const NSView,
         sources: *const NSView,
-        menu: *const NSView,
+        settings: *const NSView,
     );
     fn shrimply_settings_server_controls(
         owner: *const AnyObject,
@@ -75,9 +75,9 @@ pub fn layout_launcher_sidebar(
     sidebar: &NSView,
     identity: &NSView,
     sources: &NSView,
-    menu: &NSView,
+    settings: &NSView,
 ) {
-    unsafe { shrimply_launcher_sidebar_layout(window, sidebar, identity, sources, menu) };
+    unsafe { shrimply_launcher_sidebar_layout(window, sidebar, identity, sources, settings) };
 }
 
 pub(super) fn settings_server_controls(
