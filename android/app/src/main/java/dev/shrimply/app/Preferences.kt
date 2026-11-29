@@ -104,12 +104,9 @@ class AboutActivity : ComponentActivity() {
         enableEdgeToEdge()
         val about = JSONObject(NativeTimeline.about())
         setContent {
-            val dark = isSystemInDarkTheme()
-            val colors = remember(dark) { if (dark) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this) }
             val uriHandler = LocalUriHandler.current
-            MaterialTheme(colorScheme = colors) {
-                PreferencesPage(tr("About Shrimply"), Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
-                    backLabel = tr("Back"), back = ::finish) {
+            SettingsTheme {
+                PreferencesPage(tr("About Shrimply"), backLabel = tr("Back"), back = ::finish) {
                     Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         AppLogo(72.dp)
@@ -152,11 +149,9 @@ open class SettingsActivity : ComponentActivity() {
         val category = intent.getStringExtra("category")
         val fontPicker = intent.getLongExtra("font_picker", 0)
         setContent {
-            val dark = isSystemInDarkTheme()
-            val colors = remember(dark) { if (dark) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this) }
             val splitInfo by splits.collectAsState(initial = emptyList())
             val split = splitInfo.any { it.splitAttributes.splitType != SplitAttributes.SplitType.SPLIT_TYPE_EXPAND }
-            MaterialTheme(colorScheme = colors) {
+            SettingsTheme {
                 MenuInputScope(remember { mutableStateOf("touch") }) {
                     PreferencesScreen(model, split, category, fontPicker)
                 }
@@ -288,46 +283,47 @@ open class SettingsActivity : ComponentActivity() {
                     })
             } }
         }
-        Surface(Modifier.fillMaxSize(), color = background) {
-            PreferencesPage(
-                title = title,
-                modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
-                backLabel = current?.getString("back_label") ?: tr("Back"),
-                back = if (split && categoryId == null) null else ::finish,
-                scrollable = !fontPage,
-                containerColor = background,
-            ) {
-                (failure ?: model.settings.failure)?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
-                when {
-                    current == null || fontPage && font == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                    font != null -> FontPreferences(font, enabled, send)
-                    home -> {
-                        SettingsGroup(modifier = Modifier.selectableGroup()) {
-                            pages.forEach { page ->
-                                val id = page.getString("id")
-                                val selected = split && id == model.settingsCategory
-                                SettingsRow(page.getString("label"), page.getString("summary"), enabled,
-                                    modifier = Modifier
-                                        .then(if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
-                                        .selectable(selected = selected, enabled = enabled, role = Role.Button) { openPage(id) },
-                                    leading = { SettingsIcon(page.getString("icon"), page.getString("color")) })
-                            }
-                        }
-                        SettingsGroup {
-                            SettingsRow(tr("About Shrimply"),
-                                modifier = Modifier.clickable(role = Role.Button) {
-                                    startActivity(Intent(context, AboutActivity::class.java))
-                                },
-                                leading = { Icon(iconVector("help-about-symbolic"), null, Modifier.size(20.dp)) })
+        PreferencesPage(
+            title = title,
+            backLabel = current?.getString("back_label") ?: tr("Back"),
+            back = if (split && categoryId == null) null else ::finish,
+            scrollable = !fontPage,
+            containerColor = background,
+        ) {
+            (failure ?: model.settings.failure)?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
+            when {
+                current == null || fontPage && font == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                font != null -> FontPreferences(font, enabled, send)
+                home -> {
+                    SettingsGroup(modifier = Modifier.selectableGroup()) {
+                        pages.forEach { page ->
+                            val id = page.getString("id")
+                            val selected = split && id == model.settingsCategory
+                            val iconColor = Color(android.graphics.Color.parseColor(page.getString("color")))
+                            SettingsRow(page.getString("label"), page.getString("summary"), enabled,
+                                modifier = Modifier
+                                    .then(if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+                                    .selectable(selected = selected, enabled = enabled, role = Role.Button) { openPage(id) },
+                                leading = { SettingsIcon(page.getString("icon"), iconColor) })
                         }
                     }
-                    else -> sections.forEach { section ->
-                        val (actions, rows) = section.getJSONArray("controls").objects().partition { it.optBoolean("standalone") }
-                        if (actions.isEmpty()) controls(listOf(section))
-                        else {
-                            SettingsGroup(section.getString("label")) { controls(actions) }
-                            if (rows.isNotEmpty()) SettingsGroup { controls(rows) }
-                        }
+                    SettingsGroup {
+                        SettingsRow(tr("About Shrimply"),
+                            modifier = Modifier.clickable(role = Role.Button) {
+                                startActivity(Intent(context, AboutActivity::class.java))
+                            },
+                            leading = {
+                                val colors = MaterialTheme.colorScheme
+                                SettingsIcon("help-about-symbolic", colors.tertiary, colors.onTertiary)
+                            })
+                    }
+                }
+                else -> sections.forEach { section ->
+                    val (actions, rows) = section.getJSONArray("controls").objects().partition { it.optBoolean("standalone") }
+                    if (actions.isEmpty()) controls(listOf(section))
+                    else {
+                        SettingsGroup(section.getString("label")) { controls(actions) }
+                        if (rows.isNotEmpty()) SettingsGroup { controls(rows) }
                     }
                 }
             }
@@ -342,11 +338,19 @@ open class SettingsActivity : ComponentActivity() {
 }
 
 @Composable
-private fun SettingsIcon(icon: String, color: String) {
+private fun SettingsTheme(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val dark = isSystemInDarkTheme()
+    val colors = remember(context, dark) { if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context) }
+    MaterialTheme(colorScheme = colors, content = content)
+}
+
+@Composable
+private fun SettingsIcon(icon: String, color: Color, contentColor: Color = Color.White) {
     Surface(
         Modifier.size(40.dp), shape = CircleShape,
-        color = Color(android.graphics.Color.parseColor(color)),
-        contentColor = Color.White,
+        color = color,
+        contentColor = contentColor,
     ) {
         Box(contentAlignment = Alignment.Center) { Icon(iconVector(icon), null, Modifier.size(20.dp)) }
     }
@@ -416,7 +420,6 @@ internal fun GoogleFontIcon() {
 @Composable
 private fun PreferencesPage(
     title: String,
-    modifier: Modifier = Modifier,
     backLabel: String = "",
     back: (() -> Unit)? = null,
     scrollable: Boolean = true,
@@ -424,7 +427,7 @@ private fun PreferencesPage(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().background(containerColor).windowInsetsPadding(WindowInsets.safeDrawing),
         containerColor = containerColor,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
