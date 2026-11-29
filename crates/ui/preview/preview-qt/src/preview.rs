@@ -226,7 +226,6 @@ impl ToolkitPreview {
                 }
             };
         drop(project);
-        self.update_base_exclusion(clock.position);
         self.apply_provider_response(response);
         response
     }
@@ -383,16 +382,13 @@ impl ToolkitPreview {
             }
         };
         drop(project);
-        self.update_base_exclusion(clock.position);
         self.apply_provider_response(response);
         response.handled
     }
 
     pub fn pointer_cancel(&mut self) {
-        let clock = self.clock();
         let project_handle = self.project.clone();
         let response = self.surface.cancel(&mut project_handle.borrow_mut());
-        self.update_base_exclusion(clock.position);
         self.apply_provider_response(response);
     }
 

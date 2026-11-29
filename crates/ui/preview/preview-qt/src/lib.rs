@@ -12,7 +12,7 @@ use shrimply_preview_runtime_cuda::captions::CaptionAppearance;
 use shrimply_preview_runtime_cuda::preferences::store as preferences_store;
 use shrimply_preview_runtime_cuda::renderer::{Appearance, VideoRenderer};
 use shrimply_preview_runtime_cuda::{PreviewMedia, rendered_frame_rate_label};
-use shrimply_project_document::project::{Project, Time};
+use shrimply_project_document::project::Project;
 use shrimply_surface_gl_skia::GlAudioMeter;
 use shrimply_visual_cuda::compositor::VideoEvent;
 use shrimply_visual_cuda::gpu::CompositedVideoFrame;
