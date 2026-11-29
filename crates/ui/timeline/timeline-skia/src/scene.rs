@@ -285,9 +285,12 @@ impl Scene {
                 request.redraw.set(true);
             }
         });
-        let mut view = TimelineViewState::default();
-        view.track_index_width =
-            shrimply_timeline_paint_skia::math::track_index_width(&project.borrow());
+        let mut view = TimelineViewState {
+            track_index_width: shrimply_timeline_paint_skia::math::track_index_width(
+                &project.borrow(),
+            ),
+            ..Default::default()
+        };
         view.restore_zoom(project.borrow().timeline_zoom);
         let initial_center = view
             .initialized
