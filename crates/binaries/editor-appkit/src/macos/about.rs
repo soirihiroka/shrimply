@@ -29,7 +29,7 @@ pub fn show(_mtm: MainThreadMarker) {
         }).collect::<Vec<Value>>(),
         "creditLinks": about::LINKS.iter().copied()
             .filter(|link| *link != about::WEBSITE && *link != about::DOCUMENTATION)
-            .chain(std::iter::once(("License", "https://www.gnu.org/licenses/gpl-3.0.html")))
+            .chain(std::iter::once(about::LICENSE))
             .map(|(label, url)| link(label, url)).collect::<Vec<_>>(),
     });
     let document = CString::new(document.to_string()).expect("JSON contains no NUL bytes");

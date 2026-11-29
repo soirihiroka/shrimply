@@ -370,6 +370,7 @@ internal fun ProjectApp(
                         "flush" -> files.flush(path)
                         "pick_media" -> { importTarget = defaultTarget(); importFile.launch(arrayOf("*/*")) }
                         "show_preferences" -> openSettings()
+                        "about" -> context.startActivity(Intent(context, AboutActivity::class.java))
                         "close_workspace" -> closeProject()
                         else -> error("Unknown Android project menu effect: $effect")
                     }
@@ -516,16 +517,20 @@ private fun targetArguments(saved: String): Array<Pair<String, Any>> {
 private data class ProjectFilter(val url: String, val name: String, val icon: String)
 
 @Composable
-private fun Launcher(projects: List<JSONObject>, filters: List<ProjectFilter>?, version: String, enabled: Boolean,
-    create: () -> Unit, open: () -> Unit, settings: () -> Unit, delete: (JSONObject) -> Unit, select: (JSONObject) -> Unit) {
+internal fun AppLogo(size: Dp) {
     val resources = LocalResources.current
     val configuration = LocalConfiguration.current
     val theme = LocalContext.current.theme
-    val logoSize = 56.dp
-    val logoPixels = with(LocalDensity.current) { logoSize.roundToPx() }
+    val logoPixels = with(LocalDensity.current) { size.roundToPx() }
     val logo = remember(resources, configuration, theme, logoPixels) {
         resources.getDrawable(R.mipmap.ic_launcher, theme).toBitmap(logoPixels, logoPixels).asImageBitmap()
     }
+    Image(logo, contentDescription = null, modifier = Modifier.size(size))
+}
+
+@Composable
+private fun Launcher(projects: List<JSONObject>, filters: List<ProjectFilter>?, version: String, enabled: Boolean,
+    create: () -> Unit, open: () -> Unit, settings: () -> Unit, delete: (JSONObject) -> Unit, select: (JSONObject) -> Unit) {
     var search by rememberSaveable { mutableStateOf("") }
     var pendingDelete by remember { mutableStateOf<JSONObject?>(null) }
     val settingsButton: @Composable () -> Unit = {
@@ -537,7 +542,7 @@ private fun Launcher(projects: List<JSONObject>, filters: List<ProjectFilter>?, 
     }
     val appIdentity: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Image(logo, contentDescription = null, modifier = Modifier.size(logoSize))
+            AppLogo(56.dp)
             Column {
                 Text(tr("Shrimply"), style = MaterialTheme.typography.titleMedium)
                 Text(version, style = MaterialTheme.typography.labelMedium)
@@ -707,6 +712,15 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
         val toolIconSize = if (compact) 14.dp else 16.dp
         Column(Modifier.fillMaxSize()) {
             if (!fullscreen) WindowCaptionHeader(caption,
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (timeline.snapshot.value.optBoolean("has_collaborators")) {
+                            Icon(iconVector("system-users-symbolic"), tr("Collaborators are editing this project"), Modifier.size(16.dp))
+                        }
+                        Text(project.getString("name"), style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                },
                 left = { modifier, targetSize -> Row(modifier) {
                     IconToggleButton(checked = inspectorOpen, onCheckedChange = { viewChange(JSONObject().put("inspector_visible", it)) {} }, enabled = enabled, modifier = Modifier.size(targetSize)) {
                         Icon(iconVector("dock-left-symbolic"), tr("Toggle Inspector"), Modifier.size(16.dp))

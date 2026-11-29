@@ -1496,6 +1496,31 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_listProjects<'caller
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_about<'caller>(
+    mut unowned: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+) -> JString<'caller> {
+    unowned
+        .with_env(|env| -> jni::errors::Result<JString<'caller>> {
+            use shrimply_components_core::about;
+            use shrimply_i18n::text;
+            let document = json!({
+                "name": about::NAME,
+                "description": text(about::DESCRIPTION),
+                "version": shrimply_editing_api::protocol::BuildVersion::current().to_string(),
+                "credits": about::CREDIT_SECTIONS.iter()
+                    .map(|&(heading, entries)| json!({"heading":text(heading), "entries":entries.join("\n")}))
+                    .collect::<Vec<_>>(),
+                "links": about::LINKS.iter().copied().chain([about::LICENSE])
+                    .map(|(label, url)| json!({"label":text(label), "url":url}))
+                    .collect::<Vec<_>>(),
+            });
+            env.new_string(document.to_string())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_request<'caller>(
     mut unowned: EnvUnowned<'caller>,
     _this: JObject<'caller>,

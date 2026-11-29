@@ -49,7 +49,7 @@ private fun captionSpan(header: Rect, controls: List<Rect>): Rect {
 /** Only the two real action groups claim caption input. Empty space keeps native window dragging. */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-internal fun WindowCaptionHeader(caption: WindowCaption,
+internal fun WindowCaptionHeader(caption: WindowCaption, title: @Composable () -> Unit,
     left: @Composable (Modifier, Dp) -> Unit, right: @Composable (Modifier, Dp) -> Unit) {
     val view = LocalView.current
     val density = LocalDensity.current
@@ -80,7 +80,9 @@ internal fun WindowCaptionHeader(caption: WindowCaption,
         ) {
             Row(Modifier.fillMaxSize().absolutePadding(left = startPadding, right = endPadding).clipToBounds(), verticalAlignment = Alignment.CenterVertically) {
                 left(if (integrated) capture { leftBounds = it } else Modifier, targetSize)
-                Spacer(Modifier.weight(1f))
+                Box(Modifier.weight(1f).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
+                    title()
+                }
                 right(if (integrated) capture { rightBounds = it } else Modifier, targetSize)
             }
         }

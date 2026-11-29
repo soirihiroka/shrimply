@@ -646,6 +646,7 @@ impl Runtime {
     fn refresh(&mut self, reset: bool) {
         if reset {
             self.version_notice = None;
+            player::set_collaborators(&self.player, Vec::new());
             #[cfg(target_os = "android")]
             {
                 self.sync_error = None;
@@ -823,22 +824,28 @@ impl Runtime {
         let revision = self.backend.revision;
         let changed = self.backend.changed();
         #[cfg(target_os = "android")]
-        let (sync_changed, version_notice) = if let Some(editor) = &self.attachment {
-            let history = shrimply_project_document::history_revision();
-            let player = player::snapshot(&self.player);
-            let notice = editor.poll();
-            if shrimply_project_document::history_revision() != history {
-                self.backend.revision += 1;
-            }
-            let error = editor.sync_error();
-            let changed = self.sync_error != error || player::snapshot(&self.player) != player;
-            self.sync_error = error;
-            (changed, notice)
-        } else {
-            (false, None)
-        };
+        let (sync_changed, presence_changed, version_notice) =
+            if let Some(editor) = &self.attachment {
+                let history = shrimply_project_document::history_revision();
+                let player = player::snapshot(&self.player);
+                let collaborators = player::collaborators(&self.player);
+                let notice = editor.poll();
+                if shrimply_project_document::history_revision() != history {
+                    self.backend.revision += 1;
+                }
+                let error = editor.sync_error();
+                let changed = self.sync_error != error || player::snapshot(&self.player) != player;
+                self.sync_error = error;
+                (
+                    changed,
+                    player::collaborators(&self.player) != collaborators,
+                    notice,
+                )
+            } else {
+                (false, false, None)
+            };
         #[cfg(not(target_os = "android"))]
-        let (sync_changed, version_notice) = (false, None);
+        let (sync_changed, presence_changed, version_notice) = (false, false, None);
         let after = self.synchronize_lifecycle()?;
         let changed = changed.map(|value| {
             value
@@ -865,7 +872,7 @@ impl Runtime {
             self.error = Some(error);
             return Ok(true);
         }
-        changed
+        changed.map(|changed| changed || presence_changed)
     }
 
     #[cfg(test)]
@@ -934,9 +941,10 @@ impl Runtime {
         let sync_error: Option<&str> = None;
         // The project/recents payload changes only on project events, not every frame.
         format!(
-            "{{\"status\":{},\"sync_error\":{},\"editor_layout\":{},\"playback\":{},\"preview_controls\":{},\"preview_context\":{},\"preview_image\":{},\"timeline_service\":{},\"error\":{},\"version_notice\":{},\"inspector\":{},\"video_recording\":{},\"export\":{},\"timeline\":{{\"button_feedback\":{},\"tools_progress\":{},\"show_tools\":{},\"audio_monitor_progress\":{},\"show_audio_monitor\":{},\"ruler_height\":{},\"action\":{},\"tools\":{},\"context\":{},\"inspect_serial\":{}}}}}",
+            "{{\"status\":{},\"sync_error\":{},\"has_collaborators\":{},\"editor_layout\":{},\"playback\":{},\"preview_controls\":{},\"preview_context\":{},\"preview_image\":{},\"timeline_service\":{},\"error\":{},\"version_notice\":{},\"inspector\":{},\"video_recording\":{},\"export\":{},\"timeline\":{{\"button_feedback\":{},\"tools_progress\":{},\"show_tools\":{},\"audio_monitor_progress\":{},\"show_audio_monitor\":{},\"ruler_height\":{},\"action\":{},\"tools\":{},\"context\":{},\"inspect_serial\":{}}}}}",
             self.status,
             json!(sync_error),
+            !player::collaborators(&self.player).is_empty(),
             shrimply_preferences_core::snapshot(&self.backend.preferences)
                 .editor_layout
                 .json(),

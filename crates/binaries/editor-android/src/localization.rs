@@ -69,6 +69,22 @@ pub unsafe extern "system" fn Java_dev_shrimply_app_NativeLayout_iconVector(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeLayout_controlRowLabelColumns(
+    _env: *mut JNIEnv,
+    _class: jclass,
+) -> jni::sys::jint {
+    shrimply_components_core::layout::CONTROL_ROW_LABEL_COLUMNS as jni::sys::jint
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeLayout_controlRowGap(
+    _env: *mut JNIEnv,
+    _class: jclass,
+) -> jni::sys::jint {
+    shrimply_components_core::layout::CONTROL_ROW_GAP
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_shrimply_app_NativeLayout_inspectorMinWidth(
     _env: *mut JNIEnv,
     _class: jclass,

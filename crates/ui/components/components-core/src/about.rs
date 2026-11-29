@@ -7,6 +7,7 @@ pub const REPORT_ISSUE: (&str, &str) = (
     "Report an Issue",
     "https://github.com/soirihiroka/shrimply/issues/new",
 );
+pub const LICENSE: (&str, &str) = ("License", "https://www.gnu.org/licenses/gpl-3.0.html");
 pub const LINKS: &[(&str, &str)] = &[
     WEBSITE,
     DOCUMENTATION,

@@ -2,6 +2,7 @@ package dev.shrimply.app
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -16,14 +17,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 import org.json.JSONArray
@@ -112,11 +118,12 @@ internal fun AdaptiveMenuButton(enabled: Boolean, modifier: Modifier = Modifier,
 @Composable
 internal fun InspectorInput(
     modifier: Modifier = Modifier, enabled: Boolean = true, onClick: (() -> Unit)? = null,
-    content: @Composable RowScope.() -> Unit,
+    focused: Boolean = false, content: @Composable RowScope.() -> Unit,
 ) {
-    Surface(modifier, shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+    Surface(modifier, shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = if (enabled && focused) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null) {
         val hitTarget = if (onClick == null) Modifier else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        Row(hitTarget.heightIn(min = 40.dp).padding(horizontal = 8.dp).alpha(if (enabled) 1f else 0.38f),
+        Row(hitTarget.heightIn(min = 36.dp).padding(horizontal = 8.dp).alpha(if (enabled) 1f else 0.38f),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
             content = content)
     }
@@ -124,10 +131,41 @@ internal fun InspectorInput(
 
 @Composable
 internal fun InspectorField(label: String, field: @Composable (Modifier) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        if (label.isNotEmpty()) Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
-        field(Modifier.weight(1.5f))
+    if (label.isEmpty()) {
+        field(Modifier.fillMaxWidth())
+        return
+    }
+    val sample = remember { "0".repeat(NativeLayout.controlRowLabelColumns()) }
+    val gap = remember { NativeLayout.controlRowGap().dp }
+    val style = MaterialTheme.typography.bodyMedium
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    val measurer = rememberTextMeasurer()
+    val minimumLabelWidth = measurer.measure(sample, style, maxLines = 1).size.width
+    val preferredLabelWidth = measurer.measure(label, style, maxLines = 1).size.width
+        .coerceAtLeast(minimumLabelWidth)
+    Layout(
+        content = {
+            Text(label, color = color, style = style)
+            Box { field(Modifier.fillMaxWidth()) }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { (label, editor), constraints ->
+        val spacing = gap.roundToPx()
+        val horizontalWidth = preferredLabelWidth + spacing + minimumLabelWidth
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.constrainWidth(horizontalWidth)
+        val horizontal = width >= horizontalWidth
+        val labelMax = if (horizontal) preferredLabelWidth else width
+        val text = label.measure(Constraints(maxWidth = labelMax, maxHeight = constraints.maxHeight))
+        val editorX = if (horizontal) preferredLabelWidth + spacing else 0
+        val editorY = if (horizontal) 0 else text.height + spacing
+        val editorWidth = width - editorX
+        val editorHeight = if (constraints.hasBoundedHeight) (constraints.maxHeight - editorY).coerceAtLeast(0) else Constraints.Infinity
+        val input = editor.measure(Constraints(minWidth = editorWidth, maxWidth = editorWidth, maxHeight = editorHeight))
+        val height = constraints.constrainHeight(maxOf(text.height, input.height + editorY))
+        layout(width, height) {
+            text.placeRelative(0, if (horizontal) (height - text.height) / 2 else 0)
+            input.placeRelative(editorX, if (horizontal) (height - input.height) / 2 else editorY)
+        }
     }
 }
 

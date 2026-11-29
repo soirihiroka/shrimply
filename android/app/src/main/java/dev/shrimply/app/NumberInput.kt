@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -155,6 +156,7 @@ internal fun NumberInput(timeline: TimelineSession, control: JSONObject, enabled
             }
         }
     }
+    val valueStyle = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.End, fontFeatureSettings = "tnum")
     val renderFields: @Composable (Modifier) -> Unit = { modifier ->
         Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             model.optJSONObject("lock")?.let { lock ->
@@ -165,63 +167,66 @@ internal fun NumberInput(timeline: TimelineSession, control: JSONObject, enabled
             }
             for (axis in 0 until fields.length()) {
                 val field = fields.getJSONObject(axis)
-                Surface(Modifier.weight(1f), color = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, shape = MaterialTheme.shapes.small) {
-                    if (editingAxis == axis) {
-                        var hadFocus by remember(owner, axis) { mutableStateOf(false) }
-                        BasicTextField(value = draft, onValueChange = {
-                            draft = it
-                            submit(JSONObject().put("event", "text").put("axis", axis).put("text", it.text))
-                        }, enabled = enabled, singleLine = true,
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                            keyboardOptions = KeyboardOptions(keyboardType = if (field.getString("keyboard") == "decimal") KeyboardType.Decimal else KeyboardType.Text, imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { submit(JSONObject().put("event", "commit").put("axis", axis).put("text", draft.text)) }),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(8.dp).focusRequester(focus)
-                                .onFocusChanged { state ->
-                                    if (hadFocus && !state.isFocused) submit(JSONObject().put("event", "commit").put("axis", axis).put("text", draft.text))
-                                    hadFocus = state.isFocused
-                                }.onPreviewKeyEvent {
-                                    if (it.type == KeyEventType.KeyDown && it.key == Key.Escape) {
-                                        events.trySend(JSONObject().put("event", "cancel")); true
-                                    } else false
-                                })
-                    } else Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).pointerHoverIcon(resizeCursor)
-                        .semantics { if (enabled) onClick { events.trySend(JSONObject().put("event", "edit").put("axis", axis)); true } else disabled() }
-                        .onPreviewKeyEvent {
-                            if (enabled && it.type == KeyEventType.KeyDown && (it.key == Key.Enter || it.key == Key.NumPadEnter || it.key == Key.Spacebar)) {
-                                events.trySend(JSONObject().put("event", "edit").put("axis", axis)); true
-                            } else false
-                        }.focusable(enabled)
-                        .pointerInput(timeline.identity, owner, axis, enabled, density) {
-                            if (!enabled) return@pointerInput
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                events.trySend(JSONObject().put("event", "begin").put("axis", axis)
-                                    .put("x", down.position.x / density).put("y", down.position.y / density)
-                                    .put("touch", down.type == PointerType.Touch).put("contacts", 1))
-                                try {
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                        val change = event.changes.firstOrNull { it.id == down.id }
-                                        if (change == null) { events.trySend(JSONObject().put("event", "cancel")); break }
-                                        events.trySend(JSONObject().put("event", if (change.pressed) "move" else "end")
-                                            .put("x", change.position.x / density).put("y", change.position.y / density)
-                                            .put("contacts", event.changes.count { it.pressed }))
-                                        if (captured) change.consume()
-                                        if (!change.pressed) break
-                                    }
-                                } finally {
-                                    // Native cancellation and disposal never retain a provisional edit.
-                                    if (currentEvent.changes.any { it.id == down.id && it.pressed }) events.trySend(JSONObject().put("event", "cancel"))
+                val editing = editingAxis == axis
+                val interaction = if (editing) Modifier else Modifier.pointerHoverIcon(resizeCursor)
+                    .semantics { if (enabled) onClick { events.trySend(JSONObject().put("event", "edit").put("axis", axis)); true } else disabled() }
+                    .onPreviewKeyEvent {
+                        if (enabled && it.type == KeyEventType.KeyDown && (it.key == Key.Enter || it.key == Key.NumPadEnter || it.key == Key.Spacebar)) {
+                            events.trySend(JSONObject().put("event", "edit").put("axis", axis)); true
+                        } else false
+                    }.focusable(enabled)
+                    .pointerInput(timeline.identity, owner, axis, enabled, density) {
+                        if (!enabled) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            events.trySend(JSONObject().put("event", "begin").put("axis", axis)
+                                .put("x", down.position.x / density).put("y", down.position.y / density)
+                                .put("touch", down.type == PointerType.Touch).put("contacts", 1))
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                    if (change == null) { events.trySend(JSONObject().put("event", "cancel")); break }
+                                    events.trySend(JSONObject().put("event", if (change.pressed) "move" else "end")
+                                        .put("x", change.position.x / density).put("y", change.position.y / density)
+                                        .put("contacts", event.changes.count { it.pressed }))
+                                    if (captured) change.consume()
+                                    if (!change.pressed) break
                                 }
+                            } finally {
+                                // Native cancellation and disposal never retain a provisional edit.
+                                if (currentEvent.changes.any { it.id == down.id && it.pressed }) events.trySend(JSONObject().put("event", "cancel"))
                             }
-                        }.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (field.getString("icon").isNotEmpty()) Icon(iconVector(field.getString("icon")), null,
-                            Modifier.size(16.dp).graphicsLayer { rotationZ = field.getDouble("icon_rotation").toFloat() })
-                        if (field.getString("prefix").isNotEmpty()) Text(field.getString("prefix"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(field.getString("display"), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
-                        if (field.getString("suffix").isNotEmpty()) Text(field.getString("suffix"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
+                InspectorInput(Modifier.weight(1f).then(interaction), enabled, focused = editing) {
+                    if (field.getString("icon").isNotEmpty()) Icon(iconVector(field.getString("icon")), null,
+                        Modifier.size(16.dp).graphicsLayer { rotationZ = field.getDouble("icon_rotation").toFloat() })
+                    if (field.getString("prefix").isNotEmpty()) Text(field.getString("prefix"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                        if (editing) {
+                            var hadFocus by remember(owner, axis) { mutableStateOf(false) }
+                            BasicTextField(value = draft, onValueChange = {
+                                draft = it
+                                submit(JSONObject().put("event", "text").put("axis", axis).put("text", it.text))
+                            }, enabled = enabled, singleLine = true,
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                textStyle = valueStyle.copy(color = LocalContentColor.current),
+                                keyboardOptions = KeyboardOptions(keyboardType = if (field.getString("keyboard") == "decimal") KeyboardType.Decimal else KeyboardType.Text, imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { submit(JSONObject().put("event", "commit").put("axis", axis).put("text", draft.text)) }),
+                                modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                                    .onFocusChanged { state ->
+                                        if (hadFocus && !state.isFocused) submit(JSONObject().put("event", "commit").put("axis", axis).put("text", draft.text))
+                                        hadFocus = state.isFocused
+                                    }.onPreviewKeyEvent {
+                                        if (it.type == KeyEventType.KeyDown && it.key == Key.Escape) {
+                                            events.trySend(JSONObject().put("event", "cancel")); true
+                                        } else false
+                                    })
+                        } else Text(field.getString("display"), Modifier.fillMaxWidth(), maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, style = valueStyle)
+                    }
+                    if (field.getString("suffix").isNotEmpty()) Text(field.getString("suffix"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -229,11 +234,7 @@ internal fun NumberInput(timeline: TimelineSession, control: JSONObject, enabled
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val label = control.getString("label")
         if (control.optBoolean("inline_label")) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(label, Modifier.widthIn(max = 80.dp), style = MaterialTheme.typography.labelMedium)
-                renderFields(Modifier.weight(1f))
-            }
+            InspectorField(label, renderFields)
         } else {
             if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelMedium)
             renderFields(Modifier.fillMaxWidth())

@@ -31,8 +31,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -93,6 +95,45 @@ internal class SettingsSession(private val timeline: TimelineSession, scope: Cor
             document.value = result
         }
         result
+    }
+}
+
+class AboutActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val about = JSONObject(NativeTimeline.about())
+        setContent {
+            val dark = isSystemInDarkTheme()
+            val colors = remember(dark) { if (dark) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this) }
+            val uriHandler = LocalUriHandler.current
+            MaterialTheme(colorScheme = colors) {
+                PreferencesPage(tr("About Shrimply"), Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
+                    backLabel = tr("Back"), back = ::finish) {
+                    Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AppLogo(72.dp)
+                        Text(about.getString("name"), style = MaterialTheme.typography.headlineSmall)
+                        Text(about.getString("description"), textAlign = TextAlign.Center)
+                    }
+                    SettingsGroup {
+                        SettingsRow(tr("Version"), about.getString("version"))
+                    }
+                    SettingsGroup(tr("Credits")) {
+                        about.getJSONArray("credits").objects().forEach { credit ->
+                            SettingsRow(credit.getString("heading"), credit.getString("entries"))
+                        }
+                    }
+                    SettingsGroup {
+                        about.getJSONArray("links").objects().forEach { link ->
+                            SettingsRow(link.getString("label"),
+                                modifier = Modifier.clickable(role = Role.Button) { uriHandler.openUri(link.getString("url")) },
+                                trailing = { Icon(iconVector("go-next-symbolic"), null, Modifier.size(16.dp)) })
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -260,15 +301,24 @@ open class SettingsActivity : ComponentActivity() {
                 when {
                     current == null || fontPage && font == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     font != null -> FontPreferences(font, enabled, send)
-                    home -> SettingsGroup(modifier = Modifier.selectableGroup()) {
-                        pages.forEach { page ->
-                            val id = page.getString("id")
-                            val selected = split && id == model.settingsCategory
-                            SettingsRow(page.getString("label"), page.getString("summary"), enabled,
-                                modifier = Modifier
-                                    .then(if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
-                                    .selectable(selected = selected, enabled = enabled, role = Role.Button) { openPage(id) },
-                                leading = { SettingsIcon(page.getString("icon"), page.getString("color")) })
+                    home -> {
+                        SettingsGroup(modifier = Modifier.selectableGroup()) {
+                            pages.forEach { page ->
+                                val id = page.getString("id")
+                                val selected = split && id == model.settingsCategory
+                                SettingsRow(page.getString("label"), page.getString("summary"), enabled,
+                                    modifier = Modifier
+                                        .then(if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+                                        .selectable(selected = selected, enabled = enabled, role = Role.Button) { openPage(id) },
+                                    leading = { SettingsIcon(page.getString("icon"), page.getString("color")) })
+                            }
+                        }
+                        SettingsGroup {
+                            SettingsRow(tr("About Shrimply"),
+                                modifier = Modifier.clickable(role = Role.Button) {
+                                    startActivity(Intent(context, AboutActivity::class.java))
+                                },
+                                leading = { Icon(iconVector("help-about-symbolic"), null, Modifier.size(20.dp)) })
                         }
                     }
                     else -> sections.forEach { section ->

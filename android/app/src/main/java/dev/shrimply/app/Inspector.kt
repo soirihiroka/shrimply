@@ -69,7 +69,7 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
     val send: (JSONObject) -> Unit = { payload -> command(payload.keys().asSequence().map { it to payload.get(it) }.toList().toTypedArray()) }
     Column(modifier.clipToBounds()) {
         if (categories.size > 1) SingleChoiceSegmentedButtonRow(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp)
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp)
         ) {
             categories.forEachIndexed { index, candidate ->
                 SegmentedButton(selected = candidate == category,
@@ -80,7 +80,7 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                 }
             }
         }
-        LazyColumn(Modifier.fillMaxSize().clipToBounds(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+        LazyColumn(Modifier.fillMaxSize().clipToBounds(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
             category?.getJSONArray("items")?.objects()?.forEachIndexed { index, section ->
                 val id = section.getString("id")
                 val card = section.getBoolean("card")
@@ -390,7 +390,7 @@ private fun InlineTextInput(label: String, editor: JSONObject, enabled: Boolean,
         val finish by rememberUpdatedState { if (editing) commit() }
         DisposableEffect(Unit) { onDispose { finish() } }
         InspectorField(label) { modifier ->
-            InspectorInput(modifier, enabled) {
+            InspectorInput(modifier, enabled, focused = editing) {
                 InspectorTextEntry(
                     value = if (editing) draft else value, onValueChange = { draft = it },
                     enabled = enabled, description = editor.getString("title"), multiline = multiline,
@@ -424,7 +424,7 @@ internal fun RowScope.InspectorTextEntry(
     val style = MaterialTheme.typography.bodyMedium
     BasicTextField(
         value = value, onValueChange = onValueChange, enabled = enabled,
-        modifier = Modifier.weight(1f).padding(vertical = 10.dp)
+        modifier = Modifier.weight(1f).padding(vertical = 6.dp)
             .semantics { contentDescription = description }
             .then(modifier)
             .onPreviewKeyEvent {

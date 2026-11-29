@@ -89,6 +89,8 @@ internal object NativeLayout {
     external fun menuUsesBottomSheet(inputSource: String): Boolean
     external fun compactControls(width: Float, height: Float): Boolean
     external fun iconVector(name: String): String
+    external fun controlRowLabelColumns(): Int
+    external fun controlRowGap(): Int
     external fun inspectorMinWidth(): Float
     external fun inspectorMaxWidth(width: Float): Float
     external fun inspectorOverlay(width: Float): Boolean
