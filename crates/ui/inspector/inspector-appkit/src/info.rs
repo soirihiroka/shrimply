@@ -6,6 +6,7 @@ use objc2_app_kit::{
 use objc2_foundation::{MainThreadMarker, NSDate, NSDateFormatter, NSDateFormatterStyle, NSString};
 use shrimply_components_appkit::{ReadOnlyField, Spinner, control_row, row_stack};
 use shrimply_inspector_core::{ControlKind, InspectorControl};
+use shrimply_inspector_ffi::{InspectorCategory, InspectorListItem};
 
 pub(super) fn format_date(seconds: i64) -> Option<String> {
     objc2::rc::autoreleasepool(|_| {
@@ -18,6 +19,24 @@ pub(super) fn format_date(seconds: i64) -> Option<String> {
             .to_string(),
         )
     })
+}
+
+pub(super) fn label_width(category: &InspectorCategory, mtm: MainThreadMarker) -> f64 {
+    category
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            InspectorListItem::Flat(section) => Some(section),
+            InspectorListItem::Item(_) => None,
+        })
+        .flat_map(|section| &section.controls)
+        .filter(|control| control.visible && control.kind == ControlKind::ReadOnly)
+        .map(|control| {
+            NSTextField::labelWithString(&NSString::from_str(&control.label), mtm)
+                .intrinsicContentSize()
+                .width
+        })
+        .fold(0.0, f64::max)
 }
 
 pub(super) fn view(control: &InspectorControl, mtm: MainThreadMarker) -> Retained<NSView> {

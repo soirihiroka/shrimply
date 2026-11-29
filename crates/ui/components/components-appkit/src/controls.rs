@@ -145,6 +145,15 @@ pub fn inset(child: &NSView, insets: NSEdgeInsets, mtm: MainThreadMarker) -> Ret
     wrapper
 }
 
+fn control_label(label: &str, mtm: MainThreadMarker) -> Retained<NSTextField> {
+    let label = NSTextField::labelWithString(&NSString::from_str(label), mtm);
+    label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    label.setUsesSingleLineMode(true);
+    label.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+    label.setToolTip(Some(&label.stringValue()));
+    label
+}
+
 pub fn control_row(label: &str, child: &NSView, mtm: MainThreadMarker) -> Retained<NSView> {
     control_row_with_suffix(label, child, None, mtm)
 }
@@ -159,11 +168,7 @@ pub fn control_row_with_suffix(
         f64::from(shrimply_components_core::layout::CONTROL_ROW_GAP),
         mtm,
     );
-    let label = NSTextField::labelWithString(&NSString::from_str(label), mtm);
-    label.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    label.setUsesSingleLineMode(true);
-    label.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
-    label.setToolTip(Some(&label.stringValue()));
+    let label = control_label(label, mtm);
     let measure = NSTextField::labelWithString(
         &NSString::from_str(
             &"0".repeat(shrimply_components_core::layout::CONTROL_ROW_LABEL_COLUMNS),
@@ -1424,6 +1429,40 @@ pub struct ReadOnlyField {
 impl ReadOnlyField {
     pub fn new(value: &str, right_aligned: bool, mtm: MainThreadMarker) -> Self {
         let root = row_stack(4.0, mtm);
+        root.addArrangedSubview(&Self::text(value, right_aligned, mtm));
+        Self { root }
+    }
+
+    pub fn row(
+        label: &str,
+        value: &str,
+        label_width: f64,
+        mtm: MainThreadMarker,
+    ) -> Retained<NSView> {
+        let row = row_stack(
+            f64::from(shrimply_components_core::layout::CONTROL_ROW_GAP),
+            mtm,
+        );
+        row.setAlignment(NSLayoutAttribute::FirstBaseline);
+        let label = control_label(label, mtm);
+        label.setContentCompressionResistancePriority_forOrientation(
+            NSLayoutPriorityDefaultLow,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
+        row.addArrangedSubview(&label);
+        row.addArrangedSubview(&Self::text(value, false, mtm));
+
+        let preferred = label.widthAnchor().constraintEqualToConstant(label_width);
+        preferred.setPriority(objc2_app_kit::NSLayoutPriorityDefaultHigh);
+        preferred.setActive(true);
+        label
+            .widthAnchor()
+            .constraintLessThanOrEqualToAnchor_multiplier(&row.widthAnchor(), 0.45)
+            .setActive(true);
+        row.into_super()
+    }
+
+    fn text(value: &str, right_aligned: bool, mtm: MainThreadMarker) -> Retained<NSTextField> {
         let field = NSTextField::labelWithString(&NSString::from_str(value), mtm);
         field.setSelectable(true);
         field.setUsesSingleLineMode(true);
@@ -1442,8 +1481,7 @@ impl ReadOnlyField {
             NSLayoutPriorityDefaultLow,
             NSLayoutConstraintOrientation::Horizontal,
         );
-        root.addArrangedSubview(&field);
-        Self { root }
+        field
     }
 
     pub fn with_action(
