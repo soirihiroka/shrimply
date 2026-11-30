@@ -12,7 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -299,16 +298,15 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
             "toggle" -> {
                 val checked = control.getBoolean("selected")
                 val busy = control.optBoolean("busy")
-                val hitTarget = if (trailing != null) Modifier else Modifier.toggleable(value = checked, enabled = editable,
-                    role = Role.Switch, onValueChange = { send(control.getJSONObject("command")) })
-                Box(if (settings) settingsRowSurface(summary.isNotEmpty(), hitTarget) else hitTarget,
+                Box(if (settings) settingsRowSurface(summary.isNotEmpty()) else Modifier,
                     contentAlignment = Alignment.Center) {
                     InspectorField(label, supportingText = summary, minimumFieldWidth = if (busy) 84.dp else 56.dp, trailing = trailing) { field ->
                         Row(field, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                             verticalAlignment = Alignment.CenterVertically) {
                             if (busy) CircularProgressIndicator(Modifier.size(20.dp))
                             Switch(checked = checked, enabled = editable,
-                                onCheckedChange = if (trailing == null) null else { { send(control.getJSONObject("command")) } },
+                                onCheckedChange = { send(control.getJSONObject("command")) },
+                                modifier = Modifier.semantics { contentDescription = title },
                                 thumbContent = if (checked) { { Icon(iconVector("check-plain-symbolic"), null, Modifier.size(SwitchDefaults.IconSize)) } } else null)
                         }
                     }
