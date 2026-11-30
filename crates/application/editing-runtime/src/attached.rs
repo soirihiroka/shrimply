@@ -439,15 +439,8 @@ impl Editor {
                     player_state::set_collaborators(&self.player, Vec::new());
                 }
                 Ok(mut state) => {
-                    if self.media.is_some() {
-                        let mesh = state.mesh.take().unwrap_or_default();
-                        shrimply_project_service::live::update_sync(
-                            state.server_connected == Some(true),
-                            mesh.hosts,
-                            mesh.streams,
-                            mesh.recording,
-                        );
-                    }
+                    let mesh = state.mesh.take().unwrap_or_default();
+                    let connected = state.server_connected == Some(true);
                     self.sync_error.replace(state.sync_error.take());
                     if let Some(version) = state.server_version.take()
                         && self
@@ -475,8 +468,19 @@ impl Editor {
                     let recovered = self.server_connected.replace(state.server_connected)
                         == Some(false)
                         && state.server_connected == Some(true);
-                    if let Err(error) = self.sync_snapshot(started, state) {
-                        tracing::debug!(%error, "Waiting to catch up with the editing service");
+                    match self.sync_snapshot(started, state) {
+                        Ok(()) if self.media.is_some() => {
+                            shrimply_project_service::live::update_sync(
+                                connected,
+                                mesh.hosts,
+                                mesh.streams,
+                                mesh.recording,
+                            );
+                        }
+                        Ok(()) => {}
+                        Err(error) => {
+                            tracing::debug!(%error, "Waiting to catch up with the editing service");
+                        }
                     }
                     if recovered {
                         player_state::refresh_project(
@@ -517,17 +521,23 @@ impl Editor {
                 }
             });
         let sends_inventory = device_inventory.is_some();
-        if self
-            .send
-            .try_send(SessionUpdates {
-                version: self.version.get(),
-                presence,
-                device_inventory,
-            })
-            .is_ok()
-            && sends_inventory
-        {
-            self.next_inventory.set(now + INVENTORY_INTERVAL);
+        let recording_request = self
+            .media
+            .as_ref()
+            .and_then(|_| shrimply_project_service::live::take_recording_request());
+        match self.send.try_send(SessionUpdates {
+            version: self.version.get(),
+            presence,
+            device_inventory,
+            recording_request,
+        }) {
+            Ok(()) if sends_inventory => self.next_inventory.set(now + INVENTORY_INTERVAL),
+            Ok(()) => {}
+            Err(error) => {
+                if let Some(request) = error.into_inner().recording_request {
+                    shrimply_project_service::live::queue_recording_request(request);
+                }
+            }
         }
         version_notice
     }

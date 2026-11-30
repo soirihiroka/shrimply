@@ -1,7 +1,7 @@
 use std::{path::Path, sync::Mutex};
 
 use shrimply_editing_api::protocol::SessionMesh;
-use shrimply_project_protocol::MeshHostDevices;
+use shrimply_project_protocol::{LiveRecordingSessionState, MeshHostDevices};
 use shrimply_project_service::{
     MediaCache, Presence, ProjectClient, ServerVersion, SharedWorkspace, WorkspaceUpdate,
 };
@@ -10,6 +10,7 @@ use super::*;
 
 const SYNC_INTERVAL: Duration = Duration::from_millis(200);
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
+const RECORDING_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DEVICE_LEASE: Duration = Duration::from_secs(8);
 const DEVICE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 const VERSION_PROBE_INTERVAL: Duration = Duration::from_secs(15);
@@ -28,6 +29,7 @@ pub(super) struct Session {
     next_sync: Instant,
     participants: Vec<Presence>,
     inventory: Option<(Instant, Arc<MeshHostDevices>)>,
+    recording_request: Option<LiveRecordingSessionState>,
     pub(super) mesh: SessionMesh,
     revision: Option<u64>,
     last_error: Option<String>,
@@ -43,6 +45,7 @@ struct SyncWorker {
 struct SyncRequest {
     presence: Vec<Presence>,
     inventory: Option<Arc<MeshHostDevices>>,
+    recording_request: Option<LiveRecordingSessionState>,
 }
 
 impl SyncWorker {
@@ -72,11 +75,26 @@ impl SyncWorker {
             let mut next_device_publish = Instant::now();
             let project_id = workspace.link().project_id;
             let mut announced = None;
+            let mut pending_recording = None;
             while let Ok(SyncRequest {
                 presence,
                 inventory,
+                recording_request,
             }) = incoming.recv_blocking()
             {
+                if let Some(recording) = recording_request {
+                    if recording.active {
+                        pending_recording =
+                            Some((Instant::now() + RECORDING_REQUEST_TIMEOUT, recording));
+                    } else {
+                        pending_recording = None;
+                        if let Err(error) = client
+                            .stop_coordinated_recording(project_id, &recording.initiator_host_id)
+                        {
+                            tracing::warn!(%error, "could not stop coordinated recording");
+                        }
+                    }
+                }
                 if let Some(inventory) = inventory {
                     if Instant::now() >= next_device_publish {
                         next_device_publish = Instant::now() + DEVICE_HEARTBEAT_INTERVAL;
@@ -102,6 +120,26 @@ impl SyncWorker {
                     }
                     update
                 });
+                if pending_recording
+                    .as_ref()
+                    .is_some_and(|(until, _)| Instant::now() >= *until)
+                {
+                    pending_recording = None;
+                    if let Ok(update) = &mut result {
+                        update.conflict.get_or_insert_with(|| {
+                            "Recording request expired while synchronizing the project.".into()
+                        });
+                    }
+                }
+                // Publish the device assignment before another editor can act on Record.
+                if pending_recording.is_some()
+                    && result.is_ok()
+                    && matches!(workspace.has_pending_edits(), Ok(false))
+                    && let Some((_, recording)) = pending_recording.take()
+                    && let Err(error) = client.start_coordinated_recording(project_id, &recording)
+                {
+                    tracing::warn!(%error, "could not start coordinated recording");
+                }
                 let mut version = result
                     .as_mut()
                     .ok()
@@ -161,6 +199,7 @@ impl Session {
             next_sync: Instant::now(),
             participants: Vec::new(),
             inventory: None,
+            recording_request: None,
             mesh: SessionMesh::default(),
             revision,
             last_error: None,
@@ -197,6 +236,10 @@ impl Session {
     pub(super) fn set_inventory(&mut self, inventory: MeshHostDevices) {
         self.inventory = (!inventory.devices.is_empty())
             .then(|| (Instant::now() + DEVICE_LEASE, Arc::new(inventory)));
+    }
+
+    pub(super) fn request_recording(&mut self, recording: LiveRecordingSessionState) {
+        self.recording_request = Some(recording);
     }
 
     pub(super) fn participants(&self) -> &[Presence] {
@@ -291,9 +334,11 @@ impl Session {
         match self.worker.send.try_send(SyncRequest {
             presence: local,
             inventory,
+            recording_request: self.recording_request.take(),
         }) {
             Ok(()) => self.pending = true,
-            Err(_) => {
+            Err(error) => {
+                self.recording_request = error.into_inner().recording_request;
                 self.connected = false;
                 self.participants.clear();
                 self.next_sync = Instant::now() + RETRY_INTERVAL;

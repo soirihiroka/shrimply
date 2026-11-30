@@ -501,6 +501,14 @@ impl SharedWorkspace {
         Ok(())
     }
 
+    pub fn has_pending_edits(&self) -> Result<bool, String> {
+        self.sqlite
+            .query_row("SELECT EXISTS(SELECT 1 FROM pending_edits)", [], |row| {
+                row.get(0)
+            })
+            .map_err(text)
+    }
+
     pub fn has_pending_uploads(&self) -> Result<bool, String> {
         self.sqlite
             .query_row(

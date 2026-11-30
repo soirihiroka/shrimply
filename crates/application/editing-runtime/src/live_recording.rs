@@ -489,7 +489,7 @@ impl LiveRecordingCoordinator {
                         #[cfg(target_os = "android")]
                         {
                             if self.microphone_permission == MicrophonePermission::Unknown
-                                && (recording_target || live_state::is_mic_monitored(item_id))
+                                && live_state::is_mic_monitored(item_id)
                             {
                                 self.microphone_permission = MicrophonePermission::Requested;
                             }
@@ -646,6 +646,7 @@ impl LiveRecordingCoordinator {
             }
             // For screen capture, open the OS picker only when explicitly requested or recording.
             // Still announce to SFU when shared so remote peers can request a remote screen pick!
+            #[cfg(not(target_os = "android"))]
             if key.is_screen && !self.screen_pick_pending.remove(&item_id) && !recording_target {
                 if mesh.connected
                     && !self.pending_video_publishers.contains_key(&item_id)
@@ -924,19 +925,13 @@ impl LiveRecordingCoordinator {
         player_state::seek_time(player_state, start);
         live_state::set_recording(true);
 
-        if coordinated_start_epoch.is_none()
-            && mesh.connected
-            && let (Some(project_id), Some(client)) = (mesh.project_id, mesh.client.clone())
-        {
-            let state = LiveRecordingSessionState {
+        if coordinated_start_epoch.is_none() && mesh.connected {
+            shrimply_project_service::live::queue_recording_request(LiveRecordingSessionState {
                 active: true,
                 epoch: 0,
                 initiator_host_id: self.local_host_id.clone(),
                 start_frame: frame_index(start, project_fps).unwrap_or(0),
                 end_frame: frame_index(end, project_fps).unwrap_or(0),
-            };
-            thread::spawn(move || {
-                let _ = client.start_coordinated_recording(project_id, &state);
             });
         }
 
@@ -980,12 +975,13 @@ impl LiveRecordingCoordinator {
         if let Some(pass) = &mut self.recording {
             pass.finishing = true;
         }
-        if mesh.connected
-            && let (Some(project_id), Some(client)) = (mesh.project_id, mesh.client.clone())
-        {
-            let host_id = self.local_host_id.clone();
-            thread::spawn(move || {
-                let _ = client.stop_coordinated_recording(project_id, &host_id);
+        if mesh.project_id.is_some() {
+            shrimply_project_service::live::queue_recording_request(LiveRecordingSessionState {
+                active: false,
+                epoch: 0,
+                initiator_host_id: self.local_host_id.clone(),
+                start_frame: 0,
+                end_frame: 0,
             });
         }
     }

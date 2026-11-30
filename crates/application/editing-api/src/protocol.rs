@@ -168,6 +168,8 @@ pub struct SessionUpdates {
     pub presence: Presence,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_inventory: Option<shrimply_project_protocol::MeshHostDevices>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_request: Option<shrimply_project_protocol::LiveRecordingSessionState>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

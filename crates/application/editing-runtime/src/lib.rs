@@ -300,8 +300,14 @@ fn start_session(
                 peers.update(request.presence);
                 let mut participants = peers.active();
                 let remote = presence_remote.as_ref().map(|remote| {
-                    if let Some(inventory) = request.device_inventory {
-                        remote.borrow_mut().set_inventory(inventory);
+                    {
+                        let mut remote = remote.borrow_mut();
+                        if let Some(inventory) = request.device_inventory {
+                            remote.set_inventory(inventory);
+                        }
+                        if let Some(recording) = request.recording_request {
+                            remote.request_recording(recording);
+                        }
                     }
                     remote.borrow()
                 });

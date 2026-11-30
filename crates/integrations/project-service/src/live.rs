@@ -22,6 +22,7 @@ pub struct MeshSnapshot {
     pub device_revision: u64,
     pub active_sessions: Vec<LiveSessionSummary>,
     pub live_recording: Option<LiveRecordingSessionState>,
+    recording_request: Option<LiveRecordingSessionState>,
 }
 
 impl MeshSnapshot {
@@ -147,6 +148,21 @@ pub fn set_connection(project_id: Uuid, client: ProjectClient) {
     let mut guard = state().lock().expect("mesh state poisoned");
     guard.project_id = Some(project_id);
     guard.client = Some(client);
+}
+
+pub fn queue_recording_request(request: LiveRecordingSessionState) {
+    state()
+        .lock()
+        .expect("mesh state poisoned")
+        .recording_request = Some(request);
+}
+
+pub fn take_recording_request() -> Option<LiveRecordingSessionState> {
+    state()
+        .lock()
+        .expect("mesh state poisoned")
+        .recording_request
+        .take()
 }
 
 pub fn update_sync(
