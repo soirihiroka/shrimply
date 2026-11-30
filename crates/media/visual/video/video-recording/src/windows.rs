@@ -840,15 +840,15 @@ fn run_live_windows_inner(
                     0,
                     &captured.bytes,
                 );
-                if let Some((w, temp)) = active_writer.as_mut() {
-                    if let Err(error) = w.configure_input(input).and_then(|()| {
+                if let Some((w, temp)) = active_writer.as_mut()
+                    && let Err(error) = w.configure_input(input).and_then(|()| {
                         w.write_frame(&captured.bytes, captured.stride, captured.timestamp)
-                    }) {
-                        let temp = temp.clone();
-                        active_writer = None;
-                        remove_incomplete_recording(&temp);
-                        let _ = events.send(LiveSessionEvent::Recorded(Err(error)));
-                    }
+                    })
+                {
+                    let temp = temp.clone();
+                    active_writer = None;
+                    remove_incomplete_recording(&temp);
+                    let _ = events.send(LiveSessionEvent::Recorded(Err(error)));
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}

@@ -101,7 +101,7 @@ fn fps_choice_descriptor(supported: &[(u32, u32)]) -> DeviceFeatureDescriptor {
     }
 }
 
-#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
+#[cfg(all(feature = "capture", target_os = "linux"))]
 fn resolution_choice_descriptor(sizes: &[(u32, u32)]) -> DeviceFeatureDescriptor {
     let mut options = vec![DeviceFeatureOption::new("", "Auto")];
     for &(w, h) in sizes {
@@ -724,7 +724,15 @@ mod dshow {
         }
     }
 
-    const CAM_PROPS: &[(i32, &str, &str, Option<&str>, Option<&str>)] = &[
+    type ControlDescription = (
+        i32,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        Option<&'static str>,
+    );
+
+    const CAM_PROPS: &[ControlDescription] = &[
         (
             CameraControl_Exposure.0,
             "exposure",
@@ -745,7 +753,7 @@ mod dshow {
         (CameraControl_Tilt.0, "tilt", "Tilt", None, None),
     ];
 
-    const AMP_PROPS: &[(i32, &str, &str, Option<&str>, Option<&str>)] = &[
+    const AMP_PROPS: &[ControlDescription] = &[
         (
             VideoProcAmp_Brightness.0,
             "brightness",
