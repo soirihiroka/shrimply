@@ -70,7 +70,7 @@ Parameters are immutable value snapshots unless marked ``sig`` or ``mut``:
 * Captured signal expressions must be pure. To return a live collection,
   qualify the whole return type (``: sig List<Number>``).
 
-See `signal_functions.sanim <https://github.com/soirihiroka/shrimply/blob/main/sanim/examples/signal_functions.sanim>`__.
+See `signal_functions.sanim <https://github.com/soirihiroka/shrimply/blob/main/crates/sanim/examples/signal_functions.sanim>`__.
 
 Guarded function clauses
 ------------------------

@@ -88,6 +88,6 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/soirihiroka/shrimply.git",
-    "directory": "sanim/editors/vscode"
+    "directory": "crates/sanim/editors/vscode"
   }
 }

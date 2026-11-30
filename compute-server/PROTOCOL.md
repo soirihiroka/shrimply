@@ -6,7 +6,7 @@ integrators implementing compatible clients or servers.
 
 ## Endpoints
 
-The server (`server/src/main.py`) exposes:
+The server (`compute-server/src/main.py`) exposes:
 
 - `GET /` — server status, protocol version, capabilities, Torch devices, and compute load.
 - `GET /tts/models`, `GET /pneuma/models`, `GET /video-generation/models` — model catalogs.

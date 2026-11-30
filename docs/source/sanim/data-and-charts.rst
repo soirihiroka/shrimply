@@ -124,4 +124,4 @@ Available chart elements:
 
 Materialize :doc:`DataFrames <dataframes>` at the plot boundary with
 ``df["value"].to_list()`` or ``df.select(["x", "y"]).to_list()``. See
-`examples/adwaita_plots.sanim <https://github.com/soirihiroka/shrimply/blob/main/sanim/examples/adwaita_plots.sanim>`__.
+`examples/adwaita_plots.sanim <https://github.com/soirihiroka/shrimply/blob/main/crates/sanim/examples/adwaita_plots.sanim>`__.

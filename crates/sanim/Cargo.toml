@@ -8,12 +8,12 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
-shrimply-fonts = { path = "../crates/media/fonts" }
-shrimply-resource-pipeline = { path = "../crates/resource-pipeline" }
-shrimply-asset = { path = "../crates/media/asset" }
-shrimply-math-color = { path = "../crates/math/color" }
-shrimply-math-core = { path = "../crates/math/core" }
-shrimply-drawing-skia = { path = "../crates/render/drawing-skia" }
+shrimply-fonts = { path = "../media/fonts" }
+shrimply-resource-pipeline = { path = "../resource-pipeline" }
+shrimply-asset = { path = "../media/asset" }
+shrimply-math-color = { path = "../math/color" }
+shrimply-math-core = { path = "../math/core" }
+shrimply-drawing-skia = { path = "../render/drawing-skia" }
 glam = "0.34"
 sanim-core = { path = "crates/sanim-core" }
 sanim-data = { path = "crates/sanim-data", default-features = false }

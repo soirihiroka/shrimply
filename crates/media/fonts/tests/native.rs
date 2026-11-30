@@ -6,7 +6,7 @@ use shrimply_fonts::{Font, native};
 fn editor_layout_and_headless_shapes_share_the_exact_outline_artifact() {
     use std::{rc::Rc, sync::Arc};
     let font = Font::Asset(Arc::new(
-        include_bytes!("../../../../sanim/examples/assets/DejaVuSansCondensed-subset.ttf").to_vec(),
+        include_bytes!("../../../sanim/examples/assets/DejaVuSansCondensed-subset.ttf").to_vec(),
     ));
     let options = native::shaping::Options::new(24.);
     let layout = native::shaping::layout(&font, "Shared AV ffi", &options).unwrap();
@@ -76,7 +76,7 @@ fn native_shaping_validates_resources_and_retains_intrinsic_empty_width() {
 fn cached_asset_shapes_cannot_hide_copy_on_write_resource_changes() {
     use std::sync::Arc;
     let mut font = Font::Asset(Arc::new(
-        include_bytes!("../../../../sanim/examples/assets/DejaVuSansCondensed-subset.ttf").to_vec(),
+        include_bytes!("../../../sanim/examples/assets/DejaVuSansCondensed-subset.ttf").to_vec(),
     ));
     let options = native::shaping::Options::new(18.);
     let original = native::shaping::shape(&font, "Asset identity", &options).unwrap();
@@ -167,7 +167,7 @@ fn shared_font_shaping_benchmark() {
 #[test]
 fn application_fonts_are_atomic_and_reach_already_running_render_threads() {
     let asset = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../sanim/examples/assets/DejaVuSansCondensed-subset.ttf");
+        .join("../../sanim/examples/assets/DejaVuSansCondensed-subset.ttf");
     let (ready, wait_ready) = std::sync::mpsc::channel();
     let (resume, wait_resume) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {

@@ -5,8 +5,8 @@ on:
     branches:
       - main
     paths:
-      - ".github/workflows/server.yml"
-      - "server/**"
+      - ".github/workflows/compute-server.yml"
+      - "compute-server/**"
       - "!**/*.md"
       - "!**/*.rst"
       - "!**/docs/**"
@@ -57,7 +57,7 @@ jobs:
       - name: Build CUDA ${{ matrix.cuda }} image
         uses: docker/build-push-action@v7
         with:
-          context: server
+          context: compute-server
           platforms: linux/amd64
           load: true
           tags: ${{ env.SERVER_IMAGE }}:${{ env.IMAGE_TAG }}
@@ -95,7 +95,7 @@ jobs:
           assert status["server"]["git_hash"] == os.environ["EXPECTED_SHA"], status
           assert status["torch"]["cuda_runtime"] == os.environ["CUDA_VERSION"], status
           '
-          git diff --exit-code -- server/pyproject.toml server/uv.lock
+          git diff --exit-code -- compute-server/pyproject.toml compute-server/uv.lock
 
       - name: Publish prerelease
         run: |

@@ -201,7 +201,7 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: ${{ env.SKIA_ARCHIVE }}
-        key: windows-skia-v1-${{ runner.arch }}-${{ steps.native-cache-abi.outputs.skia }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'sanim/**/Cargo.toml', 'external/**/Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml', 'Makefile', 'packaging/windows/windows-release.ps1') }}
+        key: windows-skia-v1-${{ runner.arch }}-${{ steps.native-cache-abi.outputs.skia }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'external/**/Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml', 'Makefile', 'packaging/windows/windows-release.ps1') }}
 
     - name: Use cached Skia binaries
       if: steps.skia-cache.outputs.cache-hit == 'true'

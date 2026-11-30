@@ -99,7 +99,7 @@ fn ffmpeg(
             banner.trim()
         ));
     }
-    let expected = include_str!("../../../../external/ffmpeg/RELEASE").trim();
+    let expected = include_str!("../../../../../external/ffmpeg/RELEASE").trim();
     let version = banner
         .lines()
         .find_map(|line| line.strip_prefix("ffmpeg version "))

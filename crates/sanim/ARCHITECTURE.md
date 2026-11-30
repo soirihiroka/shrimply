@@ -23,23 +23,23 @@ and benchmark commands for Sanim contributors.
 Run builds and checks outside the repository sandbox using `make`:
 
 ```sh
-make -C sanim check
-make -C sanim bench
-make -C sanim headless-check      # verifies default-features = false boundary (no Pango/Cairo/Skia)
-make -C sanim headless-bench      # repeated duration edits over 10k-row data source
-make -C sanim lsp-build
-make -C sanim lsp-check
-make -C sanim presenter-release
-make -C sanim text-wrapping-check
-make -C sanim edit-latency-bench
-make -C sanim runtime-hot-bench
-make -C sanim voxel-check
-make -C sanim voxel-gpu-check
-make -C sanim voxel-procedural-check
-make -C sanim voxel-procedural-bench
-make -C sanim voxel-bench
-make -C sanim voxel-storage-bench
-make -C sanim voxel-valley-bench
+make -C crates/sanim check
+make -C crates/sanim bench
+make -C crates/sanim headless-check      # verifies default-features = false boundary (no Pango/Cairo/Skia)
+make -C crates/sanim headless-bench      # repeated duration edits over 10k-row data source
+make -C crates/sanim lsp-build
+make -C crates/sanim lsp-check
+make -C crates/sanim presenter-release
+make -C crates/sanim text-wrapping-check
+make -C crates/sanim edit-latency-bench
+make -C crates/sanim runtime-hot-bench
+make -C crates/sanim voxel-check
+make -C crates/sanim voxel-gpu-check
+make -C crates/sanim voxel-procedural-check
+make -C crates/sanim voxel-procedural-bench
+make -C crates/sanim voxel-bench
+make -C crates/sanim voxel-storage-bench
+make -C crates/sanim voxel-valley-bench
 ```
 
 From the repository root, additional Sanim performance checks include

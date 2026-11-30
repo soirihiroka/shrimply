@@ -12,7 +12,6 @@ on:
       - "Cargo.toml"
       - "crates/**"
       - "rust-toolchain.toml"
-      - "sanim/**"
   workflow_dispatch:
 
 permissions:
@@ -57,13 +56,13 @@ jobs:
       - name: Build presenter
         run: |
           rustup toolchain install --no-self-update
-          make -C sanim presenter-release
+          make -C crates/sanim presenter-release
 
       - name: Package and smoke-check Linux binary
         if: runner.os == 'Linux'
         run: |
           mkdir -p "$RUNNER_TEMP/$PACKAGE" dist
-          install -m 755 sanim/target/release/sanim-presenter "$RUNNER_TEMP/$PACKAGE/"
+          install -m 755 crates/sanim/target/release/sanim-presenter "$RUNNER_TEMP/$PACKAGE/"
           install -m 644 LICENSE "$RUNNER_TEMP/$PACKAGE/"
           tar -czf "dist/$PACKAGE.tar.gz" -C "$RUNNER_TEMP" "$PACKAGE"
           mkdir "$RUNNER_TEMP/unpacked"
@@ -80,7 +79,7 @@ jobs:
         run: |
           bundle="$RUNNER_TEMP/$PACKAGE"
           mkdir -p "$bundle" dist
-          install -m 755 sanim/target/release/sanim-presenter "$bundle/"
+          install -m 755 crates/sanim/target/release/sanim-presenter "$bundle/"
           install -m 644 LICENSE "$bundle/"
           dylibbundler --bundle-deps --overwrite-dir \
             --fix-file "$bundle/sanim-presenter" --dest-dir "$bundle/lib" \

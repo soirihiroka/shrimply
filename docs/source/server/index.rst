@@ -25,9 +25,9 @@ From the repository root:
 
 .. code-block:: console
 
-   $ make dev-server
+   $ make dev-compute-server
 
-Or from the ``server`` directory:
+Or from the ``compute-server`` directory:
 
 .. code-block:: console
 
@@ -57,7 +57,7 @@ Docker Compose enables the GPU and persists downloaded models across runs:
 
 .. code-block:: console
 
-   $ cd server
+   $ cd compute-server
    $ docker compose up
 
 The default image uses **CUDA 12.6**. For **CUDA 13.0** (requires a Turing or

@@ -15,7 +15,7 @@ config/*.sqlite-shm
 config/*.sqlite-wal
 dist
 docs
-server
+compute-server
 target
 
 **/.DS_Store

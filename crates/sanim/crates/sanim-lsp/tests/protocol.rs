@@ -620,7 +620,7 @@ fn inline_types_are_named_and_hover_shows_the_full_structure() {
 }
 
 #[test]
-#[ignore = "measured by make -C sanim lsp-bench"]
+#[ignore = "measured by make -C crates/sanim lsp-bench"]
 fn incremental_analysis_benchmark() {
     let dir = tempfile::tempdir().unwrap();
     let uri = format!("file://{}", dir.path().join("main.sanim").display());

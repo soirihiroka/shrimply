@@ -17,9 +17,6 @@ on:
       - ".gitmodules"
       - "assets/**"
       - "crates/**"
-      - "sanim/crates/**"
-      - "sanim/Cargo.toml"
-      - "sanim/Cargo.lock"
       - "external/**"
       - "vendor/**"
       - "Cargo.lock"
@@ -56,7 +53,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.CARGO_TARGET_DIR }}/release
-          key: windows-cargo-target-v1-${{ steps.setup.outputs.native-cache-key }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'sanim/**/Cargo.toml', 'vendor/**/Cargo.toml', 'external/**/Cargo.toml', 'external/optix-dev/include/**', 'rust-toolchain.toml', '.cargo/config.toml', 'Makefile', 'packaging/windows/windows-release.ps1', '.github/actions/setup-windows/action.yml') }}
+          key: windows-cargo-target-v1-${{ steps.setup.outputs.native-cache-key }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'vendor/**/Cargo.toml', 'external/**/Cargo.toml', 'external/optix-dev/include/**', 'rust-toolchain.toml', '.cargo/config.toml', 'Makefile', 'packaging/windows/windows-release.ps1', '.github/actions/setup-windows/action.yml') }}
 
       - name: Package portable application
         shell: powershell

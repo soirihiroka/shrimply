@@ -277,7 +277,7 @@ wait(1s)
 
 #[test]
 fn documented_procedural_world_is_runnable() {
-    let docs = include_str!("../../../../docs/source/sanim/voxels.rst");
+    let docs = include_str!("../../../../../docs/source/sanim/voxels.rst");
     let (_, section) = docs
         .split_once("Procedural fields and reusable assets\n")
         .expect("missing procedural fields section");

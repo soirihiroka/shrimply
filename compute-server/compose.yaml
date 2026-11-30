@@ -1,3 +1,5 @@
+name: server
+
 services:
   server:
     image: ghcr.io/soirihiroka/shrimply-server:${SHRIMPLY_SERVER_TAG:-prerelease-cuda12.6}

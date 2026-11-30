@@ -41,7 +41,7 @@ listed in the repository's third-party notices.
 The compute server can also download model weights governed by separate terms,
 including MiniMax H3 and IndexTTS below. Additional model notices are listed in
 the `server third-party notices
-<https://github.com/soirihiroka/shrimply/blob/main/server/THIRDPARTY.md>`__.
+<https://github.com/soirihiroka/shrimply/blob/main/compute-server/THIRDPARTY.md>`__.
 
 .. _minimax-h3-license:
 
@@ -69,13 +69,13 @@ runtime and lists the models in the server's third-party notices.
 See the `upstream IndexTTS license
 <https://github.com/index-tts/index-tts/blob/main/LICENSE>`__, Shrimply's
 `included copy
-<https://github.com/soirihiroka/shrimply/blob/main/server/src/api/tts/index_tts_2_0/LICENSE>`__,
+<https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts_2_0/LICENSE>`__,
 and the `server third-party notices
-<https://github.com/soirihiroka/shrimply/blob/main/server/THIRDPARTY.md>`__.
+<https://github.com/soirihiroka/shrimply/blob/main/compute-server/THIRDPARTY.md>`__.
 
 See the repository's `main license
 <https://github.com/soirihiroka/shrimply/blob/main/LICENSE>`__, `server license
-<https://github.com/soirihiroka/shrimply/blob/main/server/LICENSE>`__, and
+<https://github.com/soirihiroka/shrimply/blob/main/compute-server/LICENSE>`__, and
 `third-party notices
 <https://github.com/soirihiroka/shrimply/blob/main/THIRDPARTY.md>`__ for the
 complete terms.

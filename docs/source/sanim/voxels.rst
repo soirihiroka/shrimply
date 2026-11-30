@@ -476,9 +476,9 @@ asset generator is required:
 
 .. code-block:: console
 
-   sanim voxel inspect sanim/examples/voxel_survival.sanim --time 1s --output /tmp/survival-views
-   sanim voxel video sanim/examples/voxel_survival.sanim --width 1280 --height 720 --mode path-traced --samples 32 --bounces 4 --output /tmp/survival.mp4
-   sanim voxel video sanim/examples/voxel_valley.sanim --width 1280 --height 720 --mode path-traced --samples 64 --bounces 4 --output /tmp/valley.mp4
+   sanim voxel inspect crates/sanim/examples/voxel_survival.sanim --time 1s --output /tmp/survival-views
+   sanim voxel video crates/sanim/examples/voxel_survival.sanim --width 1280 --height 720 --mode path-traced --samples 32 --bounces 4 --output /tmp/survival.mp4
+   sanim voxel video crates/sanim/examples/voxel_valley.sanim --width 1280 --height 720 --mode path-traced --samples 64 --bounces 4 --output /tmp/valley.mp4
 
 The independent renderer currently accepts one mounted ``VoxelScene`` per
 output. Mixing it with 2D layers is rejected explicitly.

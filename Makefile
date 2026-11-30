@@ -270,8 +270,8 @@ appkit-components-showcase: appkit-ffmpeg
 qt-build qt-release: native-deps qt-native-deps cuda-target-check
 	$(DEV_BUILD_ENV) QMAKE=$(QT_QMAKE) $(CARGO) build --target-dir "$(QT_TARGET_DIR)" $(if $(filter qt-release,$@),--release) -p $(QT_LAUNCHER_PACKAGE) --bins
 
-dev-server:
-	uv run --project server --locked server/src/main.py
+dev-compute-server:
+	uv run --project compute-server --locked compute-server/src/main.py
 
 docs:
 	uv run --project docs --locked sphinx-build docs/source docs/build
@@ -283,7 +283,7 @@ ifeq ($(HOST_OS),Linux)
 build release: native-deps cuda-target-check
 	$(if $(filter release,$@),$(BUILD_ENV),$(DEV_BUILD_ENV)) $(CARGO) build $(if $(filter release,$@),--release) -p $(LAUNCHER_PACKAGE) --bins
 
-check: fmt-check lint sanim-check project-server-check server-python-check manim-python-check docs-check
+check: fmt-check lint sanim-check project-server-check compute-server-check manim-python-check docs-check
 else ifeq ($(HOST_OS),Darwin)
 check: appkit-check fmt-check
 else ifeq ($(HOST_OS),Windows_NT)
@@ -339,7 +339,7 @@ qt-components-showcase: qt-native-deps
 	$(DEV_BUILD_ENV) QMAKE=$(QT_QMAKE) $(CARGO) run -p $(QT_COMPONENTS_DEMO_PACKAGE)
 
 sanim-check:
-	$(FFMPEG_RUNTIME_ENV) $(MAKE) -C sanim check CARGO="$(CARGO)"
+	$(FFMPEG_RUNTIME_ENV) $(MAKE) -C crates/sanim check CARGO="$(CARGO)"
 
 project-server:
 	$(CARGO) build -p shrimply-project-server
@@ -351,8 +351,8 @@ project-server-release:
 project-server-check:
 	$(CARGO) clippy --locked -p shrimply-project-server --all-targets -- -D warnings
 
-server-python-check:
-	uv run --directory server --locked pyrefly check
+compute-server-check:
+	uv run --directory compute-server --locked pyrefly check
 
 manim:
 	uv run --directory crates/media/visual/manim/manim-bridge/python --python 3.14 python -m shrimply_manim $(ARGS)
@@ -509,5 +509,5 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 .PHONY: appkit-ffmpeg appkit-icon appkit-release appkit-check appkit-components-showcase
 .PHONY: windows-native-deps windows-build windows-dev windows-check windows-package
 .PHONY: android-deps android-native android-build android-check android-install android-device-check android-benchmark android-dependency-check
-.PHONY: check lint test fmt fmt-check docs docs-check dev-server server-python-check manim manim-python-check
+.PHONY: check lint test fmt fmt-check docs docs-check dev-compute-server compute-server-check manim manim-python-check
 .PHONY: gtk-components-showcase qt-components-showcase sanim-check project-server project-server-release project-server-check

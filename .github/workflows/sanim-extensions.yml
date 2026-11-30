@@ -7,12 +7,12 @@ on:
     paths:
       - ".github/workflows/sanim-extensions.yml"
       - ".github/actions/cache-cargo/**"
-      - "sanim/editors/**"
+      - "crates/sanim/editors/**"
   pull_request:
     paths:
       - ".github/workflows/sanim-extensions.yml"
       - ".github/actions/cache-cargo/**"
-      - "sanim/editors/**"
+      - "crates/sanim/editors/**"
   workflow_dispatch:
 
 permissions:
@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-24.04
     defaults:
       run:
-        working-directory: sanim/editors/zed
+        working-directory: crates/sanim/editors/zed
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,11 +54,11 @@ jobs:
         with:
           name: sanim-zed
           path: |
-            sanim/editors/zed/extension.toml
-            sanim/editors/zed/extension.wasm
-            sanim/editors/zed/languages/
-            sanim/editors/zed/install.py
-            sanim/editors/zed/README.md
+            crates/sanim/editors/zed/extension.toml
+            crates/sanim/editors/zed/extension.wasm
+            crates/sanim/editors/zed/languages/
+            crates/sanim/editors/zed/install.py
+            crates/sanim/editors/zed/README.md
           if-no-files-found: error
 
   vscode:
@@ -66,7 +66,7 @@ jobs:
     runs-on: ubuntu-24.04
     defaults:
       run:
-        working-directory: sanim/editors/vscode
+        working-directory: crates/sanim/editors/vscode
     steps:
       - uses: actions/checkout@v7
         with:
@@ -87,5 +87,5 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: sanim-vscode
-          path: sanim/editors/vscode/*.vsix
+          path: crates/sanim/editors/vscode/*.vsix
           if-no-files-found: error

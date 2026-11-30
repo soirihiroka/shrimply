@@ -30,7 +30,7 @@ server never launches a GUI or headless project owner.
 VS Code
 -------
 
-The VS Code extension (``sanim/editors/vscode``) provides ``.sanim`` TextMate
+The VS Code extension (``crates/sanim/editors/vscode``) provides ``.sanim`` TextMate
 syntax highlighting and connects to ``shrimply sanim lsp``.
 
 * Double-click an inferred type inlay hint to insert its explicit ``: Type``
@@ -45,14 +45,14 @@ To build and install the VSIX locally:
 
 .. code-block:: console
 
-   $ cd sanim/editors/vscode
+   $ cd crates/sanim/editors/vscode
    $ npm ci && npm run package
    $ code --install-extension sanim-0.1.0.vsix
 
 Zed
 ---
 
-The Zed extension (``sanim/editors/zed``) connects directly to
+The Zed extension (``crates/sanim/editors/zed``) connects directly to
 ``shrimply sanim lsp`` over stdio. To point at a custom binary or project, add
 to Zed's ``settings.json``:
 
@@ -77,12 +77,12 @@ Build and install locally from the repository root:
 
 .. code-block:: console
 
-   $ make -C sanim/editors/zed target
-   $ make -C sanim/editors/zed install
+   $ make -C crates/sanim/editors/zed target
+   $ make -C crates/sanim/editors/zed install
 
 Other LSP editors
 -----------------
 
 Any editor with a standard stdio LSP client can run ``shrimply sanim lsp`` (or
-a standalone ``sanim-lsp`` built with ``make -C sanim lsp-build``). Standard
+a standalone ``sanim-lsp`` built with ``make -C crates/sanim lsp-build``). Standard
 output carries only ``Content-Length`` framed JSON-RPC messages.

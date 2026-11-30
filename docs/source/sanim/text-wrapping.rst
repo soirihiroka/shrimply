@@ -41,8 +41,8 @@ The latter two have the same result at an explicit constrained width. Sanim does
 
 CodeView keeps its source text and shared syntax tree intact. Soft rows retain original logical line/Unicode-column coordinates; a continuation row does not get an invented line number. With collapsed source newlines, the gutter shows the first source line on that visual row.
 
-See `the width-loop example <https://github.com/soirihiroka/shrimply/blob/main/sanim/examples/text_wrapping.sanim>`__ for narrow/wide cycles under all four wrapping policies:
+See `the width-loop example <https://github.com/soirihiroka/shrimply/blob/main/crates/sanim/examples/text_wrapping.sanim>`__ for narrow/wide cycles under all four wrapping policies:
 
 .. code-block:: console
 
-   $ shrimply sanim video sanim/examples/text_wrapping.sanim --output /tmp/text-wrapping.mp4
+   $ shrimply sanim video crates/sanim/examples/text_wrapping.sanim --output /tmp/text-wrapping.mp4
