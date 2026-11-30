@@ -22,6 +22,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import android.view.Surface
 import org.json.JSONObject
 import java.io.File
@@ -37,7 +38,7 @@ internal object NativeScreenRecorder {
     external fun close()
 }
 
-/** Android's screen grant feeds a hardware encoder Surface without CPU pixel copies. */
+/** Android's screen grant feeds the hardware encoder and preview without CPU pixel copies. */
 class ScreenRecordingService : Service() {
     companion object {
         private const val Channel = "screen-recording"
@@ -207,6 +208,8 @@ class ScreenRecordingService : Service() {
         if (config.optString("mode") == "image") { captureImage(config, resultCode, grant); return }
         val id = config.getString("id")
         var surface: Surface? = null
+        var previewSurface: Surface? = null
+        var captureSurfaces: ScreenRecordingSurfaces? = null
         var projection: MediaProjection? = null
         var display: VirtualDisplay? = null
         var successful = false
@@ -232,20 +235,42 @@ class ScreenRecordingService : Service() {
             val width = settings.getInt("width")
             val height = settings.getInt("height")
             surface = NativeScreenRecorder.open(settings.toString())
+            val surfaces = ScreenRecordingSurfaces(width, height)
+            captureSurfaces = surfaces
+            val input = try {
+                surfaces.open(surface)
+            } catch (error: IllegalStateException) {
+                Log.w("ScreenRecording", "Screen capture preview is unavailable", error)
+                surfaces.close()
+                captureSurfaces = null
+                surface
+            }
+            if (captureSurfaces != null) {
+                try {
+                    previewSurface = NativeVideoRecordingPreview.openSurface(id, width, height, width, height, 0)
+                    surfaces.attachPreview(previewSurface)
+                } catch (error: IllegalStateException) {
+                    Log.w("ScreenRecording", "Could not open the screen recording preview", error)
+                }
+            }
             val activeProjection = projection(resultCode, grant)
             projection = activeProjection
             display = checkNotNull(activeProjection.createVirtualDisplay(config.getString("notification_title"), width, height,
-                config.getInt("density_dpi"), DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null)) { "Could not create the recording display" }
+                config.getInt("density_dpi"), DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, input, null, null)) { "Could not create the recording display" }
             val started = System.nanoTime()
             deliver(id, JSONObject().put("event", "ready").put("width", width).put("height", height))
             while (!stopping.get()) {
-                if (!NativeScreenRecorder.poll()) Thread.sleep(PollIntervalMs)
+                val drained = NativeScreenRecorder.poll()
+                captureSurfaces?.draw(NativeVideoRecordingPreview.isCapturing())
+                if (!drained) Thread.sleep(PollIntervalMs)
             }
             val elapsedUs = TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - started)
             display.release()
             display = null
             activeProjection.stop()
             projection = null
+            captureSurfaces?.close()
+            captureSurfaces = null
             val duration = NativeScreenRecorder.finish(elapsedUs)
             terminal = JSONObject().put("event", "finished").put("width", width).put("height", height)
                 .put("duration_us", duration)
@@ -257,6 +282,9 @@ class ScreenRecordingService : Service() {
             fun release(action: () -> Unit) { try { action() } catch (error: Exception) { if (cleanupFailure == null) cleanupFailure = error } }
             release { display?.release() }
             release { projection?.stop() }
+            release { captureSurfaces?.close() }
+            release { previewSurface?.release() }
+            release { NativeVideoRecordingPreview.closeSurface(id) }
             release { NativeScreenRecorder.close() }
             release { surface?.release() }
             if (successful && cleanupFailure != null) {

@@ -93,11 +93,11 @@ pub(super) fn render_project_frame(
         }
     }
 
-    let mut live_recording = if matches!(mode, RenderMode::Preview { .. })
+    let show_capture = matches!(mode, RenderMode::Preview { .. })
         && item_ids.is_none()
         && capture_track.is_none()
-        && cache_item.is_none()
-    {
+        && cache_item.is_none();
+    let mut live_recording = if show_capture {
         sessions.live_recording_generation = shrimply_video_recording::live_preview::generation();
         let active = shrimply_preview_render_core::active_live_recording(project, position);
         if active.is_none() {
@@ -132,6 +132,7 @@ pub(super) fn render_project_frame(
         cache,
         compositor,
         mode,
+        show_capture,
         audio_analysis: audio_analysis.clone(),
         loading: false,
         loading_placeholder: false,
@@ -226,11 +227,15 @@ pub(super) fn render_project_frame(
             }
             continue;
         }
-        let held_item = shrimply_visual_core::clip_transition::held_item(
-            active.item,
-            position,
-            active.clip_transition.is_some(),
-        );
+        let Some(held_item) =
+            renderer.preview_item(shrimply_visual_core::clip_transition::held_item(
+                active.item,
+                position,
+                active.clip_transition.is_some(),
+            ))
+        else {
+            continue;
+        };
         let item = held_item.as_ref();
         let address = ItemAddress::Video {
             sequence_path: Vec::new(),
@@ -469,6 +474,7 @@ pub(super) struct FrameItemRenderer<'a> {
     cache: &'a mut RenderCache,
     compositor: &'a mut CudaVideoCompositor,
     pub(super) mode: RenderMode,
+    show_capture: bool,
     audio_analysis: FrameAudioAnalysis,
     loading: bool,
     loading_placeholder: bool,
@@ -493,6 +499,13 @@ pub(super) struct FrameItemRenderer<'a> {
 }
 
 impl FrameItemRenderer<'_> {
+    pub(super) fn preview_item<'a>(
+        &self,
+        item: std::borrow::Cow<'a, VideoItem>,
+    ) -> Option<std::borrow::Cow<'a, VideoItem>> {
+        shrimply_preview_render_core::live_preview_item(item, self.show_capture)
+    }
+
     fn render_live_recording_layer(
         &mut self,
         frame: &shrimply_video_recording::live_preview::LivePreviewFrame,
@@ -729,6 +742,9 @@ impl FrameItemRenderer<'_> {
                 position,
                 transition.is_some(),
             );
+            let Some(child) = self.preview_item(child) else {
+                continue;
+            };
             let motion_blur_source = child.as_ref();
             let address = ItemAddress::Video {
                 sequence_path: self.sequence_path.clone(),
@@ -1359,6 +1375,16 @@ impl FrameItemRenderer<'_> {
         lower_layers: &[VideoLayer],
     ) -> Result<Vec<VideoLayer>, String> {
         abort_render_if_superseded!(self.decode_control, return Ok(Vec::new()));
+        let (Some(outgoing), Some(incoming)) = (
+            self.preview_item(std::borrow::Cow::Borrowed(outgoing)),
+            self.preview_item(std::borrow::Cow::Borrowed(incoming)),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let (outgoing, incoming) = (outgoing.as_ref(), incoming.as_ref());
+        let cacheable = ![outgoing, incoming]
+            .iter()
+            .any(|item| item.is_live() && !item.has_recorded_live_media());
         let content = serde_json::to_vec(&(outgoing, incoming))
             .map_err(|error| format!("serialize Morph transition endpoints: {error}"))?;
         let mut hasher = DefaultHasher::new();
@@ -1372,7 +1398,8 @@ impl FrameItemRenderer<'_> {
             height: self.project.canvas_size.height,
             content_hash: hasher.finish(),
         };
-        let cached = if let Some(cached) = self.cache.morphs.get(&key) {
+        let cached = if let Some(cached) = cacheable.then(|| self.cache.morphs.get(&key)).flatten()
+        {
             Rc::clone(cached)
         } else {
             let outer_position = self.position;
@@ -1484,7 +1511,9 @@ impl FrameItemRenderer<'_> {
                 return Ok(Vec::new());
             };
             let cached = Rc::new(created);
-            self.cache.morphs.insert(key, Rc::clone(&cached));
+            if cacheable {
+                self.cache.morphs.insert(key, Rc::clone(&cached));
+            }
             cached
         };
         self.render_cached_morph(&cached, progress)
@@ -1822,19 +1851,20 @@ impl FrameItemRenderer<'_> {
         let track_id = active.track_id;
         let source_transition = active.clip_transition;
         let previous = active.previous.cloned();
-        let item = shrimply_visual_core::clip_transition::held_item(
+        let Some(item) = self.preview_item(shrimply_visual_core::clip_transition::held_item(
             active.item,
             source.position(),
             source_transition.is_some(),
-        )
-        .into_owned();
+        )) else {
+            return Ok(None);
+        };
         let cached_item = shrimply_visual_core::modifier_cache::effective_item_at(
             address,
             &item,
             self.project.canvas_size,
             source.position(),
         )?;
-        let motion_blur_source = &item;
+        let motion_blur_source = item.as_ref();
         let item = cached_item.as_ref().unwrap_or(&item);
         let previous = cached_item.is_none().then_some(previous.as_ref()).flatten();
         let routes = self.decode_routes(track_id, previous, item);

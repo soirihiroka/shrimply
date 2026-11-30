@@ -439,7 +439,15 @@ impl FrameItemRenderer<'_> {
                 item.repeat_strategy = shrimply_project_document::project::RepeatStrategy::Hold;
                 held_item = Some(item);
             }
-            let item = held_item.as_ref().unwrap_or(active.item);
+            let item = held_item.map_or(
+                std::borrow::Cow::Borrowed(active.item),
+                std::borrow::Cow::Owned,
+            );
+            let Some(item) = self.preview_item(item) else {
+                self.position = outer_position;
+                continue;
+            };
+            let item = item.as_ref();
             let address = ItemAddress::Video {
                 sequence_path: self.sequence_path.clone(),
                 track_id: active.track_id,
@@ -570,6 +578,10 @@ impl FrameItemRenderer<'_> {
             if transition.is_some() && (self.position < child.start || self.position >= child.end) {
                 child.repeat_strategy = shrimply_project_document::project::RepeatStrategy::Hold;
             }
+            let Some(child) = self.preview_item(std::borrow::Cow::Owned(child)) else {
+                self.position = position;
+                continue;
+            };
             let address = ItemAddress::Video {
                 sequence_path: self.sequence_path.clone(),
                 track_id,

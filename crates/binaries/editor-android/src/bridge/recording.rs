@@ -160,6 +160,14 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_isCapturing(
+    _env: EnvUnowned<'_>,
+    _this: JObject<'_>,
+) -> jboolean {
+    shrimply_video_recording::live_preview::is_capturing() as jboolean
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_closeSurface<'local>(
     mut raw: EnvUnowned<'local>,
     _this: JObject<'local>,

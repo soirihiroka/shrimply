@@ -27,6 +27,7 @@ internal object NativeVideoRecordingPreview {
         rotationDegrees: Int,
     ): Surface
 
+    external fun isCapturing(): Boolean
     external fun closeSurface(id: String)
 }
 

@@ -711,7 +711,8 @@ fn configure_format(state: &mut CaptureState, parameter: &Pod) -> Result<(), Str
         state.fps,
         state.final_path.clone(),
         state.temporary_path.clone(),
-    )?;
+    )?
+    .with_quick_preview();
     let ready = VideoRecordingEvent::Ready {
         width: writer.width,
         height: writer.height,

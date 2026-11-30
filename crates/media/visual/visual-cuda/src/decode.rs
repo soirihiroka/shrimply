@@ -70,10 +70,7 @@ impl VisualElement for VideoElement {
         item: &VideoItem,
         _canvas_size: shrimply_project_document::project::CanvasSize,
     ) -> bool {
-        matches!(
-            &item.content,
-            shrimply_project_document::project::VideoItemContent::Media
-        ) && self.decoder.matches(item)
+        item.is_video_media() && self.decoder.matches(item)
     }
 
     fn prepare(

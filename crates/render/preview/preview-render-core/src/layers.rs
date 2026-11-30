@@ -802,9 +802,10 @@ impl Scene {
                         ));
                     }
                     ClipTransitionRole::Incoming => {
-                        let (progress, outgoing) = pending_morph
-                            .take()
-                            .ok_or("Morph transition is missing its outgoing clip")?;
+                        let Some((progress, outgoing)) = pending_morph.take() else {
+                            layers.push(layer);
+                            continue;
+                        };
                         if outgoing.address.track_id() != address.track_id()
                             || progress != transition.progress
                         {
@@ -877,7 +878,10 @@ impl Scene {
         incoming: MorphEndpoint,
         progress: f32,
     ) -> Result<Layer, String> {
-        let cacheable = !outgoing.audio_pending
+        let cacheable = ![&outgoing.layer, &incoming.layer]
+            .into_iter()
+            .any(uses_live_frame)
+            && !outgoing.audio_pending
             && !incoming.audio_pending
             && !self.manim_loading
             && !self.sanim_loading;
@@ -1033,5 +1037,16 @@ impl Scene {
             motion_blur: None,
             morph_scene: None,
         })
+    }
+}
+
+fn uses_live_frame(layer: &Layer) -> bool {
+    match &layer.source {
+        Source::LivePreview(_) => true,
+        Source::Group(layers) => layers.iter().any(uses_live_frame),
+        Source::RasterMorph(morph) => {
+            uses_live_frame(&morph.outgoing) || uses_live_frame(&morph.incoming)
+        }
+        _ => false,
     }
 }

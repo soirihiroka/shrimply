@@ -261,7 +261,8 @@ fn record(
                             writer::valid_fps(fps),
                             path.clone(),
                             temporary.clone(),
-                        )?;
+                        )?
+                        .with_quick_preview();
                         let ready = VideoRecordingEvent::Ready {
                             width: writer.width,
                             height: writer.height,

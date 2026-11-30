@@ -1,7 +1,7 @@
 //! Shared live video preview registry keyed per timeline item (plus legacy slot bridge).
 use shrimply_math_core::Time;
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -56,6 +56,7 @@ struct ActiveRecording {
 struct State {
     active: Option<ActiveRecording>,
     items: HashMap<Uuid, Arc<LivePreviewFrame>>,
+    recording_items: HashSet<Uuid>,
     taps: HashMap<Uuid, Vec<Weak<FrameTap>>>,
     wakers: Vec<Weak<Waker>>,
 }
@@ -160,6 +161,27 @@ pub fn item_frame(item_id: Uuid) -> Option<Arc<LivePreviewFrame>> {
         .cloned()
 }
 
+pub fn set_recording_items(items: HashSet<Uuid>) {
+    let wakers = {
+        let mut guard = state().lock().expect("live recording preview poisoned");
+        if guard.recording_items == items {
+            return;
+        }
+        guard.recording_items = items;
+        GENERATION.fetch_add(1, Ordering::AcqRel);
+        collect_wakers(&mut guard)
+    };
+    notify(wakers);
+}
+
+pub fn has_recording_frame(item_id: Uuid) -> bool {
+    if !is_enabled() {
+        return false;
+    }
+    let guard = state().lock().expect("live recording preview poisoned");
+    guard.recording_items.contains(&item_id) && guard.items.contains_key(&item_id)
+}
+
 pub fn clear_item(item_id: Uuid) {
     let wakers = {
         let mut guard = state().lock().expect("live recording preview poisoned");
@@ -202,7 +224,7 @@ pub fn publish_item_rgba(
     rotation_degrees: i32,
     rgba: Vec<u8>,
 ) {
-    if !ENABLED.load(Ordering::Acquire) {
+    if width == 0 || height == 0 {
         return;
     }
     let taps = {
@@ -236,7 +258,7 @@ pub fn publish_item_pixels(
     rotation_degrees: i32,
     bytes: &[u8],
 ) {
-    if !ENABLED.load(Ordering::Acquire) || width == 0 || height == 0 {
+    if width == 0 || height == 0 {
         return;
     }
     let taps = {
@@ -245,6 +267,9 @@ pub fn publish_item_pixels(
     };
     for tap in taps {
         tap(width, height, stride, format, bytes);
+    }
+    if !is_enabled() {
+        return;
     }
     let Some(rgba) = convert_to_rgba(width, height, stride, format, bytes) else {
         return;

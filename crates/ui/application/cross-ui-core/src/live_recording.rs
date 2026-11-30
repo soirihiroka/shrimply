@@ -770,6 +770,15 @@ impl LiveRecordingCoordinator {
             });
         }
 
+        live_preview::set_recording_items(
+            targets
+                .values()
+                .filter(|address| {
+                    address.kind() == ItemKind::Video && !failed_inputs.contains(&address.item_id())
+                })
+                .map(ItemAddress::item_id)
+                .collect(),
+        );
         let finishing = failed_inputs.len() == targets.len();
         self.recording = Some(RecordingPass {
             targets,
@@ -1090,6 +1099,7 @@ impl LiveRecordingCoordinator {
             (any_video, any_audio)
         };
 
+        live_preview::set_recording_items(HashSet::new());
         live_state::set_recording(false);
         if any_video || any_audio {
             player_state::refresh_project(
@@ -1109,6 +1119,7 @@ impl LiveRecordingCoordinator {
 
 impl Drop for LiveRecordingCoordinator {
     fn drop(&mut self) {
+        live_preview::set_recording_items(HashSet::new());
         live_state::set_recording(false);
         self.pending_screen_sfu.clear();
         for (id, entry) in self.video_sessions.drain() {

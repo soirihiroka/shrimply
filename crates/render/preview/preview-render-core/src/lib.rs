@@ -212,6 +212,27 @@ pub fn active_live_recording(
     })
 }
 
+pub fn live_preview_item(
+    item: std::borrow::Cow<'_, shrimply_project_document::VideoItem>,
+    enabled: bool,
+) -> Option<std::borrow::Cow<'_, shrimply_project_document::VideoItem>> {
+    use std::borrow::Cow;
+    if !item.is_live() {
+        return Some(item);
+    }
+    if !item.has_recorded_live_media() {
+        return enabled.then_some(item);
+    }
+    if enabled && shrimply_video_recording::live_preview::has_recording_frame(item.id) {
+        let mut live = item.into_owned();
+        live.file = Default::default();
+        live.alpha_mask_video = None;
+        live.stabilize_video = false;
+        return Some(Cow::Owned(live));
+    }
+    Some(item)
+}
+
 pub fn live_recording_transform(
     canvas_size: shrimply_project_document::project::CanvasSize,
     frame: &shrimply_video_recording::live_preview::LivePreviewFrame,
@@ -382,6 +403,7 @@ impl Scene {
         self.sampled_audio.clear();
         let mut requests = Vec::new();
         let capture_target = self.capture_target.clone();
+        let live_generation = shrimply_video_recording::live_preview::generation();
         let items = self.items(
             project,
             &project.video_tracks,
@@ -424,22 +446,16 @@ impl Scene {
         if !self.media.request(requests)? {
             return Ok(None);
         }
-        let live_generation = shrimply_video_recording::live_preview::generation();
-        let live_recording = if self.live_recording_active() {
-            self.live_recording_generation = live_generation;
-            active_live_recording(project, time)
-        } else {
-            self.live_recording_generation = live_generation;
-            None
-        };
+        self.live_recording_generation = live_generation;
+        let live_recording = self
+            .live_recording_active()
+            .then(|| active_live_recording(project, time))
+            .flatten();
         let key = (
             time,
             self.media.revision(),
             accuracy,
-            live_recording
-                .as_ref()
-                .map(|(_, frame)| frame.serial)
-                .or_else(|| (live_generation != 0).then_some(live_generation)),
+            self.live_recording_active().then_some(live_generation),
         );
         if self.prepared == Some(key)
             && !self.audio_pending

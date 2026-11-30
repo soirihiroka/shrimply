@@ -143,6 +143,10 @@ impl Scene {
             } else {
                 held_item(active.item, position, clip_transition.is_some())
             };
+            let show_capture = self.live_recording_active() && branch == CaptureBranch::Normal;
+            let Some(item) = super::live_preview_item(item, show_capture) else {
+                continue;
+            };
             let (item, motion_blur_source) = if branch == CaptureBranch::Host {
                 (item, None)
             } else {

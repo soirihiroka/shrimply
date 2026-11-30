@@ -310,7 +310,7 @@ fn record(
                         final_path.clone(),
                         temporary_path.clone(),
                     ) {
-                        Ok(value) => value,
+                        Ok(value) => value.with_quick_preview(),
                         Err(error) => break Err(error),
                     };
                     let _ = events.send(VideoRecordingEvent::Ready {

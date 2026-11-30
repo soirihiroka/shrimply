@@ -210,6 +210,7 @@ pub(super) struct VideoWriter {
     color: Track,
     alpha: Option<Track>,
     input: CaptureFormat,
+    quick_preview: bool,
     pub width: u32,
     pub height: u32,
     fps: Fraction,
@@ -253,6 +254,7 @@ impl VideoWriter {
             color,
             alpha,
             input,
+            quick_preview: false,
             width: size[0],
             height: size[1],
             fps,
@@ -262,6 +264,11 @@ impl VideoWriter {
             final_path,
             temporary_path,
         })
+    }
+
+    pub fn with_quick_preview(mut self) -> Self {
+        self.quick_preview = true;
+        self
     }
 
     pub fn configure_input(&mut self, input: CaptureFormat) -> Result<(), String> {
@@ -307,7 +314,7 @@ impl VideoWriter {
         if self.last_pts.is_some_and(|last| pts <= last) {
             return Ok(());
         }
-        if crate::live_preview::is_capturing() {
+        if self.quick_preview && crate::live_preview::is_capturing() {
             let format = match (self.input.pixel, self.input.alpha == Some(true)) {
                 (Pixel::RGBA, true) => crate::live_preview::PixelFormat::Rgba,
                 (Pixel::RGBA | Pixel::RGBZ, false) => crate::live_preview::PixelFormat::Rgbx,

@@ -360,6 +360,9 @@ pub fn effective_item_at(
     canvas: CanvasSize,
     position: Time,
 ) -> Result<Option<VideoItem>, String> {
+    if item.is_live() && !item.has_recorded_live_media() {
+        return Ok(None);
+    }
     let mut ready = None;
     for (index, modifier) in item.modifiers.iter().enumerate().rev() {
         if !modifier.enabled
