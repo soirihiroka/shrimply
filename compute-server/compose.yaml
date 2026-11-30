@@ -2,7 +2,7 @@ name: server
 
 services:
   server:
-    image: ghcr.io/soirihiroka/shrimply-server:${SHRIMPLY_SERVER_TAG:-prerelease-cuda12.6}
+    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-dev}
     gpus: all
     network_mode: host
     volumes:

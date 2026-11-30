@@ -60,13 +60,14 @@ Docker Compose enables the GPU and persists downloaded models across runs:
    $ cd compute-server
    $ docker compose up
 
-The default image uses **CUDA 12.6**. For **CUDA 13.0** (requires a Turing or
+The ``dev``, ``dev-cuda12`` and ``dev-cuda12.6`` tags point to the same
+**CUDA 12.6** image. For **CUDA 13.0** (requires a Turing or
 newer NVIDIA GPU and a compatible driver; keep CUDA 12.6 for older supported
 GPUs):
 
 .. code-block:: console
 
-   $ SHRIMPLY_SERVER_TAG=prerelease-cuda13.0 docker compose up
+   $ SHRIMPLY_SERVER_TAG=dev-cuda13.0 docker compose up
 
 To build server container images locally, see :doc:`/development`.
 

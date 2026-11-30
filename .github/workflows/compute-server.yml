@@ -1,4 +1,4 @@
-name: Compute server prerelease
+name: Compute server Dev image
 
 on:
   push:
@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SERVER_IMAGE: ghcr.io/soirihiroka/shrimply-server
+  SERVER_IMAGE: ghcr.io/soirihiroka/shrimply-compute
 
 jobs:
   build-and-release:
@@ -37,7 +37,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: ["12.6", "13.0"]
+        include:
+          - cuda: "12.6"
+            aliases: dev-cuda12 dev
+          - cuda: "13.0"
+            aliases: dev-cuda13
     env:
       CUDA_VERSION: ${{ matrix.cuda }}
     steps:
@@ -45,8 +49,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Timestamp prerelease
-        run: echo "IMAGE_TAG=prerelease-$(date -u +%Y%m%dT%H%M%SZ)-cuda${CUDA_VERSION}" >> "${GITHUB_ENV}"
+      - name: Timestamp Dev image
+        run: echo "IMAGE_TAG=dev-$(date -u +%Y%m%dT%H%M%SZ)-cuda${CUDA_VERSION}" >> "${GITHUB_ENV}"
 
       - name: Make room for CUDA libraries and native build stages
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
@@ -72,7 +76,9 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/soirihiroka/shrimply
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=registry,ref=${{ env.SERVER_IMAGE }}:buildcache-cuda${{ matrix.cuda }}
+          cache-from: |
+            type=registry,ref=${{ env.SERVER_IMAGE }}:buildcache-cuda${{ matrix.cuda }}
+            type=registry,ref=ghcr.io/soirihiroka/shrimply-server:buildcache-cuda${{ matrix.cuda }}
           cache-to: type=registry,ref=${{ env.SERVER_IMAGE }}:buildcache-cuda${{ matrix.cuda }},mode=max
 
       - name: Verify runtime installation and server startup
@@ -102,12 +108,27 @@ jobs:
           '
           git diff --exit-code -- compute-server/pyproject.toml compute-server/uv.lock
 
-      - name: Publish prerelease
+      - name: Publish Dev image
         if: '!inputs.verify-cache'
+        env:
+          DEV_ALIASES: ${{ matrix.aliases }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          timestamped="${SERVER_IMAGE}:${IMAGE_TAG}"
-          rolling="${SERVER_IMAGE}:prerelease-cuda${CUDA_VERSION}"
-          docker push "${timestamped}"
-          docker tag "${timestamped}" "${rolling}"
-          docker push "${rolling}"
-          echo "Published ${timestamped} and ${rolling}" >> "${GITHUB_STEP_SUMMARY}"
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$GITHUB_SHA" != "$latest" ]]; then
+            exit 0
+          fi
+          timestamped="$SERVER_IMAGE:$IMAGE_TAG"
+          docker push "$timestamped"
+          read -ra aliases <<< "$DEV_ALIASES"
+          tags=("dev-cuda$CUDA_VERSION" "${aliases[@]}")
+          args=()
+          for tag in "${tags[@]}"; do
+            args+=(--tag "$SERVER_IMAGE:$tag")
+          done
+          docker buildx imagetools create --prefer-index=false "${args[@]}" "$timestamped"
+          digest="$(docker buildx imagetools inspect --raw "$timestamped" | sha256sum)"
+          for tag in "${tags[@]}"; do
+            test "$(docker buildx imagetools inspect --raw "$SERVER_IMAGE:$tag" | sha256sum)" = "$digest"
+            echo "Published $SERVER_IMAGE:$tag" >> "$GITHUB_STEP_SUMMARY"
+          done

@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 env:
-  BUILDKIT_CACHE: ghcr.io/${{ github.repository }}-project-server:buildcache
+  SERVER_IMAGE: ghcr.io/soirihiroka/shrimply-project
 
 concurrency:
   group: project-server-docker-${{ github.ref }}
@@ -60,11 +60,13 @@ jobs:
           context: .
           file: Dockerfile.project-server
           load: true
-          tags: shrimply-project-server:ci
-          labels: org.opencontainers.image.revision=${{ github.sha }}
+          tags: ${{ env.SERVER_IMAGE }}:dev
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
           build-args: SHRIMPLY_BUILD_GIT_HASH=${{ github.sha }}
-          cache-from: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}', env.BUILDKIT_CACHE) || '' }}
-          cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0},mode=max', env.BUILDKIT_CACHE) || '' }}
+          cache-from: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}:buildcache', env.SERVER_IMAGE) || '' }}
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}:buildcache,mode=max', env.SERVER_IMAGE) || '' }}
 
       - name: Check out the workspace's vtracer dependency
         run: git submodule update --init --depth=1 external/vtracer
@@ -75,12 +77,12 @@ jobs:
           SHRIMPLY_PROJECT_SERVER_PASSWORD: ci-smoke-test
         run: |
           expected="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
-          test "$(docker run --rm shrimply-project-server:ci --version)" = "shrimply-project-server ${expected}"
+          test "$(docker run --rm "$SERVER_IMAGE:dev" --version)" = "shrimply-project-server ${expected}"
           port=8788
           docker run --detach --name project-server-smoke --hostname project-server-smoke \
             --env SHRIMPLY_PROJECT_SERVER_USERNAME --env SHRIMPLY_PROJECT_SERVER_PASSWORD \
             --publish "127.0.0.1::${port}/tcp" \
-            shrimply-project-server:ci
+            "$SERVER_IMAGE:dev"
           trap 'docker logs project-server-smoke; docker rm --force project-server-smoke' EXIT
           endpoint="http://$(docker port project-server-smoke "${port}/tcp")/v1"
           curl --fail --silent --show-error --max-time 3 --retry 20 --retry-connrefused --retry-delay 1 \
@@ -93,14 +95,18 @@ jobs:
           >$(CARGO) test --locked -p shrimply-project-server --test grpc_smoke -- --ignored
           MAKE
 
-      - name: Export prerelease image
+      - name: Export Dev image
+        run: docker save "$SERVER_IMAGE:dev" | gzip > shrimply-project-server.tar.gz
+
+      - name: Update the rolling Dev image
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          image="shrimply-project-server:prerelease"
-          timestamped="${image}-$(date -u +%Y%m%dT%H%M%SZ)"
-          docker tag shrimply-project-server:ci "$image"
-          docker tag shrimply-project-server:ci "$timestamped"
-          docker save "$image" "$timestamped" \
-            | gzip > shrimply-project-server.tar.gz
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$GITHUB_SHA" == "$latest" ]]; then
+            docker push "$SERVER_IMAGE:dev"
+          fi
 
       - uses: actions/upload-artifact@v6
         with:
