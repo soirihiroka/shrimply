@@ -1255,7 +1255,7 @@ Item {
                             keyframes: root.refreshed(backend.controlKeyframes(
                                 controlLoader.categoryIndex,
                                 controlLoader.itemIndex, controlLoader.index))
-                            expressionAvailable: !root.refreshed(backend.controlKeyframesOnly(
+                            readonly property int automatic: root.refreshed(backend.controlAuto(
                                 controlLoader.categoryIndex, controlLoader.itemIndex, controlLoader.index))
                             expression: root.refreshed(backend.controlExpression(
                                 controlLoader.categoryIndex,
@@ -1312,21 +1312,32 @@ Item {
                             onGraphModelRevisionChanged: configureGraph()
                             onGraphTransformRevisionChanged: configureGraph()
                             onGraphPlayheadRevisionChanged: updateGraphPlayhead()
-                            NumberPicker {
-                                enabled: propertyGraph.expressionAvailable || propertyGraph.keyframes
-                                value: propertyGraph.graphValue
-                                minimum: controlLoader.minimum()
-                                maximum: controlLoader.maximum()
-                                dragStep: controlLoader.dragStep()
-                                digits: controlLoader.digits()
-                                unitName: controlLoader.unit()
-                                widthCharacters: controlLoader.widthCharacters()
-                                prefixIconSource: root.iconUrl(controlLoader.prefixIcon())
-                                prefixIconRotates: controlLoader.prefixIconRotates()
-                                prefixIconRotationOffsetDegrees:
-                                    controlLoader.prefixIconRotationOffset()
-                                onEdited: function(value) { propertyGraph.editValue(value) }
-                                onCommitted: function(value) { controlLoader.commit() }
+                            RowLayout {
+                                spacing: 4
+                                ToolButton {
+                                    visible: propertyGraph.automatic >= 0
+                                    checkable: true
+                                    checked: propertyGraph.automatic === 1
+                                    text: ComponentTranslations.text("Auto")
+                                    onClicked: backend.setControlAuto(controlLoader.categoryIndex,
+                                        controlLoader.itemIndex, controlLoader.index, checked)
+                                }
+                                NumberPicker {
+                                    Layout.fillWidth: true
+                                    value: propertyGraph.graphValue
+                                    minimum: controlLoader.minimum()
+                                    maximum: controlLoader.maximum()
+                                    dragStep: controlLoader.dragStep()
+                                    digits: controlLoader.digits()
+                                    unitName: controlLoader.unit()
+                                    widthCharacters: controlLoader.widthCharacters()
+                                    prefixIconSource: root.iconUrl(controlLoader.prefixIcon())
+                                    prefixIconRotates: controlLoader.prefixIconRotates()
+                                    prefixIconRotationOffsetDegrees:
+                                        controlLoader.prefixIconRotationOffset()
+                                    onEdited: function(value) { propertyGraph.editValue(value) }
+                                    onCommitted: function(value) { controlLoader.commit() }
+                                }
                             }
                             onBaseValueEdited: function(value) { controlLoader.edit(value) }
                             onKeyframeValueEdited: function(value) { controlLoader.edit(value) }

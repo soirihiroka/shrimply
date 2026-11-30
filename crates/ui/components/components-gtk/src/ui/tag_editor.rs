@@ -16,7 +16,9 @@ pub fn tag_editor(tags: Vec<String>, on_change: impl Fn(&[String]) + 'static) ->
         .build();
     populate(&pills, &tags, &on_change);
     let add_label = labels["add_label"].as_str().expect("add tag label");
-    let entry = SingleLineTextInput::builder("").placeholder(add_label).build();
+    let entry = SingleLineTextInput::builder("")
+        .placeholder(add_label)
+        .build();
     entry.update_property(&[gtk::accessible::Property::Label(add_label)]);
     entry.connect_activate(glib::clone!(
         #[weak]

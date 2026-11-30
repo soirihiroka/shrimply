@@ -369,8 +369,14 @@ impl crate::InspectorController {
         control: &InspectorControl,
         value: &str,
     ) -> Result<(), String> {
-        if control.keyframes_only && !control.layered.keyframes {
-            return Err("Enable keyframes to override the device setting".into());
+        if control.automatic.is_some() {
+            let value = value.parse::<f32>().map_err(|_| "Invalid device value")?;
+            if !value.is_finite() {
+                return Err("Device value must be finite".into());
+            }
+            return self
+                .edit_live_automation(target, control, crate::live::AutomationEdit::Value(value))
+                .expect("Live device value has an automation path");
         }
         self.ensure_control_timeline(target, control)?;
         if let Some(result) = self.set_caption_control_value(target, control, value) {

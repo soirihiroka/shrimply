@@ -132,6 +132,11 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
             result["error"] = json!(text("Artwork format is not supported."));
         }
         "number" => {
+            if let Some(automatic) = control.automatic {
+                let mut toggle = command("automatic");
+                toggle["enabled"] = json!(!automatic);
+                result["automatic"] = json!({"checked":automatic,"enabled":control.editable,"label":text("Auto"),"icon":"view-refresh-symbolic","command":toggle});
+            }
             let mut number = super::numeric::presentation(
                 control,
                 &super::numeric::values(control).expect("numeric control values must be valid"),
@@ -255,7 +260,6 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
                 )
             ]
             .into_iter()
-            .filter(|(_, action, _, _)| !control.keyframes_only || *action == "keyframes")
             .map(|(label, action, icon, active)| {
                 let mut next = command(action);
                 next["enabled"] = json!(!active);

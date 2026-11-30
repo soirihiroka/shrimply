@@ -415,17 +415,17 @@ fn apply_control(
             }
             return Ok(());
         }
-        "keyframes" | "expression" => {
+        "keyframes" | "expression" | "automatic" => {
             if control.timeline_path.is_none() {
                 return Err("control has no timeline".into());
             }
             let enabled = request["enabled"]
                 .as_bool()
                 .ok_or("timeline toggle requires a boolean")?;
-            return if action == "keyframes" {
-                controller.set_control_keyframes(target, control, enabled)
-            } else {
-                controller.set_control_expression(target, control, enabled)
+            return match action {
+                "keyframes" => controller.set_control_keyframes(target, control, enabled),
+                "expression" => controller.set_control_expression(target, control, enabled),
+                _ => controller.set_control_auto(target, control, enabled),
             };
         }
         _ => return Err("unknown inspector control action".into()),

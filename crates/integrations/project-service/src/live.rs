@@ -109,7 +109,11 @@ pub fn bind_new_clip(
 
 pub fn set_local_host_name(name: String) {
     if !name.trim().is_empty() {
-        state().lock().expect("mesh state poisoned").local_host_name = name;
+        let mut mesh = state().lock().expect("mesh state poisoned");
+        if mesh.local_host_name != name {
+            mesh.local_host_name = name;
+            mesh.device_revision = mesh.device_revision.wrapping_add(1);
+        }
     }
 }
 
@@ -228,21 +232,45 @@ fn load_or_create_host_id() -> String {
 }
 
 fn default_host_name() -> String {
+    let Some(host) = machine_name() else {
+        return "Local".to_owned();
+    };
+    if cfg!(target_os = "android") {
+        return host;
+    }
+    ["USER", "USERNAME", "LOGNAME"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|user| !user.trim().is_empty())
+        .map_or_else(|| host.clone(), |user| format!("{}@{host}", user.trim()))
+}
+
+fn machine_name() -> Option<String> {
     if let Ok(name) = std::env::var("HOSTNAME")
         && !name.trim().is_empty()
     {
-        return name.trim().to_owned();
+        return Some(name.trim().to_owned());
     }
     #[cfg(target_os = "linux")]
     if let Ok(name) = std::fs::read_to_string("/etc/hostname")
         && !name.trim().is_empty()
     {
-        return name.trim().to_owned();
+        return Some(name.trim().to_owned());
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(output) = std::process::Command::new("/bin/hostname")
+        .arg("-s")
+        .output()
+        && output.status.success()
+        && let Ok(name) = String::from_utf8(output.stdout)
+        && !name.trim().is_empty()
+    {
+        return Some(name.trim().to_owned());
     }
     if let Ok(name) = std::env::var("COMPUTERNAME")
         && !name.trim().is_empty()
     {
-        return name.trim().to_owned();
+        return Some(name.trim().to_owned());
     }
-    "Local".to_owned()
+    None
 }

@@ -128,7 +128,11 @@ impl InspectorController {
         control: &InspectorControl,
         enabled: bool,
     ) -> Result<(), String> {
-        if let Some(result) = self.set_live_keyframes(target, control, enabled) {
+        if let Some(result) = self.edit_live_automation(
+            target,
+            control,
+            crate::live::AutomationEdit::Keyframes(enabled),
+        ) {
             return result;
         }
         self.ensure_control_timeline(target, control)?;
@@ -216,8 +220,12 @@ impl InspectorController {
         control: &InspectorControl,
         enabled: bool,
     ) -> Result<(), String> {
-        if control.keyframes_only {
-            return Err("Device automation supports keyframes".into());
+        if let Some(result) = self.edit_live_automation(
+            target,
+            control,
+            crate::live::AutomationEdit::Expression(enabled),
+        ) {
+            return result;
         }
         self.ensure_control_timeline(target, control)?;
         let path = control.timeline_path.as_deref().unwrap_or(&control.path);

@@ -237,6 +237,20 @@ impl qobject::InspectorBackend {
         self.as_mut().finish(result);
     }
 
+    pub fn set_control_auto(
+        mut self: Pin<&mut Self>,
+        category: i32,
+        item: i32,
+        control: i32,
+        enabled: bool,
+    ) {
+        if let Some((target, control)) = self.control_target(category, item, control) {
+            self.as_mut().finish(crate::with_controller(|controller| {
+                controller.set_control_auto(&target, &control, enabled)
+            }));
+        }
+    }
+
     pub fn set_control_expression(
         mut self: Pin<&mut Self>,
         category: i32,

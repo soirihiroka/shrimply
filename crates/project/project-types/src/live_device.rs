@@ -213,6 +213,18 @@ pub struct DeviceFeatureDescriptor {
 }
 
 impl DeviceFeatureDescriptor {
+    pub fn is_adjustable(&self) -> bool {
+        !self.read_only
+            && match &self.kind {
+                DeviceFeatureKind::Int { min, max, .. } => min < max,
+                DeviceFeatureKind::Float { min, max, .. } => {
+                    min.is_finite() && max.is_finite() && min < max
+                }
+                DeviceFeatureKind::Choice { options, .. } => options.len() > 1,
+                DeviceFeatureKind::Bool { .. } | DeviceFeatureKind::Action { .. } => true,
+            }
+    }
+
     pub fn default_value(&self) -> DeviceFeatureValue {
         self.current
             .clone()
@@ -283,6 +295,14 @@ pub struct LiveDeviceDescriptor {
 impl LiveDeviceDescriptor {
     pub fn feature(&self, id: &str) -> Option<&DeviceFeatureDescriptor> {
         self.features.iter().find(|feature| feature.id == id)
+    }
+
+    pub fn is_linked_auto(&self, id: &str) -> bool {
+        self.features.iter().any(|feature| {
+            feature.is_adjustable()
+                && feature.keyframeable
+                && feature.auto_feature_id.as_deref() == Some(id)
+        })
     }
 }
 

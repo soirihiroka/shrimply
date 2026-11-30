@@ -6666,6 +6666,7 @@ dependencies = [
  "shrimply-preview-render-metal",
  "shrimply-preview-render-vulkan",
  "shrimply-project-document",
+ "shrimply-project-evaluation",
  "shrimply-project-protocol",
  "shrimply-project-service",
  "shrimply-project-types",

@@ -14,12 +14,11 @@ use shrimply_audio_engine::recording::{
 };
 use shrimply_editor_state::live_state::{self, LiveCommand};
 use shrimply_editor_state::player_state::{self, ProjectChange, SharedPlayerState};
-use shrimply_math_core::{
-    Fraction, Time, frame_index, live_recording_progress, warped_recording_rate,
-};
+use shrimply_math_core::{Time, frame_index, live_recording_progress, warped_recording_rate};
 use shrimply_project_document::project::{
     ItemAddress, ItemKind, ItemRef, LiveClip, LiveClipPlacement, Project, commit_edit,
 };
+use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation, resolve};
 use shrimply_project_protocol::{
     LiveFrame, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
 };
@@ -148,6 +147,8 @@ pub struct LiveRecordingCoordinator {
     last_remote_recording_epoch: u64,
     mesh_was_connected: bool,
     device_revision: u64,
+    expression_cache: TransformExpressionCache,
+    expression_audio: shrimply_audio_engine::streaming::FrameAudioSampler,
     #[cfg(target_os = "android")]
     microphone_permission: MicrophonePermission,
     #[cfg(target_os = "android")]
@@ -178,6 +179,8 @@ impl LiveRecordingCoordinator {
             last_remote_recording_epoch: 0,
             mesh_was_connected: false,
             device_revision: 0,
+            expression_cache: TransformExpressionCache::default(),
+            expression_audio: Default::default(),
             #[cfg(target_os = "android")]
             microphone_permission: MicrophonePermission::Unknown,
             #[cfg(target_os = "android")]
@@ -295,7 +298,6 @@ impl LiveRecordingCoordinator {
         self.poll_video_events();
 
         // Synchronize active live preview sessions (local capture + remote SFU streams).
-        let current_time = player_state::current_time(player_state);
         {
             let project = project_cell.borrow();
             #[cfg(target_os = "android")]
@@ -323,7 +325,7 @@ impl LiveRecordingCoordinator {
                 // Obtain permission before the native video encoder can begin the pass.
                 self.microphone_permission = MicrophonePermission::Requested;
             }
-            self.sync_live_sessions(&project, selection_state, current_time, &mesh);
+            self.sync_live_sessions(&project, selection_state, player_state, &mesh);
         }
 
         // Drive the recording clock and commit finished media.
@@ -334,6 +336,8 @@ impl LiveRecordingCoordinator {
 
     #[cfg(not(target_os = "android"))]
     fn refresh_device_inventory(&mut self, mesh: &shrimply_project_service::live::MeshSnapshot) {
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let _ = mesh;
         if self
             .last_mesh_publish
             .is_some_and(|t| t.elapsed() < DEVICE_DISCOVERY_INTERVAL)
@@ -398,9 +402,11 @@ impl LiveRecordingCoordinator {
         &mut self,
         project: &Project,
         selection_state: &SharedSelectionState,
-        current_time: Time,
+        player_state: &SharedPlayerState,
         mesh: &shrimply_project_service::live::MeshSnapshot,
     ) {
+        let player = player_state::snapshot(player_state);
+        let current_time = player.position;
         let selected: HashSet<ItemAddress> =
             selection_state::selected_item_addresses(selection_state, project)
                 .into_iter()
@@ -449,12 +455,9 @@ impl LiveRecordingCoordinator {
             };
             let device = &clip.live.source.device;
             if device.targets_host(&self.local_host_id, mesh.project_id.is_some()) {
-                if mesh
-                    .device(media, None, device.device_id.as_deref())
-                    .is_none()
-                {
+                let Some(descriptor) = mesh.device(media, None, device.device_id.as_deref()) else {
                     continue;
-                }
+                };
                 let playhead = self
                     .recording
                     .as_ref()
@@ -463,14 +466,53 @@ impl LiveRecordingCoordinator {
                 let time = project
                     .keyframe_time(&clip.address, playhead)
                     .unwrap_or(Time::ZERO);
+                let mut evaluation = None;
+                let overrides = clip.live.source.overrides(descriptor, |curve| {
+                    if !curve
+                        .expression
+                        .as_ref()
+                        .is_some_and(|expression| expression.enabled)
+                    {
+                        return curve.value_at(time);
+                    }
+                    let evaluation =
+                        evaluation.get_or_insert_with(|| match project.item(&clip.address) {
+                            Some(ItemRef::Video(item)) => {
+                                let position = project
+                                    .timeline_time_to_sequence(&clip.address.track(), playhead)
+                                    .unwrap_or(playhead);
+                                let audio = self.expression_audio.sample(
+                                    project,
+                                    playhead,
+                                    player.revision,
+                                );
+                                VisualEvaluation::for_item_at_local_time_with_audio(
+                                    project, item, position, time, &audio,
+                                )
+                            }
+                            Some(ItemRef::Audio(item)) => {
+                                VisualEvaluation::for_audio_item_local_time(project, item, time)
+                            }
+                            _ => unreachable!("automation requires a live audio or video item"),
+                        });
+                    resolve(curve, evaluation, &mut self.expression_cache)
+                });
                 match media {
                     LiveMediaKind::Video => {
                         desired_local_videos.insert(item_id);
                         self.ensure_local_video_session(
                             project.fps,
                             item_id,
-                            clip.live,
-                            time,
+                            VideoSessionKey {
+                                is_screen: clip.live.source.is_screen(),
+                                device_id: descriptor.id.clone(),
+                                config: LiveVideoConfig::from_features(
+                                    item_id,
+                                    project.fps,
+                                    &overrides,
+                                ),
+                            },
+                            overrides,
                             recording_target,
                             mesh,
                         );
@@ -496,7 +538,12 @@ impl LiveRecordingCoordinator {
                                 continue;
                             }
                         }
-                        self.ensure_local_mic_session(item_id, clip.live, time, mesh);
+                        self.ensure_local_mic_session(
+                            item_id,
+                            device.device_id.clone(),
+                            &overrides,
+                            mesh,
+                        );
                     }
                 }
             } else if mesh.connected && device.host_id.is_some() {
@@ -576,33 +623,14 @@ impl LiveRecordingCoordinator {
 
     fn ensure_local_video_session(
         &mut self,
-        project_fps: Fraction,
         item_id: Uuid,
-        live: &LiveClip,
-        time: Time,
+        key: VideoSessionKey,
+        overrides: LiveTelemetryMap,
         recording_target: bool,
         mesh: &shrimply_project_service::live::MeshSnapshot,
     ) {
-        let Some(device) = mesh.device(
-            LiveMediaKind::Video,
-            None,
-            live.source.device.device_id.as_deref(),
-        ) else {
-            if self.video_sessions.remove(&item_id).is_some() {
-                live_state::clear_telemetry(item_id);
-                if let Some(pass) = self.recording.as_mut() {
-                    pass.failed_inputs.insert(item_id);
-                }
-            }
-            return;
-        };
-        let overrides = live.source.overrides_at(device, time);
-        let config = LiveVideoConfig::from_features(item_id, project_fps, &overrides);
-        let key = VideoSessionKey {
-            is_screen: live.source.is_screen(),
-            device_id: device.id.clone(),
-            config,
-        };
+        #[cfg(any(target_os = "linux", windows, target_os = "android"))]
+        let config = key.config;
         let needs_restart = self
             .video_sessions
             .get(&item_id)
@@ -719,15 +747,11 @@ impl LiveRecordingCoordinator {
     fn ensure_local_mic_session(
         &mut self,
         item_id: Uuid,
-        live: &LiveClip,
-        time: Time,
+        device_id: Option<String>,
+        overrides: &LiveTelemetryMap,
         mesh: &shrimply_project_service::live::MeshSnapshot,
     ) {
-        let device_id = live.source.device.device_id.clone();
-        let Some(device) = mesh.device(LiveMediaKind::Audio, None, device_id.as_deref()) else {
-            return;
-        };
-        let config = LiveMicConfig::from_features(&live.source.overrides_at(device, time));
+        let config = LiveMicConfig::from_features(overrides);
         let key = MicSessionKey {
             device_id: device_id.clone(),
             sample_rate: config.sample_rate(),

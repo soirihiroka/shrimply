@@ -152,6 +152,24 @@ pub(crate) fn wrap(
     let state = LayeredPropertyController::default();
     state.set_keyframes(control.layered.keyframes);
     state.set_expression(control.layered.expression);
+    let editor = if let Some(automatic) = control.automatic {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let auto = gtk::ToggleButton::with_label(tr!("Auto").as_ref());
+        auto.set_active(automatic);
+        auto.set_sensitive(control.editable && control.sensitive);
+        let controller = context.inspector_core.clone();
+        let target = target.clone();
+        let control = control.clone();
+        auto.connect_toggled(move |button| {
+            report(controller.set_control_auto(&target, &control, button.is_active()));
+        });
+        row.append(&auto);
+        editor.set_hexpand(true);
+        row.append(&editor);
+        row.upcast()
+    } else {
+        editor
+    };
     let mut property =
         InspectorLayeredProperty::builder(tr!(&control.label).as_ref(), &editor, state);
     if matches!(
@@ -162,9 +180,6 @@ pub(crate) fn wrap(
     }
     if control.layered.keyframes {
         property = property.keyframe_section(&graph(context, target, &control));
-    }
-    if control.keyframes_only {
-        property = property.without_expression();
     }
     if control.layered.expression {
         property =

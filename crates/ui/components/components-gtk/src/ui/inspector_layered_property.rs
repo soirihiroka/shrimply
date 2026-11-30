@@ -15,7 +15,6 @@ pub struct InspectorLayeredPropertyBuilder {
     expression_section: Option<gtk::Widget>,
     controller: LayeredPropertyController,
     wide: bool,
-    show_expression: bool,
     on_keyframes_changed: Option<Box<dyn Fn(bool)>>,
     on_expression_changed: Option<Box<dyn Fn(bool)>>,
 }
@@ -33,7 +32,6 @@ impl InspectorLayeredProperty {
             expression_section: None,
             controller,
             wide: false,
-            show_expression: true,
             on_keyframes_changed: None,
             on_expression_changed: None,
         }
@@ -110,11 +108,6 @@ impl InspectorLayeredPropertyBuilder {
         self
     }
 
-    pub fn without_expression(mut self) -> Self {
-        self.show_expression = false;
-        self
-    }
-
     pub fn on_keyframes_changed(mut self, changed: impl Fn(bool) + 'static) -> Self {
         self.on_keyframes_changed = Some(Box::new(changed));
         self
@@ -136,9 +129,6 @@ impl InspectorLayeredPropertyBuilder {
         );
         if let Some(changed) = self.on_keyframes_changed {
             property.connect_keyframes_changed(changed);
-        }
-        if !self.show_expression {
-            property.row.hide_expression();
         }
         if let Some(changed) = self.on_expression_changed {
             property.connect_expression_changed(changed);

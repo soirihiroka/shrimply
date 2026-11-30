@@ -1,4 +1,5 @@
 use super::control::Context;
+use objc2::ClassType;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::NSView;
 use objc2_foundation::MainThreadMarker;
@@ -43,19 +44,45 @@ pub(super) fn view(
         .view()
         .setEnabled(control.editable && control.sensitive);
     suffix.addArrangedSubview(keyframes.view());
-    if !control.keyframes_only {
+    let edited = control.clone();
+    let editing = context.clone();
+    let expression = ActionButton::symbol_toggle(
+        "chevron.left.forwardslash.chevron.right",
+        "Toggle expression",
+        control.layered.expression,
+        move |requested| {
+            editing.end_editing();
+            let result =
+                editing
+                    .controller
+                    .set_control_expression(&editing.target, &edited, requested);
+            let accepted = if result.is_ok() {
+                requested
+            } else {
+                !requested
+            };
+            editing.refresh(result);
+            accepted
+        },
+        mtm,
+    );
+    expression
+        .view()
+        .setEnabled(control.editable && control.sensitive);
+    suffix.addArrangedSubview(expression.view());
+    let prefix = control.automatic.map(|automatic| {
         let edited = control.clone();
         let editing = context.clone();
-        let expression = ActionButton::symbol_toggle(
-            "chevron.left.forwardslash.chevron.right",
-            "Toggle expression",
-            control.layered.expression,
+        let auto = ActionButton::symbol_toggle(
+            "view-refresh-symbolic",
+            &shrimply_i18n::text("Auto"),
+            automatic,
             move |requested| {
                 editing.end_editing();
                 let result =
                     editing
                         .controller
-                        .set_control_expression(&editing.target, &edited, requested);
+                        .set_control_auto(&editing.target, &edited, requested);
                 let accepted = if result.is_ok() {
                     requested
                 } else {
@@ -66,11 +93,14 @@ pub(super) fn view(
             },
             mtm,
         );
-        expression
-            .view()
+        auto.view()
             .setEnabled(control.editable && control.sensitive);
-        suffix.addArrangedSubview(expression.view());
-    }
+        let row = row_stack(4.0, mtm);
+        row.addArrangedSubview(auto.view());
+        row.addArrangedSubview(editor);
+        row
+    });
+    let editor = prefix.as_deref().map_or(editor, |row| row.as_super());
     if control.kind == ControlKind::LayeredText {
         column_append_intrinsic(
             &root,

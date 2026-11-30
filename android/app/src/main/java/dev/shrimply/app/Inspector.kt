@@ -343,7 +343,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
                 if (widget == "loading") LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             "color" -> ColorInput(control, editable, send, trailing)
-            "number" -> NumberInput(timeline, control, editable, trailing)
+            "number" -> NumberInput(timeline, control, active, trailing, send)
             "font" -> {
                 val open = { send(control.getJSONObject("command")) }
                 if (settings) SettingsRow(label, control.getString("display"), editable,

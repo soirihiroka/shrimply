@@ -1308,9 +1308,10 @@ impl qobject::InspectorBackend {
             .is_some_and(|control| control.layered.keyframes)
     }
 
-    pub fn control_keyframes_only(&self, category: i32, item: i32, control: i32) -> bool {
+    pub fn control_auto(&self, category: i32, item: i32, control: i32) -> i32 {
         self.control(category, item, control)
-            .is_some_and(|control| control.keyframes_only)
+            .and_then(|control| control.automatic)
+            .map_or(-1, i32::from)
     }
 
     pub fn control_expression(&self, category: i32, item: i32, control: i32) -> bool {

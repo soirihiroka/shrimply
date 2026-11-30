@@ -686,13 +686,8 @@ pub(crate) mod qobject {
             control: i32,
         ) -> bool;
         #[qinvokable]
-        #[cxx_name = "controlKeyframesOnly"]
-        fn control_keyframes_only(
-            self: &InspectorBackend,
-            category: i32,
-            item: i32,
-            control: i32,
-        ) -> bool;
+        #[cxx_name = "controlAuto"]
+        fn control_auto(self: &InspectorBackend, category: i32, item: i32, control: i32) -> i32;
         #[qinvokable]
         #[cxx_name = "controlExpression"]
         fn control_expression(
@@ -825,6 +820,15 @@ pub(crate) mod qobject {
         #[qinvokable]
         #[cxx_name = "setControlKeyframes"]
         fn set_control_keyframes(
+            self: Pin<&mut InspectorBackend>,
+            category: i32,
+            item: i32,
+            control: i32,
+            enabled: bool,
+        );
+        #[qinvokable]
+        #[cxx_name = "setControlAuto"]
+        fn set_control_auto(
             self: Pin<&mut InspectorBackend>,
             category: i32,
             item: i32,

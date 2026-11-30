@@ -113,7 +113,7 @@ internal class CameraRecording(
             val exposure = info.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
             if (iso != null && exposure != null && info.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
                     ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true) {
-                val automatic = value("auto_exposure")?.getBoolean("value") != false
+                val automatic = value("iso") == null && value("exposure_us") == null
                 builder.set(CaptureRequest.CONTROL_AE_MODE,
                     if (automatic) CaptureRequest.CONTROL_AE_MODE_ON else CaptureRequest.CONTROL_AE_MODE_OFF)
                 builder.set(CaptureRequest.SENSOR_SENSITIVITY, if (automatic) null else iso.clamp(
@@ -126,7 +126,7 @@ internal class CameraRecording(
             val afModes = info.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
             if (minFocus > 0 && CaptureRequest.CONTROL_AF_MODE_OFF in afModes &&
                 CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO in afModes) {
-                val automatic = value("auto_focus")?.getBoolean("value") != false
+                val automatic = value("focus") == null
                 builder.set(CaptureRequest.CONTROL_AF_MODE,
                     if (automatic) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO else CaptureRequest.CONTROL_AF_MODE_OFF)
                 builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, if (automatic) null else

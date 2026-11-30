@@ -8,7 +8,9 @@ use shrimply_project_document::project::{
 use shrimply_project_types::{
     DeviceFeatureDescriptor, DeviceFeatureKind, DeviceFeatureValue, LiveMediaKind,
 };
-use shrimply_property_model::timeline_value::{TimelineValue, set_keyframes_enabled};
+use shrimply_property_model::timeline_value::{
+    TimelineValue, set_expression_enabled, set_keyframes_enabled,
+};
 
 use crate::{
     ActionButtonStyle, ControlKind, InspectorControl, InspectorControlAction, InspectorController,
@@ -19,6 +21,21 @@ use crate::{
 const LIVE_PREFIX: &str = "/live/";
 const SETTING_PREFIX: &str = "/live/setting/";
 const AUTOMATION_SEGMENT: &str = "/source/automation/";
+
+#[derive(Clone, Copy)]
+pub(crate) enum AutomationEdit {
+    Auto(bool),
+    Value(f32),
+    Keyframes(bool),
+    Expression(bool),
+}
+
+pub(crate) fn automation_id(path: &str) -> Option<String> {
+    path.strip_prefix("/content")
+        .or_else(|| path.strip_prefix("/source"))?
+        .strip_prefix(AUTOMATION_SEGMENT)
+        .map(|id| id.replace("~1", "/").replace("~0", "~"))
+}
 
 fn record_button_control(state: LiveClipState, has_recorded_file: bool) -> InspectorControl {
     let recording = live_state::is_recording();
@@ -99,10 +116,14 @@ fn section(
                     .or_else(|| mesh.project_id.map(|_| mesh.local_host_id.clone())),
                 (!descriptor.id.is_empty()).then(|| descriptor.id.clone()),
             );
-            let label = host.map_or_else(
-                || descriptor.name.clone(),
-                |host| format!("{} · {}", host.host_name, descriptor.name),
-            );
+            let label = if mesh.project_id.is_some() {
+                let owner = host.map_or(mesh.local_host_name.as_str(), |host| {
+                    host.host_name.as_str()
+                });
+                format!("{} ({owner})", descriptor.name)
+            } else {
+                descriptor.name.clone()
+            };
             (source.encode_key(), label)
         })
         .collect();
@@ -131,6 +152,9 @@ fn section(
     let telemetry = live_state::telemetry(item_id);
     if let Some(descriptor) = descriptor {
         for feature in &descriptor.features {
+            if descriptor.is_linked_auto(&feature.id) {
+                continue;
+            }
             if let Some(control) =
                 feature_control(live, media, feature, telemetry.get(&feature.id), runtime)
             {
@@ -178,8 +202,11 @@ fn feature_control(
     telemetry: Option<&DeviceFeatureValue>,
     runtime: InspectorRuntime,
 ) -> Option<InspectorControl> {
+    if !feature.is_adjustable() {
+        return None;
+    }
     let time = runtime.keyframe_playhead.unwrap_or(Time::ZERO);
-    let curve = live.source.automation.get(&feature.id);
+    let curve = live.source.manual_curve(&feature.id);
     let value = curve
         .and_then(|curve| {
             DeviceFeatureValue::from_f32_for_kind(&feature.kind, curve.value_at(time))
@@ -187,7 +214,7 @@ fn feature_control(
         .or_else(|| live.source.settings.get(&feature.id).cloned())
         .or_else(|| telemetry.and_then(|value| value.validated_for(&feature.kind)))
         .unwrap_or_else(|| feature.default_value());
-    let path = if feature.keyframeable && !feature.read_only && feature.numeric_bounds().is_some() {
+    let path = if feature.keyframeable && feature.numeric_bounds().is_some() {
         let container = if media == LiveMediaKind::Video {
             "content"
         } else {
@@ -226,14 +253,12 @@ fn feature_control(
             let (minimum, maximum, drag_step, digits, unit) = feature.numeric_bounds()?;
             if !(minimum.is_finite()
                 && maximum.is_finite()
-                && minimum <= maximum
+                && minimum < maximum
                 && drag_step.is_finite())
             {
                 return None;
             }
-            let kind = if feature.read_only {
-                ControlKind::ReadOnly
-            } else if feature.keyframeable {
+            let kind = if feature.keyframeable {
                 ControlKind::LayeredNumber
             } else {
                 ControlKind::Number
@@ -250,9 +275,9 @@ fn feature_control(
                 })
                 .suffix(unit.unwrap_or_default())
                 .live_commit("live-setting");
-            if feature.keyframeable && !feature.read_only {
+            if feature.keyframeable {
                 control = control.layered(path, curve.map(LayeredState::from).unwrap_or_default());
-                control.keyframes_only = true;
+                control.automatic = Some(curve.is_none());
                 if let Some(curve) = curve {
                     control = control.timeline(
                         curve.id,
@@ -265,11 +290,7 @@ fn feature_control(
             control
         }
     };
-    Some(if feature.read_only {
-        control.read_only()
-    } else {
-        control
-    })
+    Some(control)
 }
 
 fn live_item_mut<'a>(
@@ -302,7 +323,7 @@ fn feature_descriptor(
         device.device_id.as_deref(),
     )
     .and_then(|descriptor| descriptor.feature(id))
-    .filter(|feature| !feature.read_only)
+    .filter(|feature| feature.is_adjustable())
     .cloned()
     .ok_or_else(|| "The device control is unavailable".into())
 }
@@ -387,20 +408,23 @@ impl InspectorController {
         })())
     }
 
-    pub(crate) fn set_live_keyframes(
+    pub fn set_control_auto(
         &self,
         target: &InspectorTarget,
         control: &InspectorControl,
-        enabled: bool,
+        automatic: bool,
+    ) -> Result<(), String> {
+        self.edit_live_automation(target, control, AutomationEdit::Auto(automatic))
+            .ok_or("Device control does not support Auto")?
+    }
+
+    pub(crate) fn edit_live_automation(
+        &self,
+        target: &InspectorTarget,
+        control: &InspectorControl,
+        edit: AutomationEdit,
     ) -> Option<Result<(), String>> {
-        let path = control
-            .path
-            .strip_prefix("/content")
-            .or_else(|| control.path.strip_prefix("/source"))?;
-        let id = path
-            .strip_prefix(AUTOMATION_SEGMENT)?
-            .replace("~1", "/")
-            .replace("~0", "~");
+        let id = automation_id(&control.path)?;
         let id = id.as_str();
         Some((|| {
             let InspectorTarget::Item(address) = target else {
@@ -414,27 +438,63 @@ impl InspectorController {
             let (live, media) =
                 live_item_mut(&mut project, address).ok_or("Live clip is unavailable")?;
             let feature = feature_descriptor(live, media, id)?;
-            if !feature.keyframeable {
-                return Err("Device control does not support keyframes".into());
+            if !feature.keyframeable || feature.numeric_bounds().is_none() {
+                return Err("Device control does not support automation".into());
             }
-            if enabled {
-                if live.source.automation.contains_key(id) {
+            let changed = if matches!(edit, AutomationEdit::Auto(true)) {
+                live.source.automation.contains_key(id) && live.source.automatic.insert(id.into())
+            } else {
+                let was_auto = live.source.manual_curve(id).is_none();
+                if was_auto
+                    && matches!(
+                        edit,
+                        AutomationEdit::Keyframes(false) | AutomationEdit::Expression(false)
+                    )
+                {
                     return Ok(());
                 }
-                let value = live_state::telemetry(address.item_id())
-                    .get(id)
-                    .and_then(DeviceFeatureValue::as_f32)
-                    .or_else(|| feature.default_value().as_f32())
-                    .ok_or("Device control value is unavailable")?;
-                let mut timeline = TimelineValue::new_const(value);
-                set_keyframes_enabled(&mut timeline, time, value, true);
-                live.source.automation.insert(id.to_owned(), timeline);
-            } else if live.source.automation.remove(id).is_none() {
+                if !live.source.automation.contains_key(id) {
+                    let current = live_state::telemetry(address.item_id())
+                        .get(id)
+                        .and_then(DeviceFeatureValue::as_f32)
+                        .or_else(|| feature.default_value().as_f32())
+                        .ok_or("Device control value is unavailable")?;
+                    live.source
+                        .automation
+                        .insert(id.to_owned(), TimelineValue::new_const(current));
+                }
+                live.source.automatic.remove(id);
+                let timeline = live
+                    .source
+                    .automation
+                    .get_mut(id)
+                    .expect("device automation");
+                let edited = match edit {
+                    AutomationEdit::Auto(_) => false,
+                    AutomationEdit::Keyframes(enabled) => {
+                        let value = timeline.value_at(time);
+                        set_keyframes_enabled(timeline, time, value, enabled)
+                    }
+                    AutomationEdit::Expression(enabled) => {
+                        set_expression_enabled(timeline, enabled, control.kind.default_expression())
+                    }
+                    AutomationEdit::Value(value) => {
+                        crate::keyframe_model::set_scalar_value(timeline, time, value)
+                    }
+                };
+                was_auto || edited
+            };
+            if !changed {
                 return Ok(());
             }
-            commit_edit(&project, "keyframe-live-input");
+            let dragging = matches!(edit, AutomationEdit::Value(_));
+            if !dragging {
+                commit_edit(&project, "edit-live-input");
+            }
             drop(project);
-            self.refresh_live_input(media);
+            if !dragging {
+                self.refresh_live_input(media);
+            }
             Ok(())
         })())
     }

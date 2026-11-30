@@ -373,7 +373,7 @@ pub struct InspectorControl {
     pub icons: Vec<String>,
     pub search_terms: Vec<String>,
     pub layered: LayeredState,
-    pub keyframes_only: bool,
+    pub automatic: Option<bool>,
     pub lock: bool,
     pub with_alpha: bool,
     pub store_multiplier: f64,
@@ -406,7 +406,7 @@ pub struct InspectorControl {
 
 impl InspectorControl {
     pub fn value_editable(&self) -> bool {
-        self.editable && self.sensitive && (!self.keyframes_only || self.layered.keyframes)
+        self.editable && self.sensitive
     }
 
     pub fn background_integer(&self) -> bool {
@@ -443,7 +443,7 @@ impl InspectorControl {
             icons: Vec::new(),
             search_terms: Vec::new(),
             layered: LayeredState::default(),
-            keyframes_only: false,
+            automatic: None,
             lock: false,
             with_alpha: true,
             store_multiplier: 1.0,

@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use shrimply_math_core::{Fraction, Time};
 use shrimply_project_types::{
     DeviceFeatureValue, LiveDeviceDescriptor, LiveTelemetryMap, RecordedFeatureTelemetry,
 };
-use shrimply_property_model::timeline_value::{TimelineBase, TimelineValue};
+use shrimply_property_model::timeline_value::TimelineValue;
 
 use super::{
     AudioItem, AudioSource, CanvasSize, ItemAddress, ItemKind, ItemRef, Project, Transform,
@@ -67,6 +67,8 @@ pub struct LiveInput {
     pub settings: LiveTelemetryMap,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub automation: BTreeMap<String, TimelineValue<f32>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub automatic: BTreeSet<String>,
 }
 
 impl LiveInput {
@@ -87,17 +89,33 @@ impl LiveInput {
         self.device.device_id.as_deref() == Some(shrimply_project_types::SCREEN_DEVICE_ID)
     }
 
-    pub fn overrides_at(&self, device: &LiveDeviceDescriptor, time: Time) -> LiveTelemetryMap {
-        device.features.iter().filter(|feature| !feature.read_only).filter_map(|feature| {
-            let value = if feature.keyframeable {
-                self.automation.get(&feature.id)
-                    .filter(|curve| matches!(&curve.base, TimelineBase::Keyframes(keys) if !keys.is_empty()))
-                    .and_then(|curve| DeviceFeatureValue::from_f32_for_kind(&feature.kind, curve.value_at(time)))
-            } else {
-                self.settings.get(&feature.id)?.validated_for(&feature.kind)
-            }?;
-            Some((feature.id.clone(), value))
-        }).collect()
+    pub fn manual_curve(&self, id: &str) -> Option<&TimelineValue<f32>> {
+        self.automation
+            .get(id)
+            .filter(|_| !self.automatic.contains(id))
+    }
+
+    pub fn overrides(
+        &self,
+        device: &LiveDeviceDescriptor,
+        mut evaluate: impl FnMut(&TimelineValue<f32>) -> f32,
+    ) -> LiveTelemetryMap {
+        device
+            .features
+            .iter()
+            .filter(|feature| feature.is_adjustable() && !device.is_linked_auto(&feature.id))
+            .filter_map(|feature| {
+                let value = if feature.keyframeable {
+                    DeviceFeatureValue::from_f32_for_kind(
+                        &feature.kind,
+                        evaluate(self.manual_curve(&feature.id)?),
+                    )
+                } else {
+                    self.settings.get(&feature.id)?.validated_for(&feature.kind)
+                }?;
+                Some((feature.id.clone(), value))
+            })
+            .collect()
     }
 }
 

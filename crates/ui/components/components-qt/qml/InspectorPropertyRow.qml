@@ -7,7 +7,6 @@ ControlRow {
     property bool keyframes: false
     property bool expression: false
     property bool keyframeAvailable: true
-    property bool expressionAvailable: true
     default property alias editor: holder.data
     property alias trailing: trailingControls.data
     signal keyframesToggled(bool enabled)
@@ -63,7 +62,6 @@ ControlRow {
             onClicked: root.keyframesToggled(checked)
         }
         ToolButton {
-            visible: root.expressionAvailable
             checkable: true
             checked: root.expression
             flat: true

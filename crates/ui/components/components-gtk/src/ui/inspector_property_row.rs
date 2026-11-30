@@ -112,10 +112,6 @@ impl InspectorPropertyRow {
         self.keyframes.set_active(active);
     }
 
-    pub fn hide_expression(&self) {
-        self.expression.set_visible(false);
-    }
-
     pub fn set_expression_active(&self, active: bool) {
         self.expression.set_active(active);
     }

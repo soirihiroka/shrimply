@@ -1,4 +1,8 @@
-use std::{path::Path, sync::Mutex, time::Instant};
+use std::{
+    path::Path,
+    sync::{Mutex, mpsc},
+    time::Instant,
+};
 
 use shrimply_editing_api::protocol::SessionMesh;
 use shrimply_project_protocol::{LiveRecordingSessionState, MeshHostDevices};
@@ -28,7 +32,6 @@ pub(super) struct Session {
     pending: bool,
     next_sync: Instant,
     participants: Vec<Presence>,
-    inventory: Option<(Instant, Arc<MeshHostDevices>)>,
     recording_request: Option<LiveRecordingSessionState>,
     pub(super) mesh: SessionMesh,
     revision: Option<u64>,
@@ -40,11 +43,11 @@ pub(super) struct Session {
 struct SyncWorker {
     send: async_channel::Sender<SyncRequest>,
     receive: async_channel::Receiver<(Option<ServerVersion>, Result<WorkspaceUpdate, String>)>,
+    inventory: mpsc::SyncSender<(Instant, MeshHostDevices)>,
 }
 
 struct SyncRequest {
     presence: Vec<Presence>,
-    inventory: Option<Arc<MeshHostDevices>>,
     recording_request: Option<LiveRecordingSessionState>,
 }
 
@@ -69,16 +72,41 @@ impl SyncWorker {
         });
         let (send, incoming) = async_channel::bounded(1);
         let (outgoing, receive) = async_channel::bounded(1);
+        let project_id = workspace.link().project_id;
+        let (inventory, inventory_updates) = mpsc::sync_channel::<(Instant, MeshHostDevices)>(1);
+        let inventory_client = client.clone();
+        thread::spawn(move || {
+            let mut latest = None;
+            let mut announced = None;
+            loop {
+                match inventory_updates.recv_timeout(DEVICE_HEARTBEAT_INTERVAL) {
+                    Ok(update) => latest = Some(update),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+                if let Some((until, node)) = &latest
+                    && Instant::now() < *until
+                    && !node.devices.is_empty()
+                {
+                    if let Err(error) = inventory_client.register_mesh_node(project_id, node) {
+                        tracing::debug!(%error, "could not register local mesh devices");
+                    } else {
+                        announced = Some(node.host_id.clone());
+                    }
+                } else if let Some(host_id) = announced.take() {
+                    let _ = inventory_client.unregister_mesh_node(project_id, &host_id);
+                }
+            }
+            if let Some(host_id) = announced {
+                let _ = inventory_client.unregister_mesh_node(project_id, &host_id);
+            }
+        });
         thread::spawn(move || {
             let mut workspace = workspace;
             let mut next_version_probe = Instant::now();
-            let mut next_device_publish = Instant::now();
-            let project_id = workspace.link().project_id;
-            let mut announced = None;
             let mut pending_recording = None;
             while let Ok(SyncRequest {
                 presence,
-                inventory,
                 recording_request,
             }) = incoming.recv_blocking()
             {
@@ -94,19 +122,6 @@ impl SyncWorker {
                             tracing::warn!(%error, "could not stop coordinated recording");
                         }
                     }
-                }
-                if let Some(inventory) = inventory {
-                    if Instant::now() >= next_device_publish {
-                        next_device_publish = Instant::now() + DEVICE_HEARTBEAT_INTERVAL;
-                        if let Err(error) = client.register_mesh_node(project_id, &inventory) {
-                            tracing::debug!(%error, "could not register local mesh devices");
-                        } else {
-                            announced = Some(inventory.host_id.clone());
-                        }
-                    }
-                } else if let Some(host_id) = announced.take() {
-                    let _ = client.unregister_mesh_node(project_id, &host_id);
-                    next_device_publish = Instant::now();
                 }
                 if workspace.has_pending_uploads().unwrap_or_default() {
                     let _ = wake_upload.try_send(());
@@ -156,11 +171,12 @@ impl SyncWorker {
                     break;
                 }
             }
-            if let Some(host_id) = announced {
-                let _ = client.unregister_mesh_node(project_id, &host_id);
-            }
         });
-        Self { send, receive }
+        Self {
+            send,
+            receive,
+            inventory,
+        }
     }
 }
 
@@ -201,7 +217,6 @@ impl Session {
             pending: false,
             next_sync: Instant::now(),
             participants: Vec::new(),
-            inventory: None,
             recording_request: None,
             mesh: SessionMesh::default(),
             revision,
@@ -237,8 +252,10 @@ impl Session {
     }
 
     pub(super) fn set_inventory(&mut self, inventory: MeshHostDevices) {
-        self.inventory = (!inventory.devices.is_empty())
-            .then(|| (Instant::now() + DEVICE_LEASE, Arc::new(inventory)));
+        let _ = self
+            .worker
+            .inventory
+            .try_send((Instant::now() + DEVICE_LEASE, inventory));
     }
 
     pub(super) fn request_recording(&mut self, recording: LiveRecordingSessionState) {
@@ -329,14 +346,8 @@ impl Session {
                 &self.project.borrow(),
             ));
         }
-        let inventory = self
-            .inventory
-            .as_ref()
-            .filter(|(until, _)| Instant::now() < *until)
-            .map(|(_, inventory)| Arc::clone(inventory));
         match self.worker.send.try_send(SyncRequest {
             presence: local,
-            inventory,
             recording_request: self.recording_request.take(),
         }) {
             Ok(()) => self.pending = true,
