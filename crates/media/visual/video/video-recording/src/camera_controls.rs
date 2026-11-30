@@ -993,13 +993,32 @@ mod dshow {
 }
 
 #[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
-pub fn local_video_devices() -> Vec<LiveDeviceDescriptor> {
+pub fn local_video_devices(previous: &[LiveDeviceDescriptor]) -> Vec<LiveDeviceDescriptor> {
     let mut devices = vec![screen_device_descriptor()];
     for (device_id, name) in crate::camera_devices() {
         match probe_camera_device(&device_id, &name) {
             Ok(descriptor) => devices.push(descriptor),
             Err(error) => {
-                tracing::debug!(camera = %device_id, %error, "Could not probe camera features")
+                tracing::debug!(camera = %device_id, %error, "Could not probe camera features");
+                let features = previous
+                    .iter()
+                    .find(|descriptor| {
+                        descriptor.media == LiveMediaKind::Video && descriptor.id == device_id
+                    })
+                    .map(|descriptor| descriptor.features.clone())
+                    .unwrap_or_default();
+                devices.push(LiveDeviceDescriptor {
+                    id: device_id,
+                    name,
+                    media: LiveMediaKind::Video,
+                    device_type: if cfg!(windows) {
+                        "dshow_camera"
+                    } else {
+                        "v4l2_camera"
+                    }
+                    .into(),
+                    features,
+                });
             }
         }
     }

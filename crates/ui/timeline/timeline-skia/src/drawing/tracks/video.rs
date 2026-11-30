@@ -99,29 +99,17 @@ pub fn draw(
                         view,
                         selected,
                     );
-                    if let Some(live_state) = item.live_state() {
-                        if let Some(progress) =
+                    if item.is_live()
+                        && let Some(progress) =
                             shrimply_editor_state::live_state::recording_progress(item.id)
-                            && progress > 0.0
-                        {
-                            let fill_w = (item_width * progress.clamp(0.0, 1.0)).max(1.0);
-                            painter.rect_filled(
-                                rect(item_x, y, fill_w, TRACK_HEIGHT),
-                                4,
-                                Color::RED4.alpha_multiply(0.45),
-                            );
-                        } else if live_state.needs_recording() {
-                            let dot_color = match live_state {
-                                crate::project::LiveClipState::Live => Color::RED3,
-                                crate::project::LiveClipState::Invalidated => Color::ORANGE3,
-                                crate::project::LiveClipState::Recorded => Color::GREEN3,
-                            };
-                            painter.rect_filled(
-                                rect(item_x + 5.5, y + 5.5, 7.0, 7.0),
-                                4,
-                                dot_color,
-                            );
-                        }
+                        && progress > 0.0
+                    {
+                        let fill_w = (item_width * progress.clamp(0.0, 1.0)).max(1.0);
+                        painter.rect_filled(
+                            rect(item_x, y, fill_w, TRACK_HEIGHT),
+                            4,
+                            Color::RED4.alpha_multiply(0.45),
+                        );
                     }
                     super::super::source_events::draw(draw, project, item, &address, y);
                     if !matches!(

@@ -794,7 +794,7 @@ enum LiveScreenCommand {
 }
 
 pub struct LiveScreenSession {
-    item_id: uuid::Uuid,
+    preview: live_preview::ItemCapture,
     cancel: async_channel::Sender<()>,
     commands: Arc<Mutex<Option<pw::channel::Sender<LiveScreenCommand>>>>,
     events: mpsc::Receiver<LiveSessionEvent>,
@@ -807,7 +807,7 @@ impl LiveScreenSession {
         let commands = Arc::new(Mutex::new(None));
         let (event_tx, events) = mpsc::channel();
         let worker_commands = commands.clone();
-        let item_id = config.item_id;
+        let preview = live_preview::ItemCapture::start(config.item_id);
         thread::spawn(move || {
             let context = glib::MainContext::new();
             context.block_on(run_live_portal(
@@ -816,11 +816,12 @@ impl LiveScreenSession {
                 worker_commands,
                 event_tx,
                 config,
+                preview,
             ));
-            live_preview::clear_item(item_id);
+            preview.finish();
         });
         Ok(Self {
-            item_id,
+            preview,
             cancel,
             commands,
             events,
@@ -848,7 +849,7 @@ impl LiveScreenSession {
         if let Some(commands) = self.commands.lock().ok().and_then(|v| v.clone()) {
             let _ = commands.send(LiveScreenCommand::Stop);
         }
-        live_preview::clear_item(self.item_id);
+        self.preview.finish();
     }
 
     pub fn try_event(&self) -> Result<LiveSessionEvent, mpsc::TryRecvError> {
@@ -868,6 +869,7 @@ async fn run_live_portal(
     commands: Arc<Mutex<Option<pw::channel::Sender<LiveScreenCommand>>>>,
     events: mpsc::Sender<LiveSessionEvent>,
     config: LiveVideoConfig,
+    preview: live_preview::ItemCapture,
 ) {
     let result =
         open_portal_stream_with_cursor(state.clone(), &cancelled, config.show_cursor).await;
@@ -879,7 +881,7 @@ async fn run_live_portal(
             }
             thread::spawn(move || {
                 if let Err(error) =
-                    run_live_pipewire(fd, target, command_rx, events.clone(), config)
+                    run_live_pipewire(fd, target, command_rx, events.clone(), config, preview)
                 {
                     let _ = events.send(LiveSessionEvent::Error(error));
                 }
@@ -905,6 +907,7 @@ async fn run_live_portal(
 
 struct LivePipeWireState {
     config: LiveVideoConfig,
+    preview: live_preview::ItemCapture,
     format: Option<CaptureFormat>,
     writer: Option<(VideoWriter, PathBuf)>,
     pending_record_fps: Option<Fraction>,
@@ -919,6 +922,7 @@ fn run_live_pipewire(
     command_rx: pw::channel::Receiver<LiveScreenCommand>,
     events: mpsc::Sender<LiveSessionEvent>,
     config: LiveVideoConfig,
+    preview: live_preview::ItemCapture,
 ) -> Result<(), String> {
     pw::init();
     ffmpeg::init().map_err(|error| error.to_string())?;
@@ -943,6 +947,7 @@ fn run_live_pipewire(
         .map_err(|error| error.to_string())?;
     let state = Rc::new(RefCell::new(LivePipeWireState {
         config,
+        preview,
         format: None,
         writer: None,
         pending_record_fps: None,
@@ -1181,15 +1186,9 @@ fn process_live_frame(
         (Pixel::BGRA, true) => live_preview::PixelFormat::Bgra,
         _ => live_preview::PixelFormat::Bgrx,
     };
-    live_preview::publish_item_pixels(
-        state.config.item_id,
-        format.width,
-        format.height,
-        stride,
-        preview_format,
-        0,
-        slice,
-    );
+    state
+        .preview
+        .publish(format.width, format.height, stride, preview_format, slice);
     if let Some((writer, temp)) = state.writer.as_mut()
         && let Err(error) = writer.write_frame(slice, stride, timestamp)
     {

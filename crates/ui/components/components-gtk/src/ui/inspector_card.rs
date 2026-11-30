@@ -42,7 +42,8 @@ impl InspectorCard {
         let expander = gtk::Button::builder()
             .child(&expander_icon)
             .tooltip_text(if expanded { "Collapse" } else { "Expand" })
-            .css_classes(["flat"])
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "image-button"])
             .build();
         header.append(&expander);
         header.append(

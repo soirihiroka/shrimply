@@ -57,7 +57,7 @@ internal fun NumberInput(label: String, value: Int, minimum: Int, maximum: Int, 
     var draft by remember { mutableStateOf("") }
     val typography = MaterialTheme.typography.bodyMedium.copy(
         color = MaterialTheme.colorScheme.onSurface, fontFeatureSettings = "tnum")
-    InspectorField(label) { modifier ->
+    InspectorField(label, minimumFieldWidth = 120.dp) { modifier ->
         InspectorInput(modifier, enabled) {
             val decrease = tr("Decrease")
             val increase = tr("Increase")
@@ -232,13 +232,9 @@ internal fun NumberInput(timeline: TimelineSession, control: JSONObject, enabled
         }
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val label = control.getString("label")
-        if (control.optBoolean("inline_label")) {
-            InspectorField(label, renderFields)
-        } else {
-            if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelMedium)
-            renderFields(Modifier.fillMaxWidth())
-        }
+        val minimumWidth = 56.dp * fields.length() + 4.dp * (fields.length() - 1).coerceAtLeast(0) +
+            if (model.optJSONObject("lock") == null) 0.dp else 44.dp
+        InspectorField(control.getString("label"), minimumFieldWidth = minimumWidth, field = renderFields)
         val message = failure ?: response?.optString("validation_message").orEmpty()
         if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }

@@ -124,7 +124,7 @@ pub struct LiveRecordingCoordinator {
     preview_owner: Uuid,
     local_host_id: String,
     video_sessions: HashMap<Uuid, ActiveVideoEntry>,
-    pending_screen_sfu: HashMap<Uuid, SfuPublishBridge>,
+    pending_video_publishers: HashMap<Uuid, SfuPublishBridge>,
     mic_sessions: HashMap<Uuid, ActiveMicEntry>,
     remote_streams: HashMap<Uuid, RemoteStreamHandle>,
     screen_pick_pending: HashSet<Uuid>,
@@ -147,7 +147,7 @@ impl LiveRecordingCoordinator {
             preview_owner: Uuid::new_v4(),
             local_host_id: shrimply_project_service::live::local_host_id(),
             video_sessions: HashMap::new(),
-            pending_screen_sfu: HashMap::new(),
+            pending_video_publishers: HashMap::new(),
             mic_sessions: HashMap::new(),
             remote_streams: HashMap::new(),
             screen_pick_pending: HashSet::new(),
@@ -167,7 +167,7 @@ impl LiveRecordingCoordinator {
     ) {
         let mesh = shrimply_project_service::live::snapshot();
 
-        self.refresh_device_inventory(mesh.project_id.zip(mesh.client.clone()));
+        self.refresh_device_inventory(&mesh);
         if self.device_revision != mesh.device_revision {
             self.device_revision = mesh.device_revision;
             player_state::refresh_project(
@@ -231,7 +231,7 @@ impl LiveRecordingCoordinator {
         }
     }
 
-    fn refresh_device_inventory(&mut self, remote: Option<(Uuid, ProjectClient)>) {
+    fn refresh_device_inventory(&mut self, mesh: &shrimply_project_service::live::MeshSnapshot) {
         if self
             .last_mesh_publish
             .is_some_and(|t| t.elapsed() < MESH_HEARTBEAT_INTERVAL)
@@ -248,12 +248,15 @@ impl LiveRecordingCoordinator {
         self.last_mesh_publish = Some(Instant::now());
         let host_id = self.local_host_id.clone();
         let in_flight = self.mesh_publish_in_flight.clone();
+        let remote = mesh.project_id.zip(mesh.client.clone());
+        #[cfg(any(target_os = "linux", windows))]
+        let previous = Arc::clone(&mesh.local_devices);
         thread::spawn(move || {
             let devices = local_audio_devices();
             #[cfg(any(target_os = "linux", windows))]
             let devices = devices
                 .into_iter()
-                .chain(shrimply_video_recording::local_video_devices())
+                .chain(shrimply_video_recording::local_video_devices(&previous))
                 .collect::<Vec<_>>();
             let devices: Arc<[_]> = devices.into();
             shrimply_project_service::live::set_local_devices(Arc::clone(&devices));
@@ -280,14 +283,15 @@ impl LiveRecordingCoordinator {
         let Some(live) = find_live_video(project, item_id) else {
             return;
         };
+        if !live.source.is_screen() {
+            return;
+        }
         if live
             .source
             .device
             .targets_host(&self.local_host_id, mesh.project_id.is_some())
         {
-            self.video_sessions.remove(&item_id);
-            self.pending_screen_sfu.remove(&item_id);
-            live_preview::clear_item(item_id);
+            self.reset_local_video_session(item_id);
             self.screen_pick_pending.insert(item_id);
         } else if mesh.connected
             && let (Some(project_id), Some(client)) = (mesh.project_id, mesh.client.clone())
@@ -411,7 +415,7 @@ impl LiveRecordingCoordinator {
             live_preview::clear_item(id);
             live_state::clear_telemetry(id);
         }
-        self.pending_screen_sfu.retain(|id, _| {
+        self.pending_video_publishers.retain(|id, _| {
             desired_local_videos.contains(id) && !self.video_sessions.contains_key(id)
         });
 
@@ -438,7 +442,9 @@ impl LiveRecordingCoordinator {
             .collect();
         for id in stale_remote {
             self.remote_streams.remove(&id);
-            live_preview::clear_item(id);
+            if !self.video_sessions.contains_key(&id) {
+                live_preview::clear_item(id);
+            }
             clear_live_audio_peak(id);
         }
         if mesh.connected
@@ -449,6 +455,15 @@ impl LiveRecordingCoordinator {
                     spawn_remote_subscriber(client.clone(), project_id, item_id, kind)
                 });
             }
+        }
+    }
+
+    fn reset_local_video_session(&mut self, item_id: Uuid) {
+        if let Some(mut entry) = self.video_sessions.remove(&item_id) {
+            if let Some(publisher) = entry.sfu.take() {
+                self.pending_video_publishers.insert(item_id, publisher);
+            }
+            live_state::clear_telemetry(item_id);
         }
     }
 
@@ -466,6 +481,12 @@ impl LiveRecordingCoordinator {
             None,
             live.source.device.device_id.as_deref(),
         ) else {
+            if self.video_sessions.remove(&item_id).is_some() {
+                live_state::clear_telemetry(item_id);
+                if let Some(pass) = self.recording.as_mut() {
+                    pass.failed_inputs.insert(item_id);
+                }
+            }
             return;
         };
         let overrides = live.source.overrides_at(device, time);
@@ -481,11 +502,18 @@ impl LiveRecordingCoordinator {
             .is_none_or(|existing| existing.key != key);
 
         if needs_restart {
+            self.reset_local_video_session(item_id);
+            if let Some(pass) = self.recording.as_mut()
+                && pass.started_videos.contains_key(&item_id)
+            {
+                pass.failed_inputs.insert(item_id);
+                return;
+            }
             // For screen capture, open the OS picker only when explicitly requested or recording.
             // Still announce to SFU when shared so remote peers can request a remote screen pick!
             if key.is_screen && !self.screen_pick_pending.remove(&item_id) && !recording_target {
                 if mesh.connected
-                    && !self.pending_screen_sfu.contains_key(&item_id)
+                    && !self.pending_video_publishers.contains_key(&item_id)
                     && let Some(sfu) = maybe_spawn_sfu_publisher(
                         mesh,
                         &self.local_host_id,
@@ -493,22 +521,10 @@ impl LiveRecordingCoordinator {
                         LiveStreamKind::Video,
                     )
                 {
-                    self.pending_screen_sfu.insert(item_id, sfu);
+                    self.pending_video_publishers.insert(item_id, sfu);
                 }
                 return;
             }
-            if let Some(old) = self.video_sessions.remove(&item_id) {
-                #[cfg(any(target_os = "linux", windows))]
-                old.session.stop();
-                drop(old);
-            }
-            if let Some(pass) = self.recording.as_mut()
-                && pass.started_videos.contains_key(&item_id)
-            {
-                pass.failed_inputs.insert(item_id);
-                return;
-            }
-            let existing_sfu = self.pending_screen_sfu.remove(&item_id);
             #[cfg(any(target_os = "linux", windows))]
             {
                 let started = if key.is_screen {
@@ -518,7 +534,7 @@ impl LiveRecordingCoordinator {
                 };
                 match started {
                     Ok(session) => {
-                        let sfu = existing_sfu.or_else(|| {
+                        let sfu = self.pending_video_publishers.remove(&item_id).or_else(|| {
                             maybe_spawn_sfu_publisher(
                                 mesh,
                                 &self.local_host_id,
@@ -542,10 +558,6 @@ impl LiveRecordingCoordinator {
                         live_state::set_last_error(Some(error));
                     }
                 }
-            }
-            #[cfg(not(any(target_os = "linux", windows)))]
-            {
-                let _ = (config, existing_sfu);
             }
         } else if let Some(entry) = self.video_sessions.get_mut(&item_id) {
             if !entry.key.is_screen && entry.overrides != overrides {
@@ -634,7 +646,7 @@ impl LiveRecordingCoordinator {
         #[cfg(any(target_os = "linux", windows))]
         let mut drop_sessions = Vec::new();
 
-        for (&item_id, sfu) in &mut self.pending_screen_sfu {
+        for (&item_id, sfu) in &mut self.pending_video_publishers {
             let epoch = sfu.pick_epoch.load(Ordering::Acquire);
             if epoch > sfu.last_handled_pick_epoch {
                 sfu.last_handled_pick_epoch = epoch;
@@ -698,8 +710,7 @@ impl LiveRecordingCoordinator {
             live_state::clear_telemetry(id);
         }
         for id in pick_triggered {
-            self.video_sessions.remove(&id);
-            live_preview::clear_item(id);
+            self.reset_local_video_session(id);
             self.screen_pick_pending.insert(id);
         }
     }
@@ -799,6 +810,13 @@ impl LiveRecordingCoordinator {
             finishing,
             coordinated_start_epoch,
         });
+        player_state::refresh_project(
+            player_state,
+            ProjectChange {
+                inspector: true,
+                ..Default::default()
+            },
+        );
     }
 
     fn request_stop_recording(&mut self, mesh: &shrimply_project_service::live::MeshSnapshot) {
@@ -1104,19 +1122,17 @@ impl LiveRecordingCoordinator {
 
         live_preview::set_recording_items(self.preview_owner, HashSet::new());
         live_state::set_recording(false);
-        if any_video || any_audio {
-            player_state::refresh_project(
-                player_state,
-                ProjectChange {
-                    video: any_video,
-                    audio: any_audio,
-                    audio_waveforms: any_audio,
-                    asset_contents: true,
-                    inspector: true,
-                    ..Default::default()
-                },
-            );
-        }
+        player_state::refresh_project(
+            player_state,
+            ProjectChange {
+                video: any_video,
+                audio: any_audio,
+                audio_waveforms: any_audio,
+                asset_contents: any_video || any_audio,
+                inspector: true,
+                ..Default::default()
+            },
+        );
     }
 }
 
@@ -1124,7 +1140,7 @@ impl Drop for LiveRecordingCoordinator {
     fn drop(&mut self) {
         live_preview::set_recording_items(self.preview_owner, HashSet::new());
         live_state::set_recording(false);
-        self.pending_screen_sfu.clear();
+        self.pending_video_publishers.clear();
         for (id, entry) in self.video_sessions.drain() {
             #[cfg(any(target_os = "linux", windows))]
             entry.session.stop();

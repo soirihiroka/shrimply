@@ -543,13 +543,14 @@ enum LiveWindowsCommand {
 struct LiveSelection {
     operation: IAsyncOperation<GraphicsCaptureItem>,
     config: LiveVideoConfig,
+    preview: live_preview::ItemCapture,
     controls: mpsc::Sender<LiveWindowsCommand>,
     control_rx: mpsc::Receiver<LiveWindowsCommand>,
     events: mpsc::Sender<LiveSessionEvent>,
 }
 
 pub struct LiveScreenSession {
-    item_id: uuid::Uuid,
+    preview: live_preview::ItemCapture,
     controls: mpsc::Sender<LiveWindowsCommand>,
     events: mpsc::Receiver<LiveSessionEvent>,
     stopped: AtomicBool,
@@ -571,15 +572,16 @@ impl LiveScreenSession {
         let initialize: IInitializeWithWindow = picker.cast().map_err(windows_error)?;
         unsafe { initialize.Initialize(owner) }.map_err(windows_error)?;
         let operation = picker.PickSingleItemAsync().map_err(windows_error)?;
-        let item_id = config.item_id;
+        let preview = live_preview::ItemCapture::start(config.item_id);
         Ok(Self {
-            item_id,
+            preview,
             controls: control_tx.clone(),
             events,
             stopped: AtomicBool::new(false),
             selection: Mutex::new(Some(LiveSelection {
                 operation,
                 config,
+                preview,
                 controls: control_tx,
                 control_rx,
                 events: event_tx,
@@ -604,7 +606,7 @@ impl LiveScreenSession {
                 let _ = selection.operation.Cancel();
             }
             let _ = self.controls.send(LiveWindowsCommand::Stop);
-            live_preview::clear_item(self.item_id);
+            self.preview.finish();
         }
     }
 
@@ -670,28 +672,32 @@ fn run_live_windows_capture(item: GraphicsCaptureItem, selection: LiveSelection)
     let LiveSelection {
         operation,
         config,
+        preview,
         controls,
         control_rx,
         events,
     } = selection;
-    let item_id = config.item_id;
     let _winrt = match WinrtApartment::new() {
         Ok(apartment) => apartment,
         Err(error) => {
             let _ = events.send(LiveSessionEvent::Error(error));
+            preview.finish();
             return;
         }
     };
     drop(operation);
-    if let Err(error) = run_live_windows_inner(item, config, controls, control_rx, events.clone()) {
+    if let Err(error) =
+        run_live_windows_inner(item, config, preview, controls, control_rx, events.clone())
+    {
         let _ = events.send(LiveSessionEvent::Error(error));
     }
-    live_preview::clear_item(item_id);
+    preview.finish();
 }
 
 fn run_live_windows_inner(
     item: GraphicsCaptureItem,
     config: LiveVideoConfig,
+    preview: live_preview::ItemCapture,
     controls: mpsc::Sender<LiveWindowsCommand>,
     control_rx: mpsc::Receiver<LiveWindowsCommand>,
     events: mpsc::Sender<LiveSessionEvent>,
@@ -827,8 +833,7 @@ fn run_live_windows_inner(
                         }
                     }
                 }
-                live_preview::publish_item_pixels(
-                    config.item_id,
+                preview.publish(
                     captured.width,
                     captured.height,
                     captured.stride,
@@ -837,7 +842,6 @@ fn run_live_windows_inner(
                     } else {
                         live_preview::PixelFormat::Bgrx
                     },
-                    0,
                     &captured.bytes,
                 );
                 if let Some((w, temp)) = active_writer.as_mut()

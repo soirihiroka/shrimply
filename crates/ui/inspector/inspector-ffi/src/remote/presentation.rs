@@ -165,6 +165,7 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
                 ControlKind::AudioModifierMenu | ControlKind::VisualModifierMenu
             );
             result["choice_style"] = json!(if button { "button" } else { "row" });
+            result["selected_index"] = json!(selected.map_or(-1, |index| index as i64));
             if button {
                 result["choice_icon"] = json!("list-add-symbolic");
             }
@@ -337,7 +338,6 @@ fn project_settings(control: &InspectorControl, item: &str, id: &str) -> Value {
     resolution_row["label"] = json!(text(&resolution.label));
     resolution_row["subtitle"] = json!("");
     resolution_row["widget"] = json!("number");
-    resolution_row["inline_label"] = json!(true);
     resolution_row["enabled"] = json!(true);
     resolution_row["editable"] = json!(true);
     resolution_row["command"] = json!({"op":"inspector_numeric","item":item,"control":id,"action":"number","field":resolution.path});

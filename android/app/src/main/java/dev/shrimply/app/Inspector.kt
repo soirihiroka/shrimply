@@ -92,7 +92,7 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                     Card(Modifier.fillMaxWidth().animateItem(),
                         shape = if (controls.isEmpty()) MaterialTheme.shapes.medium else MaterialTheme.shapes.medium.copy(bottomStart = CornerSize(0.dp), bottomEnd = CornerSize(0.dp)),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-                        Box(Modifier.padding(horizontal = 8.dp)) { InspectorItemHeader(section, enabled, send) }
+                        InspectorItemHeader(section, enabled, send)
                     }
                 }
                 itemsIndexed(controls, key = { _, control -> "$id/${control.getString("id")}" }, contentType = { _, control -> control.getString("widget") }) { row, control ->
@@ -134,8 +134,11 @@ internal fun InspectorDisclosure(expanded: Boolean, label: String, enabled: Bool
 @Composable
 private fun InspectorItemHeader(item: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit) {
     val title = item.getString("title")
-    if (title.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        item.optJSONObject("expansion")?.let { expansion ->
+    val expansion = item.optJSONObject("expansion")
+    if (title.isNotEmpty()) Row(Modifier.fillMaxWidth()
+        .padding(start = if (expansion == null) 12.dp else 0.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        expansion?.let {
             InspectorDisclosure(item.getBoolean("expanded"), expansion.getString("label"), enabled) {
                 send(expansion.getJSONObject("command"))
             }
@@ -171,6 +174,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
     val summary = control.getString("subtitle")
     val active = enabled && control.getBoolean("enabled")
     val editable = active && control.getBoolean("editable")
+    val widget = control.getString("widget")
     var editor by remember { mutableStateOf<JSONObject?>(null) }
     var confirmation by remember { mutableStateOf<JSONObject?>(null) }
     val toggles = control.optJSONArray("toggles")?.objects().orEmpty()
@@ -190,7 +194,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                when (val widget = control.getString("widget")) {
+                when (widget) {
                     "tags" -> Tags(control, editable, send)
                     "group" -> {
                         val children: @Composable ColumnScope.() -> Unit = {
@@ -249,24 +253,38 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
                         }
                     }
                     "image" -> InspectorImage(control)
-                    "toggle" -> if (settings) {
+                    "toggle" -> {
                         val checked = control.getBoolean("selected")
-                        SettingsRow(label, summary, editable,
-                            modifier = Modifier.toggleable(value = checked, enabled = editable,
-                                role = Role.Switch, onValueChange = { send(control.getJSONObject("command")) }),
-                            trailing = { Switch(checked = checked, enabled = editable, onCheckedChange = null,
-                                thumbContent = if (checked) { { Icon(iconVector("check-plain-symbolic"), null, Modifier.size(SwitchDefaults.IconSize)) } } else null) })
-                    } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, Modifier.weight(1f))
-                        if (control.optBoolean("busy")) CircularProgressIndicator(Modifier.size(20.dp))
-                        Switch(checked = control.getBoolean("selected"), enabled = editable, onCheckedChange = { send(control.getJSONObject("command")) },
-                            modifier = Modifier.semantics { contentDescription = label })
+                        val busy = control.optBoolean("busy")
+                        val hitTarget = Modifier.toggleable(value = checked, enabled = editable,
+                            role = Role.Switch, onValueChange = { send(control.getJSONObject("command")) })
+                        Box(if (settings) settingsRowSurface(summary.isNotEmpty(), hitTarget) else hitTarget,
+                            contentAlignment = Alignment.Center) {
+                            InspectorField(label, supportingText = summary, minimumFieldWidth = if (busy) 84.dp else 56.dp) { field ->
+                                Row(field, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    if (busy) CircularProgressIndicator(Modifier.size(20.dp))
+                                    Switch(checked = checked, enabled = editable, onCheckedChange = null,
+                                        thumbContent = if (checked) { { Icon(iconVector("check-plain-symbolic"), null, Modifier.size(SwitchDefaults.IconSize)) } } else null)
+                                }
+                            }
+                        }
                     }
-                    "choice" -> if (settings) SettingsChoice(control, editable, send) else {
+                    "choice" -> {
                         val choices = control.getJSONArray("choices").objects()
-                        ChoiceInput(label, control.getString("display"), choices.map { it.getString("label") }, editable,
-                            button = control.getString("choice_style") == "button",
-                            buttonIcon = control.optString("choice_icon").takeIf { it.isNotEmpty() }) { send(choices[it].getJSONObject("command")) }
+                        val selected = control.getString("display")
+                        val labels = choices.map { it.getString("label") }
+                        Box(if (settings) settingsRowSurface(summary.isNotEmpty()) else Modifier,
+                            contentAlignment = Alignment.Center) {
+                            ChoiceInput(label, selected, labels, editable,
+                                button = control.getString("choice_style") == "button",
+                                buttonIcon = control.optString("choice_icon").takeIf { it.isNotEmpty() },
+                                summary = summary, menuDescription = control.optString("choice_description"),
+                                selectedIndex = control.optInt("selected_index", labels.indexOf(selected)),
+                                wholeRow = settings) {
+                                send(choices[it].getJSONObject("command"))
+                            }
+                        }
                     }
                     "progress" -> Column(Modifier.fillMaxWidth()) {
                         TextButton(onClick = { send(control.getJSONObject("command")) }, enabled = active) { Text(control.optString("cancel_label").ifEmpty { label }) }
@@ -331,9 +349,10 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
                     else -> error("Unknown native widget: $widget")
                 }
             }
-            if (!wide && toggles.isNotEmpty()) Row(Modifier.align(Alignment.Bottom)) { toggleButtons() }
+            if (!wide && toggles.isNotEmpty()) Row { toggleButtons() }
         }
-        if (summary.isNotEmpty() && !settings) Text(summary, style = MaterialTheme.typography.bodySmall)
+        if (summary.isNotEmpty() && !settings && widget != "toggle" && widget != "choice")
+            Text(summary, style = MaterialTheme.typography.bodySmall)
         if (toggles.isNotEmpty()) {
             val duration = control.getInt("reveal_duration_ms")
             InlineSection(control.optJSONObject("graph"), duration) { graph -> FrameGraphEditor(timeline, graph) }

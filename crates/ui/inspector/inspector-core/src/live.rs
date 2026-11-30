@@ -88,7 +88,6 @@ fn section(
     recorded_time: Time,
 ) -> InspectorSection {
     let mut section = InspectorSection::default();
-    section.add(record_button_control(state, has_file));
     let mesh = shrimply_project_service::live::snapshot();
     let device = &live.source.device;
     let id = device.encode_key();
@@ -112,21 +111,22 @@ fn section(
         device.host_id.as_deref(),
         device.device_id.as_deref(),
     );
+    let has_sources = !choices.is_empty();
     if !choices.iter().any(|(value, _)| *value == id) {
-        let label = if mesh.project_id.is_some() && device.host_id.is_none() {
-            "Choose an Input Device".into()
-        } else {
-            device.device_id.clone().unwrap_or_else(|| match media {
-                LiveMediaKind::Video => "Default Camera".into(),
-                LiveMediaKind::Audio => "Default Audio Input".into(),
-            })
+        let label = match (has_sources, mesh.project_id.is_some(), &device.host_id) {
+            (false, _, _) => "No sources available",
+            (true, true, None) => "Choose a source",
+            (true, _, _) if descriptor.is_none() => "Source unavailable",
+            (true, _, _) => "Default Camera",
         };
-        choices.insert(0, (id.clone(), label));
+        choices.insert(0, (id.clone(), label.into()));
     }
     section.add(
-        selector::selector("/live/device", "Input Device", id, choices)
+        selector::selector("/live/device", "Source", id, choices)
+            .sensitive(has_sources && !live_state::is_recording())
             .immediate_commit("live-device"),
     );
+    section.add(record_button_control(state, has_file));
 
     let telemetry = live_state::telemetry(item_id);
     if let Some(descriptor) = descriptor {
@@ -333,6 +333,21 @@ impl InspectorController {
                 let device = LiveDeviceRef::decode_key(value);
                 if live.source.device == device {
                     return Ok(());
+                }
+                if live_state::is_recording() {
+                    return Err("Stop recording before changing the source".into());
+                }
+                let mesh = shrimply_project_service::live::snapshot();
+                if (mesh.project_id.is_some() && device.host_id.is_none())
+                    || mesh
+                        .device(
+                            media,
+                            device.host_id.as_deref(),
+                            device.device_id.as_deref(),
+                        )
+                        .is_none()
+                {
+                    return Err("The selected source is unavailable".into());
                 }
                 live.source = shrimply_project_document::LiveInput::new(device);
             } else {

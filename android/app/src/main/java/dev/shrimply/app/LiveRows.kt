@@ -50,7 +50,7 @@ internal fun LiveRows(timeline: TimelineSession, resource: JSONObject, enabled: 
         while (expanded && resumed) { request(resource.getJSONObject("request")); delay(resource.getLong("interval_ms")) }
     }
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             InspectorDisclosure(expanded, tr(if (expanded) "Collapse" else "Expand"), enabled) {
                 expanded = !expanded
                 if (!expanded) { snapshot = null; error = null }

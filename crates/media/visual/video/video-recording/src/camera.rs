@@ -313,7 +313,7 @@ enum LiveCameraCommand {
 }
 
 pub struct LiveCameraSession {
-    item_id: uuid::Uuid,
+    preview: live_preview::ItemCapture,
     commands: mpsc::Sender<LiveCameraCommand>,
     stopped: Arc<AtomicBool>,
     events: mpsc::Receiver<LiveSessionEvent>,
@@ -325,24 +325,18 @@ impl LiveCameraSession {
         config: LiveVideoConfig,
         initial_features: LiveTelemetryMap,
     ) -> Result<Self, String> {
-        let source_name = if cfg!(windows) {
-            format!("video={device_id}")
-        } else {
-            device_id.to_owned()
-        };
-        let source = CString::new(source_name).map_err(|error| error.to_string())?;
         let device_id_owned = device_id.to_owned();
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (event_tx, events) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stopped);
-        let item_id = config.item_id;
-        std::thread::Builder::new()
+        let preview = live_preview::ItemCapture::start(config.item_id);
+        let worker = std::thread::Builder::new()
             .name("live-camera".into())
             .spawn(move || {
                 if let Err(error) = run_live_camera(
                     &device_id_owned,
-                    &source,
+                    preview,
                     config,
                     initial_features,
                     &worker_stop,
@@ -351,11 +345,14 @@ impl LiveCameraSession {
                 ) {
                     let _ = event_tx.send(LiveSessionEvent::Error(error));
                 }
-                live_preview::clear_item(item_id);
-            })
-            .map_err(|error| error.to_string())?;
+                preview.finish();
+            });
+        if let Err(error) = worker {
+            preview.finish();
+            return Err(error.to_string());
+        }
         Ok(Self {
-            item_id,
+            preview,
             commands: cmd_tx,
             stopped,
             events,
@@ -379,7 +376,7 @@ impl LiveCameraSession {
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
         let _ = self.commands.send(LiveCameraCommand::Shutdown);
-        live_preview::clear_item(self.item_id);
+        self.preview.finish();
     }
 
     pub fn try_event(&self) -> Result<LiveSessionEvent, mpsc::TryRecvError> {
@@ -414,7 +411,7 @@ fn elapsed_time(started: Instant) -> Time {
 
 fn run_live_camera(
     device_id: &str,
-    source: &CStr,
+    preview: live_preview::ItemCapture,
     config: LiveVideoConfig,
     initial_features: LiveTelemetryMap,
     stopped: &AtomicBool,
@@ -424,6 +421,12 @@ fn run_live_camera(
     if stopped.load(Ordering::Relaxed) {
         return Ok(());
     }
+    let source = CString::new(if cfg!(windows) {
+        format!("video={device_id}")
+    } else {
+        device_id.to_owned()
+    })
+    .map_err(|error| error.to_string())?;
     let mut overrides = CameraOverrides::new(device_id);
     overrides.replace(initial_features)?;
     let input_format = input_format()?;
@@ -677,13 +680,11 @@ fn run_live_camera(
             let stride =
                 i32::try_from(converted.stride(0)).map_err(|_| "Camera frame is too wide")?;
             let bytes = converted.data(0);
-            live_preview::publish_item_pixels(
-                config.item_id,
+            preview.publish(
                 width,
                 height,
                 stride,
                 live_preview::PixelFormat::Bgrx,
-                0,
                 bytes,
             );
             if let Some((w, temp, _, _)) = active_writer.as_mut()

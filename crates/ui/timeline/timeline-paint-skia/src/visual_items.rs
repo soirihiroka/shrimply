@@ -37,7 +37,7 @@ pub fn draw_video_item(
 pub fn video_item_icon(content: &VideoItemContent) -> Icon {
     match content {
         VideoItemContent::Gif | VideoItemContent::AnimatedImage => Icon("container3-symbolic"),
-        VideoItemContent::Media => Icon("video-camera-symbolic"),
+        VideoItemContent::Media | VideoItemContent::Live(_) => Icon("video-camera-symbolic"),
         VideoItemContent::Image => Icon("image-symbolic"),
         VideoItemContent::Text(_) => Icon("draw-text-symbolic"),
         VideoItemContent::Shape(_) => Icon("shapes-large-symbolic"),
@@ -52,8 +52,6 @@ pub fn video_item_icon(content: &VideoItemContent) -> Icon {
         VideoItemContent::Blender(_) => Icon("blender-symbolic"),
         VideoItemContent::LayeredImage(_) => Icon("image-symbolic"),
         VideoItemContent::FoldedSequence(_) => Icon("folder-symbolic"),
-        VideoItemContent::Live(live) if live.source.is_screen() => Icon("video-display-symbolic"),
-        VideoItemContent::Live(_) => Icon("camera-web-symbolic"),
     }
 }
 
