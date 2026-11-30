@@ -1154,7 +1154,7 @@ ApplicationWindow {
                 onClicked: versionDialog.close()
             }
             Button {
-                text: backend.translate("Force Open")
+                text: backend.translate("Open Anyway")
                 onClicked: { versionDialog.choice = 1; versionDialog.close() }
             }
             Button {

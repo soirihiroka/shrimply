@@ -408,7 +408,7 @@ internal fun ProjectApp(
             confirmButton = { TextButton(onClick = {
                 versionOpen = null
                 action { openRequest(JSONObject(request)) }
-            }) { Text(tr("Force Open")) } })
+            }) { Text(tr("Open Anyway")) } })
     }
     if (create && schema.has("frame_rates")) AlertDialog(
         modifier = Modifier.imePadding(),

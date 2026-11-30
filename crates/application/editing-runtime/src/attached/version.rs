@@ -76,7 +76,7 @@ impl VersionPrompt {
     }
 
     pub(super) fn for_remote(server: &str, service: ServerVersion) -> Option<Self> {
-        (!service.matches(env!("CARGO_PKG_VERSION"))).then(|| Self {
+        (!service.matches(&BuildVersion::current().version)).then(|| Self {
             mismatch: VersionMismatch::Remote {
                 server: server.to_owned(),
                 service,
@@ -100,35 +100,29 @@ impl fmt::Display for VersionPrompt {
                 };
                 write!(
                     output,
-                    "Shrimply is running build {} with editing protocol {}. The local service is running build {} with protocol {}.\n\n{guidance}",
-                    app, app.protocol, service, service.protocol
+                    "Shrimply {app} (protocol {})\nLocal service {service} (protocol {})\n\n{guidance}",
+                    app.protocol, service.protocol
                 )
             }
             VersionMismatch::Remote { server, service } => {
-                let client_order = SERVER_PROTOCOL.cmp(&service.protocol).then_with(|| {
-                    service
-                        .version
-                        .as_deref()
-                        .map_or(Ordering::Equal, |version| {
-                            compare_releases(&app.version, version)
-                        })
-                });
-                let guidance = match client_order {
-                    Ordering::Less => "Update Shrimply to match this project server.",
-                    Ordering::Greater => "Update the project server to match Shrimply.",
-                    Ordering::Equal => "Use matching releases of Shrimply and the project server.",
+                let protocol_differs = service.protocol != SERVER_PROTOCOL;
+                let release_differs = service
+                    .version
+                    .as_deref()
+                    .is_some_and(|version| version != app.version);
+                let reason = match (protocol_differs, release_differs) {
+                    (true, true) => "The release and protocol differ.",
+                    (true, false) => "The protocol differs.",
+                    (false, true) => "The release differs.",
+                    (false, false) => "The project server reports the same release and protocol.",
                 };
                 write!(
                     output,
-                    "Shrimply {} expects project server protocol {}. The server at {server} reports version {service} with protocol {}.\n\n{guidance}",
+                    "{reason}\n\nShrimply {} (protocol {})\nProject server {service} (protocol {})\n{server}",
                     app.version, SERVER_PROTOCOL, service.protocol
                 )
             }
-        }?;
-        write!(
-            output,
-            "\n\nForce Open may fail if the versions are incompatible."
-        )
+        }
     }
 }
 
@@ -249,4 +243,30 @@ fn updated_editor(service: &BuildVersion) -> Option<PathBuf> {
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
     let app: BuildVersion = serde_json::from_value(value.get("cli")?.clone()).ok()?;
     app.matches(service).then_some(executable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_the_application_release_and_explains_actual_mismatches() {
+        let server = "http://example.test:8788";
+        let mut version = ServerVersion {
+            protocol: SERVER_PROTOCOL,
+            version: Some(BuildVersion::current().version),
+            git_hash: Some("different-build".into()),
+            name: None,
+        };
+        assert!(VersionPrompt::for_remote(server, version.clone()).is_none());
+
+        version.protocol += 1;
+        let prompt = VersionPrompt::for_remote(server, version.clone()).unwrap();
+        assert!(prompt.to_string().starts_with("The protocol differs."));
+
+        version.protocol = SERVER_PROTOCOL;
+        version.version = Some("0.0.0".into());
+        let prompt = VersionPrompt::for_remote(server, version).unwrap();
+        assert!(prompt.to_string().starts_with("The release differs."));
+    }
 }

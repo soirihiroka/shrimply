@@ -1,4 +1,6 @@
 use super::*;
+use block2::RcBlock;
+use objc2::rc::Weak;
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSFont,
     NSGraphicsContext, NSImage, NSImageInterpolation, NSImageScaling, NSImageView,
@@ -139,7 +141,7 @@ impl Editor {
     }
 
     pub(super) fn poll_project_load(&self) {
-        let (mut forced, result) = {
+        let (forced, result) = {
             let mut pending = self.ivars().preparation.borrow_mut();
             let Some(receiver) = pending.as_ref() else {
                 return;
@@ -207,20 +209,31 @@ impl Editor {
                 alert.setMessageText(ns_string!("Service Version Mismatch"));
                 alert.setInformativeText(&NSString::from_str(&prompt.to_string()));
                 alert.addButtonWithTitle(ns_string!("Close"));
-                alert.addButtonWithTitle(ns_string!("Force Open"));
+                alert.addButtonWithTitle(ns_string!("Open Anyway"));
                 if let Some(action) = &prompt.action {
                     alert.addButtonWithTitle(&NSString::from_str(action.label()));
                 }
-                match alert.runModal() {
-                    response if response == NSAlertSecondButtonReturn => {
-                        forced.push(prompt.mismatch);
-                        self.prepare_project(forced, None);
+                let editor = Weak::new(self);
+                let completion = RcBlock::new(move |response| {
+                    let Some(editor) = editor.load() else {
+                        return;
+                    };
+                    match response {
+                        response if response == NSAlertSecondButtonReturn => {
+                            let mut forced = forced.clone();
+                            forced.push(prompt.mismatch.clone());
+                            editor.prepare_project(forced, None);
+                        }
+                        response if response == NSAlertThirdButtonReturn => {
+                            editor.prepare_project(forced.clone(), prompt.action.clone());
+                        }
+                        _ => editor.stop_loading(Ok(false)),
                     }
-                    response if response == NSAlertThirdButtonReturn => {
-                        self.prepare_project(forced, prompt.action);
-                    }
-                    _ => self.stop_loading(Ok(false)),
-                }
+                });
+                alert.beginSheetModalForWindow_completionHandler(
+                    self.ivars().window.get().expect("loading window installed"),
+                    Some(&completion),
+                );
             }
             Err(OpenError::Failed(error)) => {
                 self.fail_startup(&format!("Could not open project: {error}"))
