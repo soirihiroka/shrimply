@@ -371,9 +371,6 @@ fn start_session(
                         remote_actor.is_some(),
                     )
                     .map(|changed| json!({"project":changed.then(|| project.borrow().clone())})),
-                    BridgeCommand::Handshake | BridgeCommand::Version => {
-                        unreachable!("connection metadata does not enter the work queue")
-                    }
                     BridgeCommand::Snapshot => snapshot(&project, &player_state, &selection_state)
                         .and_then(|snapshot| {
                             serde_json::to_value(snapshot).map_err(|error| error.to_string())
@@ -458,9 +455,7 @@ impl EditingRpc {
         let command = shrimply_rpc::decode(&request.msgpack).map_err(|error| {
             Status::invalid_argument(format!("malformed editing command: {error}"))
         })?;
-        if matches!(command, BridgeCommand::SessionUpdates(_)) != presence
-            || matches!(command, BridgeCommand::Version | BridgeCommand::Handshake)
-        {
+        if matches!(command, BridgeCommand::SessionUpdates(_)) != presence {
             return Err(Status::invalid_argument(
                 "editing command sent to the wrong RPC",
             ));

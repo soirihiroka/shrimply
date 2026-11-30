@@ -21,8 +21,8 @@ use shrimply_project_protocol::{
     LiveRecordingSessionState, LiveSessionSummary, MeshHostDevices, PublishRequest, ServerVersion,
     SyncRequest, UPLOAD_CHUNK_BYTES,
     grpc::{
-        MAX_DOCUMENT_BYTES, MAX_RPC_BYTES, REVISION_METADATA, TRANSFER_CHUNK_BYTES,
-        validate_live_frame,
+        CONNECTION_WINDOW_BYTES, MAX_DOCUMENT_BYTES, MAX_RPC_BYTES, REVISION_METADATA,
+        STREAM_WINDOW_BYTES, TRANSFER_CHUNK_BYTES, validate_live_frame,
     },
 };
 use shrimply_rpc::{decode, encode, project as rpc};
@@ -170,7 +170,8 @@ pub async fn serve(
         );
     Server::builder()
         .accept_http1(true)
-        .http2_adaptive_window(Some(true))
+        .initial_stream_window_size(STREAM_WINDOW_BYTES)
+        .initial_connection_window_size(CONNECTION_WINDOW_BYTES)
         .add_routes(routes.into())
         .serve_with_incoming(TcpIncoming::from(listener).with_nodelay(Some(true)))
         .await
@@ -233,7 +234,6 @@ impl ProjectRpc {
             blobs.append(project, &digest, offset, total, &bytes)
         })
         .await
-        .map(receipt)
     }
 }
 
@@ -376,7 +376,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         let mut summary: LiveSessionSummary = decode_value(&request.msgpack)?;
         summary.item_id = item;
         Ok(Response::new(
-            self.0.live.announce(project, publisher, summary).into(),
+            self.0.live.announce(project, publisher, summary),
         ))
     }
 
@@ -395,7 +395,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         request: Request<rpc::LiveId>,
     ) -> Reply<Self::WatchLiveControlStream> {
         let channel = self.publisher(request.into_inner()).await?;
-        let controls = channel.clone().controls().map(|state| Ok(state.into()));
+        let controls = channel.clone().controls().map(Ok);
         let ending = futures_util::stream::once(async move {
             channel
                 .superseded()
@@ -452,8 +452,8 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             let Some(Packet::Frame(frame)) = message.packet else {
                 return Err(Status::invalid_argument("expected a live frame"));
             };
-            validate_live_frame(&frame).map_err(Status::invalid_argument)?;
-            if !channel.push_frame(generation, frame) {
+            let codec = validate_live_frame(&frame).map_err(Status::invalid_argument)?;
+            if !channel.push_frame(generation, frame, codec) {
                 return Err(Status::cancelled("live publisher was replaced"));
             }
         }
@@ -493,7 +493,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         self.project_exists(project).await?;
         let blobs = self.0.blobs.clone();
         let progress = blocking(move || blobs.progress(project, &request.digest)).await?;
-        Ok(Response::new(receipt(progress)))
+        Ok(Response::new(progress))
     }
 
     async fn upload_blob(
@@ -526,7 +526,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             return Err(Status::invalid_argument("upload size changed"));
         }
         if progress.complete || progress.offset != range.offset {
-            return Ok(Response::new(receipt(progress)));
+            return Ok(Response::new(progress));
         }
 
         let mut offset = range.offset;
@@ -643,13 +643,6 @@ fn document_reply(value: shrimply_project_protocol::ProjectVersion<Value>) -> Re
         revision: value.revision,
         document: encode_value(&value.project)?,
     }))
-}
-
-fn receipt(value: shrimply_project_protocol::UploadReceipt) -> rpc::UploadReceipt {
-    rpc::UploadReceipt {
-        offset: value.offset,
-        complete: value.complete,
-    }
 }
 
 async fn blocking<T: Send + 'static>(

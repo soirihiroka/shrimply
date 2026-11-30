@@ -396,22 +396,18 @@ mod codec_impl {
 
         pub fn decode(
             &mut self,
-            packet: &LiveEncodedPacket,
+            data: &[u8],
+            keyframe: bool,
+            pts_us: u64,
         ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
-            if packet.codec != self.codec {
-                return Err(format!(
-                    "Stream codec mismatch: expected {:?}, got {:?}",
-                    self.codec, packet.codec
-                ));
-            }
             if !self.synced {
-                if !packet.keyframe {
+                if !keyframe {
                     return Ok(None);
                 }
                 self.synced = true;
             }
-            let mut av_packet = ffmpeg::Packet::copy(&packet.data);
-            av_packet.set_pts(Some(packet.pts_us as i64));
+            let mut av_packet = ffmpeg::Packet::copy(data);
+            av_packet.set_pts(Some(pts_us as i64));
             if let Err(error) = self.decoder.send_packet(&av_packet) {
                 self.reset_sync();
                 return Err(error.to_string());

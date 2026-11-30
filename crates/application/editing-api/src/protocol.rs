@@ -195,8 +195,6 @@ pub struct SessionState {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "command", content = "payload")]
 pub enum BridgeCommand {
-    Handshake,
-    Version,
     Snapshot,
     FlushCheckpoint,
     ReloadCheckpoint,

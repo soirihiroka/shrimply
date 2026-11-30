@@ -2,12 +2,9 @@
 use std::path::Path;
 use std::{cmp::Ordering, fmt, path::PathBuf};
 
-use shrimply_editing_api::protocol::BuildVersion;
 #[cfg(not(target_os = "android"))]
-use shrimply_editing_api::{
-    bridge::{Bridge, BridgeError},
-    protocol::BridgeCommand,
-};
+use shrimply_editing_api::bridge::{Bridge, BridgeError};
+use shrimply_editing_api::protocol::BuildVersion;
 use shrimply_project_document::project::ProjectLockOwner;
 use shrimply_project_service::{ProjectClient, SERVER_PROTOCOL, ServerVersion};
 
@@ -202,12 +199,8 @@ fn check_bridge(
                 Ordering::Greater => Bridge::connect(path)
                     .ok()
                     .filter(|bridge| bridge.owner == owner)
-                    .and_then(|bridge| {
-                        bridge
-                            .request_with_timeout(BridgeCommand::Handshake, super::REQUEST_TIMEOUT)
-                            .ok()
-                    })
-                    .filter(|reply| reply["mode"] == "headless")
+                    .and_then(|bridge| bridge.handshake(Some(super::REQUEST_TIMEOUT)).ok())
+                    .filter(|mode| mode == "headless")
                     .map(|_| MatchVersion::RestartService(owner.clone())),
                 Ordering::Less => updated_editor(&service).map(MatchVersion::RestartEditor),
                 Ordering::Equal => None,

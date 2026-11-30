@@ -9,7 +9,7 @@ pub use client::{ProjectClient, RequestError};
 pub use shrimply_editing_api::protocol::Presence;
 use shrimply_project_protocol as protocol;
 pub use shrimply_project_protocol::{
-    LiveControlState, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind, LiveWireFrame,
+    LiveControlState, LiveFrame, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
     MediaBlob, MeshHostDevices, SERVER_PROTOCOL, ServerVersion, blob_digest,
 };
 pub use workspace::{ProjectLink, SharedWorkspace, WorkspaceUpdate, prepare_uploads};

@@ -333,14 +333,12 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
         if !path.is_file() {
             return Err("project does not exist".into());
         }
-        let bridge = open_bridge(&path, force_version)?;
-        let mut result = bridge
-            .request(BridgeCommand::Handshake)
+        let mode = open_bridge(&path, force_version)?
+            .handshake(None)
             .map_err(|error| error.to_string())?;
-        result.as_object_mut().unwrap().remove("connected");
-        result["ready"] = json!(true);
-        result["opened"] = json!(true);
-        return Ok(json!({"success":true,"project":path,"result":result}));
+        return Ok(json!({"success": true, "project": path, "result": {
+            "mode": mode, "ready": true, "opened": true
+        }}));
     }
     let closing = definition.name == "project_close" && !dry_run;
     if closing && project::project_lock_owner(&path)?.is_none() {

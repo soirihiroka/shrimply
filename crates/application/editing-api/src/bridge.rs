@@ -2,14 +2,17 @@ use crate::protocol::{BridgeCommand, BuildVersion};
 use sha2::{Digest, Sha256};
 use shrimply_project_document::project::ProjectLockOwner;
 use shrimply_rpc::editing::{self as rpc, editing_service_client::EditingServiceClient};
-use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "android"))]
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 #[cfg(not(target_os = "android"))]
 use std::time::Instant;
-use tonic::{Code, Request, Status, transport::Channel};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+};
+use tonic::{Code, Request, Response, Status, transport::Channel};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -277,34 +280,38 @@ impl Bridge {
         result
     }
 
-    /// Send one request on this connection, then close it, including on failure.
-    /// The request validates project ownership; no separate queued handshake is needed.
+    /// Run an editing command against the current project owner.
     pub fn request(self, command: BridgeCommand) -> Result<serde_json::Value, BridgeError> {
         self.request_with_timeout(command, RESPONSE_TIMEOUT)
     }
 
     pub fn version(self) -> Result<BuildVersion, BridgeError> {
-        let runtime = shrimply_rpc::client_runtime()
-            .map_err(|error| BridgeError::Transport(error.to_string()))?;
-        runtime.block_on(async {
-            let request = timed_request(
-                rpc::Project {
-                    path: self.project_path.clone(),
-                },
-                WRITE_TIMEOUT,
-            );
-            let version = tokio::time::timeout(WRITE_TIMEOUT, self.client().version(request))
-                .await
-                .map_err(|_| timed_out(WRITE_TIMEOUT))?
-                .map_err(|error| self.error(error, WRITE_TIMEOUT))?
-                .into_inner();
-            Ok(BuildVersion {
-                version: version.version,
-                git_hash: version.git_hash,
-                protocol: version.protocol,
-                source_time: version.source_time,
-            })
+        let request = self.project_request(WRITE_TIMEOUT);
+        let mut client = self.client();
+        let version = self.call(WRITE_TIMEOUT, client.version(request))?;
+        Ok(BuildVersion {
+            version: version.version,
+            git_hash: version.git_hash,
+            protocol: version.protocol,
+            source_time: version.source_time,
         })
+    }
+
+    pub fn handshake(self, timeout: Option<Duration>) -> Result<String, BridgeError> {
+        let timeout = timeout.unwrap_or(RESPONSE_TIMEOUT);
+        let request = self.project_request(timeout);
+        let mut client = self.client();
+        self.call(timeout, client.handshake(request))
+            .map(|reply| reply.mode)
+    }
+
+    fn project_request(&self, timeout: Duration) -> Request<rpc::Project> {
+        timed_request(
+            rpc::Project {
+                path: self.project_path.clone(),
+            },
+            timeout,
+        )
     }
 
     #[cfg(not(target_os = "android"))]
@@ -351,48 +358,42 @@ impl Bridge {
         command: BridgeCommand,
         timeout: Duration,
     ) -> Result<serde_json::Value, BridgeError> {
-        if matches!(command, BridgeCommand::Version) {
-            return serde_json::to_value(self.version()?)
-                .map_err(|error| BridgeError::Transport(error.to_string()));
-        }
+        let presence = matches!(command, BridgeCommand::SessionUpdates(_));
+        let msgpack = shrimply_rpc::encode(&command)
+            .map_err(|error| self.error(Status::internal(error.to_string()), timeout))?;
+        let request = timed_request(
+            rpc::Command {
+                path: self.project_path.clone(),
+                msgpack,
+            },
+            timeout,
+        );
+        let mut client = self.client();
+        let reply = if presence {
+            self.call(timeout, client.update_presence(request))?
+        } else {
+            self.call(timeout, client.execute(request))?
+        };
+        shrimply_rpc::decode(&reply.msgpack).map_err(|error| {
+            self.error(
+                Status::internal(format!("invalid project session response: {error}")),
+                timeout,
+            )
+        })
+    }
+
+    fn call<T>(
+        &self,
+        timeout: Duration,
+        future: impl Future<Output = Result<Response<T>, Status>>,
+    ) -> Result<T, BridgeError> {
         let runtime = shrimply_rpc::client_runtime()
             .map_err(|error| BridgeError::Transport(error.to_string()))?;
-        runtime.block_on(async {
-            let mut client = self.client();
-            let call = async {
-                if matches!(command, BridgeCommand::Handshake) {
-                    let request = timed_request(
-                        rpc::Project {
-                            path: self.project_path.clone(),
-                        },
-                        timeout,
-                    );
-                    let ready = client.handshake(request).await?.into_inner();
-                    return Ok(serde_json::json!({"ready": true, "mode": ready.mode}));
-                }
-                let msgpack = shrimply_rpc::encode(&command)
-                    .map_err(|error| Status::internal(error.to_string()))?;
-                let request = timed_request(
-                    rpc::Command {
-                        path: self.project_path.clone(),
-                        msgpack,
-                    },
-                    timeout,
-                );
-                let response = if matches!(command, BridgeCommand::SessionUpdates(_)) {
-                    client.update_presence(request).await?
-                } else {
-                    client.execute(request).await?
-                };
-                shrimply_rpc::decode(&response.into_inner().msgpack).map_err(|error| {
-                    Status::internal(format!("invalid project session response: {error}"))
-                })
-            };
-            tokio::time::timeout(timeout, call)
-                .await
-                .map_err(|_| timed_out(timeout))?
-                .map_err(|error| self.error(error, timeout))
-        })
+        runtime
+            .block_on(async { tokio::time::timeout(timeout, future).await })
+            .map_err(|_| timed_out(timeout))?
+            .map(Response::into_inner)
+            .map_err(|error| self.error(error, timeout))
     }
 
     fn client(&self) -> EditingServiceClient<Channel> {

@@ -1,8 +1,8 @@
 pub mod grpc;
 pub mod live;
 pub use live::{
-    LiveControlState, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind, LiveWireFrame,
-    MAX_LIVE_FRAME_BYTES, MeshHostDevices,
+    LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind, MAX_LIVE_FRAME_BYTES,
+    MeshHostDevices,
 };
 
 use std::{
@@ -12,6 +12,9 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+pub use shrimply_rpc::project::{
+    Control as LiveControlState, LiveFrame, Revision as ProjectVersionReceipt, UploadReceipt,
+};
 use uuid::Uuid;
 
 pub const UPLOAD_CHUNK_BYTES: usize = 4 * 1024 * 1024;
@@ -67,11 +70,6 @@ pub struct ProjectSummary {
 pub struct ProjectVersion<T> {
     pub revision: u64,
     pub project: Arc<T>,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct ProjectVersionReceipt {
-    pub revision: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -142,12 +140,6 @@ pub fn blob_digest(path: &Path) -> Option<&str> {
         None => filename,
     };
     valid_digest(digest).then_some(digest)
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct UploadReceipt {
-    pub offset: u64,
-    pub complete: bool,
 }
 
 pub fn valid_digest(digest: &str) -> bool {

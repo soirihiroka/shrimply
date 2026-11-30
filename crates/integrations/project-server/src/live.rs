@@ -26,38 +26,29 @@ const MAX_GOP_FRAMES: usize = 120;
 const MAX_GOP_BYTES: usize = 2 * 1024 * 1024;
 const CONTROL_POLL_TIMEOUT: Duration = Duration::from_secs(20);
 
-struct LiveFramePacket {
-    frame: LiveFrame,
-    seq: u64,
-}
-
 #[derive(Default)]
 struct GopBuffer {
-    frames: Vec<Arc<LiveFramePacket>>,
+    frames: Vec<LiveFrame>,
     bytes: usize,
 }
 
 impl GopBuffer {
-    fn push(&mut self, packet: Arc<LiveFramePacket>) {
-        if packet.frame.keyframe {
+    fn push(&mut self, frame: LiveFrame) {
+        if frame.keyframe {
             self.frames.clear();
             self.bytes = 0;
         }
-        if self.frames.is_empty() && !packet.frame.keyframe {
+        if self.frames.is_empty() && !frame.keyframe {
             return;
         }
         if self.frames.len() >= MAX_GOP_FRAMES
-            || self.bytes.saturating_add(packet.frame.data.len()) > MAX_GOP_BYTES
+            || self.bytes.saturating_add(frame.data.len()) > MAX_GOP_BYTES
         {
             *self = Self::default();
             return;
         }
-        self.bytes += packet.frame.data.len();
-        self.frames.push(packet);
-    }
-
-    fn snapshot(&self) -> Vec<Arc<LiveFramePacket>> {
-        self.frames.clone()
+        self.bytes += frame.data.len();
+        self.frames.push(frame);
     }
 }
 
@@ -66,7 +57,6 @@ struct Relay {
     gop: GopBuffer,
     generation: u64,
     has_keyframe: bool,
-    delivery_sequence: u64,
 }
 
 pub(super) struct LiveChannel {
@@ -76,7 +66,7 @@ pub(super) struct LiveChannel {
     relay: Mutex<Relay>,
     closed: CancellationToken,
     superseded: AtomicBool,
-    tx: broadcast::Sender<Arc<LiveFramePacket>>,
+    tx: broadcast::Sender<LiveFrame>,
     control_tx: watch::Sender<LiveControlState>,
 }
 
@@ -104,12 +94,14 @@ impl LiveChannel {
     }
 
     fn refresh_subscribers(&self) {
+        let mut summary = self.summary.lock().expect("live summary poisoned");
         let count = self.tx.receiver_count() as u32;
-        if let Ok(mut summary) = self.summary.lock() {
-            summary.subscriber_count = count;
-        }
-        self.control_tx.send_modify(|state| {
-            state.streaming_needed = count > 0;
+        summary.subscriber_count = count;
+        self.control_tx.send_if_modified(|state| {
+            let needed = count > 0;
+            let changed = state.streaming_needed != needed;
+            state.streaming_needed = needed;
+            changed
         });
     }
 
@@ -134,7 +126,12 @@ impl LiveChannel {
         relay.generation
     }
 
-    pub(super) fn push_frame(&self, generation: u64, frame: LiveFrame) -> bool {
+    pub(super) fn push_frame(
+        &self,
+        generation: u64,
+        frame: LiveFrame,
+        codec: Option<LiveVideoCodec>,
+    ) -> bool {
         let mut relay = self.relay.lock().expect("live relay poisoned");
         if self.closed.is_cancelled() || relay.generation != generation {
             return false;
@@ -145,11 +142,8 @@ impl LiveChannel {
         }
         self.touch();
         if let Ok(mut summary) = self.summary.lock() {
-            if let Some(codec) = u8::try_from(frame.codec)
-                .ok()
-                .and_then(LiveVideoCodec::from_wire_id)
-            {
-                summary.codec = Some(codec);
+            if codec.is_some() {
+                summary.codec = codec;
             }
             if frame.width > 0 && frame.height > 0 {
                 summary.width = frame.width;
@@ -159,13 +153,8 @@ impl LiveChannel {
                 summary.peak_db = Some(frame.peak_db);
             }
         }
-        relay.delivery_sequence += 1;
-        let packet = Arc::new(LiveFramePacket {
-            frame,
-            seq: relay.delivery_sequence,
-        });
-        relay.gop.push(packet.clone());
-        let _ = self.tx.send(packet);
+        relay.gop.push(frame.clone());
+        let _ = self.tx.send(frame);
         true
     }
 
@@ -399,9 +388,8 @@ impl LiveChannel {
         // Take the snapshot and attach to the relay atomically.
         let relay = self.relay.lock().expect("live relay poisoned");
         let rx = self.tx.subscribe();
-        let gop = relay.gop.snapshot();
+        let gop = relay.gop.frames.clone();
         drop(relay);
-        let last_seq = gop.last().map(|packet| packet.seq);
         let await_keyframe = gop.is_empty();
         self.refresh_subscribers();
         if await_keyframe {
@@ -409,7 +397,7 @@ impl LiveChannel {
         }
         struct Subscription {
             // The receiver must drop before the guard updates the subscriber count.
-            rx: broadcast::Receiver<Arc<LiveFramePacket>>,
+            rx: broadcast::Receiver<LiveFrame>,
             guard: SubscriberGuard,
         }
         struct SubscriberGuard(Arc<LiveChannel>);
@@ -423,30 +411,24 @@ impl LiveChannel {
             guard: SubscriberGuard(self),
         };
         futures_util::stream::unfold(
-            (gop.into_iter(), subscription, last_seq, await_keyframe),
-            |(mut gop, mut sub, mut seen, mut wait)| async move {
+            (gop.into_iter(), subscription, await_keyframe),
+            |(mut gop, mut sub, mut wait)| async move {
                 if sub.guard.0.closed.is_cancelled() {
                     return None;
                 }
-                if let Some(packet) = gop.next() {
-                    return Some((packet.frame.clone(), (gop, sub, seen, wait)));
+                if let Some(frame) = gop.next() {
+                    return Some((frame, (gop, sub, wait)));
                 }
                 loop {
-                    let result = tokio::select! {
+                    let frame = tokio::select! {
                         _ = sub.guard.0.closed() => return None,
                         result = sub.rx.recv() => result,
                     };
-                    match result {
-                        Ok(packet) => {
-                            if seen.is_some_and(|sequence| packet.seq <= sequence)
-                                || (wait && !packet.frame.keyframe)
-                            {
-                                continue;
-                            }
-                            seen = Some(packet.seq);
-                            wait = false;
-                            return Some((packet.frame.clone(), (gop, sub, seen, wait)));
+                    match frame {
+                        Ok(frame) if !wait || frame.keyframe => {
+                            return Some((frame, (gop, sub, false)));
                         }
+                        Ok(_) => (),
                         Err(broadcast::error::RecvError::Lagged(_)) => {
                             wait = true;
                             sub.guard.0.request_keyframe();

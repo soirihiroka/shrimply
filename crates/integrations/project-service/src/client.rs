@@ -17,10 +17,13 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use shrimply_project_document::project::{Project, ProjectEncoding};
 use shrimply_project_protocol::{
-    LEGACY_CHECKPOINT_FIELD, LiveControlState, LiveRecordingSessionState, LiveSessionSummary,
-    LiveWireFrame, MediaBlob, MeshHostDevices, ProjectSummary, ProjectVersionReceipt,
+    LEGACY_CHECKPOINT_FIELD, LiveControlState, LiveFrame, LiveRecordingSessionState,
+    LiveSessionSummary, MediaBlob, MeshHostDevices, ProjectSummary, ProjectVersionReceipt,
     PublishRequest, SERVER_PROTOCOL, ServerVersion, UPLOAD_CHUNK_BYTES,
-    grpc::{MAX_RPC_BYTES, REVISION_METADATA, TRANSFER_CHUNK_BYTES},
+    grpc::{
+        CONNECTION_WINDOW_BYTES, MAX_RPC_BYTES, REVISION_METADATA, STREAM_WINDOW_BYTES,
+        TRANSFER_CHUNK_BYTES,
+    },
     valid_digest,
 };
 use shrimply_resource_pipeline::fingerprint::Writer;
@@ -276,7 +279,8 @@ impl ProjectClient {
             .map_err(|error: http::uri::InvalidUri| error.to_string())?;
         let mut endpoint = Endpoint::from(origin.clone())
             .connect_timeout(REQUEST_TIMEOUT)
-            .http2_adaptive_window(true)
+            .initial_stream_window_size(STREAM_WINDOW_BYTES)
+            .initial_connection_window_size(CONNECTION_WINDOW_BYTES)
             .http2_keep_alive_interval(Duration::from_secs(30))
             .keep_alive_timeout(REQUEST_TIMEOUT);
         if base.scheme() == "https" {
@@ -389,9 +393,7 @@ impl ProjectClient {
             document: encode_payload(request.project)?,
             media: request.media.clone(),
         })?;
-        call(self.rpc(false).publish(request)).map(|reply| ProjectVersionReceipt {
-            revision: reply.revision,
-        })
+        call(self.rpc(false).publish(request))
     }
 
     pub(super) fn receipt(
@@ -404,9 +406,7 @@ impl ProjectClient {
             operation: operation.to_string(),
         })?;
         match call_raw(self.rpc(false).operation_receipt(request)) {
-            Ok(reply) => Ok(Some(ProjectVersionReceipt {
-                revision: reply.revision,
-            })),
+            Ok(reply) => Ok(Some(reply)),
             Err(status) if status.code() == Code::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
@@ -454,7 +454,7 @@ impl ProjectClient {
             live: Some(live_id(id, summary.item_id, Some(publisher))),
             msgpack: encode_payload(summary)?,
         })?;
-        call(self.rpc(false).announce_live(request)).map(Into::into)
+        call(self.rpc(false).announce_live(request))
     }
 
     pub fn close_live_session(
@@ -472,9 +472,9 @@ impl ProjectClient {
         id: Uuid,
         item_id: Uuid,
         publisher: Uuid,
-    ) -> Result<LiveControlStream, RequestError> {
+    ) -> Result<LiveStream<LiveControlState>, RequestError> {
         let request = self.request(live_id(id, item_id, Some(publisher)))?;
-        call(self.rpc(false).watch_live_control(request)).map(LiveControlStream)
+        call(self.rpc(false).watch_live_control(request)).map(LiveStream)
     }
 
     pub fn request_remote_screen_pick(&self, id: Uuid, item_id: Uuid) -> Result<(), RequestError> {
@@ -507,9 +507,9 @@ impl ProjectClient {
         &self,
         id: Uuid,
         item_id: Uuid,
-    ) -> Result<LiveMediaStream, RequestError> {
+    ) -> Result<LiveStream<LiveFrame>, RequestError> {
         let request = self.request(live_id(id, item_id, None))?;
-        call(self.rpc(false).subscribe_live(request)).map(LiveMediaStream)
+        call(self.rpc(false).subscribe_live(request)).map(LiveStream)
     }
 
     pub fn publish_live_stream(
@@ -517,7 +517,7 @@ impl ProjectClient {
         id: Uuid,
         item_id: Uuid,
         publisher: Uuid,
-        frames: mpsc::Receiver<LiveWireFrame>,
+        frames: mpsc::Receiver<LiveFrame>,
     ) -> Result<(), RequestError> {
         use rpc::live_upload::Packet;
         let start = rpc::LiveUpload {
@@ -527,7 +527,7 @@ impl ProjectClient {
             let frame = frames.recv().await?;
             Some((
                 rpc::LiveUpload {
-                    packet: Some(Packet::Frame(frame.into())),
+                    packet: Some(Packet::Frame(frame)),
                 },
                 frames,
             ))
@@ -714,32 +714,18 @@ impl ProjectClient {
     }
 }
 
-pub struct LiveControlStream(Streaming<rpc::Control>);
+pub struct LiveStream<T>(Streaming<T>);
 
-impl LiveControlStream {
-    pub fn update(&mut self, wait: Duration) -> Result<Option<LiveControlState>, RequestError> {
-        stream_message(&mut self.0, wait).map(|state| state.map(Into::into))
-    }
-}
-
-pub struct LiveMediaStream(Streaming<rpc::LiveFrame>);
-
-impl LiveMediaStream {
-    pub fn frame(&mut self, wait: Duration) -> Result<Option<LiveWireFrame>, RequestError> {
-        stream_message(&mut self.0, wait)?
-            .map(|frame| LiveWireFrame::try_from(frame).map_err(invalid_media))
-            .transpose()
-    }
-}
-
-// A timeout lets the worker check cancellation without replacing the open stream.
-fn stream_message<T>(stream: &mut Streaming<T>, wait: Duration) -> Result<Option<T>, RequestError> {
-    let runtime = shrimply_rpc::client_runtime().map_err(RequestError::Media)?;
-    match runtime.block_on(async { tokio::time::timeout(wait, stream.message()).await }) {
-        Err(_) => Ok(None),
-        Ok(Ok(Some(message))) => Ok(Some(message)),
-        Ok(Ok(None)) => Err(Status::unavailable("project server closed the stream").into()),
-        Ok(Err(error)) => Err(error.into()),
+impl<T> LiveStream<T> {
+    // A timeout lets the worker check cancellation without reopening the stream.
+    pub fn next(&mut self, wait: Duration) -> Result<Option<T>, RequestError> {
+        let runtime = shrimply_rpc::client_runtime().map_err(RequestError::Media)?;
+        match runtime.block_on(async { tokio::time::timeout(wait, self.0.message()).await }) {
+            Err(_) => Ok(None),
+            Ok(Ok(Some(message))) => Ok(Some(message)),
+            Ok(Ok(None)) => Err(Status::unavailable("project server closed the stream").into()),
+            Ok(Err(error)) => Err(error.into()),
+        }
     }
 }
 

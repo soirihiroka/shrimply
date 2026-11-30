@@ -32,14 +32,6 @@ pub struct LiveSessionSummary {
     pub subscriber_count: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct LiveControlState {
-    pub streaming_needed: bool,
-    pub keyframe_epoch: u64,
-    pub pick_screen_epoch: u64,
-    pub session: u64,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveRecordingSessionState {
     pub active: bool,
@@ -47,17 +39,4 @@ pub struct LiveRecordingSessionState {
     pub initiator_host_id: String,
     pub start_frame: i64,
     pub end_frame: i64,
-}
-
-#[derive(Clone, Debug)]
-pub struct LiveWireFrame {
-    pub codec: Option<LiveVideoCodec>,
-    pub keyframe: bool,
-    pub is_audio: bool,
-    pub seq: u64,
-    pub pts_us: u64,
-    pub width: u16,
-    pub height: u16,
-    pub peak_db: f32,
-    pub payload: Vec<u8>,
 }

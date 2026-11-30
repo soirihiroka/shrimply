@@ -21,7 +21,7 @@ use shrimply_project_document::project::{
     ItemAddress, ItemKind, ItemRef, LiveClip, LiveClipPlacement, Project, commit_edit,
 };
 use shrimply_project_protocol::{
-    LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind, LiveWireFrame,
+    LiveFrame, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
 };
 use shrimply_project_service::ProjectClient;
 use shrimply_project_types::{LiveMediaKind, LiveTelemetryMap};
@@ -29,7 +29,7 @@ use shrimply_property_model::timeline_value::TimelineValue;
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 use shrimply_video_recording::live_preview::{self, PixelFormat};
 use shrimply_video_recording::live_stream::{
-    LiveEncodedPacket, LiveVideoCodec, LiveVideoDecoder, LiveVideoEncoder, RawVideoFrame,
+    LiveVideoCodec, LiveVideoDecoder, LiveVideoEncoder, RawVideoFrame,
 };
 use shrimply_video_recording::{FinishedVideoRecording, LiveVideoConfig};
 use uuid::Uuid;
@@ -1390,7 +1390,7 @@ fn maybe_spawn_sfu_publisher(
                     worker_pick.fetch_add(1, Ordering::AcqRel);
                 }
                 last_pick = pick;
-                match controls.update(LIVE_STREAM_CANCEL_POLL) {
+                match controls.next(LIVE_STREAM_CANCEL_POLL) {
                     Ok(Some(next)) => control = next,
                     Ok(None) => (),
                     Err(error) if error.live_publisher_replaced() => return,
@@ -1483,16 +1483,16 @@ impl ActivePublishStream {
                             };
                             if let Ok(packets) = enc.encode_frame(raw, pts_us, force_kf) {
                                 for pkt in packets {
-                                    let wire = LiveWireFrame {
-                                        codec: Some(pkt.codec),
+                                    let wire = LiveFrame {
+                                        codec: pkt.codec.wire_id().into(),
                                         keyframe: pkt.keyframe,
-                                        is_audio: false,
-                                        seq,
+                                        audio: false,
+                                        sequence: seq,
                                         pts_us: pkt.pts_us,
-                                        width: pkt.width.min(u32::from(u16::MAX)) as u16,
-                                        height: pkt.height.min(u32::from(u16::MAX)) as u16,
+                                        width: pkt.width.min(u32::from(u16::MAX)),
+                                        height: pkt.height.min(u32::from(u16::MAX)),
                                         peak_db: f32::NEG_INFINITY,
-                                        payload: pkt.data,
+                                        data: pkt.data.into(),
                                     };
                                     seq = seq.wrapping_add(1);
                                     if wire_tx.blocking_send(wire).is_err() {
@@ -1512,16 +1512,13 @@ impl ActivePublishStream {
                     let start = Instant::now();
                     while !enc_stop.load(Ordering::Acquire) {
                         let peak_db = live_audio_peak_db(item_id).unwrap_or(-100.0);
-                        let wire = LiveWireFrame {
-                            codec: None,
+                        let wire = LiveFrame {
                             keyframe: true,
-                            is_audio: true,
-                            seq,
+                            audio: true,
+                            sequence: seq,
                             pts_us: start.elapsed().as_micros() as u64,
-                            width: 0,
-                            height: 0,
                             peak_db,
-                            payload: Vec::new(),
+                            ..LiveFrame::default()
                         };
                         seq = seq.wrapping_add(1);
                         if wire_tx.blocking_send(wire).is_err() {
@@ -1568,31 +1565,30 @@ fn spawn_remote_subscriber(
                 thread::sleep(REMOTE_STREAM_RETRY_DELAY);
                 continue;
             };
-            let mut decoder: Option<(LiveVideoCodec, LiveVideoDecoder)> = None;
+            let mut decoder: Option<LiveVideoDecoder> = None;
             while !worker_stop.load(Ordering::Acquire) {
-                let frame = match response.frame(LIVE_STREAM_CANCEL_POLL) {
+                let frame = match response.next(LIVE_STREAM_CANCEL_POLL) {
                     Ok(Some(frame)) => frame,
                     Ok(None) => continue,
                     Err(_) => break,
                 };
-                if frame.is_audio {
+                let Ok(codec) = shrimply_project_protocol::grpc::validate_live_frame(&frame) else {
+                    break;
+                };
+                if frame.audio {
                     set_live_audio_peak_db(item_id, frame.peak_db);
-                } else if let Some(codec) = frame.codec {
-                    if decoder.as_ref().is_none_or(|(c, _)| *c != codec) {
-                        decoder = LiveVideoDecoder::new(codec).ok().map(|d| (codec, d));
+                } else if let Some(codec) = codec {
+                    if decoder
+                        .as_ref()
+                        .is_none_or(|decoder| decoder.codec() != codec)
+                    {
+                        decoder = LiveVideoDecoder::new(codec).ok();
                     }
-                    if let Some((_, dec)) = decoder.as_mut() {
-                        let pkt = LiveEncodedPacket {
-                            codec,
-                            keyframe: frame.keyframe,
-                            pts_us: frame.pts_us,
-                            width: u32::from(frame.width),
-                            height: u32::from(frame.height),
-                            data: frame.payload,
-                        };
-                        if let Ok(Some((w, h, rgba))) = dec.decode(&pkt) {
-                            live_preview::publish_item_rgba(item_id, w, h, 0, rgba);
-                        }
+                    if let Some(decoder) = decoder.as_mut()
+                        && let Ok(Some((w, h, rgba))) =
+                            decoder.decode(&frame.data, frame.keyframe, frame.pts_us)
+                    {
+                        live_preview::publish_item_rgba(item_id, w, h, 0, rgba);
                     }
                 }
             }
