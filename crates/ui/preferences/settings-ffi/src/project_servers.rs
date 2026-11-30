@@ -23,7 +23,7 @@ pub fn check_project_server_version(url: String) -> async_channel::Receiver<Vers
 struct VersionCheck {
     url: String,
     subtitle: String,
-    receiver: Option<async_channel::Receiver<VersionResult>>,
+    receiver: Option<Box<async_channel::Receiver<VersionResult>>>,
     refresh_at: Instant,
 }
 
@@ -50,7 +50,7 @@ impl VersionCheck {
         }
         let now = Instant::now();
         if now >= self.refresh_at {
-            self.receiver = Some(check_project_server_version(self.url.clone()));
+            self.receiver = Some(Box::new(check_project_server_version(self.url.clone())));
             self.refresh_at = now + VERSION_REFRESH_INTERVAL;
         }
     }
