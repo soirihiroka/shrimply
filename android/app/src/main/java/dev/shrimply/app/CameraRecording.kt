@@ -29,9 +29,10 @@ internal object NativeVideoRecordingPreview {
         displayHeight: Int,
         rotationDegrees: Int,
         itemId: String?,
+        imageFormat: Int,
     ): Surface
 
-    external fun isCapturing(liveClip: Boolean): Boolean
+    external fun isCapturing(itemId: String?): Boolean
     external fun closeSurface(id: String)
 }
 
@@ -42,6 +43,7 @@ internal class CameraRecording(
     private val deliver: (JSONObject) -> Unit,
 ) {
     val id: String = config.getString("id")
+    private val previewOnly = config.optBoolean("preview_only")
     private val thread = HandlerThread("camera-recording").apply { start() }
     private val handler = Handler(thread.looper)
     private var overrides = config.optJSONObject("features")
@@ -57,6 +59,7 @@ internal class CameraRecording(
     private var opening = false
     private var started = false
     private var finished = false
+    private var terminal: JSONObject? = null
     private lateinit var size: Size
 
     init { handler.post { attempt(::open) } }
@@ -158,17 +161,6 @@ internal class CameraRecording(
             .toInt().coerceAtLeast(1)
         val ranges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
         val range = ranges.minWithOrNull(compareBy({ kotlin.math.abs(it.upper - requestedRate) }, { it.upper - it.lower }))
-        val video = MediaRecorder(context)
-        recorder = video
-        video.setOnErrorListener { _, what, extra ->
-            finish("Camera recording failed ($what, $extra)")
-        }
-        video.setVideoSource(MediaRecorder.VideoSource.SURFACE)
-        video.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-        video.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-        video.setVideoSize(size.width, size.height)
-        video.setVideoFrameRate(range?.upper ?: requestedRate)
-        video.setVideoEncodingBitRate(config.getInt("bitrate"))
         val sensorRotation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
         val relativeRotation = when (characteristics.get(CameraCharacteristics.LENS_FACING)) {
             CameraCharacteristics.LENS_FACING_BACK -> -deviceRotation
@@ -176,57 +168,56 @@ internal class CameraRecording(
             else -> 0
         }
         val orientationHint = (sensorRotation + relativeRotation + 360) % 360
-        video.setOrientationHint(orientationHint)
-        video.setOutputFile(config.getString("path"))
-        video.prepare()
-        val surface = video.surface
-        val previewSizes = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            ?.getOutputSizes(ImageFormat.PRIVATE).orEmpty()
-        val sameAspect = previewSizes.filter {
-            it.width.toLong() * size.height.toLong() == size.width.toLong() * it.height.toLong()
+        val video = if (previewOnly) null else MediaRecorder(context).also { video ->
+            recorder = video
+            video.setOnErrorListener { _, what, extra ->
+                finish("Camera recording failed ($what, $extra)")
+            }
+            video.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+            video.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            video.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+            video.setVideoSize(size.width, size.height)
+            video.setVideoFrameRate(range?.upper ?: requestedRate)
+            video.setVideoEncodingBitRate(config.getInt("bitrate"))
+            video.setOrientationHint(orientationHint)
+            video.setOutputFile(config.getString("path"))
+            video.prepare()
         }
-        val targetAspect = size.width.toDouble() / size.height.toDouble()
-        val previewSize = sameAspect.firstOrNull { it == size }
-            ?: sameAspect
-                .filter { it.width <= size.width && it.height <= size.height }
-                .maxByOrNull(byArea)
-            ?: sameAspect.minByOrNull(byArea)
-            ?: previewSizes.minWithOrNull(compareBy(
-                { kotlin.math.abs(it.width.toDouble() / it.height.toDouble() - targetAspect) },
-                { kotlin.math.abs(byArea(it) - byArea(size)) },
-            ))
-            ?: size
-        val liveSurface = NativeVideoRecordingPreview.openSurface(
-            id,
-            previewSize.width,
-            previewSize.height,
-            size.width,
-            size.height,
-            orientationHint,
-            config.optString("item_id").takeIf { !config.isNull("item_id") },
-        )
-        previewSurface = liveSurface
+        val surface = video?.surface
+        val itemId = config.optString("item_id").takeIf { !config.isNull("item_id") }
         manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
             override fun onOpened(device: CameraDevice) {
                 opening = false
                 if (finished) { device.close(); return }
                 camera = device
-                attempt {
-                    request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                        addTarget(surface)
+                fun configure(previewFormat: Int) {
+                    val previewSizes = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                        ?.getOutputSizes(previewFormat).orEmpty()
+                    val previewSize = previewSizes.filter { it.width <= 1920 && it.height <= 1080 }
+                        .minWithOrNull(compareBy(
+                            { kotlin.math.abs(it.width.toDouble() / it.height - size.width.toDouble() / size.height) },
+                            { kotlin.math.abs(byArea(it) - byArea(size)) },
+                        )) ?: previewSizes.minByOrNull(byArea) ?: size
+                    val liveSurface = NativeVideoRecordingPreview.openSurface(
+                        id, previewSize.width, previewSize.height, size.width, size.height,
+                        orientationHint, itemId, previewFormat,
+                    )
+                    previewSurface = liveSurface
+                    request = device.createCaptureRequest(if (previewOnly) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD).apply {
+                        if (surface != null) addTarget(surface)
                         addTarget(liveSurface)
                         if (range != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
                     }
                     device.createCaptureSession(SessionConfiguration(
                         SessionConfiguration.SESSION_REGULAR,
-                        listOf(OutputConfiguration(surface), OutputConfiguration(liveSurface)),
+                        listOfNotNull(surface, liveSurface).map { OutputConfiguration(it) },
                         { task -> handler.post(task) }, object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(capture: CameraCaptureSession) {
                                 if (finished) { capture.close(); return }
                                 session = capture
                                 attempt {
                                     submitRequest()
-                                    video.start()
+                                    video?.start()
                                     recordedAt = System.nanoTime()
                                     started = true
                                     deliver(event("ready"))
@@ -234,27 +225,40 @@ internal class CameraRecording(
                             }
                             override fun onConfigureFailed(capture: CameraCaptureSession) {
                                 capture.close()
-                                finish("Could not configure the camera")
+                                if (finished) return
+                                if (previewFormat == ImageFormat.PRIVATE) finish("Could not configure the camera")
+                                else attempt {
+                                    releasePreviewSurface()
+                                    configure(ImageFormat.PRIVATE)
+                                }
                             }
                         },
                     ))
                 }
+                attempt {
+                    if (itemId == null) configure(ImageFormat.PRIVATE)
+                    else try {
+                        configure(ImageFormat.YUV_420_888)
+                    } catch (unsupported: RuntimeException) {
+                        releasePreviewSurface()
+                        configure(ImageFormat.PRIVATE)
+                    }
+                }
             }
             override fun onDisconnected(device: CameraDevice) {
                 opening = false
-                device.close()
+                camera = device
+                if (finished) { device.close(); return }
                 finish("The camera was disconnected")
             }
             override fun onError(device: CameraDevice, error: Int) {
                 opening = false
-                device.close()
+                camera = device
+                if (finished) { device.close(); return }
                 finish("Could not record video with the selected camera ($error)")
             }
             override fun onClosed(device: CameraDevice) {
-                if (finished) {
-                    releasePreviewSurface()
-                    thread.quitSafely()
-                }
+                if (finished) deliverTerminal()
             }
         }, handler)
         opening = true
@@ -278,12 +282,19 @@ internal class CameraRecording(
         return event
     }
 
+    private fun deliverTerminal() {
+        releasePreviewSurface()
+        thread.quitSafely()
+        terminal?.let(deliver)
+        terminal = null
+    }
+
     private fun finish(error: String?) {
         if (finished) return
         finished = true
-        val result = runCatching {
+        terminal = runCatching {
             if (error != null) return@runCatching event("failed").put("error", error)
-            if (!started) return@runCatching event("cancelled")
+            if (previewOnly || !started) return@runCatching event("cancelled")
             recorder?.stop()
             MediaMetadataRetriever().use {
                 it.setDataSource(config.getString("path"))
@@ -299,10 +310,6 @@ internal class CameraRecording(
         camera = null
         activeCamera?.close()
         recorder?.release()
-        if (activeCamera == null && !opening) {
-            releasePreviewSurface()
-            thread.quitSafely()
-        }
-        deliver(result)
+        if (activeCamera == null && !opening) deliverTerminal()
     }
 }

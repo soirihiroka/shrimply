@@ -1,5 +1,7 @@
-//! Stateful low-latency video streaming codec: HW H.265 -> HW H.264 -> VP9.
+//! Stateful low-latency video streaming with hardware encoding preferred.
 pub use shrimply_project_types::LiveVideoCodec;
+
+pub const STREAM_MAX_LONG_EDGE: u32 = 960;
 
 #[derive(Clone, Debug)]
 pub struct LiveEncodedPacket {
@@ -37,10 +39,22 @@ mod codec_impl {
     use ffmpeg::{codec, format::Pixel, frame, picture, software::scaling};
     use ffmpeg_next as ffmpeg;
 
-    const DEFAULT_MAX_LONG_EDGE: u32 = 960;
     const DEFAULT_STREAM_FPS: i32 = 24;
     const DEFAULT_BITRATE_BPS: usize = 750_000;
+    const RATE_CONTROL_BUFFER_BITS: usize = DEFAULT_BITRATE_BPS / 4;
     const KEYFRAME_INTERVAL_SECONDS: u32 = 2;
+    const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
+
+    #[cfg(target_os = "android")]
+    static ANDROID_ENCODERS: std::sync::Mutex<Vec<(LiveVideoCodec, String, bool)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    #[cfg(target_os = "android")]
+    pub fn set_android_hardware_encoders(encoders: Vec<(LiveVideoCodec, String, bool)>) {
+        *ANDROID_ENCODERS
+            .lock()
+            .expect("Android encoder inventory poisoned") = encoders;
+    }
 
     struct EncoderCandidate {
         name: &'static str,
@@ -48,7 +62,7 @@ mod codec_impl {
         pixel: Pixel,
     }
 
-    /// Priority order: HW H.265 -> HW H.264 -> VP9.
+    /// Prefer hardware HEVC, then hardware AVC, then software.
     const ENCODER_CANDIDATES: &[EncoderCandidate] = &[
         // 1. Hardware H.265 (HEVC)
         EncoderCandidate {
@@ -108,6 +122,11 @@ mod codec_impl {
             codec: LiveVideoCodec::Vp9,
             pixel: Pixel::YUV420P,
         },
+        EncoderCandidate {
+            name: "libx264",
+            codec: LiveVideoCodec::H264,
+            pixel: Pixel::YUV420P,
+        },
     ];
 
     pub struct RawVideoFrame<'a> {
@@ -127,7 +146,9 @@ mod codec_impl {
         pixel: Pixel,
         rgba_frame: frame::Video,
         encoded_frame: frame::Video,
-        next_pts: i64,
+        fps: u64,
+        last_pts: Option<i64>,
+        force_keyframe: bool,
     }
 
     impl LiveVideoEncoder {
@@ -138,7 +159,7 @@ mod codec_impl {
         ) -> Result<Self, String> {
             ffmpeg::init().map_err(|e| e.to_string())?;
             let (out_w, out_h) =
-                stream_dimensions(source_width, source_height, DEFAULT_MAX_LONG_EDGE);
+                stream_dimensions(source_width, source_height, STREAM_MAX_LONG_EDGE);
             let fps = fps.unwrap_or(DEFAULT_STREAM_FPS).clamp(5, 60);
             let (codec, encoder, pixel) = open_best_encoder(out_w, out_h, fps)?;
             Ok(Self {
@@ -150,7 +171,9 @@ mod codec_impl {
                 pixel,
                 rgba_frame: frame::Video::empty(),
                 encoded_frame: frame::Video::new(pixel, out_w, out_h),
-                next_pts: 0,
+                fps: fps as u64,
+                last_pts: None,
+                force_keyframe: true,
             })
         }
 
@@ -168,6 +191,16 @@ mod codec_impl {
             pts_us: u64,
             force_keyframe: bool,
         ) -> Result<Vec<LiveEncodedPacket>, String> {
+            self.force_keyframe |= force_keyframe;
+            let pts = (pts_us.saturating_mul(self.fps) / MICROSECONDS_PER_SECOND) as i64;
+            if self.last_pts.is_some_and(|last| pts <= last) {
+                return self.drain_packets();
+            }
+            if frame.format == PixelFormat::Rgba
+                && i64::from(frame.stride) == i64::from(frame.width) * 4
+            {
+                return self.encode_rgba(frame.width, frame.height, frame.bytes, pts);
+            }
             let rgba = convert_to_rgba(
                 frame.width,
                 frame.height,
@@ -176,16 +209,15 @@ mod codec_impl {
                 frame.bytes,
             )
             .ok_or("Invalid live frame buffer")?;
-            self.encode_rgba(frame.width, frame.height, &rgba, pts_us, force_keyframe)
+            self.encode_rgba(frame.width, frame.height, &rgba, pts)
         }
 
-        pub fn encode_rgba(
+        fn encode_rgba(
             &mut self,
             width: u32,
             height: u32,
             rgba: &[u8],
-            pts_us: u64,
-            force_keyframe: bool,
+            pts: i64,
         ) -> Result<Vec<LiveEncodedPacket>, String> {
             if self.input_dims != (width, height) || self.scaler.is_none() {
                 self.scaler = Some(
@@ -221,9 +253,8 @@ mod codec_impl {
                 .expect("scaler initialized")
                 .run(&self.rgba_frame, &mut self.encoded_frame)
                 .map_err(|e| e.to_string())?;
-            self.encoded_frame.set_pts(Some(self.next_pts));
-            self.next_pts += 1;
-            self.encoded_frame.set_kind(if force_keyframe {
+            self.encoded_frame.set_pts(Some(pts));
+            self.encoded_frame.set_kind(if self.force_keyframe {
                 picture::Type::I
             } else {
                 picture::Type::None
@@ -231,7 +262,12 @@ mod codec_impl {
             self.encoder
                 .send_frame(&self.encoded_frame)
                 .map_err(|e| e.to_string())?;
+            self.last_pts = Some(pts);
+            self.force_keyframe = false;
+            self.drain_packets()
+        }
 
+        pub fn drain_packets(&mut self) -> Result<Vec<LiveEncodedPacket>, String> {
             let mut packets = Vec::new();
             let mut packet = ffmpeg::Packet::empty();
             loop {
@@ -243,7 +279,9 @@ mod codec_impl {
                             packets.push(LiveEncodedPacket {
                                 codec: self.codec,
                                 keyframe: packet.is_key(),
-                                pts_us,
+                                pts_us: (packet.pts().or(self.last_pts).unwrap_or(0).max(0) as u64)
+                                    .saturating_mul(MICROSECONDS_PER_SECOND)
+                                    / self.fps,
                                 width: self.output_dims.0,
                                 height: self.output_dims.1,
                                 data: data.to_vec(),
@@ -265,7 +303,29 @@ mod codec_impl {
         fps: i32,
     ) -> Result<(LiveVideoCodec, codec::encoder::video::Encoder, Pixel), String> {
         let mut errors = Vec::new();
-        for candidate in ENCODER_CANDIDATES {
+        #[cfg(target_os = "android")]
+        let hardware = ANDROID_ENCODERS
+            .lock()
+            .expect("Android encoder inventory poisoned")
+            .clone();
+        let candidates = ENCODER_CANDIDATES.iter().flat_map(|candidate| {
+            #[cfg(target_os = "android")]
+            if candidate.name.ends_with("_mediacodec") {
+                return hardware
+                    .iter()
+                    .filter(|(codec, _, _)| *codec == candidate.codec)
+                    .map(|(_, name, nv12)| {
+                        (
+                            candidate,
+                            if *nv12 { Pixel::NV12 } else { Pixel::YUV420P },
+                            Some(name.as_str()),
+                        )
+                    })
+                    .collect();
+            }
+            vec![(candidate, candidate.pixel, None::<&str>)]
+        });
+        for (candidate, pixel, device_name) in candidates {
             let Some(codec) = codec::encoder::find_by_name(candidate.name) else {
                 continue;
             };
@@ -279,10 +339,11 @@ mod codec_impl {
             let rate = ffmpeg::Rational(fps, 1);
             encoder.set_width(width);
             encoder.set_height(height);
-            encoder.set_format(candidate.pixel);
+            encoder.set_format(pixel);
             encoder.set_time_base(rate.invert());
             encoder.set_frame_rate(Some(rate));
             encoder.set_bit_rate(DEFAULT_BITRATE_BPS);
+            encoder.set_max_bit_rate(DEFAULT_BITRATE_BPS);
             encoder.set_max_b_frames(0);
             encoder.set_gop(
                 (fps as u32)
@@ -291,6 +352,11 @@ mod codec_impl {
             );
 
             let mut options = ffmpeg::Dictionary::new();
+            options.set("minrate", &DEFAULT_BITRATE_BPS.to_string());
+            options.set("bufsize", &RATE_CONTROL_BUFFER_BITS.to_string());
+            if let Some(device_name) = device_name {
+                options.set("codec_name", device_name);
+            }
             match candidate.name {
                 "hevc_nvenc" | "h264_nvenc" => {
                     options.set("preset", "p1");
@@ -300,21 +366,28 @@ mod codec_impl {
                     options.set("delay", "0");
                     options.set("bf", "0");
                     options.set("forced-idr", "1");
-                    options.set("repeat-headers", "1");
                 }
                 "hevc_videotoolbox" | "h264_videotoolbox" => {
                     options.set("realtime", "1");
                     options.set("allow_sw", "0");
                     options.set("prio_speed", "1");
+                    options.set("constant_bit_rate", "1");
                 }
                 "hevc_amf" | "h264_amf" => {
                     options.set("usage", "ultralowlatency");
                     options.set("quality", "speed");
+                    options.set("rc", "cbr");
+                    options.set("async_depth", "1");
                     options.set("header_insertion_mode", "idr");
                 }
                 "hevc_qsv" | "h264_qsv" => {
                     options.set("preset", "veryfast");
+                    options.set("async_depth", "1");
                     options.set("low_delay_brc", "1");
+                }
+                "hevc_mediacodec" | "h264_mediacodec" => {
+                    options.set("bitrate_mode", "cbr");
+                    options.set("operating_rate", &fps.to_string());
                 }
                 "libvpx-vp9" => {
                     options.set("deadline", "realtime");
@@ -323,19 +396,27 @@ mod codec_impl {
                     options.set("error-resilient", "1");
                     options.set("row-mt", "1");
                 }
+                "libx264" => {
+                    options.set("preset", "ultrafast");
+                    options.set("tune", "zerolatency");
+                    options.set("nal-hrd", "cbr");
+                    options.set("forced-idr", "1");
+                }
                 _ => {}
             }
             match encoder.open_as_with(codec, options) {
                 Ok(opened) => {
                     tracing::info!(
                         encoder = candidate.name,
+                        ?device_name,
                         codec = ?candidate.codec,
                         width,
                         height,
                         fps,
+                        bitrate = DEFAULT_BITRATE_BPS,
                         "Opened live preview stream encoder"
                     );
-                    return Ok((candidate.codec, opened, candidate.pixel));
+                    return Ok((candidate.codec, opened, pixel));
                 }
                 Err(error) => {
                     errors.push(format!("{}: {error}", candidate.name));
@@ -343,7 +424,7 @@ mod codec_impl {
             }
         }
         Err(format!(
-            "No live video encoder available (tried HW H.265 -> HW H.264 -> VP9): {}",
+            "No live video encoder available: {}",
             errors.join("; ")
         ))
     }
@@ -468,3 +549,6 @@ mod codec_impl {
 
 #[cfg(feature = "stream")]
 pub use codec_impl::{LiveVideoDecoder, LiveVideoEncoder, RawVideoFrame};
+
+#[cfg(all(feature = "stream", target_os = "android"))]
+pub use codec_impl::set_android_hardware_encoders;

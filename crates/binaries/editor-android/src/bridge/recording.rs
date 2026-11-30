@@ -7,18 +7,30 @@ use jni::{
     strings::JNIString,
     sys::{jboolean, jint, jlong},
 };
+use ndk::media::image_reader::ImageFormat;
 use shrimply_export_core::android::recording::Recording;
-use shrimply_visual_frame::android::AndroidLiveSurface;
+use shrimply_video_recording::{
+    live_preview,
+    live_stream::{STREAM_MAX_LONG_EDGE, stream_dimensions},
+};
+use shrimply_visual_frame::android::{AndroidCaptureReadback, AndroidImage, AndroidLiveSurface};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::Duration;
 
 thread_local! {
     static CAPTURE: RefCell<Option<Recording>> = RefCell::default();
 }
 
-fn live_surfaces() -> &'static Mutex<HashMap<String, AndroidLiveSurface>> {
-    static SURFACES: OnceLock<Mutex<HashMap<String, AndroidLiveSurface>>> = OnceLock::new();
+struct LiveSurface {
+    // Disconnect readback before releasing the reader and its acquired images.
+    _frames: Option<Arc<mpsc::SyncSender<Arc<AndroidImage>>>>,
+    _surface: AndroidLiveSurface,
+}
+
+fn live_surfaces() -> &'static Mutex<HashMap<String, LiveSurface>> {
+    static SURFACES: OnceLock<Mutex<HashMap<String, LiveSurface>>> = OnceLock::new();
     SURFACES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -120,6 +132,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
     display_height: jint,
     rotation_degrees: jint,
     item_id: JString<'local>,
+    format: jint,
 ) -> JObject<'local> {
     raw.with_env(|env| {
         let id = id.try_to_string(env)?;
@@ -135,19 +148,65 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
                 u32::try_from(display_width).map_err(|_| "Invalid recording width")?;
             let display_height =
                 u32::try_from(display_height).map_err(|_| "Invalid recording height")?;
+            let format = ImageFormat::from(format);
+            let relay = if let Some(item_id) = item_id.filter(|_| format != ImageFormat::PRIVATE) {
+                let (send, receive) = mpsc::sync_channel::<Arc<AndroidImage>>(1);
+                std::thread::Builder::new()
+                    .name("live-capture-transfer".into())
+                    .spawn(move || {
+                        let dimensions = stream_dimensions(width, height, STREAM_MAX_LONG_EDGE);
+                        let mut readback = None;
+                        let mut pending = None;
+                        let mut latest = None;
+                        loop {
+                            match receive.recv_timeout(Duration::from_millis(100)) {
+                                Ok(image) => pending = Some(image),
+                                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                            if !live_preview::has_item_taps(item_id) {
+                                continue;
+                            }
+                            if let Some(image) = pending.take() {
+                                if readback.is_none() {
+                                    match AndroidCaptureReadback::new(format, (width, height), dimensions) {
+                                        Ok(copy) => readback = Some(copy),
+                                        Err(error) => {
+                                            tracing::warn!(%item_id, %error, "could not relay Android capture");
+                                            break;
+                                        }
+                                    }
+                                }
+                                match readback.as_mut().expect("initialized Android readback").rgba(&image, rotation_degrees) {
+                                    Ok(frame) => latest = Some(frame),
+                                    Err(error) => {
+                                        tracing::warn!(%item_id, %error, "could not read Android capture for relay");
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some((width, height, rgba)) = &latest {
+                                live_preview::tap_item_rgba(item_id, *width, *height, rgba);
+                            }
+                        }
+                    })
+                    .map_err(|error| error.to_string())?;
+                Some(Arc::new(send))
+            } else {
+                None
+            };
+            let on_frame_relay = relay.as_ref().map(Arc::downgrade);
             let (live, window) = AndroidLiveSurface::new(
                 width,
                 height,
-                move || {
-                    if item_id.is_some() {
-                        shrimply_video_recording::live_preview::is_enabled()
-                    } else {
-                        shrimply_video_recording::live_preview::is_capturing()
-                    }
-                },
+                format,
+                move || item_id.map_or_else(live_preview::is_capturing, live_preview::wants_item_frames),
                 move |image| {
                     if let Some(item_id) = item_id {
-                        shrimply_video_recording::live_preview::publish_item_native(
+                        if let Some(relay) = on_frame_relay.as_ref().and_then(std::sync::Weak::upgrade) {
+                            let _ = relay.try_send(Arc::clone(&image));
+                        }
+                        live_preview::publish_item_native(
                             item_id,
                             width,
                             height,
@@ -158,7 +217,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
                         );
                         return;
                     }
-                    shrimply_video_recording::live_preview::publish_native(
+                    live_preview::publish_native(
                         width,
                         height,
                         display_width,
@@ -175,7 +234,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
             let _replaced = live_surfaces()
                 .lock()
                 .expect("live preview surfaces poisoned")
-                .insert(id, live);
+                .insert(id, LiveSurface { _frames: relay, _surface: live });
             Ok(unsafe { JObject::from_raw(env, surface.cast()) })
         })();
         checked(env, result)
@@ -184,16 +243,21 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_isCapturing(
-    _env: EnvUnowned<'_>,
-    _this: JObject<'_>,
-    live_clip: jboolean,
+pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_isCapturing<'local>(
+    mut raw: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    item_id: JString<'local>,
 ) -> jboolean {
-    if live_clip {
-        shrimply_video_recording::live_preview::is_enabled() as jboolean
-    } else {
-        shrimply_video_recording::live_preview::is_capturing() as jboolean
-    }
+    raw.with_env(|env| {
+        let capturing = if item_id.is_null() {
+            live_preview::is_capturing()
+        } else {
+            uuid::Uuid::parse_str(&item_id.try_to_string(env)?)
+                .is_ok_and(live_preview::wants_item_frames)
+        };
+        Ok(capturing as jboolean)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[unsafe(no_mangle)]

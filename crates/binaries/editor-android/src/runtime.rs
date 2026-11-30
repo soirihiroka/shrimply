@@ -43,6 +43,8 @@ pub(crate) struct Runtime {
     timeline_service: Option<shrimply_inspector_ffi::timeline_service::Session>,
     video_recording: Option<video_recording::Recording>,
     #[cfg(target_os = "android")]
+    queued_track_recording: Option<video_recording::Recording>,
+    #[cfg(target_os = "android")]
     live_capture: Option<shrimply_editing_runtime::live_recording::LiveRecordingCoordinator>,
     inspect_serial: u64,
     pub backend: ProjectBackend,
@@ -147,6 +149,8 @@ impl Runtime {
             file_drop: None,
             timeline_service: None,
             video_recording: None,
+            #[cfg(target_os = "android")]
+            queued_track_recording: None,
             #[cfg(target_os = "android")]
             live_capture: None,
             inspect_serial: 0,
@@ -503,6 +507,10 @@ impl Runtime {
             }
             #[cfg(target_os = "android")]
             "recording_sources" => {
+                shrimply_video_recording::live_stream::set_android_hardware_encoders(
+                    serde_json::from_value(request["encoders"].clone())
+                        .map_err(|error| error.to_string())?,
+                );
                 let video: Vec<shrimply_project_types::LiveDeviceDescriptor> =
                     serde_json::from_value(request["video"].clone())
                         .map_err(|error| error.to_string())?;

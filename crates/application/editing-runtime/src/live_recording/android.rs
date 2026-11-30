@@ -13,6 +13,7 @@ pub struct AndroidCapture {
     pub id: Uuid,
     pub camera_id: Option<String>,
     pub config: LiveVideoConfig,
+    pub preview_only: bool,
     pub features: RefCell<LiveTelemetryMap>,
     pub stopping: Cell<bool>,
     events: RefCell<VecDeque<LiveSessionEvent>>,
@@ -23,11 +24,13 @@ impl AndroidCapture {
         camera_id: Option<String>,
         config: LiveVideoConfig,
         features: LiveTelemetryMap,
+        preview_only: bool,
     ) -> Self {
         Self {
             id: Uuid::new_v4(),
             camera_id,
             config,
+            preview_only,
             features: RefCell::new(features),
             stopping: Cell::new(false),
             events: RefCell::default(),

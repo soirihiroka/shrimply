@@ -1,6 +1,7 @@
 //! Bounded decoder surfaces. Images stay acquired until the final GPU reader
 //! releases its VideoFrame; retaining an AHardwareBuffer alone is insufficient
 //! because the producer could otherwise overwrite its pixels.
+use ffmpeg_next::{format::Pixel, frame::Video, software::scaling};
 use ndk::{
     hardware_buffer::{HardwareBuffer, HardwareBufferRef, HardwareBufferUsage},
     media::image_reader::{AcquireResult, Image, ImageFormat, ImageReader},
@@ -227,8 +228,8 @@ pub struct AndroidImage {
     _owner: Arc<dyn std::any::Any + Send + Sync>,
     bytes: u64,
 }
-// Acquired images are immutable. No pixel mapping or mutable NDK image handle
-// escapes; native buffer references and the reader outlive all GPU submissions.
+// Acquired images stay immutable until all CPU and GPU readers release them.
+// Native buffer references and the reader outlive their use of the image.
 unsafe impl Send for AndroidImage {}
 unsafe impl Sync for AndroidImage {}
 
@@ -273,6 +274,7 @@ impl AndroidLiveSurface {
     pub fn new(
         width: u32,
         height: u32,
+        format: ImageFormat,
         should_publish: impl Fn() -> bool + Send + Sync + 'static,
         on_frame: impl Fn(Arc<AndroidImage>) + Send + Sync + 'static,
     ) -> Result<(Self, NativeWindow), String> {
@@ -284,11 +286,18 @@ impl AndroidLiveSurface {
             .ok()
             .filter(|&value| value > 0)
             .ok_or("Live preview height is invalid")?;
+        let usage = match format {
+            ImageFormat::RGBA_8888 => {
+                HardwareBufferUsage::GPU_COLOR_OUTPUT | HardwareBufferUsage::CPU_READ_OFTEN
+            }
+            ImageFormat::YUV_420_888 => HardwareBufferUsage::CPU_READ_OFTEN,
+            _ => HardwareBufferUsage::empty(),
+        } | HardwareBufferUsage::GPU_SAMPLED_IMAGE;
         let reader = ImageReader::new_with_usage(
             width_i32,
             height_i32,
-            ImageFormat::PRIVATE,
-            HardwareBufferUsage::GPU_SAMPLED_IMAGE,
+            format,
+            usage,
             LIVE_SURFACE_MAX_IMAGES,
         )
         .map_err(|error| format!("Create live preview ImageReader: {error}"))?;
@@ -338,6 +347,126 @@ impl AndroidLiveSurface {
             }))
             .map_err(|error| format!("Observe live preview images: {error}"))?;
         Ok((Self { gate, reader }, window))
+    }
+}
+
+/// On-demand CPU copy of the same capture image that the local GPU previews.
+pub struct AndroidCaptureReadback {
+    source: Video,
+    output: Video,
+    scaler: scaling::Context,
+}
+
+impl AndroidCaptureReadback {
+    pub fn new(
+        format: ImageFormat,
+        (width, height): (u32, u32),
+        (output_width, output_height): (u32, u32),
+    ) -> Result<Self, String> {
+        let pixel = match format {
+            ImageFormat::RGBA_8888 => Pixel::RGBA,
+            ImageFormat::YUV_420_888 => Pixel::YUV420P,
+            _ => return Err("Capture does not provide readable image planes".into()),
+        };
+        let scaler = scaling::Context::get(
+            pixel,
+            width,
+            height,
+            Pixel::RGBA,
+            output_width,
+            output_height,
+            scaling::Flags::BILINEAR,
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(Self {
+            source: Video::new(pixel, width, height),
+            output: Video::new(Pixel::RGBA, output_width, output_height),
+            scaler,
+        })
+    }
+
+    pub fn rgba(
+        &mut self,
+        image: &AndroidImage,
+        rotation: i32,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        let rgba = self.source.format() == Pixel::RGBA;
+        let width = self.source.width() as usize;
+        let height = self.source.height() as usize;
+        for plane in 0..if rgba { 1 } else { 3 } {
+            let index = plane as i32;
+            let rows = if plane == 0 {
+                height
+            } else {
+                height.div_ceil(2)
+            };
+            let columns = if plane == 0 { width } else { width.div_ceil(2) };
+            let pixel_bytes = if rgba { 4 } else { 1 };
+            let bytes = image
+                ._image
+                .plane_data(index)
+                .map_err(|error| error.to_string())?;
+            let row_stride = image
+                ._image
+                .plane_row_stride(index)
+                .map_err(|error| error.to_string())? as usize;
+            let pixel_stride = image
+                ._image
+                .plane_pixel_stride(index)
+                .map_err(|error| error.to_string())? as usize;
+            let stride = self.source.stride(plane);
+            let destination = self.source.data_mut(plane);
+            for row in 0..rows {
+                let input = bytes
+                    .get(row * row_stride..)
+                    .ok_or("Truncated capture plane")?;
+                let target = &mut destination[row * stride..row * stride + columns * pixel_bytes];
+                if pixel_stride == pixel_bytes {
+                    let input = input.get(..target.len()).ok_or("Truncated capture row")?;
+                    target.copy_from_slice(input);
+                } else {
+                    for (column, target) in target.chunks_mut(pixel_bytes).enumerate() {
+                        let offset = column * pixel_stride;
+                        target.copy_from_slice(
+                            input
+                                .get(offset..offset + pixel_bytes)
+                                .ok_or("Truncated capture pixel")?,
+                        );
+                    }
+                }
+            }
+        }
+        self.scaler
+            .run(&self.source, &mut self.output)
+            .map_err(|error| error.to_string())?;
+        let width = self.output.width() as usize;
+        let height = self.output.height() as usize;
+        let (output_width, output_height) = if matches!(rotation, 90 | 270) {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        let stride = self.output.stride(0);
+        let input = self.output.data(0);
+        let mut output = vec![0; width * height * 4];
+        for y in 0..output_height {
+            let row = &mut output[y * output_width * 4..(y + 1) * output_width * 4];
+            if rotation == 0 {
+                row.copy_from_slice(&input[y * stride..y * stride + width * 4]);
+            } else {
+                for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let (sx, sy) = match rotation {
+                        90 => (y, height - x - 1),
+                        180 => (width - x - 1, height - y - 1),
+                        270 => (width - y - 1, x),
+                        _ => (x, y),
+                    };
+                    let offset = sy * stride + sx * 4;
+                    pixel.copy_from_slice(&input[offset..offset + 4]);
+                }
+            }
+        }
+        Ok((output_width as u32, output_height as u32, output))
     }
 }
 

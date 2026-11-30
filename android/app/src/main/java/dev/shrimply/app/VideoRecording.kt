@@ -95,11 +95,13 @@ internal fun VideoRecordingAction(timeline: TimelineSession, onError: (String) -
     }
     LaunchedEffect(timeline.identity, screenSize, inventoryRevision) {
         try {
-            val devices = withContext(Dispatchers.IO) { recordingVideoSources(cameraManager, screenSize) }
+            val (devices, encoders) = withContext(Dispatchers.IO) {
+                recordingVideoSources(cameraManager, screenSize) to streamingHardwareEncoders()
+            }
             val name = Settings.Global.getString(context.contentResolver, "device_name")?.trim()
                 ?.takeIf { it.isNotEmpty() && !it.equals("Shrimply", ignoreCase = true) }
                 ?: android.os.Build.MODEL
-            timeline.request("recording_sources", "video" to devices, "host_name" to name)
+            timeline.request("recording_sources", "video" to devices, "encoders" to encoders, "host_name" to name)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { currentError(error.message ?: error.javaClass.simpleName) }
     }

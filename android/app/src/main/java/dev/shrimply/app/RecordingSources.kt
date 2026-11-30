@@ -43,7 +43,8 @@ internal fun recordingVideoSources(camera: CameraManager, screen: Size): JSONArr
     val encoders = ScreenEncoders("video/avc")
     val screenRates = listOf(24, 30, 60).filter { encoders.select(screen, it.toDouble()) != null }
     val sources = JSONArray().put(videoSource("screen", "Screen Capture", "android_media_projection",
-        listOf(fps(screenRates))))
+        listOf(fps(screenRates), feature("pick_screen", "Pick Screen", JSONObject()
+            .put("kind", "action").put("label", "Pick Screen")))))
     val cameras = runCatching { camera.cameraIdList }.getOrDefault(emptyArray()).mapNotNull { id ->
         runCatching { camera.getCameraCharacteristics(id) }.getOrNull()?.let { info ->
             val label = when (info.get(CameraCharacteristics.LENS_FACING)) {

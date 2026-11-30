@@ -99,7 +99,8 @@ impl Runtime {
         let mut changed = old_microphone != capture.microphone_permission()
             || was_recording != capture.is_recording()
             || before != shrimply_player_core::snapshot(&self.player);
-        if let Some(error) = live_state::take_recording_error() {
+        if let Some(error) = live_state::take_recording_error().or_else(live_state::take_last_error)
+        {
             self.error = Some(error);
             changed = true;
         }
@@ -152,7 +153,16 @@ impl Runtime {
             changed = true;
             match command {
                 VideoRecordingCommand::Start { fps, source } => {
-                    if self.video_recording.is_some() {
+                    #[cfg(target_os = "android")]
+                    let preview_active = self.video_recording.as_ref().is_some_and(|recording| {
+                        self.live_capture
+                            .as_ref()
+                            .and_then(|capture| capture.android_capture())
+                            .is_some_and(|job| job.id == recording.id && job.preview_only)
+                    });
+                    #[cfg(not(target_os = "android"))]
+                    let preview_active = false;
+                    if self.video_recording.is_some() && !preview_active {
                         self.timeline
                             .as_mut()
                             .expect("recording scene")
@@ -178,6 +188,11 @@ impl Runtime {
                         })
                     })();
                     match result {
+                        #[cfg(target_os = "android")]
+                        Ok(recording) if preview_active => {
+                            self.queued_track_recording = Some(recording);
+                            self.discard_active_video_recording();
+                        }
                         Ok(recording) => self.video_recording = Some(recording),
                         Err(error) => self
                             .timeline
@@ -189,6 +204,11 @@ impl Runtime {
                     }
                 }
                 VideoRecordingCommand::Stop => {
+                    #[cfg(target_os = "android")]
+                    if let Some(pending) = self.queued_track_recording.as_mut() {
+                        pending.stopping = true;
+                        continue;
+                    }
                     if let Some(recording) = &mut self.video_recording {
                         recording.stopping = true;
                     }
@@ -199,6 +219,14 @@ impl Runtime {
     }
 
     pub(super) fn discard_video_recording(&mut self) {
+        #[cfg(target_os = "android")]
+        {
+            self.queued_track_recording = None;
+        }
+        self.discard_active_video_recording();
+    }
+
+    fn discard_active_video_recording(&mut self) {
         if let Some(recording) = &mut self.video_recording {
             recording.stopping = true;
             recording.discard = true;
@@ -251,6 +279,7 @@ impl Runtime {
                     })
                 {
                     snapshot["item_id"] = json!(job.config.item_id);
+                    snapshot["preview_only"] = json!(job.preview_only);
                     snapshot["resolution"] = json!(job.config.resolution);
                     snapshot["features"] = json!(*job.features.borrow());
                 }
@@ -325,6 +354,16 @@ impl Runtime {
             VideoRecordingEvent::Ready { width, height }
         } else if matches!(event, "finished" | "cancelled" | "failed") {
             let recording = self.video_recording.take().expect("validated recording");
+            #[cfg(target_os = "android")]
+            if let Some(pending) = self.queued_track_recording.take() {
+                if pending.stopping {
+                    if let Some(timeline) = self.timeline.as_mut() {
+                        timeline.handle_video_recording_event(VideoRecordingEvent::Cancelled)?;
+                    }
+                } else {
+                    self.video_recording = Some(pending);
+                }
+            }
             if recording.discard || self.timeline.is_none() {
                 return Ok(json!({}));
             }
