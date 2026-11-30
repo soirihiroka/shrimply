@@ -90,7 +90,7 @@ assert lib.assertMsg (skiaVersion == "0.153.3")
   "Update the pinned Nix Skia sources to match skia-bindings ${skiaVersion}";
 rustPlatform.buildRustPackage {
   pname = "shrimply";
-  version = "0.1.0";
+  version = (builtins.fromTOML (builtins.readFile ../Cargo.toml)).workspace.package.version;
 
   inherit src;
   SHRIMPLY_BUILD_GIT_HASH = src.rev or src.dirtyRev or "";

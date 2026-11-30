@@ -4,8 +4,8 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAutoresizingMaskOptions, NSBezelStyle, NSButton,
-    NSCellImagePosition, NSColor, NSControl, NSControlSize, NSControlTextEditingDelegate, NSImage,
-    NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel,
+    NSCellImagePosition, NSColor, NSControl, NSControlSize, NSControlTextEditingDelegate, NSFont,
+    NSImage, NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel,
     NSPopUpButton, NSScrollView, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
     NSSplitViewItemCollapseBehavior, NSStackView, NSStepper, NSTableColumn,
     NSTableColumnResizingOptions, NSTableView, NSTableViewColumnAutoresizingStyle,
@@ -23,8 +23,8 @@ use objc2_foundation::{
 use objc2_quartz_core::{CAGradientLayer, kCACornerCurveContinuous};
 use serde_json::{Value, json};
 use shrimply_components_appkit::{
-    ActionButton, ColorPicker, StringChoice, StringSelector, Switch, bundled_symbol, row_stack,
-    table_cell,
+    ActionButton, ColorPicker, StringChoice, StringSelector, Switch, bundled_symbol, column_append,
+    column_stack, row_stack, table_cell,
 };
 use shrimply_editor_state::preferences::{
     self, PreferenceId, PreferencePage, PreferenceValue, SharedPreferences,
@@ -78,6 +78,7 @@ enum ListKind {
 
 struct ListEntry {
     label: String,
+    subtitle: String,
     remove: Value,
     details: Value,
     select: Option<Value>,
@@ -198,8 +199,20 @@ define_class!(
                 }
                 let lists = self.ivars().lists.borrow();
                 let row = lists.iter().find(|list| &*list.table == table)?.rows.get(index)?;
-                let label = settings_label(&row.label, self.mtm());
-                Some(table_cell(&label, &label, 5.0, self.mtm()).into_super())
+                let mtm = self.mtm();
+                let label = settings_label(&row.label, mtm);
+                let cell = if row.subtitle.is_empty() {
+                    table_cell(&label, &label, 5.0, mtm)
+                } else {
+                    let stack = column_stack(1.0, mtm);
+                    let subtitle = settings_label(&row.subtitle, mtm);
+                    subtitle.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
+                    subtitle.setTextColor(Some(&NSColor::secondaryLabelColor()));
+                    column_append(&stack, &label);
+                    column_append(&stack, &subtitle);
+                    table_cell(&stack, &label, 5.0, mtm)
+                };
+                Some(cell.into_super())
             })
         }
 
@@ -609,6 +622,7 @@ impl SettingsWindow {
                 let choices = items(&row["choices"]);
                 ListEntry {
                     label: format!("{} · {}", string(&row["label"]), string(&row["display"])),
+                    subtitle: String::new(),
                     remove: choices.iter().find(|choice| choice["command"]["action"] == "trust_remove").cloned().unwrap_or_default(),
                     details: json!({"choices":choices.iter().filter(|choice| choice["command"]["action"] != "trust_remove").collect::<Vec<_>>() }),
                     select: None,
@@ -675,6 +689,7 @@ impl SettingsWindow {
                     };
                     Some(ListEntry {
                         label: url.to_owned(),
+                        subtitle: string(&choice["subtitle"]).to_owned(),
                         remove: control_for(remove),
                         details: control_for(edit),
                         select: (kind == ListKind::InferenceServers && Some(url) != active)
@@ -696,7 +711,12 @@ impl SettingsWindow {
             .find(|list| list.kind == kind)
             .and_then(SettingsList::selected);
         let mtm = self.mtm();
-        let table = settings_table(NSRect::ZERO, NSTableViewStyle::Plain, 26.0, mtm);
+        let row_height = if kind == ListKind::ProjectServers {
+            38.0
+        } else {
+            26.0
+        };
+        let table = settings_table(NSRect::ZERO, NSTableViewStyle::Plain, row_height, mtm);
         table.setGridStyleMask(NSTableViewGridLineStyle::SolidHorizontalGridLineMask);
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::ZERO);
         scroll.setDrawsBackground(false);

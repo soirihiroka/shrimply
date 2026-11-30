@@ -92,12 +92,29 @@ struct ServerList {
     selection: ServerSelection,
 }
 
-#[derive(Clone)]
 struct ServerRow {
     row: adw::ActionRow,
-    radio: gtk::CheckButton,
     spinner: gtk::Spinner,
     warning: gtk::Image,
+}
+
+impl ServerRow {
+    fn show_summary(&self, result: Result<String, String>) {
+        self.spinner.stop();
+        self.spinner.set_visible(false);
+        match result {
+            Ok(summary) => {
+                self.row.set_subtitle(&summary);
+                self.warning.set_visible(false);
+            }
+            Err(error) => {
+                self.row
+                    .set_subtitle(tr!("Could not reach a Shrimply server at this URL").as_ref());
+                self.warning.set_tooltip_text(Some(&error));
+                self.warning.set_visible(true);
+            }
+        }
+    }
 }
 
 pub fn page(preferences: store::SharedPreferences) -> adw::PreferencesPage {
@@ -352,10 +369,9 @@ pub(crate) fn project_server_group(preferences: store::SharedPreferences) -> adw
 fn rebuild_project_servers(preferences: &store::SharedPreferences, endpoints: &ServerRows) {
     endpoints.rebuild(|group, rows| {
         for url in store::snapshot(preferences).project_server_urls {
-            let row = adw::ActionRow::builder()
-                .title(&url)
-                .use_markup(false)
-                .build();
+            let widgets = create_server_row(&url);
+            let row = &widgets.row;
+            let version = shrimply_settings_ffi::check_project_server_version(url.clone());
             let icon = gtk::Image::from_icon_name("network-server-symbolic");
             row.add_prefix(&icon);
             let edit_parent = row.downgrade();
@@ -397,8 +413,16 @@ fn rebuild_project_servers(preferences: &store::SharedPreferences, endpoints: &S
                     }
                 },
             ));
-            group.add(&row);
+            group.add(row);
             rows.push(row.downgrade());
+            glib::spawn_future_local(async move {
+                widgets.show_summary(
+                    version
+                        .recv()
+                        .await
+                        .unwrap_or_else(|error| Err(error.to_string())),
+                );
+            });
         }
     });
 }
@@ -425,12 +449,15 @@ fn rebuild_server_rows(servers: &ServerList) {
         let can_delete = urls.len() > 1;
         for url in urls {
             let widgets = create_server_row(&url);
-            widgets.radio.set_group(Some(&radio_group));
-            widgets
-                .radio
-                .set_active(servers.selection.rows.selected_url.borrow().as_str() == url);
+            let radio = gtk::CheckButton::new();
+            radio.set_valign(gtk::Align::Center);
+            radio.set_tooltip_i18n("Use this server");
+            radio.set_group(Some(&radio_group));
+            radio.set_active(servers.selection.rows.selected_url.borrow().as_str() == url);
+            widgets.row.add_prefix(&radio);
+            widgets.row.set_activatable_widget(Some(&radio));
 
-            let selected_radio = widgets.radio.clone();
+            let selected_radio = radio.clone();
             let activation_group = radio_group.clone();
             widgets.row.connect_activated(move |_| {
                 let _ = &activation_group;
@@ -439,7 +466,7 @@ fn rebuild_server_rows(servers: &ServerList) {
             let selection = servers.selection.clone();
             let selected_url = url.clone();
             let toggle_group = radio_group.clone();
-            widgets.radio.connect_toggled(move |radio| {
+            radio.connect_toggled(move |radio| {
                 let _ = &toggle_group;
                 if radio.is_active() {
                     select_server(&selection, &selected_url);
@@ -486,12 +513,8 @@ fn create_server_row(url: &str) -> ServerRow {
         .subtitle(tr!("Checking…").as_ref())
         .title_lines(1)
         .subtitle_lines(1)
+        .use_markup(false)
         .build();
-    let radio = gtk::CheckButton::new();
-    radio.set_valign(gtk::Align::Center);
-    radio.set_tooltip_i18n("Use this server");
-    row.add_prefix(&radio);
-    row.set_activatable_widget(Some(&radio));
 
     let spinner = gtk::Spinner::new();
     spinner.set_size_request(16, 16);
@@ -508,7 +531,6 @@ fn create_server_row(url: &str) -> ServerRow {
     row.add_suffix(&warning);
     ServerRow {
         row,
-        radio,
         spinner,
         warning,
     }
@@ -844,30 +866,11 @@ fn check_server_summary(servers: &ServerList, url: String, widgets: ServerRow) {
         if current_generation.get() != generation {
             return;
         }
-        widgets.spinner.stop();
-        widgets.spinner.set_visible(false);
-        match result {
-            Ok(Ok(status)) => {
-                widgets.warning.set_visible(false);
-                widgets
-                    .row
-                    .set_subtitle(&store::present_compute_server(&status).summary);
-                widgets.row.set_tooltip_text(None);
-            }
-            Ok(Err(error)) => {
-                widgets
-                    .row
-                    .set_subtitle(tr!("Could not reach a Shrimply server at this URL").as_ref());
-                widgets.warning.set_visible(true);
-                widgets.warning.set_tooltip_text(Some(&error));
-            }
-            Err(_) => {
-                let error = "Connection check stopped unexpectedly";
-                widgets.row.set_subtitle(error);
-                widgets.warning.set_visible(true);
-                widgets.warning.set_tooltip_text(Some(error));
-            }
-        }
+        widgets.show_summary(
+            result
+                .unwrap_or_else(|error| Err(error.to_string()))
+                .map(|status| store::present_compute_server(&status).summary),
+        );
     });
 }
 

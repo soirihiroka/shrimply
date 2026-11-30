@@ -242,7 +242,7 @@ build: appkit-ffmpeg appkit-icon
 	mkdir -p "$(APPKIT_APP)/Contents/MacOS" "$(APPKIT_APP)/Contents/Resources/licenses"
 	cp $(CARGO_TARGET_DIR)/debug/$(BIN_NAME) "$(APPKIT_APP)/Contents/MacOS/$(BIN_NAME)"
 	cp "$(APPKIT_FFMPEG)/install/bin/ffmpeg" "$(APPKIT_APP)/Contents/MacOS/shrimply-ffmpeg"
-	cp packaging/macos/Info.plist "$(APPKIT_APP)/Contents/Info.plist"
+	uv run --no-project --python 3.13 python packaging/macos/info-plist.py "$(APPKIT_APP)/Contents/Info.plist"
 	cp "$(APPKIT_ICON_DIR)/Assets.car" "$(APPKIT_ICON_DIR)/Shrimply.icns" "$(APPKIT_APP)/Contents/Resources/"
 	cp vendor/vision/LICENSE "$(APPKIT_APP)/Contents/Resources/licenses/OpenCV-Vision.txt"
 	cp vendor/rubberband/COPYING "$(APPKIT_APP)/Contents/Resources/licenses/Rubber-Band.txt"

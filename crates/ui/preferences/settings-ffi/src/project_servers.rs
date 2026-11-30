@@ -1,15 +1,66 @@
 use serde_json::{Value, json};
-use shrimply_i18n::text;
+use shrimply_i18n::{text, text_args};
 use shrimply_preferences_core::{self as preferences, SharedPreferences};
 use shrimply_project_service::{self as service, ProjectClient};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 type SignIn = Result<(Option<String>, String), String>;
+type VersionResult = Result<String, String>;
+const VERSION_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+
+pub fn check_project_server_version(url: String) -> async_channel::Receiver<VersionResult> {
+    let (sender, receiver) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let result = ProjectClient::new(&url)
+            .and_then(|client| client.version().map_err(|error| error.to_string()))
+            .map(|version| text_args("Version %{version}", &[("version", version.to_string())]));
+        let _ = sender.send_blocking(result);
+    });
+    receiver
+}
+
+struct VersionCheck {
+    url: String,
+    subtitle: String,
+    receiver: Option<async_channel::Receiver<VersionResult>>,
+    refresh_at: Instant,
+}
+
+impl VersionCheck {
+    fn new(url: String) -> Self {
+        Self {
+            url,
+            subtitle: text("Checking…").into_owned(),
+            receiver: None,
+            refresh_at: Instant::now(),
+        }
+    }
+
+    fn poll(&mut self) {
+        if let Some(receiver) = &self.receiver {
+            self.subtitle = match receiver.try_recv() {
+                Ok(Ok(version)) => version,
+                Ok(Err(_)) | Err(async_channel::TryRecvError::Closed) => {
+                    text("Could not reach a Shrimply server at this URL").into_owned()
+                }
+                Err(async_channel::TryRecvError::Empty) => return,
+            };
+            self.receiver = None;
+        }
+        let now = Instant::now();
+        if now >= self.refresh_at {
+            self.receiver = Some(check_project_server_version(self.url.clone()));
+            self.refresh_at = now + VERSION_REFRESH_INTERVAL;
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Settings {
     sign_in: Option<Receiver<SignIn>>,
     error: Option<String>,
+    versions: Vec<VersionCheck>,
 }
 
 impl Settings {
@@ -30,7 +81,9 @@ impl Settings {
                 self.sign_in = None;
                 self.error = result
                     .and_then(|(previous, url)| {
-                        service::update_server(store, previous.as_deref(), Some(&url))
+                        service::update_server(store, previous.as_deref(), Some(&url))?;
+                        self.versions.clear();
+                        Ok(())
                     })
                     .err();
             }
@@ -49,8 +102,16 @@ impl Settings {
         add_server["icon"] = json!("list-add-symbolic");
         add_server["standalone"] = json!(true);
         let mut rows = vec![add_server];
-        for url in preferences::snapshot(store).project_server_urls {
-            rows.push(editor("Sign In", Some(&url), self.sign_in.is_none()));
+        let urls = preferences::snapshot(store).project_server_urls;
+        if !self.versions.iter().map(|check| &check.url).eq(&urls) {
+            self.versions = urls.into_iter().map(VersionCheck::new).collect();
+        }
+        for check in &mut self.versions {
+            check.poll();
+            let url = &check.url;
+            let mut server = editor("Sign In", Some(url), self.sign_in.is_none());
+            server["subtitle"] = json!(check.subtitle);
+            rows.push(server);
             rows.push(json!({
                 "widget":"button","label":text("Remove Project Server"),"subtitle":url,
                 "enabled":self.sign_in.is_none(),

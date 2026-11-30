@@ -5905,7 +5905,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-aac"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rustfft",
 ]
@@ -6058,7 +6058,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "clap 4.6.7",
@@ -6378,7 +6378,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-editing-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gio",
  "glam 0.34.1",
@@ -6442,7 +6442,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-editor-android"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ash",
  "glam 0.34.1",
@@ -6498,7 +6498,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-editor-appkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -6553,7 +6553,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-editor-gtk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "ffmpeg-next",
@@ -6603,7 +6603,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-editor-qt"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -6769,7 +6769,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-font-picker-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "shrimply-i18n",
@@ -6949,7 +6949,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-inspector-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "shrimply-asset",
@@ -7090,7 +7090,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-launcher-appkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block2",
  "objc2",
@@ -7111,7 +7111,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-launcher-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -7125,7 +7125,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-launcher-gtk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gtk4",
  "libadwaita",
@@ -7141,7 +7141,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-launcher-qt"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -7600,6 +7600,7 @@ dependencies = [
  "shrimply-inspector-gtk",
  "shrimply-preferences-core",
  "shrimply-project-service",
+ "shrimply-settings-ffi",
  "shrimply-trust-core",
  "shrimply-visual-cuda",
 ]
@@ -7927,7 +7928,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-project-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "shrimply-resource-pipeline",
@@ -7936,7 +7937,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-project-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -7957,7 +7958,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-project-service"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "reqwest",
@@ -8189,8 +8190,9 @@ dependencies = [
 
 [[package]]
 name = "shrimply-settings-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "async-channel",
  "serde_json",
  "shrimply-components-core",
  "shrimply-font-picker-ffi",

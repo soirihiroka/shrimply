@@ -87,7 +87,8 @@ jobs:
           mkdir -p "${contents}/Frameworks" "${contents}/MacOS" "${contents}/Resources/licenses"
           install -m 755 target/release/shrimply "${contents}/MacOS/shrimply"
           install -m 755 target/macos-ffmpeg/install/bin/ffmpeg "${contents}/MacOS/shrimply-ffmpeg"
-          install -m 644 packaging/macos/Info.plist "${contents}/Info.plist"
+          uv run --no-project --python 3.13 python packaging/macos/info-plist.py \
+            "${contents}/Info.plist" --build-number "${GITHUB_RUN_NUMBER}"
           install -m 644 vendor/pocketsphinx/LICENSE "${contents}/Resources/licenses/PocketSphinx-code.txt"
           install -m 644 vendor/pocketsphinx/MODEL-LICENSE "${contents}/Resources/licenses/PocketSphinx-model.txt"
           install -m 644 vendor/rhubarb-lip-sync/LICENSE "${contents}/Resources/licenses/Rhubarb-Lip-Sync.txt"
@@ -105,7 +106,6 @@ jobs:
           sed "s|^manimgl = .*|manimgl = { url = \"https://github.com/3b1b/manim/archive/${manim_revision}.tar.gz\" }|" \
             "${python_project}/pyproject.toml" > "${bundled_project}/pyproject.toml"
           uv lock --python 3.14 --project "${bundled_project}"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" "${contents}/Info.plist"
 
           cp target/macos-icon/Assets.car target/macos-icon/Shrimply.icns "${contents}/Resources/"
 

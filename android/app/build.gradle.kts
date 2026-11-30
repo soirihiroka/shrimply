@@ -2,6 +2,11 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val appVersion = providers.fileContents(rootProject.layout.projectDirectory.file("../Cargo.toml")).asText.map { manifest ->
+    val workspacePackage = manifest.substringAfter("[workspace.package]", "").substringBefore("\n[")
+    Regex("""(?m)^version\s*=\s*"([^"]+)"""").find(workspacePackage)?.groupValues?.get(1)
+        ?: error("Workspace package version is missing from Cargo.toml")
+}
 val licenseAssetsDirectory = layout.buildDirectory.dir("generated/licenseAssets")
 val licenseAssets = tasks.register<Sync>("licenseAssets") {
     mapOf(
@@ -28,8 +33,8 @@ android {
         applicationId = "dev.shrimply.app"
         minSdk = 33
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = appVersion.get()
         ndk { abiFilters += providers.gradleProperty("nativeAbi").orElse("arm64-v8a").get() }
     }
     buildFeatures { compose = true }
