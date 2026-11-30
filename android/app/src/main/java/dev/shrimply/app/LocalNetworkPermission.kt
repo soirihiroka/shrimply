@@ -17,6 +17,7 @@ private const val LocalNetworkPermissionApi = 37
 internal fun rememberProjectServerAccess(): suspend () -> Unit {
     if (Build.VERSION.SDK_INT < LocalNetworkPermissionApi) return {}
     val context = LocalContext.current
+    val permissionDenied = tr("Local network access is required to connect to a project server.")
     val permission = Manifest.permission.ACCESS_LOCAL_NETWORK
     val pending = remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -29,7 +30,7 @@ internal fun rememberProjectServerAccess(): suspend () -> Unit {
                 pending.value = it
                 request.launch(permission)
             }
-            check(result.await()) { tr("Local network access is required to connect to a project server.") }
+            check(result.await()) { permissionDenied }
         }
     }
 }
