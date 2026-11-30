@@ -44,6 +44,7 @@ jobs:
       - uses: docker/setup-buildx-action@v4
 
       - name: Restore project server build layers
+        id: build-cache
         uses: ./.github/actions/release-cache
         with:
           mode: restore
@@ -61,8 +62,8 @@ jobs:
           tags: shrimply-project-server:ci
           labels: org.opencontainers.image.revision=${{ github.sha }}
           build-args: SHRIMPLY_BUILD_GIT_HASH=${{ github.sha }}
-          cache-from: ${{ github.event_name != 'pull_request' && format('type=local,src={0}/project-buildkit', runner.temp) || '' }}
-          cache-to: ${{ github.event_name != 'pull_request' && format('type=local,dest={0}/project-buildkit-new,mode=max', runner.temp) || '' }}
+          cache-from: ${{ steps.build-cache.outputs.cache-restored == 'true' && format('type=local,src={0}/project-buildkit', runner.temp) || '' }}
+          cache-to: ${{ github.event_name != 'pull_request' && steps.build-cache.outputs.cache-hit != 'true' && format('type=local,dest={0}/project-buildkit-new,mode=max', runner.temp) || '' }}
 
       - name: Check out the workspace's vtracer dependency
         run: git submodule update --init --depth=1 external/vtracer
@@ -101,12 +102,16 @@ jobs:
             | gzip > shrimply-project-server.tar.gz
 
       - name: Save project server build layers
+        if: github.event_name != 'pull_request' && steps.build-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/release-cache
         with:
           mode: save
           scope: project-server-docker
           root: ${{ runner.temp }}/project-buildkit-new
-          paths: .
+          paths: |
+            blobs
+            index.json
+            oci-layout
           key: ${{ github.sha }}
 
       - uses: actions/upload-artifact@v6

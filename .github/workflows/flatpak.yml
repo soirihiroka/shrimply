@@ -1,4 +1,5 @@
 name: Flatpak prerelease
+run-name: ${{ (inputs.cache-verification == 'seed' || inputs.cache-verification == 'require') && 'Verify Flatpak cache' || github.event.head_commit.message || github.workflow }}
 
 on:
   push:
@@ -189,7 +190,8 @@ jobs:
       - name: Check whether this build is current
         id: revision
         run: |
-          latest=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/flatpak.yml/runs?branch=main&per_page=1" --jq '.workflow_runs[0].run_number')
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/flatpak.yml/runs?branch=main&per_page=100" \
+            --jq '[.workflow_runs[] | select(.display_title != "Verify Flatpak cache")][0].run_number')
           if [[ "$GITHUB_RUN_NUMBER" == "$latest" ]]; then
             echo "current=true" >> "$GITHUB_OUTPUT"
           else

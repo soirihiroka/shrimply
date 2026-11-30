@@ -35,7 +35,7 @@ runs:
     - name: Cache Rust compiler outputs
       uses: ./.github/actions/release-cache
       with:
-        scope: sccache-${{ inputs.scope }}-${{ runner.os }}-${{ runner.arch }}
+        scope: sccache-${{ inputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}
         paths: .ci/sccache
         key: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Makefile') }}-${{ github.sha }}
         restore-prefix: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Makefile') }}-

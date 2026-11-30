@@ -128,7 +128,7 @@ runs:
       env:
         NATIVE_INPUTS: ${{ hashFiles('packaging/flatpak/*.patch', 'packaging/flatpak/nvcc-g++') }}
         RUST_INPUTS: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}
-        CARGO_LOCK: ${{ hashFiles('Cargo.lock') }}
+        CARGO_SOURCES: ${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}
       run: |
         sdk="$(flatpak info --user --show-commit "org.gnome.Sdk//${GNOME_RUNTIME_VERSION}")"
         sdk_llvm="$(flatpak info --user --show-commit org.freedesktop.Sdk.Extension.llvm22//26.08)"
@@ -146,7 +146,7 @@ runs:
           echo "native=$native"
           echo "target-prefix=$native-$RUST_INPUTS-"
           echo "target=$native-$RUST_INPUTS-$GITHUB_SHA"
-          echo "sources=$CARGO_LOCK"
+          echo "sources=$CARGO_SOURCES"
         } >> "$GITHUB_OUTPUT"
 
     - name: Restore Flatpak release caches

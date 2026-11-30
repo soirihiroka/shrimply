@@ -12,12 +12,17 @@ on:
       - "!**/*.rst"
       - "!**/docs/**"
   workflow_dispatch:
+    inputs:
+      verify-cache:
+        description: Verify the build and cache without publishing the image.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: server-prerelease
+  group: server-prerelease-${{ inputs.verify-cache && 'cache-check' || 'publish' }}
   cancel-in-progress: true
 
 env:
@@ -25,7 +30,7 @@ env:
 
 jobs:
   build-and-release:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || inputs.verify-cache
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -56,10 +61,11 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Restore compute server build layers
+        id: build-cache
         uses: ./.github/actions/release-cache
         with:
           mode: restore
-          scope: compute-server-docker-${{ matrix.cuda == '12.6' && 'cuda12' || 'cuda13' }}
+          scope: compute-server-docker-cuda${{ matrix.cuda }}
           root: ${{ runner.temp }}/compute-buildkit
           key: ${{ github.sha }}
           restore-prefix: '*'
@@ -77,8 +83,8 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/soirihiroka/shrimply
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=local,src=${{ runner.temp }}/compute-buildkit
-          cache-to: type=local,dest=${{ runner.temp }}/compute-buildkit-new,mode=max
+          cache-from: ${{ steps.build-cache.outputs.cache-restored == 'true' && format('type=local,src={0}/compute-buildkit', runner.temp) || format('type=registry,ref={0}:buildcache-cuda{1}', env.SERVER_IMAGE, matrix.cuda) }}
+          cache-to: ${{ steps.build-cache.outputs.cache-hit != 'true' && format('type=local,dest={0}/compute-buildkit-new,mode=max', runner.temp) || '' }}
 
       - name: Verify runtime installation and server startup
         run: |
@@ -108,15 +114,20 @@ jobs:
           git diff --exit-code -- compute-server/pyproject.toml compute-server/uv.lock
 
       - name: Save compute server build layers
+        if: steps.build-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/release-cache
         with:
           mode: save
-          scope: compute-server-docker-${{ matrix.cuda == '12.6' && 'cuda12' || 'cuda13' }}
+          scope: compute-server-docker-cuda${{ matrix.cuda }}
           root: ${{ runner.temp }}/compute-buildkit-new
-          paths: .
+          paths: |
+            blobs
+            index.json
+            oci-layout
           key: ${{ github.sha }}
 
       - name: Publish prerelease
+        if: '!inputs.verify-cache'
         run: |
           timestamped="${SERVER_IMAGE}:${IMAGE_TAG}"
           rolling="${SERVER_IMAGE}:prerelease-cuda${CUDA_VERSION}"

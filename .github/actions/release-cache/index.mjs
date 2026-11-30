@@ -32,6 +32,7 @@ async function request(url, options = {}) {
     },
   });
   if (!response.ok) {
+    if (options.method === 'DELETE' && response.status === 404) return response;
     throw new Error(`${options.method ?? 'GET'} ${new URL(url).pathname} returned HTTP ${response.status}`);
   }
   return response;
@@ -182,12 +183,11 @@ async function restore(assets) {
   mkdirSync(root, { recursive: true });
   await runArchive(['zstd', ['-qdc', archive]], ['tar', ['-xf', '-']]);
   console.log(`Restored ${scope} cache ${snapshot.key} (${statSync(archive).size} bytes)`);
-  return snapshot.key === key;
+  return snapshot.key;
 }
 
 async function save(draft, assets) {
   const entries = snapshots(assets);
-  if (entries.some((entry) => entry.key === key)) return;
 
   const paths = [...new Set(input('paths').split(/\r?\n/).map((path) => path.trim()).filter(Boolean)
     .flatMap((pattern) => globSync(pattern, { cwd: root }))
@@ -224,31 +224,43 @@ async function save(draft, assets) {
   console.log(`Saved ${scope} cache ${key} (${size} bytes)`);
 
   for (const older of entries.slice(1)) {
-    const parts = older.parts ? await archiveParts(older, assets) : [];
-    await removeAsset(older.asset);
-    for (const part of parts) await removeAsset(part);
+    try {
+      const parts = older.parts ? await archiveParts(older, assets) : [];
+      await removeAsset(older.asset);
+      for (const part of parts) await removeAsset(part);
+    } catch (error) {
+      console.log(`::warning::Could not prune ${older.asset.name}: ${error.message}`);
+    }
   }
 }
 
 async function main() {
   const phase = env.STATE_cachePhase;
-  if (env.GITHUB_EVENT_NAME?.startsWith('pull_request') || phase === 'skip') return;
-  if (!/^[A-Za-z0-9-]+$/.test(scope) || !key || !['cache', 'restore', 'save'].includes(mode)) {
+  if (phase === 'skip') return;
+  if (!/^[A-Za-z0-9.-]+$/.test(scope) || !key || !['cache', 'restore', 'save'].includes(mode)) {
     throw new Error('Invalid release cache scope, key, or mode');
   }
   const saving = phase === 'save' || mode === 'save';
+  const reportRestore = (restored) => {
+    appendFileSync(env.GITHUB_OUTPUT, `cache-hit=${restored === key}\ncache-restored=${Boolean(restored)}\ncache-primary-key=${key}\n`);
+  };
+  if (env.GITHUB_EVENT_NAME?.startsWith('pull_request')) {
+    if (!saving) reportRestore(false);
+    appendFileSync(env.GITHUB_STATE, 'cachePhase=skip\n');
+    return;
+  }
   scratch = mkdtempSync(join(env.RUNNER_TEMP, 'release-cache-'));
-  let hit = false;
+  let restored = false;
   try {
     const draft = await getDraft(saving);
     const assets = draft ? await listAssets(draft) : [];
     if (saving) await save(draft, assets);
-    else if (draft) hit = await restore(assets);
+    else if (draft) restored = await restore(assets);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-  if (!saving) appendFileSync(env.GITHUB_OUTPUT, `cache-hit=${hit}\ncache-primary-key=${key}\n`);
-  if (!phase) appendFileSync(env.GITHUB_STATE, `cachePhase=${!saving && !hit && mode === 'cache' ? 'save' : 'skip'}\n`);
+  if (!saving) reportRestore(restored);
+  if (!phase) appendFileSync(env.GITHUB_STATE, `cachePhase=${!saving && restored !== key && mode === 'cache' ? 'save' : 'skip'}\n`);
 }
 
 try {
