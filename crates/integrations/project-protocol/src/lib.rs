@@ -1,6 +1,5 @@
 pub mod grpc;
 pub mod live;
-pub mod rtc;
 pub use live::{
     LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind, MAX_LIVE_FRAME_BYTES,
     MeshHostDevices,
@@ -20,7 +19,7 @@ use uuid::Uuid;
 
 pub const UPLOAD_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 pub const LEGACY_CHECKPOINT_FIELD: &str = "$shrimp";
-pub const SERVER_PROTOCOL: u32 = 5;
+pub const SERVER_PROTOCOL: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerVersion {

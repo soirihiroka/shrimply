@@ -5,11 +5,12 @@ edition = "2024"
 
 [dependencies]
 base64.workspace = true
-futures-util = { workspace = true, features = ["sink"] }
+futures-util.workspace = true
 http.workspace = true
-hyper-util.workspace = true
-reqwest = { workspace = true, features = ["default", "json"] }
+reqwest = { workspace = true, features = ["default", "blocking", "json"] }
 rusqlite.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json.workspace = true
 shrimply-editing-api.workspace = true
@@ -24,6 +25,5 @@ tracing.workspace = true
 shrimply-resource-pipeline.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "time", "sync"] }
-tonic.workspace = true
-tower.workspace = true
+tonic = { workspace = true, features = ["tls-aws-lc"] }
 uuid = { workspace = true, features = ["serde", "v4"] }

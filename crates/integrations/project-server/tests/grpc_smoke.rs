@@ -1,16 +1,14 @@
 //! Run against the disposable project-server container in hosted CI.
-use std::{env, io, time::Duration};
+use std::{env, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt, stream};
-use hyper_util::rt::TokioIo;
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use shrimply_project_protocol::{
-    LiveSessionSummary, LiveStreamKind, ProjectVersion, SERVER_PROTOCOL, ServerVersion,
-    SyncResponse, UPLOAD_CHUNK_BYTES,
+    LiveSessionSummary, LiveStreamKind, ProjectVersion, ServerVersion, SyncResponse,
+    UPLOAD_CHUNK_BYTES,
     grpc::{MAX_RPC_BYTES, REVISION_METADATA, TRANSFER_CHUNK_BYTES},
-    rtc::{LiveIo, Rtc, SIGNAL_PATH},
 };
 use shrimply_resource_pipeline::fingerprint;
 use shrimply_rpc::{decode, encode, project as rpc};
@@ -31,48 +29,13 @@ fn authorized<T>(token: &str, message: T) -> Request<T> {
 }
 
 async fn channel(endpoint: &str) -> Channel {
-    let signal = format!("{}{}", endpoint.trim_end_matches('/'), SIGNAL_PATH);
-    Endpoint::from_static("http://localhost")
-        .connect_timeout(Duration::from_secs(15))
-        .connect_with_connector(tower::service_fn(move |_: http::Uri| {
-            let url = signal.clone();
-            async move {
-                Rtc::client()
-                    .connect_rpc(async move |offer| {
-                        reqwest::Client::new()
-                            .post(url)
-                            .body(offer)
-                            .send()
-                            .await
-                            .and_then(reqwest::Response::error_for_status)
-                            .map_err(io::Error::other)?
-                            .text()
-                            .await
-                            .map_err(io::Error::other)
-                    })
-                    .await
-                    .map(TokioIo::new)
-            }
-        }))
+    Endpoint::from_shared(endpoint.to_owned())
+        .unwrap()
+        .connect_timeout(Duration::from_secs(5))
+        .http2_adaptive_window(true)
+        .connect()
         .await
         .unwrap()
-}
-
-async fn live_peer(client: &mut Client, token: &str, live: rpc::LiveId) -> LiveIo {
-    let peer = Rtc::client().peer().await.unwrap();
-    let answer = client
-        .connect_live(authorized(
-            token,
-            rpc::LiveOffer {
-                live: Some(live),
-                sdp: peer.offer().await.unwrap(),
-            },
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    peer.accept(answer.sdp).await.unwrap();
-    peer.open().await.unwrap().into_live()
 }
 
 async fn sign_in(channel: Channel, password: &str) -> Result<String, tonic::Status> {
@@ -189,7 +152,7 @@ async fn exercise() {
     assert!(seen.participants.contains(&presence[0]));
     assert!(seen.version.is_none());
     let version: ServerVersion = seen.server_version.unwrap();
-    assert_eq!(version.protocol, SERVER_PROTOCOL);
+    assert_eq!(version.protocol, 4);
 
     let data: Vec<u8> = (0..UPLOAD_CHUNK_BYTES + TRANSFER_CHUNK_BYTES + 27)
         .map(|index| (index % 251) as u8)
@@ -368,6 +331,8 @@ async fn exercise() {
 }
 
 async fn live(alice: &mut Client, a: &str, bob: &mut Client, b: &str, project: &str) {
+    use rpc::live_upload::Packet;
+
     let item_id = Uuid::new_v4();
     let summary = LiveSessionSummary {
         item_id,
@@ -399,43 +364,34 @@ async fn live(alice: &mut Client, a: &str, bob: &mut Client, b: &str, project: &
         .unwrap()
         .into_inner();
     assert!(!control.message().await.unwrap().unwrap().streaming_needed);
-    let mut viewer = live_peer(
-        bob,
-        b,
-        rpc::LiveId {
-            publisher: String::new(),
-            ..id.clone()
-        },
-    )
-    .await;
+    let mut viewer = bob
+        .subscribe_live(authorized(b, id.clone()))
+        .await
+        .unwrap()
+        .into_inner();
     let demand = control.message().await.unwrap().unwrap();
     assert!(demand.streaming_needed);
-    let frame = |sequence, keyframe, data| rpc::LiveFrame {
-        sequence,
-        keyframe,
-        data,
-        ..Default::default()
+    let frame = |sequence, keyframe| rpc::LiveUpload {
+        packet: Some(Packet::Frame(rpc::LiveFrame {
+            sequence,
+            keyframe,
+            data: Bytes::from_static(b"encoded"),
+            ..Default::default()
+        })),
     };
-    for (sequence, size) in [
-        (2, 64 * 1024),
-        (1, shrimply_project_protocol::MAX_LIVE_FRAME_BYTES),
-    ] {
-        let mut publisher = live_peer(alice, a, id.clone()).await;
-        let keyframe = frame(sequence, true, Bytes::from(vec![7; size]));
-        publisher
-            .send(frame(0, false, Bytes::from_static(b"encoded")))
-            .await
-            .unwrap();
-        publisher.send(keyframe.clone()).await.unwrap();
-        assert_eq!(
-            viewer
-                .next()
-                .await
-                .expect("viewer closed before relaying the frame")
-                .unwrap(),
-            keyframe
-        );
-        publisher.close().await.unwrap();
+    for sequence in [2, 1] {
+        let packets = stream::iter([
+            rpc::LiveUpload {
+                packet: Some(Packet::Start(id.clone())),
+            },
+            frame(0, false),
+            frame(sequence, true),
+        ]);
+        alice.publish_live(authorized(a, packets)).await.unwrap();
+        let got = viewer.message().await.unwrap().unwrap();
+        assert!(got.keyframe);
+        assert_eq!(got.sequence, sequence);
+        assert_eq!(got.data, Bytes::from_static(b"encoded"));
     }
     let replacement = rpc::LiveId {
         publisher: Uuid::new_v4().to_string(),
@@ -460,7 +416,7 @@ async fn live(alice: &mut Client, a: &str, bob: &mut Client, b: &str, project: &
             Ok(None) => panic!("replaced publisher received no terminal status"),
         }
     }
-    assert!(viewer.next().await.is_none());
+    assert!(viewer.message().await.unwrap().is_none());
     alice.close_live(authorized(a, id)).await.unwrap();
     assert!(
         bob.watch_live_control(authorized(b, replacement.clone()))

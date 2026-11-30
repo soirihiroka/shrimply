@@ -4,13 +4,8 @@ version.workspace = true
 edition = "2024"
 
 [dependencies]
-bytes.workspace = true
-prost.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
 shrimply-rpc.workspace = true
 shrimply-project-types.workspace = true
 shrimply-resource-pipeline.workspace = true
 uuid = { workspace = true, features = ["serde"] }
-tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
-tokio-util = { workspace = true, features = ["codec"] }
-webrtc.workspace = true
