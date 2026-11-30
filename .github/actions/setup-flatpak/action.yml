@@ -194,10 +194,28 @@ runs:
           ccache/cargo-home/git/db
         key: ${{ steps.cache-keys.outputs.sources }}
 
+    - name: Restore compiled Flatpak application
+      id: target
+      uses: ./.github/actions/release-cache
+      with:
+        mode: restore
+        scope: flatpak-cargo-target
+        root: ${{ env.FLATPAK_STATE_DIR }}
+        key: ${{ steps.cache-keys.outputs.target }}
+        restore-prefix: ${{ steps.cache-keys.outputs.target-prefix }}
+
+    - name: Require compiled application cache
+      if: inputs.require-cache == 'true'
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.target.outputs.cache-hit }}
+      run: test "$CACHE_HIT" = true
+
     - name: Create Flatpak source archive
       shell: bash
       env:
         SHRIMPLY_CARGO_OFFLINE: 'true'
+        SHRIMPLY_CARGO_TARGET_HIT: ${{ steps.target.outputs.cache-hit }}
         SHRIMPLY_CARGO_VERBOSE: ${{ inputs.require-cache }}
         SHRIMPLY_DEV_BUILD: '1'
       run: |
@@ -235,20 +253,3 @@ runs:
           downloads
           git
         key: ${{ steps.cache-keys.outputs.native }}
-
-    - name: Restore compiled Flatpak application
-      id: target
-      uses: ./.github/actions/release-cache
-      with:
-        mode: restore
-        scope: flatpak-cargo-target
-        root: ${{ env.FLATPAK_STATE_DIR }}
-        key: ${{ steps.cache-keys.outputs.target }}
-        restore-prefix: ${{ steps.cache-keys.outputs.target-prefix }}
-
-    - name: Require compiled application cache
-      if: inputs.require-cache == 'true'
-      shell: bash
-      env:
-        CACHE_HIT: ${{ steps.target.outputs.cache-hit }}
-      run: test "$CACHE_HIT" = true

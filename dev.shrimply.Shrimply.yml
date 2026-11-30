@@ -170,6 +170,7 @@ modules:
         SHRIMPLY_DEV_BUILD: '@SHRIMPLY_DEV_BUILD@'
         SHRIMPLY_BUILD_GIT_HASH: '@SHRIMPLY_GIT_HASH@'
         SHRIMPLY_BUILD_SOURCE_TIME: '@SHRIMPLY_SOURCE_TIME@'
+        SHRIMPLY_SOURCE_MTIME: '@SHRIMPLY_SOURCE_MTIME@'
         SHRIMPLY_FFMPEG_PREFIX: /app
         # Link the bundled FFmpeg before the SDK's incompatible version.
         RUSTFLAGS: "-L native=/app/lib -C link-arg=-fuse-ld=lld"
@@ -187,7 +188,10 @@ modules:
       - |
         set -e
         lockfile=$(sha256sum Cargo.lock)
-        make install PREFIX=/app
+        # Exact snapshots use the revision mtime. Other builds refresh Cargo's path watches.
+        find . -exec touch -h -d "@$SHRIMPLY_SOURCE_MTIME" {} +
+        # Keep dependency builds on a fixed, ZIP-compatible epoch (1980-01-01 UTC).
+        SOURCE_DATE_EPOCH=315532800 make install PREFIX=/app
         printf '%s\n' "$lockfile" | sha256sum --check --status
         install -m644 assets/dev.shrimply.Shrimply.desktop /app/share/applications/dev.shrimply.Shrimply.desktop
       # Compile Python extensions against the SDK, never on the user's machine.
