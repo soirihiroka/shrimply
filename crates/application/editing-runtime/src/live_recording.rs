@@ -715,11 +715,12 @@ impl LiveRecordingCoordinator {
                 }
             }
             // Only the owning device can authorize screen capture.
-            if key.is_screen && !self.screen_pick_pending.remove(&item_id) && !recording_target {
-                return;
-            }
+            let can_capture_screen =
+                !key.is_screen || self.screen_pick_pending.remove(&item_id) || recording_target;
+            #[cfg(not(any(target_os = "linux", windows, target_os = "android")))]
+            let _ = can_capture_screen;
             #[cfg(any(target_os = "linux", windows, target_os = "android"))]
-            {
+            if can_capture_screen {
                 #[cfg(any(target_os = "linux", windows))]
                 let started = if key.is_screen {
                     LiveVideoSession::start_screen(config)
