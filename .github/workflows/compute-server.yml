@@ -76,9 +76,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/soirihiroka/shrimply
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: |
-            type=registry,ref=${{ env.SERVER_IMAGE }}:buildcache-cuda${{ matrix.cuda }}
-            type=registry,ref=ghcr.io/soirihiroka/shrimply-server:buildcache-cuda${{ matrix.cuda }}
+          cache-from: type=registry,ref=${{ env.SERVER_IMAGE }}:buildcache-cuda${{ matrix.cuda }}
           cache-to: type=registry,ref=${{ env.SERVER_IMAGE }}:buildcache-cuda${{ matrix.cuda }},mode=max
 
       - name: Verify runtime installation and server startup
