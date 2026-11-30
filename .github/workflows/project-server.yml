@@ -25,6 +25,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 env:
   SERVER_IMAGE: ghcr.io/soirihiroka/shrimply-project
 
@@ -100,13 +104,7 @@ jobs:
 
       - name: Update the rolling Dev image
         if: github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          latest="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
-          if [[ "$GITHUB_SHA" == "$latest" ]]; then
-            docker push "$SERVER_IMAGE:dev"
-          fi
+        run: docker push "$SERVER_IMAGE:dev"
 
       - uses: actions/upload-artifact@v6
         with:

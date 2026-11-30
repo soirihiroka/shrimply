@@ -20,6 +20,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: server-prerelease-${{ inputs.verify-cache && 'cache-check' || 'publish' }}
   cancel-in-progress: true
@@ -112,12 +116,7 @@ jobs:
         if: '!inputs.verify-cache'
         env:
           DEV_ALIASES: ${{ matrix.aliases }}
-          GH_TOKEN: ${{ github.token }}
         run: |
-          latest="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
-          if [[ "$GITHUB_SHA" != "$latest" ]]; then
-            exit 0
-          fi
           timestamped="$SERVER_IMAGE:$IMAGE_TAG"
           docker push "$timestamped"
           read -ra aliases <<< "$DEV_ALIASES"
