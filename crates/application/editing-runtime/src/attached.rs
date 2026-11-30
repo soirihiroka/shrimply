@@ -387,8 +387,8 @@ impl Editor {
         std::thread::spawn(move || {
             while let Ok(update) = requests.recv_blocking() {
                 let started = Instant::now();
-                let result =
-                    request(&target, BridgeCommand::SessionUpdates(update)).and_then(|value| {
+                let result = request(&target, BridgeCommand::SessionUpdates(Box::new(update)))
+                    .and_then(|value| {
                         serde_json::from_value(value).map_err(|error| error.to_string())
                     });
                 if responses.send_blocking((started, result)).is_err() {

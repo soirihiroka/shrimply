@@ -209,7 +209,7 @@ pub enum BridgeCommand {
     ReloadCheckpoint,
     Execute(ApiCall),
     ApplyChanges(ApplyChanges),
-    SessionUpdates(SessionUpdates),
+    SessionUpdates(Box<SessionUpdates>),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
