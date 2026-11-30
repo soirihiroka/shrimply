@@ -43,7 +43,7 @@ jobs:
 
       - uses: ./.github/actions/cache-cargo
         with:
-          scope: ebi-zed
+          scope: zed-ext
 
       - name: Install Rust toolchain and WebAssembly target
         run: |

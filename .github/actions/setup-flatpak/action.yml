@@ -154,7 +154,7 @@ runs:
       uses: ./.github/actions/release-cache
       with:
         mode: restore
-        scope: native
+        scope: flatpak-dep
         root: ${{ env.FLATPAK_STATE_DIR }}
         key: ${{ steps.cache-keys.outputs.native }}
 
@@ -163,7 +163,7 @@ runs:
       uses: ./.github/actions/release-cache
       with:
         mode: restore
-        scope: sources
+        scope: flatpak-cargo-sources
         root: ${{ env.FLATPAK_STATE_DIR }}
         key: ${{ steps.cache-keys.outputs.sources }}
         restore-prefix: '*'
@@ -186,7 +186,7 @@ runs:
       uses: ./.github/actions/release-cache
       with:
         mode: save
-        scope: sources
+        scope: flatpak-cargo-sources
         root: ${{ env.FLATPAK_STATE_DIR }}
         paths: |
           ccache/cargo-home/registry/cache
@@ -226,7 +226,7 @@ runs:
       uses: ./.github/actions/release-cache
       with:
         mode: save
-        scope: native
+        scope: flatpak-dep
         root: ${{ env.FLATPAK_STATE_DIR }}
         paths: |
           cache
@@ -240,7 +240,7 @@ runs:
       uses: ./.github/actions/release-cache
       with:
         mode: restore
-        scope: target
+        scope: flatpak-cargo-target
         root: ${{ env.FLATPAK_STATE_DIR }}
         key: ${{ steps.cache-keys.outputs.target }}
         restore-prefix: ${{ steps.cache-keys.outputs.target-prefix }}

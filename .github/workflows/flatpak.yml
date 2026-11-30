@@ -116,7 +116,7 @@ jobs:
         uses: ./.github/actions/release-cache
         with:
           mode: save
-          scope: target
+          scope: flatpak-cargo-target
           root: ${{ env.FLATPAK_STATE_DIR }}
           paths: ccache/cargo-target
           key: ${{ steps.setup.outputs.target-key }}

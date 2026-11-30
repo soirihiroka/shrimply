@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
   appendFileSync, createReadStream, createWriteStream, globSync, mkdirSync,
   mkdtempSync, readFileSync, rmSync, statSync, writeFileSync,
@@ -11,6 +11,11 @@ import { pipeline } from 'node:stream/promises';
 const env = process.env;
 const input = (name) => (env['INPUT_' + name.toUpperCase()] ?? '').trim();
 const scope = input('scope');
+const seedScope = {
+  'flatpak-dep': 'native',
+  'flatpak-cargo-sources': 'sources',
+  'flatpak-cargo-target': 'target',
+}[scope];
 const key = input('key');
 const prefix = input('restore-prefix');
 const mode = input('mode');
@@ -88,12 +93,12 @@ async function listAssets(draft) {
 function snapshots(assets) {
   const entries = [];
   for (const asset of assets) {
-    if (asset.name.startsWith(`${scope}--`) && /\.(?:tar\.zst|json)$/.test(asset.name)) {
+    const namespaced = asset.name.startsWith(`${scope}--`) ||
+      (seedScope && asset.name.startsWith(`${seedScope}--`));
+    if (namespaced && /\.(?:tar\.zst|json)$/.test(asset.name)) {
       entries.push({ asset, key: asset.label, parts: asset.name.endsWith('.json') });
-    } else if (['native', 'sources', 'target'].includes(scope) &&
-        asset.name.startsWith(`${scope}-`) && asset.name.endsWith('.tar.zst')) {
-      // Reuse the initial Flatpak snapshots, which put the full key in the filename.
-      entries.push({ asset, key: asset.name.slice(scope.length + 1, -8), parts: false });
+    } else if (seedScope && asset.name.startsWith(`${seedScope}-`) && asset.name.endsWith('.tar.zst')) {
+      entries.push({ asset, key: asset.name.slice(seedScope.length + 1, -8), parts: false });
     }
   }
   return entries.sort((left, right) => right.asset.id - left.asset.id);
@@ -201,7 +206,8 @@ async function save(draft, assets) {
   const archive = join(scratch, 'cache.tar.zst');
   await runArchive(['tar', ['-cf', '-', '--', ...paths]], ['zstd', ['-qT0', '-o', archive, '-']]);
   const size = statSync(archive).size;
-  const stem = `${scope}--${randomUUID()}`;
+  const digest = createHash('sha256').update(key).digest('hex').slice(0, 24);
+  const stem = `${scope}--${digest}-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`;
   const uploaded = [];
   try {
     if (size < 2 * 1024 * 1024 * 1024) {
