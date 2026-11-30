@@ -25,10 +25,6 @@ on:
 permissions:
   contents: read
 
-defaults:
-  run:
-    shell: bash
-
 env:
   SERVER_IMAGE: ghcr.io/soirihiroka/shrimply-project
 
@@ -100,6 +96,7 @@ jobs:
           MAKE
 
       - name: Export Dev image
+        shell: bash
         run: docker save "$SERVER_IMAGE:dev" | gzip > shrimply-project-server.tar.gz
 
       - name: Update the rolling Dev image

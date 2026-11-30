@@ -20,10 +20,6 @@ on:
 permissions:
   contents: read
 
-defaults:
-  run:
-    shell: bash
-
 concurrency:
   group: server-prerelease-${{ inputs.verify-cache && 'cache-check' || 'publish' }}
   cancel-in-progress: true
@@ -126,8 +122,9 @@ jobs:
             args+=(--tag "$SERVER_IMAGE:$tag")
           done
           docker buildx imagetools create --prefer-index=false "${args[@]}" "$timestamped"
-          digest="$(docker buildx imagetools inspect --raw "$timestamped" | sha256sum)"
+          digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$timestamped")"
+          test -n "$digest"
           for tag in "${tags[@]}"; do
-            test "$(docker buildx imagetools inspect --raw "$SERVER_IMAGE:$tag" | sha256sum)" = "$digest"
+            test "$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$SERVER_IMAGE:$tag")" = "$digest"
             echo "Published $SERVER_IMAGE:$tag" >> "$GITHUB_STEP_SUMMARY"
           done
