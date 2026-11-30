@@ -9,6 +9,7 @@ use skia_safe::{
 pub mod audio_meter;
 pub mod button;
 pub mod canvas;
+pub mod code_editor;
 pub mod cursor;
 pub mod font_grid;
 pub mod icon;

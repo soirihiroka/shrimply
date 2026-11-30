@@ -35,20 +35,13 @@ impl OpenDocument {
         })
     }
     fn parse_syntax(&self) -> sanim_lang::parser::Recovery {
-        let (recovery, highlights) = sanim_lang::parser::parse_highlighted(
-            "editor",
-            &self.document.text,
-            sanim_lang::Limits::default().max_parse_steps,
-        );
+        let (recovery, highlights) = sanim_lang::editing::parse_source(&self.document.text);
         *self.syntax.borrow_mut() = Some(Syntax {
             version: self.document.version,
             markup: recovery.markup.clone(),
             type_references: recovery.type_references.clone(),
             declarations: recovery.declarations.clone(),
-            highlights: sanim_lang::core::code::normalize_highlights(
-                &highlights,
-                &self.document.text,
-            ),
+            highlights,
         });
         recovery
     }

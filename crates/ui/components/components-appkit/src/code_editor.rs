@@ -1,0 +1,372 @@
+use objc2::{
+    AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, Sel},
+    sel,
+};
+use objc2_app_kit::{
+    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSEvent,
+    NSEventModifierFlags, NSPasteboard, NSPasteboardTypeString, NSTextInputClient, NSView,
+};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSObjectProtocol,
+    NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString,
+};
+use shrimply_components_skia::code_editor::{Command, Editor};
+use shrimply_surface_metal_skia::Renderer;
+use std::{cell::RefCell, ops::Range};
+
+pub struct Ivars {
+    editor: RefCell<Editor>,
+    renderer: RefCell<Option<Renderer>>,
+    edited: Box<dyn Fn(String)>,
+    committed: Box<dyn Fn()>,
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Ivars]
+    pub struct CodeEditorView;
+
+    unsafe impl NSObjectProtocol for CodeEditorView {}
+
+    impl CodeEditorView {
+        #[unsafe(method(isFlipped))]
+        fn flipped(&self) -> bool { true }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_focus(&self) -> bool { true }
+
+        #[unsafe(method(becomeFirstResponder))]
+        fn focus(&self) -> bool {
+            self.ivars().editor.borrow_mut().focus(true);
+            self.render();
+            true
+        }
+
+        #[unsafe(method(resignFirstResponder))]
+        fn blur(&self) -> bool {
+            self.update(|editor| editor.focus(false));
+            (self.ivars().committed)();
+            true
+        }
+
+        #[unsafe(method(layout))]
+        fn layout(&self) {
+            unsafe { let _: () = msg_send![super(self), layout]; }
+            self.render();
+        }
+
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn moved(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidMoveToWindow]; }
+            self.render();
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidChangeEffectiveAppearance]; }
+            self.render();
+        }
+
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn scale(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidChangeBackingProperties]; }
+            self.render();
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            if let Some(window) = self.window() { window.makeFirstResponder(Some(self)); }
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            self.update(|editor| editor.pointer(point.x as f32, point.y as f32,
+                event.modifierFlags().contains(NSEventModifierFlags::Shift)));
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn drag(&self, event: &NSEvent) {
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            self.update(|editor| editor.pointer(point.x as f32, point.y as f32, true));
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll(&self, event: &NSEvent) {
+            let mut scrolled = false;
+            self.update(|editor| scrolled = editor.scroll(-event.scrollingDeltaY() as f32));
+            if !scrolled {
+                unsafe { let _: () = msg_send![super(self), scrollWheel: event]; }
+            }
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key(&self, event: &NSEvent) {
+            let modifiers = event.modifierFlags();
+            let character = event.charactersIgnoringModifiers().map(|text| text.to_string());
+            if modifiers.contains(NSEventModifierFlags::Command) {
+                let command = match character.as_deref() {
+                    Some("a") => Some(Command::SelectAll),
+                    Some("z") if modifiers.contains(NSEventModifierFlags::Shift) => Some(Command::Redo),
+                    Some("z") => Some(Command::Undo),
+                    Some("/") => Some(Command::ToggleComment),
+                    Some("c") => { self.copy(false); return; }
+                    Some("x") => { self.copy(true); return; }
+                    Some("v") => { self.paste(); return; }
+                    _ => None,
+                };
+                if let Some(command) = command {
+                    self.update(|editor| { editor.command(command, false, false); });
+                    return;
+                }
+            }
+            if character.as_deref() == Some(" ") && modifiers.contains(NSEventModifierFlags::Control) {
+                self.update(|editor| { editor.command(Command::Complete, false, false); });
+                return;
+            }
+            self.interpretKeyEvents(&NSArray::from_slice(&[event]));
+        }
+
+        #[unsafe(method(copy:))]
+        fn copy_action(&self, _: Option<&AnyObject>) { self.copy(false); }
+
+        #[unsafe(method(cut:))]
+        fn cut_action(&self, _: Option<&AnyObject>) { self.copy(true); }
+
+        #[unsafe(method(paste:))]
+        fn paste_action(&self, _: Option<&AnyObject>) { self.paste(); }
+    }
+
+    unsafe impl NSTextInputClient for CodeEditorView {
+        #[unsafe(method(insertText:replacementRange:))]
+        #[allow(non_snake_case)]
+        unsafe fn insertText_replacementRange(&self, text: &AnyObject, range: NSRange) {
+            if let Some(text) = input_text(text) {
+                self.update(|editor| {
+                    if let Some(range) = replacement(range) {
+                        editor.replace_utf16(Some(range), &text);
+                    } else {
+                        editor.type_text(&text);
+                    }
+                });
+            }
+        }
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        #[allow(non_snake_case)]
+        unsafe fn setMarkedText_selectedRange_replacementRange(
+            &self, text: &AnyObject, selected: NSRange, range: NSRange,
+        ) {
+            if let Some(text) = input_text(text) {
+                self.update(|editor| editor.compose_utf16(
+                    replacement(range), &text, selected.location..selected.location.saturating_add(selected.length)
+                ));
+            }
+        }
+
+        #[unsafe(method(unmarkText))]
+        #[allow(non_snake_case)]
+        fn unmarkText(&self) { self.update(Editor::commit_composition); }
+
+        #[unsafe(method(hasMarkedText))]
+        #[allow(non_snake_case)]
+        fn hasMarkedText(&self) -> bool {
+            self.ivars().editor.borrow().composition_utf16().is_some()
+        }
+
+        #[unsafe(method(selectedRange))]
+        #[allow(non_snake_case)]
+        fn selectedRange(&self) -> NSRange { ns_range(self.ivars().editor.borrow().selection_utf16()) }
+
+        #[unsafe(method(markedRange))]
+        #[allow(non_snake_case)]
+        fn markedRange(&self) -> NSRange {
+            self.ivars().editor.borrow().composition_utf16().map_or(NSRange::new(isize::MAX as usize, 0), ns_range)
+        }
+
+        #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
+        #[allow(non_snake_case)]
+        unsafe fn attributedSubstringForProposedRange_actualRange(
+            &self, range: NSRange, actual: NSRangePointer,
+        ) -> Option<Retained<NSAttributedString>> {
+            let editor = self.ivars().editor.borrow();
+            let source = NSString::from_str(editor.source());
+            let start = range.location.min(source.length());
+            let end = range.location.saturating_add(range.length).min(source.length());
+            if start < end {
+                let actual_range = NSRange::new(start, end - start);
+                if !actual.is_null() { unsafe { *actual = actual_range; } }
+                let value = source.substringWithRange(actual_range);
+                Some(NSAttributedString::initWithString(NSAttributedString::alloc(), &value))
+            } else {
+                None
+            }
+        }
+
+        #[unsafe(method_id(validAttributesForMarkedText))]
+        #[allow(non_snake_case)]
+        fn validAttributesForMarkedText(&self) -> Retained<NSArray<NSAttributedStringKey>> {
+            NSArray::new()
+        }
+
+        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
+        #[allow(non_snake_case)]
+        unsafe fn firstRectForCharacterRange_actualRange(
+            &self, range: NSRange, actual: NSRangePointer,
+        ) -> NSRect {
+            if !actual.is_null() { unsafe { *actual = range; } }
+            let caret = self.ivars().editor.borrow_mut().caret_rect();
+            let rect = NSRect::new(NSPoint::new(caret.left.into(), caret.top.into()),
+                NSSize::new(caret.width().into(), caret.height().into()));
+            let rect = self.convertRect_toView(rect, None);
+            self.window().map_or(rect, |window| window.convertRectToScreen(rect))
+        }
+
+        #[unsafe(method(characterIndexForPoint:))]
+        #[allow(non_snake_case)]
+        fn characterIndexForPoint(&self, point: NSPoint) -> usize {
+            let point = self.window().map_or(point, |window| window.convertPointFromScreen(point));
+            let point = self.convertPoint_fromView(point, None);
+            self.ivars().editor.borrow_mut().offset_at_utf16(point.x as f32, point.y as f32)
+        }
+
+        #[unsafe(method(doCommandBySelector:))]
+        #[allow(non_snake_case)]
+        unsafe fn doCommandBySelector(&self, command: Sel) {
+            let (action, extend, word) = match command {
+                c if c == sel!(moveLeft:) => (Command::Left, false, false),
+                c if c == sel!(moveRight:) => (Command::Right, false, false),
+                c if c == sel!(moveUp:) => (Command::Up, false, false),
+                c if c == sel!(moveDown:) => (Command::Down, false, false),
+                c if c == sel!(moveLeftAndModifySelection:) => (Command::Left, true, false),
+                c if c == sel!(moveRightAndModifySelection:) => (Command::Right, true, false),
+                c if c == sel!(moveUpAndModifySelection:) => (Command::Up, true, false),
+                c if c == sel!(moveDownAndModifySelection:) => (Command::Down, true, false),
+                c if c == sel!(moveWordLeft:) => (Command::Left, false, true),
+                c if c == sel!(moveWordRight:) => (Command::Right, false, true),
+                c if c == sel!(moveToBeginningOfLine:) => (Command::Home, false, false),
+                c if c == sel!(moveToEndOfLine:) => (Command::End, false, false),
+                c if c == sel!(insertNewline:) => (Command::Newline, false, false),
+                c if c == sel!(insertTab:) => (Command::Tab, false, false),
+                c if c == sel!(deleteBackward:) => (Command::Backspace, false, false),
+                c if c == sel!(deleteForward:) => (Command::Delete, false, false),
+                c if c == sel!(deleteWordBackward:) => (Command::Backspace, false, true),
+                c if c == sel!(complete:) => (Command::Complete, false, false),
+                c if c == sel!(cancelOperation:) => (Command::Dismiss, false, false),
+                _ => return,
+            };
+            self.update(|editor| { editor.command(action, extend, word); });
+        }
+    }
+);
+
+fn replacement(range: NSRange) -> Option<Range<usize>> {
+    (range.location < isize::MAX as usize)
+        .then(|| range.location..range.location.saturating_add(range.length))
+}
+
+fn ns_range(range: Range<usize>) -> NSRange {
+    NSRange::new(range.start, range.len())
+}
+
+fn input_text(text: &AnyObject) -> Option<String> {
+    if let Some(text) = text.downcast_ref::<NSString>() {
+        Some(text.to_string())
+    } else {
+        text.downcast_ref::<NSAttributedString>()
+            .map(|text| text.string().to_string())
+    }
+}
+
+impl CodeEditorView {
+    pub fn new(
+        source: &str,
+        names: Vec<String>,
+        height: f64,
+        edited: impl Fn(String) + 'static,
+        committed: impl Fn() + 'static,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
+        let view = Self::alloc(mtm).set_ivars(Ivars {
+            editor: RefCell::new(Editor::new(source.into(), names)),
+            renderer: RefCell::new(None),
+            edited: Box::new(edited),
+            committed: Box::new(committed),
+        });
+        let view: Retained<Self> = unsafe {
+            msg_send![super(view), initWithFrame: NSRect::new(NSPoint::ZERO, NSSize::new(240.0, height))]
+        };
+        view.heightAnchor()
+            .constraintEqualToConstant(height)
+            .setActive(true);
+        view
+    }
+
+    fn copy(&self, cut: bool) {
+        let selected = self.ivars().editor.borrow().selected_text().to_owned();
+        if selected.is_empty() {
+            return;
+        }
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        unsafe {
+            pasteboard.setString_forType(&NSString::from_str(&selected), NSPasteboardTypeString);
+        }
+        if cut {
+            self.update(|editor| editor.insert(""));
+        }
+    }
+
+    fn paste(&self) {
+        if let Some(text) =
+            unsafe { NSPasteboard::generalPasteboard().stringForType(NSPasteboardTypeString) }
+        {
+            self.update(|editor| editor.insert(&text.to_string()));
+        }
+    }
+
+    fn update(&self, action: impl FnOnce(&mut Editor)) {
+        let mut editor = self.ivars().editor.borrow_mut();
+        action(&mut editor);
+        let source = editor.changed().then(|| editor.source().to_owned());
+        drop(editor);
+        if let Some(source) = source {
+            (self.ivars().edited)(source);
+        }
+        self.render();
+    }
+
+    fn render(&self) {
+        let Some(window) = self.window() else { return };
+        let size = self.bounds().size;
+        if size.width < 1.0 || size.height < 1.0 || self.isHiddenOrHasHiddenAncestor() {
+            return;
+        }
+        let scale = window.backingScaleFactor();
+        let dark = unsafe {
+            self.effectiveAppearance()
+                .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[
+                    NSAppearanceNameAqua,
+                    NSAppearanceNameDarkAqua,
+                ]))
+                .is_some_and(|name| *name == *NSAppearanceNameDarkAqua)
+        };
+        let mut renderer = self.ivars().renderer.borrow_mut();
+        let renderer = renderer.get_or_insert_with(|| {
+            let renderer = Renderer::default();
+            self.setLayer(Some(renderer.layer()));
+            self.setWantsLayer(true);
+            renderer
+        });
+        renderer.layer().setContentsScale(scale);
+        renderer.layer().setDrawableSize(NSSize::new(
+            (size.width * scale).ceil(),
+            (size.height * scale).ceil(),
+        ));
+        renderer.draw("Expression editor", |canvas| {
+            canvas.scale((scale as f32, scale as f32));
+            let mut editor = self.ivars().editor.borrow_mut();
+            editor.viewport(size.width as f32, size.height as f32, dark);
+            editor.draw(canvas);
+        });
+    }
+}

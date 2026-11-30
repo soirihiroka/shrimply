@@ -11,8 +11,6 @@ Item {
     implicitWidth: backend.minimumWidth()
     readonly property int expressionDiagnosticDebounce:
         backend.expressionDiagnosticDebounce()
-    readonly property int expressionCompletionDebounce:
-        backend.expressionCompletionDebounce()
     signal error(string body)
     signal confirmation(string body)
 
@@ -23,11 +21,6 @@ Item {
 
     function expressionDiagnostic(source) {
         return backend.expressionDiagnostic(source)
-    }
-
-    function expressionCompletion(category, item, control, source, cursor, automatic) {
-        return backend.controlExpressionCompletion(
-            category, item, control, source, cursor, automatic)
     }
 
     function iconUrl(name) {
@@ -610,12 +603,8 @@ Item {
                                 return root.expressionDiagnostic(source)
                             }
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
-                            expressionCompletionDebounce: root.expressionCompletionDebounce
-                            expressionCompletionProvider: function(source, cursor, automatic) {
-                                return root.expressionCompletion(controlLoader.categoryIndex,
-                                    controlLoader.itemIndex, controlLoader.index, source, cursor,
-                                    automatic)
-                            }
+                            expressionNames: backend.expressionNames(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphModelRevision: backend.graphRevision
                             readonly property int graphPlayheadRevision:
@@ -912,12 +901,8 @@ Item {
                                 return root.expressionDiagnostic(source)
                             }
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
-                            expressionCompletionDebounce: root.expressionCompletionDebounce
-                            expressionCompletionProvider: function(source, cursor, automatic) {
-                                return root.expressionCompletion(controlLoader.categoryIndex,
-                                    controlLoader.itemIndex, controlLoader.index, source, cursor,
-                                    automatic)
-                            }
+                            expressionNames: backend.expressionNames(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphModelRevision: backend.graphRevision
                             readonly property int graphPlayheadRevision:
@@ -1238,12 +1223,8 @@ Item {
                                 return root.expressionDiagnostic(source)
                             }
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
-                            expressionCompletionDebounce: root.expressionCompletionDebounce
-                            expressionCompletionProvider: function(source, cursor, automatic) {
-                                return root.expressionCompletion(controlLoader.categoryIndex,
-                                    controlLoader.itemIndex, controlLoader.index, source, cursor,
-                                    automatic)
-                            }
+                            expressionNames: backend.expressionNames(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphModelRevision: backend.graphRevision
                             readonly property int graphPlayheadRevision:
@@ -1430,12 +1411,8 @@ Item {
                                 return root.expressionDiagnostic(source)
                             }
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
-                            expressionCompletionDebounce: root.expressionCompletionDebounce
-                            expressionCompletionProvider: function(source, cursor, automatic) {
-                                return root.expressionCompletion(controlLoader.categoryIndex,
-                                    controlLoader.itemIndex, controlLoader.index, source, cursor,
-                                    automatic)
-                            }
+                            expressionNames: backend.expressionNames(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphModelRevision: backend.graphRevision
                             readonly property int graphPlayheadRevision: backend.playheadRevision
@@ -1575,12 +1552,8 @@ Item {
                                 return root.expressionDiagnostic(source)
                             }
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
-                            expressionCompletionDebounce: root.expressionCompletionDebounce
-                            expressionCompletionProvider: function(source, cursor, automatic) {
-                                return root.expressionCompletion(controlLoader.categoryIndex,
-                                    controlLoader.itemIndex, controlLoader.index, source, cursor,
-                                    automatic)
-                            }
+                            expressionNames: backend.expressionNames(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphPlayheadRevision:
                                 backend.playheadRevision
@@ -1745,12 +1718,8 @@ Item {
                                 return root.expressionDiagnostic(source)
                             }
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
-                            expressionCompletionDebounce: root.expressionCompletionDebounce
-                            expressionCompletionProvider: function(source, cursor, automatic) {
-                                return root.expressionCompletion(controlLoader.categoryIndex,
-                                    controlLoader.itemIndex, controlLoader.index, source, cursor,
-                                    automatic)
-                            }
+                            expressionNames: backend.expressionNames(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphModelRevision: backend.graphRevision
                             readonly property int graphPlayheadRevision:
@@ -1933,12 +1902,8 @@ Item {
                                 return root.expressionDiagnostic(source)
                             }
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
-                            expressionCompletionDebounce: root.expressionCompletionDebounce
-                            expressionCompletionProvider: function(source, cursor, automatic) {
-                                return root.expressionCompletion(controlLoader.categoryIndex,
-                                    controlLoader.itemIndex, controlLoader.index, source, cursor,
-                                    automatic)
-                            }
+                            expressionNames: backend.expressionNames(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphModelRevision: backend.graphRevision
                             readonly property int graphPlayheadRevision:
@@ -2404,12 +2369,8 @@ Item {
                                 return root.expressionDiagnostic(source)
                             }
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
-                            expressionCompletionDebounce: root.expressionCompletionDebounce
-                            expressionCompletionProvider: function(source, cursor, automatic) {
-                                return root.expressionCompletion(controlLoader.categoryIndex,
-                                    controlLoader.itemIndex, controlLoader.index, source, cursor,
-                                    automatic)
-                            }
+                            expressionNames: backend.expressionNames(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphModelRevision: backend.graphRevision
                             readonly property int graphPlayheadRevision:

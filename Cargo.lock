@@ -6104,6 +6104,7 @@ dependencies = [
  "shrimply-math-color",
  "shrimply-math-core",
  "shrimply-math-interpolation",
+ "shrimply-surface-metal-skia",
  "skia-safe",
  "uuid",
 ]
@@ -6254,12 +6255,14 @@ dependencies = [
  "async-channel",
  "cached",
  "hashbrown 0.17.1",
+ "sanim-lang",
  "shrimply-components-core",
  "shrimply-cross-ui-theme",
  "shrimply-fonts",
  "shrimply-math-color",
  "shrimply-math-geometry",
  "skia-safe",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -7006,7 +7009,6 @@ dependencies = [
  "shrimply-tts",
  "shrimply-tts-gtk",
  "skia-safe",
- "sourceview5",
  "tracing",
  "uuid",
 ]

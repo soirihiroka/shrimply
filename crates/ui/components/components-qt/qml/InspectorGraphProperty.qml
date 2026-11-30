@@ -21,9 +21,8 @@ InspectorProperty {
     property string expressionOutput: ""
     property string expressionError: ""
     property var expressionDiagnosticProvider: null
-    property var expressionCompletionProvider: null
+    property var expressionNames: []
     property int expressionDiagnosticDebounce: 250
-    property int expressionCompletionDebounce: expressionDiagnosticDebounce
     property var textInterpolationLabels: []
     property var textInterpolationTooltips: []
     property var textInterpolationIndexForOwner: null
@@ -329,9 +328,8 @@ InspectorProperty {
                 output: root.expressionOutput
                 error: root.expressionError
                 diagnosticProvider: root.expressionDiagnosticProvider
-                completionProvider: root.expressionCompletionProvider
+                names: root.expressionNames
                 diagnosticDebounce: root.expressionDiagnosticDebounce
-                completionDebounce: root.expressionCompletionDebounce
                 onEdited: function(value) { root.expressionEdited(value) }
                 onCommitted: function(value) { root.expressionCommitted(value) }
             }

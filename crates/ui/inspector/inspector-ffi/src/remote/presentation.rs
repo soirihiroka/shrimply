@@ -269,6 +269,8 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
             next["op"] = json!("inspector");
             let mut inline = editor(control, next, true);
             inline["height"] = json!(shrimply_inspector_core::expression_editor::EDITOR_HEIGHT);
+            use shrimply_inspector_core::expression_editor::{ExpressionValue, completion_words};
+            inline["names"] = json!(completion_words(ExpressionValue::for_control(control.kind)));
             let mut finish = command("expression_finish");
             finish["op"] = json!("inspector");
             inline["finish"] = finish;

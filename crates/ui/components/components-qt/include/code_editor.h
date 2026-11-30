@@ -1,0 +1,55 @@
+#pragma once
+
+#include <QImage>
+#include <QQuickPaintedItem>
+#include <QStringList>
+#include <memory>
+
+namespace shrimply {
+
+struct CodeEditorState;
+
+class CodeEditorItem : public QQuickPaintedItem {
+    Q_OBJECT
+    Q_PROPERTY(QString source READ source WRITE setSource NOTIFY sourceChanged)
+    Q_PROPERTY(QStringList names READ names WRITE setNames NOTIFY namesChanged)
+    Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged)
+
+public:
+    explicit CodeEditorItem(QQuickItem *parent = nullptr);
+    ~CodeEditorItem() override;
+    QString source() const;
+    Q_INVOKABLE void setSource(const QString &value);
+    QStringList names() const;
+    void setNames(const QStringList &names);
+    bool dark() const;
+    void setDark(bool dark);
+    void paint(QPainter *painter) override;
+
+signals:
+    void sourceChanged();
+    void namesChanged();
+    void darkChanged();
+    void edited(const QString &source);
+    void committed();
+
+protected:
+    void geometryChange(const QRectF &geometry, const QRectF &old) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void inputMethodEvent(QInputMethodEvent *event) override;
+    QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
+    void focusInEvent(QFocusEvent *event) override;
+    void focusOutEvent(QFocusEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+
+private:
+    void refresh();
+    std::unique_ptr<CodeEditorState> state_;
+    QImage image_;
+    QStringList names_;
+    bool dark_ = false;
+};
+
+} // namespace shrimply

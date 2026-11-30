@@ -1416,72 +1416,14 @@ impl qobject::InspectorBackend {
         shrimply_inspector_core::expression_editor::DIAGNOSTIC_DEBOUNCE_MILLISECONDS
     }
 
-    pub fn expression_completion_debounce(&self) -> i32 {
-        shrimply_inspector_core::expression_editor::COMPLETION_DEBOUNCE_MILLISECONDS
-    }
-
-    pub fn control_expression_completion(
-        &self,
-        category: i32,
-        item: i32,
-        control: i32,
-        source: &QString,
-        cursor: i32,
-        automatic: bool,
-    ) -> QStringList {
-        let Some(control) = self.control(category, item, control) else {
-            return QStringList::default();
-        };
-        let value = match control.kind {
-            ControlKind::LayeredBoolean => {
-                shrimply_inspector_core::expression_editor::ExpressionValue::Bool
-            }
-            ControlKind::LayeredSelector => {
-                shrimply_inspector_core::expression_editor::ExpressionValue::Step
-            }
-            ControlKind::LayeredText => {
-                shrimply_inspector_core::expression_editor::ExpressionValue::Text
-            }
-            ControlKind::LayeredDrawing => {
-                shrimply_inspector_core::expression_editor::ExpressionValue::Drawing
-            }
-            ControlKind::LayeredVector2 => {
-                shrimply_inspector_core::expression_editor::ExpressionValue::Vec2
-            }
-            ControlKind::LayeredVector3 => {
-                shrimply_inspector_core::expression_editor::ExpressionValue::Vec3
-            }
-            ControlKind::LayeredColor => {
-                shrimply_inspector_core::expression_editor::ExpressionValue::Color
-            }
-            _ => shrimply_inspector_core::expression_editor::ExpressionValue::Scalar,
-        };
-        let source = source.to_string();
-        let utf16_cursor = usize::try_from(cursor).unwrap_or_default();
-        let cursor = shrimply_inspector_core::expression_editor::utf16_offset_to_char_offset(
-            &source,
-            utf16_cursor,
-        );
-        let completion = if automatic {
-            shrimply_inspector_core::expression_editor::automatic_completion(&source, value, cursor)
-        } else {
-            shrimply_inspector_core::expression_editor::completion(&source, value, cursor)
-        };
-        let Some(completion) = completion else {
-            return QStringList::default();
-        };
-        let start = shrimply_inspector_core::expression_editor::char_offset_to_utf16_offset(
-            &source,
-            completion.start,
-        );
-        let end = shrimply_inspector_core::expression_editor::char_offset_to_utf16_offset(
-            &source,
-            completion.end,
-        );
-        [start.to_string(), end.to_string()]
-            .into_iter()
-            .chain(completion.candidates)
-            .map(QString::from)
-            .collect()
+    pub fn expression_names(&self, category: i32, item: i32, control: i32) -> QStringList {
+        use shrimply_inspector_core::expression_editor::{ExpressionValue, completion_words};
+        self.control(category, item, control)
+            .map_or_else(QStringList::default, |control| {
+                completion_words(ExpressionValue::for_control(control.kind))
+                    .into_iter()
+                    .map(QString::from)
+                    .collect()
+            })
     }
 }

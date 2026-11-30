@@ -663,16 +663,7 @@ fn expression(
     target: &InspectorTarget,
     control: &InspectorControl,
 ) -> gtk::Widget {
-    let kind = match control.kind {
-        ControlKind::LayeredBoolean => ExpressionValue::Bool,
-        ControlKind::LayeredSelector => ExpressionValue::Step,
-        ControlKind::LayeredColor => ExpressionValue::Color,
-        ControlKind::LayeredText => ExpressionValue::Text,
-        ControlKind::LayeredVector2 => ExpressionValue::Vec2,
-        ControlKind::LayeredVector3 => ExpressionValue::Vec3,
-        ControlKind::LayeredDrawing => ExpressionValue::Drawing,
-        _ => unreachable!("layered value expression"),
-    };
+    let kind = ExpressionValue::for_control(control.kind);
     let controller = context.inspector_core.clone();
     let source = control.clone();
     let source_target = target.clone();

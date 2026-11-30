@@ -1,5 +1,8 @@
 #![cfg(target_os = "macos")]
 
+mod code_editor;
+pub use code_editor::CodeEditorView;
+
 mod action;
 mod controls;
 mod effect;

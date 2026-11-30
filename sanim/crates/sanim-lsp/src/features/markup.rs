@@ -40,14 +40,7 @@ fn opening_at(syntax: &Syntax, offset: usize) -> Option<&MarkupOpening> {
 }
 
 pub(super) fn non_code(syntax: &Syntax, offset: usize) -> bool {
-    syntax
-        .highlights
-        .partition_point(|span| span.start <= offset)
-        .checked_sub(1)
-        .and_then(|index| syntax.highlights.get(index))
-        .is_some_and(|span| {
-            offset <= span.end && matches!(span.kind.as_ref(), "string" | "comment")
-        })
+    sanim_lang::editing::non_code(&syntax.highlights, offset)
 }
 
 pub(super) fn attribute_position(syntax: &Syntax, offset: usize) -> Option<(&MarkupOpening, Span)> {

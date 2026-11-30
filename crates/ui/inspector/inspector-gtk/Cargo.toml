@@ -25,6 +25,5 @@ shrimply-components-gtk = { workspace = true }
 shrimply-math-color = { workspace = true, features = ["gdk"] }
 skia-safe = { workspace = true, features = ["gl", "textlayout"] }
 shrimply-components-skia = { workspace = true }
-sourceview5.workspace = true
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }

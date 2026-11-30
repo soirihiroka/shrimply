@@ -1,35 +1,40 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import dev.shrimply.components.native 1.0
 
 ColumnLayout {
     id: root
-    property alias value: editor.value
+    property string value: ""
     property alias output: result.text
     property string error: ""
     property var diagnosticProvider: null
-    property var completionProvider: null
+    property var names: []
     property int diagnosticDebounce: 250
-    property int completionDebounce: diagnosticDebounce
     signal edited(string value)
     signal committed(string value)
     spacing: 6
+
+    function updateDiagnostic(source) {
+        const diagnostic = diagnosticProvider ? diagnosticProvider(source) : []
+        message.text = diagnostic.length > 0 ? diagnostic[0] : ""
+    }
 
     RowLayout {
         Layout.fillWidth: true
         Layout.preferredHeight: 86
         spacing: 6
-
-        CodeEditor {
+        CodeEditorItem {
             id: editor
             Layout.fillWidth: true
             Layout.fillHeight: true
-            diagnosticProvider: root.diagnosticProvider
-            completionProvider: root.completionProvider
-            diagnosticDebounce: root.diagnosticDebounce
-            completionDebounce: root.completionDebounce
-            onEdited: function(value) { root.edited(value) }
-            onCommitted: function(value) { root.committed(value) }
+            source: root.value
+            names: root.names
+            dark: message.palette.base.hslLightness < 0.5
+            Accessible.role: Accessible.EditableText
+            Accessible.name: ComponentTranslations.text("Expression")
+            onEdited: function(source) { root.edited(source); diagnosticTimer.restart() }
+            onCommitted: root.committed(source)
         }
         Button {
             Layout.alignment: Qt.AlignTop
@@ -40,9 +45,9 @@ ColumnLayout {
         }
     }
     Label {
+        id: message
         Layout.fillWidth: true
-        visible: editor.diagnostic.length > 0
-        text: editor.diagnostic
+        visible: text.length > 0
         color: palette.brightText
         wrapMode: Text.Wrap
     }
@@ -52,6 +57,12 @@ ColumnLayout {
         ToolTip.visible: hovered && root.error.length > 0
         ToolTip.text: root.error
     }
+    Timer {
+        id: diagnosticTimer
+        interval: root.diagnosticDebounce
+        onTriggered: root.updateDiagnostic(largeEditor.opened ? expandedEditor.source : editor.source)
+    }
+    Component.onCompleted: root.updateDiagnostic(editor.source)
 
     Dialog {
         id: largeEditor
@@ -61,37 +72,22 @@ ColumnLayout {
         width: Math.min(720, Overlay.overlay.width - 24)
         height: Math.min(460, Overlay.overlay.height - 24)
         standardButtons: Dialog.Close
-        onClosed: expandedEditor.commit()
-
-        contentItem: ColumnLayout {
-            spacing: 6
-            CodeEditor {
-                id: expandedEditor
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                value: root.value
-                showLineNumbers: true
-                diagnosticProvider: root.diagnosticProvider
-                completionProvider: root.completionProvider
-                diagnosticDebounce: root.diagnosticDebounce
-                completionDebounce: root.completionDebounce
-                onEdited: function(value) {
-                    editor.synchronize(value)
-                    root.edited(value)
-                }
-                onCommitted: function(value) { root.committed(value) }
+        contentItem: CodeEditorItem {
+            id: expandedEditor
+            names: root.names
+            dark: editor.dark
+            Accessible.role: Accessible.EditableText
+            Accessible.name: ComponentTranslations.text("Expression")
+            onEdited: function(source) {
+                editor.setSource(source)
+                root.edited(source)
+                diagnosticTimer.restart()
             }
-            Label {
-                Layout.fillWidth: true
-                visible: expandedEditor.diagnostic.length > 0
-                text: expandedEditor.diagnostic
-                color: palette.brightText
-                wrapMode: Text.Wrap
-            }
+            onCommitted: root.committed(source)
         }
         onOpened: {
-            expandedEditor.synchronize(editor.currentText())
-            expandedEditor.forceEditorFocus()
+            expandedEditor.setSource(editor.source)
+            expandedEditor.forceActiveFocus()
         }
     }
 }

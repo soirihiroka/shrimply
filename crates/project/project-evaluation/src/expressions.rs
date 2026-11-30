@@ -45,23 +45,7 @@ pub fn expression_symbols() -> impl Iterator<Item = &'static str> {
         .iter()
         .map(|(name, _)| *name)
         .chain(HOST_FUNCTIONS.iter().copied())
-        .chain(
-            sanim_lang::prelude::all_builtins()
-                .filter(|builtin| {
-                    !builtin.name.contains('.') && sanim_lang::expression::allows_builtin(builtin)
-                })
-                .map(|builtin| builtin.name),
-        )
-        .chain(sanim_core_symbols())
-}
-
-fn sanim_core_symbols() -> impl Iterator<Item = &'static str> {
-    [
-        "value", "let", "mut", "fn", "if", "else", "for", "in", "repeat", "return", "match",
-        "case", "and", "or", "not", "true", "false", "None", "Number", "Int", "Bool", "String",
-        "Duration", "Rate", "Angle", "List", "Option",
-    ]
-    .into_iter()
+        .chain(["value"])
 }
 
 fn limits() -> Limits {

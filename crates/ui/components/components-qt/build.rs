@@ -9,8 +9,6 @@ fn main() {
             "qml/ButtonSelector.qml",
             "qml/ColorPicker.qml",
             "qml/Checkerboard.qml",
-            "qml/CodeEditor.qml",
-            "qml/CompletionPopup.qml",
             "qml/CollapsibleSection.qml",
             "qml/ColorSliderThumb.qml",
             "qml/ControlRow.qml",
@@ -46,8 +44,10 @@ fn main() {
             "qml/TransparentColorPreview.qml",
             "qml/TypoUnderline.qml",
         ]))
-        .files(["src/backend.rs", "src/frame_graph.rs"])
+        .files(["src/backend.rs", "src/frame_graph.rs", "src/code_editor.rs"])
         .cpp_files([
+            "include/code_editor.h",
+            "src/code_editor.cpp",
             "include/color_settings.h",
             "src/color_settings.cpp",
             "include/drag_input.h",

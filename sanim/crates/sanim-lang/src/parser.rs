@@ -572,8 +572,11 @@ impl Parser<'_> {
             "'"
         };
         self.advance(quote.len());
-        let mut expression = self.string_template(Some(quote), raw, span)?;
+        let mut expression = self.string_template(Some(quote), raw, span).inspect_err(|_| {
+            self.highlight(span.start, self.offset, "string");
+        })?;
         if self.eof() {
+            self.highlight(span.start, self.offset, "string");
             return Err(Diagnostic::new(
                 "S002",
                 format!("unterminated string; expected closing {quote}"),

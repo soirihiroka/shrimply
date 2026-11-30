@@ -1,0 +1,217 @@
+#include "code_editor.h"
+#include "shrimply-components-qt/src/code_editor.cxx.h"
+
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QInputMethod>
+#include <QInputMethodEvent>
+#include <QMimeData>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QQuickWindow>
+#include <QWheelEvent>
+#include <cmath>
+
+namespace shrimply {
+
+struct CodeEditorState {
+    rust::Box<QtCodeEditor> editor = new_code_editor();
+};
+
+static rust::Str utf8(const QByteArray &text) {
+    return {text.constData(), static_cast<size_t>(text.size())};
+}
+
+static QString qstring(rust::Str text) {
+    return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
+}
+
+CodeEditorItem::CodeEditorItem(QQuickItem *parent)
+    : QQuickPaintedItem(parent), state_(std::make_unique<CodeEditorState>()) {
+    setAcceptedMouseButtons(Qt::LeftButton);
+    setFlag(ItemAcceptsInputMethod, true);
+    setActiveFocusOnTab(true);
+    connect(this, &QQuickItem::windowChanged, this, [this] { refresh(); });
+}
+
+CodeEditorItem::~CodeEditorItem() = default;
+QString CodeEditorItem::source() const { return qstring(state_->editor->source()); }
+QStringList CodeEditorItem::names() const { return names_; }
+bool CodeEditorItem::dark() const { return dark_; }
+
+void CodeEditorItem::setSource(const QString &value) {
+    const bool visibleChange = source() != value && !hasActiveFocus();
+    state_->editor->set_source(utf8(value.toUtf8()));
+    if (visibleChange) {
+        emit sourceChanged();
+        refresh();
+    }
+}
+
+void CodeEditorItem::setNames(const QStringList &names) {
+    if (names_ == names) return;
+    names_ = names;
+    state_->editor->set_names(utf8(names.join(' ').toUtf8()));
+    emit namesChanged();
+    refresh();
+}
+
+void CodeEditorItem::setDark(bool dark) {
+    if (dark_ == dark) return;
+    dark_ = dark;
+    refresh();
+    emit darkChanged();
+}
+
+void CodeEditorItem::paint(QPainter *painter) {
+    painter->drawImage(boundingRect(), image_);
+}
+
+void CodeEditorItem::geometryChange(const QRectF &geometry, const QRectF &old) {
+    QQuickPaintedItem::geometryChange(geometry, old);
+    if (geometry.size() != old.size()) refresh();
+}
+
+void CodeEditorItem::refresh() {
+    const auto scale = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    const auto size = QSize(std::ceil(width() * scale), std::ceil(height() * scale));
+    if (size.isEmpty()) return;
+    if (image_.size() != size) image_ = QImage(size, QImage::Format_ARGB32_Premultiplied);
+    if (image_.isNull()) return;
+    state_->editor->draw({image_.bits(), static_cast<size_t>(image_.sizeInBytes())},
+        size.width(), size.height(), image_.bytesPerLine(), scale, dark_);
+    update();
+    if (hasActiveFocus()) QGuiApplication::inputMethod()->update(Qt::ImQueryAll);
+    if (state_->editor->changed()) {
+        emit sourceChanged();
+        emit edited(source());
+    }
+}
+
+void CodeEditorItem::focusInEvent(QFocusEvent *event) {
+    QQuickPaintedItem::focusInEvent(event);
+    state_->editor->focus(true);
+    refresh();
+}
+
+void CodeEditorItem::focusOutEvent(QFocusEvent *event) {
+    QQuickPaintedItem::focusOutEvent(event);
+    const auto previous = source();
+    state_->editor->focus(false);
+    refresh();
+    if (source() != previous) emit sourceChanged();
+    emit committed();
+}
+
+void CodeEditorItem::keyPressEvent(QKeyEvent *event) {
+    auto &editor = *state_->editor;
+    const auto extend = event->modifiers().testFlag(Qt::ShiftModifier);
+    const auto control = event->modifiers().testFlag(Qt::ControlModifier);
+    bool handled = true;
+    if (event->matches(QKeySequence::Copy) || event->matches(QKeySequence::Cut)) {
+        const auto selected = qstring(editor.selected_text());
+        if (!selected.isEmpty()) {
+            QGuiApplication::clipboard()->setText(selected);
+            if (event->matches(QKeySequence::Cut)) editor.insert("", 0, 0);
+        }
+    } else if (event->matches(QKeySequence::Paste)) {
+        const auto *mime = QGuiApplication::clipboard()->mimeData();
+        if (mime && mime->hasText() && !mime->text().isEmpty()) {
+            editor.insert(utf8(mime->text().toUtf8()), 0, 0);
+        }
+    } else if (event->matches(QKeySequence::SelectAll)) {
+        editor.key("all", false, false);
+    } else if (event->matches(QKeySequence::Undo)) {
+        editor.key("undo", false, false);
+    } else if (event->matches(QKeySequence::Redo)) {
+        editor.key("redo", false, false);
+    } else {
+        switch (event->key()) {
+        case Qt::Key_Left: handled = editor.key("left", extend, control); break;
+        case Qt::Key_Right: handled = editor.key("right", extend, control); break;
+        case Qt::Key_Up: handled = editor.key("up", extend, false); break;
+        case Qt::Key_Down: handled = editor.key("down", extend, false); break;
+        case Qt::Key_Home: handled = editor.key("home", extend, false); break;
+        case Qt::Key_End: handled = editor.key("end", extend, false); break;
+        case Qt::Key_Backspace: handled = editor.key("backspace", false, control); break;
+        case Qt::Key_Delete: handled = editor.key("delete", false, control); break;
+        case Qt::Key_Return:
+        case Qt::Key_Enter: handled = editor.key("newline", false, false); break;
+        case Qt::Key_Tab: handled = editor.key("tab", false, false); break;
+        case Qt::Key_Escape: handled = editor.key("dismiss", false, false); break;
+        case Qt::Key_Space:
+            if (control) { handled = editor.key("complete", false, false); break; }
+            [[fallthrough]];
+        case Qt::Key_Slash:
+            if (control) { handled = editor.key("comment", false, false); break; }
+            [[fallthrough]];
+        default:
+            if (!control && !event->text().isEmpty() && event->text().front().isPrint()) {
+                editor.type_text(utf8(event->text().toUtf8()));
+            } else {
+                handled = false;
+            }
+        }
+    }
+    event->setAccepted(handled);
+    if (handled) refresh();
+}
+
+void CodeEditorItem::inputMethodEvent(QInputMethodEvent *event) {
+    auto &editor = *state_->editor;
+    if (!event->commitString().isEmpty() || event->replacementLength() != 0) {
+        editor.insert(utf8(event->commitString().toUtf8()), event->replacementStart(),
+            event->replacementLength());
+    }
+    if (!event->preeditString().isEmpty()) {
+        auto cursor = event->preeditString().size();
+        for (const auto &attribute : event->attributes()) {
+            if (attribute.type == QInputMethodEvent::Cursor) cursor = attribute.start;
+        }
+        editor.compose(utf8(event->preeditString().toUtf8()), std::max<qsizetype>(0, cursor));
+    } else {
+        editor.cancel_composition();
+    }
+    refresh();
+    event->accept();
+}
+
+QVariant CodeEditorItem::inputMethodQuery(Qt::InputMethodQuery query) const {
+    const auto selection = state_->editor->selection();
+    switch (query) {
+    case Qt::ImEnabled: return isEnabled();
+    case Qt::ImCursorPosition: return static_cast<int>(selection.caret);
+    case Qt::ImAnchorPosition: return static_cast<int>(selection.anchor);
+    case Qt::ImSurroundingText: return source();
+    case Qt::ImCurrentSelection: return qstring(state_->editor->selected_text());
+    case Qt::ImCursorRectangle: {
+        const auto rect = state_->editor->caret();
+        return QRectF(rect[0], rect[1], rect[2], rect[3]);
+    }
+    default: return QQuickPaintedItem::inputMethodQuery(query);
+    }
+}
+
+void CodeEditorItem::mousePressEvent(QMouseEvent *event) {
+    forceActiveFocus(Qt::MouseFocusReason);
+    auto point = event->position();
+    state_->editor->pointer(point.x(), point.y(), event->modifiers().testFlag(Qt::ShiftModifier));
+    refresh();
+    event->accept();
+}
+
+void CodeEditorItem::mouseMoveEvent(QMouseEvent *event) {
+    auto point = event->position();
+    state_->editor->pointer(point.x(), point.y(), true);
+    refresh();
+    event->accept();
+}
+
+void CodeEditorItem::wheelEvent(QWheelEvent *event) {
+    const auto delta = event->pixelDelta().isNull() ? event->angleDelta().y() / 4.0 : event->pixelDelta().y();
+    const bool scrolled = state_->editor->scroll(-delta);
+    event->setAccepted(scrolled);
+    if (scrolled) refresh();
+}
+
+} // namespace shrimply

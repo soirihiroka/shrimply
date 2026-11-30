@@ -725,18 +725,12 @@ pub(crate) mod qobject {
         #[cxx_name = "expressionDiagnosticDebounce"]
         fn expression_diagnostic_debounce(self: &InspectorBackend) -> i32;
         #[qinvokable]
-        #[cxx_name = "expressionCompletionDebounce"]
-        fn expression_completion_debounce(self: &InspectorBackend) -> i32;
-        #[qinvokable]
-        #[cxx_name = "controlExpressionCompletion"]
-        fn control_expression_completion(
+        #[cxx_name = "expressionNames"]
+        fn expression_names(
             self: &InspectorBackend,
             category: i32,
             item: i32,
             control: i32,
-            source: &QString,
-            cursor: i32,
-            automatic: bool,
         ) -> QStringList;
         #[qinvokable]
         #[cxx_name = "controlGraphPointTimes"]

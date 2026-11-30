@@ -1,0 +1,273 @@
+use adw::prelude::*;
+use gtk::{gdk, glib};
+use shrimply_components_skia::{
+    canvas::UVec2,
+    code_editor::{Command, Editor},
+};
+use shrimply_surface_gl_skia::TimelineRenderer;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+pub fn code_editor_surface(
+    model: Rc<RefCell<Editor>>,
+    changed: Rc<dyn Fn(String)>,
+    committed: Rc<dyn Fn()>,
+    height: i32,
+) -> gtk::GLArea {
+    let area = gtk::GLArea::builder()
+        .auto_render(false)
+        .focusable(true)
+        .hexpand(true)
+        .vexpand(true)
+        .height_request(height)
+        .build();
+    let renderer = Rc::new(RefCell::new(TimelineRenderer::new()));
+    area.connect_render({
+        let model = model.clone();
+        let renderer = renderer.clone();
+        move |area, _| {
+            let scale = area.scale_factor().max(1) as f32;
+            let width = area.width().max(1) as f32;
+            let height = area.height().max(1) as f32;
+            let dark = adw::StyleManager::for_display(&area.display()).is_dark();
+            let mut renderer = renderer.borrow_mut();
+            let result = renderer
+                .begin_frame(
+                    UVec2::new((width * scale) as u32, (height * scale) as u32),
+                    scale,
+                    shrimply_components_skia::Color::TRANSPARENT,
+                )
+                .and_then(|painter| {
+                    model.borrow_mut().viewport(width, height, dark);
+                    model.borrow_mut().draw(painter.canvas());
+                    drop(painter);
+                    renderer.end_frame()
+                });
+            if let Err(error) = result {
+                tracing::error!(%error, "Could not render expression editor");
+            }
+            glib::Propagation::Stop
+        }
+    });
+    area.connect_unrealize(move |area| {
+        area.make_current();
+        renderer.borrow_mut().destroy();
+    });
+    let style = adw::StyleManager::for_display(&area.display());
+    let style_signal = style.connect_dark_notify(glib::clone!(
+        #[weak]
+        area,
+        move |_| area.queue_render()
+    ));
+    let style_signal = Cell::new(Some(style_signal));
+    area.connect_destroy(move |_| {
+        if let Some(signal) = style_signal.take() {
+            style.disconnect(signal);
+        }
+    });
+    let input = gtk::IMMulticontext::new();
+    input.set_client_widget(Some(&area));
+    let caret_input = input.downgrade();
+    let update = Rc::new(
+        move |area: &gtk::GLArea, action: &mut dyn FnMut(&mut Editor)| {
+            let mut model = model.borrow_mut();
+            let dark = adw::StyleManager::for_display(&area.display()).is_dark();
+            model.viewport(area.width() as f32, area.height() as f32, dark);
+            action(&mut model);
+            let source = model.changed().then(|| model.source().to_owned());
+            drop(model);
+            if let Some(source) = source {
+                changed(source);
+            }
+            area.queue_render();
+        },
+    );
+
+    input.connect_commit(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        update,
+        move |_, text| {
+            update(&area, &mut |editor| editor.type_text(text));
+        }
+    ));
+    input.connect_preedit_end(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        update,
+        move |_| {
+            update(&area, &mut |editor| editor.cancel_composition());
+        }
+    ));
+    input.connect_preedit_changed(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        update,
+        move |input| {
+            let (text, _, cursor) = input.preedit_string();
+            let offset = text
+                .chars()
+                .take(cursor.max(0) as usize)
+                .map(char::len_utf16)
+                .sum();
+            update(&area, &mut |editor| {
+                editor.compose_utf16(None, &text, offset..offset)
+            });
+        }
+    ));
+    let keys = gtk::EventControllerKey::new();
+    keys.set_im_context(Some(&input));
+    keys.connect_key_pressed(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        update,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, flags| {
+            let extend = flags.contains(gdk::ModifierType::SHIFT_MASK);
+            let control = flags.contains(gdk::ModifierType::CONTROL_MASK);
+            if control && key == gdk::Key::v {
+                let clipboard = area.clipboard();
+                glib::spawn_future_local(glib::clone!(
+                    #[weak]
+                    area,
+                    #[strong]
+                    update,
+                    async move {
+                        if let Ok(Some(text)) = clipboard.read_text_future().await {
+                            update(&area, &mut |editor| {
+                                if editor.focused() {
+                                    editor.insert(&text);
+                                }
+                            });
+                        }
+                    }
+                ));
+                return glib::Propagation::Stop;
+            }
+            if control && matches!(key, gdk::Key::c | gdk::Key::x) {
+                update(&area, &mut |editor| {
+                    if !editor.selected_text().is_empty() {
+                        area.clipboard().set_text(editor.selected_text());
+                        if key == gdk::Key::x {
+                            editor.insert("");
+                        }
+                    }
+                });
+                return glib::Propagation::Stop;
+            }
+            let action = match key {
+                gdk::Key::Left => Command::Left,
+                gdk::Key::Right => Command::Right,
+                gdk::Key::Up => Command::Up,
+                gdk::Key::Down => Command::Down,
+                gdk::Key::Home => Command::Home,
+                gdk::Key::End => Command::End,
+                gdk::Key::BackSpace => Command::Backspace,
+                gdk::Key::Delete => Command::Delete,
+                gdk::Key::Return | gdk::Key::KP_Enter => Command::Newline,
+                gdk::Key::Tab => Command::Tab,
+                gdk::Key::Escape => Command::Dismiss,
+                gdk::Key::space if control => Command::Complete,
+                gdk::Key::a if control => Command::SelectAll,
+                gdk::Key::z | gdk::Key::Z if control => {
+                    if extend {
+                        Command::Redo
+                    } else {
+                        Command::Undo
+                    }
+                }
+                gdk::Key::slash if control => Command::ToggleComment,
+                _ => return glib::Propagation::Proceed,
+            };
+            let mut handled = false;
+            update(&area, &mut |editor| {
+                handled = editor.command(action, extend, control)
+            });
+            handled.into()
+        }
+    ));
+    area.add_controller(keys);
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_enter(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        update,
+        #[strong]
+        input,
+        move |_| {
+            input.focus_in();
+            update(&area, &mut |editor| editor.focus(true));
+        }
+    ));
+    focus.connect_leave(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        update,
+        move |_| {
+            input.focus_out();
+            update(&area, &mut |editor| editor.focus(false));
+            committed();
+        }
+    ));
+    area.add_controller(focus);
+
+    let click = gtk::GestureClick::new();
+    click.connect_pressed(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        update,
+        move |gesture, _, x, y| {
+            area.grab_focus();
+            let extend = gesture
+                .current_event_state()
+                .contains(gdk::ModifierType::SHIFT_MASK);
+            update(&area, &mut |editor| {
+                editor.pointer(x as f32, y as f32, extend)
+            });
+        }
+    ));
+    area.add_controller(click);
+    let drag = gtk::GestureDrag::new();
+    drag.connect_drag_update(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        update,
+        move |gesture, dx, dy| {
+            if (dx.abs() > 2.0 || dy.abs() > 2.0)
+                && let Some((x, y)) = gesture.start_point()
+            {
+                update(&area, &mut |editor| {
+                    editor.pointer((x + dx) as f32, (y + dy) as f32, true)
+                });
+            }
+        }
+    ));
+    area.add_controller(drag);
+    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    scroll.connect_scroll(glib::clone!(
+        #[weak]
+        area,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, _, dy| {
+            let mut scrolled = false;
+            update(&area, &mut |editor| {
+                scrolled = editor.scroll(dy as f32 * 24.0)
+            });
+            scrolled.into()
+        }
+    ));
+    area.add_controller(scroll);
+    area
+}

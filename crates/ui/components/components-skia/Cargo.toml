@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+sanim-lang.workspace = true
 shrimply-fonts.workspace = true
 shrimply-components-core.workspace = true
 shrimply-cross-ui-theme = { workspace = true }
@@ -12,4 +13,5 @@ async-channel.workspace = true
 cached.workspace = true
 shrimply-math-color = { workspace = true, features = ["skia"] }
 shrimply-math-geometry = { workspace = true, features = ["skia"] }
+unicode-segmentation.workspace = true
 skia-safe = { workspace = true, features = ["textlayout", "svg"] }

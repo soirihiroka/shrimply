@@ -1,5 +1,6 @@
 pub use shrimply_components_core::{about, layout, math};
 mod backend;
+mod code_editor;
 mod frame_graph;
 #[cfg(target_os = "linux")]
 mod pointer_lock;

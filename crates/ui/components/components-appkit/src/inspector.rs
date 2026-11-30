@@ -1,5 +1,5 @@
 use crate::{
-    EffectRole, EffectView, FrameGraph, MultilineTextInput, action, column_append, column_stack,
+    EffectRole, EffectView, FrameGraph, action, column_append, column_stack,
     control_row_with_suffix, inset, row_stack,
 };
 use block2::RcBlock;
@@ -343,7 +343,7 @@ fn highest_ancestor(view: &NSView) -> Retained<NSView> {
 pub struct ExpressionEditor {
     root: Retained<NSStackView>,
     output: Retained<NSTextField>,
-    _editor: MultilineTextInput,
+    _editor: Retained<crate::CodeEditorView>,
 }
 
 impl ExpressionEditor {
@@ -358,17 +358,17 @@ impl ExpressionEditor {
         output_field.setAlignment(NSTextAlignment::Right);
         output_field.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
         let callback_output = output_field.clone();
-        let editor = MultilineTextInput::code(
+        let editor = crate::CodeEditorView::new(
             source,
+            Vec::new(),
             180.0,
             move |source| {
                 callback_output.setStringValue(&NSString::from_str(&on_edit(source)));
-                true
             },
             || {},
             mtm,
         );
-        column_append(&root, editor.view());
+        column_append(&root, &editor);
         column_append(&root, &output_field);
         Self {
             root,

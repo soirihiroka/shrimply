@@ -1,4 +1,5 @@
 use objc2_app_kit::{NSColorWell, NSControl, NSTextView, NSView};
+use shrimply_components_appkit::CodeEditorView;
 
 pub(super) fn active(view: &NSView) -> bool {
     if view.window().is_none() || view.isHiddenOrHasHiddenAncestor() {
@@ -19,14 +20,15 @@ fn has_text_editor(view: &NSView) -> bool {
     // NSTextField. Walk the controls as well as checking standalone NSTextViews.
     view.downcast_ref::<NSControl>()
         .is_some_and(|control| control.currentEditor().is_some())
-        || view.downcast_ref::<NSTextView>().is_some_and(|text| {
-            text.isEditable()
-                && text
-                    .window()
-                    .and_then(|window| window.firstResponder())
-                    .and_then(|responder| responder.downcast::<NSTextView>().ok())
-                    .is_some_and(|responder| std::ptr::eq(&*responder, text))
-        })
+        || (view.downcast_ref::<CodeEditorView>().is_some()
+            || view
+                .downcast_ref::<NSTextView>()
+                .is_some_and(NSTextView::isEditable))
+            && view
+                .window()
+                .and_then(|window| window.firstResponder())
+                .and_then(|responder| responder.downcast::<NSView>().ok())
+                .is_some_and(|responder| std::ptr::eq(&*responder, view))
 }
 
 pub(super) fn finish(view: &NSView) {

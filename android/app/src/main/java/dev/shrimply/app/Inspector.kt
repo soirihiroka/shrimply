@@ -27,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -471,11 +472,8 @@ private fun InspectorExpression(timeline: TimelineSession, editor: JSONObject, e
     val owner = editor.getJSONObject("command").toString()
     val field = editor.getJSONArray("fields").getJSONObject(0)
     val source = field.getString("value")
-    var value by remember(owner) { mutableStateOf(source) }
-    var focused by remember(owner) { mutableStateOf(false) }
     var failure by remember(owner) { mutableStateOf<String?>(null) }
     val finish = remember(owner) { editor.getJSONObject("finish") }
-    LaunchedEffect(source, focused) { if (!focused) value = source }
     val scope = rememberCoroutineScope()
     val submit: (JSONObject) -> Unit = { command -> scope.launch(start = CoroutineStart.UNDISPATCHED) {
         try { timeline.request(command); failure = null }
@@ -491,21 +489,20 @@ private fun InspectorExpression(timeline: TimelineSession, editor: JSONObject, e
         } }
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        InspectorInput(Modifier.fillMaxWidth().height(editor.getInt("height").dp), enabled) {
-            BasicTextField(value = value, onValueChange = {
-                value = it
-                submit(JSONObject(owner).put("values", JSONArray(listOf(it))))
-            }, enabled = enabled, singleLine = false,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                    color = MaterialTheme.colorScheme.onSurface, fontFamily = FontFamily.Monospace),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Text),
-                modifier = Modifier.fillMaxSize().padding(vertical = 8.dp)
-                    .semantics { contentDescription = editor.getString("title") }
-                    .onFocusChanged {
-                        if (focused && !it.isFocused) submit(finish)
-                        focused = it.isFocused
-                    })
+        val names = editor.getJSONArray("names").let { words ->
+            (0 until words.length()).joinToString(" ") { words.getString(it) }
+        }
+        key(owner) {
+            ExpressionCodeEditor(
+                source = source,
+                names = names,
+                title = editor.getString("title"),
+                enabled = enabled,
+                dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f,
+                modifier = Modifier.fillMaxWidth().height(editor.getInt("height").dp),
+                edited = { submit(JSONObject(owner).put("values", JSONArray(listOf(it)))) },
+                committed = { submit(finish) },
+            )
         }
         editor.getJSONObject("output").let { output ->
             val error = failure ?: output.optString("error").takeUnless { it.isEmpty() || it == "null" }

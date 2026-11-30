@@ -3,7 +3,7 @@ use objc2::rc::{Retained, Weak};
 use objc2_app_kit::NSView;
 use objc2_foundation::MainThreadMarker;
 use shrimply_components_appkit::{
-    ActionButton, FrameGraph, MultilineTextInput, column_append_intrinsic, column_stack,
+    ActionButton, CodeEditorView, FrameGraph, column_append_intrinsic, column_stack,
     control_row_with_suffix, row_stack,
 };
 use shrimply_inspector_core::{ControlKind, InspectorControl, keyframe_graph::FrameGraphAction};
@@ -193,8 +193,16 @@ pub(super) fn view(
         let edited = control.clone();
         let committing = context.clone();
         let committed = control.clone();
-        let input = MultilineTextInput::code(
+        let input = CodeEditorView::new(
             &control.layered.expression_source,
+            shrimply_inspector_core::expression_editor::completion_words(
+                shrimply_inspector_core::expression_editor::ExpressionValue::for_control(
+                    control.kind,
+                ),
+            )
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
             120.0,
             move |source| {
                 let result = editing.controller.set_control_expression_source(
@@ -202,14 +210,12 @@ pub(super) fn view(
                     &edited,
                     &source,
                 );
-                let success = result.is_ok();
                 editing.finish(result);
-                success
             },
             move || committing.commit(&committed),
             mtm,
         );
-        column_append_intrinsic(&root, input.view());
+        column_append_intrinsic(&root, &input);
     }
     root.into_super()
 }

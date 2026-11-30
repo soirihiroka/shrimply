@@ -1,3 +1,4 @@
+mod code_editor;
 pub(crate) mod export;
 mod recording;
 

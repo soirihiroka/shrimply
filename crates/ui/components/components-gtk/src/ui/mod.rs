@@ -1,4 +1,4 @@
-mod code_editor;
+mod code_editor_surface;
 mod color_picker;
 mod color_swatch;
 mod control_row;
@@ -26,7 +26,7 @@ mod tabs;
 mod tag_editor;
 mod tag_pill;
 
-pub use code_editor::{code_editor, configure_code_language};
+pub use code_editor_surface::code_editor_surface;
 pub use color_picker::{
     ColorPicker, ColorPickerBuilder, ColorPickerHandle, ColorPickerParts, WeakColorPickerHandle,
 };

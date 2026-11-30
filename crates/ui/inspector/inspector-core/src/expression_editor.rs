@@ -1,10 +1,7 @@
-use std::collections::BTreeSet;
+use crate::ControlKind;
 
 pub const EDITOR_HEIGHT: i32 = 86;
-pub const INDENT_WIDTH: usize = 2;
 pub const DIAGNOSTIC_DEBOUNCE_MILLISECONDS: i32 = 250;
-pub const COMPLETION_DEBOUNCE_MILLISECONDS: i32 = 75;
-pub const MINIMUM_COMPLETION_PREFIX_LENGTH: usize = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExpressionValue {
@@ -16,6 +13,21 @@ pub enum ExpressionValue {
     Vec3,
     Color,
     Drawing,
+}
+
+impl ExpressionValue {
+    pub fn for_control(kind: ControlKind) -> Self {
+        match kind {
+            ControlKind::LayeredBoolean => Self::Bool,
+            ControlKind::LayeredSelector => Self::Step,
+            ControlKind::LayeredColor => Self::Color,
+            ControlKind::LayeredText => Self::Text,
+            ControlKind::LayeredVector2 => Self::Vec2,
+            ControlKind::LayeredVector3 => Self::Vec3,
+            ControlKind::LayeredDrawing => Self::Drawing,
+            _ => Self::Scalar,
+        }
+    }
 }
 
 pub use shrimply_project_evaluation::ExpressionDiagnostic;
@@ -63,172 +75,4 @@ pub fn completion_words(value: ExpressionValue) -> Vec<&'static str> {
         ExpressionValue::Bool | ExpressionValue::Step | ExpressionValue::Text => {}
     }
     words
-}
-
-pub fn completion_candidates(source: &str, value: ExpressionValue, prefix: &str) -> Vec<String> {
-    let mut candidates = BTreeSet::new();
-    candidates.extend(completion_words(value).into_iter().map(str::to_string));
-    candidates.extend(identifiers(source).map(str::to_string));
-    candidates
-        .into_iter()
-        .filter(|candidate| candidate != prefix && candidate.starts_with(prefix))
-        .collect()
-}
-
-pub struct Completion {
-    pub candidates: Vec<String>,
-    pub start: usize,
-    pub end: usize,
-}
-
-pub fn completion(source: &str, value: ExpressionValue, cursor: usize) -> Option<Completion> {
-    completion_with_minimum_prefix(source, value, cursor, 1)
-}
-
-pub fn automatic_completion(
-    source: &str,
-    value: ExpressionValue,
-    cursor: usize,
-) -> Option<Completion> {
-    completion_with_minimum_prefix(source, value, cursor, MINIMUM_COMPLETION_PREFIX_LENGTH)
-}
-
-fn completion_with_minimum_prefix(
-    source: &str,
-    value: ExpressionValue,
-    cursor: usize,
-    minimum_prefix_length: usize,
-) -> Option<Completion> {
-    if !code_at_cursor(source, cursor) {
-        return None;
-    }
-    let range = current_identifier_range(source, cursor)?;
-    if range.text.len() < minimum_prefix_length {
-        return None;
-    }
-    let candidates = completion_candidates(source, value, range.text);
-    (!candidates.is_empty()).then_some(Completion {
-        candidates,
-        start: range.start,
-        end: range.end,
-    })
-}
-
-pub struct IdentifierRange<'a> {
-    pub text: &'a str,
-    pub start: usize,
-    pub end: usize,
-}
-
-pub fn current_identifier_range(source: &str, cursor: usize) -> Option<IdentifierRange<'_>> {
-    let byte_offset = byte_index_for_char_offset(source, cursor)?;
-    let before = source.get(..byte_offset)?;
-    let start = before
-        .char_indices()
-        .rev()
-        .find_map(|(index, character)| {
-            (!(character == '_' || character.is_ascii_alphanumeric()))
-                .then_some(index + character.len_utf8())
-        })
-        .unwrap_or(0);
-    let prefix = before.get(start..)?;
-    prefix
-        .chars()
-        .next()
-        .is_some_and(|character| character == '_' || character.is_ascii_alphabetic())
-        .then(|| IdentifierRange {
-            text: prefix,
-            start: before[..start].chars().count(),
-            end: cursor,
-        })
-}
-
-pub fn utf16_offset_to_char_offset(source: &str, offset: usize) -> usize {
-    let mut remaining = offset;
-    source
-        .chars()
-        .take_while(|character| {
-            let width = character.len_utf16();
-            if remaining < width {
-                false
-            } else {
-                remaining -= width;
-                true
-            }
-        })
-        .count()
-}
-
-pub fn char_offset_to_utf16_offset(source: &str, offset: usize) -> usize {
-    source.chars().take(offset).map(char::len_utf16).sum()
-}
-
-fn byte_index_for_char_offset(source: &str, offset: usize) -> Option<usize> {
-    if offset == 0 {
-        return Some(0);
-    }
-    source
-        .char_indices()
-        .nth(offset)
-        .map(|(index, _)| index)
-        .or_else(|| (source.chars().count() == offset).then_some(source.len()))
-}
-
-fn code_at_cursor(source: &str, cursor: usize) -> bool {
-    let Some(end) = byte_index_for_char_offset(source, cursor) else {
-        return false;
-    };
-    let mut remaining = &source.as_bytes()[..end];
-    while let Some((&byte, rest)) = remaining.split_first() {
-        if byte == b'#' {
-            let Some(line) = rest.iter().position(|byte| matches!(byte, b'\r' | b'\n')) else {
-                return false;
-            };
-            remaining = &rest[line..];
-        } else if matches!(byte, b'"' | b'\'') {
-            let width = if rest.starts_with(&[byte, byte]) {
-                3
-            } else {
-                1
-            };
-            let delimiter = &remaining[..width];
-            remaining = &remaining[width..];
-            loop {
-                if remaining.starts_with(delimiter) {
-                    remaining = &remaining[width..];
-                    break;
-                }
-                match remaining {
-                    [b'\\', _, rest @ ..] => remaining = rest,
-                    [b'\r' | b'\n', ..] if width == 1 => break,
-                    [_, rest @ ..] => remaining = rest,
-                    [] => return false,
-                }
-            }
-        } else {
-            remaining = rest;
-        }
-    }
-    true
-}
-
-fn identifiers(source: &str) -> impl Iterator<Item = &str> {
-    let mut identifiers = Vec::new();
-    let mut start = None;
-    for (index, character) in source.char_indices() {
-        match (start, character == '_' || character.is_ascii_alphanumeric()) {
-            (None, true) if character == '_' || character.is_ascii_alphabetic() => {
-                start = Some(index);
-            }
-            (Some(open), false) => {
-                identifiers.push(&source[open..index]);
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    if let Some(open) = start {
-        identifiers.push(&source[open..]);
-    }
-    identifiers.into_iter()
 }
