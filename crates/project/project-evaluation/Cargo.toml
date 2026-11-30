@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 glam.workspace = true
-sanim-lang.workspace = true
+ebi-lang.workspace = true
 shrimply-3dgs-core = { workspace = true }
 shrimply-profiling = { workspace = true }
 shrimply-property-model = { workspace = true }

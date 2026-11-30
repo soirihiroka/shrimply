@@ -266,7 +266,7 @@ pub struct InspectorController {
     pub(crate) visual_sources: Rc<RefCell<crate::video::source_images::Sources>>,
     pub(crate) project_settings:
         Rc<RefCell<Option<shrimply_components_core::project_settings::ProjectSettings>>>,
-    pub(crate) sanim_reflection: Rc<RefCell<crate::sanim_parameters::Tracker>>,
+    pub(crate) ebi_reflection: Rc<RefCell<crate::ebi_parameters::Tracker>>,
 }
 
 pub(crate) struct CachedTransparentFillStatus {
@@ -329,7 +329,7 @@ impl InspectorController {
             media_metadata,
             visual_sources: Rc::new(RefCell::new(Default::default())),
             project_settings: Rc::new(RefCell::new(None)),
-            sanim_reflection: Rc::new(RefCell::new(Default::default())),
+            ebi_reflection: Rc::new(RefCell::new(Default::default())),
         }
     }
 
@@ -459,7 +459,7 @@ impl InspectorController {
         let project = self.project.borrow();
         let target = crate::target::resolve(&project, &self.selection_state);
         if !matches!(&target, InspectorTarget::Item(ItemAddress::Video { .. })) {
-            self.sanim_reflection.borrow_mut().clear();
+            self.ebi_reflection.borrow_mut().clear();
         }
         let track = match &target {
             InspectorTarget::Track(address) => Some(
@@ -489,7 +489,7 @@ impl InspectorController {
                     camera_models,
                     self.default_text_font.borrow().as_ref(),
                 );
-                if let Some(card) = self.sanim_card(item) {
+                if let Some(card) = self.ebi_card(item) {
                     video.visual.insert(0, card);
                 }
                 Some(video)
@@ -1395,7 +1395,7 @@ pub(crate) fn video_title(item: &shrimply_project_document::project::VideoItem) 
         VideoItemContent::Svg => "SVG",
         VideoItemContent::Pdf(_) => "PDF",
         VideoItemContent::Manim(_) => "Manim",
-        VideoItemContent::Sanim(_) => "Sanim",
+        VideoItemContent::Ebi(_) => "Ebi",
         VideoItemContent::Blender(_) => "Blender",
         VideoItemContent::LayeredImage(_) => "Layered Image",
         VideoItemContent::Obj(_) => "OBJ",

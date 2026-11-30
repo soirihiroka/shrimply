@@ -30,7 +30,7 @@ __pycache__/
 *.o
 *.lock
 !/Cargo.lock
-!/crates/sanim/Cargo.lock
+!/crates/ebi/Cargo.lock
 !/flake.lock
 !/compute-server/uv.lock
 !/docs/uv.lock

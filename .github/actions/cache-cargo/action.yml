@@ -21,7 +21,7 @@ runs:
       env:
         DOWNLOADS: ${{ inputs.cargo-home || env.CARGO_HOME || '~/.cargo' }}
         DOWNLOAD_PREFIX: cargo-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}
-        LOCKS: ${{ hashFiles('Cargo.lock', 'crates/sanim/Cargo.lock', 'crates/sanim/editors/zed/Cargo.lock') }}
+        LOCKS: ${{ hashFiles('Cargo.lock', 'crates/ebi/Cargo.lock', 'crates/ebi/editors/zed/Cargo.lock') }}
         BUILD_INPUTS: ${{ hashFiles('Makefile', '.cargo/config.toml') }}
         SANDBOX_CACHE: ${{ inputs.sandbox-cache }}
         COMPILER_PREFIX: sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-${{ github.workflow }}-${{ hashFiles('rust-toolchain.toml') }}

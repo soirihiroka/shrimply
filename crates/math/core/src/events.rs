@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     #[ignore = "manual performance regression measurement"]
-    fn sanim_event_clock_benchmark() {
+    fn ebi_event_clock_benchmark() {
         let index = Arc::new(Index::new(vec![0.into()], vec![group(None)], BUDGET).unwrap());
         let bytes = index.estimated_bytes();
         let started = std::time::Instant::now();

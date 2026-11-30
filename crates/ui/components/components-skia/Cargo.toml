@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-sanim-lang.workspace = true
+ebi-lang.workspace = true
 shrimply-fonts.workspace = true
 shrimply-components-core.workspace = true
 shrimply-cross-ui-theme = { workspace = true }

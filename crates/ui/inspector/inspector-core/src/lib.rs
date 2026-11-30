@@ -8,6 +8,8 @@ pub mod camera_source;
 pub mod caption;
 pub mod comment;
 pub mod document;
+#[path = "video/ebi_parameters.rs"]
+pub mod ebi_parameters;
 mod edit_transaction;
 pub mod expression_editor;
 pub mod file_selection;
@@ -29,8 +31,6 @@ pub mod model_catalog;
 pub mod paint;
 pub mod project;
 mod refresh;
-#[path = "video/sanim_parameters.rs"]
-pub mod sanim_parameters;
 pub mod scene_3d;
 mod section;
 pub mod selector;

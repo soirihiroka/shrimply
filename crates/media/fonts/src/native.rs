@@ -127,7 +127,7 @@ pub fn register_application_fonts<P: AsRef<Path>>(
     Ok(())
 }
 
-/// Ordered CSS-style family fallback shared by editor text, 3D text, and Sanim.
+/// Ordered CSS-style family fallback shared by editor text, 3D text, and Ebi.
 pub fn set_families<'a>(
     description: &mut pango::FontDescription,
     families: impl IntoIterator<Item = &'a str>,

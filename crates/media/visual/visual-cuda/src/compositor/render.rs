@@ -150,7 +150,7 @@ pub(super) fn render_project_frame(
         capture_track: capture_track.cloned(),
         snap_cache_item,
         excluded_item_id,
-        sanim_sources: Default::default(),
+        ebi_sources: Default::default(),
     };
     if mode.prepare_active_sources() {
         renderer.preload_active_sources(&active_items);
@@ -276,7 +276,7 @@ pub(super) fn render_project_frame(
             shrimply_project_document::project::VideoItemContent::Svg => "Video item / SVG",
             shrimply_project_document::project::VideoItemContent::Pdf(_) => "Video item / PDF",
             shrimply_project_document::project::VideoItemContent::Manim(_) => "Video item / Manim",
-            shrimply_project_document::project::VideoItemContent::Sanim(_) => "Video item / Sanim",
+            shrimply_project_document::project::VideoItemContent::Ebi(_) => "Video item / Ebi",
             shrimply_project_document::project::VideoItemContent::Blender(_) => {
                 "Video item / Blender"
             }
@@ -432,7 +432,7 @@ pub(super) fn render_project_frame(
         };
         match result {
             Ok(mut frame) => {
-                frame.sanim_sources = Arc::new(std::mem::take(&mut renderer.sanim_sources));
+                frame.ebi_sources = Arc::new(std::mem::take(&mut renderer.ebi_sources));
                 Some(frame)
             }
             Err(error) => {
@@ -500,7 +500,7 @@ pub(super) struct FrameItemRenderer<'a> {
     capture_track: Option<shrimply_project_document::project::TrackAddress>,
     pub(super) snap_cache_item: bool,
     excluded_item_id: Option<Uuid>,
-    sanim_sources: shrimply_visual_core::sanim::inspection::FrameSources,
+    ebi_sources: shrimply_visual_core::ebi::inspection::FrameSources,
 }
 
 impl FrameItemRenderer<'_> {
@@ -1211,8 +1211,8 @@ impl FrameItemRenderer<'_> {
                 track_id,
                 &mut self.sessions.sources,
             )?;
-            if let Some(source) = element.sanim_source() {
-                self.sanim_sources.insert(address.clone(), source);
+            if let Some(source) = element.ebi_source() {
+                self.ebi_sources.insert(address.clone(), source);
             }
             rendered
         };

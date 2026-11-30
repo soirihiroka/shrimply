@@ -92,12 +92,11 @@ pub(super) async fn call(
         .then(|| content_revision(&project.borrow()))
         .transpose()?;
     let result = match call.name.as_str() {
-        "get_sanim_clip" => {
-            super::sanim::get_sanim_clip(project, decode!(GetSanimClipRequest), canceled).await
+        "get_ebi_clip" => {
+            super::ebi::get_ebi_clip(project, decode!(GetEbiClipRequest), canceled).await
         }
-        "set_sanim_clip" => {
-            super::sanim::set_sanim_clip(project, player, decode!(SetSanimClipRequest), canceled)
-                .await
+        "set_ebi_clip" => {
+            super::ebi::set_ebi_clip(project, player, decode!(SetEbiClipRequest), canceled).await
         }
         "get_manim_clip" => get_manim_clip(project, decode!(GetManimClipRequest), canceled).await,
         "set_manim_clip" => {

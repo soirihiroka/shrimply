@@ -23,7 +23,7 @@ fn events() -> Events {
 }
 
 #[test]
-fn sanim_event_projection_matches_exhaustive_repeat_oracle() {
+fn ebi_event_projection_matches_exhaustive_repeat_oracle() {
     let events = events();
     for strategy in [
         RepeatStrategy::Hold,
@@ -95,7 +95,7 @@ fn sanim_event_projection_matches_exhaustive_repeat_oracle() {
 }
 
 #[test]
-fn sanim_event_lookup_handles_empty_and_frozen_sources() {
+fn ebi_event_lookup_handles_empty_and_frozen_sources() {
     let mut timing = timing();
     assert_eq!(
         generated_event_neighbors(
@@ -115,7 +115,7 @@ fn sanim_event_lookup_handles_empty_and_frozen_sources() {
 }
 
 #[test]
-fn sanim_event_inner_clocks_remain_visible_in_late_clip_cycles() {
+fn ebi_event_inner_clocks_remain_visible_in_late_clip_cycles() {
     use shrimply_math_core::events::{Group, Index};
     let duration = Time::from_seconds(500_001);
     let index = Index::new(
@@ -155,17 +155,16 @@ fn sanim_event_inner_clocks_remain_visible_in_late_clip_cycles() {
 }
 
 #[test]
-fn sanim_event_publication_is_shared_bounded_and_configuration_safe() {
+fn ebi_event_publication_is_shared_bounded_and_configuration_safe() {
     let _publications = PUBLICATIONS.lock().unwrap();
     let canvas = CanvasSize {
         width: 100,
         height: 100,
     };
     let mut item = VideoItem::shape_item(canvas, Time::ZERO, Time::from_seconds(4));
-    item.file = Asset::new(
-        std::env::temp_dir().join(format!("sanim-event-{}.sanim", uuid::Uuid::new_v4())),
-    );
-    item.content = VideoItemContent::Sanim(Box::default());
+    item.file =
+        Asset::new(std::env::temp_dir().join(format!("ebi-event-{}.ebi", uuid::Uuid::new_v4())));
+    item.content = VideoItemContent::Ebi(Box::default());
     let change = Change::subscribe();
     publish_import(item.file.path(), canvas, events());
     assert!(change.pending());
@@ -177,7 +176,7 @@ fn sanim_event_publication_is_shared_bounded_and_configuration_safe() {
         !change.pending(),
         "unchanged source events cannot trigger redraw flashes"
     );
-    let VideoItemContent::Sanim(settings) = &mut item.content else {
+    let VideoItemContent::Ebi(settings) = &mut item.content else {
         unreachable!()
     };
     settings
@@ -196,7 +195,7 @@ fn sanim_event_publication_is_shared_bounded_and_configuration_safe() {
         "resized clips must resolve temporal layout before publishing new dividers"
     );
     item.end = Time::from_seconds(4);
-    item.file = Asset::new("another.sanim");
+    item.file = Asset::new("another.ebi");
     assert!(
         for_item(&item, canvas).is_none(),
         "a reused clip identity cannot expose another source's events"
@@ -205,15 +204,15 @@ fn sanim_event_publication_is_shared_bounded_and_configuration_safe() {
 }
 
 #[test]
-fn sanim_event_revisions_release_old_state_and_wake_without_registry_locks() {
+fn ebi_event_revisions_release_old_state_and_wake_without_registry_locks() {
     let _publications = PUBLICATIONS.lock().unwrap();
     let canvas = CanvasSize {
         width: 100,
         height: 100,
     };
     let mut item = VideoItem::shape_item(canvas, Time::ZERO, Time::from_seconds(4));
-    item.file = Asset::new(format!("event-memory-{}.sanim", uuid::Uuid::new_v4()));
-    item.content = VideoItemContent::Sanim(Box::default());
+    item.file = Asset::new(format!("event-memory-{}.ebi", uuid::Uuid::new_v4()));
+    item.content = VideoItemContent::Ebi(Box::default());
     let clip = ClipContext::for_item(&item, canvas).unwrap();
     let change = Change::subscribe();
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -253,7 +252,7 @@ fn sanim_event_revisions_release_old_state_and_wake_without_registry_locks() {
 
 #[test]
 #[ignore = "manual performance regression measurement"]
-fn sanim_event_lookup_benchmark() {
+fn ebi_event_lookup_benchmark() {
     let count = 100_000u64;
     let events = Events {
         duration: Time::from_seconds(100),

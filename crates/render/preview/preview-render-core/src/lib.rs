@@ -96,7 +96,7 @@ pub struct TransitionStage {
 }
 
 pub struct FramePlan {
-    pub sanim_sources: std::sync::Arc<shrimply_visual_core::sanim::inspection::FrameSources>,
+    pub ebi_sources: std::sync::Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
     pub time: Time,
     pub accuracy: CompositeAccuracy,
     pub loading: bool,
@@ -172,11 +172,11 @@ pub struct Scene {
         std::rc::Rc<shrimply_visual_core::vector_morph::PreparedVectorMorph>,
     >,
     manim: std::collections::HashMap<uuid::Uuid, shrimply_manim_wgpu::Source>,
-    sanim: std::collections::HashMap<uuid::Uuid, shrimply_visual_core::sanim::Source>,
-    sanim_errors: Vec<String>,
-    sanim_loading: bool,
-    sanim_active: std::collections::HashSet<uuid::Uuid>,
-    sanim_sources: shrimply_visual_core::sanim::inspection::FrameSources,
+    ebi: std::collections::HashMap<uuid::Uuid, shrimply_visual_core::ebi::Source>,
+    ebi_errors: Vec<String>,
+    ebi_loading: bool,
+    ebi_active: std::collections::HashSet<uuid::Uuid>,
+    ebi_sources: shrimply_visual_core::ebi::inspection::FrameSources,
     strict_sources: bool,
     source_waker: Option<shrimply_visual_core::generated::SourceWake>,
     manim_updates: Vec<shrimply_manim_state::Update>,
@@ -263,12 +263,12 @@ impl Scene {
             shrimply_video_recording::live_preview::register_waker(std::sync::Arc::downgrade(wake));
         }
     }
-    pub fn take_sanim_errors(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.sanim_errors)
+    pub fn take_ebi_errors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.ebi_errors)
     }
     pub fn set_source_waker(&mut self, wake: Option<shrimply_visual_core::generated::SourceWake>) {
         self.media.set_source_waker(wake.clone());
-        for source in self.sanim.values_mut() {
+        for source in self.ebi.values_mut() {
             source.set_waker(wake.clone());
         }
         if self.live_recording_enabled
@@ -311,9 +311,9 @@ impl Scene {
     pub fn needs_update(&self) -> bool {
         self.media.needs_update()
             || self
-                .sanim
+                .ebi
                 .iter()
-                .any(|(id, source)| self.sanim_active.contains(id) && source.needs_update())
+                .any(|(id, source)| self.ebi_active.contains(id) && source.needs_update())
             || self.audio_pending
             || self.manim_loading
             || self.manim_pending
@@ -347,7 +347,7 @@ impl Scene {
         self.expressions = TransformExpressionCache::default();
         self.request_project_frame(true);
         self.manim_loading = false;
-        self.sanim_loading = false;
+        self.ebi_loading = false;
         self.manim_pending = false;
         self.blender.clear();
         self.blender_images.clear();
@@ -369,10 +369,10 @@ impl Scene {
                 .video_item_by_id(*item_id)
                 .is_some_and(|item| matches!(item.content, VideoItemContent::Paint(_)))
         });
-        self.sanim.retain(|item_id, _| {
+        self.ebi.retain(|item_id, _| {
             project
                 .video_item_by_id(*item_id)
-                .is_some_and(|item| matches!(item.content, VideoItemContent::Sanim(_)))
+                .is_some_and(|item| matches!(item.content, VideoItemContent::Ebi(_)))
         });
         self.manim.retain(|item_id, _| {
             project
@@ -462,19 +462,19 @@ impl Scene {
             && !self.manim_loading
             && !self.blender_loading
             && !self
-                .sanim
+                .ebi
                 .iter()
-                .any(|(id, source)| self.sanim_active.contains(id) && source.needs_update())
+                .any(|(id, source)| self.ebi_active.contains(id) && source.needs_update())
         {
             return Ok(None);
         }
         self.manim_loading = false;
-        self.sanim_loading = false;
+        self.ebi_loading = false;
         self.manim_pending = false;
         self.blender_loading = false;
         self.stabilization_pending = false;
-        self.sanim_active.clear();
-        self.sanim_sources = Default::default();
+        self.ebi_active.clear();
+        self.ebi_sources = Default::default();
         let mut external_layers = Vec::with_capacity(dependency_records.len());
         for dependency in dependency_records {
             external_layers.push(ExternalLayers {
@@ -501,10 +501,10 @@ impl Scene {
         }
         self.prepared = Some(key);
         Ok(Some(FramePlan {
-            sanim_sources: std::sync::Arc::new(std::mem::take(&mut self.sanim_sources)),
+            ebi_sources: std::sync::Arc::new(std::mem::take(&mut self.ebi_sources)),
             time,
             accuracy,
-            loading: self.manim_loading || self.blender_loading || self.sanim_loading,
+            loading: self.manim_loading || self.blender_loading || self.ebi_loading,
             audio_analysis: audio,
             layers,
             external_layers,

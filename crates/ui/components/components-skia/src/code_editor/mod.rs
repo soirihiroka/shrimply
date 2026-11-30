@@ -1,7 +1,7 @@
 //! One editable expression buffer, renderer, and completion interaction for every host.
 use std::ops::Range;
 
-use sanim_lang::{
+use ebi_lang::{
     core::code::Highlight,
     editing::{Completion, expression_completion, parse_source},
     parser::Recovery,
@@ -718,7 +718,7 @@ mod tests {
     }
 
     #[test]
-    fn typing_pairs_and_indents_a_sanim_block() {
+    fn typing_pairs_and_indents_a_ebi_block() {
         let mut editor = Editor::new("if true ".into(), Vec::new());
         editor.select_utf16(8, 8);
         editor.type_text("{");

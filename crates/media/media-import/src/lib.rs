@@ -4,9 +4,9 @@ mod interchange;
 mod staging;
 pub use staging::{StagedSource, stage_source, stage_source_in};
 #[cfg(test)]
-mod portable_tests;
+mod ebi_tests;
 #[cfg(test)]
-mod sanim_tests;
+mod portable_tests;
 pub use av::{remux_to_mp4, video_dimensions};
 pub use interchange::{image_kind, image_reference, interchange_path, save_interchange_project};
 use std::fs;
@@ -69,7 +69,7 @@ impl Processor<InspectionKey> for MediaInspector {
             .expect("media inspection cache lock poisoned")
             .get(&key)
             .filter(|info| {
-                file_kind(&key.path) != Some(FileKind::Visual(VisualMediaKind::Sanim))
+                file_kind(&key.path) != Some(FileKind::Visual(VisualMediaKind::Ebi))
                     && info.snapshot.ensure_current().is_ok()
             })
             .cloned()
@@ -110,7 +110,7 @@ pub enum VisualMediaKind {
     Svg,
     Pdf,
     Manim,
-    Sanim,
+    Ebi,
     Blender,
     LayeredImage,
     Obj,
@@ -195,14 +195,17 @@ fn media_extension(path: &Path) -> Option<&str> {
 
 pub fn file_kind(path: &Path) -> Option<FileKind> {
     use VisualMediaKind::*;
-    Some(match media_extension(path)?.to_ascii_lowercase().as_str() {
+    let extension = media_extension(path)?;
+    if ebi_lang::is_source_extension(extension) {
+        return Some(FileKind::Visual(Ebi));
+    }
+    Some(match extension.to_ascii_lowercase().as_str() {
         "mp4" | "mov" => FileKind::Visual(Video),
         "mkv" | "webm" => FileKind::RemuxToMp4,
         "gif" => FileKind::Visual(Gif),
         "svg" => FileKind::Visual(Svg),
         "pdf" => FileKind::Visual(Pdf),
         "py" => FileKind::Visual(Manim),
-        "sanim" => FileKind::Visual(Sanim),
         "blend" if shrimply_blender_core::SUPPORTED => FileKind::Visual(Blender),
         "psd" | "kra" => FileKind::Visual(LayeredImage),
         "obj" | "glb" => FileKind::Visual(Obj),
@@ -229,14 +232,14 @@ pub fn inspect(
     if file_kind == FileKind::RemuxToMp4 {
         return Err("MKV/WebM must be remuxed to MP4 before timeline import".into());
     }
-    if file_kind == FileKind::Visual(VisualMediaKind::Sanim) {
+    if file_kind == FileKind::Visual(VisualMediaKind::Ebi) {
         let parent = path.parent().unwrap_or(Path::new("."));
         let entry = path
             .file_name()
             .and_then(|v| v.to_str())
-            .ok_or("Sanim filename must be UTF-8")?;
-        let sources = sanim_lang::FileSources::new(parent)?;
-        let mut engine = sanim_lang::Engine::default();
+            .ok_or("Ebi filename must be UTF-8")?;
+        let sources = ebi_lang::FileSources::new(parent)?;
+        let mut engine = ebi_lang::Engine::default();
         engine.viewport.width = canvas_size.width.max(1);
         engine.viewport.height = canvas_size.height.max(1);
         let report = engine
@@ -271,7 +274,7 @@ pub fn inspect(
             source,
             snapshot,
             duration,
-            visual_kind: Some(VisualMediaKind::Sanim),
+            visual_kind: Some(VisualMediaKind::Ebi),
             video_streams: 1,
             video_sizes: vec![UVec2::new(
                 canvas_size.width.max(1),
@@ -779,7 +782,7 @@ impl VisualMediaKind {
             VisualMediaKind::Svg => VideoItemContent::Svg,
             VisualMediaKind::Pdf => VideoItemContent::Pdf(Box::default()),
             VisualMediaKind::Manim => VideoItemContent::Manim(Box::default()),
-            VisualMediaKind::Sanim => VideoItemContent::Sanim(Box::default()),
+            VisualMediaKind::Ebi => VideoItemContent::Ebi(Box::default()),
             VisualMediaKind::Blender => VideoItemContent::Blender(Box::default()),
             VisualMediaKind::LayeredImage => {
                 VideoItemContent::LayeredImage(Box::new(LayeredImageItem {

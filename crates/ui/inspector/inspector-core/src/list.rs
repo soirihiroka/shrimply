@@ -78,6 +78,6 @@ impl InspectorListState {
 fn default_expanded(key: &str) -> bool {
     matches!(
         key,
-        "live-input" | "transform" | "text" | "caption-text" | "tts" | "sanim-parameters"
+        "live-input" | "transform" | "text" | "caption-text" | "tts" | "ebi-parameters"
     )
 }

@@ -14,7 +14,7 @@ Select any clip on the timeline to inspect and edit it:
   details.
 * **Inspector controls**: change clip transforms, playback speed/repeat,
   modifiers, transitions, keyframes, property expressions, or source-specific
-  settings (such as Blender cameras, Manim/Sanim parameters, or caption text).
+  settings (such as Blender cameras, Manim/Ebi parameters, or caption text).
 
 Tracks
 ------
@@ -24,7 +24,7 @@ Add more tracks from :menuselection:`New Track` in the application menu or the
 timeline's empty-track menu:
 
 * **Video tracks**: hold video, images, text, shapes, paint, backgrounds, 3D
-  scenes, Blender, Manim, Sanim, and video-generation clips. Higher tracks
+  scenes, Blender, Manim, Ebi, and video-generation clips. Higher tracks
   composite over lower ones.
 * **Audio tracks**: hold audio clips, recordings, procedural audio generators,
   and text-to-speech items.
@@ -85,5 +85,5 @@ Next steps
 * :doc:`media` — import files, create layers, and record screen/microphone.
 * :doc:`modifiers` — animate with keyframes, apply video/audio effects, and add
   transitions.
-* :doc:`expressions` — drive individual clip properties with Sanim expressions.
+* :doc:`expressions` — drive individual clip properties with Ebi expressions.
 * :doc:`export` — render video, GIF, or captions.

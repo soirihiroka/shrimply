@@ -71,7 +71,7 @@ shapes that can improve animation when the character artwork supports them.
 
 Expressions can branch on the result:
 
-.. code-block:: sanim
+.. code-block:: ebi
 
    let shape = mouth()
    if shape == "A" {

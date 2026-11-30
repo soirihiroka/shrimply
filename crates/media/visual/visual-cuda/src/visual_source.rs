@@ -102,9 +102,9 @@ impl VisualSourceCache {
 /// A stateful renderer for one visual source. Source selection belongs exclusively to
 /// `create_renderer`; the compositor only retains and invokes this interface.
 pub trait VisualElement {
-    fn sanim_source(
+    fn ebi_source(
         &self,
-    ) -> Option<std::sync::Arc<shrimply_visual_core::sanim::inspection::FrameSource>> {
+    ) -> Option<std::sync::Arc<shrimply_visual_core::ebi::inspection::FrameSource>> {
         None
     }
 
@@ -152,7 +152,7 @@ pub fn create_renderer(
         VideoItemContent::Svg => Ok(Box::new(SvgRenderSession::new(item, canvas_size)?)),
         VideoItemContent::Pdf(_) => Ok(Box::new(PdfRenderSession::new(item)?)),
         VideoItemContent::Manim(_) => Ok(Box::new(ManimElement::new(item, canvas_size)?)),
-        VideoItemContent::Sanim(_) => Ok(Box::new(crate::sanim_render::SanimElement::new(
+        VideoItemContent::Ebi(_) => Ok(Box::new(crate::ebi_render::EbiElement::new(
             item,
             canvas_size,
         )?)),

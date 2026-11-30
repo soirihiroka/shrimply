@@ -31,10 +31,10 @@ use dispatch::{
 #[path = "preview_surface/cursor.rs"]
 mod cursor;
 use cursor::name as cursor_name;
+#[path = "preview_surface/ebi_inspector.rs"]
+mod ebi_inspector;
 #[path = "preview_surface/geometry.rs"]
 mod geometry;
-#[path = "preview_surface/sanim_inspector.rs"]
-mod sanim_inspector;
 #[path = "preview_surface/touch.rs"]
 mod touch;
 
@@ -62,7 +62,7 @@ impl std::ops::Deref for PreviewController {
 }
 
 struct VideoSurfaceState {
-    sanim_inspector: sanim_inspector::Inspector,
+    ebi_inspector: ebi_inspector::Inspector,
     presentation: Option<Presentation>,
     renderer: Option<VideoRenderer>,
     frame: Option<CompositedVideoFrame>,
@@ -153,7 +153,7 @@ impl PreviewController {
         area.set_required_version(3, 3);
         let preference = preferences_store::snapshot(&preferences);
         let state = Rc::new(RefCell::new(VideoSurfaceState {
-            sanim_inspector: Default::default(),
+            ebi_inspector: Default::default(),
             presentation: None,
             renderer: None,
             frame: None,
@@ -195,20 +195,20 @@ impl PreviewController {
         attach_input(&preview);
         attach_frame_scheduler(&area, state.clone());
         let resize_state = state.clone();
-        area.connect_resize(move |_, _, _| resize_state.borrow().sanim_inspector.dismiss());
+        area.connect_resize(move |_, _, _| resize_state.borrow().ebi_inspector.dismiss());
 
         let unrealize_state = state.clone();
         area.connect_unrealize(move |area| {
             area.make_current();
             let mut state = unrealize_state.borrow_mut();
-            state.sanim_inspector.dismiss();
+            state.ebi_inspector.dismiss();
             if let Some(mut renderer) = state.renderer.take() {
                 renderer.destroy();
             }
         });
         let unmap_state = state.clone();
         area.connect_unmap(move |area| {
-            unmap_state.borrow().sanim_inspector.dismiss();
+            unmap_state.borrow().ebi_inspector.dismiss();
             area.set_cursor_from_name(None);
         });
         let selection_area = area.clone();
@@ -219,7 +219,7 @@ impl PreviewController {
             let project = selection_project.clone();
             let surface = selection_surface.clone();
             glib::idle_add_local_once(move || {
-                surface.borrow().sanim_inspector.dismiss();
+                surface.borrow().ebi_inspector.dismiss();
                 cancel_provider(&area, &project, &surface, false);
                 area.queue_render();
             });
@@ -228,7 +228,7 @@ impl PreviewController {
         let focus_project = project.clone();
         let focus_surface = state.clone();
         preview_focus::connect_named(&preview_focus, "preview provider focus", move || {
-            focus_surface.borrow().sanim_inspector.dismiss();
+            focus_surface.borrow().ebi_inspector.dismiss();
             cancel_provider(&focus_area, &focus_project, &focus_surface, false);
             focus_area.set_cursor_from_name(None);
             focus_area.queue_render();
@@ -237,13 +237,13 @@ impl PreviewController {
         let inspection_area = area.downgrade();
         player_state::connect_while_alive_named(
             &player_state,
-            "preview Sanim element inspection",
+            "preview Ebi element inspection",
             move || inspection_area.upgrade().is_some(),
             move |event| {
                 if matches!(event, player_state::PlayerEvent::Project(_))
                     || matches!(event, player_state::PlayerEvent::State(change) if change.position.is_some())
                 {
-                    inspection_state.borrow().sanim_inspector.dismiss();
+                    inspection_state.borrow().ebi_inspector.dismiss();
                 }
             },
         );
@@ -251,7 +251,7 @@ impl PreviewController {
         let preference_state = state.clone();
         preferences_store::connect(&preferences, move |preference| {
             let mut state = preference_state.borrow_mut();
-            state.sanim_inspector.dismiss();
+            state.ebi_inspector.dismiss();
             state.zoom_pan_enabled = preference.preview_zoom_pan_enabled;
             if !state.zoom_pan_enabled {
                 preference_area.set_cursor_from_name(None);
@@ -280,18 +280,18 @@ impl PreviewController {
         preview
     }
 
-    pub(crate) fn can_inspect_sanim(&self) -> bool {
+    pub(crate) fn can_inspect_ebi(&self) -> bool {
         let project = self.project.borrow();
         !player_state::snapshot(&self.player_state).playing
             && selection_state::focused_video_address(&self.selection_state, &project)
                 .and_then(|address| project.video_item(&address))
                 .is_some_and(|item| {
-                    matches!(item.content, crate::project::VideoItemContent::Sanim(_))
+                    matches!(item.content, crate::project::VideoItemContent::Ebi(_))
                 })
     }
 
-    pub(crate) fn inspect_sanim(&self, point: GlamVec2) {
-        sanim_inspector::inspect(
+    pub(crate) fn inspect_ebi(&self, point: GlamVec2) {
+        ebi_inspector::inspect(
             ProviderDispatch {
                 area: &self.surface.area,
                 project: &self.project,
@@ -362,7 +362,7 @@ impl PreviewController {
 
     pub fn clear_frame(&self) {
         let mut state = self.surface.state.borrow_mut();
-        state.sanim_inspector.dismiss();
+        state.ebi_inspector.dismiss();
         state.presentation = None;
         state.frame = None;
         drop(state);
@@ -407,7 +407,7 @@ impl VideoSurface {
 
     pub fn set_fullscreen(&self, fullscreen: bool) {
         let mut state = self.state.borrow_mut();
-        state.sanim_inspector.dismiss();
+        state.ebi_inspector.dismiss();
         state.fullscreen = fullscreen;
         drop(state);
         self.area.queue_render();
@@ -488,11 +488,8 @@ fn attach_render(
             upsample_method: state.preview_upsample_method,
             downsample_method: state.preview_downsample_method,
         };
-        let sanim_inspector = state.sanim_inspector.clone();
-        let sanim_sources = state
-            .frame
-            .as_ref()
-            .map(|frame| frame.sanim_sources.clone());
+        let ebi_inspector = state.ebi_inspector.clone();
+        let ebi_sources = state.frame.as_ref().map(|frame| frame.ebi_sources.clone());
         let VideoSurfaceState {
             renderer,
             frame,
@@ -516,7 +513,7 @@ fn attach_render(
                         configuration,
                         captions,
                         caption_split_hover,
-                        |canvas| sanim_inspector.draw(canvas, sanim_sources.as_deref()),
+                        |canvas| ebi_inspector.draw(canvas, ebi_sources.as_deref()),
                     ) {
                         tracing::error!(%error, "Could not draw preview overlay");
                     }
@@ -570,7 +567,7 @@ fn dispatch_pointer(surface: ProviderDispatch<'_>, event: PointerEvent<'_>) -> P
         }
     };
     if response.redraw && surface.state.borrow().surface.navigation_active() {
-        surface.state.borrow().sanim_inspector.dismiss();
+        surface.state.borrow().ebi_inspector.dismiss();
     }
     apply_response(surface.area, surface.state, response);
     response
@@ -733,7 +730,7 @@ fn attach_input(preview: &PreviewController) {
                 return;
             }
             area.grab_focus();
-            state.borrow().sanim_inspector.dismiss();
+            state.borrow().ebi_inspector.dismiss();
             sequence_button.set(button);
             let input = pointer_input(source, GlamVec2::new(x as f32, y as f32), button);
             sequence_origin.set(Some(input.sample));
@@ -772,7 +769,7 @@ fn attach_input(preview: &PreviewController) {
                     selection_state::focused_video_address(&selection_state, &project)
                         .and_then(|address| project.video_item(&address))
                         .is_some_and(|item| {
-                            matches!(item.content, crate::project::VideoItemContent::Sanim(_))
+                            matches!(item.content, crate::project::VideoItemContent::Ebi(_))
                                 && state.surface.provider().is_none_or(|provider| {
                                     provider.target == item.default_preview_target()
                                 })
@@ -917,7 +914,7 @@ fn attach_input(preview: &PreviewController) {
                 && !sequence_moved.get()
                 && input.modifiers == Modifiers::NONE
             {
-                sanim_inspector::inspect(dispatch, input.sample.position);
+                ebi_inspector::inspect(dispatch, input.sample.position);
             }
             sequence_button.set(0);
             sequence_origin.set(None);

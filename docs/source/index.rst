@@ -34,12 +34,12 @@ Editing
 * :doc:`Property expressions <guides/expressions>`
 * :doc:`Export & rendering <guides/export>`
 
-Compute, automation, and Sanim
+Compute, automation, and Ebi
 ------------------------------
 
 * :doc:`Compute server <server/index>`
 * :doc:`Agent editing CLI <integrations/cli>`
-* :doc:`Sanim animation language <sanim/index>`
+* :doc:`Ebi animation language <ebi/index>`
 
 License
 -------
@@ -79,9 +79,9 @@ License
 .. toctree::
    :maxdepth: 2
    :hidden:
-   :caption: Sanim
+   :caption: Ebi
 
-   sanim/index
+   ebi/index
 
 .. toctree::
    :maxdepth: 2

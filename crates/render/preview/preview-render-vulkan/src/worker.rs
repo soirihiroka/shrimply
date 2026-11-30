@@ -12,7 +12,7 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub serial: u64,
-    pub sanim_sources: Arc<shrimply_visual_core::sanim::inspection::FrameSources>,
+    pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
 }
 
 impl Frame {
@@ -49,7 +49,7 @@ impl PendingGpuFrame for Presented {
         let width = self.rendered.width;
         let height = self.rendered.height;
         let audio_analysis = self.rendered.audio_analysis.clone();
-        let sanim_sources = self.rendered.sanim_sources.clone();
+        let ebi_sources = self.rendered.ebi_sources.clone();
         let source_frame = self.rendered.source_frame;
         let (display, rendered) = self.into_buffers();
         (
@@ -60,7 +60,7 @@ impl PendingGpuFrame for Presented {
                 width,
                 height,
                 serial,
-                sanim_sources,
+                ebi_sources,
             },
             audio_analysis,
         )

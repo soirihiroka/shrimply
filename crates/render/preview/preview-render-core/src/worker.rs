@@ -702,7 +702,7 @@ pub fn run_gpu_worker<C, F>(
             continue;
         }
         let rendered = compositor.render(&project, current.position, current.accuracy);
-        for error in compositor.scene().take_sanim_errors() {
+        for error in compositor.scene().take_ebi_errors() {
             let _ = channels.event_tx.try_send(VideoEvent::Error(error));
         }
         for update in compositor.take_manim_updates() {

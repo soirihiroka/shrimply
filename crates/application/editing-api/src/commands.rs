@@ -114,17 +114,17 @@ pub static COMMANDS: &[Command] = &[
         true
     ),
     command!(
-        "get_sanim_clip",
-        "sanim get",
-        "Inspect typed reflected Sanim inputs, config keys, display labels, defaults, values and preparation errors",
-        GetSanimClipRequest,
+        "get_ebi_clip",
+        "ebi get",
+        "Inspect typed reflected Ebi inputs, config keys, display labels, defaults, values and preparation errors",
+        GetEbiClipRequest,
         true
     ),
     command!(
-        "set_sanim_clip",
-        "sanim set",
-        "Set typed Sanim input overrides or explicitly reset_keys as one validated undoable edit; JSON null remains a value",
-        SetSanimClipRequest,
+        "set_ebi_clip",
+        "ebi set",
+        "Set typed Ebi input overrides or explicitly reset_keys as one validated undoable edit; JSON null remains a value",
+        SetEbiClipRequest,
         false
     ),
     command!(

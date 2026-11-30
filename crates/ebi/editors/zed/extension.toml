@@ -1,0 +1,19 @@
+id = "ebi"
+name = "Ebi"
+version = "0.1.0"
+schema_version = 1
+authors = ["Shrimply contributors"]
+description = "Ebi diagnostics, completions, semantic highlighting, and timeline duration hints."
+repository = "https://github.com/soirihiroka/shrimply"
+languages = ["languages/ebi"]
+
+[lib]
+kind = "Rust"
+version = "0.7.0"
+
+[language_servers.ebi-lsp]
+name = "Ebi Language Server"
+languages = ["Ebi"]
+
+[language_servers.ebi-lsp.language_ids]
+Ebi = "ebi"

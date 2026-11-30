@@ -93,7 +93,7 @@ Shrimply recognizes these source types:
      - OBJ, GLB, and PLY
    * - Application and animation sources
      - :doc:`Blender files <blender>`, :doc:`Manim scenes <manim>`, and
-       :doc:`Sanim scenes <../sanim/editor-and-presenter>`
+       :doc:`Ebi scenes <../ebi/editor-and-presenter>`
 
 Project opening additionally accepts native Shrimply projects, Shrimply JSON,
 OpenTimelineIO, and :doc:`Kdenlive projects <kdenlive-import>`.

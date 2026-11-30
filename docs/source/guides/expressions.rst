@@ -7,17 +7,17 @@ Property Expressions
    from-after-effects
    lip-sync
 
-Use the code button beside a property to drive it with :doc:`Sanim <../sanim/language>`.
+Use the code button beside a property to drive it with :doc:`Ebi <../ebi/language>`.
 The expression receives the property's normal or keyframed ``value`` and runs
 at the current clip time. The final expression supplies the new value.
 
-.. code-block:: sanim
+.. code-block:: ebi
 
    value * (0.75 + 0.25 * sin(time / 1s * 6))
 
 Use ``return`` when a script branches. Parentheses around conditions are optional.
 
-.. code-block:: sanim
+.. code-block:: ebi
 
    if time < 1s {
        return value
@@ -28,7 +28,7 @@ Use ``return`` when a script branches. Parentheses around conditions are optiona
 
 Property expressions support math, lists, typed functions and local variables.
 Scene construction, animation scheduling, resource reads, imports and signals
-are available when writing :doc:`Sanim scenes <../sanim/index>`.
+are available when writing :doc:`Ebi scenes <../ebi/index>`.
 
 Property values
 ---------------
@@ -37,14 +37,14 @@ Property values
 * 2D and 3D vectors expose ``value`` as a fixed-size numeric list and provide
   ``x``, ``y``, and, for 3D, ``z``. Return a list of the same size.
 * Colors expose a ``Color`` and the channels ``r``, ``g``, ``b``, and ``a`` in
-  the range 0 to 1. Return a Sanim color, such as
+  the range 0 to 1. Return a Ebi color, such as
   ``Rgb(r, g, b, alpha=0.5)`` or ``Hsv(120deg, 0.8, 1)``.
 * Booleans and text return ``Bool`` and ``String``. For a discrete choice,
   return its option key as a string.
 
 Add a vector directly to an animated position:
 
-.. code-block:: sanim
+.. code-block:: ebi
 
    value + [0, sin(time / 1s * 4) * 20]
 
@@ -52,7 +52,7 @@ Project values and time
 -----------------------
 
 * ``time``, ``t``, and ``local_t`` represent the clip's expression time.
-  These aliases and ``duration`` use Sanim's exact ``Duration`` type.
+  These aliases and ``duration`` use Ebi's exact ``Duration`` type.
   Divide by ``1s`` for a dimensionless number of seconds.
 * ``fps`` is the effective frame rate and uses the exact ``Rate`` type.
   Multiplying a duration by this rate gives a frame count.
@@ -66,7 +66,7 @@ Project values and time
 SMPTE timecode. ``timecode_parts`` takes the same arguments and returns
 ``hours``, ``minutes``, ``seconds``, and ``frames``.
 
-.. code-block:: sanim
+.. code-block:: ebi
 
    timecode(frame_index(time, fps), fps, drop_frame=true)
 
@@ -81,7 +81,7 @@ lists. Use ``trunc`` to discard the fractional part of a number.
 gives smooth noise at the current time. Pass a dimensionless phase to
 control its rate and separate seeds for independent motion:
 
-.. code-block:: sanim
+.. code-block:: ebi
 
    let phase = time / 1s * 8
    value + [shake(phase, 0), shake(phase, 1)] * 12
@@ -95,4 +95,4 @@ Errors
 
 When an expression is empty, disabled, fails, or returns the wrong type,
 Shrimply uses the normal or keyframed value. Existing Rhai source stays
-editable and can be rewritten in Sanim using the patterns in this guide.
+editable and can be rewritten in Ebi using the patterns in this guide.

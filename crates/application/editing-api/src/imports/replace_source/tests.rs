@@ -19,14 +19,14 @@ impl Fixture {
         let project_dir = root.join("project");
         fs::create_dir_all(&sources).unwrap();
         fs::create_dir_all(&project_dir).unwrap();
-        let source = sources.join("new.sanim");
-        fs::write(sources.join("duration.sanim"), "let length=3s").unwrap();
+        let source = sources.join("new.ebi");
+        fs::write(sources.join("duration.ebi"), "let length=3s").unwrap();
         fs::write(
             &source,
             "import \"./duration\" as timing\nwait(timing.length)",
         )
         .unwrap();
-        let old = sources.join("old.sanim");
+        let old = sources.join("old.ebi");
         fs::write(&old, "wait(5s)").unwrap();
         let mut project = Project::default();
         project.fps = 30.into();
@@ -122,7 +122,7 @@ fn replace_clip_source_preserves_every_placement_and_effect_field() {
         )]))
         .unwrap();
     let after = &prepared.project.video_tracks[0].items[0];
-    assert!(matches!(after.content, VideoItemContent::Sanim(_)));
+    assert!(matches!(after.content, VideoItemContent::Ebi(_)));
     assert_eq!(after.file.path(), fixture.source.canonicalize().unwrap());
     assert_eq!(
         after.source_duration.seconds,
@@ -175,7 +175,7 @@ fn replace_clip_source_copy_root_promotes_dependencies_together() {
     assert!(!path.exists());
     prepared.promote().unwrap();
     assert!(path.exists());
-    assert!(path.parent().unwrap().join("duration.sanim").exists());
+    assert!(path.parent().unwrap().join("duration.ebi").exists());
     assert_eq!(
         native::inspect(
             path,
@@ -193,7 +193,7 @@ fn replace_clip_source_copy_root_promotes_dependencies_together() {
 fn replace_clip_source_failure_discards_all_staged_operations() {
     let fixture = Fixture::new();
     let before = serde_json::to_value(&fixture.project).unwrap();
-    let bad = fixture.root.join("broken.sanim");
+    let bad = fixture.root.join("broken.ebi");
     fs::write(&bad, "repeat {").unwrap();
     let mut second = fixture.replacement(false);
     second.source = bad.to_string_lossy().into_owned();
@@ -356,12 +356,12 @@ fn replace_clip_source_preview_defers_addresses_changed_by_earlier_operations() 
     assert!(prepared.project.video_tracks[0].items.is_empty());
     assert!(matches!(
         prepared.project.video_tracks[1].items[0].content,
-        VideoItemContent::Sanim(_)
+        VideoItemContent::Ebi(_)
     ));
 }
 
 #[test]
-fn replace_clip_source_sanim_retains_vector_capabilities_and_rejects_unavailable_path_effects() {
+fn replace_clip_source_ebi_retains_vector_capabilities_and_rejects_unavailable_path_effects() {
     let fixture = Fixture::new();
     let mut prepared = fixture
         .prepare(&fixture.request(vec![EditOperation::ReplaceClipSource(
@@ -383,6 +383,6 @@ fn replace_clip_source_sanim_retains_vector_capabilities_and_rejects_unavailable
     assert!(
         item.modifier_output_kind()
             .unwrap_err()
-            .contains("recorded Sanim drawing commands")
+            .contains("recorded Ebi drawing commands")
     );
 }

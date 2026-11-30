@@ -324,7 +324,7 @@ pub fn generated_item_keyframe_span(item: &VideoItem) -> Option<(Time, Time)> {
         | VideoItemContent::Svg
         | VideoItemContent::Pdf(_)
         | VideoItemContent::Manim(_)
-        | VideoItemContent::Sanim(_)
+        | VideoItemContent::Ebi(_)
         | VideoItemContent::Blender(_)
         | VideoItemContent::FoldedSequence(_)
         | VideoItemContent::Live(_) => None,

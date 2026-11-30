@@ -1094,14 +1094,14 @@ fn invalid(message: impl Into<String>) -> Box<dyn Error + Send + Sync> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sanim_lang::{
+    use ebi_lang::{
         Limits,
         core::{Number, Type, Unit, Value},
         expression::{Bindings, CheckedExpression, Interface},
     };
 
     #[test]
-    fn generated_sanim_counters_match_the_importers_initial_formatting() {
+    fn generated_ebi_counters_match_the_importers_initial_formatting() {
         let fps = Fraction::new(30_000_u64, 1_001_u64);
         for direction in [CounterDirection::Up, CounterDirection::Down] {
             for style in [

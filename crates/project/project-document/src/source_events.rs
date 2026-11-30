@@ -34,7 +34,7 @@ struct Context {
 }
 impl Context {
     fn matches(&self, item: &VideoItem, canvas: CanvasSize, duration: Time) -> bool {
-        let VideoItemContent::Sanim(settings) = &item.content else {
+        let VideoItemContent::Ebi(settings) = &item.content else {
             return false;
         };
         self.path == item.file.path()
@@ -65,7 +65,7 @@ pub struct ClipContext {
 }
 impl ClipContext {
     pub fn for_item(item: &VideoItem, canvas: CanvasSize) -> Option<Self> {
-        let VideoItemContent::Sanim(settings) = &item.content else {
+        let VideoItemContent::Ebi(settings) = &item.content else {
             return None;
         };
         Some(Self {
@@ -204,7 +204,7 @@ fn publish(key: Key, published: Published) {
     }
 }
 pub fn for_item(item: &VideoItem, canvas: CanvasSize) -> Option<Arc<Events>> {
-    let VideoItemContent::Sanim(_) = &item.content else {
+    let VideoItemContent::Ebi(_) = &item.content else {
         return None;
     };
     let mut registry = registry().lock().expect("source event registry poisoned");

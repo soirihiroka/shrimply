@@ -2,17 +2,17 @@
 use serde_json::{Value, json};
 use shrimply_editing_api::{
     bridge::Bridge,
-    protocol::{ApiCall, BridgeCommand, QueryClipsResponse, SanimClipResponse},
+    protocol::{ApiCall, BridgeCommand, EbiClipResponse, QueryClipsResponse},
 };
 use shrimply_project_document::project;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const SUMMARY: &str = "Serve Sanim language features over stdio, with live project reflection values; --project selects an active project explicitly";
+pub const SUMMARY: &str = "Serve Ebi language features over stdio, with live project reflection values; --project selects an active project explicitly";
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub fn schema() -> Value {
-    json!({"command":"shrimply sanim lsp","summary":SUMMARY,"read_only":true,
+    json!({"command":"shrimply ebi lsp","summary":SUMMARY,"read_only":true,
         "transport":"LSP Content-Length framed JSON-RPC on stdin/stdout; diagnostics on stderr",
         "project":"Optional --project PATH; otherwise discover active projects in source-file ancestor directories",
         "runtime":"Read-only active-owner queries; never opens an editor or starts a headless owner"})
@@ -20,14 +20,14 @@ pub fn schema() -> Value {
 
 pub fn run(project: Option<PathBuf>) -> u8 {
     let mut query = |source: &Path| runtime(project.as_deref(), source);
-    match sanim_lsp::run_with_runtime(
+    match ebi_lsp::run_with_runtime(
         std::io::stdin().lock(),
         std::io::stdout().lock(),
         Some(&mut query),
     ) {
         Ok(status) => status,
         Err(error) => {
-            eprintln!("shrimply sanim lsp: {error}");
+            eprintln!("shrimply ebi lsp: {error}");
             1
         }
     }
@@ -75,7 +75,7 @@ fn runtime(explicit_project: Option<&Path>, source: &Path) -> Result<Value, Stri
                 .request_with_timeout(
                     BridgeCommand::Execute(ApiCall {
                         name: "query_clips".into(),
-                        arguments: json!({"all":true,"recursive":true,"source_kind":"sanim"}),
+                        arguments: json!({"all":true,"recursive":true,"source_kind":"ebi"}),
                         dry_run: false,
                         if_revision: None,
                     }),
@@ -92,12 +92,12 @@ fn runtime(explicit_project: Option<&Path>, source: &Path) -> Result<Value, Stri
             {
                 continue;
             }
-            let state: SanimClipResponse = serde_json::from_value(
+            let state: EbiClipResponse = serde_json::from_value(
                 Bridge::connect(&project)
                     .map_err(|error| error.to_string())?
                     .request_with_timeout(
                         BridgeCommand::Execute(ApiCall {
-                            name: "get_sanim_clip".into(),
+                            name: "get_ebi_clip".into(),
                             arguments: json!({"address":clip.address}),
                             dry_run: false,
                             if_revision: None,
@@ -108,7 +108,7 @@ fn runtime(explicit_project: Option<&Path>, source: &Path) -> Result<Value, Stri
             )
             .map_err(|error| error.to_string())?;
             if Path::new(&state.source).canonicalize().ok().as_ref() != Some(&source) {
-                return Err("Sanim clip source changed during runtime inspection; retry".into());
+                return Err("Ebi clip source changed during runtime inspection; retry".into());
             }
             contexts.push(json!({"project":project,"label":clip.label,"state":state}));
         }

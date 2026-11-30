@@ -1,4 +1,4 @@
-//! Shared native still-media preparation for editor previews, paint, and Sanim.
+//! Shared native still-media preparation for editor previews, paint, and Ebi.
 use shrimply_resource_pipeline::cache::Cache;
 use skia_safe::{Canvas, ConditionallySend, Data, FontMgr, Image, Paint, Rect, Sendable, svg::Dom};
 use std::sync::{Arc, Mutex, OnceLock, Weak};

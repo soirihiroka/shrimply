@@ -1,5 +1,5 @@
 use super::{Editor, byte_at_utf16, utf16_at_byte};
-use sanim_lang::core::code::Highlight;
+use ebi_lang::core::code::Highlight;
 use shrimply_cross_ui_theme::{DARK, LIGHT, Theme};
 use skia_safe::{
     Canvas, Color, Contains, FontMgr, Paint, Point, RRect, Rect,

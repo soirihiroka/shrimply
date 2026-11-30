@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sanim_lang::{
+use ebi_lang::{
     Limits,
     core::{Diagnostic, ListLength, Number, Type, Unit, Value, cache::Cache, math},
     expression::{Bindings, CheckedExpression, Interface},
@@ -86,7 +86,7 @@ impl Default for TransformExpressionCache {
 
 impl TransformExpressionCache {
     pub fn syntax_diagnostic(source: &str) -> Option<ExpressionDiagnostic> {
-        sanim_lang::expression::parse(SOURCE_NAME, source, &limits())
+        ebi_lang::expression::parse(SOURCE_NAME, source, &limits())
             .err()
             .map(|error| ExpressionDiagnostic {
                 message: error.message,

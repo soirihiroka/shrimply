@@ -177,7 +177,7 @@ else
 	@test -f "$(FFMPEG_PREFIX)/include/libavcodec/avcodec.h" && test -f "$(FFMPEG_PREFIX)/lib/libavcodec.so" || { echo "Missing packaged FFmpeg under $(FFMPEG_PREFIX)" >&2; exit 1; }
 	@$(HOST_MEDIA_ENV) "$(FFMPEG_PREFIX)/bin/ffmpeg" -version | awk -v required="$$(cat external/ffmpeg/RELEASE)" 'NR == 1 { actual = $$3; sub(/^n/, "", actual) } END { if (actual != required || !required) { print "Expected project FFmpeg " required ", found " actual > "/dev/stderr"; exit 1 } }'
 endif
-native-deps sanim-check: linux-ffmpeg
+native-deps ebi-check: linux-ffmpeg
 endif
 native-deps:
 	@$(PKG_CONFIG) --exists libpipewire-0.3 || { echo "Missing PipeWire development files (pkg-config: libpipewire-0.3)" >&2; exit 1; }
@@ -283,7 +283,7 @@ ifeq ($(HOST_OS),Linux)
 build release: native-deps cuda-target-check
 	$(if $(filter release,$@),$(BUILD_ENV),$(DEV_BUILD_ENV)) $(CARGO) build $(if $(filter release,$@),--release) -p $(LAUNCHER_PACKAGE) --bins
 
-check: fmt-check lint sanim-check project-server-check compute-server-check manim-python-check docs-check
+check: fmt-check lint ebi-check project-server-check compute-server-check manim-python-check docs-check
 else ifeq ($(HOST_OS),Darwin)
 check: appkit-check fmt-check
 else ifeq ($(HOST_OS),Windows_NT)
@@ -338,8 +338,8 @@ gtk-components-showcase: native-deps
 qt-components-showcase: qt-native-deps
 	$(DEV_BUILD_ENV) QMAKE=$(QT_QMAKE) $(CARGO) run -p $(QT_COMPONENTS_DEMO_PACKAGE)
 
-sanim-check:
-	$(FFMPEG_RUNTIME_ENV) $(MAKE) -C crates/sanim check CARGO="$(CARGO)"
+ebi-check:
+	$(FFMPEG_RUNTIME_ENV) $(MAKE) -C crates/ebi check CARGO="$(CARGO)"
 
 project-server:
 	$(CARGO) build -p shrimply-project-server
@@ -510,4 +510,4 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 .PHONY: windows-native-deps windows-build windows-dev windows-check windows-package
 .PHONY: android-deps android-native android-build android-check android-install android-device-check android-benchmark android-dependency-check
 .PHONY: check lint test fmt fmt-check docs docs-check dev-compute-server compute-server-check manim manim-python-check
-.PHONY: gtk-components-showcase qt-components-showcase sanim-check project-server project-server-release project-server-check
+.PHONY: gtk-components-showcase qt-components-showcase ebi-check project-server project-server-release project-server-check

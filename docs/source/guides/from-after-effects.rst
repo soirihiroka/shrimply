@@ -2,7 +2,7 @@ From After Effects
 ==================
 
 After Effects expressions use JavaScript or ExtendScript. Shrimply expressions
-use :doc:`Sanim <../sanim/language>`. The examples below translate common patterns.
+use :doc:`Ebi <../ebi/language>`. The examples below translate common patterns.
 
 ``value`` is the property before the expression. ``time``, ``t``, and ``local_t``
 are exact durations. Divide by ``1s`` for a number in seconds. See
@@ -19,7 +19,7 @@ This rotates by 40 degrees per second:
 
       time * 40
 
-   .. code-tab:: sanim Shrimply
+   .. code-tab:: ebi Shrimply
 
       time / 1s * 40
 
@@ -36,7 +36,7 @@ Use ``mut`` for a variable you intend to reassign.
       speed = 20;
       time * speed
 
-   .. code-tab:: sanim Shrimply
+   .. code-tab:: ebi Shrimply
 
       mut speed = 40
       speed = 20
@@ -55,13 +55,13 @@ the value:
 
       wiggle(5, 20)
 
-   .. code-tab:: sanim Shrimply
+   .. code-tab:: ebi Shrimply
 
       value + shake(time / 1s * 5) * 20
 
 For a 2D property, give each axis its own seed:
 
-.. code-block:: sanim
+.. code-block:: ebi
 
    [
      x + shake(time / 1s * 5, 0) * 20,
@@ -77,7 +77,7 @@ Oscillation
 
       value + Math.sin(time * 4) * 20
 
-   .. code-tab:: sanim Shrimply
+   .. code-tab:: ebi Shrimply
 
       value + sin(time / 1s * 4) * 20
 
@@ -93,7 +93,7 @@ Remapping values
 
       linear(time, 0, 2, 0, 100)
 
-   .. code-tab:: sanim Shrimply
+   .. code-tab:: ebi Shrimply
 
       lerp(0, 100, clamp(time / 2s, 0, 1))
 
@@ -106,7 +106,7 @@ Conditions
 
       time < 1 ? 0 : 100
 
-   .. code-tab:: sanim Shrimply
+   .. code-tab:: ebi Shrimply
 
       if time < 1s {
           return 0

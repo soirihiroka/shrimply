@@ -1,4 +1,4 @@
-//! One native shaping pipeline for editor text, 3D text and headless Sanim.
+//! One native shaping pipeline for editor text, 3D text and headless Ebi.
 //! Pango layouts remain on their owning thread; immutable outlines share one
 //! byte-bounded cache across threads and renderers.
 use super::{FontEpoch, PreparedFont, glyph_is_color, prepare, system_font_epoch};

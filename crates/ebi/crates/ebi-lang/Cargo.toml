@@ -1,0 +1,29 @@
+[package]
+name = "ebi-lang"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["native-text", "media"]
+native-text = ["ebi-data/native-text"]
+media = ["ebi-data/media", "dep:ebi-render"]
+
+[dependencies]
+imbl.workspace = true
+regex.workspace = true
+ebi-core.workspace = true
+ebi-data = { workspace = true, default-features = false }
+shrimply-asset.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ebi-voxel.workspace = true
+ebi-render = { workspace = true, optional = true }
+
+[[bench]]
+name = "headless"
+harness = false
+
+[dev-dependencies]
+tempfile.workspace = true
+png.workspace = true

@@ -6,7 +6,7 @@ build = "build.rs"
 
 [dependencies]
 shrimply-preview-render-core.workspace = true
-sanim-runtime.workspace = true
+ebi-runtime.workspace = true
 shrimply-preferences-core.workspace = true
 shrimply-3dgs-vulkan.workspace = true
 shrimply-visual-core = { workspace = true, features = ["cuda-stabilization"] }

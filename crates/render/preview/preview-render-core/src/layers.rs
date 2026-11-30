@@ -217,7 +217,7 @@ impl Scene {
                 || matches!(
                     item.content,
                     VideoItemContent::Background(_)
-                        | VideoItemContent::Sanim(_)
+                        | VideoItemContent::Ebi(_)
                         | VideoItemContent::Gaussian(_)
                         | VideoItemContent::Obj(_)
                 ) {
@@ -374,14 +374,14 @@ impl Scene {
                         project.canvas_size.height,
                     )
                 }
-                VideoItemContent::Sanim(_) => {
-                    self.sanim_active.insert(item.id);
+                VideoItemContent::Ebi(_) => {
+                    self.ebi_active.insert(item.id);
                     if let std::collections::hash_map::Entry::Vacant(entry) =
-                        self.sanim.entry(item.id)
+                        self.ebi.entry(item.id)
                     {
-                        let mut source = shrimply_visual_core::sanim::Source::with_viewport(
+                        let mut source = shrimply_visual_core::ebi::Source::with_viewport(
                             item,
-                            shrimply_visual_core::sanim::Viewport {
+                            shrimply_visual_core::ebi::Viewport {
                                 width: project.canvas_size.width,
                                 height: project.canvas_size.height,
                                 rate: project.fps,
@@ -391,10 +391,7 @@ impl Scene {
                         source.set_waker(self.source_waker.clone());
                         entry.insert(source);
                     }
-                    let source = self
-                        .sanim
-                        .get_mut(&item.id)
-                        .expect("initialized Sanim source");
+                    let source = self.ebi.get_mut(&item.id).expect("initialized Ebi source");
                     let status = source.poll(
                         item,
                         time,
@@ -403,19 +400,19 @@ impl Scene {
                         self.strict_sources,
                     )?;
                     if let Some(error) = source.take_error() {
-                        self.sanim_errors.push(error);
+                        self.ebi_errors.push(error);
                     }
                     if let Some(token) = source.inspection() {
-                        self.sanim_sources.insert(address.clone(), token);
+                        self.ebi_sources.insert(address.clone(), token);
                     }
                     let frame = match status {
-                        shrimply_visual_core::sanim::Status::Empty => continue,
-                        shrimply_visual_core::sanim::Status::Loading(frame) => {
-                            self.sanim_loading = true;
+                        shrimply_visual_core::ebi::Status::Empty => continue,
+                        shrimply_visual_core::ebi::Status::Loading(frame) => {
+                            self.ebi_loading = true;
                             frame
                         }
-                        shrimply_visual_core::sanim::Status::Failed(frame)
-                        | shrimply_visual_core::sanim::Status::Ready(frame) => frame,
+                        shrimply_visual_core::ebi::Status::Failed(frame)
+                        | shrimply_visual_core::ebi::Status::Ready(frame) => frame,
                     };
                     let width = frame.width;
                     let height = frame.height;
@@ -427,7 +424,7 @@ impl Scene {
                         )]
                     };
                     let generated = shrimply_visual_core::generated::GeneratedFrame {
-                        visual: Box::new(shrimply_visual_core::sanim::RecordedVisual(frame)),
+                        visual: Box::new(shrimply_visual_core::ebi::RecordedVisual(frame)),
                         evaluation: evaluation.clone(),
                         operations,
                         render_size: render_canvas,
@@ -890,7 +887,7 @@ impl Scene {
             && !outgoing.audio_pending
             && !incoming.audio_pending
             && !self.manim_loading
-            && !self.sanim_loading;
+            && !self.ebi_loading;
         let outgoing_address = outgoing.address;
         let incoming_address = incoming.address;
         let outgoing = outgoing.layer;

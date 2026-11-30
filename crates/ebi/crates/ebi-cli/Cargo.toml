@@ -1,0 +1,22 @@
+[package]
+name = "ebi-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ebi"
+path = "src/main.rs"
+
+[dependencies]
+ebi-core.workspace = true
+ebi-lang = { workspace = true, features = ["native-text", "media"] }
+ebi-render.workspace = true
+ebi-runtime.workspace = true
+serde_json.workspace = true
+ebi-data.workspace = true
+tempfile.workspace = true
+ebi-voxel.workspace = true
+ebi-voxel-render.workspace = true
+png.workspace = true
+shrimply-math-color.workspace = true

@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 shrimply-video-decoder.workspace = true
 shrimply-media-info.workspace = true
-sanim-lang = { workspace = true, features = ["native-text", "media"] }
+ebi-lang = { workspace = true, features = ["native-text", "media"] }
 shrimply-trust-core.workspace = true
 shrimply-drawing-skia.workspace = true
 ffmpeg-next.workspace = true

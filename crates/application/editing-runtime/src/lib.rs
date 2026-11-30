@@ -58,8 +58,8 @@ pub mod live_recording;
 mod peers;
 mod remote;
 use shrimply_editing_api::imports;
+mod ebi;
 mod manim;
-mod sanim;
 mod speech;
 
 use frames::*;

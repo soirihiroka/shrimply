@@ -1354,6 +1354,151 @@ dependencies = [
 ]
 
 [[package]]
+name = "ebi-cli"
+version = "0.1.0"
+dependencies = [
+ "ebi-core",
+ "ebi-data",
+ "ebi-lang",
+ "ebi-render",
+ "ebi-runtime",
+ "ebi-voxel",
+ "ebi-voxel-render",
+ "png",
+ "serde_json",
+ "shrimply-math-color",
+ "tempfile",
+]
+
+[[package]]
+name = "ebi-core"
+version = "0.1.0"
+dependencies = [
+ "ebi-voxel",
+ "fraction",
+ "glam 0.34.1",
+ "image",
+ "imbl",
+ "num-traits",
+ "serde",
+ "serde_json",
+ "shrimply-fonts",
+ "shrimply-math-color",
+ "shrimply-math-core",
+ "shrimply-resource-pipeline",
+ "taffy",
+]
+
+[[package]]
+name = "ebi-data"
+version = "0.1.0"
+dependencies = [
+ "cairo-rs",
+ "ebi-core",
+ "ebi-voxel",
+ "image",
+ "imbl",
+ "num-traits",
+ "pango",
+ "pangocairo",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "shrimply-drawing-skia",
+ "shrimply-fonts",
+ "toml 0.8.23",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-c",
+ "tree-sitter-cpp",
+ "tree-sitter-javascript",
+ "tree-sitter-json",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-sequel",
+ "tree-sitter-toml-ng",
+ "tree-sitter-typescript",
+ "tree-sitter-yaml",
+ "zip",
+]
+
+[[package]]
+name = "ebi-lang"
+version = "0.1.0"
+dependencies = [
+ "ebi-core",
+ "ebi-data",
+ "ebi-render",
+ "ebi-voxel",
+ "imbl",
+ "regex",
+ "serde",
+ "serde_json",
+ "shrimply-asset",
+]
+
+[[package]]
+name = "ebi-lsp"
+version = "0.1.0"
+dependencies = [
+ "ebi-lang",
+ "serde_json",
+]
+
+[[package]]
+name = "ebi-render"
+version = "0.1.0"
+dependencies = [
+ "ebi-core",
+ "ebi-data",
+ "glam 0.34.1",
+ "serde_json",
+ "shrimply-drawing-skia",
+ "shrimply-fonts",
+ "skia-safe",
+]
+
+[[package]]
+name = "ebi-runtime"
+version = "0.1.0"
+dependencies = [
+ "ebi-core",
+ "ebi-data",
+ "ebi-lang",
+ "ebi-render",
+ "notify",
+ "serde_json",
+]
+
+[[package]]
+name = "ebi-voxel"
+version = "0.1.0"
+dependencies = [
+ "fraction",
+ "glam 0.34.1",
+ "imbl",
+ "num-traits",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "ebi-voxel-render"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "ebi-voxel",
+ "fraction",
+ "num-traits",
+ "pollster",
+ "serde",
+ "shrimply-math-color",
+ "wgpu",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5460,151 +5605,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sanim-cli"
-version = "0.1.0"
-dependencies = [
- "png",
- "sanim-core",
- "sanim-data",
- "sanim-lang",
- "sanim-render",
- "sanim-runtime",
- "sanim-voxel",
- "sanim-voxel-render",
- "serde_json",
- "shrimply-math-color",
- "tempfile",
-]
-
-[[package]]
-name = "sanim-core"
-version = "0.1.0"
-dependencies = [
- "fraction",
- "glam 0.34.1",
- "image",
- "imbl",
- "num-traits",
- "sanim-voxel",
- "serde",
- "serde_json",
- "shrimply-fonts",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-resource-pipeline",
- "taffy",
-]
-
-[[package]]
-name = "sanim-data"
-version = "0.1.0"
-dependencies = [
- "cairo-rs",
- "image",
- "imbl",
- "num-traits",
- "pango",
- "pangocairo",
- "rusqlite",
- "sanim-core",
- "sanim-voxel",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "shrimply-drawing-skia",
- "shrimply-fonts",
- "toml 0.8.23",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-c",
- "tree-sitter-cpp",
- "tree-sitter-javascript",
- "tree-sitter-json",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-sequel",
- "tree-sitter-toml-ng",
- "tree-sitter-typescript",
- "tree-sitter-yaml",
- "zip",
-]
-
-[[package]]
-name = "sanim-lang"
-version = "0.1.0"
-dependencies = [
- "imbl",
- "regex",
- "sanim-core",
- "sanim-data",
- "sanim-render",
- "sanim-voxel",
- "serde",
- "serde_json",
- "shrimply-asset",
-]
-
-[[package]]
-name = "sanim-lsp"
-version = "0.1.0"
-dependencies = [
- "sanim-lang",
- "serde_json",
-]
-
-[[package]]
-name = "sanim-render"
-version = "0.1.0"
-dependencies = [
- "glam 0.34.1",
- "sanim-core",
- "sanim-data",
- "serde_json",
- "shrimply-drawing-skia",
- "shrimply-fonts",
- "skia-safe",
-]
-
-[[package]]
-name = "sanim-runtime"
-version = "0.1.0"
-dependencies = [
- "notify",
- "sanim-core",
- "sanim-data",
- "sanim-lang",
- "sanim-render",
- "serde_json",
-]
-
-[[package]]
-name = "sanim-voxel"
-version = "0.1.0"
-dependencies = [
- "fraction",
- "glam 0.34.1",
- "imbl",
- "num-traits",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "sanim-voxel-render"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "fraction",
- "num-traits",
- "pollster",
- "sanim-voxel",
- "serde",
- "shrimply-math-color",
- "wgpu",
-]
-
-[[package]]
 name = "schannel"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6063,8 +6063,8 @@ version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "clap 4.6.7",
- "sanim-cli",
- "sanim-lsp",
+ "ebi-cli",
+ "ebi-lsp",
  "schemars",
  "serde",
  "serde_json",
@@ -6148,7 +6148,7 @@ dependencies = [
 name = "shrimply-components-demo-core"
 version = "0.1.0"
 dependencies = [
- "sanim-lang",
+ "ebi-lang",
  "shrimply-keyframe-graph-skia",
  "shrimply-math-core",
  "shrimply-math-interpolation",
@@ -6255,8 +6255,8 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "cached",
+ "ebi-lang",
  "hashbrown 0.17.1",
- "sanim-lang",
  "shrimply-components-core",
  "shrimply-cross-ui-theme",
  "shrimply-fonts",
@@ -7054,10 +7054,10 @@ dependencies = [
 name = "shrimply-kdenlive-parser"
 version = "0.1.0"
 dependencies = [
+ "ebi-lang",
  "glam 0.34.1",
  "num-traits",
  "quick-xml 0.42.0",
- "sanim-lang",
  "serde_json",
  "shrimply-audio-modifiers",
  "shrimply-math-core",
@@ -7365,10 +7365,10 @@ dependencies = [
 name = "shrimply-media-import"
 version = "0.1.0"
 dependencies = [
+ "ebi-lang",
  "ffmpeg-next",
  "glam 0.34.1",
  "hashbrown 0.17.1",
- "sanim-lang",
  "shrimply-3dgs-core",
  "shrimply-blender-core",
  "shrimply-drawing-skia",
@@ -7923,8 +7923,8 @@ dependencies = [
 name = "shrimply-project-evaluation"
 version = "0.1.0"
 dependencies = [
+ "ebi-lang",
  "glam 0.34.1",
- "sanim-lang",
  "shrimply-3dgs-core",
  "shrimply-lip-sync",
  "shrimply-math-color",
@@ -8432,9 +8432,9 @@ dependencies = [
 name = "shrimply-timeline-value"
 version = "0.1.0"
 dependencies = [
+ "ebi-core",
  "glam 0.34.1",
  "num-traits",
- "sanim-core",
  "serde",
  "shrimply-math-color",
  "shrimply-math-core",
@@ -8574,6 +8574,9 @@ version = "0.1.0"
 dependencies = [
  "cached",
  "cairo-rs",
+ "ebi-core",
+ "ebi-data",
+ "ebi-runtime",
  "ffmpeg-next",
  "glam 0.34.1",
  "glib",
@@ -8584,9 +8587,6 @@ dependencies = [
  "pangocairo",
  "png",
  "rusqlite",
- "sanim-core",
- "sanim-data",
- "sanim-runtime",
  "serde",
  "serde_json",
  "shrimply-3dgs-core",
@@ -8630,6 +8630,7 @@ dependencies = [
  "ash",
  "cached",
  "cairo-rs",
+ "ebi-runtime",
  "ffmpeg-next",
  "glam 0.34.1",
  "glib",
@@ -8641,7 +8642,6 @@ dependencies = [
  "png",
  "rayon",
  "rusqlite",
- "sanim-runtime",
  "serde",
  "serde_json",
  "shrimply-3dgs-core",

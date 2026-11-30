@@ -116,8 +116,8 @@ again. Audio tracks are not added or changed.
 
 .. code-block:: console
 
-   $ shrimply clips replace-source --project movie.shrimp --item-id UUID --source scene.sanim --link --dry-run
-   $ shrimply clips replace-source --project movie.shrimp --item-id UUID --source scene.sanim --link --if-revision REVISION
+   $ shrimply clips replace-source --project movie.shrimp --item-id UUID --source scene.ebi --link --dry-run
+   $ shrimply clips replace-source --project movie.shrimp --item-id UUID --source scene.ebi --link --if-revision REVISION
 
 The default copies the source into project media; ``--copy-root DIRECTORY``
 includes sibling imports, data and fonts. ``--link`` retains the external source
@@ -230,7 +230,7 @@ while disconnected sync on reconnect. Independent edits merge, while
 competing changes are preserved in a recovery checkpoint and synchronization
 continues. Imports upload automatically. Remote video and audio are read
 by range and cached as needed. Use Save As to create a local project
-checkpoint with its media. Export Blender, Manim, or Sanim projects to
+checkpoint with its media. Export Blender, Manim, or Ebi projects to
 media before importing them into a shared project.
 
 For stored speech scripts, use ``clips list --source-kind tts --all --recursive``

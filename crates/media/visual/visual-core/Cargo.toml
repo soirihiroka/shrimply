@@ -8,9 +8,9 @@ cuda-stabilization = ["shrimply-affine-l1-stabilization/nvidia"]
 
 [dependencies]
 shrimply-fonts = { workspace = true, features = ["native"] }
-sanim-runtime.workspace = true
-sanim-core.workspace = true
-sanim-data = { workspace = true, features = ["native-text", "media"] }
+ebi-runtime.workspace = true
+ebi-core.workspace = true
+ebi-data = { workspace = true, features = ["native-text", "media"] }
 shrimply-paint-skia = { workspace = true }
 shrimply-math-geometry = { workspace = true }
 shrimply-math-core = { workspace = true }

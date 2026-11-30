@@ -15,7 +15,7 @@ pub struct CompositedVideoFrame {
     pub width: u32,
     pub height: u32,
     pub storage_key: CompositedFrameStorageKey,
-    pub sanim_sources: Arc<shrimply_visual_core::sanim::inspection::FrameSources>,
+    pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
 }
 
 pub enum FrameBuffer {
@@ -37,7 +37,7 @@ impl From<shrimply_preview_render_vulkan::worker::Frame> for CompositedVideoFram
             frame.height,
             frame.serial,
         );
-        result.sanim_sources = frame.sanim_sources;
+        result.ebi_sources = frame.ebi_sources;
         result
     }
 }
@@ -92,7 +92,7 @@ impl CompositedVideoFrame {
             width,
             height,
             storage_key,
-            sanim_sources: Arc::default(),
+            ebi_sources: Arc::default(),
         }
     }
 
@@ -115,7 +115,7 @@ impl CompositedVideoFrame {
             width,
             height,
             storage_key,
-            sanim_sources: Arc::default(),
+            ebi_sources: Arc::default(),
         }
     }
 

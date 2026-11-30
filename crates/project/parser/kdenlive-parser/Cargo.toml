@@ -20,4 +20,4 @@ shrimply-visual-modifiers = { workspace = true, default-features = true }
 uuid.workspace = true
 
 [dev-dependencies]
-sanim-lang.workspace = true
+ebi-lang.workspace = true

@@ -67,17 +67,17 @@ fn overlapping_caption_cues_fail_before_mutating_the_project() {
 }
 
 #[test]
-fn data_dependent_sanim_duration_import_does_not_need_a_renderer() {
+fn data_dependent_ebi_duration_import_does_not_need_a_renderer() {
     let directory = tempfile::tempdir().unwrap();
     fs::write(directory.path().join("steps.csv"), "value\n1\n2\n3\n4\n").unwrap();
-    let path = directory.path().join("source.sanim");
+    let path = directory.path().join("source.ebi");
     fs::write(&path, "type Step={value:Number}\nlet steps=read<List<Step>>(\"steps.csv\")\nlet marker_shape=Box(width=2*(20pt), height=2*(20pt), radius=\"full\", fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)\nAnimation(children=[marker_shape])\nrepeat len(steps) { wait(250ms) }\n").unwrap();
     let canvas = CanvasSize {
         width: 1920,
         height: 1080,
     };
     let info = inspect(path, canvas, Time::from_seconds(3)).unwrap();
-    assert_eq!(info.visual_kind, Some(VisualMediaKind::Sanim));
+    assert_eq!(info.visual_kind, Some(VisualMediaKind::Ebi));
     assert_eq!(info.duration, Time::from_seconds(1));
     let mut project = Project::default();
     project.video_tracks.push(Default::default());
@@ -86,7 +86,7 @@ fn data_dependent_sanim_duration_import_does_not_need_a_renderer() {
     project.validate().unwrap();
     assert!(matches!(
         project.video_tracks[0].items[0].content,
-        VideoItemContent::Sanim(_)
+        VideoItemContent::Ebi(_)
     ));
     assert_eq!(project.duration(), Time::from_seconds(1));
 }

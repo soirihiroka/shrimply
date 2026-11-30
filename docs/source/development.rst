@@ -107,8 +107,8 @@ Contributing
 
 Read the `contribution terms
 <https://github.com/soirihiroka/shrimply/blob/main/CONTRIBUTING.md>`__ before
-submitting a change. For Sanim workspace internals and benchmarks, see
-`crates/sanim/ARCHITECTURE.md
-<https://github.com/soirihiroka/shrimply/blob/main/crates/sanim/ARCHITECTURE.md>`__.
+submitting a change. For Ebi workspace internals and benchmarks, see
+`crates/ebi/ARCHITECTURE.md
+<https://github.com/soirihiroka/shrimply/blob/main/crates/ebi/ARCHITECTURE.md>`__.
 For the compute server wire protocol, see `compute-server/PROTOCOL.md
 <https://github.com/soirihiroka/shrimply/blob/main/compute-server/PROTOCOL.md>`__.

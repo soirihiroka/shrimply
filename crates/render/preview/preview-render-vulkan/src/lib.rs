@@ -37,7 +37,7 @@ type ExternalMasks = Vec<(
 
 pub struct Rendered {
     pub source_frame: Option<u64>,
-    pub sanim_sources: Arc<shrimply_visual_core::sanim::inspection::FrameSources>,
+    pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
     pub buffer: Buffer,
     pub width: u32,
     pub height: u32,
@@ -371,7 +371,7 @@ impl Compositor {
         });
         Ok(Rendered {
             source_frame,
-            sanim_sources: plan.sanim_sources,
+            ebi_sources: plan.ebi_sources,
             buffer,
             width: size.0,
             height: size.1,

@@ -549,15 +549,15 @@ fn attach_preview_context_menu(
                 actions.add_action(&action);
             }
         }
-        if surface.can_inspect_sanim() {
-            menu.append_i18n("Inspect Sanim Element", "preview.inspect-sanim");
-            let inspect = gio::SimpleAction::new("inspect-sanim", None);
+        if surface.can_inspect_ebi() {
+            menu.append_i18n("Inspect Ebi Element", "preview.inspect-ebi");
+            let inspect = gio::SimpleAction::new("inspect-ebi", None);
             let inspect_surface = surface.clone();
             inspect.connect_activate(move |_, _| {
                 let surface = inspect_surface.clone();
                 glib::idle_add_local_once(move || {
                     if surface.widget().is_mapped() {
-                        surface.inspect_sanim(vec2(x as f32, y as f32));
+                        surface.inspect_ebi(vec2(x as f32, y as f32));
                     }
                 });
             });

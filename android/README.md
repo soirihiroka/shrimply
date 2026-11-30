@@ -164,7 +164,7 @@ recreation. Measure the full Scene path on hardware before claiming sustained 60
 Kotlin debug compilation and lint have passed for the launcher/editor controls,
 project lifecycle adapter, retained session, and schema-generated track menus.
 The dependency guard excludes GTK/GDK and the CUDA preview/runtime crates.
-FFmpeg, Pango/Cairo, and the shared audio engine are part of the portable editor graph. Sanim's headless duration,
+FFmpeg, Pango/Cairo, and the shared audio engine are part of the portable editor graph. Ebi's headless duration,
 data, SQLite, and hot-reload regressions pass without native text/media features;
 requesting an unavailable shaping or decoding operation produces a capability error.
 

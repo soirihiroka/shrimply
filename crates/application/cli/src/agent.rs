@@ -32,25 +32,23 @@ pub fn run(arguments: Vec<std::ffi::OsString>) -> u8 {
         }
     };
     let (path, leaf) = leaf(&matches);
-    if path == "sanim lsp" {
+    if path == "ebi lsp" {
         if matches.get_flag("dry-run") || matches.get_one::<String>("if-revision").is_some() {
-            eprintln!("sanim lsp does not accept --dry-run or --if-revision");
+            eprintln!("ebi lsp does not accept --dry-run or --if-revision");
             return 2;
         }
         return crate::lsp::run(matches.get_one::<String>("project").map(PathBuf::from));
     }
-    if let Some(tool) = path.strip_prefix("sanim ")
-        && sanim_cli::COMMANDS
-            .iter()
-            .any(|command| command.name == tool)
+    if let Some(tool) = path.strip_prefix("ebi ")
+        && ebi_cli::COMMANDS.iter().any(|command| command.name == tool)
     {
         if matches.get_flag("dry-run")
-            && sanim_cli::schema(tool).is_ok_and(|schema| schema["read_only"] == false)
+            && ebi_cli::schema(tool).is_ok_and(|schema| schema["read_only"] == false)
         {
             output(&failure(
                 "invalid_arguments",
-                "--dry-run does not run Sanim commands that may write files",
-                "Use sanim lint, check, or fmt --check to validate without writing.",
+                "--dry-run does not run Ebi commands that may write files",
+                "Use ebi lint, check, or fmt --check to validate without writing.",
             ));
             return 2;
         }
@@ -62,7 +60,7 @@ pub fn run(arguments: Vec<std::ffi::OsString>) -> u8 {
                     .cloned(),
             )
             .collect();
-        return sanim_cli::run(arguments);
+        return ebi_cli::run(arguments);
     }
     match execute(&path, leaf, &matches) {
         Ok(value) => {
@@ -114,24 +112,24 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
             .cloned()
             .collect::<Vec<_>>()
             .join(" ");
-        if path == "sanim lsp" {
+        if path == "ebi lsp" {
             return Ok(crate::lsp::schema());
         }
-        if let Some(command) = path.strip_prefix("sanim ")
-            && sanim_cli::COMMANDS.iter().any(|tool| tool.name == command)
+        if let Some(command) = path.strip_prefix("ebi ")
+            && ebi_cli::COMMANDS.iter().any(|tool| tool.name == command)
         {
-            return sanim_cli::schema(command);
+            return ebi_cli::schema(command);
         }
-        if path == "sanim" {
-            let mut schemas = sanim_cli::COMMANDS
+        if path == "ebi" {
+            let mut schemas = ebi_cli::COMMANDS
                 .iter()
-                .map(|command| sanim_cli::schema(command.name))
+                .map(|command| ebi_cli::schema(command.name))
                 .collect::<Result<Vec<_>, _>>()?;
             schemas.push(crate::lsp::schema());
             schemas.extend(
                 commands::COMMANDS
                     .iter()
-                    .filter(|definition| definition.path.starts_with("sanim "))
+                    .filter(|definition| definition.path.starts_with("ebi "))
                     .map(command_schema),
             );
             return Ok(json!({"commands":schemas}));
@@ -683,74 +681,72 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanim_namespace_contains_tools_and_project_operations_without_duplicates() {
+    fn ebi_namespace_contains_tools_and_project_operations_without_duplicates() {
         let command = catalog::cli();
         command.clone().debug_assert();
         assert_eq!(
             command
                 .get_subcommands()
-                .filter(|command| command.get_name() == "sanim")
+                .filter(|command| command.get_name() == "ebi")
                 .count(),
             1
         );
-        let sanim = command.find_subcommand("sanim").unwrap();
-        for tool in sanim_cli::COMMANDS {
-            assert!(sanim.find_subcommand(tool.name).is_some(), "{}", tool.name);
+        let ebi = command.find_subcommand("ebi").unwrap();
+        for tool in ebi_cli::COMMANDS {
+            assert!(ebi.find_subcommand(tool.name).is_some(), "{}", tool.name);
         }
         for operation in ["get", "set"] {
-            assert!(sanim.find_subcommand(operation).is_some());
+            assert!(ebi.find_subcommand(operation).is_some());
             let matches = catalog::cli()
-                .try_get_matches_from(["shrimply", "schema", "sanim", operation])
+                .try_get_matches_from(["shrimply", "schema", "ebi", operation])
                 .unwrap();
             let (path, leaf) = leaf(&matches);
             assert_eq!(
                 execute(&path, leaf, &matches).unwrap()["command"],
-                format!("shrimply sanim {operation}")
+                format!("shrimply ebi {operation}")
             );
         }
         let matches = catalog::cli()
-            .try_get_matches_from(["shrimply", "schema", "sanim"])
+            .try_get_matches_from(["shrimply", "schema", "ebi"])
             .unwrap();
         let (path, leaf) = leaf(&matches);
         let schemas = execute(&path, leaf, &matches).unwrap();
         let schemas = schemas["commands"].as_array().unwrap();
-        assert_eq!(schemas.len(), sanim_cli::COMMANDS.len() + 3);
+        assert_eq!(schemas.len(), ebi_cli::COMMANDS.len() + 3);
     }
 
     #[test]
-    fn sanim_tool_arguments_preserve_native_options_and_dispatch_before_project_lookup() {
+    fn ebi_tool_arguments_preserve_native_options_and_dispatch_before_project_lookup() {
         let matches = catalog::cli()
             .try_get_matches_from([
                 "shrimply",
-                "sanim",
+                "ebi",
                 "fmt",
-                "path with spaces.sanim",
+                "path with spaces.ebi",
                 "--check",
                 "--json",
             ])
             .unwrap();
         let (path, leaf) = leaf(&matches);
-        assert_eq!(path, "sanim fmt");
+        assert_eq!(path, "ebi fmt");
         assert_eq!(
             leaf.get_many::<std::ffi::OsString>("arguments")
                 .unwrap()
                 .cloned()
                 .collect::<Vec<_>>(),
-            ["path with spaces.sanim", "--check", "--json"].map(std::ffi::OsString::from)
+            ["path with spaces.ebi", "--check", "--json"].map(std::ffi::OsString::from)
         );
         assert_eq!(
-            run(["shrimply", "sanim", "fmt", "--help"]
-                .map(Into::into)
-                .into()),
+            run(["shrimply", "ebi", "fmt", "--help"].map(Into::into).into()),
             0
         );
         assert_eq!(
             run([
                 "shrimply",
                 "--dry-run",
-                "sanim",
+                "ebi",
                 "fmt",
-                "missing.sanim",
+                "missing.ebi",
                 "--write"
             ]
             .map(Into::into)
@@ -760,17 +756,17 @@ mod tests {
     }
 
     #[test]
-    fn sanim_tools_are_discoverable_without_a_project() {
-        let search = search::search("sanim lint performance");
+    fn ebi_tools_are_discoverable_without_a_project() {
+        let search = search::search("ebi lint performance");
         assert!(
             search
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|result| result["command"] == "shrimply sanim lint")
+                .any(|result| result["command"] == "shrimply ebi lint")
         );
         let matches = catalog::cli()
-            .try_get_matches_from(["shrimply", "schema", "sanim", "profile"])
+            .try_get_matches_from(["shrimply", "schema", "ebi", "profile"])
             .unwrap();
         let (path, leaf) = leaf(&matches);
         let schema = execute(&path, leaf, &matches).unwrap();
@@ -780,9 +776,9 @@ mod tests {
             "boolean"
         );
         assert!(
-            sanim_cli::COMMANDS
+            ebi_cli::COMMANDS
                 .iter()
-                .all(|command| sanim_cli::schema(command.name).is_ok())
+                .all(|command| ebi_cli::schema(command.name).is_ok())
         );
     }
 
@@ -796,7 +792,7 @@ mod tests {
                 "--item-id",
                 "clip",
                 "--source",
-                "scene.sanim",
+                "scene.ebi",
                 "--link",
                 "--dry-run",
             ])
@@ -811,21 +807,21 @@ mod tests {
     #[test]
     fn replace_clip_source_normalizes_paths_inside_atomic_scripts() {
         let mut arguments = json!({"operations":[
-            {"type":"replace_clip_source","args":{"source":"sanim/scene.sanim","copy_root":"sanim"}},
-            {"type":"insert_files","args":{"files":[{"source":"sanim/other.sanim"}]}}
+            {"type":"replace_clip_source","args":{"source":"ebi/scene.ebi","copy_root":"ebi"}},
+            {"type":"insert_files","args":{"files":[{"source":"ebi/other.ebi"}]}}
         ]});
         normalize_media_paths("run_edit_script", &mut arguments).unwrap();
         assert_eq!(
             arguments["operations"][0]["args"]["source"],
-            json!(std::path::absolute("sanim/scene.sanim").unwrap())
+            json!(std::path::absolute("ebi/scene.ebi").unwrap())
         );
         assert_eq!(
             arguments["operations"][0]["args"]["copy_root"],
-            json!(std::path::absolute("sanim").unwrap())
+            json!(std::path::absolute("ebi").unwrap())
         );
         assert_eq!(
             arguments["operations"][1]["args"]["files"][0]["source"],
-            json!(std::path::absolute("sanim/other.sanim").unwrap())
+            json!(std::path::absolute("ebi/other.ebi").unwrap())
         );
     }
 }

@@ -27,14 +27,14 @@ pub fn search(query: &str) -> Value {
         })
         .collect();
     let option_terms = terms_for(
-        &sanim_cli::OPTIONS
+        &ebi_cli::OPTIONS
             .iter()
             .map(|option| format!("{} {}", option.name, option.summary))
             .collect::<Vec<_>>()
             .join(" "),
     );
-    matches.extend(sanim_cli::COMMANDS.iter().filter_map(|command| {
-        let path = format!("sanim {}", command.name);
+    matches.extend(ebi_cli::COMMANDS.iter().filter_map(|command| {
+        let path = format!("ebi {}", command.name);
         let path_terms = terms_for(&path);
         let summary = terms_for(command.summary);
         let score = terms
@@ -50,12 +50,12 @@ pub fn search(query: &str) -> Value {
     let score = terms
         .iter()
         .map(|term| {
-            usize::from(terms_for("sanim lsp language server").contains(term)) * PATH_WEIGHT
+            usize::from(terms_for("ebi lsp language server").contains(term)) * PATH_WEIGHT
                 + usize::from(terms_for(crate::lsp::SUMMARY).contains(term)) * SUMMARY_WEIGHT
         })
         .sum::<usize>();
     if score > 0 {
-        matches.push((score, "sanim lsp".into(), crate::lsp::SUMMARY.into()));
+        matches.push((score, "ebi lsp".into(), crate::lsp::SUMMARY.into()));
     }
     matches.sort_by(|(score_a, path_a, _), (score_b, path_b, _)| {
         score_b.cmp(score_a).then(path_a.cmp(path_b))

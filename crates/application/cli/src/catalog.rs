@@ -50,8 +50,8 @@ pub fn cli() -> Command {
             .about("Inspect a command's typed request schema")
             .arg(Arg::new("command").num_args(1..).required(true)),
     );
-    root = root.mut_subcommand("sanim", |mut command| {
-        for tool in sanim_cli::COMMANDS {
+    root = root.mut_subcommand("ebi", |mut command| {
+        for tool in ebi_cli::COMMANDS {
             command = command.subcommand(
                 Command::new(tool.name)
                     .about(tool.summary)

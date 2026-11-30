@@ -1,0 +1,91 @@
+name: Ebi editor extensions
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/ebi-extensions.yml"
+      - ".github/actions/cache-cargo/**"
+      - "crates/ebi/editors/**"
+  pull_request:
+    paths:
+      - ".github/workflows/ebi-extensions.yml"
+      - ".github/actions/cache-cargo/**"
+      - "crates/ebi/editors/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ebi-extensions-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TZ: UTC
+
+jobs:
+  zed:
+    name: Zed
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: crates/ebi/editors/zed
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/cache-cargo
+        with:
+          scope: ebi-zed
+
+      - name: Install Rust toolchain and WebAssembly target
+        run: |
+          rustup toolchain install --no-self-update
+          make target
+
+      - name: Check, build, and verify installation
+        run: make check install-check
+
+      - name: Upload prebuilt extension
+        uses: actions/upload-artifact@v6
+        with:
+          name: ebi-zed
+          path: |
+            crates/ebi/editors/zed/extension.toml
+            crates/ebi/editors/zed/extension.wasm
+            crates/ebi/editors/zed/languages/
+            crates/ebi/editors/zed/install.py
+            crates/ebi/editors/zed/README.md
+          if-no-files-found: error
+
+  vscode:
+    name: VS Code
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: crates/ebi/editors/vscode
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Check types and grammar
+        run: |
+          npm run check
+          npm test
+
+      - name: Package extension
+        run: npm run package
+
+      - name: Upload VSIX
+        uses: actions/upload-artifact@v6
+        with:
+          name: ebi-vscode
+          path: crates/ebi/editors/vscode/*.vsix
+          if-no-files-found: error

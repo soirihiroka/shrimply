@@ -1,4 +1,4 @@
-use sanim_lang::{
+use ebi_lang::{
     Limits,
     core::{Number, Type, Unit, Value, math},
     expression::{CheckedExpression, Interface},

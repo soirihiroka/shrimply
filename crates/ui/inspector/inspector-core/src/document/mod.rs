@@ -78,7 +78,7 @@ impl crate::InspectorController {
             self.normalize_pdf_page(&self.target())
                 .expect("PDF page normalization must succeed");
         }
-        let sanim = self.poll_sanim_parameters();
+        let ebi = self.poll_ebi_parameters();
         let blender = crate::video::blender::poll_metadata();
         let manim_scenes = crate::manim_parameters::poll_scenes();
         let media = self.media_metadata.borrow_mut().poll();
@@ -94,7 +94,7 @@ impl crate::InspectorController {
         let audio_caches = self.poll_audio_caches();
         let loading = self.audio_beat_detection_loading(&self.target());
         let beats = self.beat_detection_loading.replace(loading) != loading;
-        pdf || sanim
+        pdf || ebi
             || blender
             || manim_scenes
             || media
@@ -538,9 +538,7 @@ impl crate::InspectorController {
             );
             if let Some(result) = self
                 .set_svg_color(target, &control.path, color)
-                .or_else(|| {
-                    self.set_sanim_color(target, &control.path, color, &control.commit_name)
-                })
+                .or_else(|| self.set_ebi_color(target, &control.path, color, &control.commit_name))
                 .or_else(|| {
                     self.set_manim_color(target, &control.path, color, &control.commit_name)
                 })

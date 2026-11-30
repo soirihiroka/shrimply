@@ -1,6 +1,6 @@
 mod shapes;
-pub use sanim_core as expression;
-use sanim_core::{List, ListLength, Number, Type, Unit, Value};
+pub use ebi_core as expression;
+use ebi_core::{List, ListLength, Number, Type, Unit, Value};
 pub use shapes::{ShapeKind, ShapeRoundingStrategy};
 use std::fmt::Debug;
 
@@ -214,7 +214,7 @@ pub trait TimelineValueType: Clone + Debug + PartialEq + Sized + 'static {
     fn value_at(keyframes: &[Self::Keyframe], time: Time) -> Self;
 }
 
-/// A timeline value owns the static schema and conversion for its Sanim expression.
+/// A timeline value owns the static schema and conversion for its Ebi expression.
 pub trait TimelineExpressionValue: TimelineValueType {
     fn expression_type() -> Type;
     fn expression_input(&self) -> Result<Value, String>;
@@ -223,8 +223,8 @@ pub trait TimelineExpressionValue: TimelineValueType {
 
 pub fn expression_number(value: f32) -> Result<Value, String> {
     let value = f64::from(value);
-    let fraction = sanim_core::math::from_f64(value)
-        .or_else(|_| sanim_core::math::functions::approximate(value))?;
+    let fraction = ebi_core::math::from_f64(value)
+        .or_else(|_| ebi_core::math::functions::approximate(value))?;
     Ok(Value::Number(Number {
         value: fraction,
         unit: Unit::Number,
@@ -236,7 +236,7 @@ pub fn expression_f32(value: &Value) -> Option<f32> {
     if number.unit != Unit::Number {
         return None;
     }
-    let value = sanim_core::math::to_f64(number.value).ok()? as f32;
+    let value = ebi_core::math::to_f64(number.value).ok()? as f32;
     value.is_finite().then_some(value)
 }
 
@@ -760,7 +760,7 @@ impl TimelineExpressionValue for u32 {
             .value
             .round()
             .clamp(Fraction::from(0), Fraction::from(u32::MAX));
-        u32::try_from(sanim_core::math::integer_i64(value)?).ok()
+        u32::try_from(ebi_core::math::integer_i64(value)?).ok()
     }
 }
 
@@ -781,7 +781,7 @@ impl TimelineExpressionValue for i64 {
             fraction_from_integer(i64::MIN),
             fraction_from_integer(i64::MAX),
         );
-        sanim_core::math::integer_i64(value)
+        ebi_core::math::integer_i64(value)
     }
 }
 
@@ -843,7 +843,7 @@ impl TimelineExpressionValue for Color<u8> {
     }
 
     fn expression_input(&self) -> Result<Value, String> {
-        Ok(Value::Color(sanim_core::Color(self.to_array().map(
+        Ok(Value::Color(ebi_core::Color(self.to_array().map(
             |channel| Fraction::new(u64::from(channel), u64::from(u8::MAX)),
         ))))
     }

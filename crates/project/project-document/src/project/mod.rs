@@ -57,9 +57,9 @@ pub use audio_generator::{
 };
 pub use generated::VisualSource as VideoItemContent;
 pub use generated::{
-    BlenderItem, BlenderPreviewDownsample, BlenderRenderMethod, DEFAULT_TEXT_FONT_FAMILY,
+    BlenderItem, BlenderPreviewDownsample, BlenderRenderMethod, DEFAULT_TEXT_FONT_FAMILY, EbiItem,
     FontFamily, FontVariation, LayerVisibility, LayeredImageItem, ManimItem, ManimParameter,
-    ManimParameterControl, ManimParameterValue, PdfItem, SanimItem, ShapeItem, ShapeKind,
+    ManimParameterControl, ManimParameterValue, PdfItem, ShapeItem, ShapeKind,
     ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
     VisualSource,
 };
@@ -1351,7 +1351,7 @@ impl VideoItem {
     pub fn source_visual_kind(&self) -> shrimply_visual_modifiers::VisualKind {
         match self.content {
             VideoItemContent::Svg
-            | VideoItemContent::Sanim(_)
+            | VideoItemContent::Ebi(_)
             | VideoItemContent::Text(_)
             | VideoItemContent::Shape(_)
             | VideoItemContent::Paint(_) => shrimply_visual_modifiers::VisualKind::Vector,
@@ -1386,7 +1386,7 @@ impl VideoItem {
         &self,
         modifiers: &[VisualModifier],
     ) -> Result<shrimply_visual_modifiers::ModifierState, String> {
-        if matches!(self.content, VideoItemContent::Sanim(_))
+        if matches!(self.content, VideoItemContent::Ebi(_))
             && modifiers.iter().any(|modifier| {
                 modifier.enabled
                     && matches!(
@@ -1396,7 +1396,7 @@ impl VideoItem {
                     )
             })
         {
-            return Err("Shaky Path cannot deform recorded Sanim drawing commands; remove this modifier".into());
+            return Err("Shaky Path cannot deform recorded Ebi drawing commands; remove this modifier".into());
         }
         let source = match self.content {
             VideoItemContent::Image => shrimply_visual_modifiers::ModifierSource::Image,
@@ -1618,7 +1618,7 @@ fn ensure_video_property_ids(item: &mut VideoItem, seen: &mut HashSet<Uuid>) {
         | VideoItemContent::Svg
         | VideoItemContent::Pdf(_)
         | VideoItemContent::Manim(_)
-        | VideoItemContent::Sanim(_)
+        | VideoItemContent::Ebi(_)
         | VideoItemContent::Blender(_)
         | VideoItemContent::FoldedSequence(_)
         | VideoItemContent::Live(_) => {}

@@ -21,7 +21,7 @@ pub(super) fn attach(preview: &PreviewController) {
             };
             if change.phase == TouchPhase::Begin {
                 area.grab_focus();
-                state.borrow().sanim_inspector.dismiss();
+                state.borrow().ebi_inspector.dismiss();
             }
             let surface = ProviderDispatch {
                 area: &area,

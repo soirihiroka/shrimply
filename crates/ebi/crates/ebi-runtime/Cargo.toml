@@ -1,0 +1,16 @@
+[package]
+name = "ebi-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ebi-core.workspace = true
+ebi-lang = { workspace = true, features = ["native-text", "media"] }
+ebi-data.workspace = true
+ebi-render.workspace = true
+serde_json.workspace = true
+notify.workspace = true
+
+[dev-dependencies]
+png.workspace = true

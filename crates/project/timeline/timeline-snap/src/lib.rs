@@ -120,7 +120,7 @@ mod tests {
     use shrimply_math_core::Fraction;
 
     #[test]
-    fn sanim_event_sources_snap_moving_anchors_without_expanding_source_events() {
+    fn ebi_event_sources_snap_moving_anchors_without_expanding_source_events() {
         struct Empty;
         impl TLSnappable for Empty {
             fn snap_times(self) -> Vec<Time> {

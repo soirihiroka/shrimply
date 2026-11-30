@@ -26,7 +26,9 @@ pub enum VisualSource {
     Svg,
     Pdf(Box<PdfItem>),
     Manim(Box<ManimItem>),
-    Sanim(Box<SanimItem>),
+    // Keep shared projects readable by existing project servers.
+    #[serde(rename = "sanim", alias = "ebi")]
+    Ebi(Box<EbiItem>),
     Blender(Box<BlenderItem>),
     #[serde(alias = "psd")]
     LayeredImage(Box<LayeredImageItem>),
@@ -55,7 +57,7 @@ pub struct ManimItem {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct SanimItem {
+pub struct EbiItem {
     #[serde(default)]
     pub parameters: std::collections::BTreeMap<String, serde_json::Value>,
 }
@@ -527,7 +529,7 @@ impl VisualItem {
                 | VisualSource::Svg
                 | VisualSource::Pdf(_)
                 | VisualSource::Manim(_)
-                | VisualSource::Sanim(_)
+                | VisualSource::Ebi(_)
                 | VisualSource::Blender(_)
                 | VisualSource::LayeredImage(_)
                 | VisualSource::Obj(_)

@@ -625,7 +625,7 @@ pub fn prepare_uploads(
             .extension()
             .and_then(|value| value.to_str())
             .is_some_and(|extension| {
-                ["blend", "sanim", "py"]
+                ["blend", "ebi", "sanim", "py"]
                     .iter()
                     .any(|candidate| extension.eq_ignore_ascii_case(candidate))
             })

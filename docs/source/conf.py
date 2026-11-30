@@ -57,10 +57,10 @@ def _string_state(quote: str, token, *, triple: bool = False, raw: bool = False)
     return rules
 
 
-class SanimLexer(RegexLexer):
-    name = "Sanim"
-    aliases = ["sanim"]
-    filenames = ["*.sanim"]
+class EbiLexer(RegexLexer):
+    name = "Ebi"
+    aliases = ["ebi"]
+    filenames = ["*.ebi"]
 
     tokens = {
         "root": [
@@ -209,4 +209,4 @@ class SanimLexer(RegexLexer):
 
 
 def setup(app):
-    app.add_lexer("sanim", SanimLexer)
+    app.add_lexer("ebi", EbiLexer)

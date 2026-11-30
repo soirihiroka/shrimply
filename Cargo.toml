@@ -164,7 +164,7 @@ members = [
     "crates/media/visual/3d/transform-3d",
 ]
 default-members = ["crates/binaries/editor-gtk", "crates/binaries/launcher-gtk"]
-exclude = ["external/vtracer", "crates/sanim"]
+exclude = ["external/vtracer", "crates/ebi"]
 
 [workspace.package]
 version = "0.2.0"
@@ -179,13 +179,13 @@ tokio-util = "0.7"
 jxl-oxide = { version = "0.12.6", features = ["moxcms"] }
 imgalifier-heif = { version = "0.1.0", default-features = false, features = ["hevc"] }
 imgalifier-avif = "0.1.0"
-sanim-cli = { path = "crates/sanim/crates/sanim-cli" }
-sanim-lsp = { path = "crates/sanim/crates/sanim-lsp" }
+ebi-cli = { path = "crates/ebi/crates/ebi-cli" }
+ebi-lsp = { path = "crates/ebi/crates/ebi-lsp" }
 shrimply-fonts = { path = "crates/media/fonts" }
-sanim-core = { path = "crates/sanim/crates/sanim-core" }
-sanim-data = { path = "crates/sanim/crates/sanim-data", default-features = false }
-sanim-lang = { path = "crates/sanim/crates/sanim-lang", default-features = false }
-sanim-runtime = { path = "crates/sanim/crates/sanim-runtime" }
+ebi-core = { path = "crates/ebi/crates/ebi-core" }
+ebi-data = { path = "crates/ebi/crates/ebi-data", default-features = false }
+ebi-lang = { path = "crates/ebi/crates/ebi-lang", default-features = false }
+ebi-runtime = { path = "crates/ebi/crates/ebi-runtime" }
 shrimply-editing-runtime = { path = "crates/application/editing-runtime" }
 shrimply-media-import = { path = "crates/media/media-import" }
 clap = { version = "4.6", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "string"] }

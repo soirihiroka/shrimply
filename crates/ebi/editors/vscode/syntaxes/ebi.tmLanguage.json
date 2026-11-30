@@ -1,0 +1,362 @@
+{
+  "name": "Ebi",
+  "scopeName": "source.ebi",
+  "fileTypes": [
+    "ebi"
+  ],
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#markup"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#calls"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#operators"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.number-sign.ebi",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.double.raw.ebi",
+          "begin": "\\br\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            {
+              "include": "#escapes"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.double.ebi",
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            {
+              "include": "#escapes"
+            },
+            {
+              "include": "#interpolation"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.single.raw.ebi",
+          "begin": "\\br'''",
+          "end": "'''",
+          "patterns": [
+            {
+              "include": "#escapes"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.single.ebi",
+          "begin": "'''",
+          "end": "'''",
+          "patterns": [
+            {
+              "include": "#escapes"
+            },
+            {
+              "include": "#interpolation"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.raw.ebi",
+          "begin": "\\br\"",
+          "end": "\"|$",
+          "patterns": [
+            {
+              "include": "#escapes"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.raw.ebi",
+          "begin": "\\br'",
+          "end": "'|$",
+          "patterns": [
+            {
+              "include": "#escapes"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.ebi",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [
+            {
+              "include": "#escapes"
+            },
+            {
+              "include": "#interpolation"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.ebi",
+          "begin": "'",
+          "end": "'|$",
+          "patterns": [
+            {
+              "include": "#escapes"
+            },
+            {
+              "include": "#interpolation"
+            }
+          ]
+        }
+      ]
+    },
+    "escapes": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.ebi",
+          "match": "\\\\(?:[\\\\\\'\"nrt0]|u\\{[a-fA-F0-9]+\\})"
+        }
+      ]
+    },
+    "interpolation": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.brace.ebi",
+          "match": "\\{\\{|\\}\\}"
+        },
+        {
+          "name": "meta.interpolation.ebi",
+          "begin": "\\{(?!\\{)",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.begin.ebi"
+            }
+          },
+          "end": "\\}",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.end.ebi"
+            }
+          },
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s*(<[^<>\\n]+>)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.function.ebi"
+            },
+            "2": {
+              "name": "meta.function-capabilities.ebi",
+              "patterns": [
+                {
+                  "name": "storage.modifier.ebi",
+                  "match": "\\b(?:mut|sig|ref)\\b"
+                }
+              ]
+            },
+            "3": {
+              "name": "entity.name.function.ebi"
+            }
+          }
+        },
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.function.ebi"
+            },
+            "2": {
+              "name": "entity.name.function.ebi"
+            }
+          }
+        },
+        {
+          "name": "keyword.declaration.function.ebi",
+          "match": "\\bfn\\b"
+        },
+        {
+          "match": "\\b(type|enum)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.type.ebi"
+            },
+            "2": {
+              "name": "entity.name.type.ebi"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.ebi",
+          "match": "\\b(?:let|mut|sig|reflect|import|as|if|else|for|in|return|match|case|and|or|not|repeat)\\b"
+        },
+        {
+          "name": "constant.language.ebi",
+          "match": "\\b(?:true|false|None)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.duration.ebi",
+          "match": "(?<![\\w.])(?:\\d+(?:\\.\\d+)?(?:ms|s|m))+(?!\\w)"
+        },
+        {
+          "name": "constant.numeric.unit.ebi",
+          "match": "(?<![\\w.])\\d+(?:\\.\\d+)?(?:pt|px|deg|fps|%)(?!\\w)"
+        },
+        {
+          "name": "constant.numeric.ebi",
+          "match": "(?<![\\w.])\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?(?!\\w)"
+        }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        {
+          "name": "entity.name.function.ebi",
+          "match": "(?<=\\.)[a-z_][a-z0-9_]*(?=\\s*\\()"
+        },
+        {
+          "name": "support.function.ebi",
+          "match": "\\b[A-Za-z_]\\w*(?=\\s*(?:<[^>\\n]+>)?\\s*\\()"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "constant.other.ebi",
+          "match": "\\b[A-Z][A-Z0-9_]+\\b"
+        },
+        {
+          "name": "entity.name.type.ebi",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.ebi",
+          "match": "\\*\\*|->|[+*/%=!<>|&-]+"
+        },
+        {
+          "name": "punctuation.separator.ebi",
+          "match": "[:,.;]"
+        },
+        {
+          "name": "punctuation.section.ebi",
+          "match": "[{}\\[\\]()]"
+        }
+      ]
+    },
+    "markup": {
+      "patterns": [
+        {
+          "match": "(</)([A-Z][A-Za-z0-9_]*)(\\s*>)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.tag.begin.ebi"
+            },
+            "2": {
+              "name": "entity.name.tag.ebi"
+            },
+            "3": {
+              "name": "punctuation.definition.tag.end.ebi"
+            }
+          }
+        },
+        {
+          "name": "meta.tag.ebi",
+          "begin": "(<)([A-Z][A-Za-z0-9_]*)\\b",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.definition.tag.begin.ebi"
+            },
+            "2": {
+              "name": "entity.name.tag.ebi"
+            }
+          },
+          "end": "/?>",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.tag.end.ebi"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "include": "#strings"
+            },
+            {
+              "name": "meta.embedded.expression.ebi",
+              "begin": "\\{",
+              "end": "\\}",
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            },
+            {
+              "name": "entity.other.attribute-name.ebi",
+              "match": "\\b[A-Za-z_]\\w*(?=\\s*=)"
+            },
+            {
+              "name": "keyword.operator.assignment.ebi",
+              "match": "="
+            },
+            {
+              "name": "support.constant.native-utility.ebi",
+              "match": "\\b[A-Za-z_][A-Za-z0-9_.%\\-]*"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

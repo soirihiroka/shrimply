@@ -378,12 +378,12 @@ pub struct GetClipInfoRequest {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetSanimClipRequest {
+pub struct GetEbiClipRequest {
     pub address: ClipAddress,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SetSanimClipRequest {
+pub struct SetEbiClipRequest {
     pub address: ClipAddress,
     /// Patch values by reflected config key. JSON null is a valid Option/Data value.
     #[serde(default)]
@@ -393,7 +393,7 @@ pub struct SetSanimClipRequest {
     pub reset_keys: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct SanimClipResponse {
+pub struct EbiClipResponse {
     pub address: ClipAddress,
     pub source: String,
     pub source_revision: u64,
@@ -558,7 +558,7 @@ pub struct InsertFilesRequest {
 pub struct ReplaceClipSourceRequest {
     /// Existing video clip; all timeline placement and effect properties are retained.
     pub address: ClipAddress,
-    /// New local source file, such as a .sanim, image or video, with exactly one visual stream.
+    /// New local source file, such as a .ebi, image or video, with exactly one visual stream.
     pub source: String,
     /// Retain an external source path instead of copying it into project media.
     #[serde(default)]
