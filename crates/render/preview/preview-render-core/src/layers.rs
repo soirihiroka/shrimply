@@ -83,6 +83,12 @@ impl Scene {
         let mut layers = Vec::with_capacity(items.len() + usize::from(live_recording.is_some()));
         let mut pending_morph: Option<(f32, MorphEndpoint)> = None;
         for prepared in items {
+            if pending_morph.as_ref().is_some_and(|(_, outgoing)| {
+                outgoing.address.track_id() != prepared.address.track_id()
+            }) && let Some((_, outgoing)) = pending_morph.take()
+            {
+                layers.push(outgoing.layer);
+            }
             if let Some((live_track_index, _)) = &live_recording
                 && project
                     .video_tracks
