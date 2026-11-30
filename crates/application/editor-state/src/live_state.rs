@@ -1,17 +1,7 @@
-use shrimply_project_document::project::Project;
 use shrimply_project_types::LiveTelemetryMap;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum RecordButtonStyle {
-    #[default]
-    Hidden,
-    Primary,
-    Flat,
-    Recording,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LiveCommand {
@@ -45,20 +35,6 @@ pub fn set_recording(recording: bool) {
         if !recording {
             guard.progress.clear();
         }
-    }
-}
-
-pub fn record_button_style(project: &Project) -> RecordButtonStyle {
-    if is_recording() {
-        return RecordButtonStyle::Recording;
-    }
-    let summary = project.live_clip_summary();
-    if summary.total == 0 {
-        RecordButtonStyle::Hidden
-    } else if summary.needs_recording() {
-        RecordButtonStyle::Primary
-    } else {
-        RecordButtonStyle::Flat
     }
 }
 

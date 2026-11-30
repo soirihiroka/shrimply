@@ -123,24 +123,6 @@ impl LiveClipState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct LiveProjectSummary {
-    pub total: usize,
-    pub live: usize,
-    pub recorded: usize,
-    pub invalidated: usize,
-}
-
-impl LiveProjectSummary {
-    pub fn has_live_clips(self) -> bool {
-        self.total > 0
-    }
-
-    pub fn needs_recording(self) -> bool {
-        self.live > 0 || self.invalidated > 0
-    }
-}
-
 impl LiveClip {
     fn settings_hash(&self, playback_speed: Fraction, duration: Time) -> u64 {
         let mut hash = Fnv1a64(0xcbf29ce484222325);
@@ -445,32 +427,15 @@ impl Project {
         clips
     }
 
-    pub fn live_clip_summary(&self) -> LiveProjectSummary {
-        let mut summary = LiveProjectSummary::default();
-        let mut seen = hashbrown::HashSet::new();
-        for clip in self.live_clip_placements() {
-            if !seen.insert(clip.address.item_id()) {
-                continue;
-            }
+    pub fn has_unrecorded_live_clips(&self) -> bool {
+        self.live_clip_placements().into_iter().any(|clip| {
             let state = match self.item(&clip.address) {
                 Some(ItemRef::Video(item)) => item.live_state(),
                 Some(ItemRef::Audio(item)) => item.live_state(),
                 _ => None,
             };
-            if let Some(state) = state {
-                summary.total += 1;
-                match state {
-                    LiveClipState::Live => summary.live += 1,
-                    LiveClipState::Recorded => summary.recorded += 1,
-                    LiveClipState::Invalidated => summary.invalidated += 1,
-                }
-            }
-        }
-        summary
-    }
-
-    pub fn has_unrecorded_live_clips(&self) -> bool {
-        self.live_clip_summary().live > 0
+            state == Some(LiveClipState::Live)
+        })
     }
 }
 

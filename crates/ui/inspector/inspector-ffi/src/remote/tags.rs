@@ -10,7 +10,10 @@ pub(super) fn presentation(control: &InspectorControl, item: &str, id: &str) -> 
     model["subtitle"] = json!("");
     model["enabled"] = json!(control.sensitive);
     model["editable"] = json!(control.editable);
-    model["add_command"] = command("tag_add");
+    model["editor"] = json!({
+        "title":model["add_label"], "command":command("tag_add"), "submit_only":true,
+        "fields":[{"value":"","multiline":false,"placeholder":model["add_label"]}]
+    });
     for tag in model["tags"].as_array_mut().expect("tag entries") {
         let mut remove = command("tag_remove");
         remove["value"] = tag["value"].clone();

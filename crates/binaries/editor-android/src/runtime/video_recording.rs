@@ -67,25 +67,6 @@ impl Runtime {
             .is_some_and(|capture| capture.is_recording())
     }
 
-    pub(super) fn live_record_control(&self) -> Value {
-        #[cfg(target_os = "android")]
-        if let Some(project) = self.backend.project() {
-            use shrimply_preview_render_core::playback::toolbar::{
-                RecordButtonStyle, record_button_style,
-            };
-            let (style, label, icon) = match record_button_style(&project) {
-                RecordButtonStyle::Hidden => return Value::Null,
-                RecordButtonStyle::Primary => ("primary", "Record", "media-record-symbolic"),
-                RecordButtonStyle::Flat => ("flat", "Record", "media-record-symbolic"),
-                RecordButtonStyle::Recording => {
-                    ("recording", "Stop", "media-playback-stop-symbolic")
-                }
-            };
-            return json!({"style":style,"label":shrimply_i18n::text(label),"icon":icon});
-        }
-        Value::Null
-    }
-
     pub(super) fn request_live_microphone(&self) -> bool {
         #[cfg(target_os = "android")]
         {

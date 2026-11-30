@@ -196,7 +196,21 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
             toggleButtons?.invoke()
         }
         when (widget) {
-            "tags" -> Tags(control, editable, send)
+            "tags" -> {
+                InlineTextInput(label, control.getJSONObject("editor"), editable, send)
+                val tags = control.getJSONArray("tags").objects()
+                if (tags.isNotEmpty()) FlowRow(Modifier.padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    tags.forEach { tag -> key(tag.getString("value")) {
+                        InputChip(selected = false, onClick = { send(tag.getJSONObject("command")) }, enabled = editable,
+                            shape = MaterialTheme.shapes.small, border = null,
+                            colors = InputChipDefaults.inputChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                            label = { Text(tag.getString("value")) }, trailingIcon = {
+                                Icon(iconVector(control.getString("remove_icon")), tag.getString("remove_label"), Modifier.size(16.dp))
+                            })
+                    } }
+                }
+            }
             "group" -> {
                 val children: @Composable ColumnScope.() -> Unit = {
                     control.getJSONArray("controls").objects().forEach { child ->
@@ -394,35 +408,40 @@ private fun InlineTextInput(label: String, editor: JSONObject, enabled: Boolean,
     val field = editor.getJSONArray("fields").getJSONObject(0)
     val value = field.getString("value")
     val multiline = field.getBoolean("multiline")
+    val submitOnly = editor.optBoolean("submit_only")
     val focus = LocalFocusManager.current
-    val owner = command.toString()
-    key(owner) {
-        var draft by remember { mutableStateOf(value) }
+    key(if (submitOnly) null else command.toString()) {
+        var draft by rememberSaveable { mutableStateOf(value) }
         var initial by remember { mutableStateOf(value) }
         var editing by remember { mutableStateOf(false) }
         fun commit() {
-            if (enabled && draft != initial) {
-                send(JSONObject(owner).put("value", draft))
-                initial = draft
+            if (enabled && (if (submitOnly) draft.isNotBlank() else draft != initial)) {
+                send(JSONObject(command.toString()).put("value", draft))
+                if (submitOnly) draft = "" else initial = draft
             }
         }
-        val finish by rememberUpdatedState { if (editing) commit() }
-        DisposableEffect(Unit) { onDispose { finish() } }
+        if (!submitOnly) {
+            val finish by rememberUpdatedState { if (editing) commit() }
+            DisposableEffect(Unit) { onDispose { finish() } }
+        }
         InspectorField(label) { modifier ->
             InspectorInput(modifier, enabled, focused = editing) {
                 InspectorTextEntry(
-                    value = if (editing) draft else value, onValueChange = { draft = it },
+                    value = if (editing || submitOnly) draft else value, onValueChange = { draft = it },
                     enabled = enabled, description = editor.getString("title"), multiline = multiline,
+                    placeholder = field.optString("placeholder"),
                     modifier = Modifier.onFocusChanged {
-                        if (it.isFocused && !editing) {
-                            initial = value
-                            draft = value
-                        } else if (!it.isFocused && editing) {
-                            commit()
+                        if (!submitOnly) {
+                            if (it.isFocused && !editing) {
+                                initial = value
+                                draft = value
+                            } else if (!it.isFocused && editing) {
+                                commit()
+                            }
                         }
                         editing = it.isFocused
                     },
-                    onSubmit = { commit(); focus.clearFocus() },
+                    onSubmit = { commit(); if (!submitOnly) focus.clearFocus() },
                     onEscape = { draft = initial; focus.clearFocus() },
                 )
                 if (multiline && editing && draft != initial) IconButton(onClick = { commit(); focus.clearFocus() },
@@ -435,7 +454,7 @@ private fun InlineTextInput(label: String, editor: JSONObject, enabled: Boolean,
 }
 
 @Composable
-internal fun RowScope.InspectorTextEntry(
+private fun RowScope.InspectorTextEntry(
     value: String, onValueChange: (String) -> Unit, enabled: Boolean, description: String,
     modifier: Modifier = Modifier, multiline: Boolean = false, placeholder: String = "",
     onEscape: (() -> Unit)? = null, onSubmit: () -> Unit,

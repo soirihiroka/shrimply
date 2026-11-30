@@ -1,15 +1,8 @@
 //! Preview status and completed-render throughput shared by native toolbars.
 use std::time::Duration;
 
-pub use shrimply_editor_state::live_state::RecordButtonStyle;
 use shrimply_math_core::Fraction;
 use shrimply_preview_provider_skia::playback::{playback_speed_label, rendered_frame_rate_label};
-
-pub fn record_button_style(
-    project: &shrimply_project_document::project::Project,
-) -> RecordButtonStyle {
-    shrimply_editor_state::live_state::record_button_style(project)
-}
 
 #[derive(Default)]
 pub struct Toolbar {

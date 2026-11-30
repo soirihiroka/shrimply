@@ -787,7 +787,7 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                                 val inspectorIme = ComposeInsets.ime.exclude(ComposeInsets(bottom = timelineInset))
                                 Inspector(timeline, timeline.snapshot.value.optJSONObject("inspector"), enabled,
                                     { arguments -> command("inspector", arrayOf("project_path" to project.getString("path"), *arguments)) },
-                                    Modifier.requiredWidth(expandedInspectorWidth).fillMaxHeight().windowInsetsPadding(inspectorIme), selectFile)
+                                    Modifier.fillMaxSize().windowInsetsPadding(inspectorIme), selectFile)
                             }
                         }
                     },
@@ -886,20 +886,6 @@ private fun Transport(playback: JSONObject, enabled: Boolean, command: (String, 
         ActionIcon("media-seek-backward-symbolic", "Step back one frame", enabled, iconSize, targetSize) { command("step", arrayOf("frames" to -1)) }
         val playing = playback.optBoolean("playing")
         ActionIcon(if (playing) "media-playback-pause-symbolic" else "media-playback-start-symbolic", if (playing) "Pause" else "Play", enabled && frames > 0, iconSize, targetSize) { command(if (playing) "pause" else "play", emptyArray()) }
-        playback.optJSONObject("record")?.let { record ->
-            val icon: @Composable () -> Unit = {
-                Icon(iconVector(record.getString("icon")), record.getString("label"), Modifier.size(iconSize))
-            }
-            val action = { command("record_live", emptyArray()) }
-            when (record.getString("style")) {
-                "flat" -> IconButton(action, Modifier.size(targetSize), enabled = enabled, content = icon)
-                else -> FilledIconButton(action, Modifier.size(targetSize), enabled = enabled,
-                    colors = if (record.getString("style") == "recording")
-                        IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError)
-                    else IconButtonDefaults.filledIconButtonColors(), content = icon)
-            }
-        }
         ActionIcon("media-seek-forward-symbolic", "Step forward one frame", enabled, iconSize, targetSize) { command("step", arrayOf("frames" to 1)) }
     }
     val seekSlider: @Composable RowScope.() -> Unit = {

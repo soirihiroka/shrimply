@@ -528,13 +528,6 @@ impl Runtime {
                 Ok(json!({}))
             }
             "video_recording_event" => self.video_recording_event(request),
-            #[cfg(target_os = "android")]
-            "record_live" => {
-                shrimply_editor_state::live_state::push_command(
-                    shrimply_editor_state::live_state::LiveCommand::ToggleRecord,
-                );
-                Ok(json!({}))
-            }
             "play" | "pause" | "step" | "seek" => {
                 if self.backend.project().is_none() {
                     return Err("open a project first".into());
@@ -957,8 +950,7 @@ impl Runtime {
         let playback = json!({"position_frame":snapshot.position.as_frame(snapshot.frame_rate),
             "total_frames":snapshot.duration.as_frame_ceil(snapshot.frame_rate), "playing":snapshot.playing,
             "time_label":format!("{} / {}", time_format::playback_time(snapshot.position), time_format::playback_time(snapshot.duration)),
-            "request_microphone": self.request_live_microphone(),
-            "record": self.live_record_control()});
+            "request_microphone": self.request_live_microphone()});
         let tools = shrimply_timeline_skia::TimelineTools::new(self.backend.preferences.clone());
         let state = tools.state();
         let tools: Vec<_> = shrimply_timeline_skia::TimelineTool::ALL.into_iter().map(|tool| {
