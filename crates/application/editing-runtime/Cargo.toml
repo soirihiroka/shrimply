@@ -20,6 +20,10 @@ shrimply-asset.workspace = true
 shrimply-math-core.workspace = true
 shrimply-manim-bridge.workspace = true
 shrimply-project-service.workspace = true
+shrimply-project-protocol.workspace = true
+shrimply-project-types.workspace = true
+shrimply-property-model.workspace = true
+shrimply-video-recording = { workspace = true, features = ["stream"] }
 shrimply-project-document.workspace = true
 shrimply-resource-pipeline.workspace = true
 shrimply-compute-client.workspace = true
@@ -34,6 +38,7 @@ uuid.workspace = true
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 shrimply-visual-cuda.workspace = true
+shrimply-video-recording = { workspace = true, features = ["capture", "stream"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 shrimply-preview-render-metal.workspace = true

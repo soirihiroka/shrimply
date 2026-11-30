@@ -368,7 +368,9 @@ impl ProjectBackend {
                 default_text_font_family: &preferences.default_text_font_family,
             };
             let item = shrimply_timeline_edit::insert_track_add(project, key, action, start, settings, text)?;
-            item.ok_or_else(|| "the destination is occupied or the track no longer exists; choose a gap before adding an item".to_owned())
+            let item = item.ok_or_else(|| "the destination is occupied or the track no longer exists; choose a gap before adding an item".to_owned())?;
+            shrimply_project_service::live::bind_new_clip(project, &item);
+            Ok(item)
         })?;
         selection_state::select_item_address(&self.selection, &*self.required()?, item);
         Ok(())

@@ -3,11 +3,15 @@ package dev.shrimply.app
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
-import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.util.Size
 import android.view.Surface
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.LocalActivity
@@ -15,7 +19,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -33,19 +41,21 @@ internal fun VideoRecordingAction(timeline: TimelineSession, onError: (String) -
     var pending by rememberSaveable { mutableStateOf<String?>(null) }
     var camera by remember(timeline.identity) { mutableStateOf<CameraRecording?>(null) }
     val cameraManager = remember(context) { context.getSystemService(CameraManager::class.java) }
-    val frontLabel = tr("Front Camera")
-    val backLabel = tr("Back Camera")
-    val externalLabel = tr("External Camera")
+    val audioManager = remember(context) { context.getSystemService(AudioManager::class.java) }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    var inventoryRevision by remember { mutableIntStateOf(0) }
+    val bounds = activity.windowManager.maximumWindowMetrics.bounds
+    val screenSize = Size(bounds.width(), bounds.height())
     val receive: (JSONObject) -> Unit = { value -> main.post { scope.launch {
         try {
             timeline.request("video_recording_event", *value.keys().asSequence().map { it to value.get(it) }.toList().toTypedArray())
-            if (value.getString("event") != "ready") {
+            if (value.getString("event") in listOf("finished", "failed", "cancelled")) {
                 if (camera?.id == value.getString("id")) camera = null
                 ScreenRecordingService.acknowledge(value.getString("id"))
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {
-            if (value.getString("event") != "ready") ScreenRecordingService.acknowledge(value.getString("id"))
+            if (value.getString("event") in listOf("finished", "failed", "cancelled")) ScreenRecordingService.acknowledge(value.getString("id"))
             currentError(error.message ?: error.javaClass.simpleName)
         }
     } } }
@@ -58,38 +68,54 @@ internal fun VideoRecordingAction(timeline: TimelineSession, onError: (String) -
         }
         camera = CameraRecording(context.applicationContext, config, rotation, receive)
     }
-    DisposableEffect(timeline.identity, cameraManager) {
-        fun refreshDevices() {
-            scope.launch {
-                try {
-                    val devices = cameraManager.cameraIdList.mapNotNull { id ->
-                        val info = cameraManager.getCameraCharacteristics(id)
-                        if (info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                                ?.getOutputSizes(android.media.MediaRecorder::class.java).isNullOrEmpty()) return@mapNotNull null
-                        id to when (info.get(CameraCharacteristics.LENS_FACING)) {
-                            CameraCharacteristics.LENS_FACING_FRONT -> frontLabel
-                            CameraCharacteristics.LENS_FACING_BACK -> backLabel
-                            else -> externalLabel
-                        }
-                    }
-                    val counts = devices.groupingBy { it.second }.eachCount()
-                    val sources = org.json.JSONArray()
-                    for ((id, label) in devices)
-                        sources.put(org.json.JSONArray(listOf(id, if (counts[label] == 1) label else "$label ($id)")))
-                    timeline.request("camera_sources", "sources" to sources)
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { /* A disconnected camera will trigger another availability event. */ }
+    DisposableEffect(cameraManager, audioManager, timeline.identity) {
+        val availability = object : CameraManager.AvailabilityCallback() {
+            override fun onCameraAvailable(cameraId: String) { inventoryRevision++ }
+            override fun onCameraUnavailable(cameraId: String) { inventoryRevision++ }
+        }
+        val inputs = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) {
+                if (devices.any { it.isSource }) inventoryRevision++
+            }
+            override fun onAudioDevicesRemoved(devices: Array<out AudioDeviceInfo>) {
+                if (devices.any { it.isSource }) inventoryRevision++
             }
         }
-        val availability = object : CameraManager.AvailabilityCallback() {
-            override fun onCameraAvailable(cameraId: String) { refreshDevices() }
-            override fun onCameraUnavailable(cameraId: String) { refreshDevices() }
-        }
-        refreshDevices()
         cameraManager.registerAvailabilityCallback(availability, main)
+        audioManager.registerAudioDeviceCallback(inputs, main)
         onDispose {
             cameraManager.unregisterAvailabilityCallback(availability)
+            audioManager.unregisterAudioDeviceCallback(inputs)
             camera?.stop()
+        }
+    }
+    LaunchedEffect(timeline.identity, screenSize, inventoryRevision) {
+        try {
+            val devices = withContext(Dispatchers.IO) { recordingVideoSources(cameraManager, screenSize) }
+            val name = Settings.Global.getString(context.contentResolver, "device_name")
+                ?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL
+            timeline.request("recording_sources", "video" to devices, "host_name" to name)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) { currentError(error.message ?: error.javaClass.simpleName) }
+    }
+    val microphone = Manifest.permission.RECORD_AUDIO
+    var microphonePrompt by rememberSaveable { mutableStateOf(false) }
+    var microphoneRequested by rememberSaveable { mutableStateOf(false) }
+    val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        microphonePrompt = false
+        scope.launch { timeline.request("live_microphone_permission", "granted" to granted) }
+    }
+    val requestMicrophone = event.optJSONObject("playback")?.optBoolean("request_microphone") == true
+    LaunchedEffect(timeline.identity, lifecycle, requestMicrophone, pending) {
+        if (!requestMicrophone) microphoneRequested = false
+        if (lifecycle != Lifecycle.State.RESUMED || microphonePrompt) return@LaunchedEffect
+        if (context.checkSelfPermission(microphone) == PackageManager.PERMISSION_GRANTED)
+            timeline.request("live_microphone_permission", "granted" to true)
+        else if (requestMicrophone && !microphoneRequested && pending == null &&
+            (recording == null || recording.optString("id") == requested)) {
+            microphoneRequested = true
+            microphonePrompt = true
+            microphonePermission.launch(microphone)
         }
     }
     val cameraPermissionMessage = tr("Camera permission is required to record video.")
@@ -125,7 +151,11 @@ internal fun VideoRecordingAction(timeline: TimelineSession, onError: (String) -
         if (id != null) ScreenRecordingService.observe(timeline.identity, id, receive)
         onDispose {}
     }
-    LaunchedEffect(id, recording?.optString("state")) {
+    val features = recording?.optJSONObject("features")?.toString()
+    LaunchedEffect(id, features, camera) {
+        camera?.takeIf { it.id == id }?.applyFeatures(features?.let(::JSONObject))
+    }
+    LaunchedEffect(id, recording?.optString("state"), lifecycle, microphonePrompt) {
         val value = recording ?: return@LaunchedEffect
         if (value.getString("state") == "stop") {
             val activeCamera = camera?.takeIf { it.id == value.getString("id") }
@@ -134,7 +164,7 @@ internal fun VideoRecordingAction(timeline: TimelineSession, onError: (String) -
                 pending = null
                 receive(JSONObject().put("id", value.getString("id")).put("event", "cancelled"))
             }
-        } else if (requested != value.getString("id")) {
+        } else if (lifecycle == Lifecycle.State.RESUMED && !microphonePrompt && requested != value.getString("id")) {
             requested = value.getString("id")
             if (!value.isNull("camera_id")) {
                 if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)

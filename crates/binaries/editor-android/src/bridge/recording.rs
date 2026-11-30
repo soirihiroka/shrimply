@@ -119,9 +119,15 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
     display_width: jint,
     display_height: jint,
     rotation_degrees: jint,
+    item_id: JString<'local>,
 ) -> JObject<'local> {
     raw.with_env(|env| {
         let id = id.try_to_string(env)?;
+        let item_id = if item_id.is_null() {
+            None
+        } else {
+            uuid::Uuid::parse_str(&item_id.try_to_string(env)?).ok()
+        };
         let result = (|| {
             let width = u32::try_from(width).map_err(|_| "Invalid preview width")?;
             let height = u32::try_from(height).map_err(|_| "Invalid preview height")?;
@@ -132,8 +138,26 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
             let (live, window) = AndroidLiveSurface::new(
                 width,
                 height,
-                shrimply_video_recording::live_preview::is_capturing,
+                move || {
+                    if item_id.is_some() {
+                        shrimply_video_recording::live_preview::is_enabled()
+                    } else {
+                        shrimply_video_recording::live_preview::is_capturing()
+                    }
+                },
                 move |image| {
+                    if let Some(item_id) = item_id {
+                        shrimply_video_recording::live_preview::publish_item_native(
+                            item_id,
+                            width,
+                            height,
+                            display_width,
+                            display_height,
+                            rotation_degrees,
+                            image,
+                        );
+                        return;
+                    }
                     shrimply_video_recording::live_preview::publish_native(
                         width,
                         height,

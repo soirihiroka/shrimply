@@ -637,71 +637,35 @@ impl SettingsWindow {
                 None,
             )
         } else {
-            let project_add = controls.iter().find(|control| {
-                settings_action(control) == "project_server_sign_in"
-                    && settings_command(control)["url"].is_null()
-            });
-            let (kind, add, choices, active, remove, edit, title) = if let Some(add) = project_add {
-                (
-                    ListKind::ProjectServers,
-                    add,
-                    controls,
-                    None,
-                    "project_server_remove",
-                    "project_server_sign_in",
-                    "Sign In",
-                )
-            } else {
-                let selector = find("server_select")?;
-                (
-                    ListKind::InferenceServers,
-                    find("server_add")?,
-                    items(&selector["choices"]),
-                    selector["display"].as_str(),
-                    "server_remove",
-                    "server_edit",
-                    "Edit Server",
-                )
-            };
-            let rows = choices
+            let list = controls
                 .iter()
-                .filter_map(|choice| {
-                    let command = settings_command(choice);
-                    let url = command["url"].as_str()?;
-                    if command["action"]
-                        != if kind == ListKind::ProjectServers {
-                            "project_server_sign_in"
-                        } else {
-                            "server_select"
-                        }
-                    {
-                        return None;
-                    }
-                    let control_for = |action| {
-                        controls
-                            .iter()
-                            .find(|control| {
-                                let command = settings_command(control);
-                                command["action"] == action && command["url"] == url
-                            })
-                            .cloned()
-                            .unwrap_or_default()
-                    };
-                    Some(ListEntry {
-                        label: url.to_owned(),
-                        subtitle: string(&choice["subtitle"]).to_owned(),
-                        remove: control_for(remove),
-                        details: control_for(edit),
-                        select: (kind == ListKind::InferenceServers && Some(url) != active)
-                            .then(|| command.clone()),
-                    })
+                .find(|control| control["widget"] == "server_list")?;
+            let kind = if list["kind"] == "project" {
+                ListKind::ProjectServers
+            } else {
+                ListKind::InferenceServers
+            };
+            let entries = items(&list["rows"]);
+            let active = entries
+                .iter()
+                .find(|entry| entry["selected"] == true)
+                .and_then(|entry| entry["label"].as_str());
+            let rows = entries
+                .iter()
+                .map(|entry| ListEntry {
+                    label: string(&entry["label"]).to_owned(),
+                    subtitle: string(&entry["subtitle"]).to_owned(),
+                    remove: entry["remove"].clone(),
+                    details: entry["edit"].clone(),
+                    select: (entry["select"].is_object() && entry["selected"] != true)
+                        .then(|| entry["select"].clone()),
                 })
                 .collect();
             (
                 kind,
-                add,
+                &list["add"],
                 rows,
-                ["Add Server", "Remove Server", title],
+                ["Add Server", "Remove Server", "Edit Server"],
                 "pencil",
                 active,
             )
@@ -711,11 +675,7 @@ impl SettingsWindow {
             .find(|list| list.kind == kind)
             .and_then(SettingsList::selected);
         let mtm = self.mtm();
-        let row_height = if kind == ListKind::ProjectServers {
-            38.0
-        } else {
-            26.0
-        };
+        let row_height = if kind == ListKind::Trust { 26.0 } else { 38.0 };
         let table = settings_table(NSRect::ZERO, NSTableViewStyle::Plain, row_height, mtm);
         table.setGridStyleMask(NSTableViewGridLineStyle::SolidHorizontalGridLineMask);
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::ZERO);
@@ -1173,17 +1133,8 @@ fn settings_action(control: &Value) -> &str {
 }
 
 fn is_list_control(control: &Value) -> bool {
-    matches!(
-        settings_action(control),
-        "project_server_sign_in"
-            | "project_server_remove"
-            | "server_add"
-            | "server_edit"
-            | "server_remove"
-            | "server_select"
-            | "trust_pick"
-            | "trust_info"
-    )
+    control["widget"] == "server_list"
+        || matches!(settings_action(control), "trust_pick" | "trust_info")
 }
 
 fn settings_table(

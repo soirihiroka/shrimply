@@ -187,7 +187,7 @@ ApplicationWindow {
         enabled: modelData.enabled !== false
         ColumnLayout {
             Layout.fillWidth: true
-            visible: row.kind !== "button" || !!row.modelData.subtitle
+            visible: row.kind !== "server_list" && (row.kind !== "button" || !!row.modelData.subtitle)
             Label {
                 text: row.kind === "button" ? row.modelData.subtitle : row.modelData.label
                 textFormat: Text.PlainText
@@ -201,6 +201,73 @@ ApplicationWindow {
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
                 opacity: 0.7
+            }
+        }
+        ColumnLayout {
+            visible: row.kind === "server_list"
+            Layout.fillWidth: true
+            Repeater {
+                model: row.modelData.rows || []
+                RowLayout {
+                    id: server
+                    required property var modelData
+                    Layout.fillWidth: true
+                    RadioButton {
+                        visible: !!server.modelData.select
+                        checked: server.modelData.selected === true
+                        Accessible.name: server.modelData.label
+                        onClicked: root.send(server.modelData.select)
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Label {
+                            Layout.fillWidth: true
+                            text: server.modelData.label
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WrapAnywhere
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            visible: !!text
+                            text: server.modelData.subtitle
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            opacity: 0.7
+                        }
+                    }
+                    ToolButton {
+                        id: overflow
+                        text: row.modelData.actions_label
+                        icon.source: "qrc:/shrimply/icons/view-more-symbolic.svg"
+                        display: AbstractButton.IconOnly
+                        onClicked: actions.open()
+                        Menu {
+                            id: actions
+                            y: overflow.height
+                            MenuItem {
+                                text: server.modelData.edit.label
+                                onTriggered: {
+                                    editor.settings = server.modelData.edit.editor
+                                    editor.open()
+                                }
+                            }
+                            MenuItem {
+                                text: server.modelData.remove.label
+                                enabled: server.modelData.remove.enabled
+                                onTriggered: root.send(server.modelData.remove.command)
+                            }
+                        }
+                    }
+                }
+            }
+            Button {
+                Layout.fillWidth: true
+                text: row.modelData.add?.label || ""
+                icon.source: "qrc:/shrimply/icons/list-add-symbolic.svg"
+                onClicked: {
+                    editor.settings = row.modelData.add.editor
+                    editor.open()
+                }
             }
         }
         Switch {

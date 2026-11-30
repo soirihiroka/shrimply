@@ -10,6 +10,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -69,15 +71,17 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
     val category = categories.firstOrNull { it.getBoolean("selected") }
     val send: (JSONObject) -> Unit = { payload -> command(payload.keys().asSequence().map { it to payload.get(it) }.toList().toTypedArray()) }
     Column(modifier.clipToBounds()) {
-        if (categories.size > 1) SingleChoiceSegmentedButtonRow(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp)
+        if (categories.size > 1) BoxWithConstraints(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
         ) {
-            categories.forEachIndexed { index, candidate ->
-                SegmentedButton(selected = candidate == category,
-                    onClick = { send(candidate.getJSONObject("command")) },
-                    shape = SegmentedButtonDefaults.itemShape(index, categories.size),
-                    icon = { Icon(iconVector(candidate.getString("icon")), null, Modifier.size(16.dp)) }) {
-                    Text(candidate.getString("label"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            SingleChoiceSegmentedButtonRow(Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth)) {
+                categories.forEachIndexed { index, candidate ->
+                    SegmentedButton(selected = candidate == category,
+                        onClick = { send(candidate.getJSONObject("command")) },
+                        shape = SegmentedButtonDefaults.itemShape(index, categories.size),
+                        icon = { Icon(iconVector(candidate.getString("icon")), null, Modifier.size(16.dp)) }) {
+                        Text(candidate.getString("label"), maxLines = 1)
+                    }
                 }
             }
         }
@@ -179,7 +183,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
     var confirmation by remember { mutableStateOf<JSONObject?>(null) }
     val toggles = control.optJSONArray("toggles")?.objects().orEmpty()
     val wide = control.optBoolean("wide")
-    val toggleButtons: @Composable () -> Unit = {
+    val renderToggles: @Composable () -> Unit = {
         toggles.forEach { toggle ->
             IconToggleButton(checked = toggle.getBoolean("selected"), enabled = toggle.optBoolean("editable", editable),
                 onCheckedChange = { send(toggle.getJSONObject("command")) }, modifier = Modifier.size(40.dp)) {
@@ -187,169 +191,206 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
             }
         }
     }
+    val toggleButtons = renderToggles.takeUnless { toggles.isEmpty() }
+    val trailing = toggleButtons.takeUnless { wide }
     Column(Modifier.fillMaxWidth()) {
         if (wide) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
-            toggleButtons()
+            toggleButtons?.invoke()
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                when (widget) {
-                    "tags" -> Tags(control, editable, send)
-                    "group" -> {
-                        val children: @Composable ColumnScope.() -> Unit = {
-                            control.getJSONArray("controls").objects().forEach { child ->
-                                key(child.getString("id")) { InspectorControl(timeline, child, active, send, selectFile, settings, submitEditor) }
-                            }
-                        }
-                        if (settings) SettingsGroup(label, content = children)
-                        else {
-                            if (label.isNotEmpty()) Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelLarge)
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp), content = children)
+        when (widget) {
+            "tags" -> Tags(control, editable, send)
+            "group" -> {
+                val children: @Composable ColumnScope.() -> Unit = {
+                    control.getJSONArray("controls").objects().forEach { child ->
+                        key(child.getString("id")) { InspectorControl(timeline, child, active, send, selectFile, settings, submitEditor) }
+                    }
+                }
+                if (settings) SettingsGroup(label, content = children)
+                else {
+                    if (label.isNotEmpty()) Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelLarge)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), content = children)
+                }
+            }
+            "file" -> {
+                val value = control.getString("display").ifEmpty { control.getString("choose_label") }
+                InspectorEditorButton(label, value, editable) { selectFile(control) }
+                control.optJSONObject("clear")?.let { clear ->
+                    TextButton(onClick = { send(clear.getJSONObject("command")) }, enabled = editable) { Text(clear.getString("label")) }
+                }
+            }
+            "actions" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                control.getJSONArray("actions").objects().forEach { action ->
+                    TextButton(enabled = editable, onClick = {
+                        if (action.has("confirmation")) confirmation = action else send(action.getJSONObject("command"))
+                    }) { Text(action.getString("label")) }
+                }
+            }
+            "server_list" -> {
+                val inference = control.getString("kind") == "inference"
+                val add = control.getJSONObject("add")
+                Column(if (inference) Modifier.selectableGroup() else Modifier,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    control.getJSONArray("rows").objects().forEach { row ->
+                        val name = row.getString("label")
+                        key(name) {
+                            val selected = row.optBoolean("selected")
+                            SettingsRow(name, row.getString("subtitle"), active,
+                                modifier = if (inference) Modifier.selectable(selected, enabled = active,
+                                    role = Role.RadioButton) { send(row.getJSONObject("select")) } else Modifier,
+                                leading = {
+                                    if (inference) RadioButton(selected, onClick = null, enabled = active)
+                                    else Icon(iconVector(row.getString("icon")), null, Modifier.size(20.dp))
+                                },
+                                trailing = {
+                                    AdaptiveMenuButton(active, icon = {
+                                        Icon(iconVector("view-more-symbolic"), control.getString("actions_label"), Modifier.size(20.dp))
+                                    }) { dismiss ->
+                                        val edit = row.getJSONObject("edit")
+                                        val remove = row.getJSONObject("remove")
+                                        DropdownMenuItem(text = { Text(edit.getString("label")) },
+                                            onClick = { dismiss(); editor = edit.getJSONObject("editor") })
+                                        DropdownMenuItem(text = { Text(remove.getString("label")) },
+                                            enabled = remove.getBoolean("enabled"),
+                                            onClick = { dismiss(); send(remove.getJSONObject("command")) })
+                                    }
+                                })
                         }
                     }
-                    "file" -> {
-                        val value = control.getString("display").ifEmpty { control.getString("choose_label") }
-                        InspectorEditorButton(label, value, editable) { selectFile(control) }
-                        control.optJSONObject("clear")?.let { clear ->
-                            TextButton(onClick = { send(clear.getJSONObject("command")) }, enabled = editable) { Text(clear.getString("label")) }
-                        }
+                    TextButton(enabled = active, modifier = settingsRowSurface(false),
+                        onClick = { editor = add.getJSONObject("editor") }) {
+                        Icon(iconVector("list-add-symbolic"), null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(add.getString("label"))
                     }
-                    "actions" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        control.getJSONArray("actions").objects().forEach { action ->
-                            TextButton(enabled = editable, onClick = {
-                                if (action.has("confirmation")) confirmation = action else send(action.getJSONObject("command"))
-                            }) { Text(action.getString("label")) }
-                        }
-                    }
-                    "action_list" -> {
-                        val rows = control.getJSONArray("rows").objects()
-                        val add = control.getJSONObject("add")
-                        InspectorField(label) { field ->
-                            Column(field) {
-                                if (rows.isEmpty()) InspectorNavigationInput(
-                                    control.getString("empty"), false, editable, Modifier.fillMaxWidth()
-                                ) { send(add.getJSONObject("command")) }
-                                rows.forEach { row ->
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        InspectorNavigationInput(row.getString("label"), row.getBoolean("google"),
-                                            editable, Modifier.weight(1f)) { send(row.getJSONObject("command")) }
-                                        AdaptiveMenuButton(editable, Modifier.size(40.dp), icon = {
-                                            Icon(iconVector("view-more-symbolic"), control.getString("actions_label"), Modifier.size(16.dp))
-                                        }) { dismiss ->
-                                            row.getJSONArray("actions").objects().filter { it.getBoolean("enabled") }.forEach { action ->
-                                                DropdownMenuItem(text = { Text(action.getString("label")) },
-                                                    leadingIcon = { Icon(iconVector(action.getString("icon")), null, Modifier.size(16.dp)) },
-                                                    onClick = { dismiss(); send(action.getJSONObject("command")) })
-                                            }
-                                        }
+                }
+            }
+            "action_list" -> {
+                val rows = control.getJSONArray("rows").objects()
+                val add = control.getJSONObject("add")
+                InspectorField(label) { field ->
+                    Column(field) {
+                        if (rows.isEmpty()) InspectorNavigationInput(
+                            control.getString("empty"), false, editable, Modifier.fillMaxWidth()
+                        ) { send(add.getJSONObject("command")) }
+                        rows.forEach { row ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                InspectorNavigationInput(row.getString("label"), row.getBoolean("google"),
+                                    editable, Modifier.weight(1f)) { send(row.getJSONObject("command")) }
+                                AdaptiveMenuButton(editable, Modifier.size(40.dp), icon = {
+                                    Icon(iconVector("view-more-symbolic"), control.getString("actions_label"), Modifier.size(16.dp))
+                                }) { dismiss ->
+                                    row.getJSONArray("actions").objects().filter { it.getBoolean("enabled") }.forEach { action ->
+                                        DropdownMenuItem(text = { Text(action.getString("label")) },
+                                            leadingIcon = { Icon(iconVector(action.getString("icon")), null, Modifier.size(16.dp)) },
+                                            onClick = { dismiss(); send(action.getJSONObject("command")) })
                                     }
                                 }
                             }
                         }
-                        if (rows.isNotEmpty()) TextButton(enabled = editable, onClick = { send(add.getJSONObject("command")) }) {
-                            Text(add.getString("label"))
-                        }
                     }
-                    "image" -> InspectorImage(control)
-                    "toggle" -> {
-                        val checked = control.getBoolean("selected")
-                        val busy = control.optBoolean("busy")
-                        val hitTarget = Modifier.toggleable(value = checked, enabled = editable,
-                            role = Role.Switch, onValueChange = { send(control.getJSONObject("command")) })
-                        Box(if (settings) settingsRowSurface(summary.isNotEmpty(), hitTarget) else hitTarget,
-                            contentAlignment = Alignment.Center) {
-                            InspectorField(label, supportingText = summary, minimumFieldWidth = if (busy) 84.dp else 56.dp) { field ->
-                                Row(field, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    if (busy) CircularProgressIndicator(Modifier.size(20.dp))
-                                    Switch(checked = checked, enabled = editable, onCheckedChange = null,
-                                        thumbContent = if (checked) { { Icon(iconVector("check-plain-symbolic"), null, Modifier.size(SwitchDefaults.IconSize)) } } else null)
-                                }
-                            }
-                        }
-                    }
-                    "choice" -> {
-                        val choices = control.getJSONArray("choices").objects()
-                        val selected = control.getString("display")
-                        val labels = choices.map { it.getString("label") }
-                        Box(if (settings) settingsRowSurface(summary.isNotEmpty()) else Modifier,
-                            contentAlignment = Alignment.Center) {
-                            ChoiceInput(label, selected, labels, editable,
-                                button = control.getString("choice_style") == "button",
-                                buttonIcon = control.optString("choice_icon").takeIf { it.isNotEmpty() },
-                                summary = summary, menuDescription = control.optString("choice_description"),
-                                selectedIndex = control.optInt("selected_index", labels.indexOf(selected)),
-                                wholeRow = settings) {
-                                send(choices[it].getJSONObject("command"))
-                            }
-                        }
-                    }
-                    "progress" -> Column(Modifier.fillMaxWidth()) {
-                        TextButton(onClick = { send(control.getJSONObject("command")) }, enabled = active) { Text(control.optString("cancel_label").ifEmpty { label }) }
-                        control.getString("tooltip").takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                        if (!control.isNull("progress")) {
-                            val progress = control.getDouble("progress").toFloat()
-                            if (progress < 0f) LinearProgressIndicator(Modifier.fillMaxWidth())
-                            else LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                        }
-                    }
-                    "button" -> if (settings) SettingsRow(label, summary, active,
-                        modifier = Modifier.clickable(enabled = active) { send(control.getJSONObject("command")) })
-                    else TextButton(onClick = { send(control.getJSONObject("command")) }, enabled = active) { Text(label) }
-                    "live_rows" -> LiveRows(timeline, control.getJSONObject("resource"), active)
-                    "property", "file_location" -> Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        val display = control.getString("display")
-                        Column(Modifier.weight(1f)) {
-                            if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelMedium)
-                            if (display.isNotEmpty()) SelectionContainer {
-                                Text(display, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                        control.optJSONObject("reveal")?.let { reveal ->
-                            IconButton(enabled = active, onClick = { send(reveal.getJSONObject("command")) }) {
-                                Icon(iconVector(reveal.getString("icon")), reveal.getString("label"), Modifier.size(16.dp))
-                            }
-                        }
-                    }
-                    "text", "loading" -> {
-                        val display = control.getString("display")
-                        if (settings) SettingsRow(label, display, active)
-                        else if (display.isEmpty()) {
-                            if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelMedium)
-                        } else InspectorField(label) { modifier ->
-                            Text(display, modifier, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium)
-                        }
-                        if (widget == "loading") LinearProgressIndicator(Modifier.fillMaxWidth())
-                    }
-                    "color" -> ColorInput(control, editable, send)
-                    "number" -> NumberInput(timeline, control, editable)
-                    "font" -> {
-                        val open = { send(control.getJSONObject("command")) }
-                        if (settings) SettingsRow(label, control.getString("display"), editable,
-                            modifier = Modifier.clickable(enabled = editable, onClick = open),
-                            trailing = { Icon(iconVector("go-next-symbolic"), null, Modifier.size(20.dp)) })
-                        else InspectorEditorButton(label, control.getString("display"), editable, open)
-                    }
-                    "inline_text" -> InlineTextInput(label, control.getJSONObject("editor"), editable, send)
-                    "editor" -> {
-                        val description = control.getJSONObject("editor")
-                        if (settings) {
-                            val icon = control.optString("icon").takeIf { it.isNotEmpty() }
-                            SettingsRow(label,
-                                listOf(control.getString("display"), summary).filter { it.isNotEmpty() }.joinToString("\n"), editable,
-                                modifier = Modifier.clickable(enabled = editable, role = Role.Button) { editor = description },
-                                leading = icon?.let { { Icon(iconVector(it), null, Modifier.size(20.dp)) } })
-                        } else InspectorEditorButton(label, control.getString("display"), editable) { editor = description }
-                    }
-                    else -> error("Unknown native widget: $widget")
+                }
+                if (rows.isNotEmpty()) TextButton(enabled = editable, onClick = { send(add.getJSONObject("command")) }) {
+                    Text(add.getString("label"))
                 }
             }
-            if (!wide && toggles.isNotEmpty()) Row { toggleButtons() }
+            "image" -> InspectorImage(control)
+            "toggle" -> {
+                val checked = control.getBoolean("selected")
+                val busy = control.optBoolean("busy")
+                val hitTarget = if (trailing != null) Modifier else Modifier.toggleable(value = checked, enabled = editable,
+                    role = Role.Switch, onValueChange = { send(control.getJSONObject("command")) })
+                Box(if (settings) settingsRowSurface(summary.isNotEmpty(), hitTarget) else hitTarget,
+                    contentAlignment = Alignment.Center) {
+                    InspectorField(label, supportingText = summary, minimumFieldWidth = if (busy) 84.dp else 56.dp, trailing = trailing) { field ->
+                        Row(field, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            if (busy) CircularProgressIndicator(Modifier.size(20.dp))
+                            Switch(checked = checked, enabled = editable,
+                                onCheckedChange = if (trailing == null) null else { { send(control.getJSONObject("command")) } },
+                                thumbContent = if (checked) { { Icon(iconVector("check-plain-symbolic"), null, Modifier.size(SwitchDefaults.IconSize)) } } else null)
+                        }
+                    }
+                }
+            }
+            "choice" -> {
+                val choices = control.getJSONArray("choices").objects()
+                val selected = control.getString("display")
+                val labels = choices.map { it.getString("label") }
+                Box(if (settings) settingsRowSurface(summary.isNotEmpty()) else Modifier,
+                    contentAlignment = Alignment.Center) {
+                    ChoiceInput(label, selected, labels, editable,
+                        button = control.getString("choice_style") == "button",
+                        buttonIcon = control.optString("choice_icon").takeIf { it.isNotEmpty() },
+                        summary = summary, menuDescription = control.optString("choice_description"),
+                        selectedIndex = control.optInt("selected_index", labels.indexOf(selected)),
+                        trailing = trailing) {
+                        send(choices[it].getJSONObject("command"))
+                    }
+                }
+            }
+            "progress" -> Column(Modifier.fillMaxWidth()) {
+                TextButton(onClick = { send(control.getJSONObject("command")) }, enabled = active) { Text(control.optString("cancel_label").ifEmpty { label }) }
+                control.getString("tooltip").takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                if (!control.isNull("progress")) {
+                    val progress = control.getDouble("progress").toFloat()
+                    if (progress < 0f) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                }
+            }
+            "button" -> if (settings) SettingsRow(label, summary, active,
+                modifier = Modifier.clickable(enabled = active) { send(control.getJSONObject("command")) })
+            else TextButton(onClick = { send(control.getJSONObject("command")) }, enabled = active) { Text(label) }
+            "live_rows" -> LiveRows(timeline, control.getJSONObject("resource"), active)
+            "property", "file_location" -> Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                val display = control.getString("display")
+                Column(Modifier.weight(1f)) {
+                    if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelMedium)
+                    if (display.isNotEmpty()) SelectionContainer {
+                        Text(display, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                control.optJSONObject("reveal")?.let { reveal ->
+                    IconButton(enabled = active, onClick = { send(reveal.getJSONObject("command")) }) {
+                        Icon(iconVector(reveal.getString("icon")), reveal.getString("label"), Modifier.size(16.dp))
+                    }
+                }
+            }
+            "text", "loading" -> {
+                val display = control.getString("display")
+                if (settings) SettingsRow(label, display, active)
+                else if (display.isEmpty()) {
+                    if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelMedium)
+                } else InspectorField(label) { modifier ->
+                    Text(display, modifier, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+                if (widget == "loading") LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            "color" -> ColorInput(control, editable, send, trailing)
+            "number" -> NumberInput(timeline, control, editable, trailing)
+            "font" -> {
+                val open = { send(control.getJSONObject("command")) }
+                if (settings) SettingsRow(label, control.getString("display"), editable,
+                    modifier = Modifier.clickable(enabled = editable, onClick = open),
+                    trailing = { Icon(iconVector("go-next-symbolic"), null, Modifier.size(20.dp)) })
+                else InspectorEditorButton(label, control.getString("display"), editable, open)
+            }
+            "inline_text" -> InlineTextInput(label, control.getJSONObject("editor"), editable, send)
+            "editor" -> {
+                val description = control.getJSONObject("editor")
+                if (settings) {
+                    val icon = control.optString("icon").takeIf { it.isNotEmpty() }
+                    SettingsRow(label,
+                        listOf(control.getString("display"), summary).filter { it.isNotEmpty() }.joinToString("\n"), editable,
+                        modifier = Modifier.clickable(enabled = editable, role = Role.Button) { editor = description },
+                        leading = icon?.let { { Icon(iconVector(it), null, Modifier.size(20.dp)) } })
+                } else InspectorEditorButton(label, control.getString("display"), editable) { editor = description }
+            }
+            else -> error("Unknown native widget: $widget")
         }
         if (summary.isNotEmpty() && !settings && widget != "toggle" && widget != "choice")
             Text(summary, style = MaterialTheme.typography.bodySmall)
@@ -479,10 +520,11 @@ internal fun RowScope.InspectorTextEntry(
 /** Preserve the outgoing child during collapse; descriptor updates do not restart the animation. */
 @Composable
 private fun InlineSection(description: JSONObject?, duration: Int, content: @Composable (JSONObject) -> Unit) {
-    AnimatedContent(targetState = description, contentKey = { it != null }, label = "Inspector section",
+    AnimatedContent(targetState = description, modifier = Modifier.fillMaxWidth(), contentKey = { it != null }, label = "Inspector section",
         transitionSpec = { (fadeIn(tween(duration)) togetherWith fadeOut(tween(duration)))
             .using(SizeTransform(sizeAnimationSpec = { _, _ -> tween(duration) })) }) { current ->
-        current?.let { Column(Modifier.fillMaxWidth().padding(top = 6.dp)) { content(it) } }
+        if (current == null) Spacer(Modifier.fillMaxWidth())
+        else Column(Modifier.fillMaxWidth().padding(top = 6.dp)) { content(current) }
     }
 }
 

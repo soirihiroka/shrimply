@@ -56,6 +56,7 @@ import java.io.File
 private val ExpandedWidth = 840.dp
 private val PaneHandleTargetSize = 48.dp
 private val TimelineMinimumHeight = 120.dp
+private val OverlayInspectorMinimumWidth = 384.dp
 private const val MaximumTimelineFraction = 0.75f
 
 /** Layout and actions follow launcher-gtk and preview-gtk, using Android native controls. */
@@ -705,8 +706,9 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
         val availableWidth = maxWidth.value
         val minInspectorWidth = remember { NativeLayout.inspectorMinWidth() }
         val maxInspectorWidth = NativeLayout.inspectorMaxWidth(availableWidth)
-        val expandedInspectorWidth = inspectorWidth.coerceIn(minInspectorWidth.coerceAtMost(maxInspectorWidth), maxInspectorWidth).dp
         val sideBySide = !NativeLayout.inspectorOverlay(availableWidth)
+        val expandedMinimum = if (sideBySide) minInspectorWidth else maxOf(minInspectorWidth, OverlayInspectorMinimumWidth.value)
+        val expandedInspectorWidth = inspectorWidth.coerceIn(expandedMinimum.coerceAtMost(maxInspectorWidth), maxInspectorWidth).dp
         val compact = NativeLayout.compactControls(maxWidth.value, maxHeight.value)
         val toolSize = if (compact) 40.dp else 48.dp
         val toolIconSize = if (compact) 14.dp else 16.dp
@@ -884,6 +886,20 @@ private fun Transport(playback: JSONObject, enabled: Boolean, command: (String, 
         ActionIcon("media-seek-backward-symbolic", "Step back one frame", enabled, iconSize, targetSize) { command("step", arrayOf("frames" to -1)) }
         val playing = playback.optBoolean("playing")
         ActionIcon(if (playing) "media-playback-pause-symbolic" else "media-playback-start-symbolic", if (playing) "Pause" else "Play", enabled && frames > 0, iconSize, targetSize) { command(if (playing) "pause" else "play", emptyArray()) }
+        playback.optJSONObject("record")?.let { record ->
+            val icon: @Composable () -> Unit = {
+                Icon(iconVector(record.getString("icon")), record.getString("label"), Modifier.size(iconSize))
+            }
+            val action = { command("record_live", emptyArray()) }
+            when (record.getString("style")) {
+                "flat" -> IconButton(action, Modifier.size(targetSize), enabled = enabled, content = icon)
+                else -> FilledIconButton(action, Modifier.size(targetSize), enabled = enabled,
+                    colors = if (record.getString("style") == "recording")
+                        IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError)
+                    else IconButtonDefaults.filledIconButtonColors(), content = icon)
+            }
+        }
         ActionIcon("media-seek-forward-symbolic", "Step forward one frame", enabled, iconSize, targetSize) { command("step", arrayOf("frames" to 1)) }
     }
     val seekSlider: @Composable RowScope.() -> Unit = {

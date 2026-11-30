@@ -136,8 +136,9 @@ internal fun InspectorInput(
 
 @Composable
 internal fun InspectorField(label: String, supportingText: String = "", minimumFieldWidth: Dp = 0.dp,
-    field: @Composable (Modifier) -> Unit) {
-    if (label.isEmpty() && supportingText.isEmpty()) {
+    trailing: (@Composable () -> Unit)? = null, field: @Composable (Modifier) -> Unit) {
+    val hasLabel = label.isNotEmpty() || supportingText.isNotEmpty()
+    if (!hasLabel && trailing == null) {
         field(Modifier.fillMaxWidth())
         return
     }
@@ -159,26 +160,34 @@ internal fun InspectorField(label: String, supportingText: String = "", minimumF
                     style = MaterialTheme.typography.bodySmall)
             }
             Box { field(Modifier.fillMaxWidth()) }
+            if (trailing != null) Row(verticalAlignment = Alignment.CenterVertically) { trailing() }
         },
         modifier = Modifier.fillMaxWidth(),
-    ) { (label, editor), constraints ->
+    ) { children, constraints ->
+        val (label, editor) = children
         val spacing = gap.roundToPx()
         val editorMinimum = maxOf(minimumLabelWidth, minimumFieldWidth.roundToPx())
-        val horizontalWidth = preferredLabelWidth + spacing + editorMinimum
+        val actions = children.getOrNull(2)?.measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val actionWidth = actions?.width ?: 0
+        val labelWidth = if (hasLabel) preferredLabelWidth + spacing else 0
+        val horizontalWidth = labelWidth + editorMinimum + actionWidth
         val width = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.constrainWidth(horizontalWidth)
-        val horizontal = width >= horizontalWidth
-        val labelMax = if (horizontal) maxOf(preferredLabelWidth, supportingWidth)
-            .coerceAtMost(width - spacing - editorMinimum) else width
+        val horizontal = !hasLabel || width >= horizontalWidth
+        val labelMax = if (!hasLabel) 0 else if (horizontal) maxOf(preferredLabelWidth, supportingWidth)
+            .coerceAtMost(width - spacing - editorMinimum - actionWidth) else width
         val text = label.measure(Constraints(maxWidth = labelMax, maxHeight = constraints.maxHeight))
-        val editorX = if (horizontal) labelMax + spacing else 0
+        val editorX = if (horizontal && hasLabel) labelMax + spacing else 0
         val editorY = if (horizontal) 0 else text.height + spacing
-        val editorWidth = width - editorX
+        val editorWidth = (width - editorX - actionWidth).coerceAtLeast(0)
         val editorHeight = if (constraints.hasBoundedHeight) (constraints.maxHeight - editorY).coerceAtLeast(0) else Constraints.Infinity
         val input = editor.measure(Constraints(minWidth = editorWidth, maxWidth = editorWidth, maxHeight = editorHeight))
-        val height = constraints.constrainHeight(maxOf(text.height, input.height + editorY))
+        val rowHeight = maxOf(input.height, actions?.height ?: 0)
+        val height = constraints.constrainHeight(maxOf(text.height, rowHeight + editorY))
         layout(width, height) {
+            val rowTop = if (horizontal) (height - rowHeight) / 2 else editorY
             text.placeRelative(0, if (horizontal) (height - text.height) / 2 else 0)
-            input.placeRelative(editorX, if (horizontal) (height - input.height) / 2 else editorY)
+            input.placeRelative(editorX, rowTop + (rowHeight - input.height) / 2)
+            actions?.placeRelative(width - actionWidth, rowTop + (rowHeight - actions.height) / 2)
         }
     }
 }
@@ -187,7 +196,7 @@ internal fun InspectorField(label: String, supportingText: String = "", minimumF
 internal fun ChoiceInput(label: String, selected: String, labels: List<String>, enabled: Boolean = true,
     button: Boolean = false, buttonIcon: String? = null, summary: String = "",
     menuDescription: String = "", selectedIndex: Int = labels.indexOf(selected),
-    wholeRow: Boolean = false, select: (Int) -> Unit) {
+    trailing: (@Composable () -> Unit)? = null, select: (Int) -> Unit) {
     val active = enabled && labels.isNotEmpty()
     val menu: @Composable (() -> Unit) -> Unit = { dismiss ->
         if (menuDescription.isNotEmpty()) Text(menuDescription,
@@ -214,20 +223,16 @@ internal fun ChoiceInput(label: String, selected: String, labels: List<String>, 
         val minimumWidth = with(LocalDensity.current) {
             (textWidth.toDp() + 38.dp).coerceIn(88.dp, 160.dp)
         }
-        AdaptiveMenuAnchor(anchor = { open ->
-            val hitTarget = if (wholeRow) Modifier.clip(MaterialTheme.shapes.small)
-                .clickable(enabled = active, role = Role.Button, onClick = open) else Modifier
-            Box(hitTarget) {
-                InspectorField(label, supportingText = summary, minimumFieldWidth = minimumWidth) { modifier ->
-                    InspectorInput(modifier, active, onClick = open.takeUnless { wholeRow }) {
-                        if (selected.isNotEmpty()) Text(selected, Modifier.weight(1f), maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, style = style)
-                        else Spacer(Modifier.weight(1f))
-                        Icon(iconVector("go-down-symbolic"), label.ifEmpty { null }, Modifier.size(16.dp))
-                    }
+        InspectorField(label, supportingText = summary, minimumFieldWidth = minimumWidth, trailing = trailing) { modifier ->
+            AdaptiveMenuAnchor(anchor = { open ->
+                InspectorInput(modifier, active, onClick = open) {
+                    if (selected.isNotEmpty()) Text(selected, Modifier.weight(1f), maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, style = style)
+                    else Spacer(Modifier.weight(1f))
+                    Icon(iconVector("go-down-symbolic"), label.ifEmpty { null }, Modifier.size(16.dp))
                 }
-            }
-        }, content = menu)
+            }, content = menu)
+        }
     }
 }
 

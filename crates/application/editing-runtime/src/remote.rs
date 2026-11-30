@@ -8,6 +8,7 @@ use super::*;
 
 const SYNC_INTERVAL: Duration = Duration::from_millis(200);
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
+const DEVICE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 const VERSION_PROBE_INTERVAL: Duration = Duration::from_secs(15);
 
 pub(super) struct Session {
@@ -58,7 +59,25 @@ impl SyncWorker {
         thread::spawn(move || {
             let mut workspace = workspace;
             let mut next_version_probe = Instant::now();
+            let mut next_device_publish = Instant::now();
+            let mut announced = false;
             while let Ok(presence) = incoming.recv_blocking() {
+                let mesh = shrimply_project_service::live::snapshot();
+                if !mesh.local_devices.is_empty() && Instant::now() >= next_device_publish {
+                    let inventory = shrimply_project_protocol::MeshHostDevices {
+                        host_id: mesh.local_host_id,
+                        host_name: mesh.local_host_name,
+                        devices: mesh.local_devices.to_vec(),
+                    };
+                    next_device_publish = Instant::now() + DEVICE_HEARTBEAT_INTERVAL;
+                    if let Err(error) =
+                        client.register_mesh_node(workspace.link().project_id, &inventory)
+                    {
+                        tracing::debug!(%error, "could not register local mesh devices");
+                    } else {
+                        announced = true;
+                    }
+                }
                 if workspace.has_pending_uploads().unwrap_or_default() {
                     let _ = wake_upload.try_send(());
                 }
@@ -83,6 +102,12 @@ impl SyncWorker {
                 if outgoing.send_blocking((version, result)).is_err() {
                     break;
                 }
+            }
+            if announced {
+                let _ = client.unregister_mesh_node(
+                    workspace.link().project_id,
+                    &shrimply_project_service::live::local_host_id(),
+                );
             }
         });
         Self { send, receive }
@@ -275,12 +300,6 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let host_id = shrimply_project_service::live::local_host_id();
-        let client = self.media_client.clone();
-        let project_id = self.workspace.link().project_id;
-        std::thread::spawn(move || {
-            let _ = client.unregister_mesh_node(project_id, &host_id);
-        });
         shrimply_project_service::live::clear();
     }
 }

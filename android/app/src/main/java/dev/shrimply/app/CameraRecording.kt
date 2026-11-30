@@ -7,6 +7,9 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.MediaMetadataRetriever
@@ -25,6 +28,7 @@ internal object NativeVideoRecordingPreview {
         displayWidth: Int,
         displayHeight: Int,
         rotationDegrees: Int,
+        itemId: String?,
     ): Surface
 
     external fun isCapturing(): Boolean
@@ -40,6 +44,12 @@ internal class CameraRecording(
     val id: String = config.getString("id")
     private val thread = HandlerThread("camera-recording").apply { start() }
     private val handler = Handler(thread.looper)
+    private var overrides = config.optJSONObject("features")
+    private var request: CaptureRequest.Builder? = null
+    private var characteristics: CameraCharacteristics? = null
+    private var lastResult: TotalCaptureResult? = null
+    private var recordedAt = 0L
+    private var lastTelemetry = 0L
     private var recorder: MediaRecorder? = null
     private var previewSurface: Surface? = null
     private var camera: CameraDevice? = null
@@ -53,15 +63,96 @@ internal class CameraRecording(
 
     fun stop() { handler.post { finish(null) } }
 
+    fun applyFeatures(values: JSONObject?) {
+        handler.post {
+            if (!finished && values?.toString() != overrides?.toString()) {
+                overrides = values
+                attempt(::submitRequest)
+            }
+        }
+    }
+
+    private val captureResults = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            lastResult = result
+            val now = System.nanoTime()
+            if (!started || config.isNull("item_id") || now - lastTelemetry < 100_000_000L) return
+            lastTelemetry = now
+            val values = JSONObject()
+            fun put(id: String, kind: String, value: Number?) {
+                if (value != null) values.put(id, JSONObject().put("kind", kind).put("value", value))
+            }
+            put("iso", "int", result.get(CaptureResult.SENSOR_SENSITIVITY))
+            put("exposure_us", "int", result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.div(1000))
+            put("zoom", "float", result.get(CaptureResult.CONTROL_ZOOM_RATIO))
+            put("focus", "float", result.get(CaptureResult.LENS_FOCUS_DISTANCE))
+            if (values.length() > 0) deliver(event("telemetry").put("values", values)
+                .put("elapsed_us", (now - recordedAt) / 1000))
+        }
+    }
+
+    private fun submitRequest() {
+        val builder = request ?: return
+        val capture = session ?: return
+        val info = characteristics ?: return
+        val values = overrides
+        if (!config.isNull("item_id")) {
+            fun value(name: String) = values?.optJSONObject(name)
+            val zoom = info.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+            if (zoom != null) builder.set(CaptureRequest.CONTROL_ZOOM_RATIO,
+                zoom.clamp(value("zoom")?.getDouble("value")?.toFloat() ?: 1f))
+            if (info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true)
+                builder.set(CaptureRequest.FLASH_MODE, if (value("torch")?.getBoolean("value") == true)
+                    CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
+            val ev = info.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+            val evStep = info.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble()
+            if (ev != null && evStep != null && evStep > 0)
+                builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                    ev.clamp(kotlin.math.round((value("exposure_compensation")?.getDouble("value") ?: 0.0) / evStep).toInt()))
+            val iso = info.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+            val exposure = info.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+            if (iso != null && exposure != null && info.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                    ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true) {
+                val automatic = value("auto_exposure")?.getBoolean("value") != false
+                builder.set(CaptureRequest.CONTROL_AE_MODE,
+                    if (automatic) CaptureRequest.CONTROL_AE_MODE_ON else CaptureRequest.CONTROL_AE_MODE_OFF)
+                builder.set(CaptureRequest.SENSOR_SENSITIVITY, if (automatic) null else iso.clamp(
+                    value("iso")?.getInt("value") ?: lastResult?.get(CaptureResult.SENSOR_SENSITIVITY) ?: iso.lower))
+                builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, if (automatic) null else exposure.clamp(
+                    value("exposure_us")?.getLong("value")?.times(1000)
+                        ?: lastResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 1_000_000_000L / 60))
+            }
+            val minFocus = info.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+            val afModes = info.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
+            if (minFocus > 0 && CaptureRequest.CONTROL_AF_MODE_OFF in afModes &&
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO in afModes) {
+                val automatic = value("auto_focus")?.getBoolean("value") != false
+                builder.set(CaptureRequest.CONTROL_AF_MODE,
+                    if (automatic) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO else CaptureRequest.CONTROL_AF_MODE_OFF)
+                builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, if (automatic) null else
+                    (value("focus")?.getDouble("value")?.toFloat()
+                        ?: lastResult?.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f).coerceIn(0f, minFocus))
+            }
+            if (info.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true)
+                builder.set(CaptureRequest.CONTROL_AWB_LOCK, value("white_balance_lock")?.getBoolean("value") == true)
+        }
+        capture.setRepeatingRequest(builder.build(), captureResults, handler)
+    }
+
     @SuppressLint("MissingPermission")
     private fun open() {
         val manager = context.getSystemService(CameraManager::class.java)
         val cameraId = config.getString("camera_id")
         val characteristics = manager.getCameraCharacteristics(cameraId)
-        val sizes = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            ?.getOutputSizes(MediaRecorder::class.java).orEmpty()
+        this.characteristics = characteristics
+        val sizes = cameraRecordingSizes(characteristics)
         val byArea: (Size) -> Long = { it.width.toLong() * it.height.toLong() }
-        size = sizes.filter { it.width <= 1920 && it.height <= 1080 }.maxByOrNull(byArea)
+        val resolution = config.optJSONArray("resolution")
+        size = if (resolution != null) {
+            val selected = Size(resolution.getInt(0), resolution.getInt(1))
+            check(selected in sizes) { "The camera does not support the selected resolution" }
+            selected
+        } else sizes.filter { it.width <= 1920 && it.height <= 1080 }.maxByOrNull(byArea)
             ?: sizes.minByOrNull(byArea) ?: error("The camera has no video recording formats")
         val requestedRate = (config.getDouble("fps_numerator") / config.getDouble("fps_denominator"))
             .toInt().coerceAtLeast(1)
@@ -112,6 +203,7 @@ internal class CameraRecording(
             size.width,
             size.height,
             orientationHint,
+            config.optString("item_id").takeIf { !config.isNull("item_id") },
         )
         previewSurface = liveSurface
         manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
@@ -120,11 +212,11 @@ internal class CameraRecording(
                 if (finished) { device.close(); return }
                 camera = device
                 attempt {
-                    val request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                    request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                         addTarget(surface)
                         addTarget(liveSurface)
-                        if (range != null) set(android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
-                    }.build()
+                        if (range != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
+                    }
                     device.createCaptureSession(SessionConfiguration(
                         SessionConfiguration.SESSION_REGULAR,
                         listOf(OutputConfiguration(surface), OutputConfiguration(liveSurface)),
@@ -133,8 +225,9 @@ internal class CameraRecording(
                                 if (finished) { capture.close(); return }
                                 session = capture
                                 attempt {
-                                    capture.setRepeatingRequest(request, null, handler)
+                                    submitRequest()
                                     video.start()
+                                    recordedAt = System.nanoTime()
                                     started = true
                                     deliver(event("ready"))
                                 }

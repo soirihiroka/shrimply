@@ -18,6 +18,10 @@ pub(super) struct Recording {
     camera_id: Option<String>,
     stopping: bool,
     discard: bool,
+    #[cfg(target_os = "android")]
+    live_item: Option<uuid::Uuid>,
+    #[cfg(target_os = "android")]
+    recorded_telemetry: shrimply_project_types::RecordedFeatureTelemetry,
 }
 
 impl Drop for Recording {
@@ -56,6 +60,107 @@ impl Runtime {
         Ok(())
     }
 
+    #[cfg(target_os = "android")]
+    pub fn live_recording_active(&self) -> bool {
+        self.live_capture
+            .as_ref()
+            .is_some_and(|capture| capture.is_recording())
+    }
+
+    pub(super) fn live_record_control(&self) -> Value {
+        #[cfg(target_os = "android")]
+        if let Some(project) = self.backend.project() {
+            use shrimply_preview_render_core::playback::toolbar::{
+                RecordButtonStyle, record_button_style,
+            };
+            let (style, label, icon) = match record_button_style(&project) {
+                RecordButtonStyle::Hidden => return Value::Null,
+                RecordButtonStyle::Primary => ("primary", "Record", "media-record-symbolic"),
+                RecordButtonStyle::Flat => ("flat", "Record", "media-record-symbolic"),
+                RecordButtonStyle::Recording => {
+                    ("recording", "Stop", "media-playback-stop-symbolic")
+                }
+            };
+            return json!({"style":style,"label":shrimply_i18n::text(label),"icon":icon});
+        }
+        Value::Null
+    }
+
+    pub(super) fn request_live_microphone(&self) -> bool {
+        #[cfg(target_os = "android")]
+        {
+            self.live_capture.as_ref().is_some_and(|capture| {
+                capture.microphone_permission()
+                    == shrimply_editing_runtime::live_recording::MicrophonePermission::Requested
+            })
+        }
+        #[cfg(not(target_os = "android"))]
+        false
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn poll_live_recording(&mut self) -> bool {
+        use shrimply_editor_state::live_state;
+        let (Some(project), Some(capture)) =
+            (self.backend.shared_project(), &mut self.live_capture)
+        else {
+            return false;
+        };
+        let before = shrimply_player_core::snapshot(&self.player);
+        let was_recording = capture.is_recording();
+        let old_microphone = capture.microphone_permission();
+        capture.set_quick_video_active(
+            self.video_recording
+                .as_ref()
+                .is_some_and(|recording| recording.live_item.is_none() || recording.stopping),
+        );
+        capture.poll(&project, &self.player, &self.backend.selection);
+        let mut changed = old_microphone != capture.microphone_permission()
+            || was_recording != capture.is_recording()
+            || before != shrimply_player_core::snapshot(&self.player);
+        if let Some(error) = live_state::take_recording_error() {
+            self.error = Some(error);
+            changed = true;
+        }
+        let job = capture.android_capture();
+        if let Some(recording) = &mut self.video_recording {
+            if recording.live_item.is_some() {
+                if let Some(job) = job.filter(|job| job.id.to_string() == recording.id) {
+                    if !recording.stopping && job.stopping.get() {
+                        recording.stopping = true;
+                        changed = true;
+                    }
+                } else if !recording.stopping {
+                    recording.stopping = true;
+                    recording.discard = true;
+                    changed = true;
+                }
+            }
+        } else if let Some(job) = job {
+            let id = job.id.to_string();
+            match shrimply_path_core::recording_directory() {
+                Ok(directory) => {
+                    self.video_recording = Some(Recording {
+                        path: directory.join(format!(".incoming-{id}")),
+                        id,
+                        fps: job.config.fps,
+                        camera_id: job.camera_id.clone(),
+                        stopping: false,
+                        discard: false,
+                        live_item: Some(job.config.item_id),
+                        recorded_telemetry: Default::default(),
+                    })
+                }
+                Err(error) => capture.deliver_android_capture(
+                    job.id,
+                    shrimply_video_recording::LiveSessionEvent::Error(error),
+                ),
+            }
+            changed = true;
+        }
+        changed
+    }
+
     pub fn poll_video_recording(&mut self) -> Result<bool, String> {
         let mut changed = false;
         while let Some(command) = self
@@ -85,6 +190,10 @@ impl Runtime {
                             camera_id: source,
                             stopping: false,
                             discard: false,
+                            #[cfg(target_os = "android")]
+                            live_item: None,
+                            #[cfg(target_os = "android")]
+                            recorded_telemetry: Default::default(),
                         })
                     })();
                     match result {
@@ -139,7 +248,8 @@ impl Runtime {
         self.video_recording
             .as_ref()
             .map_or(Value::Null, |recording| {
-                json!({
+                #[allow(unused_mut)]
+                let mut snapshot = json!({
                     "id":recording.id, "path":recording.path, "camera_id":recording.camera_id,
                     "state":if recording.stopping { "stop" } else { "start" },
                     "fps_numerator":fraction_numerator(recording.fps),
@@ -149,7 +259,22 @@ impl Runtime {
                     "notification_title":shrimply_i18n::text("Screen Recording"),
                     "notification_text":shrimply_i18n::text("Recording screen or application"),
                     "stop_label":shrimply_i18n::text("Stop"),
-                })
+                });
+                #[cfg(target_os = "android")]
+                if let Some(job) = self
+                    .live_capture
+                    .as_ref()
+                    .and_then(|capture| capture.android_capture())
+                    .filter(|job| {
+                        Some(job.config.item_id) == recording.live_item
+                            && job.id.to_string() == recording.id
+                    })
+                {
+                    snapshot["item_id"] = json!(job.config.item_id);
+                    snapshot["resolution"] = json!(job.config.resolution);
+                    snapshot["features"] = json!(*job.features.borrow());
+                }
+                snapshot
             })
     }
 
@@ -163,75 +288,117 @@ impl Runtime {
         let event = request["event"]
             .as_str()
             .ok_or("Video recording event is required")?;
-        if event == "ready" {
-            if recording.stopping {
-                return Ok(json!({}));
-            }
+        let dimensions = || {
             let dimension = |key: &str| {
                 request[key]
                     .as_u64()
                     .and_then(|value| u32::try_from(value).ok())
                     .filter(|value| *value > 0)
-                    .ok_or("Invalid recording dimensions")
+                    .ok_or_else(|| format!("Invalid video recording {key}"))
             };
-            self.timeline
-                .as_mut()
-                .ok_or("The recording project is closed")?
-                .handle_video_recording_event(VideoRecordingEvent::Ready {
-                    width: dimension("width")?,
-                    height: dimension("height")?,
-                })?;
+            Ok::<_, String>((dimension("width")?, dimension("height")?))
+        };
+        #[cfg(target_os = "android")]
+        if event == "telemetry" {
+            if recording.live_item.is_some()
+                && !recording.discard
+                && let Some(capture) = &self.live_capture
+            {
+                let capture_id =
+                    uuid::Uuid::parse_str(&recording.id).map_err(|error| error.to_string())?;
+                let values: shrimply_project_types::LiveTelemetryMap =
+                    serde_json::from_value(request["values"].clone())
+                        .map_err(|error| error.to_string())?;
+                if let Some(elapsed) = request["elapsed_us"]
+                    .as_i64()
+                    .filter(|&elapsed| elapsed >= 0)
+                {
+                    let time = Time::from_fraction(elapsed, MICROSECONDS_PER_SECOND);
+                    let recording = self
+                        .video_recording
+                        .as_mut()
+                        .expect("recording telemetry owner");
+                    for (id, value) in &values {
+                        let samples = recording.recorded_telemetry.entry(id.clone()).or_default();
+                        if samples.last().is_none_or(|(_, prior)| prior != value) {
+                            samples.push((time, value.clone()));
+                        }
+                    }
+                }
+                capture.deliver_android_capture(
+                    capture_id,
+                    shrimply_video_recording::LiveSessionEvent::Telemetry(values),
+                );
+            }
+            return Ok(json!({}));
+        }
+        #[cfg(target_os = "android")]
+        let live_id = recording
+            .live_item
+            .and_then(|_| uuid::Uuid::parse_str(&recording.id).ok());
+        let event = if event == "ready" {
+            if recording.stopping {
+                return Ok(json!({}));
+            }
+            let (width, height) = dimensions()?;
+            VideoRecordingEvent::Ready { width, height }
         } else if matches!(event, "finished" | "cancelled" | "failed") {
             let recording = self.video_recording.take().expect("validated recording");
             if recording.discard || self.timeline.is_none() {
                 return Ok(json!({}));
             }
-            let event = match event {
+            match event {
                 "cancelled" => VideoRecordingEvent::Cancelled,
                 "failed" => VideoRecordingEvent::Finished(Err(request["error"]
                     .as_str()
                     .unwrap_or("Video capture failed")
                     .to_owned())),
-                _ => {
-                    let result = (|| {
-                        let duration = request["duration_us"]
-                            .as_i64()
-                            .filter(|value| *value > 0)
-                            .map(|value| Time::from_fraction(value, MICROSECONDS_PER_SECOND))
-                            .ok_or("The video recording has no duration")?;
-                        let width = request["width"]
-                            .as_u64()
-                            .and_then(|value| u32::try_from(value).ok())
-                            .filter(|value| *value > 0)
-                            .ok_or("Invalid recording width")?;
-                        let height = request["height"]
-                            .as_u64()
-                            .and_then(|value| u32::try_from(value).ok())
-                            .filter(|value| *value > 0)
-                            .ok_or("Invalid recording height")?;
-                        let path = recording
-                            .path
-                            .with_file_name(format!("{}.mp4", recording.id));
-                        std::fs::rename(&recording.path, &path)
-                            .map_err(|error| error.to_string())?;
-                        let mut finished =
-                            FinishedVideoRecording::new(path, duration, width, height, None);
-                        finished.rotation_degrees = match request["rotation"].as_i64() {
-                            Some(rotation @ (90 | 180 | 270)) => rotation as i32,
-                            _ => 0,
-                        };
-                        Ok(finished)
-                    })();
-                    VideoRecordingEvent::Finished(result)
-                }
-            };
-            self.timeline
-                .as_mut()
-                .expect("recording scene")
-                .handle_video_recording_event(event)?;
+                _ => VideoRecordingEvent::Finished((|| {
+                    let duration = request["duration_us"]
+                        .as_i64()
+                        .filter(|value| *value > 0)
+                        .map(|value| Time::from_fraction(value, MICROSECONDS_PER_SECOND))
+                        .ok_or("The video recording has no duration")?;
+                    let (width, height) = dimensions()?;
+                    let path = recording
+                        .path
+                        .with_file_name(format!("{}.mp4", recording.id));
+                    std::fs::rename(&recording.path, &path).map_err(|error| error.to_string())?;
+                    let mut finished =
+                        FinishedVideoRecording::new(path, duration, width, height, None);
+                    finished.rotation_degrees = match request["rotation"].as_i64() {
+                        Some(rotation @ (90 | 180 | 270)) => rotation as i32,
+                        _ => 0,
+                    };
+                    #[cfg(target_os = "android")]
+                    {
+                        finished.recorded_telemetry = recording.recorded_telemetry.clone();
+                    }
+                    Ok(finished)
+                })()),
+            }
         } else {
-            return Err("Unknown screen recording event".into());
+            return Err("Unknown video recording event".into());
+        };
+        #[cfg(target_os = "android")]
+        if let Some(id) = live_id {
+            if let Some(capture) = &self.live_capture {
+                use shrimply_video_recording::LiveSessionEvent;
+                let event = match event {
+                    VideoRecordingEvent::Ready { width, height } => {
+                        LiveSessionEvent::Ready { width, height }
+                    }
+                    VideoRecordingEvent::Cancelled => LiveSessionEvent::Cancelled,
+                    VideoRecordingEvent::Finished(result) => LiveSessionEvent::Recorded(result),
+                };
+                capture.deliver_android_capture(id, event);
+            }
+            return Ok(json!({}));
         }
+        self.timeline
+            .as_mut()
+            .ok_or("The recording project is closed")?
+            .handle_video_recording_event(event)?;
         self.timeline_changed()?;
         Ok(json!({}))
     }

@@ -44,8 +44,17 @@ impl Runtime {
         let Some(scene) = self.timeline.as_mut() else {
             return;
         };
-        let model =
-            scene.prepare_context_menu_with_cameras(point, touch, || self.camera_sources.clone());
+        let model = scene.prepare_context_menu_with_cameras(point, touch, || {
+            shrimply_project_service::live::snapshot()
+                .local_devices
+                .iter()
+                .filter(|device| {
+                    device.media == shrimply_project_types::LiveMediaKind::Video
+                        && device.id != shrimply_project_types::SCREEN_DEVICE_ID
+                })
+                .map(|device| (device.id.clone(), device.name.clone()))
+                .collect()
+        });
         if model.sections.is_empty() {
             self.context_menu = None;
         } else {

@@ -19,19 +19,15 @@ shrimply-kdenlive-parser = { workspace = true }
 shrimply-launcher-ffi.workspace = true
 shrimply-otio-parser = { workspace = true }
 shrimply-playback-performance = { workspace = true }
-shrimply-property-model = { workspace = true }
 shrimply-property-transfer = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
-shrimply-project-protocol.workspace = true
 shrimply-project-service.workspace = true
 shrimply-project-types = { workspace = true }
 shrimply-editor-state = { workspace = true, features = ["audio"] }
 shrimply-resource-pipeline.workspace = true
 shrimply-timeline-edit = { workspace = true }
-shrimply-video-recording = { workspace = true, features = ["stream"] }
 tracing.workspace = true
 uuid.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 libloading.workspace = true
-shrimply-video-recording = { workspace = true, features = ["capture", "stream"] }

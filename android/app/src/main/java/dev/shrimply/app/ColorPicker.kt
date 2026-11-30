@@ -56,13 +56,14 @@ private val ColorBarWidth = 40.dp
 
 /** The native view renders the same Rust picker state used by GTK. */
 @Composable
-internal fun ColorInput(control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit) {
+internal fun ColorInput(control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit,
+    trailing: (@Composable () -> Unit)? = null) {
     val context = LocalContext.current
     val storage = remember(context) { context.getSharedPreferences("color-picker", Context.MODE_PRIVATE) }
     var picker by remember { mutableStateOf<JSONObject?>(null) }
     val input = LocalMenuInputSource.current
     var bottomSheet by remember { mutableStateOf(false) }
-    InspectorField(control.getString("label")) { modifier ->
+    InspectorField(control.getString("label"), trailing = trailing) { modifier ->
         InspectorInput(modifier, enabled, onClick = {
             bottomSheet = NativeLayout.menuUsesBottomSheet(input.value)
             val request = JSONObject(control.getJSONObject("picker").toString())

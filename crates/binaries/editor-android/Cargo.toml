@@ -33,6 +33,7 @@ shrimply-cross-ui-theme.workspace = true
 shrimply-project-document = { workspace = true, features = ["editor"] }
 shrimply-recent-projects.workspace = true
 shrimply-project-service.workspace = true
+shrimply-project-types.workspace = true
 shrimply-path-core.workspace = true
 shrimply-preferences-core.workspace = true
 shrimply-settings-ffi.workspace = true
@@ -51,6 +52,7 @@ skia-safe = { workspace = true, features = ["vulkan", "ganesh"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 shrimply-editing-runtime.workspace = true
+shrimply-editor-state.workspace = true
 shrimply-export-core.workspace = true
 shrimply-caption-export-core.workspace = true
 shrimply-fonts = { workspace = true, features = ["fontconfig"] }

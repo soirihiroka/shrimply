@@ -247,7 +247,8 @@ class ScreenRecordingService : Service() {
             }
             if (captureSurfaces != null) {
                 try {
-                    previewSurface = NativeVideoRecordingPreview.openSurface(id, width, height, width, height, 0)
+                    previewSurface = NativeVideoRecordingPreview.openSurface(id, width, height, width, height, 0,
+                        config.optString("item_id").takeIf { !config.isNull("item_id") })
                     surfaces.attachPreview(previewSurface)
                 } catch (error: IllegalStateException) {
                     Log.w("ScreenRecording", "Could not open the screen recording preview", error)
@@ -261,7 +262,7 @@ class ScreenRecordingService : Service() {
             deliver(id, JSONObject().put("event", "ready").put("width", width).put("height", height))
             while (!stopping.get()) {
                 val drained = NativeScreenRecorder.poll()
-                captureSurfaces?.draw(NativeVideoRecordingPreview.isCapturing())
+                captureSurfaces?.draw(!config.isNull("item_id") || NativeVideoRecordingPreview.isCapturing())
                 if (!drained) Thread.sleep(PollIntervalMs)
             }
             val elapsedUs = TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - started)

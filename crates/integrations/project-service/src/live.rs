@@ -14,6 +14,7 @@ use crate::ProjectClient;
 pub struct MeshSnapshot {
     pub connected: bool,
     pub local_host_id: String,
+    pub local_host_name: String,
     pub project_id: Option<Uuid>,
     pub client: Option<ProjectClient>,
     pub hosts: Vec<MeshHostDevices>,
@@ -80,6 +81,37 @@ fn same_devices(left: &[LiveDeviceDescriptor], right: &[LiveDeviceDescriptor]) -
         })
 }
 
+/// New Live items in shared projects default to recording on their creator's device.
+pub fn bind_new_clip(
+    project: &mut shrimply_project_document::Project,
+    address: &shrimply_project_document::project::ItemAddress,
+) {
+    let Some(host_id) = ({
+        let mesh = state().lock().expect("mesh state poisoned");
+        mesh.project_id.map(|_| mesh.local_host_id.clone())
+    }) else {
+        return;
+    };
+    let clip = match address.kind() {
+        shrimply_project_document::project::ItemKind::Video => project
+            .video_item_mut(address)
+            .and_then(|item| item.live_item_mut()),
+        shrimply_project_document::project::ItemKind::Audio => project
+            .audio_item_mut(address)
+            .and_then(|item| item.live_item_mut()),
+        _ => None,
+    };
+    if let Some(clip) = clip {
+        clip.source.device.host_id = Some(host_id);
+    }
+}
+
+pub fn set_local_host_name(name: String) {
+    if !name.trim().is_empty() {
+        state().lock().expect("mesh state poisoned").local_host_name = name;
+    }
+}
+
 pub fn set_local_devices(devices: Arc<[LiveDeviceDescriptor]>) {
     let mut guard = state().lock().expect("mesh state poisoned");
     if !same_devices(&guard.local_devices, &devices) {
@@ -93,6 +125,7 @@ fn state() -> &'static Mutex<MeshSnapshot> {
     STATE.get_or_init(|| {
         Mutex::new(MeshSnapshot {
             local_host_id: load_or_create_host_id(),
+            local_host_name: default_host_name(),
             ..MeshSnapshot::default()
         })
     })
@@ -123,7 +156,6 @@ pub fn update_sync(
     live_recording: Option<LiveRecordingSessionState>,
 ) {
     let mut guard = state().lock().expect("mesh state poisoned");
-    guard.connected = connected;
     if guard.hosts.len() != hosts.len()
         || !guard.hosts.iter().zip(&hosts).all(|(a, b)| {
             a.host_id == b.host_id
@@ -134,6 +166,7 @@ pub fn update_sync(
     {
         guard.device_revision = guard.device_revision.wrapping_add(1);
     }
+    guard.connected = connected;
     if connected {
         guard.hosts = hosts;
         guard.active_sessions = active_sessions;
@@ -150,6 +183,7 @@ pub fn clear() {
     let local = guard.local_host_id.clone();
     *guard = MeshSnapshot {
         local_host_id: local,
+        local_host_name: guard.local_host_name.clone(),
         local_devices: guard.local_devices.clone(),
         device_revision: guard.device_revision.wrapping_add(1),
         ..MeshSnapshot::default()
@@ -170,4 +204,24 @@ fn load_or_create_host_id() -> String {
     }
     let _ = fs::write(&path, &id);
     id
+}
+
+fn default_host_name() -> String {
+    if let Ok(name) = std::env::var("HOSTNAME")
+        && !name.trim().is_empty()
+    {
+        return name.trim().to_owned();
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(name) = std::fs::read_to_string("/etc/hostname")
+        && !name.trim().is_empty()
+    {
+        return name.trim().to_owned();
+    }
+    if let Ok(name) = std::env::var("COMPUTERNAME")
+        && !name.trim().is_empty()
+    {
+        return name.trim().to_owned();
+    }
+    "Local".to_owned()
 }

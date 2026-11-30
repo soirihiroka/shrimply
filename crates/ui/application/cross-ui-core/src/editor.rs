@@ -92,7 +92,7 @@ pub struct EditorSession {
     project_metadata: RefCell<(String, Vec<String>)>,
     title_dirty: Rc<Cell<bool>>,
     sync_error: RefCell<Option<String>>,
-    live_coordinator: RefCell<crate::live_recording::LiveRecordingCoordinator>,
+    live_coordinator: RefCell<shrimply_editing_runtime::live_recording::LiveRecordingCoordinator>,
 }
 
 impl EditorSession {
@@ -217,7 +217,9 @@ impl EditorSession {
             project_metadata,
             title_dirty,
             sync_error: RefCell::new(None),
-            live_coordinator: RefCell::new(crate::live_recording::LiveRecordingCoordinator::new()),
+            live_coordinator: RefCell::new(
+                shrimply_editing_runtime::live_recording::LiveRecordingCoordinator::new(),
+            ),
         })
     }
 

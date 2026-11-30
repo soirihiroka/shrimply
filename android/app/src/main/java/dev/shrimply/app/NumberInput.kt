@@ -88,7 +88,8 @@ internal fun NumberInput(label: String, value: Int, minimum: Int, maximum: Int, 
 
 /** Native fields render Rust values and forward raw input; Rust owns all math. */
 @Composable
-internal fun NumberInput(timeline: TimelineSession, control: JSONObject, enabled: Boolean) {
+internal fun NumberInput(timeline: TimelineSession, control: JSONObject, enabled: Boolean,
+    trailing: (@Composable () -> Unit)? = null) {
     val owner = control.getJSONObject("command").toString()
     val events = remember(timeline.identity, owner) { Channel<JSONObject>(Channel.UNLIMITED) }
     val command = remember(timeline.identity, owner) { control.getJSONObject("command") }
@@ -234,7 +235,8 @@ internal fun NumberInput(timeline: TimelineSession, control: JSONObject, enabled
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val minimumWidth = 56.dp * fields.length() + 4.dp * (fields.length() - 1).coerceAtLeast(0) +
             if (model.optJSONObject("lock") == null) 0.dp else 44.dp
-        InspectorField(control.getString("label"), minimumFieldWidth = minimumWidth, field = renderFields)
+        InspectorField(control.getString("label"), minimumFieldWidth = minimumWidth,
+            trailing = trailing, field = renderFields)
         val message = failure ?: response?.optString("validation_message").orEmpty()
         if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }

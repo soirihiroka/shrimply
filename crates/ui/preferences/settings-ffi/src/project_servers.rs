@@ -98,27 +98,28 @@ impl Settings {
         }) else {
             return;
         };
-        let mut add_server = editor("Add Project Server", None, self.sign_in.is_none());
-        add_server["icon"] = json!("list-add-symbolic");
-        add_server["standalone"] = json!(true);
-        let mut rows = vec![add_server];
         let urls = preferences::snapshot(store).project_server_urls;
         if !self.versions.iter().map(|check| &check.url).eq(&urls) {
             self.versions = urls.into_iter().map(VersionCheck::new).collect();
         }
-        for check in &mut self.versions {
-            check.poll();
-            let url = &check.url;
-            let mut server = editor("Sign In", Some(url), self.sign_in.is_none());
-            server["subtitle"] = json!(check.subtitle);
-            rows.push(server);
-            rows.push(json!({
-                "widget":"button","label":text("Remove Project Server"),"subtitle":url,
-                "enabled":self.sign_in.is_none(),
-                "command":{"action":"project_server_remove","url":url}
-            }));
-        }
-        let mut group = json!({"widget":"group","label":text("Project Servers"),"controls":rows});
+        let rows = self
+            .versions
+            .iter_mut()
+            .map(|check| {
+                check.poll();
+                let url = &check.url;
+                json!({
+                    "label":url, "subtitle":check.subtitle, "icon":"network-server-symbolic",
+                    "edit":editor("Edit Server", Some(url), self.sign_in.is_none()),
+                    "remove":{"label":text("Delete Server"),"enabled":self.sign_in.is_none(),
+                        "command":{"action":"project_server_remove","url":url}},
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut group = json!({"widget":"group","label":text("Project Servers"),"controls":[
+            {"widget":"server_list","label":"","kind":"project","rows":rows,"actions_label":text("Server actions"),
+                "enabled":self.sign_in.is_none(),"add":editor("Add Server", None, self.sign_in.is_none())},
+        ]});
         shrimply_components_core::presentation::normalize_control(
             &mut group,
             "settings:project-servers",

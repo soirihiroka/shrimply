@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::mpsc};
 
 use serde_json::{Value, json};
 use shrimply_components_core::presentation::normalize_control;
-use shrimply_i18n::text;
+use shrimply_i18n::{text, text_args};
 use shrimply_math_core::{Fraction, fraction_is_finite, fraction_new, fraction_scaled_integer};
 
 use super::{PreferenceId as Id, PreferenceValue as StoredValue, *};
@@ -174,33 +174,27 @@ impl PreferencesUi {
         let server = status
             .and_then(Option::as_ref)
             .and_then(|result| result.as_ref().ok());
-        let mut add_server = editor(
-            "Add Server",
-            vec![text_field("URL", "")],
-            json!({"action":"server_add"}),
-        );
-        add_server["icon"] = json!("list-add-symbolic");
-        add_server["standalone"] = json!(true);
-        let mut endpoints = vec![
-            add_server,
-            json!({"widget":"choice","choice_style":"row","label":text("Server"),"display":url,"choices":settings.compute_server_urls.iter().map(|url|json!({"label":url,"command":{"action":"server_select","url":url}})).collect::<Vec<_>>()}),
-            editor(
-                "Edit Server",
-                vec![text_field("URL", url)],
-                json!({"action":"server_edit","url":url}),
-            ),
-            json!({"widget":"button","label":text("Remove Server"),"enabled":settings.compute_server_urls.len()>1,"command":{"action":"server_remove","url":url}}),
-            json!({"widget":"button","label":text("Check Connection"),"enabled":!matches!(status,Some(None)),"command":{"action":"server_check","url":url}}),
+        let rows = settings.compute_server_urls.iter().map(|endpoint| {
+            let subtitle = match self.servers.get(endpoint) {
+                Some(None) => text("Connecting…").into_owned(),
+                Some(Some(Ok(status))) => text_args("Version %{version}", &[("version", status.version.clone())]),
+                Some(Some(Err(_))) => text("Could not reach a Shrimply server at this URL").into_owned(),
+                None => String::new(),
+            };
+            json!({
+                "label":endpoint, "subtitle":subtitle, "selected":endpoint == url,
+                "select":{"action":"server_select","url":endpoint},
+                "edit":editor("Edit Server", vec![text_field("URL", endpoint)], json!({"action":"server_edit","url":endpoint})),
+                "remove":{"label":text("Delete Server"),"enabled":settings.compute_server_urls.len()>1,
+                    "command":{"action":"server_remove","url":endpoint}},
+            })
+        }).collect::<Vec<_>>();
+        let endpoints = vec![
+            json!({"widget":"server_list","label":"","kind":"inference","rows":rows,"actions_label":text("Server actions"),
+                "add":editor("Add Server", vec![text_field("URL", "")], json!({"action":"server_add"}))}),
         ];
-        match status {
-            Some(None) => endpoints.push(json!({"widget":"loading","label":text("Connecting…")})),
-            Some(Some(Err(error))) => {
-                endpoints.push(json!({"widget":"text","label":text("Status"),"display":error}))
-            }
-            _ => {}
-        }
         let row = |label: &str, display: &str| json!({"widget":"text","label":text(label),"display":display,"editable":false});
-        let selected = vec![
+        let mut selected = vec![
             row(
                 "Version",
                 server.map_or("—", |server| server.version.as_str()),
@@ -209,7 +203,13 @@ impl PreferencesUi {
                 "Protocol",
                 server.map_or("—", |server| server.protocol.as_str()),
             ),
+            json!({"widget":"button","label":text("Check Connection"),"enabled":!matches!(status,Some(None)),"command":{"action":"server_check","url":url}}),
         ];
+        match status {
+            Some(None) => selected.push(json!({"widget":"loading","label":text("Connecting…")})),
+            Some(Some(Err(error))) => selected.push(row("Status", error)),
+            _ => {}
+        }
         let mut compute = vec![
             row(
                 "PyTorch",

@@ -230,6 +230,7 @@ fn run_project(
             (runtime.foreground && runtime.timeline.is_some())
                 .then_some(shrimply_inspector_ffi::POLL_INTERVAL),
             playback_delay,
+            runtime.live_recording_active().then_some(frame_delay),
             (runtime.foreground
                 && viewport.visible
                 && meter_animating
@@ -726,6 +727,7 @@ fn run_project(
                 changed = true;
             }
         }
+        changed |= runtime.poll_live_recording();
         let after = player::snapshot(&runtime.player);
         if after.revision != before.revision && !runtime.preview_interaction.active() {
             if !benchmark {

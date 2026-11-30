@@ -42,7 +42,8 @@ pub(crate) struct Runtime {
     file_drop: Option<file_drop::Session>,
     timeline_service: Option<shrimply_inspector_ffi::timeline_service::Session>,
     video_recording: Option<video_recording::Recording>,
-    camera_sources: Vec<(String, String)>,
+    #[cfg(target_os = "android")]
+    live_capture: Option<shrimply_editing_runtime::live_recording::LiveRecordingCoordinator>,
     inspect_serial: u64,
     pub backend: ProjectBackend,
     #[cfg(target_os = "android")]
@@ -146,7 +147,8 @@ impl Runtime {
             file_drop: None,
             timeline_service: None,
             video_recording: None,
-            camera_sources: Vec::new(),
+            #[cfg(target_os = "android")]
+            live_capture: None,
             inspect_serial: 0,
             #[cfg(target_os = "android")]
             export: None,
@@ -499,12 +501,40 @@ impl Runtime {
                     .toggle_video_recording_at(key, position)?;
                 self.backend.snapshot()
             }
-            "camera_sources" => {
-                self.camera_sources = serde_json::from_value(request["sources"].clone())
-                    .map_err(|error| error.to_string())?;
+            #[cfg(target_os = "android")]
+            "recording_sources" => {
+                let video: Vec<shrimply_project_types::LiveDeviceDescriptor> =
+                    serde_json::from_value(request["video"].clone())
+                        .map_err(|error| error.to_string())?;
+                let audio = shrimply_audio_engine::recording::local_audio_devices();
+                if let Some(name) = request["host_name"].as_str() {
+                    shrimply_project_service::live::set_local_host_name(name.to_owned());
+                }
+                shrimply_project_service::live::set_local_devices(
+                    video.into_iter().chain(audio).collect(),
+                );
+                self.inspector_stamp = None;
+                Ok(json!({}))
+            }
+            #[cfg(target_os = "android")]
+            "live_microphone_permission" => {
+                if let Some(capture) = &mut self.live_capture {
+                    capture.set_microphone_permission(
+                        request["granted"]
+                            .as_bool()
+                            .ok_or("Expected microphone permission result")?,
+                    );
+                }
                 Ok(json!({}))
             }
             "video_recording_event" => self.video_recording_event(request),
+            #[cfg(target_os = "android")]
+            "record_live" => {
+                shrimply_editor_state::live_state::push_command(
+                    shrimply_editor_state::live_state::LiveCommand::ToggleRecord,
+                );
+                Ok(json!({}))
+            }
             "play" | "pause" | "step" | "seek" => {
                 if self.backend.project().is_none() {
                     return Err("open a project first".into());
@@ -650,6 +680,7 @@ impl Runtime {
             #[cfg(target_os = "android")]
             {
                 self.sync_error = None;
+                self.live_capture = self.backend.path().map(|_| Default::default());
                 self.attachment = self.backend.path().and_then(|path| {
                     match shrimply_editing_runtime::attached::Editor::new(
                         path,
@@ -924,7 +955,9 @@ impl Runtime {
         let snapshot = player::snapshot(&self.player);
         let playback = json!({"position_frame":snapshot.position.as_frame(snapshot.frame_rate),
             "total_frames":snapshot.duration.as_frame_ceil(snapshot.frame_rate), "playing":snapshot.playing,
-            "time_label":format!("{} / {}", time_format::playback_time(snapshot.position), time_format::playback_time(snapshot.duration))});
+            "time_label":format!("{} / {}", time_format::playback_time(snapshot.position), time_format::playback_time(snapshot.duration)),
+            "request_microphone": self.request_live_microphone(),
+            "record": self.live_record_control()});
         let tools = shrimply_timeline_skia::TimelineTools::new(self.backend.preferences.clone());
         let state = tools.state();
         let tools: Vec<_> = shrimply_timeline_skia::TimelineTool::ALL.into_iter().map(|tool| {

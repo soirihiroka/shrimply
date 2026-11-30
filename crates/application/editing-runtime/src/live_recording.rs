@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use shrimply_asset::Asset;
 use shrimply_audio_engine::recording::{
     FinishedRecording as FinishedAudioRecording, LiveMicConfig, LiveMicSession,
-    clear_live_audio_peak, live_audio_peak_db, local_audio_devices, set_live_audio_peak_db,
+    clear_live_audio_peak, live_audio_peak_db, set_live_audio_peak_db,
 };
 use shrimply_editor_state::live_state::{self, LiveCommand};
 use shrimply_editor_state::player_state::{self, ProjectChange, SharedPlayerState};
@@ -22,7 +22,7 @@ use shrimply_project_document::project::{
     ItemAddress, ItemKind, ItemRef, LiveClip, LiveClipPlacement, Project, commit_edit,
 };
 use shrimply_project_protocol::{
-    LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind, LiveWireFrame, MeshHostDevices,
+    LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind, LiveWireFrame,
 };
 use shrimply_project_service::ProjectClient;
 use shrimply_project_types::{LiveMediaKind, LiveTelemetryMap};
@@ -35,10 +35,29 @@ use shrimply_video_recording::live_stream::{
 use shrimply_video_recording::{FinishedVideoRecording, LiveVideoConfig};
 use uuid::Uuid;
 
+#[cfg(not(target_os = "android"))]
+use shrimply_audio_engine::recording::local_audio_devices;
+#[cfg(any(target_os = "linux", windows, target_os = "android"))]
+use shrimply_video_recording::LiveSessionEvent;
 #[cfg(any(target_os = "linux", windows))]
-use shrimply_video_recording::{LiveSessionEvent, LiveVideoSession};
+use shrimply_video_recording::LiveVideoSession;
 
-const MESH_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::AndroidCapture;
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MicrophonePermission {
+    Unknown,
+    Requested,
+    Granted,
+    Denied,
+}
+
+#[cfg(not(target_os = "android"))]
+const DEVICE_DISCOVERY_INTERVAL: Duration = Duration::from_secs(2);
 const REMOTE_STREAM_RETRY_DELAY: Duration = Duration::from_millis(500);
 const INPUT_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const AUDIO_PEAK_PUBLISH_INTERVAL: Duration = Duration::from_millis(50);
@@ -62,6 +81,8 @@ struct ActiveVideoEntry {
     ready: bool,
     #[cfg(any(target_os = "linux", windows))]
     session: LiveVideoSession,
+    #[cfg(target_os = "android")]
+    session: AndroidCapture,
     sfu: Option<SfuPublishBridge>,
 }
 
@@ -129,10 +150,16 @@ pub struct LiveRecordingCoordinator {
     remote_streams: HashMap<Uuid, RemoteStreamHandle>,
     screen_pick_pending: HashSet<Uuid>,
     recording: Option<RecordingPass>,
+    #[cfg(not(target_os = "android"))]
     last_mesh_publish: Option<Instant>,
+    #[cfg(not(target_os = "android"))]
     mesh_publish_in_flight: Arc<AtomicBool>,
     last_remote_recording_epoch: u64,
     device_revision: u64,
+    #[cfg(target_os = "android")]
+    microphone_permission: MicrophonePermission,
+    #[cfg(target_os = "android")]
+    quick_video_active: bool,
 }
 
 impl Default for LiveRecordingCoordinator {
@@ -152,11 +179,56 @@ impl LiveRecordingCoordinator {
             remote_streams: HashMap::new(),
             screen_pick_pending: HashSet::new(),
             recording: None,
+            #[cfg(not(target_os = "android"))]
             last_mesh_publish: None,
+            #[cfg(not(target_os = "android"))]
             mesh_publish_in_flight: Arc::new(AtomicBool::new(false)),
             last_remote_recording_epoch: 0,
             device_revision: 0,
+            #[cfg(target_os = "android")]
+            microphone_permission: MicrophonePermission::Unknown,
+            #[cfg(target_os = "android")]
+            quick_video_active: false,
         }
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn set_quick_video_active(&mut self, active: bool) {
+        self.quick_video_active = active;
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn android_capture(&self) -> Option<&AndroidCapture> {
+        self.video_sessions
+            .values()
+            .next()
+            .map(|entry| &entry.session)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn deliver_android_capture(&self, id: Uuid, event: LiveSessionEvent) {
+        if let Some(capture) = self.android_capture().filter(|capture| capture.id == id) {
+            capture.deliver(event);
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn microphone_permission(&self) -> MicrophonePermission {
+        self.microphone_permission
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn set_microphone_permission(&mut self, granted: bool) {
+        self.microphone_permission = if granted {
+            MicrophonePermission::Granted
+        } else {
+            MicrophonePermission::Denied
+        };
     }
 
     pub fn poll(
@@ -167,6 +239,7 @@ impl LiveRecordingCoordinator {
     ) {
         let mesh = shrimply_project_service::live::snapshot();
 
+        #[cfg(not(target_os = "android"))]
         self.refresh_device_inventory(&mesh);
         if self.device_revision != mesh.device_revision {
             self.device_revision = mesh.device_revision;
@@ -205,6 +278,10 @@ impl LiveRecordingCoordinator {
                     if self.recording.is_some() {
                         self.request_stop_recording(&mesh);
                     } else {
+                        #[cfg(target_os = "android")]
+                        if self.microphone_permission == MicrophonePermission::Denied {
+                            self.microphone_permission = MicrophonePermission::Unknown;
+                        }
                         self.start_recording(project_cell, player_state, &mesh, None);
                     }
                 }
@@ -215,26 +292,27 @@ impl LiveRecordingCoordinator {
             }
         }
 
-        // 4. Synchronize active live preview sessions (local capture + remote SFU streams).
+        // Apply terminal events before deciding whether a capture needs to be replaced.
+        self.poll_video_events();
+
+        // Synchronize active live preview sessions (local capture + remote SFU streams).
         let current_time = player_state::current_time(player_state);
         {
             let project = project_cell.borrow();
             self.sync_live_sessions(&project, selection_state, current_time, &mesh);
         }
 
-        // 5. Poll active video session events (ready / cancelled / recorded / error) and SFU pick triggers.
-        self.poll_video_events();
-
-        // 6. Drive active recording pass (warped clock + per-clip start/stop + commit).
+        // Drive the recording clock and commit finished media.
         if self.recording.is_some() {
             self.step_recording(project_cell, player_state, &mesh);
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     fn refresh_device_inventory(&mut self, mesh: &shrimply_project_service::live::MeshSnapshot) {
         if self
             .last_mesh_publish
-            .is_some_and(|t| t.elapsed() < MESH_HEARTBEAT_INTERVAL)
+            .is_some_and(|t| t.elapsed() < DEVICE_DISCOVERY_INTERVAL)
         {
             return;
         }
@@ -246,9 +324,7 @@ impl LiveRecordingCoordinator {
             return;
         }
         self.last_mesh_publish = Some(Instant::now());
-        let host_id = self.local_host_id.clone();
         let in_flight = self.mesh_publish_in_flight.clone();
-        let remote = mesh.project_id.zip(mesh.client.clone());
         #[cfg(any(target_os = "linux", windows))]
         let previous = Arc::clone(&mesh.local_devices);
         thread::spawn(move || {
@@ -259,17 +335,7 @@ impl LiveRecordingCoordinator {
                 .chain(shrimply_video_recording::local_video_devices(&previous))
                 .collect::<Vec<_>>();
             let devices: Arc<[_]> = devices.into();
-            shrimply_project_service::live::set_local_devices(Arc::clone(&devices));
-            if let Some((project_id, client)) = remote {
-                let inventory = MeshHostDevices {
-                    host_id,
-                    host_name: local_host_name(),
-                    devices: devices.iter().cloned().collect(),
-                };
-                if let Err(error) = client.register_mesh_node(project_id, &inventory) {
-                    tracing::debug!(%error, "could not register local mesh devices");
-                }
-            }
+            shrimply_project_service::live::set_local_devices(devices);
             in_flight.store(false, Ordering::Release);
         });
     }
@@ -333,7 +399,9 @@ impl LiveRecordingCoordinator {
             let recording_target = recording_target.is_some();
             if recording_target
                 && self.recording.as_ref().is_some_and(|pass| {
-                    pass.failed_inputs.contains(&item_id) || pass.playhead < clip.start
+                    pass.failed_inputs.contains(&item_id)
+                        || pass.finished_videos.contains_key(&item_id)
+                        || pass.playhead < clip.start
                 })
             {
                 continue;
@@ -385,6 +453,25 @@ impl LiveRecordingCoordinator {
                     }
                     LiveMediaKind::Audio => {
                         desired_local_mics.insert(item_id);
+                        #[cfg(target_os = "android")]
+                        {
+                            if self.microphone_permission == MicrophonePermission::Unknown
+                                && (recording_target || live_state::is_mic_monitored(item_id))
+                            {
+                                self.microphone_permission = MicrophonePermission::Requested;
+                            }
+                            if self.microphone_permission != MicrophonePermission::Granted {
+                                if self.microphone_permission == MicrophonePermission::Denied
+                                    && let Some(pass) = self.recording.as_mut()
+                                {
+                                    pass.failed_inputs.insert(item_id);
+                                    live_state::set_last_error(Some(
+                                        "Microphone permission is required to record audio.".into(),
+                                    ));
+                                }
+                                continue;
+                            }
+                        }
                         self.ensure_local_mic_session(item_id, clip.live, time, mesh);
                     }
                 }
@@ -407,11 +494,7 @@ impl LiveRecordingCoordinator {
             {
                 pass.failed_inputs.insert(id);
             }
-            if let Some(entry) = self.video_sessions.remove(&id) {
-                #[cfg(any(target_os = "linux", windows))]
-                entry.session.stop();
-                drop(entry);
-            }
+            self.video_sessions.remove(&id);
             live_preview::clear_item(id);
             live_state::clear_telemetry(id);
         }
@@ -509,6 +592,20 @@ impl LiveRecordingCoordinator {
                 pass.failed_inputs.insert(item_id);
                 return;
             }
+            #[cfg(target_os = "android")]
+            if !recording_target {
+                return;
+            }
+            #[cfg(target_os = "android")]
+            if self.quick_video_active || !self.video_sessions.is_empty() {
+                if let Some(pass) = self.recording.as_mut() {
+                    pass.failed_inputs.insert(item_id);
+                    live_state::set_last_error(Some(
+                        "Android can record one video source at a time.".into(),
+                    ));
+                }
+                return;
+            }
             // For screen capture, open the OS picker only when explicitly requested or recording.
             // Still announce to SFU when shared so remote peers can request a remote screen pick!
             if key.is_screen && !self.screen_pick_pending.remove(&item_id) && !recording_target {
@@ -526,13 +623,20 @@ impl LiveRecordingCoordinator {
                 #[cfg(any(target_os = "linux", windows))]
                 return;
             }
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(any(target_os = "linux", windows, target_os = "android"))]
             {
+                #[cfg(any(target_os = "linux", windows))]
                 let started = if key.is_screen {
                     LiveVideoSession::start_screen(config)
                 } else {
                     LiveVideoSession::start_camera(&key.device_id, config, overrides.clone())
                 };
+                #[cfg(target_os = "android")]
+                let started: Result<_, String> = Ok(AndroidCapture::new(
+                    (!key.is_screen).then(|| key.device_id.clone()),
+                    config,
+                    overrides.clone(),
+                ));
                 match started {
                     Ok(session) => {
                         let sfu = self.pending_video_publishers.remove(&item_id).or_else(|| {
@@ -562,7 +666,7 @@ impl LiveRecordingCoordinator {
             }
         } else if let Some(entry) = self.video_sessions.get_mut(&item_id) {
             if !entry.key.is_screen && entry.overrides != overrides {
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(any(target_os = "linux", windows, target_os = "android"))]
                 entry.session.apply_features(overrides.clone());
                 entry.overrides = overrides;
             }
@@ -644,7 +748,7 @@ impl LiveRecordingCoordinator {
 
     fn poll_video_events(&mut self) {
         let mut pick_triggered = Vec::new();
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", windows, target_os = "android"))]
         let mut drop_sessions = Vec::new();
 
         for (&item_id, sfu) in &mut self.pending_video_publishers {
@@ -655,7 +759,7 @@ impl LiveRecordingCoordinator {
             }
         }
 
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", windows, target_os = "android"))]
         for (&item_id, entry) in &mut self.video_sessions {
             if let Some(sfu) = &mut entry.sfu {
                 let epoch = sfu.pick_epoch.load(Ordering::Acquire);
@@ -681,6 +785,11 @@ impl LiveRecordingCoordinator {
                             if let Some(pass) = &mut self.recording {
                                 pass.finished_videos.insert(item_id, finished);
                             }
+                            #[cfg(target_os = "android")]
+                            {
+                                drop_sessions.push(item_id);
+                                break;
+                            }
                         }
                         Err(error) => {
                             tracing::error!(%item_id, %error, "live video recording failed");
@@ -703,9 +812,11 @@ impl LiveRecordingCoordinator {
                 }
             }
         }
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", windows, target_os = "android"))]
         for id in drop_sessions {
-            if let Some(pass) = self.recording.as_mut() {
+            if let Some(pass) = self.recording.as_mut()
+                && !pass.finished_videos.contains_key(&id)
+            {
                 pass.failed_inputs.insert(id);
             }
             self.video_sessions.remove(&id);
@@ -931,12 +1042,13 @@ impl LiveRecordingCoordinator {
                     let ended = pass.playhead >= clip.end;
                     let start_time = match clip.address.kind() {
                         ItemKind::Video => {
-                            #[cfg(any(target_os = "linux", windows))]
+                            #[cfg(any(target_os = "linux", windows, target_os = "android"))]
                             if let Some(entry) =
                                 self.video_sessions.get(&id).filter(|entry| entry.ready)
                             {
                                 if active {
                                     pass.started_videos.entry(id).or_insert_with(|| {
+                                        #[cfg(any(target_os = "linux", windows))]
                                         entry.session.begin_recording(entry.key.config.fps);
                                         now
                                     });
@@ -1020,7 +1132,7 @@ impl LiveRecordingCoordinator {
                 .filter(|id| !pass.stopped_videos.contains(id))
                 .collect();
             for id in pending_videos {
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(any(target_os = "linux", windows, target_os = "android"))]
                 if let Some(entry) = self.video_sessions.get(&id) {
                     entry.session.stop_recording();
                 }
@@ -1168,26 +1280,6 @@ fn find_live_video(project: &Project, item_id: Uuid) -> Option<&LiveClip> {
         .map(|clip| clip.live)
 }
 
-fn local_host_name() -> String {
-    if let Ok(name) = std::env::var("HOSTNAME")
-        && !name.trim().is_empty()
-    {
-        return name.trim().to_owned();
-    }
-    #[cfg(target_os = "linux")]
-    if let Ok(name) = std::fs::read_to_string("/etc/hostname")
-        && !name.trim().is_empty()
-    {
-        return name.trim().to_owned();
-    }
-    if let Ok(name) = std::env::var("COMPUTERNAME")
-        && !name.trim().is_empty()
-    {
-        return name.trim().to_owned();
-    }
-    "Local".to_owned()
-}
-
 fn maybe_spawn_sfu_publisher(
     mesh: &shrimply_project_service::live::MeshSnapshot,
     local_host_id: &str,
@@ -1206,12 +1298,13 @@ fn maybe_spawn_sfu_publisher(
     let worker_pick = pick_epoch.clone();
     let worker_client = client.clone();
     let host_id = local_host_id.to_owned();
+    let host_name = mesh.local_host_name.clone();
 
     thread::spawn(move || {
         let summary = LiveSessionSummary {
             item_id,
             host_id,
-            host_name: local_host_name(),
+            host_name,
             kind,
             codec: (kind == LiveStreamKind::Video).then_some(LiveVideoCodec::Hevc),
             width: 0,

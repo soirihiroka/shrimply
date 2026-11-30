@@ -315,14 +315,7 @@ open class SettingsActivity : ComponentActivity() {
                             leading = { SettingsIcon(about) })
                     }
                 }
-                else -> sections.forEach { section ->
-                    val (actions, rows) = section.getJSONArray("controls").objects().partition { it.optBoolean("standalone") }
-                    if (actions.isEmpty()) controls(listOf(section))
-                    else {
-                        SettingsGroup(section.getString("label")) { controls(actions) }
-                        if (rows.isNotEmpty()) SettingsGroup { controls(rows) }
-                    }
-                }
+                else -> controls(sections)
             }
         }
         current?.optJSONObject("dialog").takeIf { handlesPrompts }?.let { dialog ->

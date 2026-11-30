@@ -54,6 +54,7 @@ pub mod attached;
 pub mod embedded;
 mod execute;
 mod frames;
+pub mod live_recording;
 mod peers;
 mod remote;
 use shrimply_editing_api::imports;
