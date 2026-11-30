@@ -200,17 +200,14 @@ impl TinyItems {
         false
     }
 
-    pub fn draw_fills(&self, painter: &TimelinePainter, y: f64, fill: Color, highlight: Color) {
-        use shrimply_timeline_paint_skia::decoration::item_fill;
-
-        draw_tiny_item_fill(painter, &self.normal.fill, self.timeline_x, y, fill);
-        draw_tiny_item_fill(
-            painter,
-            &self.selected.fill,
-            self.timeline_x,
-            y,
-            item_fill(fill, Some(highlight)),
-        );
+    pub fn draw_fill(&self, painter: &TimelinePainter, y: f64, fill: Color) {
+        let occupied = self
+            .normal
+            .fill
+            .iter()
+            .zip(&self.selected.fill)
+            .map(|(&normal, &selected)| normal || selected);
+        draw_tiny_item_fill(painter, occupied, self.timeline_x, y, fill);
     }
 
     pub fn draw_borders(&self, painter: &TimelinePainter, y: f64, highlight: Color) {
@@ -223,7 +220,7 @@ impl TinyItems {
         }
         draw_tiny_item_fill(
             painter,
-            &self.selected_subpixel,
+            self.selected_subpixel.iter().copied(),
             self.timeline_x,
             y,
             highlight,
@@ -253,26 +250,17 @@ fn add_tiny_item_fill(columns: &mut [bool], timeline_x: f64, item_x: f64, item_w
 
 fn draw_tiny_item_fill(
     painter: &TimelinePainter,
-    columns: &[bool],
+    columns: impl Iterator<Item = bool>,
     timeline_x: f64,
     y: f64,
     color: Color,
 ) {
     let mut segments = Vec::new();
-    let mut column = 0;
-    while column < columns.len() {
-        if !columns[column] {
-            column += 1;
-            continue;
-        }
-        let start = column;
-        while column < columns.len() && columns[column] {
-            column += 1;
-        }
-        let center_y = (y + TRACK_HEIGHT * 0.5) as f32;
+    let center_y = (y + TRACK_HEIGHT * 0.5) as f32;
+    for span in filled_spans(columns) {
         segments.extend([
-            vec2((timeline_x + start as f64) as f32, center_y),
-            vec2((timeline_x + column as f64) as f32, center_y),
+            vec2((timeline_x + span.start as f64) as f32, center_y),
+            vec2((timeline_x + span.end as f64) as f32, center_y),
         ]);
     }
     painter.line_segments(&segments, Stroke::new(TRACK_HEIGHT as f32, color));
@@ -304,19 +292,10 @@ fn draw_tiny_item_horizontal_edges(
     color: Color,
 ) {
     let mut segments = Vec::new();
-    let mut column = 0;
-    while column < columns.len() {
-        if !columns[column] {
-            column += 1;
-            continue;
-        }
-        let start = column;
-        while column < columns.len() && columns[column] {
-            column += 1;
-        }
-        let left = (timeline_x + start as f64) as f32;
-        let right = (timeline_x + column as f64) as f32;
-        let inset = ITEM_BORDER_STROKE_WIDTH * 0.5;
+    let inset = ITEM_BORDER_STROKE_WIDTH * 0.5;
+    for span in filled_spans(columns.iter().copied()) {
+        let left = (timeline_x + span.start as f64) as f32;
+        let right = (timeline_x + span.end as f64) as f32;
         segments.extend([
             vec2(left, y as f32 + inset),
             vec2(right, y as f32 + inset),
@@ -325,6 +304,23 @@ fn draw_tiny_item_horizontal_edges(
         ]);
     }
     painter.line_segments(&segments, Stroke::new(ITEM_BORDER_STROKE_WIDTH, color));
+}
+
+fn filled_spans(
+    columns: impl Iterator<Item = bool>,
+) -> impl Iterator<Item = std::ops::Range<usize>> {
+    let mut start = None;
+    columns
+        .chain(std::iter::once(false))
+        .enumerate()
+        .filter_map(move |(column, filled)| {
+            if filled {
+                start.get_or_insert(column);
+                None
+            } else {
+                start.take().map(|start| start..column)
+            }
+        })
 }
 
 pub use shrimply_timeline_paint_skia::{draw_natural_end_marker, draw_timed_item_box};

@@ -127,7 +127,7 @@ pub fn draw(
                 }
             }
         }
-        tiny_items.draw_fills(painter, y, Color::BLUE5, Color::BLUE1);
+        tiny_items.draw_fill(painter, y, Color::BLUE5);
         tiny_items.draw_borders(painter, y, Color::BLUE1);
         for (address, cut, duration) in clip_transitions {
             draw_clip_transition(

@@ -53,14 +53,13 @@ pub fn draw_timed_item_box(painter: &TimelinePainter, item: TimedItemBox) {
 
     let real_span = marker_real_span(item.marker);
     let highlight = item.selected.then_some(item.selected_border_color);
-    let fill = decoration::item_fill(item.fill, highlight);
     painter.rect_filled(
         item.bounds,
         0,
         if real_span.is_some() {
-            fill.alpha_multiply(0.45)
+            item.fill.alpha_multiply(0.45)
         } else {
-            fill
+            item.fill
         },
     );
     if let Some((real_start, real_end)) = real_span {
@@ -73,7 +72,7 @@ pub fn draw_timed_item_box(painter: &TimelinePainter, item: TimedItemBox) {
                 f64::from(item.bounds.height()),
             ),
             0,
-            fill,
+            item.fill,
         );
     }
     decoration::draw_item_border(painter, item.bounds, highlight);

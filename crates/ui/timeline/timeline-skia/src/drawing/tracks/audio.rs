@@ -169,12 +169,7 @@ pub fn draw(
                 }
             }
         }
-        tiny_items.draw_fills(
-            painter,
-            y,
-            Color::GREEN5.alpha_multiply(0.55),
-            Color::GREEN1,
-        );
+        tiny_items.draw_fill(painter, y, Color::GREEN5.alpha_multiply(0.55));
         draw_waveform_columns(painter, &waveform_columns, timeline_x, y, Color::GREEN1);
         tiny_items.draw_borders(painter, y, Color::GREEN1);
         for (address, cut, duration) in clip_transitions {

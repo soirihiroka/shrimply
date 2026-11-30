@@ -472,6 +472,10 @@ fn draw_collaborators(
     view: TimelineViewState,
     bounds: Rect,
 ) {
+    use shrimply_timeline_paint_skia::decoration::draw_collaborator_selection;
+
+    const TRACK_SELECTION_ALPHA: f32 = 0.14;
+    const CLIP_SELECTION_ALPHA: f32 = 0.32;
     const COLORS: [Color; 6] = [
         Color::new(0.23, 0.75, 0.80, 1.0),
         Color::new(0.98, 0.68, 0.28, 1.0),
@@ -499,7 +503,7 @@ fn draw_collaborators(
                     right - origin,
                     TRACK_HEIGHT - 1.0,
                 );
-                tracks.rect_stroke(track, 0, Stroke::new(2.0, color), StrokeKind::Inside);
+                draw_collaborator_selection(&tracks, track, color, TRACK_SELECTION_ALPHA);
             }
         }
         for selected in &peer.selected {
@@ -519,7 +523,7 @@ fn draw_collaborators(
             };
             let (left, width) = item_rect(start, end, origin, view);
             let clip = rect(left, row_screen_y(row, view), width, TRACK_HEIGHT - 1.0);
-            tracks.rect_stroke(clip, 0, Stroke::new(2.0, color), StrokeKind::Inside);
+            draw_collaborator_selection(&tracks, clip, color, CLIP_SELECTION_ALPHA);
         }
         drop(tracks);
         let x = time_to_x(peer.position.as_secs_f64(), origin, view);

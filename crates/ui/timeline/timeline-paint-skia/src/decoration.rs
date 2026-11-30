@@ -11,7 +11,6 @@ pub(super) fn draw_labeled_item_box(
         return;
     }
 
-    let fill = item_fill(fill, highlight);
     painter.rect_filled(item_rect, 0, fill);
     draw_item_border(painter, item_rect, highlight);
     // Above this relative luminance, black has higher contrast than white.
@@ -23,8 +22,18 @@ pub(super) fn draw_labeled_item_box(
     draw_label(painter, item_rect, label, text_color);
 }
 
-pub fn item_fill(fill: Color, highlight: Option<Color>) -> Color {
-    highlight.map_or(fill, |color| fill.lerp(color.with_alpha(fill.a), 0.30))
+pub fn draw_collaborator_selection(
+    painter: &TimelinePainter,
+    bounds: Rect,
+    color: Color,
+    fill_alpha: f32,
+) {
+    // Keep the local selection outline visible when a collaborator selects the same item.
+    let inset = ITEM_BORDER_STROKE_WIDTH;
+    let horizontal = inset.min((bounds.width() - MIN_ITEM_PIXEL_WIDTH as f32).max(0.0) * 0.5);
+    let bounds = bounds.outset(-vec2(horizontal, inset));
+    painter.rect_filled(bounds, 0, color.alpha_multiply(fill_alpha));
+    draw_item_border(painter, bounds, Some(color));
 }
 
 pub(super) fn draw_item_border(

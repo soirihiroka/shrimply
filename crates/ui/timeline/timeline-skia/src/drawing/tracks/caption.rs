@@ -61,7 +61,7 @@ pub fn draw(input: TrackDrawInput<'_>, first_visible_row: usize, last_visible_ro
                 }
             }
         }
-        tiny_items.draw_fills(painter, y, Color::YELLOW5, Color::YELLOW1);
+        tiny_items.draw_fill(painter, y, Color::YELLOW5);
         tiny_items.draw_borders(painter, y, Color::YELLOW1);
         draw_track_divider(painter, timeline_x, y, timeline_width);
     }
