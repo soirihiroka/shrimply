@@ -27,6 +27,7 @@ struct LiveRuntimeState {
     monitored_mics: HashSet<Uuid>,
     commands: Vec<LiveCommand>,
     last_error: Option<String>,
+    recording_error: Option<String>,
 }
 
 fn state() -> &'static Mutex<LiveRuntimeState> {
@@ -115,6 +116,19 @@ pub fn set_last_error(error: Option<String>) {
     if let Ok(mut guard) = state().lock() {
         guard.last_error = error;
     }
+}
+
+pub fn finish_with_error(error: String) {
+    if let Ok(mut guard) = state().lock() {
+        guard.recording_error = Some(error);
+    }
+}
+
+pub fn take_recording_error() -> Option<String> {
+    state()
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.recording_error.take())
 }
 
 pub fn telemetry(item: Uuid) -> LiveTelemetryMap {

@@ -7,7 +7,10 @@ use shrimply_project_types::{
 };
 use shrimply_property_model::timeline_value::{TimelineBase, TimelineValue};
 
-use super::{AudioItem, AudioSource, CanvasSize, Project, Transform, VisualItem, VisualSource};
+use super::{
+    AudioItem, AudioSource, CanvasSize, ItemAddress, ItemKind, ItemRef, Project, Transform,
+    VideoItemContent, VisualItem, VisualSource, playback_speed_or_default,
+};
 
 pub const DEFAULT_LIVE_CLIP_DURATION_SECONDS: i64 = 5;
 
@@ -313,43 +316,156 @@ impl AudioItem {
     }
 }
 
+pub struct LiveClipPlacement<'a> {
+    pub address: ItemAddress,
+    pub live: &'a LiveClip,
+    pub has_recording: bool,
+    pub visible_start: Time,
+    pub visible_end: Time,
+    pub start: Time,
+    pub end: Time,
+    pub speed: Fraction,
+    pub forward: bool,
+}
+
 impl Project {
-    fn visit_enabled_live_states(&self, mut observe: impl FnMut(LiveClipState)) {
-        let mut scan_tracks = |video_tracks: &[super::VisualTrack],
-                               audio_tracks: &[super::AudioTrack]| {
-            for track in video_tracks.iter().filter(|track| track.enabled) {
-                for item in &track.items {
-                    if let Some(state) = item.live_state() {
-                        observe(state);
-                    }
-                }
-            }
-            for track in audio_tracks.iter().filter(|track| track.enabled) {
-                for item in &track.items {
-                    if item.enabled
-                        && let Some(state) = item.live_state()
+    pub fn live_clip_placements(&self) -> Vec<LiveClipPlacement<'_>> {
+        let mut clips = Vec::new();
+        for kind in [ItemKind::Video, ItemKind::Audio] {
+            let mut scopes = vec![(Vec::new(), Vec::new())];
+            while let Some((path, sequence_ids)) = scopes.pop() {
+                let items: Vec<_> = match kind {
+                    ItemKind::Video => self
+                        .video_tracks_for_path(&path)
+                        .into_iter()
+                        .flatten()
+                        .filter(|track| track.enabled)
+                        .flat_map(|track| {
+                            track
+                                .items
+                                .iter()
+                                .map(|item| (track.id, item.id, ItemRef::Video(item)))
+                        })
+                        .collect(),
+                    ItemKind::Audio => self
+                        .audio_tracks_for_path(&path)
+                        .into_iter()
+                        .flatten()
+                        .filter(|track| track.enabled)
+                        .flat_map(|track| {
+                            track
+                                .items
+                                .iter()
+                                .filter(|item| item.enabled)
+                                .map(|item| (track.id, item.id, ItemRef::Audio(item)))
+                        })
+                        .collect(),
+                    _ => unreachable!(),
+                };
+                for (track_id, item_id, item) in items {
+                    let (nested, live, has_recording, speed, local_start, local_end) = match item {
+                        ItemRef::Video(item) => (
+                            match &item.content {
+                                VideoItemContent::FoldedSequence(reference) => Some(reference),
+                                _ => None,
+                            },
+                            item.live_item(),
+                            item.has_recorded_live_media(),
+                            item.playback_speed,
+                            item.start,
+                            item.end,
+                        ),
+                        ItemRef::Audio(item) => (
+                            match &item.source {
+                                AudioSource::FoldedSequence(reference) => Some(reference),
+                                _ => None,
+                            },
+                            item.live_item(),
+                            item.has_recorded_live_media(),
+                            item.playback_speed,
+                            item.start,
+                            item.end,
+                        ),
+                        _ => unreachable!(),
+                    };
+                    if let Some(reference) = nested
+                        && !sequence_ids.contains(&reference.sequence_id)
                     {
-                        observe(state);
+                        let mut child = path.clone();
+                        child.push(item_id);
+                        let mut ancestors = sequence_ids.clone();
+                        ancestors.push(reference.sequence_id);
+                        scopes.push((child, ancestors));
+                    }
+                    if let Some(live) = live {
+                        let address = match kind {
+                            ItemKind::Video => ItemAddress::Video {
+                                sequence_path: path.clone(),
+                                track_id,
+                                item_id,
+                            },
+                            ItemKind::Audio => ItemAddress::Audio {
+                                sequence_path: path.clone(),
+                                track_id,
+                                item_id,
+                            },
+                            _ => unreachable!(),
+                        };
+                        let track = address.track();
+                        if let (Some(mapped_start), Some(mapped_end)) = (
+                            self.sequence_time_to_timeline(&track, local_start),
+                            self.sequence_time_to_timeline(&track, local_end),
+                        ) && mapped_start != mapped_end
+                            && let Some((visible_start, visible_end)) =
+                                self.projected_item_times(&address)
+                        {
+                            let forward = mapped_end > mapped_start
+                                && speed > shrimply_math_core::FRACTION_ZERO;
+                            let start = mapped_start.min(mapped_end);
+                            let end = mapped_start.max(mapped_end);
+                            let speed = playback_speed_or_default(speed)
+                                * (local_end.saturating_sub(local_start).seconds
+                                    / end.saturating_sub(start).seconds);
+                            clips.push(LiveClipPlacement {
+                                address,
+                                live,
+                                has_recording,
+                                visible_start,
+                                visible_end,
+                                start,
+                                end,
+                                speed,
+                                forward,
+                            });
+                        }
                     }
                 }
             }
-        };
-        scan_tracks(&self.video_tracks, &self.audio_tracks);
-        for sequence in &self.folded_sequences {
-            scan_tracks(&sequence.video_tracks, &sequence.audio_tracks);
         }
+        clips
     }
 
     pub fn live_clip_summary(&self) -> LiveProjectSummary {
         let mut summary = LiveProjectSummary::default();
-        self.visit_enabled_live_states(|state| {
-            summary.total += 1;
-            match state {
-                LiveClipState::Live => summary.live += 1,
-                LiveClipState::Recorded => summary.recorded += 1,
-                LiveClipState::Invalidated => summary.invalidated += 1,
+        let mut seen = hashbrown::HashSet::new();
+        for clip in self.live_clip_placements() {
+            if !seen.insert(clip.address.item_id()) {
+                continue;
             }
-        });
+            let state = match self.item(&clip.address) {
+                Some(ItemRef::Video(item)) => item.live_state(),
+                Some(ItemRef::Audio(item)) => item.live_state(),
+                _ => None,
+            };
+            if let Some(state) = state {
+                summary.total += 1;
+                match state {
+                    LiveClipState::Live => summary.live += 1,
+                    LiveClipState::Recorded => summary.recorded += 1,
+                    LiveClipState::Invalidated => summary.invalidated += 1,
+                }
+            }
+        }
         summary
     }
 

@@ -235,7 +235,6 @@ impl EditorSession {
         };
         project::poll_commit_status();
         player_state::tick(&self.player_state);
-        let was_recording = shrimply_editor_state::live_state::is_recording();
         self.live_coordinator.borrow_mut().poll(
             &self.project,
             &self.player_state,
@@ -300,9 +299,7 @@ impl EditorSession {
         }
         SessionUpdate {
             audio_playback_stopped,
-            recording_error: (was_recording && !shrimply_editor_state::live_state::is_recording())
-                .then(shrimply_editor_state::live_state::take_last_error)
-                .flatten(),
+            recording_error: shrimply_editor_state::live_state::take_recording_error(),
             version_notice,
             title: self.title_dirty.replace(false).then(|| self.title()),
             has_collaborators: !player_state::collaborators(&self.player_state).is_empty(),
