@@ -15,6 +15,9 @@ RUN curl -fsSL https://sh.rustup.rs -o /tmp/rustup.sh \
 COPY Cargo.toml Cargo.lock Makefile ./
 COPY crates/integrations/project-protocol crates/integrations/project-protocol
 COPY crates/integrations/project-server crates/integrations/project-server
+COPY crates/math/core crates/math/core
+COPY crates/math/geometry crates/math/geometry
+COPY crates/project/project-types crates/project/project-types
 COPY crates/resource-pipeline crates/resource-pipeline
 # Keep workspace dependency versions while limiting Cargo to the server.
 RUN <<'SH'
