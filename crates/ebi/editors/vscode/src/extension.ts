@@ -33,7 +33,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
     if (!command) throw new Error('Ebi language server not found. Install Shrimply and enable its CLI, or set ebi.server.path to Shrimply or a standalone ebi-lsp executable.');
     const args = configuration.get<string[]>('server.arguments') ?? (/^shrimply(?:\.exe)?$/i.test(path.basename(command)) ? ['ebi', 'lsp'] : []);
     const serverOptions: ServerOptions = { command, args };
-    const watcher = workspace.createFileSystemWatcher('**/*.ebi');
+    const watcher = workspace.createFileSystemWatcher('**/*.{ebi,sanim}');
     context.subscriptions.push(watcher);
     const clientOptions: LanguageClientOptions = {
         documentSelector: [{ scheme: 'file', language: 'ebi' }],

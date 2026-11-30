@@ -21,7 +21,7 @@ def main():
         raise SystemExit("Ebi uses its language server's semantic tokens, without a second grammar")
     if manifest["language_servers"]["ebi-lsp"]["languages"] != [language["name"]]:
         raise SystemExit("language server and language configuration names must match")
-    if language["path_suffixes"] != ["ebi"]:
+    if language["path_suffixes"][:1] != ["ebi"]:
         raise SystemExit("Ebi must recognize .ebi files")
     if args.check:
         print("Ebi Zed metadata: valid; highlighting comes from ebi-lsp")
