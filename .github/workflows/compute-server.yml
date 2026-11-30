@@ -1,4 +1,4 @@
-name: Compute server prerelease
+name: Compute server Dev image
 
 on:
   push:
@@ -11,20 +11,25 @@ on:
       - "!**/*.rst"
       - "!**/docs/**"
   workflow_dispatch:
+    inputs:
+      verify-cache:
+        description: Verify the build and cache without publishing the image.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: server-prerelease
+  group: server-prerelease-${{ inputs.verify-cache && 'cache-check' || 'publish' }}
   cancel-in-progress: true
 
 env:
-  SERVER_IMAGE: ghcr.io/soirihiroka/shrimply-server
+  SERVER_IMAGE: ghcr.io/soirihiroka/shrimply-compute
 
 jobs:
   build-and-release:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || inputs.verify-cache
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -32,7 +37,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: ["12.6", "13.0"]
+        include:
+          - cuda: "12.6"
+            aliases: dev-cuda12 dev
+          - cuda: "13.0"
+            aliases: dev-cuda13
     env:
       CUDA_VERSION: ${{ matrix.cuda }}
     steps:
@@ -40,8 +49,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Timestamp prerelease
-        run: echo "IMAGE_TAG=prerelease-$(date -u +%Y%m%dT%H%M%SZ)-cuda${CUDA_VERSION}" >> "${GITHUB_ENV}"
+      - name: Timestamp Dev image
+        run: echo "IMAGE_TAG=dev-$(date -u +%Y%m%dT%H%M%SZ)-cuda${CUDA_VERSION}" >> "${GITHUB_ENV}"
 
       - name: Make room for CUDA libraries and native build stages
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
@@ -97,11 +106,23 @@ jobs:
           '
           git diff --exit-code -- compute-server/pyproject.toml compute-server/uv.lock
 
-      - name: Publish prerelease
+      - name: Publish Dev image
+        if: '!inputs.verify-cache'
+        env:
+          DEV_ALIASES: ${{ matrix.aliases }}
         run: |
-          timestamped="${SERVER_IMAGE}:${IMAGE_TAG}"
-          rolling="${SERVER_IMAGE}:prerelease-cuda${CUDA_VERSION}"
-          docker push "${timestamped}"
-          docker tag "${timestamped}" "${rolling}"
-          docker push "${rolling}"
-          echo "Published ${timestamped} and ${rolling}" >> "${GITHUB_STEP_SUMMARY}"
+          timestamped="$SERVER_IMAGE:$IMAGE_TAG"
+          docker push "$timestamped"
+          read -ra aliases <<< "$DEV_ALIASES"
+          tags=("dev-cuda$CUDA_VERSION" "${aliases[@]}")
+          args=()
+          for tag in "${tags[@]}"; do
+            args+=(--tag "$SERVER_IMAGE:$tag")
+          done
+          docker buildx imagetools create --prefer-index=false "${args[@]}" "$timestamped"
+          digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$timestamped")"
+          test -n "$digest"
+          for tag in "${tags[@]}"; do
+            test "$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$SERVER_IMAGE:$tag")" = "$digest"
+            echo "Published $SERVER_IMAGE:$tag" >> "$GITHUB_STEP_SUMMARY"
+          done
