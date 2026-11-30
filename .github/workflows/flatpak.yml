@@ -82,13 +82,17 @@ jobs:
       - name: Verify exported launcher
         run: |
           desktop=share/applications/dev.shrimply.Shrimply.desktop
+          app=dev.shrimply.Shrimply
           test -x "$FLATPAK_BUILD_DIR/files/bin/shrimply"
-          grep -Fx 'Exec=shrimply %f' "$FLATPAK_BUILD_DIR/files/$desktop"
-          grep -Eq '^Exec=.*flatpak run .*dev[.]shrimply[.]Shrimply' "$FLATPAK_BUILD_DIR/export/$desktop"
+          grep -Fx 'Exec=shrimply %f' "$FLATPAK_BUILD_DIR/export/$desktop"
           if grep -Fq 'Binary not found for Exec line' "$RUNNER_TEMP/flatpak-build.log"; then
             exit 1
           fi
-          flatpak build "$FLATPAK_BUILD_DIR" /app/bin/shrimply --version
+          flatpak remote-add --user --no-gpg-verify shrimply-ci "$GITHUB_WORKSPACE/$FLATPAK_REPO_DIR"
+          flatpak install --user --assumeyes --noninteractive shrimply-ci "$app"
+          grep -Eq '^Exec=.*flatpak run .*--command=shrimply .*dev[.]shrimply[.]Shrimply' \
+            "${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/$desktop"
+          flatpak run --user --command=shrimply "$app" --version
 
       - name: Verify warm Flatpak build
         if: inputs.cache-verification == 'require'
