@@ -1489,7 +1489,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_listProjects<'caller
                 Ok(catalog) => json!({
                     "projects": catalog.projects,
                     "sources": shrimply_launcher_ffi::project_filters(&catalog.servers).collect::<Vec<_>>(),
-                    "version": shrimply_editing_api::protocol::BuildVersion::current().to_string(),
+                    "version": shrimply_editing_api::protocol::BuildVersion::display_current(),
                 }),
                 Err(error) => json!({ "error": error }),
             };
@@ -1510,7 +1510,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_about<'caller>(
             let document = json!({
                 "name": about::NAME,
                 "description": text(about::DESCRIPTION),
-                "version": shrimply_editing_api::protocol::BuildVersion::current().to_string(),
+                "version": shrimply_editing_api::protocol::BuildVersion::display_current(),
                 "credits": about::CREDIT_SECTIONS.iter()
                     .map(|&(heading, entries)| json!({"heading":text(heading), "entries":entries.join("\n")}))
                     .collect::<Vec<_>>(),

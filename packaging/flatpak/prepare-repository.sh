@@ -31,7 +31,7 @@ flatpak build-sign --arch="${arch}" --gpg-sign="${fingerprint}" \
 flatpak build-update-repo \
   --gpg-sign="${fingerprint}" \
   --gpg-import="${public_key}" \
-  --title='Shrimply Prerelease' \
+  --title='Shrimply Dev' \
   --comment='Pre-alpha GTK builds from main' \
   --homepage="${FLATPAK_PAGES_URL%/}/" \
   --default-branch="${branch}" \
@@ -47,7 +47,7 @@ encoded_key="$(base64 --wrap=0 < "${FLATPAK_PAGES_DIR}/shrimply.gpg")"
 
 cat > "${FLATPAK_PAGES_DIR}/shrimply-prerelease.flatpakrepo" <<EOF
 [Flatpak Repo]
-Title=Shrimply Prerelease
+Title=Shrimply Dev
 Comment=Pre-alpha GTK builds from main
 Url=${repo_url}
 Homepage=${FLATPAK_PAGES_URL%/}/
@@ -57,7 +57,7 @@ EOF
 
 cat > "${FLATPAK_PAGES_DIR}/shrimply-prerelease.flatpakref" <<EOF
 [Flatpak Ref]
-Title=Shrimply Prerelease
+Title=Shrimply Dev
 Name=${app_id}
 Branch=${branch}
 Url=${repo_url}
@@ -73,8 +73,8 @@ cat > "${FLATPAK_PAGES_DIR}/index.html" <<EOF
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Shrimply Prerelease</title>
-<h1>Shrimply Prerelease</h1>
+<title>Shrimply Dev</title>
+<h1>Shrimply Dev</h1>
 <p>Pre-alpha GTK builds for x86_64 Linux, updated from main.
 An Intel GPU with Vulkan and VA-API drivers, or a compatible NVIDIA GPU and driver, is required.</p>
 <p><a href="shrimply-prerelease.flatpakref">Install Shrimply</a> ·

@@ -710,7 +710,7 @@ impl qobject::EditorBackend {
     }
 
     pub fn application_version(self: Pin<&mut Self>) -> QString {
-        QString::from(env!("CARGO_PKG_VERSION"))
+        QString::from(shrimply_cross_ui_core::launcher::about_version())
     }
 
     pub fn credit_headings(&self) -> QStringList {

@@ -1,6 +1,7 @@
 use clap::{Arg, Command};
 use serde_json::Value;
 use shrimply_editing_api::commands::{COMMANDS, Command as Definition};
+use shrimply_editing_api::protocol::BuildVersion;
 
 const DISCOVERY: &str =
     "Start with shrimply cli search \"<task>\". Do not explore by chaining --help calls.
@@ -67,7 +68,7 @@ pub fn cli() -> Command {
         }
         command.subcommand(Command::new("lsp").about(crate::lsp::SUMMARY))
     });
-    root = root.version(env!("CARGO_PKG_VERSION"));
+    root = root.version(BuildVersion::DEV_LABEL.unwrap_or(env!("CARGO_PKG_VERSION")));
     root
 }
 

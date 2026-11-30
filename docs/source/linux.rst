@@ -14,7 +14,7 @@ Install and launch
 ------------------
 
 Shrimply provides pre-alpha GTK builds via Flatpak. Install from the
-prerelease repository:
+Shrimply Dev repository:
 
 .. code-block:: console
 
@@ -24,7 +24,7 @@ prerelease repository:
 Update
 ------
 
-The prerelease repository receives builds from the ``main`` branch:
+The Shrimply Dev repository receives builds from the ``main`` branch:
 
 .. code-block:: console
 
@@ -41,7 +41,7 @@ directory:
 
    $ flatpak install --user ./shrimply-gtk-x86_64.flatpak
 
-The bundle also receives updates from the prerelease repository.
+The bundle also receives updates from the Shrimply Dev repository.
 
 GPU selection
 -------------

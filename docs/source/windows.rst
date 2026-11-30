@@ -13,7 +13,7 @@ Requirements
 Installation
 ------------
 
-Download a prerelease build from the `GitHub releases page
+Download a Dev build from the `GitHub releases page
 <https://github.com/soirihiroka/shrimply/releases>`__, or build from source
 (see :doc:`development`).
 

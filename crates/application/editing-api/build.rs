@@ -10,6 +10,7 @@ fn git(arguments: &[&str]) -> Option<String> {
 
 fn main() {
     for name in [
+        "SHRIMPLY_DEV_BUILD",
         "SHRIMPLY_BUILD_GIT_HASH",
         "SHRIMPLY_BUILD_SOURCE_TIME",
         "GITHUB_SHA",
@@ -36,6 +37,8 @@ fn main() {
         .filter(|value| !value.is_empty())
         .or_else(|| git(&["rev-parse", "HEAD"]))
         .or_else(|| env::var("GITHUB_SHA").ok());
+    let dev_build = env::var("SHRIMPLY_DEV_BUILD").is_ok_and(|value| value == "1");
+    assert!(!dev_build || hash.is_some(), "Dev builds require a Git commit");
     if let Some(hash) = hash {
         let hash = hash.strip_suffix("-dirty").unwrap_or(&hash);
         assert!(
@@ -43,6 +46,13 @@ fn main() {
             "Build Git hash must be a full commit SHA"
         );
         println!("cargo:rustc-env=SHRIMPLY_BUILD_GIT_HASH={hash}");
+        if dev_build {
+            let version = env!("CARGO_PKG_VERSION");
+            println!(
+                "cargo:rustc-env=SHRIMPLY_DEV_VERSION=dev-{version}-({})",
+                &hash[..7]
+            );
+        }
         let time = env::var("SHRIMPLY_BUILD_SOURCE_TIME")
             .ok()
             .filter(|time| time.parse::<u64>().is_ok())

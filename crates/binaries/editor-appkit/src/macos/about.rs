@@ -14,7 +14,7 @@ pub fn show(_mtm: MainThreadMarker) {
         "title": text("About Shrimply"),
         "name": about::NAME,
         "description": text(about::DESCRIPTION),
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": shrimply_cross_ui_core::launcher::about_version(),
         "versionLabel": text("Version"),
         "buildLabel": text("Build"),
         "creditsButton": text("Credits…"),

@@ -28,7 +28,7 @@ check.
 Update
 ------
 
-The tap tracks prereleases with completed macOS builds:
+The tap tracks Dev releases with completed macOS builds:
 
 .. code-block:: console
 

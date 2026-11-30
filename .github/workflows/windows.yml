@@ -62,7 +62,18 @@ jobs:
 
       - name: Package portable application
         shell: powershell
+        env:
+          SHRIMPLY_DEV_BUILD: "1"
         run: make windows-package
+
+      - name: Verify the packaged Dev version
+        shell: powershell
+        run: |
+          $version = & .\dist\shrimply-windows-x86_64\shrimply.exe --version
+          $hash = $env:GITHUB_SHA.Substring(0, 7)
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch "^shrimply dev-.+-\($hash\)$") {
+            throw "Unexpected Shrimply version: $version"
+          }
 
       - name: Archive compiled Skia binaries
         id: skia-archive

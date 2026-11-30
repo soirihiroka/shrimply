@@ -199,6 +199,7 @@ runs:
       env:
         SHRIMPLY_CARGO_OFFLINE: 'true'
         SHRIMPLY_CARGO_VERBOSE: ${{ inputs.require-cache }}
+        SHRIMPLY_DEV_BUILD: '1'
       run: |
         source_archive="$RUNNER_TEMP/shrimply-source.tar"
         bash packaging/flatpak/source-archive.sh "$source_archive"

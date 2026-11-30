@@ -113,9 +113,12 @@ fn host_action(action: Action) -> Option<HostAction> {
                 }
             });
         },
-        Action::About => {
-            |window, _, _| shrimply_components_gtk::about::show(window, env!("CARGO_PKG_VERSION"))
-        }
+        Action::About => |window, _, _| {
+            shrimply_components_gtk::about::show(
+                window,
+                shrimply_cross_ui_core::launcher::about_version(),
+            )
+        },
         _ => return None,
     })
 }

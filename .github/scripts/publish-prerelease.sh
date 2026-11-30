@@ -32,7 +32,7 @@ if ! gh release view "${tag}" >/dev/null 2>&1; then
   fi
   if gh release create "${tag}" "$@" \
     --target "${GITHUB_SHA}" \
-    --title "Shrimply Prerelease ${release_date} (${short_sha})" \
+    --title "Shrimply Dev ${release_date} (${short_sha})" \
     --notes-file "${release_notes}" \
     --prerelease --latest=false; then
     exit 0

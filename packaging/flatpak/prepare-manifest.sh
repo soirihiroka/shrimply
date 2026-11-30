@@ -16,8 +16,10 @@ source_archive="$(realpath -- "$2")"
 test -f "$source_archive"
 cargo_offline="${SHRIMPLY_CARGO_OFFLINE:-false}"
 cargo_verbose="${SHRIMPLY_CARGO_VERBOSE:-false}"
+dev_build="${SHRIMPLY_DEV_BUILD:-0}"
 [[ "$cargo_offline" == true || "$cargo_offline" == false ]]
 [[ "$cargo_verbose" == true || "$cargo_verbose" == false ]]
+[[ "$dev_build" == 0 || "$dev_build" == 1 ]]
 template="$source_root/dev.shrimply.Shrimply.yml"
 grep -Fq '@SHRIMPLY_SOURCE@' "$template"
 grep -Fq '@SHRIMPLY_GIT_HASH@' "$template"
@@ -41,10 +43,11 @@ sed \
     -e "s|@SHRIMPLY_SOURCE_TIME@|$source_time|g" \
     -e "s|@SHRIMPLY_CARGO_OFFLINE@|$cargo_offline|g" \
     -e "s|@SHRIMPLY_CARGO_VERBOSE@|$cargo_verbose|g" \
+    -e "s|@SHRIMPLY_DEV_BUILD@|$dev_build|g" \
     -e "s|path: packaging/flatpak/\(.*\)|path: '$source_root/packaging/flatpak/\1'|" \
     -e "s|@SHRIMPLY_FFMPEG@|$ffmpeg_name|g" \
     "$template" > "$temporary"
-if grep -Eq '@SHRIMPLY_(SOURCE|GIT_HASH|SOURCE_TIME|FFMPEG|CARGO_OFFLINE|CARGO_VERBOSE)@' "$temporary"; then
+if grep -Eq '@SHRIMPLY_(SOURCE|GIT_HASH|SOURCE_TIME|FFMPEG|CARGO_OFFLINE|CARGO_VERBOSE|DEV_BUILD)@' "$temporary"; then
     echo "Flatpak manifest contains unresolved source metadata" >&2
     exit 1
 fi

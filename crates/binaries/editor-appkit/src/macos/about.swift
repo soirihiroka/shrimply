@@ -79,9 +79,7 @@ private struct AboutView: View {
                 Text(content.description).foregroundStyle(.secondary)
             }
             Grid(horizontalSpacing: 10, verticalSpacing: 4) {
-                let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-                    as? String ?? content.version
-                metadata(content.versionLabel, version)
+                metadata(content.versionLabel, content.version)
                 if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
                     metadata(content.buildLabel, build)
                 }

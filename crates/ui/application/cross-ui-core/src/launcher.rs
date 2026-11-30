@@ -32,7 +32,11 @@ pub fn launch_project_dialog(action: Action) -> Result<(), String> {
 }
 
 pub fn version() -> String {
-    BuildVersion::current().to_string()
+    BuildVersion::display_current()
+}
+
+pub fn about_version() -> &'static str {
+    BuildVersion::DEV_LABEL.unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 pub const EDITOR_OPEN_CANCELED_EXIT_CODE: u8 = 2;

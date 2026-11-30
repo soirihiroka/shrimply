@@ -271,6 +271,12 @@ pub struct BuildVersion {
 }
 
 impl BuildVersion {
+    pub const DEV_LABEL: Option<&'static str> = option_env!("SHRIMPLY_DEV_VERSION");
+
+    pub fn display_current() -> String {
+        Self::DEV_LABEL.map_or_else(|| Self::current().to_string(), str::to_owned)
+    }
+
     pub fn current() -> Self {
         Self {
             version: env!("CARGO_PKG_VERSION").into(),
