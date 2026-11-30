@@ -157,12 +157,17 @@ pub fn queue_recording_request(request: LiveRecordingSessionState) {
         .recording_request = Some(request);
 }
 
-pub fn take_recording_request() -> Option<LiveRecordingSessionState> {
-    state()
-        .lock()
-        .expect("mesh state poisoned")
-        .recording_request
-        .take()
+pub fn take_recording_request(can_start: bool) -> Option<LiveRecordingSessionState> {
+    let mut mesh = state().lock().expect("mesh state poisoned");
+    if !can_start
+        && mesh
+            .recording_request
+            .as_ref()
+            .is_some_and(|request| request.active)
+    {
+        return None;
+    }
+    mesh.recording_request.take()
 }
 
 pub fn update_sync(

@@ -431,13 +431,16 @@ pub fn adopt_project_snapshot(project: &Project, fingerprint: &str) -> Result<()
     adopt_snapshot(project, fingerprint, None)
 }
 
-pub fn adopt_attached_snapshot(project: &Project, read_started: Instant) -> Result<(), String> {
-    let pending = ACTIVE_SESSION.with(|slot| {
+pub fn has_unpublished_edits() -> bool {
+    ACTIVE_SESSION.with(|slot| {
         slot.borrow()
             .as_ref()
             .is_some_and(|session| session.sender.awaiting_publish.load(Ordering::Acquire))
-    });
-    if pending {
+    })
+}
+
+pub fn adopt_attached_snapshot(project: &Project, read_started: Instant) -> Result<(), String> {
+    if has_unpublished_edits() {
         return Err("local edits are waiting to be published".into());
     }
     adopt_snapshot(project, "", Some(read_started))

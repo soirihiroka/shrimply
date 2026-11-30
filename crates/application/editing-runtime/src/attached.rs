@@ -521,10 +521,12 @@ impl Editor {
                 }
             });
         let sends_inventory = device_inventory.is_some();
-        let recording_request = self
-            .media
-            .as_ref()
-            .and_then(|_| shrimply_project_service::live::take_recording_request());
+        let recording_request =
+            self.media.as_ref().and_then(|_| {
+                shrimply_project_service::live::take_recording_request(
+                    !project::has_unpublished_edits(),
+                )
+            });
         match self.send.try_send(SessionUpdates {
             version: self.version.get(),
             presence,

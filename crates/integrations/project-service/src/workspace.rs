@@ -31,6 +31,7 @@ pub struct WorkspaceUpdate {
     pub draft_changed: bool,
     pub participants: Vec<Presence>,
     pub conflict: Option<String>,
+    pub rejected_edits: bool,
     pub server_version: Option<ServerVersion>,
     pub mesh_devices: Vec<crate::MeshHostDevices>,
     pub active_live_sessions: Vec<crate::LiveSessionSummary>,
@@ -392,6 +393,7 @@ impl SharedWorkspace {
             previous_revision
         };
         let draft_changed = !sent.is_empty() || !conflicts.is_empty() || update.version.is_some();
+        let mut rejected_edits = false;
         if draft_changed {
             let document = update
                 .version
@@ -414,6 +416,7 @@ impl SharedWorkspace {
             }
             let rebased = rebase(&transaction, &mut conflicts)?;
             if let Some(reason) = conflicts.values().next() {
+                rejected_edits = true;
                 let directory = self.upload_directory.with_extension("conflicts");
                 fs::create_dir_all(&directory).map_err(text)?;
                 let path = directory.join(format!("{}.shrimp", Uuid::new_v4()));
@@ -459,6 +462,7 @@ impl SharedWorkspace {
             draft_changed,
             participants: update.participants,
             conflict,
+            rejected_edits,
             server_version: update.server_version,
             mesh_devices: update.mesh_devices,
             active_live_sessions: update.active_live_sessions,

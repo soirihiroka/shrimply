@@ -131,6 +131,9 @@ impl SyncWorker {
                         });
                     }
                 }
+                if result.as_ref().is_ok_and(|update| update.rejected_edits) {
+                    pending_recording = None;
+                }
                 // Publish the device assignment before another editor can act on Record.
                 if pending_recording.is_some()
                     && result.is_ok()

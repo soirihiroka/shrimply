@@ -70,11 +70,12 @@ pub use history::{
     change_history_saved, changed_checkpoint, checkpoint_fingerprint, commit_coalesced_edit,
     commit_edit, commit_edit_checked, commit_edit_saved, commit_peer_snapshot, committed_project,
     connect_commit_status, create_new_project_file, create_project_file, finish_coalesced_edit,
-    flush_history, history_destination, history_revision, load_project_snapshot,
-    load_project_snapshot_with_fingerprint, poll_commit_status, prepare_project,
-    prepare_project_with_frame_grid_repair, read_project_for_editor, redo, restore_editor_view,
-    save, save_as, save_project_copy, save_view_state, saved_project_fingerprint,
-    serialize_project_json, session_is_attached, shutdown_history, undo, with_provisional_edit,
+    flush_history, has_unpublished_edits, history_destination, history_revision,
+    load_project_snapshot, load_project_snapshot_with_fingerprint, poll_commit_status,
+    prepare_project, prepare_project_with_frame_grid_repair, read_project_for_editor, redo,
+    restore_editor_view, save, save_as, save_project_copy, save_view_state,
+    saved_project_fingerprint, serialize_project_json, session_is_attached, shutdown_history, undo,
+    with_provisional_edit,
 };
 pub use item_address::{
     ItemAddress, ItemKind, ItemMut, ItemRef, ProjectItem, SequenceScopeId, TrackAddress, TrackMut,
