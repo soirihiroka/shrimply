@@ -195,12 +195,10 @@ internal fun InspectorField(label: String, supportingText: String = "", minimumF
 @Composable
 internal fun ChoiceInput(label: String, selected: String, labels: List<String>, enabled: Boolean = true,
     button: Boolean = false, buttonIcon: String? = null, summary: String = "",
-    menuDescription: String = "", selectedIndex: Int = labels.indexOf(selected),
+    selectedIndex: Int = labels.indexOf(selected),
     trailing: (@Composable () -> Unit)? = null, select: (Int) -> Unit) {
     val active = enabled && labels.isNotEmpty()
     val menu: @Composable (() -> Unit) -> Unit = { dismiss ->
-        if (menuDescription.isNotEmpty()) Text(menuDescription,
-            Modifier.widthIn(max = 320.dp).padding(horizontal = 12.dp, vertical = 8.dp))
         Column(Modifier.selectableGroup()) {
             ChoiceMenuItems(labels, selected = selectedIndex, radioRows = !button && selectedIndex >= 0) { index ->
                 dismiss()

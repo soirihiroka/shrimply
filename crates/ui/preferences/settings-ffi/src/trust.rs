@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 use shrimply_i18n::text;
 use shrimply_preferences_core::{PreferencePage, remote};
-use shrimply_trust_core::{Entry, Kind, Review};
-use std::path::PathBuf;
+use shrimply_trust_core::{Entry, Kind};
+use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 pub(super) struct Sources {
@@ -32,20 +32,7 @@ impl Sources {
                 self.pending = None;
                 if request["action"] == "trust_add" {
                     let path=request["path"].as_str().ok_or_else(||text("Open the source project before trusting files in its managed copy.").into_owned())?;
-                    let path = PathBuf::from(path)
-                        .canonicalize()
-                        .map_err(|error| error.to_string())?;
-                    match kind {
-                        Kind::File => Review {
-                            files: vec![path],
-                            folders: Vec::new(),
-                        },
-                        Kind::Folder => Review {
-                            files: Vec::new(),
-                            folders: vec![path],
-                        },
-                    }
-                    .approve(kind)?;
+                    shrimply_trust_core::approve_source(Path::new(path), kind)?;
                 }
             }
             action @ ("trust_remove" | "trust_info" | "trust_show") => {
@@ -76,21 +63,46 @@ impl Sources {
     }
 
     pub fn page(&self) -> Value {
-        let mut controls=match shrimply_trust_core::entries() {
-            Ok(entries)=>entries.into_iter().map(|Entry{path,kind}| {
-                let kind=match kind {Kind::File=>"file",Kind::Folder=>"folder"};
-                json!({"widget":"choice","choice_style":"row","label":path.to_string_lossy(),"display":text(if kind=="file" {"File"}else{"Folder"}),"choices":[
-                    {"label":text("Info"),"command":{"action":"trust_info","path":path,"kind":kind}},
-                    {"label":text("Show in File Manager"),"command":{"action":"trust_show","path":path,"kind":kind}},
-                    {"label":text("Remove"),"command":{"action":"trust_remove","path":path,"kind":kind}}
-                ]})
-            }).collect::<Vec<_>>(),
-            Err(error)=>vec![json!({"widget":"text","label":text("Could not read trusted locations"),"display":error})],
+        let (rows, mut controls) = match shrimply_trust_core::entries() {
+            Ok(entries) => {
+                let rows = entries
+                    .into_iter()
+                    .map(|Entry { path, kind }| {
+                        let (icon, label) = kind.icon_and_label();
+                        let kind = match kind {
+                            Kind::File => "file",
+                            Kind::Folder => "folder",
+                        };
+                        json!({
+                            "label":path.to_string_lossy(), "suffix":{"icon":icon,"label":text(label)},
+                            "details":{"choices":[
+                                {"label":text("Info"),"command":{"action":"trust_info","path":path,"kind":kind}},
+                                {"label":text("Show in File Manager"),"command":{"action":"trust_show","path":path,"kind":kind}}
+                            ]},
+                            "remove":{"label":text("Remove"),"command":{"action":"trust_remove","path":path,"kind":kind}}
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                (rows, Vec::new())
+            }
+            Err(error) => (
+                Vec::new(),
+                vec![
+                    json!({"widget":"text","label":text("Could not read trusted locations"),"display":error}),
+                ],
+            ),
         };
-        controls.push(json!({"widget":"choice","choice_style":"row","label":text("Add source"),"display":"","choice_description":text(shrimply_trust_core::EXPLANATION),"choices":[
-            {"label":text("Choose File"),"command":{"action":"trust_pick","kind":"file"}},
-            {"label":text("Choose Folder"),"command":{"action":"trust_pick","kind":"folder"}}
-        ]}));
+        controls.push(json!({
+            "widget":"settings_list","label":"","kind":"trust","rows":rows,"actions_label":text("Source menu"),
+            "add":{
+                "label":text("Add source"),"title":text("Add trusted source"),
+                "body":text(shrimply_trust_core::EXPLANATION),
+                "choices":[
+                    {"label":text("Choose File"),"command":{"action":"trust_pick","kind":"file"}},
+                    {"label":text("Choose Folder"),"command":{"action":"trust_pick","kind":"folder"}}
+                ]
+            }
+        }));
         remote::page(
             PreferencePage::Trust,
             vec![json!({"widget":"group","label":text("Trusted sources"),"controls":controls})],

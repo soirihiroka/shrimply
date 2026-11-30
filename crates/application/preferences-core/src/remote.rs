@@ -184,13 +184,13 @@ impl PreferencesUi {
             json!({
                 "label":endpoint, "subtitle":subtitle, "selected":endpoint == url,
                 "select":{"action":"server_select","url":endpoint},
-                "edit":editor("Edit Server", vec![text_field("URL", endpoint)], json!({"action":"server_edit","url":endpoint})),
+                "details":editor("Edit Server", vec![text_field("URL", endpoint)], json!({"action":"server_edit","url":endpoint})),
                 "remove":{"label":text("Delete Server"),"enabled":settings.compute_server_urls.len()>1,
                     "command":{"action":"server_remove","url":endpoint}},
             })
         }).collect::<Vec<_>>();
         let endpoints = vec![
-            json!({"widget":"server_list","label":"","kind":"inference","rows":rows,"actions_label":text("Server actions"),
+            json!({"widget":"settings_list","label":"","kind":"inference","rows":rows,"actions_label":text("Server actions"),
                 "add":editor("Add Server", vec![text_field("URL", "")], json!({"action":"server_add"}))}),
         ];
         let row = |label: &str, display: &str| json!({"widget":"text","label":text(label),"display":display,"editable":false});

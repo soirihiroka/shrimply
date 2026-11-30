@@ -357,6 +357,68 @@ internal fun SettingsGroup(title: String = "", modifier: Modifier = Modifier, co
 }
 
 @Composable
+internal fun SettingsList(control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit, edit: (JSONObject) -> Unit) {
+    val add = control.getJSONObject("add")
+    val rows = control.getJSONArray("rows").objects()
+    fun activate(action: JSONObject) {
+        action.optJSONObject("editor")?.let(edit) ?: send(action.getJSONObject("command"))
+    }
+    val menuItems: @Composable (List<JSONObject>, () -> Unit) -> Unit = { actions, dismiss ->
+        actions.forEach { action ->
+            DropdownMenuItem(text = { Text(action.getString("label")) },
+                enabled = enabled && action.optBoolean("enabled", true),
+                onClick = { dismiss(); activate(action) })
+        }
+    }
+
+    Column(if (rows.any { it.has("select") }) Modifier.selectableGroup() else Modifier,
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        rows.forEach { row ->
+            val name = row.getString("label")
+            val select = row.optJSONObject("select")
+            val selected = row.optBoolean("selected")
+            val icon = row.optString("icon")
+            val suffix = row.optJSONObject("suffix")
+            key(name, suffix?.optString("icon")) {
+                val leading: (@Composable () -> Unit)? = when {
+                    select != null -> { { RadioButton(selected, onClick = null, enabled = enabled) } }
+                    icon.isNotEmpty() -> { { Icon(iconVector(icon), null, Modifier.size(20.dp)) } }
+                    else -> null
+                }
+                SettingsRow(name, row.optString("subtitle"), enabled,
+                    modifier = if (select == null) Modifier else Modifier.selectable(selected,
+                        enabled = enabled, role = Role.RadioButton) { send(select) },
+                    leading = leading, trailing = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            suffix?.let { Icon(iconVector(it.getString("icon")), it.getString("label"), Modifier.size(20.dp)) }
+                            AdaptiveMenuButton(enabled, icon = {
+                                Icon(iconVector("view-more-symbolic"), control.getString("actions_label"), Modifier.size(20.dp))
+                            }) { dismiss ->
+                                val details = row.getJSONObject("details")
+                                menuItems((details.optJSONArray("choices")?.objects() ?: listOf(details)) +
+                                    row.getJSONObject("remove"), dismiss)
+                            }
+                        }
+                    })
+            }
+        }
+        val addButton: @Composable (() -> Unit) -> Unit = { open ->
+            TextButton(enabled = enabled, modifier = settingsRowSurface(false), onClick = open) {
+                Icon(iconVector("list-add-symbolic"), null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(add.getString("label"))
+            }
+        }
+        val choices = add.optJSONArray("choices")
+        if (choices == null) addButton { activate(add) }
+        else AdaptiveMenuAnchor(anchor = addButton) { dismiss ->
+            Text(add.getString("body"), Modifier.widthIn(max = 320.dp).padding(12.dp))
+            menuItems(choices.objects(), dismiss)
+        }
+    }
+}
+
+@Composable
 internal fun ColumnScope.FontPreferences(model: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit) {
     var query by rememberSaveable(model.getString("id")) { mutableStateOf("") }
     val choices = model.getJSONArray("choices").objects()

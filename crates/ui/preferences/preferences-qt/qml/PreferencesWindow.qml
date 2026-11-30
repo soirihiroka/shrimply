@@ -5,6 +5,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtQml.Models
 
 ApplicationWindow {
     id: root
@@ -63,19 +64,12 @@ ApplicationWindow {
                 onError(result.error)
                 return
             }
-            notice.heading = backend.translate("Settings")
-            notice.message = result.error
-            notice.dismiss = null
-            notice.open()
+            notice.showMessage({title: backend.translate("Settings"), body: result.error})
             return
         }
         update(next)
-        if (result.dialog) {
-            notice.heading = result.dialog.title
-            notice.message = result.dialog.body
-            notice.dismiss = result.dialog.command
-            notice.open()
-        }
+        if (result.dialog)
+            notice.showMessage(result.dialog)
         if (result.source_picker) {
             const picker = result.source_picker.folder ? folder : file
             picker.settings = result.source_picker
@@ -86,6 +80,17 @@ ApplicationWindow {
             const url = backend.revealSettingsPath(result.show_in_files)
             if (url.toString().length)
                 Qt.openUrlExternally(url)
+        }
+    }
+
+    function activateSetting(action) {
+        if (action.editor) {
+            editor.settings = action.editor
+            editor.open()
+        } else if (action.choices) {
+            notice.showMessage(action)
+        } else {
+            send(action.command)
         }
     }
 
@@ -187,7 +192,7 @@ ApplicationWindow {
         enabled: modelData.enabled !== false
         ColumnLayout {
             Layout.fillWidth: true
-            visible: row.kind !== "server_list" && (row.kind !== "button" || !!row.modelData.subtitle)
+            visible: row.kind !== "settings_list" && (row.kind !== "button" || !!row.modelData.subtitle)
             Label {
                 text: row.kind === "button" ? row.modelData.subtitle : row.modelData.label
                 textFormat: Text.PlainText
@@ -204,32 +209,32 @@ ApplicationWindow {
             }
         }
         ColumnLayout {
-            visible: row.kind === "server_list"
+            visible: row.kind === "settings_list"
             Layout.fillWidth: true
             Repeater {
                 model: row.modelData.rows || []
                 RowLayout {
-                    id: server
+                    id: entry
                     required property var modelData
                     Layout.fillWidth: true
                     RadioButton {
-                        visible: !!server.modelData.select
-                        checked: server.modelData.selected === true
-                        Accessible.name: server.modelData.label
-                        onClicked: root.send(server.modelData.select)
+                        visible: !!entry.modelData.select
+                        checked: entry.modelData.selected === true
+                        Accessible.name: entry.modelData.label
+                        onClicked: root.send(entry.modelData.select)
                     }
                     ColumnLayout {
                         Layout.fillWidth: true
                         Label {
                             Layout.fillWidth: true
-                            text: server.modelData.label
+                            text: entry.modelData.label
                             textFormat: Text.PlainText
                             wrapMode: Text.WrapAnywhere
                         }
                         Label {
                             Layout.fillWidth: true
                             visible: !!text
-                            text: server.modelData.subtitle
+                            text: entry.modelData.subtitle || entry.modelData.suffix?.label || ""
                             textFormat: Text.PlainText
                             wrapMode: Text.WordWrap
                             opacity: 0.7
@@ -244,17 +249,16 @@ ApplicationWindow {
                         Menu {
                             id: actions
                             y: overflow.height
-                            MenuItem {
-                                text: server.modelData.edit.label
-                                onTriggered: {
-                                    editor.settings = server.modelData.edit.editor
-                                    editor.open()
+                            Instantiator {
+                                model: (entry.modelData.details.choices || [entry.modelData.details]).concat(entry.modelData.remove)
+                                delegate: MenuItem {
+                                    required property var modelData
+                                    text: modelData.label
+                                    enabled: modelData.enabled !== false
+                                    onTriggered: root.activateSetting(modelData)
                                 }
-                            }
-                            MenuItem {
-                                text: server.modelData.remove.label
-                                enabled: server.modelData.remove.enabled
-                                onTriggered: root.send(server.modelData.remove.command)
+                                onObjectAdded: (index, item) => actions.insertItem(index, item)
+                                onObjectRemoved: (index, item) => actions.removeItem(item)
                             }
                         }
                     }
@@ -264,10 +268,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 text: row.modelData.add?.label || ""
                 icon.source: "qrc:/shrimply/icons/list-add-symbolic.svg"
-                onClicked: {
-                    editor.settings = row.modelData.add.editor
-                    editor.open()
-                }
+                onClicked: root.activateSetting(row.modelData.add)
             }
         }
         Switch {
@@ -290,13 +291,10 @@ ApplicationWindow {
             Layout.maximumWidth: 270
             text: row.kind === "button" ? row.modelData.label : row.modelData.display || root.backend.translate("Choose…")
             onClicked: {
-                if (row.kind === "editor") {
-                    editor.settings = row.modelData.editor
-                    editor.open()
-                } else if (row.kind === "font") {
+                if (row.kind === "font") {
                     fontDialog.open()
                 } else {
-                    root.send(row.modelData.command)
+                    root.activateSetting(row.modelData)
                 }
             }
         }
@@ -397,16 +395,37 @@ ApplicationWindow {
 
     Dialog {
         id: notice
-        property string heading: ""
-        property string message: ""
-        property var dismiss: null
+        property var message: ({})
+        function showMessage(model) {
+            message = model
+            open()
+        }
         anchors.centerIn: parent
         width: Math.min(root.width - 32, 440)
-        title: heading
+        title: message.title || ""
         modal: true
-        standardButtons: Dialog.Close
-        contentItem: Label { text: notice.message; textFormat: Text.PlainText; wrapMode: Text.Wrap }
-        onClosed: if (dismiss) root.send(dismiss)
+        standardButtons: message.choices ? Dialog.Cancel : Dialog.Close
+        contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                text: notice.message.body || ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+            }
+            Repeater {
+                model: notice.message.choices || []
+                Button {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    text: modelData.label
+                    onClicked: {
+                        notice.close()
+                        root.activateSetting(modelData)
+                    }
+                }
+            }
+        }
+        onClosed: if (message.command) root.send(message.command)
     }
     FileDialog {
         id: file

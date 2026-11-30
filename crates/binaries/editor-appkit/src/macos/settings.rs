@@ -541,22 +541,17 @@ impl SettingsWindow {
                     string(&section["label"])
                 });
                 let controls = items(&section["controls"]);
-                let list = self.settings_list(controls, &previous_lists);
-                let has_list = list.is_some();
-                let rows: Vec<_> =
-                    list.into_iter()
-                        .chain(controls.iter().filter_map(|control| {
-                            match settings_action(control) {
-                                "trust_pick" if has_list => Some(settings_row(
-                                    "",
-                                    string(&control["choice_description"]),
-                                    None,
-                                )),
-                                _ if has_list && is_list_control(control) => None,
-                                _ => Some(self.control(control)),
-                            }
-                        }))
-                        .collect();
+                let mut rows = Vec::new();
+                for control in controls {
+                    if control["widget"] == "settings_list" {
+                        rows.push(self.settings_list(control, &previous_lists));
+                        if let Some(description) = control["add"]["body"].as_str() {
+                            rows.push(settings_row("", description, None));
+                        }
+                    } else {
+                        rows.push(self.control(control));
+                    }
+                }
                 let contents: Vec<&AnyObject> = std::iter::once(title.as_ref())
                     .chain(rows.iter().map(|row| (**row).as_ref()))
                     .collect();
@@ -607,69 +602,38 @@ impl SettingsWindow {
         );
     }
 
-    fn settings_list(
-        &self,
-        controls: &[Value],
-        previous: &[SettingsList],
-    ) -> Option<Retained<FormParts>> {
-        let find = |action| {
-            controls
-                .iter()
-                .find(|control| settings_action(control) == action)
+    fn settings_list(&self, list: &Value, previous: &[SettingsList]) -> Retained<FormParts> {
+        let kind = match string(&list["kind"]) {
+            "project" => ListKind::ProjectServers,
+            "inference" => ListKind::InferenceServers,
+            "trust" => ListKind::Trust,
+            kind => unreachable!("Unknown settings list kind: {kind}"),
         };
-        let (kind, add, rows, labels, symbol, selected) = if let Some(add) = find("trust_pick") {
-            let rows = controls.iter().filter(|row| settings_action(row) == "trust_info").map(|row| {
-                let choices = items(&row["choices"]);
+        let (labels, symbol) = match kind {
+            ListKind::Trust => (["Add source", "Remove", "Trusted sources"], "ellipsis"),
+            ListKind::ProjectServers | ListKind::InferenceServers => {
+                (["Add Server", "Remove Server", "Edit Server"], "pencil")
+            }
+        };
+        let entries = items(&list["rows"]);
+        let selected = entries.iter().position(|entry| entry["selected"] == true);
+        let rows = entries
+            .iter()
+            .map(|entry| {
+                let label = string(&entry["label"]);
                 ListEntry {
-                    label: format!("{} · {}", string(&row["label"]), string(&row["display"])),
-                    subtitle: String::new(),
-                    remove: choices.iter().find(|choice| choice["command"]["action"] == "trust_remove").cloned().unwrap_or_default(),
-                    details: json!({"choices":choices.iter().filter(|choice| choice["command"]["action"] != "trust_remove").collect::<Vec<_>>() }),
-                    select: None,
-                }
-            }).collect::<Vec<_>>();
-            (
-                ListKind::Trust,
-                add,
-                rows,
-                ["Add source", "Remove", "Trusted sources"],
-                "ellipsis",
-                None,
-            )
-        } else {
-            let list = controls
-                .iter()
-                .find(|control| control["widget"] == "server_list")?;
-            let kind = if list["kind"] == "project" {
-                ListKind::ProjectServers
-            } else {
-                ListKind::InferenceServers
-            };
-            let entries = items(&list["rows"]);
-            let active = entries
-                .iter()
-                .find(|entry| entry["selected"] == true)
-                .and_then(|entry| entry["label"].as_str());
-            let rows = entries
-                .iter()
-                .map(|entry| ListEntry {
-                    label: string(&entry["label"]).to_owned(),
+                    label: match entry["suffix"]["label"].as_str() {
+                        Some(suffix) => format!("{label} · {suffix}"),
+                        None => label.to_owned(),
+                    },
                     subtitle: string(&entry["subtitle"]).to_owned(),
                     remove: entry["remove"].clone(),
-                    details: entry["edit"].clone(),
+                    details: entry["details"].clone(),
                     select: (entry["select"].is_object() && entry["selected"] != true)
                         .then(|| entry["select"].clone()),
-                })
-                .collect();
-            (
-                kind,
-                &list["add"],
-                rows,
-                ["Add Server", "Remove Server", "Edit Server"],
-                "pencil",
-                active,
-            )
-        };
+                }
+            })
+            .collect::<Vec<_>>();
         let prior = previous
             .iter()
             .find(|list| list.kind == kind)
@@ -692,21 +656,19 @@ impl SettingsWindow {
         let descriptions = labels.map(|label| NSString::from_str(&text(label)));
         let buttons =
             chrome::settings_list_controls(self, &descriptions, &NSString::from_str(symbol));
-        let selected = rows.iter().position(|row| {
-            if let Some(selected) = selected {
-                row.label == selected
-            } else {
-                prior.is_some_and(|prior| {
+        let selected = selected.or_else(|| {
+            prior.and_then(|prior| {
+                rows.iter().position(|row| {
                     row.label == prior.label && row.remove["command"] == prior.remove["command"]
                 })
-            }
+            })
         });
         self.ivars().lists.borrow_mut().push(SettingsList {
             table: table.clone(),
             buttons: buttons.clone(),
             rows,
             kind,
-            add: add.clone(),
+            add: list["add"].clone(),
         });
         unsafe {
             table.setDataSource(Some(ProtocolObject::from_ref(self)));
@@ -725,7 +687,7 @@ impl SettingsWindow {
             .last()
             .expect("settings list installed")
             .update_actions();
-        Some(NSArray::from_slice(&[scroll.as_ref(), buttons.as_ref()]))
+        NSArray::from_slice(&[scroll.as_ref(), buttons.as_ref()])
     }
 
     fn control(&self, control: &Value) -> Retained<FormParts> {
@@ -803,11 +765,7 @@ impl SettingsWindow {
                 if let Some(popup) = picker.view().downcast_ref::<NSPopUpButton>() {
                     popup.setBordered(false);
                 }
-                settings_row(
-                    title,
-                    control["choice_description"].as_str().unwrap_or(subtitle),
-                    Some(picker.view().as_ref()),
-                )
+                settings_row(title, subtitle, Some(picker.view().as_ref()))
             }
             "editor" => self.editor_row(control, enabled),
             "font" => {
@@ -1118,23 +1076,6 @@ fn items(value: &Value) -> &[Value] {
 
 fn string(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
-}
-
-fn settings_command(control: &Value) -> &Value {
-    match string(&control["widget"]) {
-        "editor" => &control["editor"]["command"],
-        "choice" => &control["choices"][0]["command"],
-        _ => &control["command"],
-    }
-}
-
-fn settings_action(control: &Value) -> &str {
-    string(&settings_command(control)["action"])
-}
-
-fn is_list_control(control: &Value) -> bool {
-    control["widget"] == "server_list"
-        || matches!(settings_action(control), "trust_pick" | "trust_info")
 }
 
 fn settings_table(

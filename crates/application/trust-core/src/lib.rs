@@ -16,6 +16,15 @@ pub enum Kind {
     Folder,
 }
 
+impl Kind {
+    pub fn icon_and_label(self) -> (&'static str, &'static str) {
+        match self {
+            Self::File => ("text-x-generic-symbolic", "File"),
+            Self::Folder => ("folder-symbolic", "Folder"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entry {
     pub path: PathBuf,
@@ -222,6 +231,16 @@ impl Review {
             .commit()
             .map_err(|error| format!("Could not save trust: {error}"))
     }
+}
+
+pub fn approve_source(path: &Path, kind: Kind) -> Result<(), String> {
+    let path = path.canonicalize().map_err(|error| error.to_string())?;
+    let mut review = Review::default();
+    match kind {
+        Kind::File => review.files.push(path),
+        Kind::Folder => review.folders.push(path),
+    }
+    review.approve(kind)
 }
 
 pub fn remove(entry: &Entry) -> Result<(), String> {

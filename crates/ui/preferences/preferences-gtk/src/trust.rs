@@ -1,7 +1,7 @@
 use adw::prelude::*;
 use gtk::gio;
 use shrimply_components_gtk::{desktop_open, tr};
-use shrimply_trust_core::{Entry, Kind, Review};
+use shrimply_trust_core::{Entry, Kind};
 
 pub fn page() -> adw::PreferencesPage {
     let page = adw::PreferencesPage::builder()
@@ -38,12 +38,9 @@ fn rebuild_rows(list: &gtk::ListBox) {
                     .title(entry.path.to_string_lossy())
                     .use_markup(false)
                     .build();
-                let (icon, label) = match entry.kind {
-                    Kind::File => ("text-x-generic-symbolic", tr!("File")),
-                    Kind::Folder => ("folder-symbolic", tr!("Folder")),
-                };
+                let (icon, label) = entry.kind.icon_and_label();
                 let icon = gtk::Image::from_icon_name(icon);
-                icon.set_tooltip_text(Some(label.as_ref()));
+                icon.set_tooltip_text(Some(tr!(label).as_ref()));
                 row.add_suffix(&icon);
                 row.add_suffix(&source_menu(&row, list, entry));
                 list.append(&row);
@@ -184,20 +181,7 @@ fn choose_source(parent: &adw::ButtonRow, list: &gtk::ListBox) {
                     Err(error) if error.matches(gtk::DialogError::Dismissed) => return,
                     Err(error) => Err(error.to_string()),
                 }
-                .and_then(|path| path.canonicalize().map_err(|error| error.to_string()))
-                .and_then(|path| {
-                    let review = match kind {
-                        Kind::File => Review {
-                            files: vec![path],
-                            folders: Vec::new(),
-                        },
-                        Kind::Folder => Review {
-                            files: Vec::new(),
-                            folders: vec![path],
-                        },
-                    };
-                    review.approve(kind)
-                });
+                .and_then(|path| shrimply_trust_core::approve_source(&path, kind));
                 match result {
                     Ok(()) => rebuild_rows(&list),
                     Err(error) => {

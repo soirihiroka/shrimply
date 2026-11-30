@@ -10,8 +10,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -226,45 +224,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
                     }) { Text(action.getString("label")) }
                 }
             }
-            "server_list" -> {
-                val inference = control.getString("kind") == "inference"
-                val add = control.getJSONObject("add")
-                Column(if (inference) Modifier.selectableGroup() else Modifier,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    control.getJSONArray("rows").objects().forEach { row ->
-                        val name = row.getString("label")
-                        key(name) {
-                            val selected = row.optBoolean("selected")
-                            SettingsRow(name, row.getString("subtitle"), active,
-                                modifier = if (inference) Modifier.selectable(selected, enabled = active,
-                                    role = Role.RadioButton) { send(row.getJSONObject("select")) } else Modifier,
-                                leading = {
-                                    if (inference) RadioButton(selected, onClick = null, enabled = active)
-                                    else Icon(iconVector(row.getString("icon")), null, Modifier.size(20.dp))
-                                },
-                                trailing = {
-                                    AdaptiveMenuButton(active, icon = {
-                                        Icon(iconVector("view-more-symbolic"), control.getString("actions_label"), Modifier.size(20.dp))
-                                    }) { dismiss ->
-                                        val edit = row.getJSONObject("edit")
-                                        val remove = row.getJSONObject("remove")
-                                        DropdownMenuItem(text = { Text(edit.getString("label")) },
-                                            onClick = { dismiss(); editor = edit.getJSONObject("editor") })
-                                        DropdownMenuItem(text = { Text(remove.getString("label")) },
-                                            enabled = remove.getBoolean("enabled"),
-                                            onClick = { dismiss(); send(remove.getJSONObject("command")) })
-                                    }
-                                })
-                        }
-                    }
-                    TextButton(enabled = active, modifier = settingsRowSurface(false),
-                        onClick = { editor = add.getJSONObject("editor") }) {
-                        Icon(iconVector("list-add-symbolic"), null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(add.getString("label"))
-                    }
-                }
-            }
+            "settings_list" -> SettingsList(control, active, send) { editor = it }
             "action_list" -> {
                 val rows = control.getJSONArray("rows").objects()
                 val add = control.getJSONObject("add")
@@ -321,7 +281,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
                     ChoiceInput(label, selected, labels, editable,
                         button = control.getString("choice_style") == "button",
                         buttonIcon = control.optString("choice_icon").takeIf { it.isNotEmpty() },
-                        summary = summary, menuDescription = control.optString("choice_description"),
+                        summary = summary,
                         selectedIndex = control.optInt("selected_index", labels.indexOf(selected)),
                         trailing = trailing) {
                         send(choices[it].getJSONObject("command"))

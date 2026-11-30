@@ -110,14 +110,14 @@ impl Settings {
                 let url = &check.url;
                 json!({
                     "label":url, "subtitle":check.subtitle, "icon":"network-server-symbolic",
-                    "edit":editor("Edit Server", Some(url), self.sign_in.is_none()),
+                    "details":editor("Edit Server", Some(url), self.sign_in.is_none()),
                     "remove":{"label":text("Delete Server"),"enabled":self.sign_in.is_none(),
                         "command":{"action":"project_server_remove","url":url}},
                 })
             })
             .collect::<Vec<_>>();
         let mut group = json!({"widget":"group","label":text("Project Servers"),"controls":[
-            {"widget":"server_list","label":"","kind":"project","rows":rows,"actions_label":text("Server actions"),
+            {"widget":"settings_list","label":"","kind":"project","rows":rows,"actions_label":text("Server actions"),
                 "enabled":self.sign_in.is_none(),"add":editor("Add Server", None, self.sign_in.is_none())},
         ]});
         shrimply_components_core::presentation::normalize_control(
