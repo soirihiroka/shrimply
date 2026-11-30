@@ -1,14 +1,15 @@
-use crate::protocol::{BridgeCommand, BridgeRequest, BridgeResponse, BuildVersion};
+use crate::protocol::{BridgeCommand, BuildVersion};
 use sha2::{Digest, Sha256};
-use shrimply_local_ipc::Stream;
 use shrimply_project_document::project::ProjectLockOwner;
-use std::io::{BufRead, BufReader, Write};
+use shrimply_rpc::editing::{self as rpc, editing_service_client::EditingServiceClient};
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "android"))]
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 #[cfg(not(target_os = "android"))]
 use std::time::Instant;
+use tonic::{Code, Request, Status, transport::Channel};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -22,6 +23,7 @@ const FLATPAK_INSTANCE_HASH_LENGTH: usize = 16;
 pub enum BridgeError {
     Transport(String),
     Rejected(String),
+    IncompatibleService,
 }
 
 #[cfg(target_os = "linux")]
@@ -82,6 +84,9 @@ impl std::fmt::Display for BridgeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Transport(error) | Self::Rejected(error) => formatter.write_str(error),
+            Self::IncompatibleService => formatter.write_str(
+                "The project is open in an older editing service. Save and close it with that Shrimply build, then reopen it.",
+            ),
         }
     }
 }
@@ -97,8 +102,12 @@ pub fn runtime_directory() -> Result<PathBuf, String> {
 }
 
 pub fn socket_path(owner: &ProjectLockOwner) -> Result<PathBuf, String> {
+    endpoint_path(owner, "edit2")
+}
+
+fn endpoint_path(owner: &ProjectLockOwner, prefix: &str) -> Result<PathBuf, String> {
     let filename = match owner {
-        ProjectLockOwner::System { pid } => format!("editing-{pid}.sock"),
+        ProjectLockOwner::System { pid } => format!("{prefix}-{pid}.sock"),
         ProjectLockOwner::Flatpak { pid, instance_id } => {
             // Keep namespace identity stable across builds without exceeding Unix socket path limits.
             let instance_hash = Sha256::digest(instance_id.as_bytes())
@@ -106,7 +115,7 @@ pub fn socket_path(owner: &ProjectLockOwner) -> Result<PathBuf, String> {
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>();
             format!(
-                "editing-{}-{pid}.sock",
+                "{prefix}-{}-{pid}.sock",
                 &instance_hash[..FLATPAK_INSTANCE_HASH_LENGTH]
             )
         }
@@ -117,7 +126,7 @@ pub fn socket_path(owner: &ProjectLockOwner) -> Result<PathBuf, String> {
 pub struct Bridge {
     project_path: String,
     socket_path: PathBuf,
-    stream: Stream,
+    channel: Channel,
     pub owner: shrimply_project_document::project::ProjectLockOwner,
 }
 
@@ -130,11 +139,17 @@ impl Bridge {
                 BridgeError::Transport(format!("{} has no project session", path.display()))
             })?;
         let socket_path = socket_path(&owner).map_err(BridgeError::Transport)?;
-        let stream = Stream::connect(&socket_path).map_err(|error| {
-            BridgeError::Transport(format!(
-                "project session at {}: {error}; inspect state before retrying",
-                socket_path.display()
-            ))
+        let channel = connect_channel(&socket_path, owner.pid()).map_err(|error| {
+            if endpoint_path(&owner, "editing")
+                .is_ok_and(|old| shrimply_local_ipc::Stream::connect(&old).is_ok())
+            {
+                BridgeError::IncompatibleService
+            } else {
+                BridgeError::Transport(format!(
+                    "project session at {}: {error}; inspect state before retrying",
+                    socket_path.display()
+                ))
+            }
         })?;
         Ok(Self {
             project_path: path
@@ -142,7 +157,7 @@ impl Bridge {
                 .ok_or_else(|| BridgeError::Transport("project path must be UTF-8".into()))?
                 .into(),
             socket_path,
-            stream,
+            channel,
             owner,
         })
     }
@@ -159,6 +174,9 @@ impl Bridge {
         loop {
             let error = match Self::connect(path) {
                 Ok(bridge) => return Ok(bridge),
+                Err(BridgeError::IncompatibleService) => {
+                    return Err(BridgeError::IncompatibleService);
+                }
                 Err(error) => error,
             };
             // A working socket is sufficient for editing. Inspect the owner before
@@ -266,14 +284,34 @@ impl Bridge {
     }
 
     pub fn version(self) -> Result<BuildVersion, BridgeError> {
-        let value = self.request_with_timeout(BridgeCommand::Version, WRITE_TIMEOUT)?;
-        serde_json::from_value(value).map_err(|error| BridgeError::Transport(error.to_string()))
+        let runtime = shrimply_rpc::client_runtime()
+            .map_err(|error| BridgeError::Transport(error.to_string()))?;
+        runtime.block_on(async {
+            let request = timed_request(
+                rpc::Project {
+                    path: self.project_path.clone(),
+                },
+                WRITE_TIMEOUT,
+            );
+            let version = tokio::time::timeout(WRITE_TIMEOUT, self.client().version(request))
+                .await
+                .map_err(|_| timed_out(WRITE_TIMEOUT))?
+                .map_err(|error| self.error(error, WRITE_TIMEOUT))?
+                .into_inner();
+            Ok(BuildVersion {
+                version: version.version,
+                git_hash: version.git_hash,
+                protocol: version.protocol,
+                source_time: version.source_time,
+            })
+        })
     }
 
     #[cfg(not(target_os = "android"))]
     pub fn close(self, if_revision: Option<String>) -> Result<serde_json::Value, BridgeError> {
         let path = PathBuf::from(&self.project_path);
         let owner = self.owner.clone();
+        let socket = self.socket_path.clone();
         let mut result = self.request(BridgeCommand::Execute(crate::protocol::ApiCall {
             name: "project_close".into(),
             arguments: serde_json::json!({}),
@@ -285,6 +323,7 @@ impl Bridge {
                 "The local service did not confirm it saved and shut down.".into(),
             ));
         }
+        disconnect(&socket);
         let deadline = Instant::now() + START_TIMEOUT;
         while shrimply_project_document::project::project_lock_owner(&path)
             .map_err(BridgeError::Transport)?
@@ -308,56 +347,115 @@ impl Bridge {
 
     /// Interactive clients can bound how long an active owner may take to reply.
     pub fn request_with_timeout(
-        mut self,
+        self,
         command: BridgeCommand,
         timeout: Duration,
     ) -> Result<serde_json::Value, BridgeError> {
-        let transport = |error: std::io::Error| {
-            BridgeError::Transport(format!(
-                "project session at {}: {error}; inspect state before retrying",
-                self.socket_path.display()
-            ))
-        };
-        let stream = &mut self.stream;
-        stream
-            .set_write_timeout(Some(WRITE_TIMEOUT.min(timeout)))
-            .map_err(transport)?;
-        stream.set_read_timeout(Some(timeout)).map_err(transport)?;
-        let request = BridgeRequest {
-            project_path: self.project_path.clone(),
-            command,
-        };
-        let mut encoded = serde_json::to_vec(&request)
+        if matches!(command, BridgeCommand::Version) {
+            return serde_json::to_value(self.version()?)
+                .map_err(|error| BridgeError::Transport(error.to_string()));
+        }
+        let runtime = shrimply_rpc::client_runtime()
             .map_err(|error| BridgeError::Transport(error.to_string()))?;
-        encoded.push(b'\n');
-        stream.write_all(&encoded).map_err(transport)?;
-        let mut line = String::new();
-        BufReader::new(stream).read_line(&mut line).map_err(|error| {
-            if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
-                BridgeError::Transport(format!("The project session did not respond within {} seconds. Try opening it again.", timeout.as_secs()))
-            } else {
-                transport(error)
+        runtime.block_on(async {
+            let mut client = self.client();
+            let call = async {
+                if matches!(command, BridgeCommand::Handshake) {
+                    let request = timed_request(
+                        rpc::Project {
+                            path: self.project_path.clone(),
+                        },
+                        timeout,
+                    );
+                    let ready = client.handshake(request).await?.into_inner();
+                    return Ok(serde_json::json!({"ready": true, "mode": ready.mode}));
+                }
+                let msgpack = shrimply_rpc::encode(&command)
+                    .map_err(|error| Status::internal(error.to_string()))?;
+                let request = timed_request(
+                    rpc::Command {
+                        path: self.project_path.clone(),
+                        msgpack,
+                    },
+                    timeout,
+                );
+                let response = if matches!(command, BridgeCommand::SessionUpdates(_)) {
+                    client.update_presence(request).await?
+                } else {
+                    client.execute(request).await?
+                };
+                shrimply_rpc::decode(&response.into_inner().msgpack).map_err(|error| {
+                    Status::internal(format!("invalid project session response: {error}"))
+                })
+            };
+            tokio::time::timeout(timeout, call)
+                .await
+                .map_err(|_| timed_out(timeout))?
+                .map_err(|error| self.error(error, timeout))
+        })
+    }
+
+    fn client(&self) -> EditingServiceClient<Channel> {
+        EditingServiceClient::new(self.channel.clone())
+            .max_decoding_message_size(rpc::MAX_REPLY_BYTES)
+            .max_encoding_message_size(rpc::MAX_COMMAND_BYTES)
+    }
+
+    fn error(&self, status: Status, timeout: Duration) -> BridgeError {
+        match status.code() {
+            Code::DeadlineExceeded => timed_out(timeout),
+            Code::InvalidArgument
+            | Code::FailedPrecondition
+            | Code::PermissionDenied
+            | Code::Aborted => BridgeError::Rejected(status.message().into()),
+            _ => {
+                disconnect(&self.socket_path);
+                BridgeError::Transport(format!(
+                    "project session at {}: {status}; inspect state before retrying",
+                    self.socket_path.display(),
+                ))
             }
-        })?;
-        let response: BridgeResponse = serde_json::from_str(&line).map_err(|error| {
-            BridgeError::Transport(format!("invalid project session response: {error}"))
-        })?;
-        if response.project_path.is_empty()
-            && let Some(error) = response.error
-        {
-            return Err(BridgeError::Transport(error));
-        }
-        if response.project_path != self.project_path {
-            return Err(BridgeError::Rejected(
-                "session owns a different project".into(),
-            ));
-        }
-        match (response.result, response.error) {
-            (Some(result), None) => Ok(result),
-            (None, Some(error)) => Err(BridgeError::Rejected(error)),
-            _ => Err(BridgeError::Transport(
-                "invalid project session response envelope".into(),
-            )),
         }
     }
+}
+
+fn timed_request<T>(message: T, timeout: Duration) -> Request<T> {
+    let mut request = Request::new(message);
+    request.set_timeout(timeout);
+    request
+}
+
+fn timed_out(timeout: Duration) -> BridgeError {
+    BridgeError::Transport(format!(
+        "The project session did not respond within {} seconds. Try opening it again.",
+        timeout.as_secs(),
+    ))
+}
+
+static EDITING_CHANNEL: Mutex<Option<(PathBuf, Channel)>> = Mutex::new(None);
+
+pub fn disconnect(path: &Path) {
+    let mut cache = EDITING_CHANNEL.lock().expect("editing RPC channel");
+    if cache.as_ref().is_some_and(|(endpoint, _)| endpoint == path) {
+        cache.take();
+    }
+}
+
+fn connect_channel(path: &Path, owner_pid: u32) -> Result<Channel, String> {
+    // An active editor repeatedly connects to the same owner to synchronize presence.
+    if let Some((_, channel)) = EDITING_CHANNEL
+        .lock()
+        .expect("editing RPC channel")
+        .as_ref()
+        .filter(|(endpoint, _)| endpoint == path)
+    {
+        return Ok(channel.clone());
+    }
+    let runtime = shrimply_rpc::client_runtime().map_err(|error| error.to_string())?;
+    let channel = runtime
+        .block_on(shrimply_local_ipc::rpc::connect(path, owner_pid))
+        .map_err(|error| error.to_string())?;
+    *EDITING_CHANNEL.lock().expect("editing RPC channel") =
+        Some((path.to_owned(), channel.clone()));
+    Ok(channel)
 }

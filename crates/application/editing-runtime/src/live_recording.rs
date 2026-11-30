@@ -2,7 +2,6 @@
 //! synchronized multi-clip recording coordinator with warped recording clock.
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -58,6 +57,7 @@ pub enum MicrophonePermission {
 
 #[cfg(not(target_os = "android"))]
 const DEVICE_DISCOVERY_INTERVAL: Duration = Duration::from_secs(2);
+const LIVE_STREAM_CANCEL_POLL: Duration = Duration::from_millis(100);
 const REMOTE_STREAM_RETRY_DELAY: Duration = Duration::from_millis(500);
 const INPUT_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const AUDIO_PEAK_PUBLISH_INTERVAL: Duration = Duration::from_millis(50);
@@ -107,20 +107,11 @@ struct SfuPublishBridge {
     stop: Arc<AtomicBool>,
     pick_epoch: Arc<AtomicU64>,
     last_handled_pick_epoch: u64,
-    project_id: Uuid,
-    item_id: Uuid,
-    client: ProjectClient,
 }
 
 impl Drop for SfuPublishBridge {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        let client = self.client.clone();
-        let project_id = self.project_id;
-        let item_id = self.item_id;
-        thread::spawn(move || {
-            let _ = client.close_live_session(project_id, item_id);
-        });
     }
 }
 
@@ -1329,13 +1320,12 @@ fn maybe_spawn_sfu_publisher(
         return None;
     }
     let project_id = mesh.project_id?;
-    let client = mesh.client.clone()?;
+    let worker_client = mesh.client.clone()?;
     let stop = Arc::new(AtomicBool::new(false));
     let pick_epoch = Arc::new(AtomicU64::new(0));
 
     let worker_stop = stop.clone();
     let worker_pick = pick_epoch.clone();
-    let worker_client = client.clone();
     let host_id = local_host_id.to_owned();
     let host_name = mesh.local_host_name.clone();
 
@@ -1351,57 +1341,74 @@ fn maybe_spawn_sfu_publisher(
             peak_db: None,
             subscriber_count: 0,
         };
-        let mut control = match worker_client.announce_live_session(project_id, &summary) {
-            Ok(ctrl) => ctrl,
-            Err(error) => {
-                tracing::debug!(%item_id, %error, "could not announce live SFU session");
-                return;
-            }
-        };
-        worker_pick.store(control.pick_screen_epoch, Ordering::Release);
-
-        let mut active_stream: Option<ActivePublishStream> = None;
-        let mut last_keyframe_epoch = control.keyframe_epoch;
-
+        let publisher = Uuid::new_v4();
+        let mut last_pick = (0, 0);
         while !worker_stop.load(Ordering::Acquire) {
-            if control.streaming_needed && active_stream.is_none() {
-                active_stream = Some(ActivePublishStream::start(
-                    worker_client.clone(),
-                    project_id,
-                    item_id,
-                    kind,
-                ));
-            } else if !control.streaming_needed && active_stream.is_some() {
-                active_stream = None;
-            }
-
-            if control.keyframe_epoch > last_keyframe_epoch {
-                last_keyframe_epoch = control.keyframe_epoch;
-                if let Some(stream) = &active_stream {
-                    stream.force_keyframe.store(true, Ordering::Release);
-                }
-            }
-
-            if control.pick_screen_epoch > worker_pick.load(Ordering::Acquire) {
-                worker_pick.store(control.pick_screen_epoch, Ordering::Release);
-            }
-
-            match worker_client.poll_live_control(project_id, item_id, control) {
-                Ok(next) => control = next,
-                Err(_) => {
+            let opened = worker_client
+                .announce_live_session(project_id, publisher, &summary)
+                .and_then(|control| {
+                    worker_client
+                        .watch_live_control(project_id, item_id, publisher)
+                        .map(|stream| (control, stream))
+                });
+            let (mut control, mut controls) = match opened {
+                Ok(opened) => opened,
+                Err(error) if error.live_publisher_replaced() => return,
+                Err(error) => {
+                    tracing::debug!(%item_id, %error, "could not watch live SFU session");
                     thread::sleep(REMOTE_STREAM_RETRY_DELAY);
+                    continue;
                 }
+            };
+            let mut active_stream: Option<ActivePublishStream> = None;
+            let mut last_keyframe_epoch = control.keyframe_epoch;
+            while !worker_stop.load(Ordering::Acquire) {
+                if !control.streaming_needed
+                    || active_stream
+                        .as_ref()
+                        .is_some_and(|stream| stream.worker.is_finished())
+                {
+                    active_stream = None;
+                }
+                if control.streaming_needed && active_stream.is_none() {
+                    active_stream = Some(ActivePublishStream::start(
+                        worker_client.clone(),
+                        project_id,
+                        item_id,
+                        publisher,
+                        kind,
+                    ));
+                }
+                if control.keyframe_epoch > last_keyframe_epoch {
+                    last_keyframe_epoch = control.keyframe_epoch;
+                    if let Some(stream) = &active_stream {
+                        stream.force_keyframe.store(true, Ordering::Release);
+                    }
+                }
+                let pick = (control.session, control.pick_screen_epoch);
+                if pick.1 > 0 && pick != last_pick {
+                    worker_pick.fetch_add(1, Ordering::AcqRel);
+                }
+                last_pick = pick;
+                match controls.update(LIVE_STREAM_CANCEL_POLL) {
+                    Ok(Some(next)) => control = next,
+                    Ok(None) => (),
+                    Err(error) if error.live_publisher_replaced() => return,
+                    Err(_) => break,
+                }
+            }
+            drop(active_stream);
+            if !worker_stop.load(Ordering::Acquire) {
+                thread::sleep(REMOTE_STREAM_RETRY_DELAY);
             }
         }
+        let _ = worker_client.close_live_session(project_id, item_id, publisher);
     });
 
     Some(SfuPublishBridge {
         stop,
         pick_epoch,
         last_handled_pick_epoch: 0,
-        project_id,
-        item_id,
-        client,
     })
 }
 
@@ -1409,13 +1416,20 @@ struct ActivePublishStream {
     stop: Arc<AtomicBool>,
     force_keyframe: Arc<AtomicBool>,
     _tap: Option<Arc<live_preview::FrameTap>>,
+    worker: thread::JoinHandle<()>,
 }
 
 impl ActivePublishStream {
-    fn start(client: ProjectClient, project_id: Uuid, item_id: Uuid, kind: LiveStreamKind) -> Self {
+    fn start(
+        client: ProjectClient,
+        project_id: Uuid,
+        item_id: Uuid,
+        publisher: Uuid,
+        kind: LiveStreamKind,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let force_keyframe = Arc::new(AtomicBool::new(false));
-        let (wire_tx, wire_rx) = mpsc::sync_channel::<Vec<u8>>(16);
+        let (wire_tx, wire_rx) = tokio::sync::mpsc::channel(16);
 
         let tap = match kind {
             LiveStreamKind::Video => {
@@ -1481,7 +1495,7 @@ impl ActivePublishStream {
                                         payload: pkt.data,
                                     };
                                     seq = seq.wrapping_add(1);
-                                    if wire_tx.send(wire.encode()).is_err() {
+                                    if wire_tx.blocking_send(wire).is_err() {
                                         return;
                                     }
                                 }
@@ -1510,7 +1524,7 @@ impl ActivePublishStream {
                             payload: Vec::new(),
                         };
                         seq = seq.wrapping_add(1);
-                        if wire_tx.send(wire.encode()).is_err() {
+                        if wire_tx.blocking_send(wire).is_err() {
                             return;
                         }
                         thread::sleep(AUDIO_PEAK_PUBLISH_INTERVAL);
@@ -1520,16 +1534,15 @@ impl ActivePublishStream {
             }
         };
 
-        // Upload thread streaming framed packets to SFU hub.
-        thread::spawn(move || {
-            let reader = ChannelReader::new(wire_rx);
-            let _ = client.publish_live_stream(project_id, item_id, reader);
+        let worker = thread::spawn(move || {
+            let _ = client.publish_live_stream(project_id, item_id, publisher, wire_rx);
         });
 
         Self {
             stop,
             force_keyframe,
             _tap: tap,
+            worker,
         }
     }
 }
@@ -1537,40 +1550,6 @@ impl ActivePublishStream {
 impl Drop for ActivePublishStream {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-    }
-}
-
-struct ChannelReader {
-    rx: mpsc::Receiver<Vec<u8>>,
-    buf: Vec<u8>,
-    pos: usize,
-}
-
-impl ChannelReader {
-    fn new(rx: mpsc::Receiver<Vec<u8>>) -> Self {
-        Self {
-            rx,
-            buf: Vec::new(),
-            pos: 0,
-        }
-    }
-}
-
-impl Read for ChannelReader {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if self.pos >= self.buf.len() {
-            match self.rx.recv() {
-                Ok(next) => {
-                    self.buf = next;
-                    self.pos = 0;
-                }
-                Err(_) => return Ok(0),
-            }
-        }
-        let n = out.len().min(self.buf.len() - self.pos);
-        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
-        self.pos += n;
-        Ok(n)
     }
 }
 
@@ -1591,8 +1570,10 @@ fn spawn_remote_subscriber(
             };
             let mut decoder: Option<(LiveVideoCodec, LiveVideoDecoder)> = None;
             while !worker_stop.load(Ordering::Acquire) {
-                let Ok(Some(frame)) = LiveWireFrame::read_from(&mut response) else {
-                    break;
+                let frame = match response.frame(LIVE_STREAM_CANCEL_POLL) {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => continue,
+                    Err(_) => break,
                 };
                 if frame.is_audio {
                     set_live_audio_peak_db(item_id, frame.peak_db);

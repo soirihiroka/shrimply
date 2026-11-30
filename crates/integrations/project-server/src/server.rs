@@ -1,8 +1,8 @@
 use std::{
     convert::Infallible,
-    io,
     net::SocketAddr,
     path::Path,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -11,39 +11,45 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::{
-    Method, Request, Response, StatusCode,
-    body::{Bytes, Incoming},
-    header,
-    server::conn::http1,
-    service::service_fn,
-};
-use hyper_util::rt::TokioIo;
+use bytes::Bytes;
+use futures_util::{Stream, StreamExt};
+use http_body_util::Full;
 use ring::hmac;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use shrimply_project_protocol::{
+    LiveRecordingSessionState, LiveSessionSummary, MeshHostDevices, PublishRequest, ServerVersion,
+    SyncRequest, UPLOAD_CHUNK_BYTES,
+    grpc::{
+        MAX_DOCUMENT_BYTES, MAX_RPC_BYTES, REVISION_METADATA, TRANSFER_CHUNK_BYTES,
+        validate_live_frame,
+    },
+};
+use shrimply_rpc::{decode, encode, project as rpc};
 use tokio::{
     net::TcpListener,
     sync::{RwLock, Semaphore},
 };
+use tonic::{
+    Request, Response, Status, Streaming,
+    body::Body,
+    service::Routes,
+    transport::{Server, server::TcpIncoming},
+};
 use uuid::Uuid;
 
-use crate::live::LiveHub;
-use crate::media::BlobStore;
-use crate::store::{Failure, Presence, Store};
-use shrimply_project_protocol::{
-    ErrorResponse, LiveControlState, LiveRecordingSessionState, LiveSessionSummary,
-    MeshHostDevices, PROJECT_SERVER_NAME_HEADER, ProjectVersionReceipt, PublishRequest, SignIn,
-    SyncRequest, UPLOAD_CHUNK_BYTES,
+use crate::{
+    live::LiveHub,
+    media::BlobStore,
+    store::{Failure, Presence, Store},
 };
 
-pub(super) type Body = http_body_util::combinators::UnsyncBoxBody<Bytes, io::Error>;
-
-const MAX_DOCUMENT_BYTES: usize = 64 * 1024 * 1024;
+type Outgoing<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
+type Reply<T> = Result<Response<T>, Status>;
+const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Authority {
-    version: shrimply_project_protocol::ServerVersion,
+    version: ServerVersion,
     store: Mutex<Store>,
     blobs: Arc<BlobStore>,
     live: Arc<LiveHub>,
@@ -51,7 +57,7 @@ struct Authority {
     signing_key: hmac::Key,
     password: hmac::Tag,
     session: hmac::Tag,
-    sign_in: SignIn,
+    sign_in: rpc::Session,
     login_attempts: Semaphore,
 }
 
@@ -111,7 +117,7 @@ pub async fn serve(
         signing_key,
         password: password_tag,
         session,
-        sign_in: SignIn { token },
+        sign_in: rpc::Session { token },
         login_attempts: Semaphore::new(4),
     });
     let listener = TcpListener::bind(address)
@@ -121,379 +127,554 @@ pub async fn serve(
         "Project server listening on {}",
         listener.local_addr().map_err(|error| error.to_string())?
     );
-    loop {
-        let (stream, _) = listener.accept().await.map_err(|error| error.to_string())?;
-        let authority = authority.clone();
-        tokio::spawn(async move {
-            let service = service_fn(move |request| {
-                let authority = authority.clone();
+
+    let metadata = serde_json::to_vec(&authority.version).map_err(|error| error.to_string())?;
+    let login =
+        rpc::project_sign_in_server::ProjectSignInServer::new(ProjectRpc(authority.clone()))
+            .max_decoding_message_size(1024);
+    let service =
+        rpc::project_service_server::ProjectServiceServer::new(ProjectRpc(authority.clone()))
+            .max_decoding_message_size(MAX_RPC_BYTES)
+            .max_encoding_message_size(MAX_RPC_BYTES);
+    let service = tonic::service::interceptor::InterceptedService::new(
+        service,
+        move |request: Request<()>| {
+            if !verify(&authority.signing_key, &request, &authority.session) {
+                return Err(Status::unauthenticated(
+                    "Sign in to this project server again",
+                ));
+            }
+            Ok(request)
+        },
+    );
+    let routes = Routes::new(login)
+        .add_service(service)
+        .into_axum_router()
+        .route_service(
+            "/v1",
+            tower::service_fn(move |request: http::Request<_>| {
+                let metadata = metadata.clone();
                 async move {
-                    Ok::<_, Infallible>(dispatch(authority, request).await.unwrap_or_else(failure))
+                    let response = if request.method() == http::Method::GET {
+                        http::Response::builder()
+                            .header(http::header::CONTENT_TYPE, "application/json")
+                            .body(Body::new(Full::new(Bytes::from(metadata))))
+                    } else {
+                        http::Response::builder()
+                            .status(http::StatusCode::METHOD_NOT_ALLOWED)
+                            .body(Body::empty())
+                    };
+                    Ok::<_, Infallible>(response.expect("static discovery response headers"))
                 }
-            });
-            let _ = http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
-        });
+            }),
+        );
+    Server::builder()
+        .accept_http1(true)
+        .http2_adaptive_window(Some(true))
+        .add_routes(routes.into())
+        .serve_with_incoming(TcpIncoming::from(listener).with_nodelay(Some(true)))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+struct ProjectRpc(Arc<Authority>);
+
+impl ProjectRpc {
+    async fn store<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Store) -> Result<T, Failure> + Send + 'static,
+    ) -> Result<T, Status> {
+        let authority = self.0.clone();
+        blocking(move || {
+            let mut store = authority
+                .store
+                .lock()
+                .expect("project server store poisoned");
+            work(&mut store)
+        })
+        .await
+    }
+
+    async fn project_exists(&self, project: Uuid) -> Result<(), Status> {
+        self.store(move |store| store.exists(project)).await
+    }
+
+    async fn live_id(&self, id: rpc::LiveId) -> Result<(Uuid, Uuid), Status> {
+        let project = uuid(&id.project)?;
+        let item = uuid(&id.item)?;
+        self.project_exists(project).await?;
+        Ok((project, item))
+    }
+
+    async fn publisher(&self, id: rpc::LiveId) -> Result<Arc<crate::live::LiveChannel>, Status> {
+        let publisher = uuid(&id.publisher)?;
+        let (project, item) = self.live_id(id).await?;
+        let channel = self.0.live.channel(project, item).map_err(status)?;
+        if channel.publisher != publisher {
+            return Err(Status::already_exists("live publisher was replaced"));
+        }
+        Ok(channel)
+    }
+
+    async fn append(
+        &self,
+        project: Uuid,
+        digest: &str,
+        offset: u64,
+        total: u64,
+        bytes: Bytes,
+    ) -> Result<rpc::UploadReceipt, Status> {
+        let guard = self.0.media_lifecycle.clone().read_owned().await;
+        self.project_exists(project).await?;
+        let blobs = self.0.blobs.clone();
+        let digest = digest.to_owned();
+        blocking(move || {
+            let _guard = guard;
+            blobs.append(project, &digest, offset, total, &bytes)
+        })
+        .await
+        .map(receipt)
     }
 }
 
-async fn dispatch(
-    authority: Arc<Authority>,
-    request: Request<Incoming>,
-) -> Result<Response<Body>, Failure> {
-    let path = request.uri().path();
-    if request.method() == Method::GET && path == "/v1" {
-        return Ok(json(StatusCode::OK, &authority.version));
-    }
-    let authorization = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .map_or(&[][..], header::HeaderValue::as_bytes);
-    let login = request.method() == Method::POST && path == "/v1/login";
-    let attempt = if login {
-        match authority.login_attempts.try_acquire() {
-            Ok(attempt) => Some(attempt),
-            Err(_) => {
-                return Ok(json(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    ErrorResponse {
-                        message: "Too many sign-in attempts. Try again in a moment".into(),
-                        revision: None,
-                    },
-                ));
-            }
-        }
-    } else {
-        None
-    };
-    let credential = if login {
-        &authority.password
-    } else {
-        &authority.session
-    };
-    if hmac::verify(&authority.signing_key, authorization, credential.as_ref()).is_err() {
-        if login {
+#[tonic::async_trait]
+impl rpc::project_sign_in_server::ProjectSignIn for ProjectRpc {
+    async fn sign_in(&self, request: Request<rpc::Empty>) -> Reply<rpc::Session> {
+        let _attempt = self.0.login_attempts.try_acquire().map_err(|_| {
+            Status::resource_exhausted("Too many sign-in attempts. Try again in a moment")
+        })?;
+        if !verify(&self.0.signing_key, &request, &self.0.password) {
             tokio::time::sleep(Duration::from_secs(1)).await;
+            return Err(Status::unauthenticated(
+                "Incorrect project server username or password",
+            ));
         }
-        return Ok(json(
-            StatusCode::UNAUTHORIZED,
-            ErrorResponse {
-                message: if login {
-                    "Incorrect project server username or password"
-                } else {
-                    "Sign in to this project server again"
-                }
-                .into(),
-                revision: None,
-            },
-        ));
+        Ok(Response::new(self.0.sign_in.clone()))
     }
-    if login {
-        let mut response = json(StatusCode::OK, &authority.sign_in);
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            header::HeaderValue::from_static("no-store"),
-        );
-        return Ok(response);
-    }
-    drop(attempt);
-    if request.method() == Method::GET && path == "/v1/projects" {
-        let projects = transact(authority.clone(), |store| store.list()).await?;
-        let mut response = json(StatusCode::OK, projects);
-        if let Some(name) = &authority.version.name
-            && let Ok(name) = header::HeaderValue::from_bytes(name.as_bytes())
-        {
-            response
-                .headers_mut()
-                .insert(PROJECT_SERVER_NAME_HEADER, name);
-        }
-        return Ok(response);
-    }
-    let relative = path.strip_prefix("/v1/projects/").ok_or(Failure::Missing)?;
-    let (id, action) = relative.split_once('/').unwrap_or((relative, ""));
-    let id = Uuid::parse_str(id).map_err(|_| Failure::Missing)?;
-    if let Some(digest) = action.strip_prefix("blobs/") {
-        let digest = digest.to_owned();
-        return media(authority, request, id, digest).await;
-    }
-    if let Some(live_path) = action.strip_prefix("live/") {
-        let live_path = live_path.to_owned();
-        return live_dispatch(authority, request, id, &live_path).await;
-    }
-    match (request.method(), action) {
-        (&Method::POST, "") => {
-            let project: Value = read_json(request).await?;
-            let created = transact(authority, move |store| store.create(id, project)).await?;
-            Ok(json(StatusCode::CREATED, created))
-        }
-        (&Method::GET, "") => {
-            let version = transact(authority, move |store| store.get(id)).await?;
-            Ok(json(StatusCode::OK, version))
-        }
-        (&Method::DELETE, "") => {
-            let guard = authority.media_lifecycle.clone().write_owned().await;
-            let blobs = authority.blobs.clone();
-            let live = authority.live.clone();
-            transact(authority, move |store| {
-                let _guard = guard;
-                store.delete(id)?;
-                live.remove_project(id);
-                blobs.remove_project(id)
+}
+
+#[tonic::async_trait]
+impl rpc::project_service_server::ProjectService for ProjectRpc {
+    async fn catalog(&self, _request: Request<rpc::Empty>) -> Reply<rpc::CatalogReply> {
+        let projects = self
+            .store(|store| store.list())
+            .await?
+            .into_iter()
+            .map(|project| rpc::ProjectSummary {
+                project: project.id.to_string(),
+                name: project.name,
+                opened_at: project.opened_at,
             })
+            .collect();
+        Ok(Response::new(rpc::CatalogReply {
+            projects,
+            server_name: self.0.version.name.clone(),
+        }))
+    }
+
+    async fn create(&self, request: Request<rpc::CreateRequest>) -> Reply<rpc::Document> {
+        let request = request.into_inner();
+        let project = uuid(&request.project)?;
+        let document = decode_value(&request.document)?;
+        let version = self
+            .store(move |store| store.create(project, document))
             .await?;
-            Ok(json(StatusCode::OK, true))
-        }
-        (&Method::GET, path) if path.starts_with("operations/") => {
-            let operation = Uuid::parse_str(path.trim_start_matches("operations/"))
-                .map_err(|_| Failure::Missing)?;
-            let revision = transact(authority, move |store| store.receipt(id, operation))
-                .await?
-                .ok_or(Failure::Missing)?;
-            Ok(json(StatusCode::OK, ProjectVersionReceipt { revision }))
-        }
-        (&Method::POST, "snapshots") => {
-            let request: PublishRequest<Value> = read_json(request).await?;
-            let revision = transact(authority, move |store| store.publish(id, request)).await?;
-            Ok(json(StatusCode::OK, ProjectVersionReceipt { revision }))
-        }
-        (&Method::POST, "sync") => {
-            let request: SyncRequest<Presence> = read_json(request).await?;
-            let mut sync = transact(authority.clone(), move |store| {
+        document_reply(version)
+    }
+
+    async fn get(&self, request: Request<rpc::ProjectId>) -> Reply<rpc::Document> {
+        let project = uuid(&request.into_inner().project)?;
+        document_reply(self.store(move |store| store.get(project)).await?)
+    }
+
+    async fn delete(&self, request: Request<rpc::ProjectId>) -> Reply<rpc::Empty> {
+        let project = uuid(&request.into_inner().project)?;
+        let guard = self.0.media_lifecycle.clone().write_owned().await;
+        let blobs = self.0.blobs.clone();
+        let live = self.0.live.clone();
+        self.store(move |store| {
+            let _guard = guard;
+            store.delete(project)?;
+            live.remove_project(project);
+            blobs.remove_project(project)
+        })
+        .await?;
+        Ok(Response::new(rpc::Empty {}))
+    }
+
+    async fn publish(&self, request: Request<rpc::PublishRequest>) -> Reply<rpc::Revision> {
+        let request = request.into_inner();
+        let project = uuid(&request.project)?;
+        let publication = PublishRequest {
+            operation_id: uuid(&request.operation)?,
+            operation_digest: request.operation_digest,
+            base_revision: request.base_revision,
+            project: decode_value(&request.document)?,
+            media: request.media,
+        };
+        let revision = self
+            .store(move |store| store.publish(project, publication))
+            .await?;
+        Ok(Response::new(rpc::Revision { revision }))
+    }
+
+    async fn operation_receipt(&self, request: Request<rpc::Operation>) -> Reply<rpc::Revision> {
+        let request = request.into_inner();
+        let (project, operation) = (uuid(&request.project)?, uuid(&request.operation)?);
+        let revision = self
+            .store(move |store| store.receipt(project, operation))
+            .await?
+            .ok_or_else(|| status(Failure::Missing))?;
+        Ok(Response::new(rpc::Revision { revision }))
+    }
+
+    async fn sync(&self, request: Request<rpc::ProjectValue>) -> Reply<rpc::Value> {
+        let request = request.into_inner();
+        let project = uuid(&request.project)?;
+        let request: SyncRequest<Presence> = decode_value(&request.msgpack)?;
+        let mut sync = self
+            .store(move |store| {
                 store.sync(
-                    id,
+                    project,
                     request.revision,
                     request.presence.into_iter().chain(request.participants),
                 )
             })
             .await?;
-            let (mesh_devices, active_live_sessions, live_recording) = authority.live.snapshot(id);
-            sync.mesh_devices = mesh_devices;
-            sync.active_live_sessions = active_live_sessions;
-            sync.live_recording = live_recording;
-            sync.server_version = Some(authority.version.clone());
-            Ok(json(StatusCode::OK, sync))
-        }
-        _ => Err(Failure::Missing),
+        let (mesh, sessions, recording) = self.0.live.snapshot(project);
+        sync.mesh_devices = mesh;
+        sync.active_live_sessions = sessions;
+        sync.live_recording = recording;
+        sync.server_version = Some(self.0.version.clone());
+        value_reply(&sync)
     }
-}
 
-async fn live_dispatch(
-    authority: Arc<Authority>,
-    request: Request<Incoming>,
-    project: Uuid,
-    path: &str,
-) -> Result<Response<Body>, Failure> {
-    transact(authority.clone(), move |store| store.exists(project)).await?;
-    if let Some(host_id) = path.strip_prefix("nodes/") {
-        return match *request.method() {
-            Method::PUT => {
-                let mut node: MeshHostDevices = read_json(request).await?;
-                if node.host_id.is_empty() {
-                    node.host_id = host_id.to_owned();
-                }
-                authority.live.upsert_node(project, node);
-                Ok(json(StatusCode::OK, true))
-            }
-            Method::DELETE => {
-                authority.live.remove_node(project, host_id);
-                Ok(json(StatusCode::OK, true))
-            }
-            _ => Err(Failure::Missing),
+    async fn register_node(&self, request: Request<rpc::ProjectValue>) -> Reply<rpc::Empty> {
+        let request = request.into_inner();
+        let project = uuid(&request.project)?;
+        let node: MeshHostDevices = decode_value(&request.msgpack)?;
+        self.project_exists(project).await?;
+        self.0.live.upsert_node(project, node);
+        Ok(Response::new(rpc::Empty {}))
+    }
+
+    async fn unregister_node(&self, request: Request<rpc::Node>) -> Reply<rpc::Empty> {
+        let request = request.into_inner();
+        let project = uuid(&request.project)?;
+        self.project_exists(project).await?;
+        self.0.live.remove_node(project, &request.host);
+        Ok(Response::new(rpc::Empty {}))
+    }
+
+    async fn announce_live(&self, request: Request<rpc::LiveAnnouncement>) -> Reply<rpc::Control> {
+        let request = request.into_inner();
+        let id = request
+            .live
+            .ok_or_else(|| Status::invalid_argument("missing live session ID"))?;
+        let publisher = uuid(&id.publisher)?;
+        let (project, item) = self.live_id(id).await?;
+        let mut summary: LiveSessionSummary = decode_value(&request.msgpack)?;
+        summary.item_id = item;
+        Ok(Response::new(
+            self.0.live.announce(project, publisher, summary).into(),
+        ))
+    }
+
+    async fn close_live(&self, request: Request<rpc::LiveId>) -> Reply<rpc::Empty> {
+        let id = request.into_inner();
+        let publisher = uuid(&id.publisher)?;
+        let (project, item) = self.live_id(id).await?;
+        self.0.live.close_channel(project, item, publisher);
+        Ok(Response::new(rpc::Empty {}))
+    }
+
+    type WatchLiveControlStream = Outgoing<rpc::Control>;
+
+    async fn watch_live_control(
+        &self,
+        request: Request<rpc::LiveId>,
+    ) -> Reply<Self::WatchLiveControlStream> {
+        let channel = self.publisher(request.into_inner()).await?;
+        let controls = channel.clone().controls().map(|state| Ok(state.into()));
+        let ending = futures_util::stream::once(async move {
+            channel
+                .superseded()
+                .then(|| Err(Status::already_exists("live publisher was replaced")))
+        })
+        .filter_map(futures_util::future::ready);
+        Ok(Response::new(Box::pin(controls.chain(ending))))
+    }
+
+    async fn pick_screen(&self, request: Request<rpc::LiveId>) -> Reply<rpc::Empty> {
+        let (project, item) = self.live_id(request.into_inner()).await?;
+        self.0.live.request_screen_pick(project, item);
+        Ok(Response::new(rpc::Empty {}))
+    }
+
+    async fn start_recording(&self, request: Request<rpc::ProjectValue>) -> Reply<rpc::Value> {
+        let request = request.into_inner();
+        let project = uuid(&request.project)?;
+        let recording: LiveRecordingSessionState = decode_value(&request.msgpack)?;
+        self.project_exists(project).await?;
+        value_reply(&self.0.live.start_recording(project, recording))
+    }
+
+    async fn stop_recording(&self, request: Request<rpc::Node>) -> Reply<rpc::Value> {
+        let request = request.into_inner();
+        let project = uuid(&request.project)?;
+        self.project_exists(project).await?;
+        value_reply(&self.0.live.stop_recording(project, request.host))
+    }
+
+    async fn publish_live(
+        &self,
+        request: Request<Streaming<rpc::LiveUpload>>,
+    ) -> Reply<rpc::Empty> {
+        use rpc::live_upload::Packet;
+
+        let mut stream = request.into_inner();
+        let Some(Packet::Start(id)) = next_upload(&mut stream)
+            .await?
+            .and_then(|message| message.packet)
+        else {
+            return Err(Status::invalid_argument(
+                "live stream must start with a session ID",
+            ));
         };
-    }
-    if path == "recording/start" && *request.method() == Method::POST {
-        let state: LiveRecordingSessionState = read_json(request).await?;
-        let updated = authority.live.start_recording(project, state);
-        return Ok(json(StatusCode::OK, updated));
-    }
-    if path == "recording/stop" && *request.method() == Method::POST {
-        let initiator: String = read_json(request).await?;
-        let updated = authority.live.stop_recording(project, initiator);
-        return Ok(json(StatusCode::OK, updated));
-    }
-    let (item_str, sub) = path.split_once('/').unwrap_or((path, ""));
-    let item_id = Uuid::parse_str(item_str).map_err(|_| Failure::Missing)?;
-    match (request.method().clone(), sub) {
-        (Method::PUT, "announce") => {
-            let mut summary: LiveSessionSummary = read_json(request).await?;
-            summary.item_id = item_id;
-            let control = authority.live.announce(project, summary);
-            Ok(json(StatusCode::OK, control))
-        }
-        (Method::POST, "publish") => {
-            authority
-                .live
-                .ingest_publish(project, item_id, request.into_body())
-                .await?;
-            Ok(json(StatusCode::OK, true))
-        }
-        (Method::GET, "control") => {
-            let query = request.uri().query().unwrap_or("");
-            let known = parse_control_query(query);
-            let control = authority.live.wait_control(project, item_id, known).await?;
-            Ok(json(StatusCode::OK, control))
-        }
-        (Method::POST, "pick-screen") => {
-            authority.live.request_screen_pick(project, item_id);
-            Ok(json(StatusCode::OK, true))
-        }
-        (Method::GET, "stream") => authority.live.subscribe_stream(project, item_id),
-        (Method::DELETE, "") => {
-            authority.live.close_channel(project, item_id);
-            Ok(json(StatusCode::OK, true))
-        }
-        _ => Err(Failure::Missing),
-    }
-}
-
-fn parse_control_query(query: &str) -> LiveControlState {
-    let mut state = LiveControlState::default();
-    for pair in query.split('&') {
-        let Some((k, v)) = pair.split_once('=') else {
-            continue;
-        };
-        match k {
-            "streaming" => state.streaming_needed = v == "1" || v == "true",
-            "keyframe" => {
-                if let Ok(epoch) = v.parse() {
-                    state.keyframe_epoch = epoch;
-                }
-            }
-            "pick" => {
-                if let Ok(epoch) = v.parse() {
-                    state.pick_screen_epoch = epoch;
-                }
-            }
-            _ => {}
-        }
-    }
-    state
-}
-
-async fn read_body(request: Request<Incoming>, limit: usize) -> Result<Bytes, Failure> {
-    Ok(Limited::new(request.into_body(), limit)
-        .collect()
-        .await
-        .map_err(|error| Failure::BadRequest(error.to_string()))?
-        .to_bytes())
-}
-
-async fn read_json<T: DeserializeOwned>(request: Request<Incoming>) -> Result<T, Failure> {
-    serde_json::from_slice(&read_body(request, MAX_DOCUMENT_BYTES).await?)
-        .map_err(|error| Failure::BadRequest(error.to_string()))
-}
-
-async fn media(
-    authority: Arc<Authority>,
-    request: Request<Incoming>,
-    project: Uuid,
-    digest: String,
-) -> Result<Response<Body>, Failure> {
-    if request.method() != Method::PATCH {
-        transact(authority.clone(), move |store| store.exists(project)).await?;
-    }
-    if let Some(progress) = digest.strip_suffix("/upload")
-        && request.method() == Method::GET
-    {
-        let progress = progress.to_owned();
-        let receipt =
-            tokio::task::spawn_blocking(move || authority.blobs.progress(project, &progress))
-                .await
-                .map_err(|error| Failure::Storage(error.to_string()))??;
-        return Ok(json(StatusCode::OK, receipt));
-    }
-    match *request.method() {
-        Method::GET | Method::HEAD => {
-            authority
-                .blobs
-                .read(
-                    project,
-                    &digest,
-                    request.headers().get(header::RANGE),
-                    request.method() == Method::HEAD,
-                )
-                .await
-        }
-        Method::PATCH => {
-            let number = |key| {
-                request
-                    .headers()
-                    .get(key)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .ok_or_else(|| Failure::BadRequest(format!("invalid {key} header")))
+        let channel = self.publisher(id).await?;
+        let generation = channel.begin_publish();
+        loop {
+            let message = tokio::select! {
+                _ = channel.closed() => return Err(Status::cancelled("live session closed")),
+                message = next_upload(&mut stream) => message?,
             };
-            let offset = number("upload-offset")?;
-            let length = number("upload-length")?;
-            let bytes = read_body(request, UPLOAD_CHUNK_BYTES).await?;
-            let guard = authority.media_lifecycle.clone().read_owned().await;
-            transact(authority.clone(), move |store| store.exists(project)).await?;
-            let receipt = tokio::task::spawn_blocking(move || {
-                let _guard = guard;
-                authority
-                    .blobs
-                    .append(project, &digest, offset, length, &bytes)
-            })
-            .await
-            .map_err(|error| Failure::Storage(error.to_string()))??;
-            Ok(json(StatusCode::OK, receipt))
+            let Some(message) = message else { break };
+            let Some(Packet::Frame(frame)) = message.packet else {
+                return Err(Status::invalid_argument("expected a live frame"));
+            };
+            validate_live_frame(&frame).map_err(Status::invalid_argument)?;
+            if !channel.push_frame(generation, frame) {
+                return Err(Status::cancelled("live publisher was replaced"));
+            }
         }
-        _ => Err(Failure::Missing),
+        Ok(Response::new(rpc::Empty {}))
+    }
+
+    type SubscribeLiveStream = Outgoing<rpc::LiveFrame>;
+
+    async fn subscribe_live(
+        &self,
+        request: Request<rpc::LiveId>,
+    ) -> Reply<Self::SubscribeLiveStream> {
+        let (project, item) = self.live_id(request.into_inner()).await?;
+        let channel = self.0.live.channel(project, item).map_err(status)?;
+        Ok(Response::new(Box::pin(channel.subscribe().map(Ok))))
+    }
+
+    async fn stat_blob(&self, request: Request<rpc::BlobId>) -> Reply<rpc::Blob> {
+        let request = request.into_inner();
+        let project = uuid(&request.project)?;
+        self.project_exists(project).await?;
+        let blobs = self.0.blobs.clone();
+        let digest = request.digest;
+        let result = blocking(move || {
+            Ok(rpc::Blob {
+                length: blobs.length(project, &digest)?,
+                digest,
+            })
+        })
+        .await?;
+        Ok(Response::new(result))
+    }
+
+    async fn upload_progress(&self, request: Request<rpc::BlobId>) -> Reply<rpc::UploadReceipt> {
+        let request = request.into_inner();
+        let project = uuid(&request.project)?;
+        self.project_exists(project).await?;
+        let blobs = self.0.blobs.clone();
+        let progress = blocking(move || blobs.progress(project, &request.digest)).await?;
+        Ok(Response::new(receipt(progress)))
+    }
+
+    async fn upload_blob(
+        &self,
+        request: Request<Streaming<rpc::BlobUpload>>,
+    ) -> Reply<rpc::UploadReceipt> {
+        use rpc::blob_upload::Packet;
+
+        let mut stream = request.into_inner();
+        let Some(Packet::Start(range)) = next_upload(&mut stream)
+            .await?
+            .and_then(|message| message.packet)
+        else {
+            return Err(Status::invalid_argument(
+                "upload must start with a blob and offset",
+            ));
+        };
+        if range.offset.checked_add(range.length) != Some(range.total) {
+            return Err(Status::invalid_argument("invalid upload range"));
+        }
+        let blob = range
+            .blob
+            .ok_or_else(|| Status::invalid_argument("missing blob ID"))?;
+        let project = uuid(&blob.project)?;
+        self.project_exists(project).await?;
+        let blobs = self.0.blobs.clone();
+        let digest = blob.digest.clone();
+        let progress = blocking(move || blobs.progress(project, &digest)).await?;
+        if progress.offset > range.total {
+            return Err(Status::invalid_argument("upload size changed"));
+        }
+        if progress.complete || progress.offset != range.offset {
+            return Ok(Response::new(receipt(progress)));
+        }
+
+        let mut offset = range.offset;
+        let mut final_chunk = Bytes::new();
+        while let Some(message) = next_upload(&mut stream).await? {
+            let Some(Packet::Chunk(chunk)) = message.packet else {
+                return Err(Status::invalid_argument("expected a media chunk"));
+            };
+            let next = offset
+                .checked_add(chunk.data.len() as u64)
+                .filter(|&next| next <= range.total)
+                .ok_or_else(|| Status::invalid_argument("invalid media chunk size"))?;
+            if !final_chunk.is_empty()
+                || chunk.data.is_empty()
+                || chunk.data.len() > UPLOAD_CHUNK_BYTES
+            {
+                return Err(Status::invalid_argument("invalid media chunk size"));
+            }
+            if next == range.total {
+                // Commit only after a clean end of stream. Earlier chunks are already durable.
+                final_chunk = chunk.data;
+                continue;
+            }
+            if chunk.data.len() != UPLOAD_CHUNK_BYTES {
+                return Err(Status::invalid_argument("incomplete media chunk"));
+            }
+            let progress = self
+                .append(project, &blob.digest, offset, range.total, chunk.data)
+                .await?;
+            if progress.complete || progress.offset != next {
+                return Ok(Response::new(progress));
+            }
+            offset = next;
+        }
+        if offset + final_chunk.len() as u64 != range.total {
+            return Err(Status::invalid_argument("incomplete media upload"));
+        }
+        let progress = self
+            .append(project, &blob.digest, offset, range.total, final_chunk)
+            .await?;
+        Ok(Response::new(progress))
+    }
+
+    type ReadBlobStream = Outgoing<rpc::Chunk>;
+
+    async fn read_blob(&self, request: Request<rpc::BlobRange>) -> Reply<Self::ReadBlobStream> {
+        let range = request.into_inner();
+        let blob = range
+            .blob
+            .ok_or_else(|| Status::invalid_argument("missing blob ID"))?;
+        let project = uuid(&blob.project)?;
+        self.project_exists(project).await?;
+        let file = self
+            .0
+            .blobs
+            .read(
+                project,
+                &blob.digest,
+                range.offset,
+                range.length,
+                range.total,
+            )
+            .await
+            .map_err(status)?;
+        let stream = tokio_util::io::ReaderStream::with_capacity(file, TRANSFER_CHUNK_BYTES);
+        Ok(Response::new(Box::pin(stream.map(|chunk| {
+            chunk
+                .map(|data| rpc::Chunk { data })
+                .map_err(|error| status(Failure::Storage(error.to_string())))
+        }))))
     }
 }
 
-async fn transact<T: Send + 'static>(
-    authority: Arc<Authority>,
-    work: impl FnOnce(&mut Store) -> Result<T, Failure> + Send + 'static,
-) -> Result<T, Failure> {
-    tokio::task::spawn_blocking(move || {
-        let mut store = authority
-            .store
-            .lock()
-            .expect("project server store poisoned");
-        work(&mut store)
-    })
-    .await
-    .map_err(|error| Failure::Storage(error.to_string()))?
+fn verify<T>(key: &hmac::Key, request: &Request<T>, tag: &hmac::Tag) -> bool {
+    let authorization = request
+        .metadata()
+        .get("authorization")
+        .map_or(&[][..], |value| value.as_encoded_bytes());
+    hmac::verify(key, authorization, tag.as_ref()).is_ok()
 }
 
-fn failure(error: Failure) -> Response<Body> {
-    let (status, message, revision) = match error {
-        Failure::BadRequest(message) => (StatusCode::BAD_REQUEST, message, None),
-        Failure::Conflict(revision) => (
-            StatusCode::CONFLICT,
-            "project revision conflict".into(),
-            Some(revision),
-        ),
-        Failure::Missing => (
-            StatusCode::NOT_FOUND,
-            "project or route not found".into(),
-            None,
-        ),
+async fn next_upload<T>(stream: &mut Streaming<T>) -> Result<Option<T>, Status> {
+    tokio::time::timeout(UPLOAD_IDLE_TIMEOUT, stream.message())
+        .await
+        .map_err(|_| Status::deadline_exceeded("upload stopped sending data"))?
+}
+
+fn uuid(value: &str) -> Result<Uuid, Status> {
+    Uuid::parse_str(value)
+        .map_err(|_| Status::invalid_argument("invalid project, item, or operation ID"))
+}
+
+fn decode_value<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Status> {
+    if bytes.len() > MAX_DOCUMENT_BYTES {
+        return Err(Status::resource_exhausted(
+            "project payload exceeds the maximum size",
+        ));
+    }
+    decode(bytes).map_err(|error| Status::invalid_argument(error.to_string()))
+}
+
+fn encode_value(value: &impl Serialize) -> Result<Vec<u8>, Status> {
+    encode(value).map_err(|error| status(Failure::Storage(error.to_string())))
+}
+
+fn value_reply(value: &impl Serialize) -> Reply<rpc::Value> {
+    Ok(Response::new(rpc::Value {
+        msgpack: encode_value(value)?,
+    }))
+}
+
+fn document_reply(value: shrimply_project_protocol::ProjectVersion<Value>) -> Reply<rpc::Document> {
+    Ok(Response::new(rpc::Document {
+        revision: value.revision,
+        document: encode_value(&value.project)?,
+    }))
+}
+
+fn receipt(value: shrimply_project_protocol::UploadReceipt) -> rpc::UploadReceipt {
+    rpc::UploadReceipt {
+        offset: value.offset,
+        complete: value.complete,
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Failure> + Send + 'static,
+) -> Result<T, Status> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| status(Failure::Storage(error.to_string())))?
+        .map_err(status)
+}
+
+fn status(error: Failure) -> Status {
+    match error {
+        Failure::BadRequest(message) => Status::invalid_argument(message),
+        Failure::Conflict(revision) => {
+            let mut status = Status::aborted("project revision conflict");
+            status
+                .metadata_mut()
+                .insert(REVISION_METADATA, revision.into());
+            status
+        }
+        Failure::Missing => Status::not_found("project or resource not found"),
         Failure::Storage(error) => {
             eprintln!("Project server storage error: {error}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "project storage error".into(),
-                None,
-            )
+            Status::internal("project storage error")
         }
-    };
-    json(status, ErrorResponse { message, revision })
-}
-
-fn json(status: StatusCode, value: impl Serialize) -> Response<Body> {
-    let bytes = serde_json::to_vec(&value).expect("project protocol value must be serializable");
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(full(Bytes::from(bytes)))
-        .expect("static project response headers")
-}
-
-pub(super) fn full(bytes: Bytes) -> Body {
-    Full::new(bytes)
-        .map_err(|error| match error {})
-        .boxed_unsync()
+    }
 }

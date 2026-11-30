@@ -5,20 +5,12 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-use futures_util::TryStreamExt;
-use http_body_util::{BodyExt, StreamBody};
-use hyper::{
-    Response, StatusCode,
-    body::{Bytes, Frame},
-    header,
-};
+use shrimply_project_protocol::{UPLOAD_CHUNK_BYTES, UploadReceipt, valid_digest};
 use shrimply_resource_pipeline::fingerprint::Writer;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
-use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
-use crate::{server::Body, store::Failure};
-use shrimply_project_protocol::{UploadReceipt, valid_digest};
+use crate::store::Failure;
 
 pub(super) struct BlobStore {
     directory: PathBuf,
@@ -146,13 +138,18 @@ impl BlobStore {
             .expect("project upload lock poisoned")
     }
 
+    pub(super) fn length(&self, project: Uuid, digest: &str) -> Result<u64, Failure> {
+        file_length(&self.blob(project, digest)?)?.ok_or(Failure::Missing)
+    }
+
     pub(super) async fn read(
         &self,
         project: Uuid,
         digest: &str,
-        range: Option<&header::HeaderValue>,
-        headers_only: bool,
-    ) -> Result<Response<Body>, Failure> {
+        offset: u64,
+        length: u64,
+        total: u64,
+    ) -> Result<impl tokio::io::AsyncRead + use<>, Failure> {
         let path = self.blob(project, digest)?;
         let mut file = tokio::fs::File::open(path).await.map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
@@ -161,43 +158,19 @@ impl BlobStore {
                 storage(error)
             }
         })?;
-        let total = file.metadata().await.map_err(storage)?.len();
-        let mut response = Response::builder()
-            .header(header::CONTENT_TYPE, "application/octet-stream")
-            .header(header::ETAG, format!("\"{digest}\""))
-            .header(header::ACCEPT_RANGES, "bytes");
-        let (start, length) = if let Some(range) = range {
-            let Some((start, end)) = range
-                .to_str()
-                .ok()
-                .and_then(|value| byte_range(value, total))
-            else {
-                return Ok(response
-                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                    .header(header::CONTENT_RANGE, format!("bytes */{total}"))
-                    .body(crate::server::full(Bytes::new()))
-                    .expect("media response headers"));
-            };
-            response = response.status(StatusCode::PARTIAL_CONTENT).header(
-                header::CONTENT_RANGE,
-                format!("bytes {start}-{end}/{total}"),
-            );
-            (start, end - start + 1)
-        } else {
-            (0, total)
-        };
-        let body = if headers_only {
-            crate::server::full(Bytes::new())
-        } else {
-            file.seek(io::SeekFrom::Start(start))
-                .await
-                .map_err(storage)?;
-            StreamBody::new(ReaderStream::new(file.take(length)).map_ok(Frame::data)).boxed_unsync()
-        };
-        Ok(response
-            .header(header::CONTENT_LENGTH, length)
-            .body(body)
-            .expect("media response headers"))
+        if file.metadata().await.map_err(storage)?.len() != total
+            || length == 0
+            || length > UPLOAD_CHUNK_BYTES as u64
+            || offset.checked_add(length).is_none_or(|end| end > total)
+        {
+            return Err(Failure::BadRequest(
+                "invalid media range or revision".into(),
+            ));
+        }
+        file.seek(io::SeekFrom::Start(offset))
+            .await
+            .map_err(storage)?;
+        Ok(file.take(length))
     }
 }
 
@@ -211,20 +184,4 @@ fn file_length(path: &Path) -> Result<Option<u64>, Failure> {
 
 fn storage(error: io::Error) -> Failure {
     Failure::Storage(error.to_string())
-}
-
-fn byte_range(value: &str, total: u64) -> Option<(u64, u64)> {
-    let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
-    let last = total.checked_sub(1)?;
-    if start.is_empty() {
-        let suffix = end.parse::<u64>().ok()?.min(total);
-        return (suffix > 0).then_some((total - suffix, last));
-    }
-    let start = start.parse::<u64>().ok()?;
-    let end = if end.is_empty() {
-        last
-    } else {
-        end.parse::<u64>().ok()?.min(last)
-    };
-    (start <= end).then_some((start, end))
 }

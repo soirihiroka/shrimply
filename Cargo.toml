@@ -8,6 +8,7 @@ members = [
     "crates/integrations/project-service",
     "crates/integrations/project-protocol",
     "crates/integrations/project-server",
+    "crates/integrations/rpc",
     "crates/gpu/vulkan/gpu-vulkan",
     "crates/gpu/denoise/denoise-metal",
     "crates/gpu/metal/gpu-metal",
@@ -171,10 +172,19 @@ version = "0.2.0"
 
 [workspace.dependencies]
 bytemuck = "1"
+bytes = "1"
 futures-util = "0.3"
 http-body-util = "0.1"
-hyper = "1"
 hyper-util = "0.1"
+http = "1"
+prost = "0.14.4"
+protoc-bin-vendored = "3.3"
+tonic = "0.14.9"
+tonic-prost = "0.14.9"
+tonic-prost-build = "0.14.9"
+tower = "0.5"
+rustls = "0.23"
+rustls-platform-verifier = "0.7.1"
 tokio-util = "0.7"
 jxl-oxide = { version = "0.12.6", features = ["moxcms"] }
 imgalifier-heif = { version = "0.1.0", default-features = false, features = ["hevc"] }
@@ -295,6 +305,7 @@ shrimply-recent-projects = { path = "crates/project/recent-projects" }
 shrimply-profiling = { path = "crates/diagnostics/profiling" }
 shrimply-project-service = { path = "crates/integrations/project-service" }
 shrimply-project-protocol = { path = "crates/integrations/project-protocol" }
+shrimply-rpc = { path = "crates/integrations/rpc" }
 shrimply-project-document = { path = "crates/project/project-document", default-features = false }
 shrimply-project-evaluation = { path = "crates/project/project-evaluation" }
 shrimply-project-types = { path = "crates/project/project-types" }

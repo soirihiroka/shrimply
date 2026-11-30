@@ -5,3 +5,5 @@ pub use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 mod windows;
 #[cfg(windows)]
 pub use windows::{Listener, Stream};
+
+pub mod rpc;

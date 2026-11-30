@@ -24,6 +24,9 @@ shrimply-timeline-edit = { workspace = true }
 shrimply-visual-modifiers.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 shrimply-local-ipc.workspace = true
+shrimply-rpc.workspace = true
+tonic.workspace = true
+tokio = { workspace = true, features = ["time"] }
 shrimply-path-core.workspace = true
 sha2.workspace = true
 regex.workspace = true

@@ -1,0 +1,130 @@
+syntax = "proto3";
+package shrimply.project.v4;
+
+service ProjectSignIn {
+  rpc SignIn(Empty) returns (Session);
+}
+
+service ProjectService {
+  rpc Catalog(Empty) returns (CatalogReply);
+  rpc Create(CreateRequest) returns (Document);
+  rpc Get(ProjectId) returns (Document);
+  rpc Delete(ProjectId) returns (Empty);
+  rpc Publish(PublishRequest) returns (Revision);
+  rpc OperationReceipt(Operation) returns (Revision);
+  rpc Sync(ProjectValue) returns (Value);
+  rpc RegisterNode(ProjectValue) returns (Empty);
+  rpc UnregisterNode(Node) returns (Empty);
+  rpc AnnounceLive(LiveAnnouncement) returns (Control);
+  rpc CloseLive(LiveId) returns (Empty);
+  rpc WatchLiveControl(LiveId) returns (stream Control);
+  rpc PickScreen(LiveId) returns (Empty);
+  rpc StartRecording(ProjectValue) returns (Value);
+  rpc StopRecording(Node) returns (Value);
+  rpc PublishLive(stream LiveUpload) returns (Empty);
+  rpc SubscribeLive(LiveId) returns (stream LiveFrame);
+  rpc StatBlob(BlobId) returns (Blob);
+  rpc UploadProgress(BlobId) returns (UploadReceipt);
+  rpc UploadBlob(stream BlobUpload) returns (UploadReceipt);
+  rpc ReadBlob(BlobRange) returns (stream Chunk);
+}
+
+message Empty {}
+message Session { string token = 1; }
+message ProjectId { string project = 1; }
+message ProjectValue {
+  string project = 1;
+  bytes msgpack = 2;
+}
+message Value { bytes msgpack = 1; }
+message CatalogReply {
+  repeated ProjectSummary projects = 1;
+  optional string server_name = 2;
+}
+message ProjectSummary {
+  string project = 1;
+  string name = 2;
+  optional int64 opened_at = 3;
+}
+message CreateRequest {
+  string project = 1;
+  bytes document = 2;
+}
+message Document {
+  uint64 revision = 1;
+  bytes document = 2;
+}
+message PublishRequest {
+  string project = 1;
+  string operation = 2;
+  string operation_digest = 3;
+  uint64 base_revision = 4;
+  bytes document = 5;
+  repeated string media = 6;
+}
+message Operation {
+  string project = 1;
+  string operation = 2;
+}
+message Revision { uint64 revision = 1; }
+message Node {
+  string project = 1;
+  string host = 2;
+}
+message LiveId {
+  string project = 1;
+  string item = 2;
+  string publisher = 3;
+}
+message LiveAnnouncement {
+  LiveId live = 1;
+  bytes msgpack = 2;
+}
+message Control {
+  bool streaming_needed = 1;
+  uint64 keyframe_epoch = 2;
+  uint64 pick_screen_epoch = 3;
+  uint64 session = 4;
+}
+message LiveFrame {
+  uint32 codec = 1;
+  bool keyframe = 2;
+  bool audio = 3;
+  uint64 sequence = 4;
+  uint64 pts_us = 5;
+  uint32 width = 6;
+  uint32 height = 7;
+  float peak_db = 8;
+  bytes data = 9;
+}
+message LiveUpload {
+  oneof packet {
+    LiveId start = 1;
+    LiveFrame frame = 2;
+  }
+}
+message BlobId {
+  string project = 1;
+  string digest = 2;
+}
+message Blob {
+  string digest = 1;
+  uint64 length = 2;
+}
+message BlobRange {
+  BlobId blob = 1;
+  uint64 offset = 2;
+  uint64 length = 3;
+  uint64 total = 4;
+}
+message Chunk { bytes data = 1; }
+message BlobUpload {
+  oneof packet {
+    BlobRange start = 1;
+    Chunk chunk = 2;
+  }
+}
+message UploadReceipt {
+  uint64 offset = 1;
+  bool complete = 2;
+}

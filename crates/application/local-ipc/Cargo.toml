@@ -3,5 +3,16 @@ name = "shrimply-local-ipc"
 version = "0.1.0"
 edition = "2024"
 
+[dependencies]
+futures-util.workspace = true
+http.workspace = true
+hyper-util = { workspace = true, features = ["tokio"] }
+tokio = { workspace = true, features = ["net", "time"] }
+tonic.workspace = true
+tower = { workspace = true, features = ["util"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Networking_WinSock"] }
+windows = { workspace = true, features = ["Win32_Networking_WinSock", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Pipes"] }

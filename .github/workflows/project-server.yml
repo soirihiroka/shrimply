@@ -12,7 +12,7 @@ on:
       - "crates/math/geometry/**"
       - "crates/project/project-types/**"
       - "crates/resource-pipeline/**"
-      - "packaging/project-server-smoke.py"
+      - "crates/integrations/rpc/**"
       - "Cargo.lock"
       - "Cargo.toml"
       - "Dockerfile.project-server"
@@ -68,8 +68,13 @@ jobs:
           endpoint="http://$(docker port project-server-smoke "${port}/tcp")/v1"
           curl --fail --silent --show-error --max-time 3 --retry 20 --retry-connrefused --retry-delay 1 \
             "${endpoint}" \
-            | python3 -c 'import json, sys; info = json.load(sys.stdin); assert info["protocol"] == 3 and info["version"] == sys.argv[1] and info["name"] == "project-server-smoke" and info["git_hash"] == sys.argv[2]' "${expected}" "$GITHUB_SHA"
-          python3 packaging/project-server-smoke.py "${endpoint}"
+            | python3 -c 'import json, sys; info = json.load(sys.stdin); assert info["protocol"] == 4 and info["version"] == sys.argv[1] and info["name"] == "project-server-smoke" and info["git_hash"] == sys.argv[2]' "${expected}" "$GITHUB_SHA"
+          export SHRIMPLY_SMOKE_ENDPOINT="${endpoint%/v1}"
+          make -f Makefile -f /dev/stdin grpc-smoke <<'MAKE'
+          .RECIPEPREFIX := >
+          grpc-smoke:
+          >$(CARGO) test --locked -p shrimply-project-server --test grpc_smoke -- --ignored
+          MAKE
 
       - name: Export prerelease image
         run: |

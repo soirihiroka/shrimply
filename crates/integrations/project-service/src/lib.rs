@@ -9,7 +9,6 @@ pub use client::{ProjectClient, RequestError};
 pub use shrimply_editing_api::protocol::Presence;
 use shrimply_project_protocol as protocol;
 pub use shrimply_project_protocol::{
-    LIVE_FLAG_AUDIO, LIVE_FLAG_KEYFRAME, LIVE_FRAME_HEADER_BYTES, LIVE_STREAM_CONTENT_TYPE,
     LiveControlState, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind, LiveWireFrame,
     MediaBlob, MeshHostDevices, SERVER_PROTOCOL, ServerVersion, blob_digest,
 };

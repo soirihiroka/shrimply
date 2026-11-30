@@ -1,31 +1,26 @@
 #![recursion_limit = "256"]
 
-use shrimply_local_ipc::{Listener as UnixListener, Stream as UnixStream};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-#[cfg(unix)]
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use shrimply_asset::Asset;
 use shrimply_editing_api::preview::revision as content_revision;
 use shrimply_editing_api::protocol::{
     ActiveScopeSnapshot, AnalyzeTransparentFillRequest, AnalyzeTransparentFillResponse,
-    BridgeCommand, BridgeRequest, BridgeResponse, CaptionCueInput, CollisionBehavior,
-    EditOperationResult, EditRequest, EditResponse, GenerateTtsRequest, GetManimClipRequest,
-    InsertCaptionsRequest, ListSttModelsResponse, ListTtsModelsResponse, LiveSnapshot,
-    ManimClipResponse, ManimParameterValue as ProtocolManimParameterValue, MediaRewrites,
-    PlayerSnapshot, ReloadManimSourceRequest, ReloadManimSourceResponse, ScopeRef, SessionState,
-    SessionUpdates, SessionVersion, SetManimClipRequest, TranscribeAudioRequest, TtsInputValue,
-    ViewFrameResponse,
+    BridgeCommand, CaptionCueInput, CollisionBehavior, EditOperationResult, EditRequest,
+    EditResponse, GenerateTtsRequest, GetManimClipRequest, InsertCaptionsRequest,
+    ListSttModelsResponse, ListTtsModelsResponse, LiveSnapshot, ManimClipResponse,
+    ManimParameterValue as ProtocolManimParameterValue, MediaRewrites, PlayerSnapshot,
+    ReloadManimSourceRequest, ReloadManimSourceResponse, ScopeRef, SessionState, SessionUpdates,
+    SessionVersion, SetManimClipRequest, TranscribeAudioRequest, TtsInputValue, ViewFrameResponse,
 };
 use shrimply_editor_state::{
     player_state::{self, ProjectChange, SharedPlayerState},
@@ -41,6 +36,10 @@ use shrimply_project_document::project::{
     SequenceScopeId, TrackRef, VideoItemContent, caption_languages, fraction_denominator,
     fraction_numerator,
 };
+use shrimply_rpc::editing::{
+    self as editing_rpc,
+    editing_service_server::{EditingService, EditingServiceServer},
+};
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 use shrimply_visual_core::transparent_fill::analysis::{
     self as transparent_fill_jobs, Status as TransparentFillStatus,
@@ -48,6 +47,9 @@ use shrimply_visual_core::transparent_fill::analysis::{
 #[cfg(any(target_os = "linux", windows))]
 use shrimply_visual_cuda::transparent_fill_analysis;
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
 pub mod attached;
@@ -67,8 +69,6 @@ use frames::*;
 use manim::*;
 use speech::*;
 
-const SOCKET_READ_LIMIT: u64 = 16 * 1024 * 1024;
-const SOCKET_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const EDIT_EXECUTION_TIMEOUT: Duration = Duration::from_secs(29 * 60);
 const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const WORK_QUEUE_CAPACITY: usize = 32;
@@ -77,8 +77,8 @@ const HEADLESS_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const MANIM_ANTI_ALIASING_SAMPLES: [i64; 5] = [0, 2, 4, 8, 16];
 
 struct Work {
-    request: BridgeRequest,
-    response: mpsc::Sender<BridgeResponse>,
+    command: BridgeCommand,
+    response: oneshot::Sender<Result<Value, String>>,
     canceled: Arc<AtomicBool>,
 }
 
@@ -145,6 +145,8 @@ impl EditorSelection {
 
 struct Server {
     socket_path: PathBuf,
+    transport: Option<tokio::task::JoinHandle<()>>,
+    shutdown: CancellationToken,
     stop: Arc<AtomicBool>,
     context: glib::MainContext,
     tasks: [glib::JoinHandle<()>; 2],
@@ -154,28 +156,27 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.shutdown.cancel();
         for task in &self.tasks {
             task.abort();
         }
-        let _ = UnixStream::connect(&self.socket_path);
-        let _ = fs::remove_file(&self.socket_path);
-    }
-}
-
-struct BoundSocket(PathBuf);
-
-impl BoundSocket {
-    fn keep(mut self) -> PathBuf {
-        std::mem::take(&mut self.0)
-    }
-}
-
-impl Drop for BoundSocket {
-    fn drop(&mut self) {
-        if !self.0.as_os_str().is_empty() {
-            let _ = fs::remove_file(&self.0);
+        if let Some(mut transport) = self.transport.take() {
+            shrimply_rpc::client_runtime()
+                .expect("editing RPC runtime")
+                .block_on(async {
+                    if tokio::time::timeout(
+                        shrimply_local_ipc::rpc::CONNECT_TIMEOUT,
+                        &mut transport,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        transport.abort();
+                        let _ = transport.await;
+                    }
+                });
         }
+        shrimply_editing_api::bridge::disconnect(&self.socket_path);
     }
 }
 
@@ -196,68 +197,18 @@ fn start_session(
         player_state.clone(),
         selection_state.clone(),
     )?;
-    runtime_directory()?;
     let owner = shrimply_project_document::project::current_project_lock_owner()?;
     let socket_path = shrimply_editing_api::bridge::socket_path(&owner)?;
-    let existing = match fs::symlink_metadata(&socket_path) {
-        Ok(metadata) => Some(metadata),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            return Err(format!(
-                "could not inspect editing API socket {}: {error}",
+    let runtime = shrimply_rpc::client_runtime().map_err(|error| error.to_string())?;
+    let listener = {
+        let _runtime = runtime.enter();
+        shrimply_local_ipc::rpc::Listener::bind(&socket_path).map_err(|error| {
+            format!(
+                "could not bind editing IPC at {}: {error}",
                 socket_path.display()
-            ));
-        }
+            )
+        })?
     };
-    if let Some(_metadata) = existing {
-        #[cfg(unix)]
-        if _metadata.uid() != effective_uid() || !_metadata.file_type().is_socket() {
-            return Err(format!(
-                "refusing to replace an editing API path that is not a socket owned by this user: {}",
-                socket_path.display()
-            ));
-        }
-        match UnixStream::connect(&socket_path) {
-            Ok(_) => {
-                return Err(format!(
-                    "editing API socket is already active: {}",
-                    socket_path.display()
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
-                fs::remove_file(&socket_path).map_err(|error| {
-                    format!(
-                        "could not remove stale editing API socket {}: {error}",
-                        socket_path.display()
-                    )
-                })?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "could not check editing API socket {}: {error}",
-                    socket_path.display()
-                ));
-            }
-        }
-    }
-    let listener = UnixListener::bind(&socket_path).map_err(|error| {
-        format!(
-            "could not bind editing API socket {}: {error}",
-            socket_path.display()
-        )
-    })?;
-    let socket = BoundSocket(socket_path);
-    #[cfg(unix)]
-    fs::set_permissions(&socket.0, fs::Permissions::from_mode(0o600)).map_err(|error| {
-        format!(
-            "could not secure editing API socket {}: {error}",
-            socket.0.display()
-        )
-    })?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|error| format!("could not configure editing API socket: {error}"))?;
 
     let project_path = shrimply_project_document::project::normalized_project_path(
         &shrimply_project_document::project::active_project_path(),
@@ -269,31 +220,42 @@ fn start_session(
     let (presence_sender, presence_receiver) = async_channel::bounded::<Work>(WORK_QUEUE_CAPACITY);
     let (sender, receiver) = async_channel::bounded::<Work>(WORK_QUEUE_CAPACITY);
     let stop = Arc::new(AtomicBool::new(false));
-    let worker_stop = stop.clone();
-    let worker_path: Arc<str> = Arc::from(project_path.as_str());
-    drop(
-        thread::Builder::new()
-            .name("shrimply-editing-bridge".to_string())
-            .spawn(move || accept_loop(listener, sender, presence_sender, worker_stop, worker_path))
-            .map_err(|error| format!("could not start editing API bridge: {error}"))?,
-    );
-
-    let executor_stop = stop.clone();
+    let shutdown = CancellationToken::new();
+    let service = EditingRpc {
+        project_path: Arc::from(project_path.as_str()),
+        sender,
+        presence_sender,
+    };
+    let server_stop = stop.clone();
+    let server_shutdown = shutdown.clone();
+    let transport = runtime.spawn(async move {
+        let result = tonic::transport::Server::builder()
+            .concurrency_limit_per_connection(WORK_QUEUE_CAPACITY * 2)
+            .add_service(
+                EditingServiceServer::new(service)
+                    .max_decoding_message_size(editing_rpc::MAX_COMMAND_BYTES)
+                    .max_encoding_message_size(editing_rpc::MAX_REPLY_BYTES),
+            )
+            .serve_with_incoming_shutdown(listener.incoming(), server_shutdown.cancelled_owned())
+            .await;
+        if let Err(error) = result {
+            tracing::error!(%error, "editing IPC stopped");
+        }
+        server_stop.store(true, Ordering::Release);
+    });
+    let executor_shutdown = shutdown.clone();
     let remote_actor = remote.clone();
     let peers = Rc::new(RefCell::new(peers::Peers::default()));
     let actor_peers = peers.clone();
     let presence_project = project.clone();
     let presence_remote = remote.clone();
-    let presence_path = project_path.clone();
     let presence_task = context.spawn_local(async move {
         let epoch = Uuid::new_v4();
         while let Ok(work) = presence_receiver.recv().await {
-            let BridgeCommand::SessionUpdates(request) = work.request.command else {
+            let BridgeCommand::SessionUpdates(request) = work.command else {
                 unreachable!("the presence queue only accepts session updates");
             };
-            let result = if work.request.project_path != presence_path {
-                Err(format!("editing service is open for {presence_path}"))
-            } else if work.canceled.load(Ordering::Acquire) {
+            let result = if work.canceled.load(Ordering::Acquire) {
                 Err("editing API client canceled the request".into())
             } else {
                 let SessionUpdates {
@@ -340,7 +302,7 @@ fn start_session(
                 })
                 .map_err(|error| error.to_string())
             };
-            let _ = work.response.send(bridge_response(&presence_path, result));
+            let _ = work.response.send(result);
         }
     });
     let task = context.spawn_local(async move {
@@ -348,13 +310,13 @@ fn start_session(
         let mut receipt_order = VecDeque::new();
         while let Ok(work) = receiver.recv().await {
             let annotate = matches!(
-                &work.request.command,
+                &work.command,
                 BridgeCommand::Execute(_) | BridgeCommand::Snapshot
             );
             let result = if work.canceled.load(Ordering::Acquire) {
                 Err("editing API client canceled the request".to_string())
-            } else if project_path == work.request.project_path {
-                match work.request.command {
+            } else {
+                match work.command {
                     BridgeCommand::Execute(call) => {
                         execute::call(
                             execute::Context {
@@ -417,8 +379,6 @@ fn start_session(
                             serde_json::to_value(snapshot).map_err(|error| error.to_string())
                         }),
                 }
-            } else {
-                Err(format!("editing service is open for {project_path}"))
             };
             let result = if annotate {
                 result.and_then(|value| {
@@ -434,69 +394,26 @@ fn start_session(
             {
                 remote.borrow().annotate(value);
             }
-            let response = bridge_response(&project_path, result);
-            let closing = response
-                .result
-                .as_ref()
-                .and_then(|value| value.get("closing"))
-                .and_then(Value::as_bool)
-                == Some(true);
-            if work.response.send(response).is_err() && closing {
-                executor_stop.store(true, Ordering::Release);
-            }
+            let closing = result.as_ref().is_ok_and(is_closing);
+            let _ = work.response.send(result);
             if closing {
+                executor_shutdown.cancel();
                 // Reject queued work once close succeeds; the transport finishes the reply.
                 break;
             }
         }
     });
 
-    let socket_path = socket.keep();
     Ok(Server {
         socket_path,
+        transport: Some(transport),
+        shutdown,
         stop,
         context,
         tasks: [task, presence_task],
         remote,
         peers,
     })
-}
-
-fn bridge_response(path: &str, result: Result<Value, String>) -> BridgeResponse {
-    let (result, error) = match result {
-        Ok(value) => (Some(value), None),
-        Err(error) => (None, Some(error)),
-    };
-    BridgeResponse {
-        project_path: path.to_owned(),
-        result,
-        error,
-    }
-}
-
-fn runtime_directory() -> Result<PathBuf, String> {
-    let directory = shrimply_editing_api::bridge::runtime_directory()?;
-    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-    #[cfg(unix)]
-    {
-        if directory
-            .metadata()
-            .map_err(|error| error.to_string())?
-            .uid()
-            != effective_uid()
-        {
-            return Err("editing runtime directory is owned by another user".into());
-        }
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(directory)
-}
-
-#[cfg(unix)]
-fn effective_uid() -> u32 {
-    // SAFETY: geteuid has no arguments or memory safety preconditions.
-    unsafe { libc::geteuid() }
 }
 
 impl Server {
@@ -514,143 +431,123 @@ impl Server {
     }
 }
 
-fn accept_loop(
-    listener: UnixListener,
+struct EditingRpc {
+    project_path: Arc<str>,
     sender: async_channel::Sender<Work>,
     presence_sender: async_channel::Sender<Work>,
-    stop: Arc<AtomicBool>,
-    project_path: Arc<str>,
-) {
-    while !stop.load(Ordering::Acquire) {
-        match listener.accept() {
-            Ok(_) if stop.load(Ordering::Acquire) => break,
-            Ok((stream, _)) => {
-                let sender = sender.clone();
-                let presence_sender = presence_sender.clone();
-                let stop = stop.clone();
-                let project_path = project_path.clone();
-                thread::spawn(move || {
-                    serve_connection(stream, &sender, &presence_sender, &stop, &project_path)
-                });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => panic!("editing API bridge accept failed: {error}"),
+}
+
+impl EditingRpc {
+    fn verify_path(&self, path: &str) -> Result<(), Status> {
+        if self.project_path.as_ref() == path {
+            Ok(())
+        } else {
+            Err(Status::failed_precondition(format!(
+                "editing service is open for {}",
+                self.project_path
+            )))
         }
+    }
+
+    async fn dispatch(
+        &self,
+        request: editing_rpc::Command,
+        presence: bool,
+    ) -> Result<Response<editing_rpc::Reply>, Status> {
+        self.verify_path(&request.path)?;
+        let command = shrimply_rpc::decode(&request.msgpack).map_err(|error| {
+            Status::invalid_argument(format!("malformed editing command: {error}"))
+        })?;
+        if matches!(command, BridgeCommand::SessionUpdates(_)) != presence
+            || matches!(command, BridgeCommand::Version | BridgeCommand::Handshake)
+        {
+            return Err(Status::invalid_argument(
+                "editing command sent to the wrong RPC",
+            ));
+        }
+        let queue = if presence {
+            &self.presence_sender
+        } else {
+            &self.sender
+        };
+        let (response, receive) = oneshot::channel();
+        let canceled = Arc::new(AtomicBool::new(false));
+        let _cancel = CancelWork(canceled.clone());
+        let execute = async {
+            queue
+                .send(Work {
+                    command,
+                    response,
+                    canceled,
+                })
+                .await
+                .map_err(|_| {
+                    Status::unavailable("editing API executor stopped; the session may be closing")
+                })?;
+            receive
+                .await
+                .map_err(|_| Status::unavailable("editing API executor dropped the response"))?
+                .map_err(Status::failed_precondition)
+        };
+        let result = tokio::time::timeout(EDIT_EXECUTION_TIMEOUT, execute)
+            .await
+            .map_err(|_| Status::deadline_exceeded("editing API response timed out"))??;
+        shrimply_rpc::encode(&result)
+            .map(|msgpack| Response::new(editing_rpc::Reply { msgpack }))
+            .map_err(|error| Status::internal(error.to_string()))
     }
 }
 
-fn serve_connection(
-    mut stream: UnixStream,
-    sender: &async_channel::Sender<Work>,
-    presence_sender: &async_channel::Sender<Work>,
-    stop: &AtomicBool,
-    project_path: &str,
-) {
-    stream
-        .set_read_timeout(Some(SOCKET_REQUEST_TIMEOUT))
-        .expect("editing API request timeout must be configurable");
-    stream
-        .set_write_timeout(Some(SOCKET_REQUEST_TIMEOUT))
-        .expect("editing API response timeout must be configurable");
-    let response = (|| {
-        let mut line = String::new();
-        BufReader::new(&mut stream)
-            .take(SOCKET_READ_LIMIT)
-            .read_line(&mut line)
-            .map_err(|error| format!("could not read editing API bridge request: {error}"))?;
-        let request: BridgeRequest = serde_json::from_str(&line)
-            .map_err(|error| format!("malformed editing API bridge request: {error}"))?;
-        let metadata = match request.command {
-            BridgeCommand::Handshake => Some(json!({"ready":true,"mode":"headless"})),
-            BridgeCommand::Version => Some(json!(
-                shrimply_editing_api::protocol::BuildVersion::current()
-            )),
-            _ => None,
-        };
-        if let Some(metadata) = metadata {
-            let result = if request.project_path == project_path
-                || matches!(request.command, BridgeCommand::Version)
-                    && request.project_path.is_empty()
-            {
-                Ok(metadata)
-            } else {
-                Err(format!("editing service is open for {project_path}"))
-            };
-            return Ok(bridge_response(project_path, result));
-        }
-        let sender = if matches!(request.command, BridgeCommand::SessionUpdates(_)) {
-            presence_sender
-        } else {
-            sender
-        };
-        let (response, receiver) = mpsc::channel();
-        let canceled = Arc::new(AtomicBool::new(false));
-        sender
-            .send_blocking(Work {
-                request,
-                response,
-                canceled: canceled.clone(),
-            })
-            .map_err(|_| "editing API executor stopped; the session may be closing".to_string())?;
-        stream
-            .set_nonblocking(true)
-            .map_err(|error| format!("could not monitor editing API client: {error}"))?;
-        let deadline = Instant::now() + EDIT_EXECUTION_TIMEOUT;
-        loop {
-            if stop.load(Ordering::Acquire) {
-                canceled.store(true, Ordering::Release);
-                break Err("editor editing API bridge is shutting down".to_string());
-            }
-            match receiver.recv_timeout(CANCELLATION_POLL_INTERVAL) {
-                Ok(response) => break Ok(response),
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    canceled.store(true, Ordering::Release);
-                    break Err("editor editing API executor dropped the response".to_string());
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
-                    canceled.store(true, Ordering::Release);
-                    break Err("editor editing API response timed out".to_string());
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let mut byte = [0];
-                    match stream.read(&mut byte) {
-                        Ok(0) => {
-                            canceled.store(true, Ordering::Release);
-                            break Err("editing API client disconnected".to_string());
-                        }
-                        Ok(_) => {
-                            canceled.store(true, Ordering::Release);
-                            break Err("editing API client sent more than one request".to_string());
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                        Err(error) => {
-                            canceled.store(true, Ordering::Release);
-                            break Err(format!("could not monitor editing API client: {error}"));
-                        }
-                    }
-                }
-            }
-        }
-    })()
-    .unwrap_or_else(|error| BridgeResponse {
-        project_path: String::new(),
-        result: None,
-        error: Some(error),
-    });
-    let _ = stream.set_nonblocking(false);
-    if serde_json::to_writer(&mut stream, &response).is_ok() {
-        let _ = stream.write_all(b"\n");
+struct CancelWork(Arc<AtomicBool>);
+
+impl Drop for CancelWork {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
     }
-    if response
-        .result
-        .as_ref()
-        .and_then(|value| value.get("closing"))
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
-        stop.store(true, Ordering::Release);
+}
+
+fn is_closing(value: &Value) -> bool {
+    value.get("closing").and_then(Value::as_bool) == Some(true)
+}
+
+#[tonic::async_trait]
+impl EditingService for EditingRpc {
+    async fn version(
+        &self,
+        request: Request<editing_rpc::Project>,
+    ) -> Result<Response<editing_rpc::Build>, Status> {
+        self.verify_path(&request.into_inner().path)?;
+        let version = shrimply_editing_api::protocol::BuildVersion::current();
+        Ok(Response::new(editing_rpc::Build {
+            version: version.version,
+            git_hash: version.git_hash,
+            protocol: version.protocol,
+            source_time: version.source_time,
+        }))
+    }
+
+    async fn handshake(
+        &self,
+        request: Request<editing_rpc::Project>,
+    ) -> Result<Response<editing_rpc::Ready>, Status> {
+        self.verify_path(&request.into_inner().path)?;
+        Ok(Response::new(editing_rpc::Ready {
+            mode: "headless".into(),
+        }))
+    }
+
+    async fn execute(
+        &self,
+        request: Request<editing_rpc::Command>,
+    ) -> Result<Response<editing_rpc::Reply>, Status> {
+        self.dispatch(request.into_inner(), false).await
+    }
+
+    async fn update_presence(
+        &self,
+        request: Request<editing_rpc::Command>,
+    ) -> Result<Response<editing_rpc::Reply>, Status> {
+        self.dispatch(request.into_inner(), true).await
     }
 }
 

@@ -2,38 +2,50 @@ use std::{
     error::Error as _,
     fmt,
     fs::File,
-    io::{self, Read, Seek, SeekFrom},
+    future::Future,
+    io::{self, SeekFrom},
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use reqwest::{
-    Method, Url,
-    blocking::{Client, RequestBuilder, Response},
-    header,
-};
-use serde::de::DeserializeOwned;
+use futures_util::{StreamExt, stream};
+use reqwest::{Url, blocking::Client, header};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use shrimply_project_document::project::{Project, ProjectEncoding};
+use shrimply_project_protocol::{
+    LEGACY_CHECKPOINT_FIELD, LiveControlState, LiveRecordingSessionState, LiveSessionSummary,
+    LiveWireFrame, MediaBlob, MeshHostDevices, ProjectSummary, ProjectVersionReceipt,
+    PublishRequest, SERVER_PROTOCOL, ServerVersion, UPLOAD_CHUNK_BYTES,
+    grpc::{MAX_RPC_BYTES, REVISION_METADATA, TRANSFER_CHUNK_BYTES},
+    valid_digest,
+};
+use shrimply_resource_pipeline::fingerprint::Writer;
+use shrimply_rpc::{decode, encode, project as rpc};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt},
+    sync::mpsc,
+};
+use tonic::{
+    Code, Request, Response, Status, Streaming,
+    transport::{Channel, ClientTlsConfig, Endpoint},
+};
 use uuid::Uuid;
 
-use shrimply_resource_pipeline::fingerprint::Writer;
-
 use crate::{MediaCache, MediaReader, ProjectVersion, SyncRequest, SyncResponse};
-use shrimply_project_protocol::{
-    ErrorResponse, LEGACY_CHECKPOINT_FIELD, LIVE_STREAM_CONTENT_TYPE, LiveControlState,
-    LiveRecordingSessionState, LiveSessionSummary, MediaBlob, MeshHostDevices,
-    PROJECT_SERVER_NAME_HEADER, ProjectSummary, ProjectVersionReceipt, PublishRequest,
-    ServerVersion, SignIn, UPLOAD_CHUNK_BYTES, UploadReceipt, valid_digest,
-};
 
 const DEFAULT_HTTP_PORT: u16 = 8788;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+type RpcClient = rpc::project_service_client::ProjectServiceClient<Channel>;
 
 #[derive(Debug)]
 pub enum RequestError {
     Transport(reqwest::Error),
+    Rpc(Box<Status>),
     Media(io::Error),
     InvalidProject(String),
     Rejected {
@@ -46,6 +58,7 @@ impl fmt::Display for RequestError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Transport(error) => error.fmt(formatter),
+            Self::Rpc(error) => error.fmt(formatter),
             Self::Media(error) => error.fmt(formatter),
             Self::InvalidProject(error) => formatter.write_str(error),
             Self::Rejected {
@@ -60,11 +73,42 @@ impl fmt::Display for RequestError {
     }
 }
 
+impl RequestError {
+    pub fn live_publisher_replaced(&self) -> bool {
+        matches!(self, Self::Rpc(status) if status.code() == Code::AlreadyExists)
+    }
+}
+
 impl std::error::Error for RequestError {}
+
+impl From<Status> for RequestError {
+    fn from(status: Status) -> Self {
+        match status.code() {
+            Code::Aborted
+            | Code::InvalidArgument
+            | Code::NotFound
+            | Code::Unauthenticated
+            | Code::PermissionDenied
+            | Code::ResourceExhausted
+            | Code::FailedPrecondition => Self::Rejected {
+                message: status.message().to_owned(),
+                revision: status
+                    .metadata()
+                    .get(REVISION_METADATA)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse().ok()),
+            },
+            _ => Self::Rpc(Box::new(status)),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct ProjectClient {
     client: Client,
+    origin: http::Uri,
+    control: Channel,
+    bulk: Channel,
     base: Url,
     session_path: PathBuf,
 }
@@ -89,9 +133,9 @@ impl ProjectClient {
         }
         let (base, fallback) = Self::sign_in_endpoints(address)?;
         let client = Self::from_url(base)?;
-        let client = match fallback.map(|base| (base, client.version())) {
-            None | Some((_, Ok(_))) => client,
-            Some((base, Err(RequestError::Transport(error))))
+        let (client, version) = match (fallback, client.version()) {
+            (_, Ok(version)) => (client, version),
+            (Some(base), Err(RequestError::Transport(error)))
                 if error.is_connect()
                     && std::iter::successors(error.source(), |&cause| cause.source()).any(
                         |cause| {
@@ -107,27 +151,37 @@ impl ProjectClient {
                     ) =>
             {
                 let http = Self::from_url(base)?;
-                http.version().map_err(|error| format!("Could not reach the project server on HTTP port {DEFAULT_HTTP_PORT}: {error}"))?;
-                http
+                let version = http.version().map_err(|error| format!("Could not reach the project server on HTTP port {DEFAULT_HTTP_PORT}: {error}"))?;
+                (http, version)
             }
-            Some((_, Err(error))) => {
+            (None, Err(error)) => return Err(error.to_string()),
+            (Some(_), Err(error)) => {
                 return Err(format!(
                     "Could not connect to the project server over HTTPS: {error}"
                 ));
             }
         };
-        let mut url = client.api_url();
-        url.path_segments_mut()
-            .expect("project server URL has a path")
-            .push("login");
-        let SignIn { token } = response(
-            client
-                .client
-                .post(url)
-                .basic_auth(username, Some(password))
-                .send(),
+        if version.protocol != SERVER_PROTOCOL {
+            return Err(format!(
+                "The project server uses protocol {}. Upgrade the application and server together.",
+                version.protocol
+            ));
+        }
+        let request = authorized(
+            rpc::Empty {},
+            format!(
+                "Basic {}",
+                STANDARD.encode(format!("{username}:{password}"))
+            ),
         )
         .map_err(|error| error.to_string())?;
+        let mut login = rpc::project_sign_in_client::ProjectSignInClient::with_origin(
+            client.control.clone(),
+            client.origin.clone(),
+        );
+        let token = call(login.sign_in(request))
+            .map_err(|error| error.to_string())?
+            .token;
         if token.is_empty()
             || token.chars().any(char::is_whitespace)
             || header::HeaderValue::from_str(&token).is_err()
@@ -215,11 +269,48 @@ impl ProjectClient {
             .join(shrimply_resource_pipeline::fingerprint::digest(
                 base.as_str().trim_end_matches('/').as_bytes(),
             ));
+        let origin: http::Uri = base
+            .as_str()
+            .trim_end_matches('/')
+            .parse()
+            .map_err(|error: http::uri::InvalidUri| error.to_string())?;
+        let mut endpoint = Endpoint::from(origin.clone())
+            .connect_timeout(REQUEST_TIMEOUT)
+            .http2_adaptive_window(true)
+            .http2_keep_alive_interval(Duration::from_secs(30))
+            .keep_alive_timeout(REQUEST_TIMEOUT);
+        if base.scheme() == "https" {
+            let verifier = rustls_platform_verifier::Verifier::new(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .map_err(|error| error.to_string())?;
+            endpoint = endpoint
+                .tls_config_with_verifier(ClientTlsConfig::new(), Arc::new(verifier))
+                .map_err(|error| error.to_string())?;
+        }
+        let _runtime = shrimply_rpc::client_runtime()
+            .map_err(|error| error.to_string())?
+            .enter();
         Ok(Self {
             client,
+            origin,
+            control: endpoint.connect_lazy(),
+            bulk: endpoint.connect_lazy(),
             base,
             session_path,
         })
+    }
+
+    fn rpc(&self, bulk: bool) -> RpcClient {
+        let channel = if bulk { &self.bulk } else { &self.control };
+        RpcClient::with_origin(channel.clone(), self.origin.clone())
+            .max_decoding_message_size(MAX_RPC_BYTES)
+            .max_encoding_message_size(MAX_RPC_BYTES)
+    }
+
+    fn request<T>(&self, message: T) -> Result<Request<T>, RequestError> {
+        let token = self.session_token().map_err(rejected)?;
+        authorized(message, format!("Bearer {token}"))
     }
 
     pub fn create(&self, id: Uuid, project: &Project) -> Result<ProjectVersion, RequestError> {
@@ -232,42 +323,57 @@ impl ProjectClient {
         project.clear_view_state();
         project.ensure_ids();
         project.validate().map_err(RequestError::InvalidProject)?;
-        response(
-            self.request(Method::POST, Some(id), &[])?
-                .json(&project)
-                .send(),
-        )
-        .and_then(decode_version)
+        let request = self.request(rpc::CreateRequest {
+            project: id.to_string(),
+            document: encode_payload(&project)?,
+        })?;
+        decode_document(call(self.rpc(false).create(request))?)
     }
 
     pub fn list_projects(&self) -> Result<(Vec<ProjectSummary>, Option<String>), RequestError> {
-        let reply = self.request(Method::GET, None, &[])?.send();
-        let name = reply
-            .as_ref()
-            .ok()
-            .and_then(|reply| reply.headers().get(PROJECT_SERVER_NAME_HEADER))
-            .and_then(|name| std::str::from_utf8(name.as_bytes()).ok())
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned);
-        response(reply).map(|projects| (projects, name))
+        let reply = call(self.rpc(false).catalog(self.request(rpc::Empty {})?))?;
+        let projects = reply
+            .projects
+            .into_iter()
+            .map(|project| {
+                Ok(ProjectSummary {
+                    id: Uuid::parse_str(&project.project)
+                        .map_err(|error| RequestError::InvalidProject(error.to_string()))?,
+                    name: project.name,
+                    opened_at: project.opened_at,
+                })
+            })
+            .collect::<Result<_, RequestError>>()?;
+        Ok((projects, reply.server_name))
     }
 
     pub fn version(&self) -> Result<ServerVersion, RequestError> {
-        response(
-            self.client
-                .get(self.api_url())
-                .timeout(Duration::from_secs(3))
-                .send(),
-        )
+        let mut url = self.base.clone();
+        url.path_segments_mut()
+            .expect("project server URL has a path")
+            .pop_if_empty()
+            .push("v1");
+        self.client
+            .get(url)
+            .timeout(Duration::from_secs(3))
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .and_then(reqwest::blocking::Response::json)
+            .map_err(RequestError::Transport)
     }
 
     pub fn get(&self, id: Uuid) -> Result<ProjectVersion, RequestError> {
-        response(self.request(Method::GET, Some(id), &[])?.send()).and_then(decode_version)
+        let request = self.request(rpc::ProjectId {
+            project: id.to_string(),
+        })?;
+        decode_document(call(self.rpc(false).get(request))?)
     }
 
     pub fn delete(&self, id: Uuid) -> Result<(), RequestError> {
-        response::<bool>(self.request(Method::DELETE, Some(id), &[])?.send()).map(|_| ())
+        let request = self.request(rpc::ProjectId {
+            project: id.to_string(),
+        })?;
+        call(self.rpc(false).delete(request)).map(|_| ())
     }
 
     pub(super) fn publish(
@@ -275,11 +381,17 @@ impl ProjectClient {
         id: Uuid,
         request: &PublishRequest<&Project>,
     ) -> Result<ProjectVersionReceipt, RequestError> {
-        response(
-            self.request(Method::POST, Some(id), &["snapshots"])?
-                .json(request)
-                .send(),
-        )
+        let request = self.request(rpc::PublishRequest {
+            project: id.to_string(),
+            operation: request.operation_id.to_string(),
+            operation_digest: request.operation_digest.clone(),
+            base_revision: request.base_revision,
+            document: encode_payload(request.project)?,
+            media: request.media.clone(),
+        })?;
+        call(self.rpc(false).publish(request)).map(|reply| ProjectVersionReceipt {
+            revision: reply.revision,
+        })
     }
 
     pub(super) fn receipt(
@@ -287,15 +399,17 @@ impl ProjectClient {
         id: Uuid,
         operation: Uuid,
     ) -> Result<Option<ProjectVersionReceipt>, RequestError> {
-        let operation = operation.to_string();
-        let reply = self
-            .request(Method::GET, Some(id), &["operations", &operation])?
-            .send()
-            .map_err(RequestError::Transport)?;
-        if reply.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+        let request = self.request(rpc::Operation {
+            project: id.to_string(),
+            operation: operation.to_string(),
+        })?;
+        match call_raw(self.rpc(false).operation_receipt(request)) {
+            Ok(reply) => Ok(Some(ProjectVersionReceipt {
+                revision: reply.revision,
+            })),
+            Err(status) if status.code() == Code::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
         }
-        response(Ok(reply)).map(Some)
     }
 
     pub(super) fn sync(
@@ -303,11 +417,10 @@ impl ProjectClient {
         id: Uuid,
         request: &SyncRequest,
     ) -> Result<SyncResponse, RequestError> {
-        let reply: shrimply_project_protocol::SyncResponse<Value, crate::Presence> = response(
-            self.request(Method::POST, Some(id), &["sync"])?
-                .json(request)
-                .send(),
-        )?;
+        let request = self.request(project_value(id, request)?)?;
+        let reply = call(self.rpc(false).sync(request))?;
+        let reply: shrimply_project_protocol::SyncResponse<Value, crate::Presence> =
+            decode_payload(&reply.msgpack)?;
         Ok(SyncResponse {
             version: reply.version.map(decode_version).transpose()?,
             participants: reply.participants,
@@ -319,89 +432,54 @@ impl ProjectClient {
     }
 
     pub fn register_mesh_node(&self, id: Uuid, node: &MeshHostDevices) -> Result<(), RequestError> {
-        response::<bool>(
-            self.request(Method::PUT, Some(id), &["live", "nodes", &node.host_id])?
-                .json(node)
-                .send(),
-        )
-        .map(|_| ())
+        let request = self.request(project_value(id, node)?)?;
+        call(self.rpc(false).register_node(request)).map(|_| ())
     }
 
     pub fn unregister_mesh_node(&self, id: Uuid, host_id: &str) -> Result<(), RequestError> {
-        response::<bool>(
-            self.request(Method::DELETE, Some(id), &["live", "nodes", host_id])?
-                .send(),
-        )
-        .map(|_| ())
+        let request = self.request(rpc::Node {
+            project: id.to_string(),
+            host: host_id.into(),
+        })?;
+        call(self.rpc(false).unregister_node(request)).map(|_| ())
     }
 
     pub fn announce_live_session(
         &self,
         id: Uuid,
+        publisher: Uuid,
         summary: &LiveSessionSummary,
     ) -> Result<LiveControlState, RequestError> {
-        let item = summary.item_id.to_string();
-        response(
-            self.request(Method::PUT, Some(id), &["live", &item, "announce"])?
-                .json(summary)
-                .send(),
-        )
+        let request = self.request(rpc::LiveAnnouncement {
+            live: Some(live_id(id, summary.item_id, Some(publisher))),
+            msgpack: encode_payload(summary)?,
+        })?;
+        call(self.rpc(false).announce_live(request)).map(Into::into)
     }
 
-    pub fn close_live_session(&self, id: Uuid, item_id: Uuid) -> Result<(), RequestError> {
-        let item = item_id.to_string();
-        response::<bool>(
-            self.request(Method::DELETE, Some(id), &["live", &item])?
-                .send(),
-        )
-        .map(|_| ())
-    }
-
-    pub fn poll_live_control(
+    pub fn close_live_session(
         &self,
         id: Uuid,
         item_id: Uuid,
-        known: LiveControlState,
-    ) -> Result<LiveControlState, RequestError> {
-        let item = item_id.to_string();
-        let streaming = if known.streaming_needed { "1" } else { "0" };
-        let keyframe = known.keyframe_epoch.to_string();
-        let pick = known.pick_screen_epoch.to_string();
-        let streaming_client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| RequestError::Rejected {
-                message: error.to_string(),
-                revision: None,
-            })?;
-        let token = self
-            .session_token()
-            .map_err(|message| RequestError::Rejected {
-                message,
-                revision: None,
-            })?;
-        let mut url = self.api_url();
-        {
-            let mut path = url
-                .path_segments_mut()
-                .expect("project server URL has a path");
-            path.extend(["projects", &id.to_string(), "live", &item, "control"]);
-        }
-        url.query_pairs_mut()
-            .append_pair("streaming", streaming)
-            .append_pair("keyframe", &keyframe)
-            .append_pair("pick", &pick);
-        response(streaming_client.get(url).bearer_auth(token).send())
+        publisher: Uuid,
+    ) -> Result<(), RequestError> {
+        let request = self.request(live_id(id, item_id, Some(publisher)))?;
+        call(self.rpc(false).close_live(request)).map(|_| ())
+    }
+
+    pub fn watch_live_control(
+        &self,
+        id: Uuid,
+        item_id: Uuid,
+        publisher: Uuid,
+    ) -> Result<LiveControlStream, RequestError> {
+        let request = self.request(live_id(id, item_id, Some(publisher)))?;
+        call(self.rpc(false).watch_live_control(request)).map(LiveControlStream)
     }
 
     pub fn request_remote_screen_pick(&self, id: Uuid, item_id: Uuid) -> Result<(), RequestError> {
-        let item = item_id.to_string();
-        response::<bool>(
-            self.request(Method::POST, Some(id), &["live", &item, "pick-screen"])?
-                .send(),
-        )
-        .map(|_| ())
+        let request = self.request(live_id(id, item_id, None))?;
+        call(self.rpc(false).pick_screen(request)).map(|_| ())
     }
 
     pub fn start_coordinated_recording(
@@ -409,11 +487,8 @@ impl ProjectClient {
         id: Uuid,
         state: &LiveRecordingSessionState,
     ) -> Result<LiveRecordingSessionState, RequestError> {
-        response(
-            self.request(Method::POST, Some(id), &["live", "recording", "start"])?
-                .json(state)
-                .send(),
-        )
+        let request = self.request(project_value(id, state)?)?;
+        decode_payload(&call(self.rpc(false).start_recording(request))?.msgpack)
     }
 
     pub fn stop_coordinated_recording(
@@ -421,119 +496,63 @@ impl ProjectClient {
         id: Uuid,
         initiator_host_id: &str,
     ) -> Result<LiveRecordingSessionState, RequestError> {
-        response(
-            self.request(Method::POST, Some(id), &["live", "recording", "stop"])?
-                .json(&initiator_host_id)
-                .send(),
-        )
+        let request = self.request(rpc::Node {
+            project: id.to_string(),
+            host: initiator_host_id.into(),
+        })?;
+        decode_payload(&call(self.rpc(false).stop_recording(request))?.msgpack)
     }
 
-    pub fn open_live_stream(&self, id: Uuid, item_id: Uuid) -> Result<Response, RequestError> {
-        let item = item_id.to_string();
-        let streaming_client = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| RequestError::Rejected {
-                message: error.to_string(),
-                revision: None,
-            })?;
-        let token = self
-            .session_token()
-            .map_err(|message| RequestError::Rejected {
-                message,
-                revision: None,
-            })?;
-        let mut url = self.api_url();
-        {
-            let mut path = url
-                .path_segments_mut()
-                .expect("project server URL has a path");
-            path.extend(["projects", &id.to_string(), "live", &item, "stream"]);
-        }
-        let reply = streaming_client
-            .get(url)
-            .bearer_auth(token)
-            .send()
-            .map_err(RequestError::Transport)?;
-        if !reply.status().is_success() {
-            return Err(RequestError::Rejected {
-                message: format!("live stream failed with {}", reply.status()),
-                revision: None,
-            });
-        }
-        Ok(reply)
-    }
-
-    pub fn publish_live_stream<R: Read + Send + 'static>(
+    pub fn open_live_stream(
         &self,
         id: Uuid,
         item_id: Uuid,
-        reader: R,
+    ) -> Result<LiveMediaStream, RequestError> {
+        let request = self.request(live_id(id, item_id, None))?;
+        call(self.rpc(false).subscribe_live(request)).map(LiveMediaStream)
+    }
+
+    pub fn publish_live_stream(
+        &self,
+        id: Uuid,
+        item_id: Uuid,
+        publisher: Uuid,
+        frames: mpsc::Receiver<LiveWireFrame>,
     ) -> Result<(), RequestError> {
-        let item = item_id.to_string();
-        let streaming_client = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| RequestError::Rejected {
-                message: error.to_string(),
-                revision: None,
-            })?;
-        let token = self
-            .session_token()
-            .map_err(|message| RequestError::Rejected {
-                message,
-                revision: None,
-            })?;
-        let mut url = self.api_url();
-        {
-            let mut path = url
-                .path_segments_mut()
-                .expect("project server URL has a path");
-            path.extend(["projects", &id.to_string(), "live", &item, "publish"]);
-        }
-        response::<bool>(
-            streaming_client
-                .post(url)
-                .bearer_auth(token)
-                .header(header::CONTENT_TYPE, LIVE_STREAM_CONTENT_TYPE)
-                .body(reqwest::blocking::Body::new(reader))
-                .send(),
-        )
-        .map(|_| ())
+        use rpc::live_upload::Packet;
+        let start = rpc::LiveUpload {
+            packet: Some(Packet::Start(live_id(id, item_id, Some(publisher)))),
+        };
+        let frames = stream::unfold(frames, |mut frames| async move {
+            let frame = frames.recv().await?;
+            Some((
+                rpc::LiveUpload {
+                    packet: Some(Packet::Frame(frame.into())),
+                },
+                frames,
+            ))
+        });
+        let request = self.request(stream::iter([start]).chain(frames))?;
+        shrimply_rpc::client_runtime()
+            .map_err(RequestError::Media)?
+            .block_on(self.rpc(false).publish_live(request))
+            .map(|_| ())
+            .map_err(Into::into)
     }
 
     pub fn media_blob(&self, id: Uuid, digest: &str) -> Result<MediaBlob, RequestError> {
-        if !valid_digest(digest) {
-            return Err(invalid_media("invalid media identifier"));
-        }
-        let response = self
-            .request(Method::HEAD, Some(id), &["blobs", digest])?
-            .send()
-            .map_err(RequestError::Transport)?;
-        let etag = format!("\"{digest}\"");
-        if !response.status().is_success()
-            || response
-                .headers()
-                .get(header::ETAG)
-                .map(|value| value.as_bytes())
-                != Some(etag.as_bytes())
-        {
+        let request = self.request(blob_id(id, digest)?)?;
+        let blob = call(self.rpc(true).stat_blob(request))?;
+        if blob.digest != digest {
             return Err(invalid_media(
                 "project server did not identify the requested media revision",
             ));
         }
-        let length = response
-            .headers()
-            .get(header::CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse().ok())
-            .ok_or_else(|| invalid_media("project server did not report the media length"))?;
         Ok(MediaBlob {
-            digest: digest.to_owned(),
-            length,
+            digest: blob.digest,
+            length: blob.length,
         })
     }
-
     pub fn open_media(
         &self,
         id: Uuid,
@@ -570,35 +589,63 @@ impl ProjectClient {
         path: &Path,
         blob: &MediaBlob,
     ) -> Result<(), RequestError> {
-        let mut file = None;
-        let length = blob.length;
-        let segments = ["blobs", &blob.digest];
-        let mut progress: UploadReceipt = response(
-            self.request(Method::GET, Some(id), &["blobs", &blob.digest, "upload"])?
-                .send(),
+        use rpc::blob_upload::Packet;
+
+        let blob_id = blob_id(id, &blob.digest)?;
+        let mut progress = call(
+            self.rpc(true)
+                .upload_progress(self.request(blob_id.clone())?),
         )?;
+        let runtime = shrimply_rpc::client_runtime().map_err(RequestError::Media)?;
+        let mut client = self.rpc(true);
         while !progress.complete {
             let offset = progress.offset;
-            let chunk = blob
+            let length = blob
                 .length
                 .checked_sub(offset)
-                .ok_or_else(|| invalid_media("upload progress exceeds the file length"))?
-                .min(UPLOAD_CHUNK_BYTES as u64) as usize;
-            let file = match &mut file {
-                Some(file) => file,
-                slot @ None => slot.insert(File::open(path).map_err(RequestError::Media)?),
+                .ok_or_else(|| invalid_media("upload progress exceeds the file length"))?;
+            let start = rpc::BlobUpload {
+                packet: Some(Packet::Start(rpc::BlobRange {
+                    blob: Some(blob_id.clone()),
+                    offset,
+                    length,
+                    total: blob.length,
+                })),
             };
-            file.seek(SeekFrom::Start(offset))
-                .map_err(RequestError::Media)?;
-            let mut bytes = vec![0; chunk];
-            file.read_exact(&mut bytes).map_err(RequestError::Media)?;
-            progress = response(
-                self.request(Method::PATCH, Some(id), &segments)?
-                    .header("Upload-Offset", offset)
-                    .header("Upload-Length", length)
-                    .body(bytes)
-                    .send(),
-            )?;
+            let read_error = Arc::new(Mutex::new(None));
+            let source_error = read_error.clone();
+            progress = runtime.block_on(async {
+                let mut file = tokio::fs::File::open(path)
+                    .await
+                    .map_err(RequestError::Media)?;
+                file.seek(SeekFrom::Start(offset))
+                    .await
+                    .map_err(RequestError::Media)?;
+                let chunks = stream::unfold((file, length), move |(mut file, remaining)| {
+                    let source_error = source_error.clone();
+                    async move {
+                        if remaining == 0 {
+                            return None;
+                        }
+                        let count = remaining.min(UPLOAD_CHUNK_BYTES as u64) as usize;
+                        let mut data = vec![0; count];
+                        if let Err(error) = file.read_exact(&mut data).await {
+                            *source_error.lock().expect("media read error") = Some(error);
+                            return None;
+                        }
+                        let chunk = rpc::BlobUpload {
+                            packet: Some(Packet::Chunk(rpc::Chunk { data: data.into() })),
+                        };
+                        Some((chunk, (file, remaining - count as u64)))
+                    }
+                });
+                let request = self.request(stream::iter([start]).chain(chunks))?;
+                let result = client.upload_blob(request).await;
+                if let Some(error) = read_error.lock().expect("media read error").take() {
+                    return Err(RequestError::Media(error));
+                }
+                result.map(Response::into_inner).map_err(Into::into)
+            })?;
             if progress.offset <= offset && !progress.complete {
                 return Err(invalid_media("project server did not advance the upload"));
             }
@@ -611,7 +658,6 @@ impl ProjectClient {
         Ok(())
     }
 
-    /// Fetch one bounded range of the immutable remote media revision.
     pub fn read_range(
         &self,
         id: Uuid,
@@ -622,80 +668,146 @@ impl ProjectClient {
         if length == 0 {
             return Ok(Vec::new());
         }
-        let end = offset
-            .checked_add(length as u64 - 1)
-            .filter(|end| *end < blob.length && length <= UPLOAD_CHUNK_BYTES)
-            .ok_or_else(|| invalid_media("invalid media byte range"))?;
-        let response = self
-            .request(Method::GET, Some(id), &["blobs", &blob.digest])?
-            .header(header::RANGE, format!("bytes={offset}-{end}"))
-            .send()
-            .map_err(RequestError::Transport)?;
-        let content_range = format!("bytes {offset}-{end}/{}", blob.length);
-        let etag = format!("\"{}\"", blob.digest);
-        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
-            || response
-                .headers()
-                .get(header::CONTENT_RANGE)
-                .map(|value| value.as_bytes())
-                != Some(content_range.as_bytes())
-            || response
-                .headers()
-                .get(header::ETAG)
-                .map(|value| value.as_bytes())
-                != Some(etag.as_bytes())
+        if length > UPLOAD_CHUNK_BYTES
+            || offset
+                .checked_add(length as u64)
+                .is_none_or(|end| end > blob.length)
         {
-            return Err(invalid_media(
-                "project server returned a different media range or revision",
-            ));
+            return Err(invalid_media("invalid media byte range"));
         }
-        let mut bytes = Vec::with_capacity(length);
-        response
-            .take(length as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(RequestError::Media)?;
-        if bytes.len() != length {
-            return Err(invalid_media(
-                "project server returned an incomplete media range",
-            ));
-        }
-        Ok(bytes)
+        let request = self.request(rpc::BlobRange {
+            blob: Some(blob_id(id, &blob.digest)?),
+            offset,
+            length: length as u64,
+            total: blob.length,
+        })?;
+        let mut client = self.rpc(true);
+        let runtime = shrimply_rpc::client_runtime().map_err(RequestError::Media)?;
+        runtime.block_on(async {
+            let transfer = async {
+                let mut stream = client.read_blob(request).await?.into_inner();
+                let mut bytes = Vec::with_capacity(length);
+                while let Some(chunk) = stream.message().await? {
+                    if chunk.data.is_empty()
+                        || chunk.data.len() > TRANSFER_CHUNK_BYTES
+                        || chunk.data.len() > length - bytes.len()
+                    {
+                        return Err(invalid_media(
+                            "project server returned an invalid media chunk",
+                        ));
+                    }
+                    bytes.extend_from_slice(&chunk.data);
+                }
+                if bytes.len() != length {
+                    return Err(invalid_media(
+                        "project server returned an incomplete media range",
+                    ));
+                }
+                Ok(bytes)
+            };
+            tokio::time::timeout(REQUEST_TIMEOUT, transfer)
+                .await
+                .map_err(|_| {
+                    RequestError::from(Status::deadline_exceeded("media range timed out"))
+                })?
+        })
     }
+}
 
-    fn request(
-        &self,
-        method: Method,
-        id: Option<Uuid>,
-        action: &[&str],
-    ) -> Result<RequestBuilder, RequestError> {
-        let token = self
-            .session_token()
-            .map_err(|message| RequestError::Rejected {
-                message,
-                revision: None,
-            })?;
-        let mut url = self.api_url();
-        {
-            let mut path = url
-                .path_segments_mut()
-                .expect("project server URL has a path");
-            path.push("projects");
-            if let Some(id) = id {
-                path.push(&id.to_string());
-            }
-            path.extend(action.iter().copied());
-        }
-        Ok(self.client.request(method, url).bearer_auth(token))
-    }
+pub struct LiveControlStream(Streaming<rpc::Control>);
 
-    fn api_url(&self) -> Url {
-        let mut url = self.base.clone();
-        url.path_segments_mut()
-            .expect("project server URL has a path")
-            .pop_if_empty()
-            .push("v1");
-        url
+impl LiveControlStream {
+    pub fn update(&mut self, wait: Duration) -> Result<Option<LiveControlState>, RequestError> {
+        stream_message(&mut self.0, wait).map(|state| state.map(Into::into))
     }
+}
+
+pub struct LiveMediaStream(Streaming<rpc::LiveFrame>);
+
+impl LiveMediaStream {
+    pub fn frame(&mut self, wait: Duration) -> Result<Option<LiveWireFrame>, RequestError> {
+        stream_message(&mut self.0, wait)?
+            .map(|frame| LiveWireFrame::try_from(frame).map_err(invalid_media))
+            .transpose()
+    }
+}
+
+// A timeout lets the worker check cancellation without replacing the open stream.
+fn stream_message<T>(stream: &mut Streaming<T>, wait: Duration) -> Result<Option<T>, RequestError> {
+    let runtime = shrimply_rpc::client_runtime().map_err(RequestError::Media)?;
+    match runtime.block_on(async { tokio::time::timeout(wait, stream.message()).await }) {
+        Err(_) => Ok(None),
+        Ok(Ok(Some(message))) => Ok(Some(message)),
+        Ok(Ok(None)) => Err(Status::unavailable("project server closed the stream").into()),
+        Ok(Err(error)) => Err(error.into()),
+    }
+}
+
+fn call_raw<T>(future: impl Future<Output = Result<Response<T>, Status>>) -> Result<T, Status> {
+    let runtime =
+        shrimply_rpc::client_runtime().map_err(|error| Status::unavailable(error.to_string()))?;
+    runtime.block_on(async {
+        tokio::time::timeout(REQUEST_TIMEOUT, future)
+            .await
+            .map_err(|_| Status::deadline_exceeded("project server request timed out"))?
+            .map(Response::into_inner)
+    })
+}
+
+fn call<T>(future: impl Future<Output = Result<Response<T>, Status>>) -> Result<T, RequestError> {
+    call_raw(future).map_err(Into::into)
+}
+
+fn authorized<T>(message: T, credentials: String) -> Result<Request<T>, RequestError> {
+    let mut authorization: tonic::metadata::MetadataValue<_> = credentials
+        .parse()
+        .map_err(|_| rejected("Invalid project server credentials"))?;
+    authorization.set_sensitive(true);
+    let mut request = Request::new(message);
+    request
+        .metadata_mut()
+        .insert("authorization", authorization);
+    Ok(request)
+}
+
+fn project_value(project: Uuid, value: &impl Serialize) -> Result<rpc::ProjectValue, RequestError> {
+    Ok(rpc::ProjectValue {
+        project: project.to_string(),
+        msgpack: encode_payload(value)?,
+    })
+}
+
+fn live_id(project: Uuid, item: Uuid, publisher: Option<Uuid>) -> rpc::LiveId {
+    rpc::LiveId {
+        project: project.to_string(),
+        item: item.to_string(),
+        publisher: publisher.map(|id| id.to_string()).unwrap_or_default(),
+    }
+}
+
+fn blob_id(project: Uuid, digest: &str) -> Result<rpc::BlobId, RequestError> {
+    if !valid_digest(digest) {
+        return Err(invalid_media("invalid media identifier"));
+    }
+    Ok(rpc::BlobId {
+        project: project.to_string(),
+        digest: digest.into(),
+    })
+}
+
+fn encode_payload(value: &impl Serialize) -> Result<Vec<u8>, RequestError> {
+    encode(value).map_err(|error| RequestError::InvalidProject(error.to_string()))
+}
+
+fn decode_payload<T: DeserializeOwned>(data: &[u8]) -> Result<T, RequestError> {
+    decode(data).map_err(|error| RequestError::InvalidProject(error.to_string()))
+}
+
+fn decode_document(value: rpc::Document) -> Result<ProjectVersion, RequestError> {
+    decode_version(shrimply_project_protocol::ProjectVersion {
+        revision: value.revision,
+        project: Arc::new(decode_payload(&value.document)?),
+    })
 }
 
 fn decode_version(
@@ -722,25 +834,11 @@ fn decode_version(
     })
 }
 
-fn response<T: DeserializeOwned>(
-    response: Result<Response, reqwest::Error>,
-) -> Result<T, RequestError> {
-    let response = response.map_err(RequestError::Transport)?;
-    let status = response.status();
-    if status.is_success() {
-        return response.json().map_err(RequestError::Transport);
+fn rejected(message: impl Into<String>) -> RequestError {
+    RequestError::Rejected {
+        message: message.into(),
+        revision: None,
     }
-    let rejected = response.json::<ErrorResponse>();
-    Err(match rejected {
-        Ok(error) => RequestError::Rejected {
-            message: error.message,
-            revision: error.revision,
-        },
-        Err(_) => RequestError::Rejected {
-            message: format!("project server returned {status}"),
-            revision: None,
-        },
-    })
 }
 
 fn invalid_media(message: &'static str) -> RequestError {

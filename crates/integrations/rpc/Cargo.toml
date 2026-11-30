@@ -1,0 +1,16 @@
+[package]
+name = "shrimply-rpc"
+version.workspace = true
+edition = "2024"
+
+[dependencies]
+prost.workspace = true
+rmp-serde.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+
+[build-dependencies]
+protoc-bin-vendored.workspace = true
+tonic-prost-build.workspace = true

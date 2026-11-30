@@ -1,6 +1,6 @@
+pub mod grpc;
 pub mod live;
 pub use live::{
-    LIVE_FLAG_AUDIO, LIVE_FLAG_KEYFRAME, LIVE_FRAME_HEADER_BYTES, LIVE_STREAM_CONTENT_TYPE,
     LiveControlState, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind, LiveWireFrame,
     MAX_LIVE_FRAME_BYTES, MeshHostDevices,
 };
@@ -16,13 +16,7 @@ use uuid::Uuid;
 
 pub const UPLOAD_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 pub const LEGACY_CHECKPOINT_FIELD: &str = "$shrimp";
-pub const SERVER_PROTOCOL: u32 = 3;
-pub const PROJECT_SERVER_NAME_HEADER: &str = "x-shrimply-project-server";
-
-#[derive(Serialize, Deserialize)]
-pub struct SignIn {
-    pub token: String,
-}
+pub const SERVER_PROTOCOL: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerVersion {
@@ -154,12 +148,6 @@ pub fn blob_digest(path: &Path) -> Option<&str> {
 pub struct UploadReceipt {
     pub offset: u64,
     pub complete: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct ErrorResponse {
-    pub message: String,
-    pub revision: Option<u64>,
 }
 
 pub fn valid_digest(digest: &str) -> bool {

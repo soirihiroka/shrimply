@@ -1,25 +1,22 @@
 //! In-memory SFU live stream relay, active mesh device registry, and coordinated recording hub.
 use std::{
     collections::HashMap,
-    io,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-use http_body_util::{BodyExt, StreamBody};
-use hyper::{
-    Response, StatusCode,
-    body::{Bytes, Frame, Incoming},
-    header,
-};
 use shrimply_project_protocol::{
-    LIVE_FRAME_HEADER_BYTES, LIVE_STREAM_CONTENT_TYPE, LiveControlState, LiveRecordingSessionState,
-    LiveSessionSummary, LiveWireFrame, MeshHostDevices,
+    LiveControlState, LiveRecordingSessionState, LiveSessionSummary, MeshHostDevices,
 };
+use shrimply_project_types::LiveVideoCodec;
+use shrimply_rpc::project::LiveFrame;
 use tokio::sync::{broadcast, watch};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::server::Body;
 use crate::store::Failure;
 
 const NODE_TTL: Duration = Duration::from_secs(6);
@@ -30,8 +27,7 @@ const MAX_GOP_BYTES: usize = 2 * 1024 * 1024;
 const CONTROL_POLL_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct LiveFramePacket {
-    wire_bytes: Bytes,
-    keyframe: bool,
+    frame: LiveFrame,
     seq: u64,
 }
 
@@ -43,19 +39,20 @@ struct GopBuffer {
 
 impl GopBuffer {
     fn push(&mut self, packet: Arc<LiveFramePacket>) {
-        if packet.keyframe {
+        if packet.frame.keyframe {
             self.frames.clear();
             self.bytes = 0;
         }
-        if self.frames.is_empty() && !packet.keyframe {
+        if self.frames.is_empty() && !packet.frame.keyframe {
             return;
         }
         if self.frames.len() >= MAX_GOP_FRAMES
-            || self.bytes.saturating_add(packet.wire_bytes.len()) > MAX_GOP_BYTES
+            || self.bytes.saturating_add(packet.frame.data.len()) > MAX_GOP_BYTES
         {
+            *self = Self::default();
             return;
         }
-        self.bytes += packet.wire_bytes.len();
+        self.bytes += packet.frame.data.len();
         self.frames.push(packet);
     }
 
@@ -64,22 +61,39 @@ impl GopBuffer {
     }
 }
 
-struct LiveChannel {
+#[derive(Default)]
+struct Relay {
+    gop: GopBuffer,
+    generation: u64,
+    has_keyframe: bool,
+    delivery_sequence: u64,
+}
+
+pub(super) struct LiveChannel {
+    pub(super) publisher: Uuid,
     summary: Mutex<LiveSessionSummary>,
     last_seen: Mutex<Instant>,
-    gop: Mutex<GopBuffer>,
+    relay: Mutex<Relay>,
+    closed: CancellationToken,
+    superseded: AtomicBool,
     tx: broadcast::Sender<Arc<LiveFramePacket>>,
     control_tx: watch::Sender<LiveControlState>,
 }
 
 impl LiveChannel {
-    fn new(summary: LiveSessionSummary) -> Self {
+    fn new(publisher: Uuid, summary: LiveSessionSummary) -> Self {
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
-        let (control_tx, _) = watch::channel(LiveControlState::default());
+        let (control_tx, _) = watch::channel(LiveControlState {
+            session: Uuid::new_v4().as_u64_pair().1,
+            ..LiveControlState::default()
+        });
         Self {
+            publisher,
             summary: Mutex::new(summary),
             last_seen: Mutex::new(Instant::now()),
-            gop: Mutex::new(GopBuffer::default()),
+            relay: Mutex::new(Relay::default()),
+            closed: CancellationToken::new(),
+            superseded: AtomicBool::new(false),
             tx,
             control_tx,
         }
@@ -111,30 +125,56 @@ impl LiveChannel {
         });
     }
 
-    fn push_frame(&self, frame: LiveWireFrame, wire_bytes: Bytes) {
+    pub(super) fn begin_publish(&self) -> u64 {
+        let mut relay = self.relay.lock().expect("live relay poisoned");
+        relay.generation += 1;
+        relay.gop = GopBuffer::default();
+        relay.has_keyframe = false;
+        self.request_keyframe();
+        relay.generation
+    }
+
+    pub(super) fn push_frame(&self, generation: u64, frame: LiveFrame) -> bool {
+        let mut relay = self.relay.lock().expect("live relay poisoned");
+        if self.closed.is_cancelled() || relay.generation != generation {
+            return false;
+        }
+        relay.has_keyframe |= frame.keyframe;
+        if !relay.has_keyframe {
+            return true;
+        }
         self.touch();
         if let Ok(mut summary) = self.summary.lock() {
-            if frame.codec.is_some() {
-                summary.codec = frame.codec;
+            if let Some(codec) = u8::try_from(frame.codec)
+                .ok()
+                .and_then(LiveVideoCodec::from_wire_id)
+            {
+                summary.codec = Some(codec);
             }
             if frame.width > 0 && frame.height > 0 {
-                summary.width = u32::from(frame.width);
-                summary.height = u32::from(frame.height);
+                summary.width = frame.width;
+                summary.height = frame.height;
             }
-            if frame.is_audio {
+            if frame.audio {
                 summary.peak_db = Some(frame.peak_db);
             }
         }
+        relay.delivery_sequence += 1;
         let packet = Arc::new(LiveFramePacket {
-            wire_bytes,
-            keyframe: frame.keyframe,
-            seq: frame.seq,
+            frame,
+            seq: relay.delivery_sequence,
         });
-        self.gop
-            .lock()
-            .expect("live GOP buffer poisoned")
-            .push(packet.clone());
+        relay.gop.push(packet.clone());
         let _ = self.tx.send(packet);
+        true
+    }
+
+    pub(super) fn superseded(&self) -> bool {
+        self.superseded.load(Ordering::Acquire)
+    }
+
+    pub(super) async fn closed(&self) {
+        self.closed.cancelled().await;
     }
 }
 
@@ -163,19 +203,30 @@ impl LiveHub {
         let mut inner = self.inner.lock().expect("live hub poisoned");
         inner.nodes.remove(&(project, host_id.to_owned()));
         inner.channels.retain(|(proj, _), channel| {
-            *proj != project
+            let keep = *proj != project
                 || channel
                     .summary
                     .lock()
                     .ok()
-                    .is_none_or(|s| s.host_id != host_id)
+                    .is_none_or(|s| s.host_id != host_id);
+            if !keep {
+                channel.closed.cancel();
+            }
+            keep
         });
     }
 
     pub(super) fn remove_project(&self, project: Uuid) {
         let mut inner = self.inner.lock().expect("live hub poisoned");
         inner.nodes.retain(|(proj, _), _| *proj != project);
-        inner.channels.retain(|(proj, _), _| *proj != project);
+        inner.channels.retain(|(proj, _), channel| {
+            if *proj == project {
+                channel.closed.cancel();
+                false
+            } else {
+                true
+            }
+        });
         inner.recordings.remove(&project);
     }
 
@@ -198,7 +249,12 @@ impl LiveHub {
                 .lock()
                 .map(|t| now.duration_since(*t))
                 .unwrap_or(CHANNEL_TTL);
-            age <= CHANNEL_TTL
+            if age > CHANNEL_TTL {
+                channel.closed.cancel();
+                false
+            } else {
+                true
+            }
         });
 
         let mut nodes: Vec<MeshHostDevices> = inner
@@ -221,14 +277,23 @@ impl LiveHub {
         (nodes, sessions, recording)
     }
 
-    pub(super) fn announce(&self, project: Uuid, summary: LiveSessionSummary) -> LiveControlState {
+    pub(super) fn announce(
+        &self,
+        project: Uuid,
+        publisher: Uuid,
+        summary: LiveSessionSummary,
+    ) -> LiveControlState {
         let mut inner = self.inner.lock().expect("live hub poisoned");
         let key = (project, summary.item_id);
         let channel = inner
             .channels
             .entry(key)
-            .or_insert_with(|| Arc::new(LiveChannel::new(summary.clone())))
-            .clone();
+            .or_insert_with(|| Arc::new(LiveChannel::new(publisher, summary.clone())));
+        if channel.publisher != publisher {
+            channel.superseded.store(true, Ordering::Release);
+            channel.closed.cancel();
+            *channel = Arc::new(LiveChannel::new(publisher, summary.clone()));
+        }
         if let Ok(mut current) = channel.summary.lock() {
             let subscribers = current.subscriber_count;
             *current = summary;
@@ -239,9 +304,14 @@ impl LiveHub {
         *channel.control_tx.borrow()
     }
 
-    pub(super) fn close_channel(&self, project: Uuid, item_id: Uuid) {
+    pub(super) fn close_channel(&self, project: Uuid, item_id: Uuid, publisher: Uuid) {
         let mut inner = self.inner.lock().expect("live hub poisoned");
-        inner.channels.remove(&(project, item_id));
+        if let std::collections::hash_map::Entry::Occupied(channel) =
+            inner.channels.entry((project, item_id))
+            && channel.get().publisher == publisher
+        {
+            channel.remove().closed.cancel();
+        }
     }
 
     pub(super) fn request_screen_pick(&self, project: Uuid, item_id: Uuid) {
@@ -288,141 +358,103 @@ impl LiveHub {
         state
     }
 
-    fn channel(&self, project: Uuid, item_id: Uuid) -> Option<Arc<LiveChannel>> {
+    pub(super) fn channel(
+        &self,
+        project: Uuid,
+        item_id: Uuid,
+    ) -> Result<Arc<LiveChannel>, Failure> {
         self.inner
             .lock()
             .expect("live hub poisoned")
             .channels
             .get(&(project, item_id))
             .cloned()
+            .ok_or(Failure::Missing)
     }
+}
 
-    pub(super) async fn wait_control(
-        &self,
-        project: Uuid,
-        item_id: Uuid,
-        known: LiveControlState,
-    ) -> Result<LiveControlState, Failure> {
-        let channel = self.channel(project, item_id).ok_or(Failure::Missing)?;
-        channel.touch();
-        let mut rx = channel.control_tx.subscribe();
-        let current = *rx.borrow_and_update();
-        if current != known {
-            return Ok(current);
-        }
-        let _ = tokio::time::timeout(CONTROL_POLL_TIMEOUT, rx.changed()).await;
-        channel.touch();
-        Ok(*rx.borrow())
-    }
-
-    pub(super) async fn ingest_publish(
-        &self,
-        project: Uuid,
-        item_id: Uuid,
-        mut body: Incoming,
-    ) -> Result<(), Failure> {
-        let channel = self.channel(project, item_id).ok_or(Failure::Missing)?;
-        let mut buffer = Vec::<u8>::new();
-        while let Some(chunk) = body.frame().await {
-            let chunk = chunk.map_err(|error| Failure::BadRequest(error.to_string()))?;
-            let Ok(data) = chunk.into_data() else {
-                continue;
-            };
-            buffer.extend_from_slice(&data);
-            loop {
-                if buffer.len() < LIVE_FRAME_HEADER_BYTES {
-                    break;
+impl LiveChannel {
+    pub(super) fn controls(self: Arc<Self>) -> impl futures_util::Stream<Item = LiveControlState> {
+        let rx = self.control_tx.subscribe();
+        futures_util::stream::unfold((self, rx, true), |(channel, mut rx, initial)| async move {
+            if !initial {
+                loop {
+                    tokio::select! {
+                        _ = channel.closed() => return None,
+                        changed = rx.changed() => {
+                            changed.ok()?;
+                            break;
+                        }
+                        _ = tokio::time::sleep(CONTROL_POLL_TIMEOUT) => channel.touch(),
+                    }
                 }
-                let header: [u8; LIVE_FRAME_HEADER_BYTES] =
-                    buffer[..LIVE_FRAME_HEADER_BYTES].try_into().unwrap();
-                let (payload_len, frame) = LiveWireFrame::decode_header(&header)
-                    .map_err(|error| Failure::BadRequest(error.to_string()))?;
-                let total = LIVE_FRAME_HEADER_BYTES + payload_len;
-                if buffer.len() < total {
-                    break;
-                }
-                let wire_bytes = Bytes::copy_from_slice(&buffer[..total]);
-                buffer.drain(..total);
-                channel.push_frame(frame, wire_bytes);
             }
-        }
-        Ok(())
+            channel.touch();
+            let state = *rx.borrow_and_update();
+            Some((state, (channel, rx, false)))
+        })
     }
 
-    pub(super) fn subscribe_stream(
-        &self,
-        project: Uuid,
-        item_id: Uuid,
-    ) -> Result<Response<Body>, Failure> {
-        let channel = self.channel(project, item_id).ok_or(Failure::Missing)?;
-        let rx = channel.tx.subscribe();
-        let gop = channel
-            .gop
-            .lock()
-            .expect("live GOP buffer poisoned")
-            .snapshot();
-        let last_gop_seq = gop.last().map(|p| p.seq);
-        channel.refresh_subscribers();
-        if gop.is_empty() {
-            channel.request_keyframe();
+    pub(super) fn subscribe(self: Arc<Self>) -> impl futures_util::Stream<Item = LiveFrame> {
+        // Take the snapshot and attach to the relay atomically.
+        let relay = self.relay.lock().expect("live relay poisoned");
+        let rx = self.tx.subscribe();
+        let gop = relay.gop.snapshot();
+        drop(relay);
+        let last_seq = gop.last().map(|packet| packet.seq);
+        let await_keyframe = gop.is_empty();
+        self.refresh_subscribers();
+        if await_keyframe {
+            self.request_keyframe();
         }
-
-        struct SubscriberGuard {
-            channel: Arc<LiveChannel>,
+        struct Subscription {
+            // The receiver must drop before the guard updates the subscriber count.
+            rx: broadcast::Receiver<Arc<LiveFramePacket>>,
+            guard: SubscriberGuard,
         }
+        struct SubscriberGuard(Arc<LiveChannel>);
         impl Drop for SubscriberGuard {
             fn drop(&mut self) {
-                self.channel.refresh_subscribers();
+                self.0.refresh_subscribers();
             }
         }
-        let guard = SubscriberGuard {
-            channel: channel.clone(),
+        let subscription = Subscription {
+            rx,
+            guard: SubscriberGuard(self),
         };
-
-        let stream = futures_util::stream::unfold(
-            (gop.into_iter(), rx, last_gop_seq, false, guard),
-            |(mut gop_iter, mut rx, mut last_seq, mut await_keyframe, guard)| async move {
-                if let Some(packet) = gop_iter.next() {
-                    return Some((
-                        Ok::<Frame<Bytes>, io::Error>(Frame::data(packet.wire_bytes.clone())),
-                        (gop_iter, rx, last_seq, await_keyframe, guard),
-                    ));
+        futures_util::stream::unfold(
+            (gop.into_iter(), subscription, last_seq, await_keyframe),
+            |(mut gop, mut sub, mut seen, mut wait)| async move {
+                if sub.guard.0.closed.is_cancelled() {
+                    return None;
+                }
+                if let Some(packet) = gop.next() {
+                    return Some((packet.frame.clone(), (gop, sub, seen, wait)));
                 }
                 loop {
-                    match rx.recv().await {
+                    let result = tokio::select! {
+                        _ = sub.guard.0.closed() => return None,
+                        result = sub.rx.recv() => result,
+                    };
+                    match result {
                         Ok(packet) => {
-                            if last_seq.is_some_and(|seen| packet.seq <= seen) {
+                            if seen.is_some_and(|sequence| packet.seq <= sequence)
+                                || (wait && !packet.frame.keyframe)
+                            {
                                 continue;
                             }
-                            if await_keyframe {
-                                if !packet.keyframe {
-                                    continue;
-                                }
-                                await_keyframe = false;
-                            }
-                            last_seq = Some(packet.seq);
-                            return Some((
-                                Ok(Frame::data(packet.wire_bytes.clone())),
-                                (gop_iter, rx, last_seq, await_keyframe, guard),
-                            ));
+                            seen = Some(packet.seq);
+                            wait = false;
+                            return Some((packet.frame.clone(), (gop, sub, seen, wait)));
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => {
-                            await_keyframe = true;
-                            guard.channel.request_keyframe();
+                            wait = true;
+                            sub.guard.0.request_keyframe();
                         }
                         Err(broadcast::error::RecvError::Closed) => return None,
                     }
                 }
             },
-        );
-
-        let body: Body = StreamBody::new(stream).boxed_unsync();
-        Ok(Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, LIVE_STREAM_CONTENT_TYPE)
-            .header(header::CACHE_CONTROL, "no-store")
-            .header("X-Accel-Buffering", "no")
-            .body(body)
-            .expect("static live stream response headers"))
+        )
     }
 }

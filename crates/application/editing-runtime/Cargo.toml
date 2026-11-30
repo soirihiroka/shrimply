@@ -9,11 +9,11 @@ async-channel.workspace = true
 base64.workspace = true
 ffmpeg-next.workspace = true
 glib.workspace = true
-libc.workspace = true
 serde_json.workspace = true
 skia-safe.workspace = true
 shrimply-editing-api = { workspace = true, features = ["local"] }
 shrimply-local-ipc.workspace = true
+shrimply-rpc.workspace = true
 shrimply-audio-engine.workspace = true
 shrimply-blender-core.workspace = true
 shrimply-asset.workspace = true
@@ -34,6 +34,9 @@ shrimply-tts.workspace = true
 shrimply-visual-modifiers.workspace = true
 tempfile.workspace = true
 tracing.workspace = true
+tokio = { workspace = true, features = ["time", "sync"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tonic.workspace = true
 uuid.workspace = true
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]

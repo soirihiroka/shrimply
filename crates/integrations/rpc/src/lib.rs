@@ -1,0 +1,42 @@
+use std::{io, sync::OnceLock};
+
+use serde::{Serialize, de::DeserializeOwned};
+
+pub mod project {
+    tonic::include_proto!("shrimply.project.v4");
+}
+
+pub mod editing {
+    pub const MAX_COMMAND_BYTES: usize = 16 * 1024 * 1024;
+    pub const MAX_REPLY_BYTES: usize = u32::MAX as usize;
+
+    tonic::include_proto!("shrimply.editing.v2");
+}
+
+pub fn encode(value: &impl Serialize) -> Result<Vec<u8>, rmp_serde::encode::Error> {
+    let mut data = Vec::new();
+    value.serialize(
+        &mut rmp_serde::Serializer::new(&mut data)
+            .with_struct_map()
+            .with_human_readable(),
+    )?;
+    Ok(data)
+}
+
+pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, rmp_serde::decode::Error> {
+    T::deserialize(&mut rmp_serde::Deserializer::from_read_ref(bytes).with_human_readable())
+}
+
+pub fn client_runtime() -> io::Result<&'static tokio::runtime::Runtime> {
+    static RUNTIME: OnceLock<io::Result<tokio::runtime::Runtime>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("shrimply-rpc")
+                .enable_all()
+                .build()
+        })
+        .as_ref()
+        .map_err(|error| io::Error::new(error.kind(), error.to_string()))
+}

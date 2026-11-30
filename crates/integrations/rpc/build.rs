@@ -1,0 +1,21 @@
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = tonic_prost_build::Config::new();
+    let protoc = match std::env::var_os("PROTOC") {
+        Some(path) => path.into(),
+        None => protoc_bin_vendored::protoc_bin_path()?,
+    };
+    println!("cargo:rerun-if-env-changed=PROTOC");
+    println!("cargo:rerun-if-changed=proto/project.proto");
+    println!("cargo:rerun-if-changed=proto/editing.proto");
+    config.protoc_executable(protoc);
+    config.bytes([
+        ".shrimply.project.v4.Chunk.data",
+        ".shrimply.project.v4.LiveFrame.data",
+    ]);
+    tonic_prost_build::configure().compile_with_config(
+        config,
+        &["proto/project.proto", "proto/editing.proto"],
+        &["proto"],
+    )?;
+    Ok(())
+}

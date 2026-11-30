@@ -193,13 +193,6 @@ pub struct SessionState {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BridgeRequest {
-    pub project_path: String,
-    pub command: BridgeCommand,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "command", content = "payload")]
 pub enum BridgeCommand {
     Handshake,
@@ -210,15 +203,6 @@ pub enum BridgeCommand {
     Execute(ApiCall),
     ApplyChanges(ApplyChanges),
     SessionUpdates(Box<SessionUpdates>),
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct BridgeResponse {
-    pub project_path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -275,7 +259,7 @@ pub struct GetEditorStateRequest {}
 #[serde(deny_unknown_fields)]
 pub struct GetVersionRequest {}
 
-pub const EDITING_PROTOCOL: u32 = 1;
+pub const EDITING_PROTOCOL: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BuildVersion {
