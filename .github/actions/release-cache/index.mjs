@@ -250,7 +250,7 @@ async function main() {
   }
   const saving = phase === 'save' || mode === 'save';
   const reportRestore = (restored) => {
-    appendFileSync(env.GITHUB_OUTPUT, `cache-hit=${restored === key}\ncache-restored=${Boolean(restored)}\ncache-primary-key=${key}\n`);
+    appendFileSync(env.GITHUB_OUTPUT, `cache-hit=${restored === key}\ncache-primary-key=${key}\n`);
   };
   if (env.GITHUB_EVENT_NAME?.startsWith('pull_request')) {
     if (!saving) reportRestore(false);

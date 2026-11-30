@@ -23,8 +23,6 @@ inputs:
 outputs:
   cache-hit:
     description: True only after restoring an exact key.
-  cache-restored:
-    description: True after restoring an exact or compatible snapshot.
   cache-primary-key:
     description: Effective key for a subsequent explicit save.
 runs:
