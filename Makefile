@@ -3,6 +3,7 @@
 HOST_OS := $(if $(filter Windows_NT,$(OS)),Windows_NT,$(shell uname -s))
 CARGO ?= cargo
 CARGO_TARGET_DIR ?= target
+CARGO_BUILD_FLAGS ?=
 CUDA_HOME ?= $(if $(filter Windows_NT,$(HOST_OS)),$(CUDA_PATH),/usr/local/cuda)
 CUDA_TOOLKIT_PATH ?= $(CUDA_HOME)
 CUDA_TARGET ?= sm_86
@@ -119,6 +120,7 @@ MIME_ICONDIR ?= $(DATADIR)/icons/hicolor/scalable/mimetypes
 PROJECT_MIME := assets/dev.shrimply.Shrimply-mime.xml
 PROJECT_ICON := assets/icons/dev.shrimply.Shrimply-project.svg
 DESKTOP_FILE := assets/dev.shrimply.Shrimply.desktop
+DESKTOP_COMMAND ?= "$(BINDIR)/$(BIN_NAME)"
 APP_ICON := assets/icons/dev.shrimply.Shrimply.svg
 APPKIT_ICON_SOURCE := packaging/macos/Shrimply.icon
 APPKIT_ICON_DIR := $(CARGO_TARGET_DIR)/macos-icon
@@ -281,7 +283,7 @@ docs-check:
 
 ifeq ($(HOST_OS),Linux)
 build release: native-deps cuda-target-check
-	$(if $(filter release,$@),$(BUILD_ENV),$(DEV_BUILD_ENV)) $(CARGO) build $(if $(filter release,$@),--release) -p $(LAUNCHER_PACKAGE) --bins
+	$(if $(filter release,$@),$(BUILD_ENV),$(DEV_BUILD_ENV)) $(CARGO) build $(CARGO_BUILD_FLAGS) $(if $(filter release,$@),--release) -p $(LAUNCHER_PACKAGE) --bins
 
 check: fmt-check lint ebi-check project-server-check compute-server-check manim-python-check docs-check
 else ifeq ($(HOST_OS),Darwin)
@@ -397,6 +399,10 @@ deps-fedora:
 	$(DNF) install $(FEDORA_PACKAGES)
 
 ifeq ($(HOST_OS),Linux)
+.PHONY: flatpak-fetch
+flatpak-fetch:
+	$(CARGO) fetch --locked --target "$$(rustc -vV | sed -n 's/^host: //p')"
+
 install: release
 	sh packaging/linux/install-manim-worker.sh "$(DESTDIR)$(PREFIX)"
 	$(INSTALL) -Dm644 $(APP_ICON) "$(DESTDIR)$(ICONDIR)/dev.shrimply.Shrimply.svg"
@@ -413,7 +419,7 @@ endif
 	$(INSTALL) -Dm644 vendor/rubberband/COPYING "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/Rubber-Band.txt"
 	$(INSTALL) -Dm644 crates/math/color/src/css/LICENSE "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/GTK-Pango-Color.txt"
 	$(INSTALL) -Dm644 crates/math/color/src/css/NOTICE "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/GTK-Pango-Color-NOTICE.txt"
-	sed -e 's|^Exec=.*|Exec="$(BINDIR)/$(BIN_NAME)" %f|' -e 's|^TryExec=.*|TryExec=$(BINDIR)/$(BIN_NAME)|' $(DESKTOP_FILE) | $(INSTALL) -Dm644 /dev/stdin "$(DESTDIR)$(APPLICATIONSDIR)/dev.shrimply.Shrimply.desktop"
+	sed -e 's|^Exec=.*|Exec=$(DESKTOP_COMMAND) %f|' -e 's|^TryExec=.*|TryExec=$(subst ",,$(DESKTOP_COMMAND))|' $(DESKTOP_FILE) | $(INSTALL) -Dm644 /dev/stdin "$(DESTDIR)$(APPLICATIONSDIR)/dev.shrimply.Shrimply.desktop"
 	@if test -z "$(DESTDIR)"; then \
 		update-mime-database "$(MIMEDIR)"; \
 		command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$(DATADIR)/icons/hicolor" >/dev/null || true; \

@@ -164,6 +164,9 @@ modules:
         CARGO_HOME: /run/ccache/cargo-home
         CARGO_TARGET_DIR: /run/ccache/cargo-target
         CARGO_UNSTABLE_CHECKSUM_FRESHNESS: "true"
+        CARGO_INCREMENTAL: "0"
+        CARGO_NET_OFFLINE: '@SHRIMPLY_CARGO_OFFLINE@'
+        CARGO_TERM_VERBOSE: '@SHRIMPLY_CARGO_VERBOSE@'
         SHRIMPLY_BUILD_GIT_HASH: '@SHRIMPLY_GIT_HASH@'
         SHRIMPLY_BUILD_SOURCE_TIME: '@SHRIMPLY_SOURCE_TIME@'
         SHRIMPLY_FFMPEG_PREFIX: /app
@@ -180,16 +183,7 @@ modules:
         LIBCLANG_PATH: /run/host/usr/lib/llvm-18/lib
         LIBRARY_PATH: /run/host/usr/local/cuda-12.9/lib64/stubs
     build-commands:
-      - |
-        set -e
-        if test -x /run/ccache/sccache; then
-          export RUSTC_WRAPPER=/run/ccache/sccache CARGO_INCREMENTAL=0
-          export SCCACHE_DIR=/run/ccache/rust-cache SCCACHE_CACHE_SIZE=512M
-        fi
-        make install PREFIX=/app
-        if test -x /run/ccache/sccache; then
-          /run/ccache/sccache --show-stats
-        fi
+      - make install PREFIX=/app CARGO_BUILD_FLAGS=--locked DESKTOP_COMMAND=shrimply
       # Compile Python extensions against the SDK, never on the user's machine.
       - >-
         UV_PROJECT_ENVIRONMENT=/app/share/shrimply/crates/media/visual/manim/manim-bridge/python/.venv

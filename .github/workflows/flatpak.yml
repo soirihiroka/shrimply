@@ -6,7 +6,6 @@ on:
       - main
     paths:
       - ".github/workflows/flatpak.yml"
-      - ".github/actions/cache-cargo/**"
       - ".github/actions/setup-flatpak/**"
       - ".github/scripts/**"
       - "packaging/flatpak/**"
@@ -26,6 +25,15 @@ on:
       - "!**/*.rst"
       - "!**/docs/**"
   workflow_dispatch:
+    inputs:
+      cache-verification:
+        description: Build and seed caches, or require a fully warm build.
+        type: choice
+        options:
+          - 'off'
+          - seed
+          - require
+        default: 'off'
 
 permissions:
   contents: read
@@ -44,12 +52,11 @@ env:
 jobs:
   build:
     concurrency:
-      group: flatpak-build-${{ github.ref }}
+      group: flatpak-build-cache
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-24.04
     permissions:
-      actions: write
-      contents: read
+      contents: write
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       commit: ${{ steps.release.outputs.commit }}
@@ -62,51 +69,53 @@ jobs:
 
       - uses: ./.github/actions/setup-flatpak
         id: setup
+        with:
+          require-cache: ${{ inputs.cache-verification == 'require' }}
 
       - name: Build Flatpak
         run: |
-          mkdir -p \
-            "${FLATPAK_BUILD_DIR}" \
-            "${FLATPAK_REPO_DIR}" \
-            "${FLATPAK_STATE_DIR}" \
-            "$(dirname "${FLATPAK_BUNDLE}")"
+          mkdir -p "$FLATPAK_REPO_DIR" "$(dirname "$FLATPAK_BUNDLE")"
           git config --global --add safe.directory '*'
-          flatpak-builder \
-            --user \
-            --ccache \
-            --disable-rofiles-fuse \
-            --force-clean \
-            --state-dir="${FLATPAK_STATE_DIR}" \
-            --repo="${FLATPAK_REPO_DIR}" \
-            --install-deps-from=flathub \
-            "${FLATPAK_BUILD_DIR}" \
-            "${{ steps.setup.outputs.manifest }}"
+          bash packaging/flatpak/ci-build.sh --repo="$FLATPAK_REPO_DIR" 2>&1 | tee "$RUNNER_TEMP/flatpak-build.log"
           df -h /
 
-      - name: Save Flatpak application cache
-        id: save-application-cache
-        if: ${{ github.ref == 'refs/heads/main' && !cancelled() && steps.setup.outcome == 'success' && steps.setup.outputs.application-hit != 'true' }}
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ env.FLATPAK_STATE_DIR }}/ccache/cargo-target
-          key: ${{ steps.setup.outputs.application-key }}
+      - name: Verify exported launcher
+        run: |
+          desktop=share/applications/dev.shrimply.Shrimply.desktop
+          test -x "$FLATPAK_BUILD_DIR/files/bin/shrimply"
+          grep -Fx 'Exec=shrimply %f' "$FLATPAK_BUILD_DIR/files/$desktop"
+          grep -Eq '^Exec=.*flatpak run .*dev[.]shrimply[.]Shrimply' "$FLATPAK_BUILD_DIR/export/$desktop"
+          if grep -Fq 'Binary not found for Exec line' "$RUNNER_TEMP/flatpak-build.log"; then
+            exit 1
+          fi
+          flatpak build "$FLATPAK_BUILD_DIR" /app/bin/shrimply --version
 
-      - name: Prune old Flatpak application caches
-        if: steps.save-application-cache.outcome == 'success'
+      - name: Verify warm Flatpak build
+        if: inputs.cache-verification == 'require'
+        run: |
+          log="$RUNNER_TEMP/flatpak-build.log"
+          fresh=$(grep -Ec '^[[:space:]]*Fresh ' "$log" || true)
+          echo "Cargo reused $fresh compiled units"
+          test "$fresh" -ge 50
+          if grep -E 'Downloading crates|Updating crates.io index|Building module ' "$log" | grep -v 'Building module shrimply-gtk'; then
+            exit 1
+          fi
+
+      - name: Save compiled application in the draft release
+        if: steps.setup.outputs.target-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          CACHE_KEY: ${{ steps.setup.outputs.application-key }}
-        run: |
-          bash .github/scripts/prune-application-caches.sh "${CACHE_KEY}" \
-            "flatpak-application-v2-ubuntu-24.04-${{ runner.arch }}-" \
-            "flatpak-application-ubuntu-24.04-${{ runner.arch }}-"
+          TARGET_KEY: ${{ steps.setup.outputs.target-key }}
+        run: bash packaging/flatpak/release-cache.sh save target "$TARGET_KEY"
 
       - name: Prepare signed repository and bundle
+        if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
         env:
           FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
         run: bash packaging/flatpak/prepare-repository.sh
 
       - name: Prepare release identity
+        if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
         id: release
         run: |
           commit="$(ostree --repo="${FLATPAK_REPO_DIR}" rev-parse app/dev.shrimply.Shrimply/x86_64/master)"
@@ -116,6 +125,7 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
 
       - name: Verify Flatpak bundle
+        if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
         run: |
           verify_repo="${RUNNER_TEMP}/flatpak-verify"
           ostree init --repo="${verify_repo}" --mode=archive-z2
@@ -123,6 +133,7 @@ jobs:
           test "$(ostree --repo="${verify_repo}" rev-parse app/dev.shrimply.Shrimply/x86_64/master)" = "${{ steps.release.outputs.commit }}"
 
       - name: Upload release assets
+        if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.release.outputs.tag }}
@@ -131,6 +142,7 @@ jobs:
           retention-days: 7
 
       - name: Upload Pages repository
+        if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
         uses: actions/upload-pages-artifact@v4
         with:
           name: pages-${{ steps.release.outputs.tag }}
@@ -138,7 +150,7 @@ jobs:
           retention-days: 7
 
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.tag != ''
     needs: build
     concurrency:
       group: flatpak-prerelease-${{ github.ref }}

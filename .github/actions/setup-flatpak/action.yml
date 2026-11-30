@@ -1,15 +1,16 @@
 name: Set up Flatpak build
 description: Prepare the GNOME SDK, build tools, sources, and dependency caches.
+inputs:
+  require-cache:
+    description: Require exact release cache hits and log Cargo artifact reuse.
+    default: 'false'
 outputs:
-  manifest:
-    description: Path to the generated Flatpak manifest.
-    value: ${{ steps.source.outputs.manifest }}
-  application-key:
-    description: Cache key for the application build.
-    value: ${{ steps.application-cache.outputs.cache-primary-key }}
-  application-hit:
-    description: Whether the exact application cache was restored.
-    value: ${{ steps.application-cache.outputs.cache-hit }}
+  target-key:
+    description: Key for saving the successful Flatpak Cargo target.
+    value: ${{ steps.cache-keys.outputs.target }}
+  target-hit:
+    description: Whether the exact build target was restored.
+    value: ${{ steps.target.outputs.exact }}
 runs:
   using: composite
   steps:
@@ -51,6 +52,7 @@ runs:
           librsvg2-common
           make
           pkg-config
+          zstd
         )
         "${install_host_dependencies[@]}" || "${install_host_dependencies[@]}"
 
@@ -127,93 +129,116 @@ runs:
           "org.gnome.Sdk//${GNOME_RUNTIME_VERSION}" \
           org.freedesktop.Sdk.Extension.llvm22//26.08
 
-    # Both builds must use the same manifest path: --state-dir keys the cache by it.
-    - name: Create Flatpak source archive
-      id: source
+    - name: Resolve Flatpak cache keys
+      id: cache-keys
       shell: bash
-      run: |
-        source_archive="${RUNNER_TEMP}/shrimply-source.tar"
-        bash packaging/flatpak/source-archive.sh "${source_archive}"
-        source_hash="$(sha256sum "${source_archive}" | cut -d ' ' -f 1)"
-        hashed_archive="${RUNNER_TEMP}/shrimply-source-${source_hash}.tar"
-        mv "${source_archive}" "${hashed_archive}"
-
-        manifest="${RUNNER_TEMP}/dev.shrimply.Shrimply.yml"
-        bash packaging/flatpak/prepare-manifest.sh "${manifest}" "${hashed_archive}" "${GITHUB_SHA}"
-        echo "manifest=${manifest}" >> "${GITHUB_OUTPUT}"
-
-    - name: Resolve dependency cache key
-      id: dependency-cache-key
-      shell: bash
-      run: |
-        {
-          sed '/^  - name: shrimply-gtk$/,$d' dev.shrimply.Shrimply.yml
-          git rev-parse :external/ffmpeg
-          printf '%s\n' "${{ hashFiles('packaging/flatpak/*.patch') }}"
-        } \
-          | sha256sum \
-          | cut -d ' ' -f 1 \
-          | sed 's/^/hash=/' >> "${GITHUB_OUTPUT}"
-
-    - name: Restore Flatpak dependency cache
-      id: dependency-cache
-      uses: actions/cache/restore@v6
-      with:
-        path: ${{ env.FLATPAK_STATE_DIR }}
-        key: flatpak-dependencies-v2-ubuntu-24.04-${{ runner.arch }}-cuda-${{ env.CUDA_VERSION }}-${{ steps.dependency-cache-key.outputs.hash }}
-        restore-keys: |
-          flatpak-dependencies-v2-ubuntu-24.04-${{ runner.arch }}-cuda-${{ env.CUDA_VERSION }}-
-
-    - name: Prepare Flatpak dependencies
-      if: steps.dependency-cache.outputs.cache-hit != 'true'
-      shell: bash
-      run: |
-        mkdir -p "${FLATPAK_BUILD_DIR}" "${FLATPAK_STATE_DIR}"
-        flatpak-builder \
-          --user \
-          --ccache \
-          --disable-rofiles-fuse \
-          --force-clean \
-          --state-dir="${FLATPAK_STATE_DIR}" \
-          --install-deps-from=flathub \
-          --stop-at=shrimply-gtk \
-          "${FLATPAK_BUILD_DIR}" \
-          "${{ steps.source.outputs.manifest }}"
-
-    - name: Save Flatpak dependency cache
-      if: steps.dependency-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
-      with:
-        path: ${{ env.FLATPAK_STATE_DIR }}
-        key: ${{ steps.dependency-cache.outputs.cache-primary-key }}
-
-    - name: Resolve application cache key
-      id: application-cache-key
-      shell: bash
+      env:
+        NATIVE_INPUTS: ${{ hashFiles('packaging/flatpak/*.patch', 'packaging/flatpak/nvcc-g++') }}
+        RUST_INPUTS: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}
+        CARGO_LOCK: ${{ hashFiles('Cargo.lock') }}
       run: |
         sdk="$(flatpak info --user --show-commit "org.gnome.Sdk//${GNOME_RUNTIME_VERSION}")"
         sdk_llvm="$(flatpak info --user --show-commit org.freedesktop.Sdk.Extension.llvm22//26.08)"
         host_cxx="$(/usr/bin/g++ --version)"
         host_packages="$(dpkg-query -W "cuda-*-${CUDA_VERSION//./-}" 'libclang*18*' \
           clang-18 libllvm18 libc6-dev linux-libc-dev | LC_ALL=C sort)"
-        native_hash="$(printf '%s\n' "${sdk}" "${sdk_llvm}" "${host_cxx}" "${host_packages}" "${{ steps.dependency-cache-key.outputs.hash }}" \
-          | sha256sum | cut -d ' ' -f 1)"
-        echo "prefix=flatpak-application-v2-ubuntu-24.04-${{ runner.arch }}-cuda-${CUDA_VERSION}-${{ hashFiles('rust-toolchain.toml') }}-${native_hash}" >> "${GITHUB_OUTPUT}"
+        native=$(
+          {
+            sed '/^  - name: shrimply-gtk$/,$d' dev.shrimply.Shrimply.yml
+            git rev-parse :external/ffmpeg
+            printf '%s\n' "$NATIVE_INPUTS" "$sdk" "$sdk_llvm" "$host_cxx" "$host_packages"
+          } | sha256sum | cut -d ' ' -f 1
+        )
+        {
+          echo "native=$native"
+          echo "target-prefix=$native-$RUST_INPUTS-"
+          echo "target=$native-$RUST_INPUTS-$GITHUB_SHA"
+          echo "sources=$CARGO_LOCK"
+        } >> "$GITHUB_OUTPUT"
 
-    - name: Restore Flatpak application cache
-      id: application-cache
-      uses: actions/cache/restore@v6
+    - name: Restore Flatpak release caches
+      id: native
+      shell: bash
       env:
-        BUILD_INPUTS: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'vendor/**/Cargo.toml', 'external/**/Cargo.toml', '.cargo/config.toml', 'Makefile', 'dev.shrimply.Shrimply.yml', 'packaging/flatpak/nvcc-g++', '.github/actions/setup-flatpak/action.yml') }}
-      with:
-        path: ${{ env.FLATPAK_STATE_DIR }}/ccache/cargo-target
-        key: ${{ steps.application-cache-key.outputs.prefix }}-${{ env.BUILD_INPUTS }}-${{ github.sha }}
-        restore-keys: |
-          ${{ steps.application-cache-key.outputs.prefix }}-${{ env.BUILD_INPUTS }}-
-          ${{ steps.application-cache-key.outputs.prefix }}-
+        GH_TOKEN: ${{ github.token }}
+        NATIVE_KEY: ${{ steps.cache-keys.outputs.native }}
+      run: bash packaging/flatpak/release-cache.sh restore native "$NATIVE_KEY"
 
-    - uses: ./.github/actions/cache-cargo
-      with:
-        scope: flatpak
-        cargo-home: ${{ env.FLATPAK_STATE_DIR }}/ccache/cargo-home
-        sandbox-cache: ${{ env.FLATPAK_STATE_DIR }}/ccache
+    - name: Restore Cargo sources
+      id: sources
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SOURCES_KEY: ${{ steps.cache-keys.outputs.sources }}
+      run: bash packaging/flatpak/release-cache.sh restore sources "$SOURCES_KEY" ""
+
+    - name: Fetch locked Cargo sources
+      shell: bash
+      env:
+        CARGO_HOME: ${{ github.workspace }}/${{ env.FLATPAK_STATE_DIR }}/ccache/cargo-home
+        CACHE_HIT: ${{ steps.sources.outputs.exact }}
+        REQUIRE_CACHE: ${{ inputs.require-cache }}
+      run: |
+        if [[ "$CACHE_HIT" == true || "$REQUIRE_CACHE" == true ]]; then
+          test "$CACHE_HIT" = true
+          CARGO_NET_OFFLINE=true make flatpak-fetch
+        else
+          make flatpak-fetch
+        fi
+
+    - name: Save Cargo sources in the draft release
+      if: steps.sources.outputs.exact != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SOURCES_KEY: ${{ steps.cache-keys.outputs.sources }}
+      run: bash packaging/flatpak/release-cache.sh save sources "$SOURCES_KEY"
+
+    - name: Create Flatpak source archive
+      shell: bash
+      env:
+        SHRIMPLY_CARGO_OFFLINE: 'true'
+        SHRIMPLY_CARGO_VERBOSE: ${{ inputs.require-cache }}
+      run: |
+        source_archive="$RUNNER_TEMP/shrimply-source.tar"
+        bash packaging/flatpak/source-archive.sh "$source_archive"
+        source_hash="$(sha256sum "$source_archive" | cut -d ' ' -f 1)"
+        hashed_archive="$RUNNER_TEMP/shrimply-source-${source_hash}.tar"
+        mv "$source_archive" "$hashed_archive"
+
+        manifest="$RUNNER_TEMP/dev.shrimply.Shrimply.yml"
+        bash packaging/flatpak/prepare-manifest.sh "$manifest" "$hashed_archive" "$GITHUB_SHA"
+        echo "FLATPAK_MANIFEST=$manifest" >> "$GITHUB_ENV"
+
+    - name: Prepare uncached Flatpak dependencies
+      if: steps.native.outputs.exact != 'true'
+      shell: bash
+      env:
+        REQUIRE_CACHE: ${{ inputs.require-cache }}
+      run: |
+        test "$REQUIRE_CACHE" != true
+        bash packaging/flatpak/ci-build.sh --stop-at=shrimply-gtk
+
+    - name: Save Flatpak dependencies in the draft release
+      if: steps.native.outputs.exact != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NATIVE_KEY: ${{ steps.cache-keys.outputs.native }}
+      run: bash packaging/flatpak/release-cache.sh save native "$NATIVE_KEY"
+
+    - name: Restore compiled Flatpak application
+      id: target
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TARGET_KEY: ${{ steps.cache-keys.outputs.target }}
+        TARGET_PREFIX: ${{ steps.cache-keys.outputs.target-prefix }}
+      run: bash packaging/flatpak/release-cache.sh restore target "$TARGET_KEY" "$TARGET_PREFIX"
+
+    - name: Require compiled application cache
+      if: inputs.require-cache == 'true'
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.target.outputs.exact }}
+      run: test "$CACHE_HIT" = true
