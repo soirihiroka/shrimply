@@ -23,6 +23,7 @@ pub fn code_editor_surface(
         .vexpand(true)
         .height_request(height)
         .build();
+    area.set_cursor_from_name(Some("text"));
     let renderer = Rc::new(RefCell::new(TimelineRenderer::new()));
     area.connect_render({
         let model = model.clone();

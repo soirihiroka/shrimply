@@ -2,6 +2,7 @@
 #include "shrimply-components-qt/src/code_editor.cxx.h"
 
 #include <QClipboard>
+#include <QCursor>
 #include <QGuiApplication>
 #include <QInputMethod>
 #include <QInputMethodEvent>
@@ -29,6 +30,7 @@ static QString qstring(rust::Str text) {
 CodeEditorItem::CodeEditorItem(QQuickItem *parent)
     : QQuickPaintedItem(parent), state_(std::make_unique<CodeEditorState>()) {
     setAcceptedMouseButtons(Qt::LeftButton);
+    setCursor(QCursor(Qt::IBeamCursor));
     setFlag(ItemAcceptsInputMethod, true);
     setActiveFocusOnTab(true);
     connect(this, &QQuickItem::windowChanged, this, [this] { refresh(); });

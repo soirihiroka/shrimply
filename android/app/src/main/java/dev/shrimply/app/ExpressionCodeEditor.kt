@@ -16,6 +16,7 @@ import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
+import android.view.PointerIcon
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
@@ -225,6 +226,10 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
     }
 
     override fun performClick(): Boolean { super.performClick(); return true }
+
+    override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? =
+        if (isEnabled) PointerIcon.getSystemIcon(context, PointerIcon.TYPE_TEXT)
+        else super.onResolvePointerIcon(event, pointerIndex)
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.actionMasked != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(event)

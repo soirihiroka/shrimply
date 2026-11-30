@@ -5,7 +5,7 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSEvent,
+    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSCursor, NSEvent,
     NSEventModifierFlags, NSPasteboard, NSPasteboardTypeString, NSTextInputClient, NSView,
 };
 use objc2_foundation::{
@@ -37,6 +37,11 @@ define_class!(
 
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_focus(&self) -> bool { true }
+
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursor_rects(&self) {
+            self.addCursorRect_cursor(self.visibleRect(), &NSCursor::IBeamCursor());
+        }
 
         #[unsafe(method(becomeFirstResponder))]
         fn focus(&self) -> bool {
