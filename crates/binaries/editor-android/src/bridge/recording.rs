@@ -26,7 +26,16 @@ thread_local! {
 struct LiveSurface {
     // Disconnect readback before releasing the reader and its acquired images.
     _frames: Option<Arc<mpsc::SyncSender<Arc<AndroidImage>>>>,
-    _surface: AndroidLiveSurface,
+    _surface: Option<AndroidLiveSurface>,
+    capture: Option<live_preview::ItemCapture>,
+}
+
+impl Drop for LiveSurface {
+    fn drop(&mut self) {
+        if let Some(capture) = self.capture {
+            capture.finish();
+        }
+    }
 }
 
 fn live_surfaces() -> &'static Mutex<HashMap<String, LiveSurface>> {
@@ -149,7 +158,15 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
             let display_height =
                 u32::try_from(display_height).map_err(|_| "Invalid recording height")?;
             let format = ImageFormat::from(format);
-            let relay = if let Some(item_id) = item_id.filter(|_| format != ImageFormat::PRIVATE) {
+            let mut live = LiveSurface {
+                _frames: None,
+                _surface: None,
+                capture: item_id.map(live_preview::ItemCapture::start),
+            };
+            let capture = live.capture;
+            live._frames = if let (Some(item_id), Some(capture)) = (item_id, capture)
+                && format != ImageFormat::PRIVATE
+            {
                 let (send, receive) = mpsc::sync_channel::<Arc<AndroidImage>>(1);
                 std::thread::Builder::new()
                     .name("live-capture-transfer".into())
@@ -186,7 +203,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
                                 }
                             }
                             if let Some((width, height, rgba)) = &latest {
-                                live_preview::tap_item_rgba(item_id, *width, *height, rgba);
+                                capture.tap_rgba(*width, *height, rgba);
                             }
                         }
                     })
@@ -195,19 +212,18 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
             } else {
                 None
             };
-            let on_frame_relay = relay.as_ref().map(Arc::downgrade);
-            let (live, window) = AndroidLiveSurface::new(
+            let on_frame_relay = live._frames.as_ref().map(Arc::downgrade);
+            let (reader, window) = AndroidLiveSurface::new(
                 width,
                 height,
                 format,
                 move || item_id.map_or_else(live_preview::is_capturing, live_preview::wants_item_frames),
                 move |image| {
-                    if let Some(item_id) = item_id {
+                    if let Some(capture) = capture {
                         if let Some(relay) = on_frame_relay.as_ref().and_then(std::sync::Weak::upgrade) {
                             let _ = relay.try_send(Arc::clone(&image));
                         }
-                        live_preview::publish_item_native(
-                            item_id,
+                        capture.publish_native(
                             width,
                             height,
                             display_width,
@@ -227,6 +243,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
                     );
                 },
             )?;
+            live._surface = Some(reader);
             let surface = unsafe { window.to_surface(env.get_raw().cast()) };
             if surface.is_null() {
                 return Err("Could not create the video recording preview Surface".into());
@@ -234,7 +251,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
             let _replaced = live_surfaces()
                 .lock()
                 .expect("live preview surfaces poisoned")
-                .insert(id, LiveSurface { _frames: relay, _surface: live });
+                .insert(id, live);
             Ok(unsafe { JObject::from_raw(env, surface.cast()) })
         })();
         checked(env, result)

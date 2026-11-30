@@ -192,6 +192,9 @@ impl Runtime {
                         Ok(recording) if preview_active => {
                             self.queued_track_recording = Some(recording);
                             self.discard_active_video_recording();
+                            if let Some(capture) = &mut self.live_capture {
+                                capture.set_quick_video_active(true);
+                            }
                         }
                         Ok(recording) => self.video_recording = Some(recording),
                         Err(error) => self

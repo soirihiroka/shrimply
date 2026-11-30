@@ -115,6 +115,10 @@ fn collect_wakers(guard: &mut State) -> Vec<Arc<Waker>> {
     live
 }
 
+#[cfg(any(
+    target_os = "android",
+    all(feature = "capture", any(target_os = "linux", windows))
+))]
 fn collect_taps(guard: &mut State, item_id: Uuid) -> Vec<Arc<FrameTap>> {
     let Some(entries) = guard.taps.get_mut(&item_id) else {
         return Vec::new();
@@ -211,19 +215,6 @@ pub fn has_item_taps(item_id: Uuid) -> bool {
         .has_item_taps(item_id)
 }
 
-pub fn tap_item_rgba(item_id: Uuid, width: u32, height: u32, rgba: &[u8]) {
-    let Ok(stride) = i32::try_from(u64::from(width) * BYTES_PER_PIXEL as u64) else {
-        return;
-    };
-    let taps = collect_taps(
-        &mut state().lock().expect("live recording preview poisoned"),
-        item_id,
-    );
-    for tap in taps {
-        tap(width, height, stride, PixelFormat::Rgba, rgba);
-    }
-}
-
 pub fn set_recording_items(owner: Uuid, items: HashSet<Uuid>) {
     let wakers = {
         let mut guard = state().lock().expect("live recording preview poisoned");
@@ -258,6 +249,7 @@ pub fn has_recording_frame(item_id: Uuid) -> bool {
 pub fn clear_item(item_id: Uuid) {
     let wakers = {
         let mut guard = state().lock().expect("live recording preview poisoned");
+        guard.captures.remove(&item_id);
         clear_frame(&mut guard, item_id)
     };
     notify(wakers);
@@ -271,16 +263,22 @@ fn clear_frame(guard: &mut State, item_id: Uuid) -> Vec<Arc<Waker>> {
     collect_wakers(guard)
 }
 
-#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
+#[cfg(any(
+    target_os = "android",
+    all(feature = "capture", any(target_os = "linux", windows))
+))]
 #[derive(Clone, Copy)]
-pub(crate) struct ItemCapture {
+pub struct ItemCapture {
     item_id: Uuid,
     serial: u64,
 }
 
-#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
+#[cfg(any(
+    target_os = "android",
+    all(feature = "capture", any(target_os = "linux", windows))
+))]
 impl ItemCapture {
-    pub(crate) fn start(item_id: Uuid) -> Self {
+    pub fn start(item_id: Uuid) -> Self {
         let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
         let wakers = {
             let mut guard = state().lock().expect("live recording preview poisoned");
@@ -291,7 +289,7 @@ impl ItemCapture {
         Self { item_id, serial }
     }
 
-    pub(crate) fn finish(self) {
+    pub fn finish(self) {
         let wakers = {
             let mut guard = state().lock().expect("live recording preview poisoned");
             if guard.captures.get(&self.item_id) != Some(&self.serial) {
@@ -303,6 +301,18 @@ impl ItemCapture {
         notify(wakers);
     }
 
+    fn audience(self) -> (Vec<Arc<FrameTap>>, bool) {
+        let mut guard = state().lock().expect("live recording preview poisoned");
+        if guard.captures.get(&self.item_id) != Some(&self.serial) {
+            return (Vec::new(), false);
+        }
+        (
+            collect_taps(&mut guard, self.item_id),
+            guard.item_preview_enabled(self.item_id),
+        )
+    }
+
+    #[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
     pub(crate) fn publish(
         self,
         width: u32,
@@ -314,16 +324,7 @@ impl ItemCapture {
         if width == 0 || height == 0 {
             return;
         }
-        let (taps, display) = {
-            let mut guard = state().lock().expect("live recording preview poisoned");
-            if guard.captures.get(&self.item_id) != Some(&self.serial) {
-                return;
-            }
-            (
-                collect_taps(&mut guard, self.item_id),
-                guard.item_preview_enabled(self.item_id),
-            )
-        };
+        let (taps, display) = self.audience();
         for tap in taps {
             tap(width, height, stride, format, bytes);
         }
@@ -346,6 +347,41 @@ impl ItemCapture {
             ),
         );
     }
+
+    #[cfg(target_os = "android")]
+    pub fn tap_rgba(self, width: u32, height: u32, rgba: &[u8]) {
+        let Ok(stride) = i32::try_from(u64::from(width) * BYTES_PER_PIXEL as u64) else {
+            return;
+        };
+        let (taps, _) = self.audience();
+        for tap in taps {
+            tap(width, height, stride, PixelFormat::Rgba, rgba);
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn publish_native(
+        self,
+        width: u32,
+        height: u32,
+        display_width: u32,
+        display_height: u32,
+        rotation_degrees: i32,
+        image: Arc<dyn Any + Send + Sync>,
+    ) {
+        store_item_frame(
+            self.item_id,
+            Some(self.serial),
+            build_frame(
+                width,
+                height,
+                display_width,
+                display_height,
+                rotation_degrees,
+                LivePreviewPixels::Native(image),
+            ),
+        );
+    }
 }
 
 #[cfg(all(test, feature = "capture", any(target_os = "linux", windows)))]
@@ -361,29 +397,6 @@ fn stale_capture_cannot_replace_or_clear_the_current_preview() {
     assert_eq!(item_frame(item_id).unwrap().serial, serial);
     current.finish();
     assert!(item_frame(item_id).is_none());
-}
-
-pub fn publish_item_native(
-    item_id: Uuid,
-    width: u32,
-    height: u32,
-    display_width: u32,
-    display_height: u32,
-    rotation_degrees: i32,
-    image: Arc<dyn Any + Send + Sync>,
-) {
-    store_item_frame(
-        item_id,
-        None,
-        build_frame(
-            width,
-            height,
-            display_width,
-            display_height,
-            rotation_degrees,
-            LivePreviewPixels::Native(image),
-        ),
-    );
 }
 
 pub fn publish_item_rgba(
