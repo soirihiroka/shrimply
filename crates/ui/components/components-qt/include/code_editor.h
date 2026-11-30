@@ -20,6 +20,7 @@ public:
     ~CodeEditorItem() override;
     QString source() const;
     Q_INVOKABLE void setSource(const QString &value);
+    Q_INVOKABLE void commit();
     QStringList names() const;
     void setNames(const QStringList &names);
     bool dark() const;
@@ -50,6 +51,7 @@ private:
     QImage image_;
     QStringList names_;
     bool dark_ = false;
+    bool dirty_ = false;
 };
 
 } // namespace shrimply

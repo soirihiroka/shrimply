@@ -83,6 +83,7 @@ void CodeEditorItem::refresh() {
     update();
     if (hasActiveFocus()) QGuiApplication::inputMethod()->update(Qt::ImQueryAll);
     if (state_->editor->changed()) {
+        dirty_ = true;
         emit sourceChanged();
         emit edited(source());
     }
@@ -100,7 +101,14 @@ void CodeEditorItem::focusOutEvent(QFocusEvent *event) {
     state_->editor->focus(false);
     refresh();
     if (source() != previous) emit sourceChanged();
-    emit committed();
+    commit();
+}
+
+void CodeEditorItem::commit() {
+    if (dirty_) {
+        dirty_ = false;
+        emit committed();
+    }
 }
 
 void CodeEditorItem::keyPressEvent(QKeyEvent *event) {

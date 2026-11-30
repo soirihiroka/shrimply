@@ -76,8 +76,17 @@ pub fn code_editor_surface(
             let dark = adw::StyleManager::for_display(&area.display()).is_dark();
             model.viewport(area.width() as f32, area.height() as f32, dark);
             action(&mut model);
+            let caret = model.focused().then(|| model.caret_rect());
             let source = model.changed().then(|| model.source().to_owned());
             drop(model);
+            if let (Some(input), Some(rect)) = (caret_input.upgrade(), caret) {
+                input.set_cursor_location(&gdk::Rectangle::new(
+                    rect.left.round() as i32,
+                    rect.top.round() as i32,
+                    rect.width().ceil() as i32,
+                    rect.height().ceil() as i32,
+                ));
+            }
             if let Some(source) = source {
                 changed(source);
             }

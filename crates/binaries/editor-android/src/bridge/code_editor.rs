@@ -20,7 +20,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_create<'a>(
     source: JString<'a>,
     names: JString<'a>,
 ) -> jlong {
-    raw.with_env(|env| {
+    raw.with_env(|env| -> jni::errors::Result<jlong> {
         let source = source.try_to_string(env)?;
         let names = names
             .try_to_string(env)?
@@ -59,7 +59,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_draw<'a>(
     scale: jfloat,
     dark: jboolean,
 ) {
-    raw.with_env(|env| {
+    raw.with_env(|env| -> jni::errors::Result<()> {
         let address = env.get_direct_buffer_address(&pixels)?;
         let length = env.get_direct_buffer_capacity(&pixels)?;
         if width > 0 && height > 0 && stride > 0 && scale > 0.0 {
@@ -73,7 +73,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_draw<'a>(
                         (width, height),
                         stride as usize,
                         scale,
-                        dark != 0,
+                        dark,
                         ColorType::RGBA8888,
                     );
                 }

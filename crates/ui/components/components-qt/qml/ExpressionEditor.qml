@@ -63,6 +63,7 @@ ColumnLayout {
         onTriggered: root.updateDiagnostic(largeEditor.opened ? expandedEditor.source : editor.source)
     }
     Component.onCompleted: root.updateDiagnostic(editor.source)
+    Component.onDestruction: editor.commit()
 
     Dialog {
         id: largeEditor
@@ -85,6 +86,7 @@ ColumnLayout {
             }
             onCommitted: root.committed(source)
         }
+        onClosed: expandedEditor.commit()
         onOpened: {
             expandedEditor.setSource(editor.source)
             expandedEditor.forceActiveFocus()
