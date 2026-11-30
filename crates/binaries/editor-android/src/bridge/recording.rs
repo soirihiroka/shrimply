@@ -189,7 +189,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_isCaptu
     _this: JObject<'_>,
     live_clip: jboolean,
 ) -> jboolean {
-    if live_clip != 0 {
+    if live_clip {
         shrimply_video_recording::live_preview::is_enabled() as jboolean
     } else {
         shrimply_video_recording::live_preview::is_capturing() as jboolean
