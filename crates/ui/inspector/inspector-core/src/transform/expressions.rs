@@ -185,6 +185,7 @@ impl InspectorController {
             Some(ProjectChange {
                 video: true,
                 live_preview: true,
+                inspector: kind == EditKind::Structural,
                 ..ProjectChange::default()
             }),
             commit,
@@ -243,4 +244,97 @@ fn active<T: shrimply_property_model::timeline_value::TimelineValueType>(
         .expression
         .as_ref()
         .is_some_and(|expression| expression.enabled && !expression.source.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use shrimply_editor_state::player_state::{self, PlayerEvent};
+    use shrimply_math_core::Time;
+    use shrimply_project_document::project::{Project, VideoItem, VisualTrack};
+    use shrimply_timeline_edit::selection_state;
+
+    use super::*;
+
+    #[test]
+    fn transform_toggle_rebuilds_the_inspector_and_typing_keeps_it_open() {
+        let mut project = Project::default();
+        let mut track = VisualTrack::default();
+        let item = VideoItem::shape_item(project.canvas_size, Time::ZERO, Time::from_seconds(1));
+        let address = ItemAddress::Video {
+            sequence_path: Vec::new(),
+            track_id: track.id,
+            item_id: item.id,
+        };
+        track.items.push(item);
+        project.video_tracks.push(track);
+        project.ensure_ids();
+
+        let field = Vec2Field::Position;
+        let timeline_id = field
+            .timeline(&project.video_item(&address).unwrap().transform)
+            .id;
+        let player = player_state::new(project.duration(), project.fps);
+        let selection = selection_state::new();
+        selection_state::set_selected_item_addresses(
+            &selection,
+            &project,
+            vec![address.clone()],
+            Some(address.clone()),
+        );
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        player_state::connect_named(&player, "transform expression edits", {
+            let changes = changes.clone();
+            move |event| {
+                if let PlayerEvent::Project(change) = event {
+                    changes.borrow_mut().push(change);
+                }
+            }
+        });
+
+        let inspector = InspectorController::new(Rc::new(RefCell::new(project)), player, selection);
+        let target = InspectorTarget::Item(address);
+        let field = TransformField::Vec2(field);
+        inspector
+            .set_transform_expression_enabled(
+                &target,
+                field,
+                timeline_id,
+                true,
+                InspectorCommit::Deferred,
+            )
+            .unwrap();
+        inspector
+            .set_transform_expression_source(
+                &target,
+                field,
+                timeline_id,
+                "[x + 1, y]".into(),
+                InspectorCommit::Deferred,
+            )
+            .unwrap();
+        inspector
+            .set_transform_expression_enabled(
+                &target,
+                field,
+                timeline_id,
+                false,
+                InspectorCommit::Deferred,
+            )
+            .unwrap();
+        let changes = changes.borrow();
+        assert_eq!(
+            changes
+                .iter()
+                .map(|change| change.inspector)
+                .collect::<Vec<_>>(),
+            [true, false, true]
+        );
+        assert!(
+            changes
+                .iter()
+                .all(|change| change.video && change.live_preview)
+        );
+    }
 }
