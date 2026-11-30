@@ -96,8 +96,8 @@ Compute server Docker images can be built locally with:
 
 .. code-block:: console
 
-   $ docker build -t shrimply-server:cuda12.6 compute-server
-   $ docker build --build-arg CUDA_VERSION=13.0 -t shrimply-server:cuda13.0 compute-server
+   $ docker build -t shrimply-compute:dev compute-server
+   $ docker build --build-arg CUDA_VERSION=13.0 -t shrimply-compute:dev-cuda13.0 compute-server
 
 The CUDA 13.0 build compiles PyCOLMAP using two compiler jobs by default; pass
 ``--build-arg BUILD_JOBS=8`` to speed up a local build with sufficient memory.

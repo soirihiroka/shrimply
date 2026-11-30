@@ -1,6 +1,6 @@
 services:
   server:
-    image: shrimply-server:dev-cuda12.6
+    image: shrimply-compute:dev
     build:
       context: .
       args:
