@@ -6,13 +6,15 @@ use std::{
     io::{self, SeekFrom},
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures_util::{StreamExt, stream};
-use reqwest::{Url, blocking::Client, header};
+use futures_util::{SinkExt, Stream, StreamExt, stream};
+use hyper_util::rt::TokioIo;
+use reqwest::{Client, Url, header};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use shrimply_project_document::project::{Project, ProjectEncoding};
@@ -24,6 +26,7 @@ use shrimply_project_protocol::{
         CONNECTION_WINDOW_BYTES, MAX_RPC_BYTES, REVISION_METADATA, STREAM_WINDOW_BYTES,
         TRANSFER_CHUNK_BYTES,
     },
+    rtc::{LiveIo, Rtc, SIGNAL_PATH},
     valid_digest,
 };
 use shrimply_resource_pipeline::fingerprint::Writer;
@@ -33,8 +36,8 @@ use tokio::{
     sync::mpsc,
 };
 use tonic::{
-    Code, Request, Response, Status, Streaming,
-    transport::{Channel, ClientTlsConfig, Endpoint},
+    Code, Request, Response, Status,
+    transport::{Channel, Endpoint},
 };
 use uuid::Uuid;
 
@@ -109,7 +112,7 @@ impl From<Status> for RequestError {
 #[derive(Clone)]
 pub struct ProjectClient {
     client: Client,
-    origin: http::Uri,
+    rtc: Rtc,
     control: Channel,
     bulk: Channel,
     base: Url,
@@ -178,10 +181,8 @@ impl ProjectClient {
             ),
         )
         .map_err(|error| error.to_string())?;
-        let mut login = rpc::project_sign_in_client::ProjectSignInClient::with_origin(
-            client.control.clone(),
-            client.origin.clone(),
-        );
+        let mut login =
+            rpc::project_sign_in_client::ProjectSignInClient::new(client.control.clone());
         let token = call(login.sign_in(request))
             .map_err(|error| error.to_string())?
             .token;
@@ -272,34 +273,45 @@ impl ProjectClient {
             .join(shrimply_resource_pipeline::fingerprint::digest(
                 base.as_str().trim_end_matches('/').as_bytes(),
             ));
-        let origin: http::Uri = base
-            .as_str()
-            .trim_end_matches('/')
-            .parse()
-            .map_err(|error: http::uri::InvalidUri| error.to_string())?;
-        let mut endpoint = Endpoint::from(origin.clone())
+        let endpoint = Endpoint::from_static("http://localhost")
             .connect_timeout(REQUEST_TIMEOUT)
             .initial_stream_window_size(STREAM_WINDOW_BYTES)
             .initial_connection_window_size(CONNECTION_WINDOW_BYTES)
             .http2_keep_alive_interval(Duration::from_secs(30))
             .keep_alive_timeout(REQUEST_TIMEOUT);
-        if base.scheme() == "https" {
-            let verifier = rustls_platform_verifier::Verifier::new(Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
-            .map_err(|error| error.to_string())?;
-            endpoint = endpoint
-                .tls_config_with_verifier(ClientTlsConfig::new(), Arc::new(verifier))
-                .map_err(|error| error.to_string())?;
-        }
         let _runtime = shrimply_rpc::client_runtime()
             .map_err(|error| error.to_string())?
             .enter();
+        let rtc = Rtc::client();
+        let url = server_url(&base, SIGNAL_PATH);
+        let connect = || {
+            let (client, rtc, url) = (client.clone(), rtc.clone(), url.clone());
+            endpoint.connect_with_connector_lazy(tower::service_fn(move |_: http::Uri| {
+                let (client, rtc, url) = (client.clone(), rtc.clone(), url.clone());
+                async move {
+                    rtc.connect_rpc(async move |offer| {
+                        client
+                            .post(url)
+                            .body(offer)
+                            .send()
+                            .await
+                            .and_then(reqwest::Response::error_for_status)
+                            .map_err(io::Error::other)?
+                            .text()
+                            .await
+                            .map_err(io::Error::other)
+                    })
+                    .await
+                    .map(TokioIo::new)
+                }
+            }))
+        };
+        let (control, bulk) = (connect(), connect());
         Ok(Self {
             client,
-            origin,
-            control: endpoint.connect_lazy(),
-            bulk: endpoint.connect_lazy(),
+            rtc,
+            control,
+            bulk,
             base,
             session_path,
         })
@@ -307,7 +319,7 @@ impl ProjectClient {
 
     fn rpc(&self, bulk: bool) -> RpcClient {
         let channel = if bulk { &self.bulk } else { &self.control };
-        RpcClient::with_origin(channel.clone(), self.origin.clone())
+        RpcClient::new(channel.clone())
             .max_decoding_message_size(MAX_RPC_BYTES)
             .max_encoding_message_size(MAX_RPC_BYTES)
     }
@@ -352,17 +364,18 @@ impl ProjectClient {
     }
 
     pub fn version(&self) -> Result<ServerVersion, RequestError> {
-        let mut url = self.base.clone();
-        url.path_segments_mut()
-            .expect("project server URL has a path")
-            .pop_if_empty()
-            .push("v1");
-        self.client
-            .get(url)
-            .timeout(Duration::from_secs(3))
-            .send()
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .and_then(reqwest::blocking::Response::json)
+        let runtime = shrimply_rpc::client_runtime().map_err(RequestError::Media)?;
+        runtime
+            .block_on(async {
+                self.client
+                    .get(server_url(&self.base, "/v1"))
+                    .timeout(Duration::from_secs(3))
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await
+            })
             .map_err(RequestError::Transport)
     }
 
@@ -474,7 +487,8 @@ impl ProjectClient {
         publisher: Uuid,
     ) -> Result<LiveStream<LiveControlState>, RequestError> {
         let request = self.request(live_id(id, item_id, Some(publisher)))?;
-        call(self.rpc(false).watch_live_control(request)).map(LiveStream)
+        call(self.rpc(false).watch_live_control(request))
+            .map(|stream| LiveStream(Box::pin(stream.map(|message| message.map_err(Into::into)))))
     }
 
     pub fn request_remote_screen_pick(&self, id: Uuid, item_id: Uuid) -> Result<(), RequestError> {
@@ -508,8 +522,11 @@ impl ProjectClient {
         id: Uuid,
         item_id: Uuid,
     ) -> Result<LiveStream<LiveFrame>, RequestError> {
-        let request = self.request(live_id(id, item_id, None))?;
-        call(self.rpc(false).subscribe_live(request)).map(LiveStream)
+        let runtime = shrimply_rpc::client_runtime().map_err(RequestError::Media)?;
+        let data = runtime.block_on(self.connect_live(live_id(id, item_id, None)))?;
+        Ok(LiveStream(Box::pin(
+            data.map(|frame| frame.map_err(RequestError::Media)),
+        )))
     }
 
     pub fn publish_live_stream(
@@ -517,27 +534,39 @@ impl ProjectClient {
         id: Uuid,
         item_id: Uuid,
         publisher: Uuid,
-        frames: mpsc::Receiver<LiveFrame>,
+        mut frames: mpsc::Receiver<LiveFrame>,
     ) -> Result<(), RequestError> {
-        use rpc::live_upload::Packet;
-        let start = rpc::LiveUpload {
-            packet: Some(Packet::Start(live_id(id, item_id, Some(publisher)))),
-        };
-        let frames = stream::unfold(frames, |mut frames| async move {
-            let frame = frames.recv().await?;
-            Some((
-                rpc::LiveUpload {
-                    packet: Some(Packet::Frame(frame)),
-                },
-                frames,
-            ))
-        });
-        let request = self.request(stream::iter([start]).chain(frames))?;
         shrimply_rpc::client_runtime()
             .map_err(RequestError::Media)?
-            .block_on(self.rpc(false).publish_live(request))
-            .map(|_| ())
-            .map_err(Into::into)
+            .block_on(async {
+                let mut data = self.connect_live(live_id(id, item_id, Some(publisher))).await?;
+                loop {
+                    let frame = tokio::select! {
+                        _ = data.next() => return Err(Status::unavailable("project server closed the live stream").into()),
+                        frame = frames.recv() => frame,
+                    };
+                    let Some(frame) = frame else { return data.close().await.map_err(RequestError::Media) };
+                    data.send(frame).await.map_err(RequestError::Media)?;
+                }
+            })
+    }
+
+    async fn connect_live(&self, id: rpc::LiveId) -> Result<LiveIo, RequestError> {
+        let peer = self.rtc.peer().await.map_err(RequestError::Media)?;
+        let request = self.request(rpc::LiveOffer {
+            live: Some(id),
+            sdp: peer.offer().await.map_err(RequestError::Media)?,
+        })?;
+        let answer = tokio::time::timeout(REQUEST_TIMEOUT, self.rpc(false).connect_live(request))
+            .await
+            .map_err(|_| Status::deadline_exceeded("live signaling timed out"))??;
+        peer.accept(answer.into_inner().sdp)
+            .await
+            .map_err(RequestError::Media)?;
+        peer.open()
+            .await
+            .map(|data| data.into_live())
+            .map_err(RequestError::Media)
     }
 
     pub fn media_blob(&self, id: Uuid, digest: &str) -> Result<MediaBlob, RequestError> {
@@ -714,19 +743,27 @@ impl ProjectClient {
     }
 }
 
-pub struct LiveStream<T>(Streaming<T>);
+pub struct LiveStream<T>(Pin<Box<dyn Stream<Item = Result<T, RequestError>> + Send>>);
 
 impl<T> LiveStream<T> {
     // A timeout lets the worker check cancellation without reopening the stream.
     pub fn next(&mut self, wait: Duration) -> Result<Option<T>, RequestError> {
         let runtime = shrimply_rpc::client_runtime().map_err(RequestError::Media)?;
-        match runtime.block_on(async { tokio::time::timeout(wait, self.0.message()).await }) {
+        match runtime.block_on(async { tokio::time::timeout(wait, self.0.next()).await }) {
             Err(_) => Ok(None),
-            Ok(Ok(Some(message))) => Ok(Some(message)),
-            Ok(Ok(None)) => Err(Status::unavailable("project server closed the stream").into()),
-            Ok(Err(error)) => Err(error.into()),
+            Ok(Some(message)) => message.map(Some),
+            Ok(None) => Err(Status::unavailable("project server closed the stream").into()),
         }
     }
+}
+
+fn server_url(base: &Url, path: &str) -> Url {
+    let mut url = base.clone();
+    url.path_segments_mut()
+        .expect("project server URL has a path")
+        .pop_if_empty()
+        .extend(path.trim_start_matches('/').split('/'));
+    url
 }
 
 fn call_raw<T>(future: impl Future<Output = Result<Response<T>, Status>>) -> Result<T, Status> {

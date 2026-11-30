@@ -59,16 +59,16 @@ jobs:
         run: |
           expected="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           test "$(docker run --rm shrimply-project-server:ci --version)" = "shrimply-project-server ${expected}"
-          port=8788
-          docker run --detach --name project-server-smoke --hostname project-server-smoke \
+          port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+          docker run --detach --name project-server-smoke --network host \
             --env SHRIMPLY_PROJECT_SERVER_USERNAME --env SHRIMPLY_PROJECT_SERVER_PASSWORD \
-            --publish "127.0.0.1::${port}/tcp" \
-            shrimply-project-server:ci
+            --env SHRIMPLY_PROJECT_SERVER_NAME=project-server-smoke \
+            shrimply-project-server:ci "127.0.0.1:${port}" /data/projects.sqlite
           trap 'docker logs project-server-smoke; docker rm --force project-server-smoke' EXIT
-          endpoint="http://$(docker port project-server-smoke "${port}/tcp")/v1"
+          endpoint="http://127.0.0.1:${port}/v1"
           curl --fail --silent --show-error --max-time 3 --retry 20 --retry-connrefused --retry-delay 1 \
             "${endpoint}" \
-            | python3 -c 'import json, sys; info = json.load(sys.stdin); assert info["protocol"] == 4 and info["version"] == sys.argv[1] and info["name"] == "project-server-smoke" and info["git_hash"] == sys.argv[2]' "${expected}" "$GITHUB_SHA"
+            | python3 -c 'import json, sys; info = json.load(sys.stdin); assert info["protocol"] == 5 and info["version"] == sys.argv[1] and info["name"] == "project-server-smoke" and info["git_hash"] == sys.argv[2]' "${expected}" "$GITHUB_SHA"
           export SHRIMPLY_SMOKE_ENDPOINT="${endpoint%/v1}"
           make -f Makefile -f /dev/stdin grpc-smoke <<'MAKE'
           .RECIPEPREFIX := >

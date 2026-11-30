@@ -3,7 +3,7 @@ use std::{io, sync::OnceLock};
 use serde::{Serialize, de::DeserializeOwned};
 
 pub mod project {
-    tonic::include_proto!("shrimply.project.v4");
+    tonic::include_proto!("shrimply.project.v5");
 }
 
 pub mod editing {

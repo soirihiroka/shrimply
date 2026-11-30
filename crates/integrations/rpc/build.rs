@@ -9,8 +9,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=proto/editing.proto");
     config.protoc_executable(protoc);
     config.bytes([
-        ".shrimply.project.v4.Chunk.data",
-        ".shrimply.project.v4.LiveFrame.data",
+        ".shrimply.project.v5.Chunk.data",
+        ".shrimply.project.v5.LiveFrame.data",
     ]);
     tonic_prost_build::configure().compile_with_config(
         config,

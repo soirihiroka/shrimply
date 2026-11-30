@@ -4,11 +4,11 @@ version.workspace = true
 edition = "2024"
 
 [dependencies]
+axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
-futures-util.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
 http.workspace = true
-http-body-util.workspace = true
 ring = "0.17"
 rmp-serde.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
@@ -21,5 +21,9 @@ shrimply-resource-pipeline.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "sync", "time"] }
 tokio-util = { workspace = true, features = ["io", "rt"] }
 tonic.workspace = true
-tower.workspace = true
 uuid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+hyper-util.workspace = true
+reqwest.workspace = true
+tower.workspace = true

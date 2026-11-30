@@ -1,5 +1,5 @@
 syntax = "proto3";
-package shrimply.project.v4;
+package shrimply.project.v5;
 
 service ProjectSignIn {
   rpc SignIn(Empty) returns (Session);
@@ -21,8 +21,7 @@ service ProjectService {
   rpc PickScreen(LiveId) returns (Empty);
   rpc StartRecording(ProjectValue) returns (Value);
   rpc StopRecording(Node) returns (Value);
-  rpc PublishLive(stream LiveUpload) returns (Empty);
-  rpc SubscribeLive(LiveId) returns (stream LiveFrame);
+  rpc ConnectLive(LiveOffer) returns (LiveAnswer);
   rpc StatBlob(BlobId) returns (Blob);
   rpc UploadProgress(BlobId) returns (UploadReceipt);
   rpc UploadBlob(stream BlobUpload) returns (UploadReceipt);
@@ -97,12 +96,11 @@ message LiveFrame {
   float peak_db = 8;
   bytes data = 9;
 }
-message LiveUpload {
-  oneof packet {
-    LiveId start = 1;
-    LiveFrame frame = 2;
-  }
+message LiveOffer {
+  LiveId live = 1;
+  string sdp = 2;
 }
+message LiveAnswer { string sdp = 1; }
 message BlobId {
   string project = 1;
   string digest = 2;

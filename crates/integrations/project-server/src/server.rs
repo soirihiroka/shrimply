@@ -1,5 +1,5 @@
 use std::{
-    convert::Infallible,
+    io,
     net::SocketAddr,
     path::Path,
     pin::Pin,
@@ -7,13 +7,18 @@ use std::{
     time::Duration,
 };
 
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, State},
+    routing::{get, post},
+};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use bytes::Bytes;
-use futures_util::{Stream, StreamExt};
-use http_body_util::Full;
+use futures_util::{SinkExt, Stream, StreamExt};
+use http::StatusCode;
 use ring::hmac;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -24,18 +29,15 @@ use shrimply_project_protocol::{
         CONNECTION_WINDOW_BYTES, MAX_DOCUMENT_BYTES, MAX_RPC_BYTES, REVISION_METADATA,
         STREAM_WINDOW_BYTES, TRANSFER_CHUNK_BYTES, validate_live_frame,
     },
+    rtc::{MAX_SDP_BYTES, Rtc, SIGNAL_PATH},
 };
 use shrimply_rpc::{decode, encode, project as rpc};
 use tokio::{
+    io::DuplexStream,
     net::TcpListener,
-    sync::{RwLock, Semaphore},
+    sync::{RwLock, Semaphore, mpsc},
 };
-use tonic::{
-    Request, Response, Status, Streaming,
-    body::Body,
-    service::Routes,
-    transport::{Server, server::TcpIncoming},
-};
+use tonic::{Request, Response, Status, Streaming, transport::Server};
 use uuid::Uuid;
 
 use crate::{
@@ -53,6 +55,7 @@ struct Authority {
     store: Mutex<Store>,
     blobs: Arc<BlobStore>,
     live: Arc<LiveHub>,
+    rtc: Rtc,
     media_lifecycle: Arc<RwLock<()>>,
     signing_key: hmac::Key,
     password: hmac::Tag,
@@ -84,6 +87,13 @@ pub async fn serve(
     drop(password);
     let token = URL_SAFE_NO_PAD.encode(password_tag.as_ref());
     let session = hmac::sign(&signing_key, format!("Bearer {token}").as_bytes());
+    let listener = TcpListener::bind(address)
+        .await
+        .map_err(|error| error.to_string())?;
+    let address = listener.local_addr().map_err(|error| error.to_string())?;
+    let rtc = Rtc::server(address)
+        .await
+        .map_err(|error| format!("could not bind WebRTC UDP {address}: {error}"))?;
     let authority = Arc::new(Authority {
         version: shrimply_project_protocol::ServerVersion {
             protocol: shrimply_project_protocol::SERVER_PROTOCOL,
@@ -113,6 +123,7 @@ pub async fn serve(
         store: Mutex::new(store),
         blobs,
         live: Arc::new(LiveHub::default()),
+        rtc,
         media_lifecycle: Arc::new(RwLock::new(())),
         signing_key,
         password: password_tag,
@@ -120,15 +131,18 @@ pub async fn serve(
         sign_in: rpc::Session { token },
         login_attempts: Semaphore::new(4),
     });
-    let listener = TcpListener::bind(address)
-        .await
-        .map_err(|error| error.to_string())?;
-    eprintln!(
-        "Project server listening on {}",
-        listener.local_addr().map_err(|error| error.to_string())?
-    );
+    eprintln!("Project server listening on {address} (TCP signaling, UDP WebRTC)");
 
-    let metadata = serde_json::to_vec(&authority.version).map_err(|error| error.to_string())?;
+    let metadata = authority.version.clone();
+    let (incoming, mut connections) = mpsc::channel(32);
+    let routes = Router::new()
+        .route("/v1", get(move || async move { Json(metadata) }))
+        .route(SIGNAL_PATH, post(signal))
+        .layer(DefaultBodyLimit::max(MAX_SDP_BYTES))
+        .with_state(Signaling {
+            rtc: authority.rtc.clone(),
+            incoming,
+        });
     let login =
         rpc::project_sign_in_server::ProjectSignInServer::new(ProjectRpc(authority.clone()))
             .max_decoding_message_size(1024);
@@ -147,35 +161,51 @@ pub async fn serve(
             Ok(request)
         },
     );
-    let routes = Routes::new(login)
-        .add_service(service)
-        .into_axum_router()
-        .route_service(
-            "/v1",
-            tower::service_fn(move |request: http::Request<_>| {
-                let metadata = metadata.clone();
-                async move {
-                    let response = if request.method() == http::Method::GET {
-                        http::Response::builder()
-                            .header(http::header::CONTENT_TYPE, "application/json")
-                            .body(Body::new(Full::new(Bytes::from(metadata))))
-                    } else {
-                        http::Response::builder()
-                            .status(http::StatusCode::METHOD_NOT_ALLOWED)
-                            .body(Body::empty())
-                    };
-                    Ok::<_, Infallible>(response.expect("static discovery response headers"))
-                }
-            }),
-        );
-    Server::builder()
-        .accept_http1(true)
+    let transport = Server::builder()
         .initial_stream_window_size(STREAM_WINDOW_BYTES)
         .initial_connection_window_size(CONNECTION_WINDOW_BYTES)
-        .add_routes(routes.into())
-        .serve_with_incoming(TcpIncoming::from(listener).with_nodelay(Some(true)))
+        .add_service(login)
+        .add_service(service)
+        .serve_with_incoming(futures_util::stream::poll_fn(|cx| {
+            connections.poll_recv(cx)
+        }));
+    tokio::try_join!(
+        async {
+            axum::serve(listener, routes)
+                .await
+                .map_err(|error| error.to_string())
+        },
+        async { transport.await.map_err(|error| error.to_string()) },
+    )?;
+    Ok(())
+}
+
+#[derive(Clone)]
+struct Signaling {
+    rtc: Rtc,
+    incoming: mpsc::Sender<io::Result<DuplexStream>>,
+}
+
+async fn signal(State(signaling): State<Signaling>, offer: String) -> Result<String, StatusCode> {
+    let slot = signaling
+        .incoming
+        .try_reserve_owned()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let peer = signaling
+        .rtc
+        .peer()
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let answer = peer
+        .answer(offer)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    tokio::spawn(async move {
+        if let Ok(data) = peer.open().await {
+            slot.send(Ok(data.into_io()));
+        }
+    });
+    Ok(answer)
 }
 
 struct ProjectRpc(Arc<Authority>);
@@ -426,49 +456,71 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         value_reply(&self.0.live.stop_recording(project, request.host))
     }
 
-    async fn publish_live(
-        &self,
-        request: Request<Streaming<rpc::LiveUpload>>,
-    ) -> Reply<rpc::Empty> {
-        use rpc::live_upload::Packet;
-
-        let mut stream = request.into_inner();
-        let Some(Packet::Start(id)) = next_upload(&mut stream)
-            .await?
-            .and_then(|message| message.packet)
-        else {
-            return Err(Status::invalid_argument(
-                "live stream must start with a session ID",
-            ));
-        };
-        let channel = self.publisher(id).await?;
-        let generation = channel.begin_publish();
-        loop {
-            let message = tokio::select! {
-                _ = channel.closed() => return Err(Status::cancelled("live session closed")),
-                message = next_upload(&mut stream) => message?,
-            };
-            let Some(message) = message else { break };
-            let Some(Packet::Frame(frame)) = message.packet else {
-                return Err(Status::invalid_argument("expected a live frame"));
-            };
-            let codec = validate_live_frame(&frame).map_err(Status::invalid_argument)?;
-            if !channel.push_frame(generation, frame, codec) {
-                return Err(Status::cancelled("live publisher was replaced"));
-            }
+    async fn connect_live(&self, request: Request<rpc::LiveOffer>) -> Reply<rpc::LiveAnswer> {
+        let request = request.into_inner();
+        if request.sdp.len() > MAX_SDP_BYTES {
+            return Err(Status::invalid_argument("WebRTC offer is too large"));
         }
-        Ok(Response::new(rpc::Empty {}))
-    }
-
-    type SubscribeLiveStream = Outgoing<rpc::LiveFrame>;
-
-    async fn subscribe_live(
-        &self,
-        request: Request<rpc::LiveId>,
-    ) -> Reply<Self::SubscribeLiveStream> {
-        let (project, item) = self.live_id(request.into_inner()).await?;
-        let channel = self.0.live.channel(project, item).map_err(status)?;
-        Ok(Response::new(Box::pin(channel.subscribe().map(Ok))))
+        let id = request
+            .live
+            .ok_or_else(|| Status::invalid_argument("missing live session ID"))?;
+        let publisher = !id.publisher.is_empty();
+        let channel = if publisher {
+            self.publisher(id).await?
+        } else {
+            let (project, item) = self.live_id(id).await?;
+            self.0.live.channel(project, item).map_err(status)?
+        };
+        let peer = self
+            .0
+            .rtc
+            .peer()
+            .await
+            .map_err(|error| Status::internal(error.to_string()))?;
+        let sdp = peer
+            .answer(request.sdp)
+            .await
+            .map_err(|error| Status::invalid_argument(error.to_string()))?;
+        tokio::spawn(async move {
+            let data = tokio::select! {
+                _ = channel.closed() => return,
+                data = peer.open() => data,
+            };
+            let Ok(data) = data else { return };
+            let mut data = data.into_live();
+            if publisher {
+                let generation = channel.begin_publish();
+                loop {
+                    let next = tokio::select! {
+                        _ = channel.closed() => return,
+                        next = tokio::time::timeout(UPLOAD_IDLE_TIMEOUT, data.next()) => next,
+                    };
+                    let Ok(Some(Ok(frame))) = next else { return };
+                    let Ok(codec) = validate_live_frame(&frame) else {
+                        return;
+                    };
+                    if !channel.push_frame(generation, frame, codec) {
+                        return;
+                    }
+                }
+            } else {
+                let mut frames = std::pin::pin!(channel.subscribe());
+                loop {
+                    let frame = tokio::select! {
+                        _ = data.next() => return,
+                        frame = frames.next() => frame,
+                    };
+                    let Some(frame) = frame else {
+                        let _ = data.close().await;
+                        return;
+                    };
+                    if data.send(frame).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        Ok(Response::new(rpc::LiveAnswer { sdp }))
     }
 
     async fn stat_blob(&self, request: Request<rpc::BlobId>) -> Reply<rpc::Blob> {
