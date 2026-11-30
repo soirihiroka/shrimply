@@ -523,6 +523,7 @@ impl LiveRecordingCoordinator {
                 {
                     self.pending_video_publishers.insert(item_id, sfu);
                 }
+                #[cfg(any(target_os = "linux", windows))]
                 return;
             }
             #[cfg(any(target_os = "linux", windows))]
@@ -660,7 +661,9 @@ impl LiveRecordingCoordinator {
                 let epoch = sfu.pick_epoch.load(Ordering::Acquire);
                 if epoch > sfu.last_handled_pick_epoch {
                     sfu.last_handled_pick_epoch = epoch;
-                    pick_triggered.push(item_id);
+                    if entry.key.is_screen {
+                        pick_triggered.push(item_id);
+                    }
                 }
             }
             loop {
