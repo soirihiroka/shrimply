@@ -52,6 +52,8 @@ pub fn video_item_icon(content: &VideoItemContent) -> Icon {
         VideoItemContent::Blender(_) => Icon("blender-symbolic"),
         VideoItemContent::LayeredImage(_) => Icon("image-symbolic"),
         VideoItemContent::FoldedSequence(_) => Icon("folder-symbolic"),
+        VideoItemContent::Live(live) if live.source.is_screen() => Icon("video-display-symbolic"),
+        VideoItemContent::Live(_) => Icon("camera-web-symbolic"),
     }
 }
 

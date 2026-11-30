@@ -37,10 +37,23 @@ pub(in crate::drawing) fn draw_audio_item_into(
     waveform_columns: &mut [f32],
 ) {
     let key = waveform::audio_key(item);
-    let waveform = match draw.waveforms.get(&key) {
-        Some(Some(waveform)) => WaveformState::Loaded(Some(waveform)),
-        Some(None) => WaveformState::Loaded(None),
-        None => WaveformState::Loading,
+    let waveform = if item.is_live() && !item.has_recorded_live_media() {
+        WaveformState::Loaded(None)
+    } else {
+        match draw.waveforms.get(&key) {
+            Some(Some(waveform)) => WaveformState::Loaded(Some(waveform)),
+            Some(None) => WaveformState::Loaded(None),
+            None => WaveformState::Loading,
+        }
+    };
+    let (fill_color, border_color) = match item.live_state() {
+        Some(crate::project::LiveClipState::Live) => {
+            (Color::RED5.alpha_multiply(0.55), Color::RED1)
+        }
+        Some(crate::project::LiveClipState::Invalidated) => {
+            (Color::ORANGE5.alpha_multiply(0.55), Color::ORANGE1)
+        }
+        _ => (Color::GREEN5.alpha_multiply(0.55), Color::GREEN1),
     };
     draw_audio_item_with_waveform(
         draw,
@@ -48,13 +61,25 @@ pub(in crate::drawing) fn draw_audio_item_into(
         waveform_start,
         y,
         waveform,
-        Color::GREEN5.alpha_multiply(0.55),
-        Color::GREEN1,
+        fill_color,
+        border_color,
         selected,
-        Color::GREEN1,
+        border_color,
         detailed,
         waveform_columns,
     );
+    if detailed
+        && let Some(progress) = shrimply_editor_state::live_state::recording_progress(item.id)
+        && progress > 0.0
+    {
+        let (clip_x, clip_width) = item_rect(item.start, item.end, draw.timeline_x, draw.view);
+        let fill_w = (clip_width * progress.clamp(0.0, 1.0)).max(1.0);
+        draw.painter.rect_filled(
+            rect(clip_x, y, fill_w, TRACK_HEIGHT),
+            4,
+            Color::RED4.alpha_multiply(0.45),
+        );
+    }
 }
 
 pub(in crate::drawing) fn draw_live_recording_item(

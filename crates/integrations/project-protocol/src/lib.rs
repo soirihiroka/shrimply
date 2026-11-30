@@ -1,3 +1,10 @@
+pub mod live;
+pub use live::{
+    LIVE_FLAG_AUDIO, LIVE_FLAG_KEYFRAME, LIVE_FRAME_HEADER_BYTES, LIVE_STREAM_CONTENT_TYPE,
+    LiveControlState, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind, LiveWireFrame,
+    MAX_LIVE_FRAME_BYTES, MeshHostDevices,
+};
+
 use std::{
     fmt,
     path::{Path, PathBuf},
@@ -97,6 +104,12 @@ pub struct SyncResponse<T, P> {
     pub participants: Vec<P>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_version: Option<ServerVersion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mesh_devices: Vec<MeshHostDevices>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_live_sessions: Vec<LiveSessionSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_recording: Option<LiveRecordingSessionState>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

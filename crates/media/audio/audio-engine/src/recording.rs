@@ -1,5 +1,7 @@
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use cached::{Cached, stores::LruCache};
@@ -9,7 +11,19 @@ use ffmpeg::{ChannelLayout, codec, encoder, format, frame};
 use ffmpeg_next as ffmpeg;
 use shrimply_asset::{Asset, AssetSnapshot};
 use shrimply_project_document::project::Time;
+use shrimply_project_types::{
+    DeviceFeatureDescriptor, DeviceFeatureKind, DeviceFeatureOption, DeviceFeatureValue,
+    LiveDeviceDescriptor, LiveMediaKind, LiveTelemetryMap, RecordedFeatureTelemetry,
+};
 use uuid::Uuid;
+
+pub const LIVE_MIC_GAIN_MIN_DB: f32 = -24.0;
+pub const LIVE_MIC_GAIN_MAX_DB: f32 = 24.0;
+const AGC_TARGET_DBFS: f32 = -18.0;
+const AGC_NOISE_FLOOR_DBFS: f32 = -55.0;
+const AGC_ATTACK_ALPHA: f32 = 0.25;
+const AGC_RELEASE_ALPHA: f32 = 0.06;
+const TELEMETRY_CHANGE_THRESHOLD_DB: f32 = 0.25;
 
 const CHANNELS: usize = 2;
 const OPUS_RATE: u32 = 48_000;
@@ -39,6 +53,7 @@ pub struct MicRecording {
 pub struct FinishedRecording {
     pub path: PathBuf,
     pub duration: Time,
+    pub recorded_telemetry: RecordedFeatureTelemetry,
 }
 
 pub struct MicRecordingSnapshot {
@@ -57,6 +72,695 @@ pub fn input_devices() -> Result<Vec<(String, String)>, String> {
             ))
         })
         .collect())
+}
+
+static LIVE_AUDIO_PEAKS: LazyLock<Mutex<HashMap<Uuid, f32>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn set_live_audio_peak_db(item_id: Uuid, peak_db: f32) {
+    if let Ok(mut peaks) = LIVE_AUDIO_PEAKS.lock() {
+        peaks.insert(item_id, peak_db);
+    }
+}
+
+pub fn live_audio_peak_db(item_id: Uuid) -> Option<f32> {
+    LIVE_AUDIO_PEAKS.lock().ok()?.get(&item_id).copied()
+}
+
+pub fn clear_live_audio_peak(item_id: Uuid) {
+    if let Ok(mut peaks) = LIVE_AUDIO_PEAKS.lock() {
+        peaks.remove(&item_id);
+    }
+}
+
+fn probe_device_features(device: &cpal::Device) -> Vec<DeviceFeatureDescriptor> {
+    let Ok(default) = device.default_input_config() else {
+        return Vec::new();
+    };
+    let mut rates = vec![default.sample_rate()];
+    if let Ok(configs) = device.supported_input_configs() {
+        for range in configs.filter(|range| {
+            range.channels() == default.channels()
+                && range.sample_format() == default.sample_format()
+        }) {
+            rates.extend([range.min_sample_rate(), range.max_sample_rate()]);
+            rates.extend([44_100, 48_000, 96_000].into_iter().filter(|&rate| {
+                (range.min_sample_rate()..=range.max_sample_rate()).contains(&rate)
+            }));
+        }
+    }
+    rates.sort_unstable();
+    rates.dedup();
+
+    let mut channel_options = vec![
+        DeviceFeatureOption::new("auto", "Auto"),
+        DeviceFeatureOption::new("mono_mix", "Mono (Mix)"),
+    ];
+    if default.channels() >= 2 {
+        channel_options.push(DeviceFeatureOption::new("mono_left", "Mono (Left)"));
+        channel_options.push(DeviceFeatureOption::new("mono_right", "Mono (Right)"));
+        channel_options.push(DeviceFeatureOption::new("stereo", "Stereo"));
+    }
+
+    let mut rate_options = vec![DeviceFeatureOption::new("", "Device Default")];
+    for rate in rates {
+        rate_options.push(DeviceFeatureOption::new(
+            rate.to_string(),
+            format!("{rate} Hz"),
+        ));
+    }
+
+    vec![
+        DeviceFeatureDescriptor {
+            id: "auto_gain".into(),
+            label: "Shrimply Automatic Gain".into(),
+            kind: DeviceFeatureKind::Bool { default: false },
+            current: None,
+            keyframeable: false,
+            auto_feature_id: None,
+            read_only: false,
+        },
+        DeviceFeatureDescriptor {
+            id: "gain_db".into(),
+            label: "Gain".into(),
+            kind: DeviceFeatureKind::Float {
+                min: f64::from(LIVE_MIC_GAIN_MIN_DB),
+                max: f64::from(LIVE_MIC_GAIN_MAX_DB),
+                step: 0.5,
+                default: 0.0,
+                unit: Some("dB".into()),
+            },
+            current: Some(DeviceFeatureValue::Float(0.0)),
+            keyframeable: true,
+            auto_feature_id: Some("auto_gain".into()),
+            read_only: false,
+        },
+        DeviceFeatureDescriptor {
+            id: "channel_mode".into(),
+            label: "Channels".into(),
+            kind: DeviceFeatureKind::Choice {
+                options: channel_options,
+                default: "auto".into(),
+            },
+            current: Some(DeviceFeatureValue::Choice("auto".into())),
+            keyframeable: false,
+            auto_feature_id: None,
+            read_only: false,
+        },
+        DeviceFeatureDescriptor {
+            id: "sample_rate".into(),
+            label: "Sample Rate".into(),
+            kind: DeviceFeatureKind::Choice {
+                options: rate_options,
+                default: String::new(),
+            },
+            current: Some(DeviceFeatureValue::Choice(String::new())),
+            keyframeable: false,
+            auto_feature_id: None,
+            read_only: false,
+        },
+        DeviceFeatureDescriptor {
+            id: "input_level_db".into(),
+            label: "Input Level".into(),
+            kind: DeviceFeatureKind::Float {
+                min: -96.0,
+                max: 0.0,
+                step: 0.1,
+                default: -96.0,
+                unit: Some("dBFS".into()),
+            },
+            current: Some(DeviceFeatureValue::Float(-96.0)),
+            keyframeable: true,
+            auto_feature_id: None,
+            read_only: true,
+        },
+    ]
+}
+
+pub fn local_audio_devices() -> Vec<LiveDeviceDescriptor> {
+    let Ok(host) = super::host::connect() else {
+        return Vec::new();
+    };
+    let default = host
+        .default_input_device()
+        .map(|device| LiveDeviceDescriptor {
+            id: String::new(),
+            name: "Default Audio Input".into(),
+            features: probe_device_features(&device),
+            media: LiveMediaKind::Audio,
+            device_type: "cpal_microphone".into(),
+        });
+    let devices = host.input_devices().into_iter().flatten();
+    default
+        .into_iter()
+        .chain(devices.filter_map(|device| {
+            Some(LiveDeviceDescriptor {
+                id: device.id().ok()?.to_string(),
+                name: device.description().ok()?.name().to_owned(),
+                features: probe_device_features(&device),
+                media: LiveMediaKind::Audio,
+                device_type: "cpal_microphone".into(),
+            })
+        }))
+        .collect()
+}
+
+fn resolve_input_device(host: &cpal::Host, source: Option<&str>) -> Result<cpal::Device, String> {
+    match source {
+        Some(source) if !source.is_empty() => {
+            let id = source
+                .parse()
+                .map_err(|error: cpal::Error| error.to_string())?;
+            host.device_by_id(&id)
+                .ok_or_else(|| "The selected audio input is unavailable".to_string())
+        }
+        _ => host
+            .default_input_device()
+            .ok_or_else(|| "No default audio input device".to_string()),
+    }
+}
+
+fn encode_channel_mode(mode: &str) -> u8 {
+    match mode {
+        "mono_mix" => 1,
+        "mono_left" => 2,
+        "mono_right" => 3,
+        "stereo" => 4,
+        _ => 0,
+    }
+}
+
+#[derive(Default)]
+struct LiveMicTelemetryRecorder {
+    next_sample_frame: u64,
+    last_gain_db: Option<f32>,
+    last_level_db: Option<f32>,
+    log: RecordedFeatureTelemetry,
+}
+
+impl LiveMicTelemetryRecorder {
+    fn record(
+        &mut self,
+        frame_index: u64,
+        sample_rate: u32,
+        gain_db: f32,
+        level_db: f32,
+        force: bool,
+    ) {
+        if !force && frame_index < self.next_sample_frame {
+            return;
+        }
+        let step = u64::from((sample_rate / 10).max(1));
+        self.next_sample_frame = frame_index.saturating_add(step);
+        let time = Time::from_fraction(
+            i64::try_from(frame_index).unwrap_or(i64::MAX),
+            i64::from(sample_rate.max(1)),
+        );
+        if force
+            || self
+                .last_gain_db
+                .is_none_or(|prev| (gain_db - prev).abs() >= TELEMETRY_CHANGE_THRESHOLD_DB)
+        {
+            self.last_gain_db = Some(gain_db);
+            self.log
+                .entry("gain_db".into())
+                .or_default()
+                .push((time, DeviceFeatureValue::Float(f64::from(gain_db))));
+        }
+        if force
+            || self
+                .last_level_db
+                .is_none_or(|prev| (level_db - prev).abs() >= TELEMETRY_CHANGE_THRESHOLD_DB)
+        {
+            self.last_level_db = Some(level_db);
+            self.log
+                .entry("input_level_db".into())
+                .or_default()
+                .push((time, DeviceFeatureValue::Float(f64::from(level_db))));
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveMicConfig {
+    sample_rate: Option<u32>,
+    auto_gain: bool,
+    gain_db: Option<f32>,
+    channel_mode: u8,
+}
+
+impl LiveMicConfig {
+    pub fn from_features(features: &LiveTelemetryMap) -> Self {
+        Self {
+            sample_rate: features
+                .get("sample_rate")
+                .and_then(DeviceFeatureValue::as_str)
+                .and_then(|rate| rate.parse().ok()),
+            auto_gain: features
+                .get("auto_gain")
+                .and_then(DeviceFeatureValue::as_bool)
+                .unwrap_or(false),
+            gain_db: features.get("gain_db").and_then(DeviceFeatureValue::as_f32),
+            channel_mode: features
+                .get("channel_mode")
+                .and_then(DeviceFeatureValue::as_str)
+                .map_or(0, encode_channel_mode),
+        }
+    }
+
+    pub fn sample_rate(&self) -> Option<u32> {
+        self.sample_rate
+    }
+}
+
+#[derive(Default)]
+struct LiveMicCapture {
+    samples: Vec<f32>,
+    telemetry: LiveMicTelemetryRecorder,
+}
+
+struct LiveMicShared {
+    item_id: Uuid,
+    sample_rate: u32,
+    recording: AtomicBool,
+    monitor: AtomicBool,
+    auto_gain: AtomicBool,
+    manual_gain_active: AtomicBool,
+    manual_gain_db_bits: AtomicU32,
+    effective_gain_db_bits: AtomicU32,
+    input_level_db_bits: AtomicU32,
+    channel_mode: AtomicU8,
+    capture: Mutex<Option<LiveMicCapture>>,
+    monitor_ring: Mutex<VecDeque<f32>>,
+}
+
+pub struct LiveMicSession {
+    item_id: Uuid,
+    _input_stream: cpal::Stream,
+    _monitor_stream: Option<cpal::Stream>,
+    shared: Arc<LiveMicShared>,
+    sample_rate: u32,
+}
+
+impl LiveMicSession {
+    pub fn start(
+        item_id: Uuid,
+        source: Option<&str>,
+        config: &LiveMicConfig,
+    ) -> Result<Self, String> {
+        let LiveMicConfig {
+            sample_rate: requested_sample_rate,
+            auto_gain,
+            gain_db: manual_gain_db,
+            channel_mode,
+        } = *config;
+        let host = super::host::connect()?;
+        let device = resolve_input_device(&host, source)?;
+        let default_config = device
+            .default_input_config()
+            .map_err(|error| error.to_string())?;
+        let mut config = default_config.config();
+        if let Some(rate) = requested_sample_rate
+            && device
+                .supported_input_configs()
+                .ok()
+                .is_some_and(|mut cfgs| {
+                    cfgs.any(|r| {
+                        r.channels() == default_config.channels()
+                            && r.sample_format() == default_config.sample_format()
+                            && (r.min_sample_rate()..=r.max_sample_rate()).contains(&rate)
+                    })
+                })
+        {
+            config.sample_rate = rate;
+        }
+        let input_channels = config.channels as usize;
+        let sample_rate = config.sample_rate;
+        let initial_gain_db = manual_gain_db
+            .unwrap_or(0.0)
+            .clamp(LIVE_MIC_GAIN_MIN_DB, LIVE_MIC_GAIN_MAX_DB);
+        let shared = Arc::new(LiveMicShared {
+            item_id,
+            sample_rate,
+            recording: AtomicBool::new(false),
+            monitor: AtomicBool::new(false),
+            auto_gain: AtomicBool::new(auto_gain),
+            manual_gain_active: AtomicBool::new(manual_gain_db.is_some()),
+            manual_gain_db_bits: AtomicU32::new(initial_gain_db.to_bits()),
+            effective_gain_db_bits: AtomicU32::new(initial_gain_db.to_bits()),
+            input_level_db_bits: AtomicU32::new((-96.0_f32).to_bits()),
+            channel_mode: AtomicU8::new(channel_mode),
+            capture: Mutex::new(None),
+            monitor_ring: Mutex::new(VecDeque::with_capacity(sample_rate as usize / 2 * CHANNELS)),
+        });
+        let input_stream = build_live_input_stream(
+            &device,
+            &config,
+            default_config.sample_format(),
+            input_channels,
+            shared.clone(),
+        )?;
+        input_stream.play().map_err(|error| error.to_string())?;
+        let monitor_stream = build_monitor_output_stream(&host, shared.clone()).ok();
+        Ok(Self {
+            item_id,
+            _input_stream: input_stream,
+            _monitor_stream: monitor_stream,
+            shared,
+            sample_rate,
+        })
+    }
+
+    pub fn apply_config(&self, config: &LiveMicConfig) {
+        self.set_auto_gain(config.auto_gain);
+        self.set_manual_gain_db(config.gain_db);
+        self.shared
+            .channel_mode
+            .store(config.channel_mode, Ordering::Relaxed);
+    }
+
+    fn set_auto_gain(&self, enabled: bool) {
+        self.shared.auto_gain.store(enabled, Ordering::Relaxed);
+    }
+
+    fn set_manual_gain_db(&self, gain_db: Option<f32>) {
+        match gain_db {
+            Some(db) => {
+                let clamped = db.clamp(LIVE_MIC_GAIN_MIN_DB, LIVE_MIC_GAIN_MAX_DB);
+                self.shared
+                    .manual_gain_db_bits
+                    .store(clamped.to_bits(), Ordering::Relaxed);
+                self.shared
+                    .manual_gain_active
+                    .store(true, Ordering::Release);
+            }
+            None => {
+                self.shared
+                    .manual_gain_active
+                    .store(false, Ordering::Release);
+            }
+        }
+    }
+
+    pub fn set_monitor(&self, enabled: bool) {
+        self.shared.monitor.store(enabled, Ordering::Relaxed);
+        if !enabled && let Ok(mut ring) = self.shared.monitor_ring.lock() {
+            ring.clear();
+        }
+    }
+
+    pub fn current_telemetry(&self) -> LiveTelemetryMap {
+        let mut map = LiveTelemetryMap::new();
+        let gain_db = f32::from_bits(self.shared.effective_gain_db_bits.load(Ordering::Relaxed));
+        let level_db = f32::from_bits(self.shared.input_level_db_bits.load(Ordering::Relaxed));
+        map.insert(
+            "gain_db".into(),
+            DeviceFeatureValue::Float(f64::from(gain_db)),
+        );
+        map.insert(
+            "input_level_db".into(),
+            DeviceFeatureValue::Float(f64::from(level_db)),
+        );
+        map
+    }
+
+    pub fn begin_recording(&self) {
+        if let Ok(mut capture) = self.shared.capture.lock() {
+            *capture = Some(LiveMicCapture::default());
+            self.shared.recording.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn finish_recording(&self) -> Result<FinishedRecording, String> {
+        self.shared.recording.store(false, Ordering::Release);
+        let capture = self
+            .shared
+            .capture
+            .lock()
+            .map_err(|_| "Live microphone buffer died".to_string())?
+            .take()
+            .ok_or("No active microphone recording")?;
+        let samples = capture.samples;
+        let recorded_telemetry = capture.telemetry.log;
+        let frames = samples.len() / CHANNELS;
+        if samples.len() < CHANNELS {
+            return Err("Recording captured no audio".to_string());
+        }
+        let directory = shrimply_path_core::recording_directory()?;
+        let path = directory.join(format!("{}.opus", Uuid::new_v4()));
+        publish_opus(&path, |staged| {
+            write_opus(staged, &samples, self.sample_rate)
+        })?;
+        let duration = Time::from_fraction(
+            i64::try_from(frames).map_err(|_| "Recorded audio is too long".to_string())?,
+            i64::from(self.sample_rate.max(1)),
+        );
+        Ok(FinishedRecording {
+            path,
+            duration,
+            recorded_telemetry,
+        })
+    }
+
+    pub fn recorded_snapshot(&self) -> MicRecordingSnapshot {
+        let samples = self
+            .shared
+            .capture
+            .lock()
+            .map(|capture| {
+                capture
+                    .as_ref()
+                    .map_or_else(Vec::new, |capture| capture.samples.clone())
+            })
+            .unwrap_or_default();
+        MicRecordingSnapshot {
+            samples,
+            sample_rate: self.sample_rate,
+        }
+    }
+}
+
+impl Drop for LiveMicSession {
+    fn drop(&mut self) {
+        self.shared.recording.store(false, Ordering::Release);
+        self.shared.monitor.store(false, Ordering::Release);
+        clear_live_audio_peak(self.item_id);
+    }
+}
+
+fn build_monitor_output_stream(
+    host: &cpal::Host,
+    shared: Arc<LiveMicShared>,
+) -> Result<cpal::Stream, String> {
+    let device = host
+        .default_output_device()
+        .ok_or("No default output device")?;
+    let output_config = device
+        .default_output_config()
+        .map_err(|error| error.to_string())?;
+    let config = output_config.config();
+    let channels = config.channels as usize;
+    let stream = device
+        .build_output_stream(
+            config,
+            move |out: &mut [f32], _| {
+                if !shared.monitor.load(Ordering::Relaxed) {
+                    out.fill(0.0);
+                    return;
+                }
+                let Ok(mut ring) = shared.monitor_ring.lock() else {
+                    out.fill(0.0);
+                    return;
+                };
+                for frame in out.chunks_mut(channels.max(1)) {
+                    let left = ring.pop_front().unwrap_or(0.0);
+                    let right = ring.pop_front().unwrap_or(left);
+                    if let Some(slot) = frame.first_mut() {
+                        *slot = left;
+                    }
+                    if let Some(slot) = frame.get_mut(1) {
+                        *slot = right;
+                    }
+                    for slot in frame.iter_mut().skip(2) {
+                        *slot = 0.0;
+                    }
+                }
+            },
+            |error| tracing::debug!("Live mic monitor stream error: {error}"),
+            None,
+        )
+        .map_err(|error| error.to_string())?;
+    stream.play().map_err(|error| error.to_string())?;
+    Ok(stream)
+}
+
+fn build_live_input_stream(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    sample_format: cpal::SampleFormat,
+    input_channels: usize,
+    shared: Arc<LiveMicShared>,
+) -> Result<cpal::Stream, String> {
+    match sample_format {
+        cpal::SampleFormat::F32 => {
+            build_typed_live_input_stream::<f32>(device, config, input_channels, shared)
+        }
+        cpal::SampleFormat::F64 => {
+            build_typed_live_input_stream::<f64>(device, config, input_channels, shared)
+        }
+        cpal::SampleFormat::I16 => {
+            build_typed_live_input_stream::<i16>(device, config, input_channels, shared)
+        }
+        cpal::SampleFormat::I24 => {
+            build_typed_live_input_stream::<cpal::I24>(device, config, input_channels, shared)
+        }
+        cpal::SampleFormat::I32 => {
+            build_typed_live_input_stream::<i32>(device, config, input_channels, shared)
+        }
+        cpal::SampleFormat::U16 => {
+            build_typed_live_input_stream::<u16>(device, config, input_channels, shared)
+        }
+        other => Err(format!("Unsupported audio input sample format {other:?}")),
+    }
+}
+
+fn build_typed_live_input_stream<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    input_channels: usize,
+    shared: Arc<LiveMicShared>,
+) -> Result<cpal::Stream, String>
+where
+    T: Sample + SizedSample + Send + 'static,
+    f32: FromSample<T>,
+{
+    const MAX_MONITOR_SAMPLES: usize = 48_000;
+    let mut agc_gain_db = 0.0_f32;
+    device
+        .build_input_stream(
+            *config,
+            move |data: &[T], _| {
+                if input_channels == 0 {
+                    return;
+                }
+                let mode = shared.channel_mode.load(Ordering::Relaxed);
+                let record = shared.recording.load(Ordering::Acquire);
+                let monitor = shared.monitor.load(Ordering::Relaxed);
+
+                // Compute pre-gain RMS so Automatic Gain Control tracks actual room/mic level.
+                let mut sum_sq = 0.0_f64;
+                let mut raw_frames = 0_usize;
+                for frame in data.chunks(input_channels) {
+                    let raw_l: f32 = frame.first().copied().map(Sample::to_sample).unwrap_or(0.0);
+                    let raw_r: f32 = frame
+                        .get(1)
+                        .copied()
+                        .map(Sample::to_sample)
+                        .unwrap_or(raw_l);
+                    sum_sq +=
+                        f64::from(raw_l) * f64::from(raw_l) + f64::from(raw_r) * f64::from(raw_r);
+                    raw_frames += 1;
+                }
+                let effective_gain_db = if shared.manual_gain_active.load(Ordering::Acquire) {
+                    let manual = f32::from_bits(shared.manual_gain_db_bits.load(Ordering::Relaxed));
+                    agc_gain_db = manual;
+                    manual
+                } else if shared.auto_gain.load(Ordering::Relaxed) {
+                    if raw_frames > 0 {
+                        let rms = (sum_sq / (raw_frames * 2) as f64).sqrt() as f32;
+                        let rms_db = if rms > 1e-6 {
+                            20.0 * rms.log10()
+                        } else {
+                            -96.0
+                        };
+                        if rms_db > AGC_NOISE_FLOOR_DBFS {
+                            let target_gain = (AGC_TARGET_DBFS - rms_db)
+                                .clamp(LIVE_MIC_GAIN_MIN_DB, LIVE_MIC_GAIN_MAX_DB);
+                            let alpha = if target_gain < agc_gain_db {
+                                AGC_ATTACK_ALPHA
+                            } else {
+                                AGC_RELEASE_ALPHA
+                            };
+                            agc_gain_db += (target_gain - agc_gain_db) * alpha;
+                        }
+                    }
+                    agc_gain_db.clamp(LIVE_MIC_GAIN_MIN_DB, LIVE_MIC_GAIN_MAX_DB)
+                } else {
+                    agc_gain_db = 0.0;
+                    0.0
+                };
+                shared
+                    .effective_gain_db_bits
+                    .store(effective_gain_db.to_bits(), Ordering::Relaxed);
+                let gain = super::effects::db_gain(effective_gain_db);
+
+                let mut peak = 0.0_f32;
+                let mut buf = if record || monitor {
+                    Vec::with_capacity(data.len() / input_channels * CHANNELS)
+                } else {
+                    Vec::new()
+                };
+                for frame in data.chunks(input_channels) {
+                    let raw_l: f32 = frame.first().copied().map(Sample::to_sample).unwrap_or(0.0);
+                    let raw_r: f32 = frame
+                        .get(1)
+                        .copied()
+                        .map(Sample::to_sample)
+                        .unwrap_or(raw_l);
+                    let (l, r) = match mode {
+                        1 => {
+                            let m = (raw_l + raw_r) * 0.5;
+                            (m, m)
+                        }
+                        2 => (raw_l, raw_l),
+                        3 => (raw_r, raw_r),
+                        _ => (raw_l, raw_r),
+                    };
+                    let l = (l * gain).clamp(-1.0, 1.0);
+                    let r = (r * gain).clamp(-1.0, 1.0);
+                    peak = peak.max(l.abs()).max(r.abs());
+                    if record || monitor {
+                        buf.push(l);
+                        buf.push(r);
+                    }
+                }
+                let peak_db = if peak > 1e-6 {
+                    20.0 * peak.log10()
+                } else {
+                    -96.0
+                };
+                shared
+                    .input_level_db_bits
+                    .store(peak_db.to_bits(), Ordering::Relaxed);
+                set_live_audio_peak_db(shared.item_id, peak_db);
+                if record
+                    && !buf.is_empty()
+                    && let Ok(mut capture) = shared.capture.lock()
+                    && let Some(capture) = capture.as_mut()
+                {
+                    let frame = (capture.samples.len() / CHANNELS) as u64;
+                    capture.telemetry.record(
+                        frame,
+                        shared.sample_rate,
+                        effective_gain_db,
+                        peak_db,
+                        frame == 0,
+                    );
+                    capture.samples.extend_from_slice(&buf);
+                }
+                if monitor && let Ok(mut ring) = shared.monitor_ring.lock() {
+                    for sample in buf {
+                        if ring.len() >= MAX_MONITOR_SAMPLES {
+                            ring.pop_front();
+                        }
+                        ring.push_back(sample);
+                    }
+                }
+            },
+            |error| tracing::error!("Live microphone input stream error: {error}"),
+            None,
+        )
+        .map_err(|error| error.to_string())
 }
 
 impl MicRecording {
@@ -136,7 +840,11 @@ impl MicRecording {
             sample_rate
         );
 
-        Ok(FinishedRecording { path, duration })
+        Ok(FinishedRecording {
+            path,
+            duration,
+            recorded_telemetry: RecordedFeatureTelemetry::new(),
+        })
     }
 
     pub fn snapshot(&self) -> MicRecordingSnapshot {

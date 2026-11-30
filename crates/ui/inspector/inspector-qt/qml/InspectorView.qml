@@ -1274,6 +1274,8 @@ Item {
                             keyframes: root.refreshed(backend.controlKeyframes(
                                 controlLoader.categoryIndex,
                                 controlLoader.itemIndex, controlLoader.index))
+                            expressionAvailable: !root.refreshed(backend.controlKeyframesOnly(
+                                controlLoader.categoryIndex, controlLoader.itemIndex, controlLoader.index))
                             expression: root.refreshed(backend.controlExpression(
                                 controlLoader.categoryIndex,
                                 controlLoader.itemIndex, controlLoader.index))
@@ -1330,6 +1332,7 @@ Item {
                             onGraphTransformRevisionChanged: configureGraph()
                             onGraphPlayheadRevisionChanged: updateGraphPlayhead()
                             NumberPicker {
+                                enabled: propertyGraph.expressionAvailable || propertyGraph.keyframes
                                 value: propertyGraph.graphValue
                                 minimum: controlLoader.minimum()
                                 maximum: controlLoader.maximum()

@@ -37,6 +37,12 @@ pub(super) fn categories(
         icon: CategoryIcon::Audio,
         items: vec![output],
     }];
+    if let Some(live_section) = shrimply_inspector_core::live::audio_section(&audio, runtime) {
+        categories[0].items.insert(
+            0,
+            InspectorItem::new("live-input", "Live Input", live_section).boxed(),
+        );
+    }
     if let AudioSource::Generator(generator) = &audio.source {
         categories[0]
             .items
@@ -79,8 +85,10 @@ pub(super) fn categories(
         });
     }
     let mut info = Vec::new();
-    if matches!(audio.source, AudioSource::Media | AudioSource::Tts(_))
-        && !audio.file.as_os_str().is_empty()
+    if matches!(
+        audio.source,
+        AudioSource::Media | AudioSource::Tts(_) | AudioSource::Live(_)
+    ) && !audio.file.as_os_str().is_empty()
     {
         let mut section = InspectorSection::default();
         section.add(

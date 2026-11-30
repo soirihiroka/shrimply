@@ -1,25 +1,137 @@
-//! Native video capture reports the same recording events on every platform.
-use shrimply_math_core::Time;
+//! Native video capture, camera hardware controls, live preview registry, and low-latency streaming.
+use shrimply_math_core::{Fraction, Time};
+use shrimply_project_types::{LiveTelemetryMap, RecordedFeatureTelemetry};
 use std::path::PathBuf;
+use uuid::Uuid;
 
+#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
+mod camera_controls;
 pub mod live_preview;
+pub mod live_stream;
+
+#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
+pub use camera_controls::local_video_devices;
+pub use shrimply_project_types::SCREEN_DEVICE_ID;
 
 #[cfg(all(feature = "capture", target_os = "linux"))]
 mod wayland;
 #[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
 mod writer;
 #[cfg(all(feature = "capture", target_os = "linux"))]
-pub use wayland::ScreenRecording;
+pub use wayland::{LiveScreenSession, ScreenRecording};
 #[cfg(all(feature = "capture", windows))]
 #[path = "windows.rs"]
 mod windows_capture;
 #[cfg(all(feature = "capture", windows))]
-pub use windows_capture::ScreenRecording;
+pub use windows_capture::{LiveScreenSession, ScreenRecording};
 
 #[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
 mod camera;
 #[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
-pub use camera::devices as camera_devices;
+pub use camera::{LiveCameraSession, devices as camera_devices};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LiveVideoConfig {
+    pub item_id: Uuid,
+    pub fps: Fraction,
+    pub camera_fps: Option<Fraction>,
+    pub resolution: Option<[u32; 2]>,
+    pub show_cursor: bool,
+    pub capture_alpha: bool,
+}
+
+impl LiveVideoConfig {
+    pub fn from_features(
+        item_id: Uuid,
+        project_fps: Fraction,
+        features: &LiveTelemetryMap,
+    ) -> Self {
+        use shrimply_project_types::DeviceFeatureValue;
+        let choice = |id| features.get(id).and_then(DeviceFeatureValue::as_str);
+        let flag = |id| features.get(id).and_then(DeviceFeatureValue::as_bool);
+        let fps = choice("fps").and_then(|rate| {
+            let (numerator, denominator) = rate.split_once('/').unwrap_or((rate, "1"));
+            let (numerator, denominator) = (numerator.parse().ok()?, denominator.parse().ok()?);
+            (numerator > 0 && denominator > 0)
+                .then(|| shrimply_math_core::fraction_new(numerator, denominator))
+        });
+        let resolution = choice("resolution").and_then(|value| {
+            let (width, height) = value.split_once('x')?;
+            Some([width.parse().ok()?, height.parse().ok()?])
+        });
+        Self {
+            item_id,
+            fps: fps.unwrap_or(project_fps),
+            camera_fps: fps,
+            resolution,
+            show_cursor: flag("show_cursor").unwrap_or(true),
+            capture_alpha: flag("capture_alpha").unwrap_or(false),
+        }
+    }
+}
+
+pub enum LiveSessionEvent {
+    Ready { width: u32, height: u32 },
+    Telemetry(LiveTelemetryMap),
+    Cancelled,
+    Recorded(Result<FinishedVideoRecording, String>),
+    Error(String),
+}
+
+#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
+pub enum LiveVideoSession {
+    Camera(LiveCameraSession),
+    Screen(LiveScreenSession),
+}
+
+#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
+impl LiveVideoSession {
+    pub fn start_camera(
+        device_id: &str,
+        config: LiveVideoConfig,
+        initial_features: LiveTelemetryMap,
+    ) -> Result<Self, String> {
+        LiveCameraSession::start(device_id, config, initial_features).map(Self::Camera)
+    }
+
+    pub fn start_screen(config: LiveVideoConfig) -> Result<Self, String> {
+        LiveScreenSession::start(config).map(Self::Screen)
+    }
+
+    pub fn apply_features(&self, updates: LiveTelemetryMap) {
+        if let Self::Camera(session) = self {
+            session.apply_features(updates);
+        }
+    }
+
+    pub fn begin_recording(&self, fps: Fraction) {
+        match self {
+            Self::Camera(session) => session.begin_recording(fps),
+            Self::Screen(session) => session.begin_recording(fps),
+        }
+    }
+
+    pub fn stop_recording(&self) {
+        match self {
+            Self::Camera(session) => session.stop_recording(),
+            Self::Screen(session) => session.stop_recording(),
+        }
+    }
+
+    pub fn stop(&self) {
+        match self {
+            Self::Camera(session) => session.stop(),
+            Self::Screen(session) => session.stop(),
+        }
+    }
+
+    pub fn try_event(&self) -> Result<LiveSessionEvent, std::sync::mpsc::TryRecvError> {
+        match self {
+            Self::Camera(session) => session.try_event(),
+            Self::Screen(session) => session.try_event(),
+        }
+    }
+}
 
 #[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
 pub enum VideoRecording {
@@ -72,6 +184,7 @@ pub struct FinishedVideoRecording {
     pub height: u32,
     pub alpha_track_id: Option<u32>,
     pub rotation_degrees: i32,
+    pub recorded_telemetry: RecordedFeatureTelemetry,
 }
 
 impl FinishedVideoRecording {
@@ -89,6 +202,7 @@ impl FinishedVideoRecording {
             height,
             alpha_track_id,
             rotation_degrees: 0,
+            recorded_telemetry: RecordedFeatureTelemetry::new(),
         }
     }
 

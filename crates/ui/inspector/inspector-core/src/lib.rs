@@ -21,6 +21,7 @@ pub mod keyframe_graph;
 pub mod keyframe_model;
 mod layered;
 pub mod list;
+pub mod live;
 #[path = "video/manim_parameters.rs"]
 pub mod manim_parameters;
 mod model;
@@ -73,9 +74,9 @@ pub use model::{
 };
 pub use project::ProjectPresentation;
 pub use section::{
-    AnalysisControlPresentation, AnalysisTooltip, ControlKind, ControlRowRole, InspectorControl,
-    InspectorControlAction, InspectorSection, KeyframeCommits, NumberConstraint, NumberMapping,
-    NumberSpec, ProgressButtonPresentation, ScalarStorage, TextKeyframeCommits,
+    ActionButtonStyle, AnalysisControlPresentation, AnalysisTooltip, ControlKind, ControlRowRole,
+    InspectorControl, InspectorControlAction, InspectorSection, KeyframeCommits, NumberConstraint,
+    NumberMapping, NumberSpec, ProgressButtonPresentation, ScalarStorage, TextKeyframeCommits,
 };
 pub use target::InspectorTarget;
 pub use track::TrackPresentation;

@@ -383,6 +383,12 @@ impl qobject::EditorBackend {
         if let Some(error) = session_update.audio_playback_stopped {
             self.as_mut().show_playback_error(QString::from(error));
         }
+        if let Some(error) = session_update.recording_error {
+            self.as_mut().show_error(
+                shrimply_i18n_qt::text("Could not record live clips"),
+                QString::from(error),
+            );
+        }
         if let Some(notice) = session_update.version_notice {
             self.as_mut().show_error(
                 shrimply_i18n_qt::text("Project Server Changed"),

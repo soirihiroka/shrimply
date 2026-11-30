@@ -532,6 +532,9 @@ impl InspectorController {
         path: &str,
         text: &str,
     ) -> Result<(), String> {
+        if let Some(result) = self.set_live_field(target, path, text) {
+            return result;
+        }
         if let Some(result) = self.relink_executable_source(target, path, text) {
             return result;
         }
@@ -1398,6 +1401,7 @@ pub(crate) fn video_title(item: &shrimply_project_document::project::VideoItem) 
         VideoItemContent::Obj(_) => "OBJ",
         VideoItemContent::Gaussian(_) => "3D Gaussian Splat",
         VideoItemContent::FoldedSequence(_) => "Folded Sequence",
+        VideoItemContent::Live(_) => "Live Video",
     }
 }
 

@@ -23,9 +23,10 @@ use shrimply_resource_pipeline::fingerprint::Writer;
 
 use crate::{MediaCache, MediaReader, ProjectVersion, SyncRequest, SyncResponse};
 use shrimply_project_protocol::{
-    ErrorResponse, LEGACY_CHECKPOINT_FIELD, MediaBlob, PROJECT_SERVER_NAME_HEADER, ProjectSummary,
-    ProjectVersionReceipt, PublishRequest, ServerVersion, SignIn, UPLOAD_CHUNK_BYTES,
-    UploadReceipt, valid_digest,
+    ErrorResponse, LEGACY_CHECKPOINT_FIELD, LIVE_STREAM_CONTENT_TYPE, LiveControlState,
+    LiveRecordingSessionState, LiveSessionSummary, MediaBlob, MeshHostDevices,
+    PROJECT_SERVER_NAME_HEADER, ProjectSummary, ProjectVersionReceipt, PublishRequest,
+    ServerVersion, SignIn, UPLOAD_CHUNK_BYTES, UploadReceipt, valid_digest,
 };
 
 const DEFAULT_HTTP_PORT: u16 = 8788;
@@ -311,7 +312,194 @@ impl ProjectClient {
             version: reply.version.map(decode_version).transpose()?,
             participants: reply.participants,
             server_version: reply.server_version,
+            mesh_devices: reply.mesh_devices,
+            active_live_sessions: reply.active_live_sessions,
+            live_recording: reply.live_recording,
         })
+    }
+
+    pub fn register_mesh_node(&self, id: Uuid, node: &MeshHostDevices) -> Result<(), RequestError> {
+        response::<bool>(
+            self.request(Method::PUT, Some(id), &["live", "nodes", &node.host_id])?
+                .json(node)
+                .send(),
+        )
+        .map(|_| ())
+    }
+
+    pub fn unregister_mesh_node(&self, id: Uuid, host_id: &str) -> Result<(), RequestError> {
+        response::<bool>(
+            self.request(Method::DELETE, Some(id), &["live", "nodes", host_id])?
+                .send(),
+        )
+        .map(|_| ())
+    }
+
+    pub fn announce_live_session(
+        &self,
+        id: Uuid,
+        summary: &LiveSessionSummary,
+    ) -> Result<LiveControlState, RequestError> {
+        let item = summary.item_id.to_string();
+        response(
+            self.request(Method::PUT, Some(id), &["live", &item, "announce"])?
+                .json(summary)
+                .send(),
+        )
+    }
+
+    pub fn close_live_session(&self, id: Uuid, item_id: Uuid) -> Result<(), RequestError> {
+        let item = item_id.to_string();
+        response::<bool>(
+            self.request(Method::DELETE, Some(id), &["live", &item])?
+                .send(),
+        )
+        .map(|_| ())
+    }
+
+    pub fn poll_live_control(
+        &self,
+        id: Uuid,
+        item_id: Uuid,
+        known: LiveControlState,
+    ) -> Result<LiveControlState, RequestError> {
+        let item = item_id.to_string();
+        let streaming = if known.streaming_needed { "1" } else { "0" };
+        let keyframe = known.keyframe_epoch.to_string();
+        let pick = known.pick_screen_epoch.to_string();
+        let streaming_client = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| RequestError::Rejected {
+                message: error.to_string(),
+                revision: None,
+            })?;
+        let token = self
+            .session_token()
+            .map_err(|message| RequestError::Rejected {
+                message,
+                revision: None,
+            })?;
+        let mut url = self.api_url();
+        {
+            let mut path = url
+                .path_segments_mut()
+                .expect("project server URL has a path");
+            path.extend(["projects", &id.to_string(), "live", &item, "control"]);
+        }
+        url.query_pairs_mut()
+            .append_pair("streaming", streaming)
+            .append_pair("keyframe", &keyframe)
+            .append_pair("pick", &pick);
+        response(streaming_client.get(url).bearer_auth(token).send())
+    }
+
+    pub fn request_remote_screen_pick(&self, id: Uuid, item_id: Uuid) -> Result<(), RequestError> {
+        let item = item_id.to_string();
+        response::<bool>(
+            self.request(Method::POST, Some(id), &["live", &item, "pick-screen"])?
+                .send(),
+        )
+        .map(|_| ())
+    }
+
+    pub fn start_coordinated_recording(
+        &self,
+        id: Uuid,
+        state: &LiveRecordingSessionState,
+    ) -> Result<LiveRecordingSessionState, RequestError> {
+        response(
+            self.request(Method::POST, Some(id), &["live", "recording", "start"])?
+                .json(state)
+                .send(),
+        )
+    }
+
+    pub fn stop_coordinated_recording(
+        &self,
+        id: Uuid,
+        initiator_host_id: &str,
+    ) -> Result<LiveRecordingSessionState, RequestError> {
+        response(
+            self.request(Method::POST, Some(id), &["live", "recording", "stop"])?
+                .json(&initiator_host_id)
+                .send(),
+        )
+    }
+
+    pub fn open_live_stream(&self, id: Uuid, item_id: Uuid) -> Result<Response, RequestError> {
+        let item = item_id.to_string();
+        let streaming_client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| RequestError::Rejected {
+                message: error.to_string(),
+                revision: None,
+            })?;
+        let token = self
+            .session_token()
+            .map_err(|message| RequestError::Rejected {
+                message,
+                revision: None,
+            })?;
+        let mut url = self.api_url();
+        {
+            let mut path = url
+                .path_segments_mut()
+                .expect("project server URL has a path");
+            path.extend(["projects", &id.to_string(), "live", &item, "stream"]);
+        }
+        let reply = streaming_client
+            .get(url)
+            .bearer_auth(token)
+            .send()
+            .map_err(RequestError::Transport)?;
+        if !reply.status().is_success() {
+            return Err(RequestError::Rejected {
+                message: format!("live stream failed with {}", reply.status()),
+                revision: None,
+            });
+        }
+        Ok(reply)
+    }
+
+    pub fn publish_live_stream<R: Read + Send + 'static>(
+        &self,
+        id: Uuid,
+        item_id: Uuid,
+        reader: R,
+    ) -> Result<(), RequestError> {
+        let item = item_id.to_string();
+        let streaming_client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| RequestError::Rejected {
+                message: error.to_string(),
+                revision: None,
+            })?;
+        let token = self
+            .session_token()
+            .map_err(|message| RequestError::Rejected {
+                message,
+                revision: None,
+            })?;
+        let mut url = self.api_url();
+        {
+            let mut path = url
+                .path_segments_mut()
+                .expect("project server URL has a path");
+            path.extend(["projects", &id.to_string(), "live", &item, "publish"]);
+        }
+        response::<bool>(
+            streaming_client
+                .post(url)
+                .bearer_auth(token)
+                .header(header::CONTENT_TYPE, LIVE_STREAM_CONTENT_TYPE)
+                .body(reqwest::blocking::Body::new(reader))
+                .send(),
+        )
+        .map(|_| ())
     }
 
     pub fn media_blob(&self, id: Uuid, digest: &str) -> Result<MediaBlob, RequestError> {

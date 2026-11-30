@@ -84,7 +84,7 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
         }
     };
     let command = |action: &str| json!({"item":item,"control":id,"action":action});
-    let editable = control.editable && control.sensitive;
+    let editable = control.value_editable();
     let display = if control.components.is_empty() {
         control.value.clone()
     } else {
@@ -254,10 +254,11 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
                 )
             ]
             .into_iter()
+            .filter(|(_, action, _, _)| !control.keyframes_only || *action == "keyframes")
             .map(|(label, action, icon, active)| {
                 let mut next = command(action);
                 next["enabled"] = json!(!active);
-                json!({"label":text(label),"icon":icon,"selected":active,"command":next})
+                json!({"label":text(label),"icon":icon,"selected":active,"command":next,"editable":control.editable && control.sensitive})
             })
             .collect::<Vec<_>>()
         );

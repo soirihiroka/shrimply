@@ -916,7 +916,10 @@ impl Project {
             },
             Some(ItemRef::Audio(item)) => match &item.source {
                 AudioSource::FoldedSequence(reference) => Some(*reference),
-                AudioSource::Media | AudioSource::Tts(_) | AudioSource::Generator(_) => None,
+                AudioSource::Media
+                | AudioSource::Tts(_)
+                | AudioSource::Generator(_)
+                | AudioSource::Live(_) => None,
             },
             Some(ItemRef::Comment(_)) => None,
             Some(ItemRef::Caption(_)) => None,

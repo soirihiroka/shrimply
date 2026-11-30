@@ -71,6 +71,15 @@ pub enum ControlRowRole {
     TrailingAction,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ActionButtonStyle {
+    #[default]
+    Default,
+    Primary,
+    Flat,
+    Destructive,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnalysisControlPresentation {
     pub label: String,
@@ -217,6 +226,9 @@ pub enum InspectorControlAction {
         modifier_id: uuid::Uuid,
     },
     ToggleCameraAnalysis,
+    ToggleLiveRecord,
+    ClearLiveRecording,
+    PickLiveScreen,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -361,6 +373,7 @@ pub struct InspectorControl {
     pub icons: Vec<String>,
     pub search_terms: Vec<String>,
     pub layered: LayeredState,
+    pub keyframes_only: bool,
     pub lock: bool,
     pub with_alpha: bool,
     pub store_multiplier: f64,
@@ -380,6 +393,7 @@ pub struct InspectorControl {
     pub project_settings: Option<Box<crate::project::SettingsPresentation>>,
     pub action: Option<InspectorControlAction>,
     pub action_sensitive: bool,
+    pub action_style: ActionButtonStyle,
     pub secondary_action: Option<InspectorControlAction>,
     pub action_icon: String,
     pub action_tooltip: String,
@@ -391,6 +405,10 @@ pub struct InspectorControl {
 }
 
 impl InspectorControl {
+    pub fn value_editable(&self) -> bool {
+        self.editable && self.sensitive && (!self.keyframes_only || self.layered.keyframes)
+    }
+
     pub fn background_integer(&self) -> bool {
         let path = self.timeline_path.as_deref().unwrap_or(&self.path);
         self.integer && (path == "/content/star_points" || path.starts_with("/content/generator/"))
@@ -425,6 +443,7 @@ impl InspectorControl {
             icons: Vec::new(),
             search_terms: Vec::new(),
             layered: LayeredState::default(),
+            keyframes_only: false,
             lock: false,
             with_alpha: true,
             store_multiplier: 1.0,
@@ -444,6 +463,7 @@ impl InspectorControl {
             project_settings: None,
             action: None,
             action_sensitive: true,
+            action_style: ActionButtonStyle::Default,
             secondary_action: None,
             action_icon: String::new(),
             action_tooltip: String::new(),
@@ -507,6 +527,11 @@ impl InspectorControl {
 
     pub fn action_sensitive(mut self, sensitive: bool) -> Self {
         self.action_sensitive = sensitive;
+        self
+    }
+
+    pub fn action_style(mut self, style: ActionButtonStyle) -> Self {
+        self.action_style = style;
         self
     }
 

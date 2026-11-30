@@ -268,10 +268,7 @@ impl RenderSessions {
         canvas_size: shrimply_project_document::project::CanvasSize,
         route: VideoDecodeRoute,
     ) -> Result<Box<dyn VisualElement>, String> {
-        if !matches!(
-            item.content,
-            shrimply_project_document::project::VideoItemContent::Media
-        ) {
+        if !item.is_video_media() {
             let mut element = crate::visual_source::create_renderer(item, canvas_size)?;
             element.set_waker(self.source_waker.clone());
             return Ok(element);

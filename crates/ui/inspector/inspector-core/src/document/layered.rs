@@ -128,6 +128,9 @@ impl InspectorController {
         control: &InspectorControl,
         enabled: bool,
     ) -> Result<(), String> {
+        if let Some(result) = self.set_live_keyframes(target, control, enabled) {
+            return result;
+        }
         self.ensure_control_timeline(target, control)?;
         let path = control.timeline_path.as_deref().unwrap_or(&control.path);
         let name = control
@@ -213,6 +216,9 @@ impl InspectorController {
         control: &InspectorControl,
         enabled: bool,
     ) -> Result<(), String> {
+        if control.keyframes_only {
+            return Err("Device automation supports keyframes".into());
+        }
         self.ensure_control_timeline(target, control)?;
         let path = control.timeline_path.as_deref().unwrap_or(&control.path);
         if control.audio_modifier {

@@ -1,5 +1,11 @@
 use glam::Vec2;
+pub mod live_device;
 pub mod tags;
+pub use live_device::{
+    DeviceFeatureDescriptor, DeviceFeatureKind, DeviceFeatureOption, DeviceFeatureValue,
+    LiveDeviceDescriptor, LiveMediaKind, LiveTelemetryMap, LiveVideoCodec,
+    RecordedFeatureTelemetry, SCREEN_DEVICE_ID,
+};
 use serde::{Deserialize, Serialize};
 use shrimply_math_core::{Fraction, Time};
 use shrimply_math_geometry::Size2D;

@@ -78,6 +78,20 @@ pub fn activate_track_add_checked_at(
     else {
         return Ok(TrackAddOutcome::Unchanged);
     };
+    if let Some(live) = match &item {
+        crate::project::ItemAddress::Video { .. } => project_state
+            .video_item_mut(&item)
+            .and_then(crate::project::VideoItem::live_item_mut),
+        crate::project::ItemAddress::Audio { .. } => project_state
+            .audio_item_mut(&item)
+            .and_then(crate::project::AudioItem::live_item_mut),
+        _ => None,
+    } {
+        let mesh = shrimply_project_service::live::snapshot();
+        if mesh.project_id.is_some() {
+            live.source.device.host_id = Some(mesh.local_host_id);
+        }
+    }
     let duration = project_state.duration();
     shrimply_project_document::project::commit_edit_checked(
         &project_state,

@@ -642,6 +642,24 @@ impl Scene {
                     let height = plan.height;
                     (Source::Obj(Box::new(plan)), width, height)
                 }
+                VideoItemContent::Live(_) if !item.has_recorded_live_media() => {
+                    let Some(frame) = shrimply_video_recording::live_preview::item_frame(item.id)
+                    else {
+                        continue;
+                    };
+                    let width = frame.width;
+                    let height = frame.height;
+                    if item.source_width > 0
+                        && item.source_height > 0
+                        && (width != item.source_width || height != item.source_height)
+                    {
+                        source_scale = glam::Vec2::new(
+                            item.source_width as f32 / width.max(1) as f32,
+                            item.source_height as f32 / height.max(1) as f32,
+                        );
+                    }
+                    (Source::LivePreview(frame), width, height)
+                }
                 _ => {
                     let Some(media::Frame::Image(image)) =
                         self.media.frame(&prepared.address, media::Plane::Content)

@@ -19,8 +19,10 @@ shrimply-project-document = { workspace = true, features = ["editor"] }
 shrimply-property-transfer = { workspace = true }
 shrimply-resource-pipeline = { workspace = true }
 shrimply-compute-client = { workspace = true }
+shrimply-editor-state = { workspace = true }
 shrimply-player-core.workspace = true
 shrimply-preferences-core.workspace = true
+shrimply-project-service.workspace = true
 shrimply-timeline-edit = { workspace = true }
 shrimply-transcription = { workspace = true }
 shrimply-tts = { workspace = true }

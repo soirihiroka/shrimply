@@ -69,6 +69,7 @@ pub struct EditorTitle {
 #[derive(Default)]
 pub struct SessionUpdate {
     pub audio_playback_stopped: Option<String>,
+    pub recording_error: Option<String>,
     pub version_notice: Option<String>,
     pub title: Option<EditorTitle>,
     pub has_collaborators: bool,
@@ -91,6 +92,7 @@ pub struct EditorSession {
     project_metadata: RefCell<(String, Vec<String>)>,
     title_dirty: Rc<Cell<bool>>,
     sync_error: RefCell<Option<String>>,
+    live_coordinator: RefCell<crate::live_recording::LiveRecordingCoordinator>,
 }
 
 impl EditorSession {
@@ -215,6 +217,7 @@ impl EditorSession {
             project_metadata,
             title_dirty,
             sync_error: RefCell::new(None),
+            live_coordinator: RefCell::new(crate::live_recording::LiveRecordingCoordinator::new()),
         })
     }
 
@@ -232,6 +235,12 @@ impl EditorSession {
         };
         project::poll_commit_status();
         player_state::tick(&self.player_state);
+        let was_recording = shrimply_editor_state::live_state::is_recording();
+        self.live_coordinator.borrow_mut().poll(
+            &self.project,
+            &self.player_state,
+            &self.selection_state,
+        );
         let audio_playback_stopped = self.audio_player.take_failure();
         if audio_playback_stopped.is_some() {
             player_state::set_playing(&self.player_state, false);
@@ -291,6 +300,9 @@ impl EditorSession {
         }
         SessionUpdate {
             audio_playback_stopped,
+            recording_error: (was_recording && !shrimply_editor_state::live_state::is_recording())
+                .then(shrimply_editor_state::live_state::take_last_error)
+                .flatten(),
             version_notice,
             title: self.title_dirty.replace(false).then(|| self.title()),
             has_collaborators: !player_state::collaborators(&self.player_state).is_empty(),

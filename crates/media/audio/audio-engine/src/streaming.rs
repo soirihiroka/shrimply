@@ -643,9 +643,12 @@ impl AudioRenderSession {
             AudioSource::Generator(generator) => AudioRenderSessionKind::Generator(
                 GeneratedAudioSession::new(item, generator, sample_rate)?,
             ),
-            AudioSource::Media | AudioSource::Tts(_) => AudioRenderSessionKind::Decoder(Box::new(
-                AudioDecoderSession::new(item, sample_rate)?,
-            )),
+            AudioSource::Media | AudioSource::Tts(_) | AudioSource::Live(_) => {
+                AudioRenderSessionKind::Decoder(Box::new(AudioDecoderSession::new(
+                    item,
+                    sample_rate,
+                )?))
+            }
             AudioSource::FoldedSequence(_) => {
                 return Err("folded sequences are mixed recursively".to_string());
             }
@@ -666,7 +669,7 @@ impl AudioRenderSession {
                 AudioSource::Generator(_)
             ) | (
                 AudioRenderSessionKind::Decoder(_),
-                AudioSource::Media | AudioSource::Tts(_)
+                AudioSource::Media | AudioSource::Tts(_) | AudioSource::Live(_)
             )
         );
         if !compatible {

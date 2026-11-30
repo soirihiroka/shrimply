@@ -39,6 +39,7 @@ mod generated;
 mod history;
 mod item_address;
 mod lifecycle;
+mod live;
 mod ownership;
 mod paint;
 #[cfg(feature = "preview")]
@@ -80,6 +81,10 @@ pub use item_address::{
     TrackRef,
 };
 pub use lifecycle::*;
+pub use live::{
+    DEFAULT_LIVE_CLIP_DURATION_SECONDS, LiveClip, LiveClipState, LiveDeviceRef, LiveInput,
+    LiveProjectSummary,
+};
 pub use ownership::{
     ProjectLoadError, ProjectLockError, ProjectLockOwner, acquire_project_lock,
     clear_project_file_locks, current_project_lock_owner, normalized_project_path,
@@ -798,6 +803,7 @@ pub enum AudioSource {
     FoldedSequence(SequenceReference),
     Tts(Box<shrimply_tts::TtsSettings>),
     Generator(Box<AudioGenerator>),
+    Live(Box<LiveClip>),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -836,6 +842,7 @@ pub struct AudioItem {
 impl AudioItem {
     pub fn uses_file_asset(&self) -> bool {
         matches!(self.source, AudioSource::Media | AudioSource::Tts(_))
+            || self.has_recorded_live_media()
     }
 
     pub fn builder(start: Time, end: Time) -> AudioItemBuilder {
@@ -1356,7 +1363,8 @@ impl VideoItem {
             | VideoItemContent::Pdf(_)
             | VideoItemContent::Blender(_)
             | VideoItemContent::LayeredImage(_)
-            | VideoItemContent::FoldedSequence(_) => shrimply_visual_modifiers::VisualKind::Raster,
+            | VideoItemContent::FoldedSequence(_)
+            | VideoItemContent::Live(_) => shrimply_visual_modifiers::VisualKind::Raster,
             VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_) => {
                 shrimply_visual_modifiers::VisualKind::Scene3d
             }
@@ -1611,7 +1619,8 @@ fn ensure_video_property_ids(item: &mut VideoItem, seen: &mut HashSet<Uuid>) {
         | VideoItemContent::Manim(_)
         | VideoItemContent::Sanim(_)
         | VideoItemContent::Blender(_)
-        | VideoItemContent::FoldedSequence(_) => {}
+        | VideoItemContent::FoldedSequence(_)
+        | VideoItemContent::Live(_) => {}
         VideoItemContent::Background(background) => background.generator.ensure_ids(seen),
     }
 }

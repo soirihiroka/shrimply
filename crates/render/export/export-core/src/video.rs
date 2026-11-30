@@ -255,6 +255,9 @@ where
     check_cancelled(cancelled)?;
     ffmpeg::init().map_err(|error| error.to_string())?;
     project.validate()?;
+    if project.has_unrecorded_live_clips() {
+        return Err("Record all live clips before exporting".into());
+    }
     shrimply_visual_core::sam2::validate_cache(project)?;
     shrimply_visual_core::transparent_fill::validate_cache(project)?;
     validate_settings(project, settings)?;

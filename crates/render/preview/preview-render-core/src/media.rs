@@ -84,6 +84,7 @@ impl Request {
     ) -> Option<Self> {
         let kind = match item.content {
             VideoItemContent::Media => Kind::Video,
+            VideoItemContent::Live(_) if item.has_recorded_live_media() => Kind::Video,
             VideoItemContent::Gif | VideoItemContent::AnimatedImage => Kind::Animation,
             VideoItemContent::Image => Kind::Image,
             VideoItemContent::Svg => Kind::Svg,

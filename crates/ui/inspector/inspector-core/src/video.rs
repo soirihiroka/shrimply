@@ -288,6 +288,9 @@ impl InspectorController {
         commit_name: &str,
         commit_immediately: bool,
     ) -> Result<(), String> {
+        if let Some(result) = self.set_live_field(target, path, text) {
+            return result;
+        }
         if let Some(result) = self.set_video_generation_field(target, path, text) {
             return result;
         }
@@ -751,6 +754,12 @@ impl InspectorController {
             InspectorControlAction::ToggleCameraAnalysis => {
                 return Err("camera analysis requires the configured compute server".to_string());
             }
+            InspectorControlAction::ToggleLiveRecord
+            | InspectorControlAction::ClearLiveRecording
+            | InspectorControlAction::PickLiveScreen => {
+                self.activate_live_action(target, action)
+                    .expect("live action must be handled")?;
+            }
         }
         Ok(())
     }
@@ -806,6 +815,10 @@ pub fn presentation(
 
     let mut visual_items = Vec::new();
     let mut playback_items = Vec::new();
+
+    if let Some(live_card) = crate::live::video_card(item, runtime) {
+        visual_items.push(live_card);
+    }
 
     if matches!(item.content, VideoItemContent::Media) {
         visual_items.push(stabilization_item(item));

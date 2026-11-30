@@ -164,9 +164,103 @@ pub fn create_renderer(
         VideoItemContent::Background(_) => Ok(Box::new(BackgroundElement::new(canvas_size))),
         VideoItemContent::Obj(_) => Ok(Box::new(ObjElement::new(item)?)),
         VideoItemContent::Gaussian(_) => Ok(Box::new(GaussianElement::new(item)?)),
+        VideoItemContent::Live(_) => Ok(Box::new(LivePreviewElement::new(item.id))),
         VideoItemContent::FoldedSequence(_) => {
             Err("folded sequences are rendered by the compositor".to_string())
         }
+    }
+}
+
+struct LivePreviewElement {
+    item_id: Uuid,
+    cached: Option<(u64, std::rc::Rc<VisualFrame>)>,
+}
+
+impl LivePreviewElement {
+    fn new(item_id: Uuid) -> Self {
+        Self {
+            item_id,
+            cached: None,
+        }
+    }
+}
+
+impl VisualElement for LivePreviewElement {
+    fn matches(&self, item: &VideoItem, _canvas_size: CanvasSize) -> bool {
+        item.id == self.item_id && item.is_live() && !item.has_recorded_live_media()
+    }
+
+    fn needs_update(&self) -> bool {
+        let Some(frame) = shrimply_video_recording::live_preview::item_frame(self.item_id) else {
+            return self.cached.is_some();
+        };
+        self.cached
+            .as_ref()
+            .is_none_or(|(serial, _)| *serial != frame.serial)
+    }
+
+    fn draw(
+        &mut self,
+        mut request: VisualRenderRequest<'_>,
+        compositor: &mut CudaVideoCompositor,
+        _track_id: Uuid,
+        _cache: &mut VisualSourceCache,
+    ) -> Result<VisualRender, String> {
+        let Some(frame) = shrimply_video_recording::live_preview::item_frame(self.item_id) else {
+            self.cached = None;
+            return Ok(VisualRender::Empty);
+        };
+        let reuse = self
+            .cached
+            .as_ref()
+            .is_some_and(|(serial, _)| *serial == frame.serial);
+        if !reuse {
+            let shrimply_video_recording::live_preview::LivePreviewPixels::Rgba(rgba) =
+                &frame.pixels
+            else {
+                return Err("Live preview native frame is unsupported on CUDA".into());
+            };
+            let gpu_frame = match self.cached.take().map(|(_, existing)| existing) {
+                Some(existing)
+                    if existing.width() == frame.width
+                        && existing.height() == frame.height
+                        && std::rc::Rc::strong_count(&existing) == 1 =>
+                {
+                    existing
+                }
+                _ => std::rc::Rc::new(compositor.allocate_cached_rgba_layer(
+                    frame.width,
+                    frame.height,
+                    "live clip preview",
+                )?),
+            };
+            compositor.upload_rgba_frame(&gpu_frame, rgba, "live clip preview")?;
+            self.cached = Some((frame.serial, gpu_frame));
+        }
+        let gpu_frame = self
+            .cached
+            .as_ref()
+            .expect("live clip preview frame was uploaded")
+            .1
+            .clone();
+        compositor.prepare_host_backed_frame(&gpu_frame, "live clip preview")?;
+        if request.item.source_width > 0
+            && request.item.source_height > 0
+            && (frame.width != request.item.source_width
+                || frame.height != request.item.source_height)
+        {
+            let scale = glam::Vec2::new(
+                request.item.source_width as f32 / frame.width.max(1) as f32,
+                request.item.source_height as f32 / frame.height.max(1) as f32,
+            );
+            request.state.transform.matrix *= glam::Mat3::from_scale(scale);
+        }
+        Ok(VisualRender::Ready(Visual::Raster(
+            crate::layer::RasterVisual::materialized(
+                crate::layer::GpuFrame::Rgba(gpu_frame),
+                request.state,
+            ),
+        )))
     }
 }
 

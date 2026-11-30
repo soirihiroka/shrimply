@@ -326,7 +326,8 @@ pub fn generated_item_keyframe_span(item: &VideoItem) -> Option<(Time, Time)> {
         | VideoItemContent::Manim(_)
         | VideoItemContent::Sanim(_)
         | VideoItemContent::Blender(_)
-        | VideoItemContent::FoldedSequence(_) => None,
+        | VideoItemContent::FoldedSequence(_)
+        | VideoItemContent::Live(_) => None,
         VideoItemContent::Background(background) => background.generator.keyframe_span(),
         VideoItemContent::LayeredImage(image) => {
             keyframe_span_from_iter(image.layers.iter().map(|layer| {

@@ -698,7 +698,10 @@ pub fn reference(project: &Project, key: ItemKey) -> Option<SequenceReference> {
             .source
         {
             AudioSource::FoldedSequence(reference) => Some(reference),
-            AudioSource::Media | AudioSource::Tts(_) | AudioSource::Generator(_) => None,
+            AudioSource::Media
+            | AudioSource::Tts(_)
+            | AudioSource::Generator(_)
+            | AudioSource::Live(_) => None,
         },
         TrackKind::Comment => None,
         TrackKind::Caption => None,
@@ -1108,7 +1111,10 @@ fn project_audio_sequence(
                         nested.push(item.id);
                         Some(nested)
                     }
-                    AudioSource::Media | AudioSource::Tts(_) | AudioSource::Generator(_) => None,
+                    AudioSource::Media
+                    | AudioSource::Tts(_)
+                    | AudioSource::Generator(_)
+                    | AudioSource::Live(_) => None,
                 };
                 ProjectedAudioItem {
                     item,

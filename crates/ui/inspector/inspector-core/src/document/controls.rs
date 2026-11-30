@@ -201,6 +201,9 @@ impl InspectorController {
             _ => {}
         }
         let action = control.action.ok_or("control has no action")?;
+        if let Some(result) = self.activate_live_action(target, action) {
+            return result;
+        }
         if let Some(status) = self.control_analysis_presentation(target, action, server_url)?
             && !status.sensitive
         {

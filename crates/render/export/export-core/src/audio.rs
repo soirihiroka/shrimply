@@ -120,6 +120,9 @@ fn export_inner(
     open: impl FnOnce() -> Result<ffmpeg::format::context::Output, String>,
     progress: &mut impl FnMut(ExportProgress) -> bool,
 ) -> Result<(), String> {
+    if project.has_unrecorded_live_clips() {
+        return Err("Record all live clips before exporting".into());
+    }
     ffmpeg::init().map_err(|error| format!("Could not initialize FFmpeg: {error}"))?;
     let total_frames = project.duration().as_sample_frame(SAMPLE_RATE);
     if total_frames == 0 {

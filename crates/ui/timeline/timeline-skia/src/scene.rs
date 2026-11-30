@@ -464,6 +464,7 @@ impl Scene {
         let active = self.animating()
             || self.active_audio_recording.is_some()
             || self.active_video_recording.is_some()
+            || shrimply_editor_state::live_state::is_recording()
             || self.active_caption_speech.is_some()
             || self.active_transcription.is_some()
             || !self.external_downloads.is_empty();

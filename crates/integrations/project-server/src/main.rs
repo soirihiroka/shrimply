@@ -1,3 +1,4 @@
+mod live;
 mod media;
 mod server;
 mod store;

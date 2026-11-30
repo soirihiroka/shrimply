@@ -109,9 +109,7 @@ pub(super) fn number(
         })
         .build_with_handle();
 
-    picker
-        .widget
-        .set_sensitive(control.editable && control.sensitive);
+    picker.widget.set_sensitive(control.value_editable());
     let tooltip = if control.tooltip.is_empty() {
         &control.subtitle
     } else {
@@ -169,6 +167,9 @@ pub(crate) fn wrap(
     }
     if control.layered.keyframes {
         property = property.keyframe_section(&graph(context, target, &control));
+    }
+    if control.keyframes_only {
+        property = property.without_expression();
     }
     if let Some(expression) = expression {
         property = property.expression_section(&expression);

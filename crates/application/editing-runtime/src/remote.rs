@@ -113,6 +113,10 @@ impl Session {
         );
         let name = peers::local_name();
         let revision = Some(workspace.confirmed_revision()?);
+        shrimply_project_service::live::set_connection(
+            workspace.link().project_id,
+            media_client.clone(),
+        );
         let session = Self {
             workspace,
             worker,
@@ -205,9 +209,18 @@ impl Session {
                     .into_iter()
                     .filter(|participant| participant.id != self.id)
                     .collect();
+                shrimply_project_service::live::update_sync(
+                    true,
+                    update.mesh_devices,
+                    update.active_live_sessions,
+                    update.live_recording,
+                );
                 Ok(update.conflict)
             });
             self.connected = result.is_ok();
+            if !self.connected {
+                shrimply_project_service::live::update_sync(false, Vec::new(), Vec::new(), None);
+            }
             self.next_sync = Instant::now()
                 + if self.connected {
                     SYNC_INTERVAL
@@ -257,5 +270,17 @@ impl Session {
         shrimply_project_document::project::commit_peer_snapshot(&draft)?;
         replace_live_project(&self.project, &self.player, &self.selection, draft);
         Ok(())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let host_id = shrimply_project_service::live::local_host_id();
+        let client = self.media_client.clone();
+        let project_id = self.workspace.link().project_id;
+        std::thread::spawn(move || {
+            let _ = client.unregister_mesh_node(project_id, &host_id);
+        });
+        shrimply_project_service::live::clear();
     }
 }

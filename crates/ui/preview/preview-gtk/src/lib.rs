@@ -125,6 +125,9 @@ fn player(
     step_back_button.set_tooltip_i18n("Step back one frame");
     let play_button = gtk::Button::from_icon_name("media-playback-start-symbolic");
     play_button.set_tooltip_i18n("Play");
+    let record_button = gtk::Button::from_icon_name("media-record-symbolic");
+    record_button.set_tooltip_i18n("Record");
+    record_button.set_visible(false);
     let step_forward_button = gtk::Button::from_icon_name("media-seek-forward-symbolic");
     step_forward_button.set_tooltip_i18n("Step forward one frame");
     let fullscreen_button = gtk::Button::from_icon_name(PREVIEW_FULLSCREEN_ICON);
@@ -198,7 +201,12 @@ fn player(
     frame_rate_button.set_child(Some(&frame_rate_label));
 
     let playbar_controls = transport::controls(
-        [&step_back_button, &play_button, &step_forward_button],
+        &[
+            &step_back_button,
+            &play_button,
+            &record_button,
+            &step_forward_button,
+        ],
         &progress_scale,
         &time_label,
         &fullscreen_button,
@@ -317,6 +325,13 @@ fn player(
         &player_state,
     );
 
+    sync_record_button(&record_button, &project.borrow());
+    record_button.connect_clicked(|_| {
+        shrimply_editor_state::live_state::push_command(
+            shrimply_editor_state::live_state::LiveCommand::ToggleRecord,
+        );
+    });
+
     attach_frame_pump(
         PreviewFramePumpWidgets {
             preview_area: preview_area.clone(),
@@ -324,6 +339,7 @@ fn player(
             loading_spinner: loading_spinner.clone(),
             loading_indicator: loading_indicator.clone(),
             frame_rate_label: frame_rate_label.clone(),
+            record_button: record_button.clone(),
             playbar_seek: playbar_seek.clone(),
         },
         project.clone(),
@@ -402,6 +418,7 @@ struct PreviewFramePumpWidgets {
     loading_spinner: adw::Spinner,
     loading_indicator: gtk::Stack,
     frame_rate_label: gtk::Label,
+    record_button: gtk::Button,
     playbar_seek: Rc<transport::PlaybarSeek>,
 }
 
@@ -416,6 +433,7 @@ fn attach_frame_pump(
         loading_spinner,
         loading_indicator,
         frame_rate_label,
+        record_button,
         playbar_seek,
     } = widgets;
     let displayed_position = Cell::new(None);
@@ -423,6 +441,7 @@ fn attach_frame_pump(
     let loading = LoadingIndicator::default();
     preview_area.add_tick_callback(move |_, _| {
         playbar_seek.flush(&player_state);
+        sync_record_button(&record_button, &project.borrow());
         let update = video_surface.poll_media();
         if !update.running {
             return glib::ControlFlow::Break;
@@ -680,6 +699,46 @@ fn attach_preview_context_menu(
 fn show_preview_image_error(area: &gtk::GLArea, heading: &str, body: &str) {
     let dialog = adw::AlertDialog::new(Some(heading), Some(body));
     dialog.present(area.root().and_downcast::<gtk::Window>().as_ref());
+}
+
+fn sync_record_button(button: &gtk::Button, project: &Project) {
+    let style = preview_toolbar::record_button_style(project);
+    let visible = style != preview_toolbar::RecordButtonStyle::Hidden;
+    if button.is_visible() != visible {
+        button.set_visible(visible);
+    }
+    if !visible {
+        return;
+    }
+    let (icon, tooltip, suggested, flat, destructive) = match style {
+        preview_toolbar::RecordButtonStyle::Primary => {
+            ("media-record-symbolic", "Record", true, false, false)
+        }
+        preview_toolbar::RecordButtonStyle::Flat => {
+            ("media-record-symbolic", "Record", false, true, false)
+        }
+        preview_toolbar::RecordButtonStyle::Recording => {
+            ("media-playback-stop-symbolic", "Stop", false, false, true)
+        }
+        preview_toolbar::RecordButtonStyle::Hidden => unreachable!(),
+    };
+    if button.icon_name().as_deref() != Some(icon) {
+        button.set_icon_name(icon);
+        button.set_tooltip_i18n(tooltip);
+    }
+    set_css_class(button, "suggested-action", suggested);
+    set_css_class(button, "flat", flat);
+    set_css_class(button, "destructive-action", destructive);
+}
+
+fn set_css_class(button: &gtk::Button, class: &str, active: bool) {
+    if active {
+        if !button.has_css_class(class) {
+            button.add_css_class(class);
+        }
+    } else if button.has_css_class(class) {
+        button.remove_css_class(class);
+    }
 }
 
 fn update_controls(

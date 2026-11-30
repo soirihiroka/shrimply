@@ -858,6 +858,7 @@ fn video_source_kind(content: &VideoItemContent) -> &'static str {
         VideoItemContent::Obj(_) => "obj",
         VideoItemContent::Gaussian(_) => "ply",
         VideoItemContent::FoldedSequence(_) => "folded_sequence",
+        VideoItemContent::Live(_) => "live",
     }
 }
 
@@ -867,5 +868,6 @@ fn audio_source_kind(source: &AudioSource) -> &'static str {
         AudioSource::FoldedSequence(_) => "folded_sequence",
         AudioSource::Tts(_) => "tts",
         AudioSource::Generator(_) => "generator",
+        AudioSource::Live(_) => "live",
     }
 }

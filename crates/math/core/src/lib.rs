@@ -482,6 +482,68 @@ pub fn fraction_ratio_i128(value: Fraction) -> Option<(i128, i128)> {
     ))
 }
 
+/// Returns the timeline advancement rate (timeline seconds per wall-clock second)
+/// for a warped recording clock over a set of active live clip playback speeds.
+/// Falls back to `1x` when no speeds are active, all speeds are zero, or overlapping
+/// live clips have conflicting speed magnitudes.
+pub fn warped_recording_rate(speeds: &[Fraction]) -> Fraction {
+    let mut magnitude: Option<Fraction> = None;
+    for &speed in speeds {
+        let abs = fraction_abs(speed);
+        if abs <= FRACTION_ZERO {
+            continue;
+        }
+        match magnitude {
+            None => magnitude = Some(abs),
+            Some(existing) if existing == abs => {}
+            Some(_) => return fraction_from_integer(1),
+        }
+    }
+    match magnitude {
+        Some(abs) => fraction_from_integer(1) / abs,
+        None => fraction_from_integer(1),
+    }
+}
+
+/// Returns the absolute value of a finite fraction.
+pub fn fraction_abs(value: Fraction) -> Fraction {
+    match value {
+        GenericFraction::Rational(_, ratio) => GenericFraction::Rational(Sign::Plus, ratio),
+        _ => FRACTION_ZERO,
+    }
+}
+
+/// Returns the source duration required to fill `timeline_duration` at `playback_speed`.
+/// For zero speed, returns a single project frame duration.
+pub fn required_live_source_duration(
+    timeline_duration: Time,
+    playback_speed: Fraction,
+    frame_rate: Fraction,
+) -> Time {
+    if timeline_duration <= Time::ZERO {
+        return Time::ZERO;
+    }
+    let abs = fraction_abs(playback_speed);
+    if abs <= FRACTION_ZERO {
+        return time_from_frame(1, frame_rate).unwrap_or(Time::ZERO);
+    }
+    timeline_duration.scaled(abs)
+}
+
+/// Normalized recording progress in `[0.0, 1.0]` for a live clip under warped speed recording.
+pub fn live_recording_progress(
+    recorded_source: Time,
+    timeline_duration: Time,
+    playback_speed: Fraction,
+    frame_rate: Fraction,
+) -> f64 {
+    let required = required_live_source_duration(timeline_duration, playback_speed, frame_rate);
+    if required <= Time::ZERO {
+        return 0.0;
+    }
+    time_ratio_f64(recorded_source, required).clamp(0.0, 1.0)
+}
+
 /// Converts an exact time ratio to floating point at the native UI boundary.
 pub fn time_ratio_f64(time: Time, duration: Time) -> f64 {
     if duration == Time::ZERO {

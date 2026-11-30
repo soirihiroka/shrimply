@@ -300,7 +300,10 @@ fn folder_reference(
         },
         Some(crate::project::ItemRef::Audio(item)) => match item.source {
             AudioSource::FoldedSequence(reference) => Some(reference),
-            AudioSource::Media | AudioSource::Tts(_) | AudioSource::Generator(_) => None,
+            AudioSource::Media
+            | AudioSource::Tts(_)
+            | AudioSource::Generator(_)
+            | AudioSource::Live(_) => None,
         },
         _ => None,
     }

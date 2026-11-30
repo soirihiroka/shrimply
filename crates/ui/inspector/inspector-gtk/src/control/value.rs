@@ -36,6 +36,18 @@ pub(super) fn action(
     };
     let button = gtk::Button::with_label(tr!(label).as_ref());
     button.set_sensitive(control.sensitive && control.action_sensitive);
+    match control.action_style {
+        shrimply_inspector_core::ActionButtonStyle::Default => {}
+        shrimply_inspector_core::ActionButtonStyle::Primary => {
+            button.add_css_class("suggested-action");
+        }
+        shrimply_inspector_core::ActionButtonStyle::Flat => {
+            button.add_css_class("flat");
+        }
+        shrimply_inspector_core::ActionButtonStyle::Destructive => {
+            button.add_css_class("destructive-action");
+        }
+    }
     let controller = context.inspector_core.clone();
     let activation_target = target.clone();
     let refresh = context.refresh.clone();
@@ -88,8 +100,12 @@ pub(super) fn action(
         }
     });
     if !control.prefix_icon.is_empty() {
-        if file.is_some() {
+        if file.is_some()
+            || (!label.is_empty()
+                && control.action_style != shrimply_inspector_core::ActionButtonStyle::Default)
+        {
             let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            content.set_halign(gtk::Align::Center);
             content.append(&gtk::Image::from_icon_name(&control.prefix_icon));
             content.append(&gtk::Label::new(Some(tr!(label).as_ref())));
             button.set_child(Some(&content));

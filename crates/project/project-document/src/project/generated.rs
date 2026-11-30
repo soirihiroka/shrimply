@@ -37,6 +37,7 @@ pub enum VisualSource {
     Obj(Box<ObjScene>),
     Gaussian(Box<GaussianScene>),
     FoldedSequence(SequenceReference),
+    Live(Box<super::LiveClip>),
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -513,7 +514,7 @@ impl VisualItem {
                 | VisualSource::LayeredImage(_)
                 | VisualSource::Obj(_)
                 | VisualSource::Gaussian(_)
-        )
+        ) || self.has_recorded_live_media()
     }
 
     pub fn uses_file_asset(&self) -> bool {
@@ -531,11 +532,11 @@ impl VisualItem {
                 | VisualSource::LayeredImage(_)
                 | VisualSource::Obj(_)
                 | VisualSource::Gaussian(_)
-        )
+        ) || self.has_recorded_live_media()
     }
 
     pub fn is_video_media(&self) -> bool {
-        matches!(self.content, VisualSource::Media)
+        matches!(self.content, VisualSource::Media) || self.has_recorded_live_media()
     }
 
     pub fn is_static_visual_media(&self) -> bool {

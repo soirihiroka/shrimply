@@ -1,5 +1,6 @@
 use crate::{
-    VideoRecordingEvent, remove_incomplete_recording,
+    LiveSessionEvent, LiveVideoConfig, VideoRecordingEvent, live_preview,
+    remove_incomplete_recording,
     writer::{BYTES_PER_PIXEL, CaptureFormat, VideoWriter, recording_paths, valid_fps},
 };
 
@@ -526,4 +527,346 @@ impl Drop for WinrtApartment {
     fn drop(&mut self) {
         unsafe { RoUninitialize() };
     }
+}
+
+enum LiveWindowsCommand {
+    StartRecording(Fraction),
+    StopRecording,
+    Stop,
+    Failed(String),
+}
+
+struct LiveSelection {
+    operation: IAsyncOperation<GraphicsCaptureItem>,
+    config: LiveVideoConfig,
+    controls: mpsc::Sender<LiveWindowsCommand>,
+    control_rx: mpsc::Receiver<LiveWindowsCommand>,
+    events: mpsc::Sender<LiveSessionEvent>,
+}
+
+pub struct LiveScreenSession {
+    item_id: uuid::Uuid,
+    controls: mpsc::Sender<LiveWindowsCommand>,
+    events: mpsc::Receiver<LiveSessionEvent>,
+    stopped: AtomicBool,
+    selection: Mutex<Option<LiveSelection>>,
+    _winrt: WinrtApartment,
+}
+
+impl LiveScreenSession {
+    pub fn start(config: LiveVideoConfig) -> Result<Self, String> {
+        // The shared coordinator runs on the editor's UI thread.
+        let owner = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
+        if owner.0.is_null() {
+            return Err("The Windows capture picker has no owner window".into());
+        }
+        let (control_tx, control_rx) = mpsc::channel();
+        let (event_tx, events) = mpsc::channel();
+        let winrt = WinrtApartment::new()?;
+        let picker = GraphicsCapturePicker::new().map_err(windows_error)?;
+        let initialize: IInitializeWithWindow = picker.cast().map_err(windows_error)?;
+        unsafe { initialize.Initialize(owner) }.map_err(windows_error)?;
+        let operation = picker.PickSingleItemAsync().map_err(windows_error)?;
+        let item_id = config.item_id;
+        Ok(Self {
+            item_id,
+            controls: control_tx.clone(),
+            events,
+            stopped: AtomicBool::new(false),
+            selection: Mutex::new(Some(LiveSelection {
+                operation,
+                config,
+                controls: control_tx,
+                control_rx,
+                events: event_tx,
+            })),
+            _winrt: winrt,
+        })
+    }
+
+    pub fn begin_recording(&self, fps: Fraction) {
+        let _ = self.controls.send(LiveWindowsCommand::StartRecording(fps));
+    }
+
+    pub fn stop_recording(&self) {
+        let _ = self.controls.send(LiveWindowsCommand::StopRecording);
+    }
+
+    pub fn stop(&self) {
+        if !self.stopped.swap(true, Ordering::Relaxed) {
+            if let Ok(selection) = self.selection.lock()
+                && let Some(selection) = selection.as_ref()
+            {
+                let _ = selection.operation.Cancel();
+            }
+            let _ = self.controls.send(LiveWindowsCommand::Stop);
+            live_preview::clear_item(self.item_id);
+        }
+    }
+
+    pub fn try_event(&self) -> Result<LiveSessionEvent, mpsc::TryRecvError> {
+        match self.events.try_recv() {
+            Ok(event) => return Ok(event),
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(error) => return Err(error),
+        }
+        let mut selection = self
+            .selection
+            .lock()
+            .map_err(|_| mpsc::TryRecvError::Disconnected)?;
+        let Some(pending) = selection.as_ref() else {
+            return Err(mpsc::TryRecvError::Empty);
+        };
+        match pending.operation.Status() {
+            Ok(AsyncStatus::Started) => Err(mpsc::TryRecvError::Empty),
+            Ok(AsyncStatus::Completed) => {
+                let selection = selection.take().expect("capture selection exists");
+                match selection.operation.GetResults() {
+                    Ok(item) => {
+                        thread::spawn(move || run_live_windows_capture(item, selection));
+                        Err(mpsc::TryRecvError::Empty)
+                    }
+                    Err(error) if picker_cancelled(&error) => Ok(LiveSessionEvent::Cancelled),
+                    Err(error) => Ok(LiveSessionEvent::Error(windows_error(error))),
+                }
+            }
+            Ok(AsyncStatus::Canceled) => {
+                selection.take();
+                Ok(LiveSessionEvent::Cancelled)
+            }
+            Ok(AsyncStatus::Error) => {
+                let selection = selection.take().expect("capture selection exists");
+                match selection.operation.GetResults() {
+                    Err(error) if picker_cancelled(&error) => Ok(LiveSessionEvent::Cancelled),
+                    Err(error) => Ok(LiveSessionEvent::Error(windows_error(error))),
+                    Ok(_) => Ok(LiveSessionEvent::Error(
+                        "Windows capture picker reported an error".into(),
+                    )),
+                }
+            }
+            Err(error) => {
+                selection.take();
+                Ok(LiveSessionEvent::Error(windows_error(error)))
+            }
+            Ok(status) => Ok(LiveSessionEvent::Error(format!(
+                "Windows capture picker returned unknown status {}",
+                status.0
+            ))),
+        }
+    }
+}
+
+impl Drop for LiveScreenSession {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn run_live_windows_capture(item: GraphicsCaptureItem, selection: LiveSelection) {
+    let LiveSelection {
+        operation,
+        config,
+        controls,
+        control_rx,
+        events,
+    } = selection;
+    let item_id = config.item_id;
+    let _winrt = match WinrtApartment::new() {
+        Ok(apartment) => apartment,
+        Err(error) => {
+            let _ = events.send(LiveSessionEvent::Error(error));
+            return;
+        }
+    };
+    drop(operation);
+    if let Err(error) = run_live_windows_inner(item, config, controls, control_rx, events.clone()) {
+        let _ = events.send(LiveSessionEvent::Error(error));
+    }
+    live_preview::clear_item(item_id);
+}
+
+fn run_live_windows_inner(
+    item: GraphicsCaptureItem,
+    config: LiveVideoConfig,
+    controls: mpsc::Sender<LiveWindowsCommand>,
+    control_rx: mpsc::Receiver<LiveWindowsCommand>,
+    events: mpsc::Sender<LiveSessionEvent>,
+) -> Result<(), String> {
+    ffmpeg::init().map_err(|error| error.to_string())?;
+    let size = item.Size().map_err(windows_error)?;
+    if size.Width <= 0 || size.Height <= 0 {
+        return Err("Windows Graphics Capture selected an empty source".into());
+    }
+    let (device, context, capture_device) = create_device()?;
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+        &capture_device,
+        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+        WGC_FRAME_POOL_SIZE,
+        size,
+    )
+    .map_err(windows_error)?;
+    let session = pool.CreateCaptureSession(&item).map_err(windows_error)?;
+    let _ = session.SetIsCursorCaptureEnabled(config.show_cursor);
+    let readback = Arc::new(Mutex::new(Readback {
+        device,
+        context,
+        staging: None,
+    }));
+    let (frame_tx, frame_rx) = mpsc::sync_channel(WGC_FRAME_POOL_SIZE as usize);
+    let frame_controls = controls.clone();
+    let frame_readback = readback.clone();
+    let frame_pool_size = Arc::new(Mutex::new(size));
+    let callback_pool_size = frame_pool_size.clone();
+    let frame_token = pool
+        .FrameArrived(
+            &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(
+                move |sender, _| {
+                    if let Some(pool) = sender.as_ref() {
+                        match read_frame(
+                            pool,
+                            &capture_device,
+                            &callback_pool_size,
+                            &frame_readback,
+                        ) {
+                            Ok(Some(captured)) => {
+                                let _ = frame_tx.try_send(captured);
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                let _ = frame_controls
+                                    .send(LiveWindowsCommand::Failed(windows_error(error)));
+                            }
+                        }
+                    }
+                    Ok(())
+                },
+            ),
+        )
+        .map_err(windows_error)?;
+    let closed_controls = controls.clone();
+    let closed_token = item
+        .Closed(
+            &TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
+                let _ = closed_controls.send(LiveWindowsCommand::Stop);
+                Ok(())
+            }),
+        )
+        .map_err(windows_error)?;
+    session.StartCapture().map_err(windows_error)?;
+
+    let mut active_writer: Option<(VideoWriter, PathBuf)> = None;
+    let mut pending_record_fps: Option<Fraction> = None;
+    let mut last_format: Option<CaptureFormat> = None;
+    let mut announced_ready = false;
+    let mut result = Ok(());
+
+    'capture: loop {
+        while let Ok(command) = control_rx.try_recv() {
+            match command {
+                LiveWindowsCommand::StartRecording(fps) => {
+                    if active_writer.is_none() {
+                        if let Some(input) = last_format {
+                            match recording_paths().and_then(|(final_path, temp)| {
+                                VideoWriter::new(input, valid_fps(fps), final_path, temp.clone())
+                                    .map(|w| (w, temp))
+                            }) {
+                                Ok(w) => active_writer = Some(w),
+                                Err(error) => {
+                                    let _ = events.send(LiveSessionEvent::Recorded(Err(error)));
+                                }
+                            }
+                        } else {
+                            pending_record_fps = Some(fps);
+                        }
+                    }
+                }
+                LiveWindowsCommand::StopRecording => {
+                    if pending_record_fps.take().is_some() {
+                        let _ = events.send(LiveSessionEvent::Recorded(Err(
+                            "Screen capture produced no frames".into(),
+                        )));
+                    }
+                    if let Some((w, temp)) = active_writer.take() {
+                        let finished = w.finish();
+                        if finished.is_err() {
+                            remove_incomplete_recording(&temp);
+                        }
+                        let _ = events.send(LiveSessionEvent::Recorded(finished));
+                    }
+                }
+                LiveWindowsCommand::Stop => break 'capture,
+                LiveWindowsCommand::Failed(error) => {
+                    result = Err(error);
+                    break 'capture;
+                }
+            }
+        }
+        match frame_rx.recv_timeout(CAPTURE_WAIT_INTERVAL) {
+            Ok(captured) => {
+                let input = CaptureFormat {
+                    pixel: Pixel::BGRA,
+                    width: captured.width,
+                    height: captured.height,
+                    alpha: config.capture_alpha.then_some(true),
+                };
+                last_format = Some(input);
+                if !announced_ready {
+                    announced_ready = true;
+                    let _ = events.send(LiveSessionEvent::Ready {
+                        width: captured.width,
+                        height: captured.height,
+                    });
+                }
+                if let Some(fps) = pending_record_fps.take() {
+                    match recording_paths().and_then(|(final_path, temp)| {
+                        VideoWriter::new(input, valid_fps(fps), final_path, temp.clone())
+                            .map(|w| (w, temp))
+                    }) {
+                        Ok(w) => active_writer = Some(w),
+                        Err(error) => {
+                            let _ = events.send(LiveSessionEvent::Recorded(Err(error)));
+                        }
+                    }
+                }
+                live_preview::publish_item_pixels(
+                    config.item_id,
+                    captured.width,
+                    captured.height,
+                    captured.stride,
+                    if config.capture_alpha {
+                        live_preview::PixelFormat::Bgra
+                    } else {
+                        live_preview::PixelFormat::Bgrx
+                    },
+                    0,
+                    &captured.bytes,
+                );
+                if let Some((w, temp)) = active_writer.as_mut() {
+                    if let Err(error) = w.configure_input(input).and_then(|()| {
+                        w.write_frame(&captured.bytes, captured.stride, captured.timestamp)
+                    }) {
+                        let temp = temp.clone();
+                        active_writer = None;
+                        remove_incomplete_recording(&temp);
+                        let _ = events.send(LiveSessionEvent::Recorded(Err(error)));
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    let _ = pool.RemoveFrameArrived(frame_token);
+    let _ = item.RemoveClosed(closed_token);
+    let _ = session.Close();
+    let _ = pool.Close();
+    if let Some((w, temp)) = active_writer.take() {
+        let finished = w.finish();
+        if finished.is_err() {
+            remove_incomplete_recording(&temp);
+        }
+        let _ = events.send(LiveSessionEvent::Recorded(finished));
+    }
+    result
 }

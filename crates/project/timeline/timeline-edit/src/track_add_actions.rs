@@ -1,8 +1,8 @@
 //! Canonical add-item menus and pure item preparation shared by every frontend.
 use crate::{TrackKey, TrackKind, selection_state};
 use shrimply_project_document::{
-    AudioItem, AudioSource, FontFamily, Project, ProjectItem, Time, TrackAddress, VideoItem,
-    VideoItemContent,
+    AudioItem, AudioSource, FontFamily, LiveInput, Project, ProjectItem, Time, TrackAddress,
+    VideoItem, VideoItemContent,
 };
 use shrimply_property_model::timeline_value::TimelineValue;
 const DEFAULT_GENERATOR_GAIN_DB: f32 = -12.0;
@@ -17,8 +17,11 @@ pub enum TrackAddAction {
     Background,
     Scene3d,
     VideoGeneration,
+    LiveCamera,
+    LiveScreen,
     TextToSpeech,
     AudioGenerator,
+    LiveMicrophone,
 }
 
 impl TrackAddAction {
@@ -33,8 +36,11 @@ impl TrackAddAction {
             Self::Background => "Background",
             Self::Scene3d => "3D Scene",
             Self::VideoGeneration => "Video Generation",
+            Self::LiveCamera => "Live Camera",
+            Self::LiveScreen => "Live Screen",
             Self::TextToSpeech => "Text to Speech",
             Self::AudioGenerator => "Audio Generator",
+            Self::LiveMicrophone => "Live Microphone",
         }
     }
 
@@ -48,8 +54,11 @@ impl TrackAddAction {
             Self::Background => "preferences-desktop-wallpaper-symbolic",
             Self::Scene3d => "3d-object-symbolic",
             Self::VideoGeneration => "video-generation-symbolic",
+            Self::LiveCamera => "camera-web-symbolic",
+            Self::LiveScreen => "video-display-symbolic",
             Self::TextToSpeech => "font-x-generic-symbolic",
             Self::AudioGenerator => "sound-symbolic",
+            Self::LiveMicrophone => "audio-input-microphone-symbolic",
         }
     }
 }
@@ -69,6 +78,9 @@ pub const fn track_add_menu(kind: TrackKind) -> &'static [TrackAddMenuEntry] {
         TrackKind::Video => &[
             Action(Import),
             Separator,
+            Action(LiveCamera),
+            Action(LiveScreen),
+            Separator,
             Action(Text),
             Action(Shape),
             Action(Paint),
@@ -78,6 +90,8 @@ pub const fn track_add_menu(kind: TrackKind) -> &'static [TrackAddMenuEntry] {
         ],
         TrackKind::Audio => &[
             Action(Import),
+            Separator,
+            Action(LiveMicrophone),
             Separator,
             Action(TextToSpeech),
             Action(AudioGenerator),
@@ -141,48 +155,64 @@ pub fn prepare_track_add(
     }
 
     let canvas_size = project.canvas_size;
-    let item = match action {
-        TrackAddAction::Comment => ProjectItem::Comment(
-            shrimply_project_document::CommentItem::new(start, end, String::new()),
-        ),
-        TrackAddAction::Text => {
-            let mut item = VideoItem::text_item(canvas_size, start, end);
-            if let VideoItemContent::Text(text) = &mut item.content {
-                text.font_families = vec![settings.default_text_font_family.clone()];
+    let item =
+        match action {
+            TrackAddAction::Comment => ProjectItem::Comment(
+                shrimply_project_document::CommentItem::new(start, end, String::new()),
+            ),
+            TrackAddAction::Text => {
+                let mut item = VideoItem::text_item(canvas_size, start, end);
+                if let VideoItemContent::Text(text) = &mut item.content {
+                    text.font_families = vec![settings.default_text_font_family.clone()];
+                }
+                ProjectItem::Video(Box::new(item))
             }
-            ProjectItem::Video(Box::new(item))
-        }
-        TrackAddAction::Shape => {
-            ProjectItem::Video(Box::new(VideoItem::shape_item(canvas_size, start, end)))
-        }
-        TrackAddAction::Paint => {
-            ProjectItem::Video(Box::new(VideoItem::paint_item(canvas_size, start, end)))
-        }
-        TrackAddAction::Background => ProjectItem::Video(Box::new(VideoItem::background_item(
-            canvas_size,
-            start,
-            end,
-        ))),
-        TrackAddAction::Scene3d => {
-            ProjectItem::Video(Box::new(VideoItem::obj_scene_item(canvas_size, start, end)))
-        }
-        TrackAddAction::VideoGeneration => ProjectItem::Video(Box::new(
-            VideoItem::video_generation_item(canvas_size, start, end),
-        )),
-        TrackAddAction::TextToSpeech => ProjectItem::Audio(Box::new(
-            AudioItem::builder(start, end)
-                .source(AudioSource::Tts(Box::default()))
-                .build(),
-        )),
-        TrackAddAction::AudioGenerator => {
-            let mut item = AudioItem::builder(start, end)
-                .source(AudioSource::Generator(Box::default()))
-                .build();
-            item.gain.decibels = TimelineValue::new_const(DEFAULT_GENERATOR_GAIN_DB);
-            ProjectItem::Audio(Box::new(item))
-        }
-        TrackAddAction::Import => unreachable!(),
-    };
+            TrackAddAction::Shape => {
+                ProjectItem::Video(Box::new(VideoItem::shape_item(canvas_size, start, end)))
+            }
+            TrackAddAction::Paint => {
+                ProjectItem::Video(Box::new(VideoItem::paint_item(canvas_size, start, end)))
+            }
+            TrackAddAction::Background => ProjectItem::Video(Box::new(VideoItem::background_item(
+                canvas_size,
+                start,
+                end,
+            ))),
+            TrackAddAction::Scene3d => {
+                ProjectItem::Video(Box::new(VideoItem::obj_scene_item(canvas_size, start, end)))
+            }
+            TrackAddAction::VideoGeneration => ProjectItem::Video(Box::new(
+                VideoItem::video_generation_item(canvas_size, start, end),
+            )),
+            TrackAddAction::LiveCamera => ProjectItem::Video(Box::new(VideoItem::live_video_item(
+                canvas_size,
+                start,
+                end,
+                LiveInput::default(),
+            ))),
+            TrackAddAction::LiveScreen => ProjectItem::Video(Box::new(VideoItem::live_video_item(
+                canvas_size,
+                start,
+                end,
+                LiveInput::screen(),
+            ))),
+            TrackAddAction::TextToSpeech => ProjectItem::Audio(Box::new(
+                AudioItem::builder(start, end)
+                    .source(AudioSource::Tts(Box::default()))
+                    .build(),
+            )),
+            TrackAddAction::AudioGenerator => {
+                let mut item = AudioItem::builder(start, end)
+                    .source(AudioSource::Generator(Box::default()))
+                    .build();
+                item.gain.decibels = TimelineValue::new_const(DEFAULT_GENERATOR_GAIN_DB);
+                ProjectItem::Audio(Box::new(item))
+            }
+            TrackAddAction::LiveMicrophone => ProjectItem::Audio(Box::new(
+                AudioItem::live_audio_item(start, end, LiveInput::default()),
+            )),
+            TrackAddAction::Import => unreachable!(),
+        };
     Ok(Some((track_address, item)))
 }
 

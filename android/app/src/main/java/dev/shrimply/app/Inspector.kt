@@ -176,7 +176,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
     val wide = control.optBoolean("wide")
     val toggleButtons: @Composable () -> Unit = {
         toggles.forEach { toggle ->
-            IconToggleButton(checked = toggle.getBoolean("selected"), enabled = editable,
+            IconToggleButton(checked = toggle.getBoolean("selected"), enabled = toggle.optBoolean("editable", editable),
                 onCheckedChange = { send(toggle.getJSONObject("command")) }, modifier = Modifier.size(40.dp)) {
                 Icon(iconVector(toggle.getString("icon")), toggle.getString("label"), Modifier.size(16.dp))
             }

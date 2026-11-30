@@ -369,6 +369,9 @@ impl crate::InspectorController {
         control: &InspectorControl,
         value: &str,
     ) -> Result<(), String> {
+        if control.keyframes_only && !control.layered.keyframes {
+            return Err("Enable keyframes to override the device setting".into());
+        }
         self.ensure_control_timeline(target, control)?;
         if let Some(result) = self.set_caption_control_value(target, control, value) {
             return result;

@@ -191,6 +191,12 @@ impl Scene {
                     };
                     time
                 }
+                VideoItemContent::Live(_) if item.has_recorded_live_media() => {
+                    let Some(time) = video_source_time_at(&item, content_time) else {
+                        continue;
+                    };
+                    time
+                }
                 VideoItemContent::Background(_)
                 | VideoItemContent::Shape(_)
                 | VideoItemContent::Text(_)

@@ -286,6 +286,7 @@ pub(super) fn render_project_frame(
             shrimply_project_document::project::VideoItemContent::FoldedSequence(_) => {
                 "Video item / Folded sequence"
             }
+            shrimply_project_document::project::VideoItemContent::Live(_) => "Video item / Live",
         };
         let transmission_background = match renderer.render_scene_background(item, &layers) {
             Ok(background) => background,

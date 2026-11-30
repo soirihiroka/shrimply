@@ -686,6 +686,14 @@ pub(crate) mod qobject {
             control: i32,
         ) -> bool;
         #[qinvokable]
+        #[cxx_name = "controlKeyframesOnly"]
+        fn control_keyframes_only(
+            self: &InspectorBackend,
+            category: i32,
+            item: i32,
+            control: i32,
+        ) -> bool;
+        #[qinvokable]
         #[cxx_name = "controlExpression"]
         fn control_expression(
             self: &InspectorBackend,

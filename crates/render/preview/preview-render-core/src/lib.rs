@@ -424,17 +424,22 @@ impl Scene {
         if !self.media.request(requests)? {
             return Ok(None);
         }
+        let live_generation = shrimply_video_recording::live_preview::generation();
         let live_recording = if self.live_recording_active() {
-            self.live_recording_generation = shrimply_video_recording::live_preview::generation();
+            self.live_recording_generation = live_generation;
             active_live_recording(project, time)
         } else {
+            self.live_recording_generation = live_generation;
             None
         };
         let key = (
             time,
             self.media.revision(),
             accuracy,
-            live_recording.as_ref().map(|(_, frame)| frame.serial),
+            live_recording
+                .as_ref()
+                .map(|(_, frame)| frame.serial)
+                .or_else(|| (live_generation != 0).then_some(live_generation)),
         );
         if self.prepared == Some(key)
             && !self.audio_pending

@@ -8,25 +8,24 @@ use std::sync::Arc;
 pub(super) struct Sources {
     images: HashMap<u32, Buffer>,
     videos: HashMap<usize, ImportedFrame>,
-    live_rgba: Option<(u64, Buffer)>,
+    live_rgba: HashMap<u64, Buffer>,
     used_images: HashSet<u32>,
     used_videos: HashSet<usize>,
-    used_live_rgba: bool,
+    used_live_rgba: HashSet<u64>,
 }
 
 impl Sources {
     pub(super) fn begin_frame(&mut self) {
         self.used_images.clear();
         self.used_videos.clear();
-        self.used_live_rgba = false;
+        self.used_live_rgba.clear();
     }
 
     pub(super) fn retain_used(&mut self) {
         self.images.retain(|key, _| self.used_images.contains(key));
         self.videos.retain(|key, _| self.used_videos.contains(key));
-        if !self.used_live_rgba {
-            self.live_rgba = None;
-        }
+        self.live_rgba
+            .retain(|key, _| self.used_live_rgba.contains(key));
     }
 
     pub(super) fn live_rgba(
@@ -35,14 +34,12 @@ impl Sources {
         serial: u64,
         rgba: &[u8],
     ) -> Result<Buffer, String> {
-        self.used_live_rgba = true;
-        if let Some((cached, buffer)) = &self.live_rgba
-            && *cached == serial
-        {
+        self.used_live_rgba.insert(serial);
+        if let Some(buffer) = self.live_rgba.get(&serial) {
             return Ok(buffer.clone());
         }
         let buffer = renderer.upload(rgba)?;
-        self.live_rgba = Some((serial, buffer.clone()));
+        self.live_rgba.insert(serial, buffer.clone());
         Ok(buffer)
     }
 

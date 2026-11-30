@@ -277,6 +277,9 @@ impl Store {
                 .map(|(_, presence)| presence.clone())
                 .collect(),
             server_version: None,
+            mesh_devices: Vec::new(),
+            active_live_sessions: Vec::new(),
+            live_recording: None,
         };
         if joined {
             self.record_access(id)?;

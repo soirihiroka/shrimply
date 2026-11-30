@@ -551,7 +551,10 @@ fn audio_tracks_mut_for_path<'a>(
         .find(|item| item.id == *host_id)
         .and_then(|item| match item.source {
             AudioSource::FoldedSequence(reference) => Some(reference.sequence_id),
-            AudioSource::Media | AudioSource::Tts(_) | AudioSource::Generator(_) => None,
+            AudioSource::Media
+            | AudioSource::Tts(_)
+            | AudioSource::Generator(_)
+            | AudioSource::Live(_) => None,
         })?;
     Some(&mut project.folded_sequence_mut(sequence_id)?.audio_tracks)
 }

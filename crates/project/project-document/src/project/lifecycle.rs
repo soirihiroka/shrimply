@@ -630,8 +630,10 @@ impl Project {
     pub fn first_audio_item(&self) -> Option<&AudioItem> {
         self.audio_tracks.iter().find_map(|track| {
             track.items.iter().find(|item| {
-                matches!(&item.source, AudioSource::Media | AudioSource::Tts(_))
-                    && !item.file.as_os_str().is_empty()
+                matches!(
+                    &item.source,
+                    AudioSource::Media | AudioSource::Tts(_) | AudioSource::Live(_)
+                ) && !item.file.as_os_str().is_empty()
             })
         })
     }
@@ -1585,7 +1587,10 @@ fn sequence_references<'a>(
                 .flat_map(|track| &track.items)
                 .filter_map(|item| match &item.source {
                     AudioSource::FoldedSequence(reference) => Some(*reference),
-                    AudioSource::Media | AudioSource::Tts(_) | AudioSource::Generator(_) => None,
+                    AudioSource::Media
+                    | AudioSource::Tts(_)
+                    | AudioSource::Generator(_)
+                    | AudioSource::Live(_) => None,
                 }),
         )
 }
@@ -1607,7 +1612,10 @@ fn sequence_reference_items<'a>(
                 .flat_map(|track| &track.items)
                 .filter_map(|item| match &item.source {
                     AudioSource::FoldedSequence(reference) => Some((item.id, *reference)),
-                    AudioSource::Media | AudioSource::Tts(_) | AudioSource::Generator(_) => None,
+                    AudioSource::Media
+                    | AudioSource::Tts(_)
+                    | AudioSource::Generator(_)
+                    | AudioSource::Live(_) => None,
                 }),
         )
 }

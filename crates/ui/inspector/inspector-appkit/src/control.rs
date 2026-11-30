@@ -381,7 +381,7 @@ fn number(
     let committing = context.clone();
     let committed_control = control.clone();
     let mut builder = NumberPicker::builder(value)
-        .enabled(control.editable && control.sensitive)
+        .enabled(control.value_editable())
         .minimum(control.number.minimum)
         .maximum(control.number.maximum)
         .drag_step(control.number.drag_step)

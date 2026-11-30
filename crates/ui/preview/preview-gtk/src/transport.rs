@@ -115,7 +115,7 @@ impl PlaybarSeek {
 }
 
 pub(super) fn controls(
-    buttons: [&gtk::Button; 3],
+    buttons: &[&gtk::Button],
     progress: &gtk::Scale,
     time: &gtk::Label,
     fullscreen: &gtk::Button,
@@ -124,7 +124,7 @@ pub(super) fn controls(
     const TIME_COLUMNS: i32 = 34;
     let transport = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
     for button in buttons {
-        transport.append(button);
+        transport.append(*button);
     }
     fullscreen.set_hexpand(false);
     let first = gtk::Box::new(gtk::Orientation::Horizontal, GAP);

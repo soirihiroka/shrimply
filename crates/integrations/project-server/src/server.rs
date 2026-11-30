@@ -29,10 +29,12 @@ use tokio::{
 };
 use uuid::Uuid;
 
+use crate::live::LiveHub;
 use crate::media::BlobStore;
 use crate::store::{Failure, Presence, Store};
 use shrimply_project_protocol::{
-    ErrorResponse, PROJECT_SERVER_NAME_HEADER, ProjectVersionReceipt, PublishRequest, SignIn,
+    ErrorResponse, LiveControlState, LiveRecordingSessionState, LiveSessionSummary,
+    MeshHostDevices, PROJECT_SERVER_NAME_HEADER, ProjectVersionReceipt, PublishRequest, SignIn,
     SyncRequest, UPLOAD_CHUNK_BYTES,
 };
 
@@ -44,6 +46,7 @@ struct Authority {
     version: shrimply_project_protocol::ServerVersion,
     store: Mutex<Store>,
     blobs: Arc<BlobStore>,
+    live: Arc<LiveHub>,
     media_lifecycle: Arc<RwLock<()>>,
     signing_key: hmac::Key,
     password: hmac::Tag,
@@ -103,6 +106,7 @@ pub async fn serve(
         },
         store: Mutex::new(store),
         blobs,
+        live: Arc::new(LiveHub::default()),
         media_lifecycle: Arc::new(RwLock::new(())),
         signing_key,
         password: password_tag,
@@ -213,6 +217,10 @@ async fn dispatch(
         let digest = digest.to_owned();
         return media(authority, request, id, digest).await;
     }
+    if let Some(live_path) = action.strip_prefix("live/") {
+        let live_path = live_path.to_owned();
+        return live_dispatch(authority, request, id, &live_path).await;
+    }
     match (request.method(), action) {
         (&Method::POST, "") => {
             let project: Value = read_json(request).await?;
@@ -226,9 +234,11 @@ async fn dispatch(
         (&Method::DELETE, "") => {
             let guard = authority.media_lifecycle.clone().write_owned().await;
             let blobs = authority.blobs.clone();
+            let live = authority.live.clone();
             transact(authority, move |store| {
                 let _guard = guard;
                 store.delete(id)?;
+                live.remove_project(id);
                 blobs.remove_project(id)
             })
             .await?;
@@ -257,11 +267,108 @@ async fn dispatch(
                 )
             })
             .await?;
+            let (mesh_devices, active_live_sessions, live_recording) = authority.live.snapshot(id);
+            sync.mesh_devices = mesh_devices;
+            sync.active_live_sessions = active_live_sessions;
+            sync.live_recording = live_recording;
             sync.server_version = Some(authority.version.clone());
             Ok(json(StatusCode::OK, sync))
         }
         _ => Err(Failure::Missing),
     }
+}
+
+async fn live_dispatch(
+    authority: Arc<Authority>,
+    request: Request<Incoming>,
+    project: Uuid,
+    path: &str,
+) -> Result<Response<Body>, Failure> {
+    transact(authority.clone(), move |store| store.exists(project)).await?;
+    if let Some(host_id) = path.strip_prefix("nodes/") {
+        return match *request.method() {
+            Method::PUT => {
+                let mut node: MeshHostDevices = read_json(request).await?;
+                if node.host_id.is_empty() {
+                    node.host_id = host_id.to_owned();
+                }
+                authority.live.upsert_node(project, node);
+                Ok(json(StatusCode::OK, true))
+            }
+            Method::DELETE => {
+                authority.live.remove_node(project, host_id);
+                Ok(json(StatusCode::OK, true))
+            }
+            _ => Err(Failure::Missing),
+        };
+    }
+    if path == "recording/start" && *request.method() == Method::POST {
+        let state: LiveRecordingSessionState = read_json(request).await?;
+        let updated = authority.live.start_recording(project, state);
+        return Ok(json(StatusCode::OK, updated));
+    }
+    if path == "recording/stop" && *request.method() == Method::POST {
+        let initiator: String = read_json(request).await?;
+        let updated = authority.live.stop_recording(project, initiator);
+        return Ok(json(StatusCode::OK, updated));
+    }
+    let (item_str, sub) = path.split_once('/').unwrap_or((path, ""));
+    let item_id = Uuid::parse_str(item_str).map_err(|_| Failure::Missing)?;
+    match (request.method().clone(), sub) {
+        (Method::PUT, "announce") => {
+            let mut summary: LiveSessionSummary = read_json(request).await?;
+            summary.item_id = item_id;
+            let control = authority.live.announce(project, summary);
+            Ok(json(StatusCode::OK, control))
+        }
+        (Method::POST, "publish") => {
+            authority
+                .live
+                .ingest_publish(project, item_id, request.into_body())
+                .await?;
+            Ok(json(StatusCode::OK, true))
+        }
+        (Method::GET, "control") => {
+            let query = request.uri().query().unwrap_or("");
+            let known = parse_control_query(query);
+            let control = authority.live.wait_control(project, item_id, known).await?;
+            Ok(json(StatusCode::OK, control))
+        }
+        (Method::POST, "pick-screen") => {
+            authority.live.request_screen_pick(project, item_id);
+            Ok(json(StatusCode::OK, true))
+        }
+        (Method::GET, "stream") => authority.live.subscribe_stream(project, item_id),
+        (Method::DELETE, "") => {
+            authority.live.close_channel(project, item_id);
+            Ok(json(StatusCode::OK, true))
+        }
+        _ => Err(Failure::Missing),
+    }
+}
+
+fn parse_control_query(query: &str) -> LiveControlState {
+    let mut state = LiveControlState::default();
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        match k {
+            "streaming" => state.streaming_needed = v == "1" || v == "true",
+            "keyframe" => {
+                if let Ok(epoch) = v.parse() {
+                    state.keyframe_epoch = epoch;
+                }
+            }
+            "pick" => {
+                if let Ok(epoch) = v.parse() {
+                    state.pick_screen_epoch = epoch;
+                }
+            }
+            _ => {}
+        }
+    }
+    state
 }
 
 async fn read_body(request: Request<Incoming>, limit: usize) -> Result<Bytes, Failure> {

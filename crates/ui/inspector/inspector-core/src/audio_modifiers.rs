@@ -559,6 +559,7 @@ pub fn audio_title(item: &shrimply_project_document::project::AudioItem) -> &'st
         AudioSource::FoldedSequence(_) => "Folded Sequence",
         AudioSource::Tts(_) => "Text to Speech",
         AudioSource::Generator(_) => "Audio Generator",
+        AudioSource::Live(_) => "Live Audio",
     }
 }
 

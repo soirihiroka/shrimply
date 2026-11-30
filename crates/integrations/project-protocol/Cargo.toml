@@ -5,5 +5,6 @@ edition = "2024"
 
 [dependencies]
 serde = { workspace = true, features = ["derive", "rc"] }
+shrimply-project-types.workspace = true
 shrimply-resource-pipeline.workspace = true
 uuid = { workspace = true, features = ["serde"] }

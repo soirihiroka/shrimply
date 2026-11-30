@@ -292,12 +292,7 @@ impl Scene {
                     Some(ItemRef::Video(item)) if item.uses_file_asset() => {
                         Some(item.file.path().to_owned())
                     }
-                    Some(ItemRef::Audio(item))
-                        if matches!(
-                            item.source,
-                            project::AudioSource::Media | project::AudioSource::Tts(_)
-                        ) && !item.file.as_os_str().is_empty() =>
-                    {
+                    Some(ItemRef::Audio(item)) if item.uses_file_asset() => {
                         Some(item.file.path().to_owned())
                     }
                     _ => None,

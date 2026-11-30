@@ -545,6 +545,7 @@ impl Scene {
             || player_state::snapshot(&self.player).playing
             || self.active_audio_recording.is_some()
             || self.active_video_recording.is_some()
+            || shrimply_editor_state::live_state::is_recording()
             || (self.waveform_loading && self.wake.is_none())
             || self.animating()
     }

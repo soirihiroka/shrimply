@@ -228,6 +228,9 @@ fn preload_for(item: &VideoItem) -> Option<Box<dyn Preload + '_>> {
             weight: 1,
         })),
         VideoItemContent::Media => Some(Box::new(VideoPreload(item))),
+        VideoItemContent::Live(_) if item.has_recorded_live_media() => {
+            Some(Box::new(VideoPreload(item)))
+        }
         VideoItemContent::Gif | VideoItemContent::AnimatedImage => Some(Box::new(VisualPreload {
             item,
             class: PreloadClass::Video,
