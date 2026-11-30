@@ -38,7 +38,10 @@ fn main() {
         .or_else(|| git(&["rev-parse", "HEAD"]))
         .or_else(|| env::var("GITHUB_SHA").ok());
     let dev_build = env::var("SHRIMPLY_DEV_BUILD").is_ok_and(|value| value == "1");
-    assert!(!dev_build || hash.is_some(), "Dev builds require a Git commit");
+    assert!(
+        !dev_build || hash.is_some(),
+        "Dev builds require a Git commit"
+    );
     if let Some(hash) = hash {
         let hash = hash.strip_suffix("-dirty").unwrap_or(&hash);
         assert!(
