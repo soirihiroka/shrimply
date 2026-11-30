@@ -1,4 +1,4 @@
-name: macOS prerelease
+name: macOS Dev build
 
 on:
   push:

@@ -1,4 +1,4 @@
-name: Publish prerelease ZIP
+name: Publish Dev ZIP
 
 on:
   workflow_call:
@@ -24,7 +24,7 @@ jobs:
         with:
           name: ${{ inputs.artifact }}
           path: dist
-      - name: Verify and publish prerelease
+      - name: Verify and publish Dev ZIP
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}

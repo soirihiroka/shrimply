@@ -1,4 +1,4 @@
-name: Flatpak prerelease
+name: Flatpak Dev build
 run-name: ${{ (inputs.cache-verification == 'seed' || inputs.cache-verification == 'require') && 'Verify Flatpak cache' || github.event.head_commit.message || github.workflow }}
 
 on:
@@ -241,7 +241,7 @@ jobs:
           actual_commit="$(flatpak remote-info --user --show-commit shrimply-prerelease dev.shrimply.Shrimply/x86_64/master)"
           test "${actual_commit}" = "${EXPECTED_COMMIT}"
 
-      - name: Publish prerelease
+      - name: Publish Dev release
         if: steps.revision.outputs.current == 'true'
         run: |
           bash .github/scripts/publish-prerelease.sh \

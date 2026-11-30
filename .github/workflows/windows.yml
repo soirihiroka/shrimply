@@ -1,4 +1,4 @@
-name: Windows prerelease
+name: Windows Dev build
 
 on:
   push:

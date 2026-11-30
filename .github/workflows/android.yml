@@ -1,4 +1,4 @@
-name: Android prerelease
+name: Android Dev build
 
 on:
   push:

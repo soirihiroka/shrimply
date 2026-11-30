@@ -1,4 +1,4 @@
-name: Project server Docker
+name: Project server Dev image
 
 on:
   push:

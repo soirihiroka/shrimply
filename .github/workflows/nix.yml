@@ -1,4 +1,4 @@
-name: Nix Flake Build & Cachix Push
+name: Nix Dev build
 
 on:
   push:
