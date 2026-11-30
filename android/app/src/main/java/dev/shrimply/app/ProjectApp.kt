@@ -161,6 +161,9 @@ internal fun ProjectApp(
     }
     suspend fun openRequest(request: JSONObject) {
         try {
+            if (request.optString("op") == "open_remote" || request.optBoolean("remote_workspace")) {
+                projectServerAccess()
+            }
             val response = timeline.request(request)
             response.optJSONObject("version_mismatch")?.let { mismatch ->
                 versionMessage = mismatch.getString("body")
@@ -175,9 +178,9 @@ internal fun ProjectApp(
         files.flush(path)
         timeline.request("close")
     }
-    suspend fun requestOpen(path: String, reconciled: Boolean = false) {
+    suspend fun requestOpen(path: String, reconciled: Boolean = false, remote: Boolean = false) {
         closeProject()
-        openRequest(files.openRequest(path, reconciled))
+        openRequest(files.openRequest(path, reconciled).put("remote_workspace", remote))
     }
     fun open(path: String) = action { requestOpen(path) }
 
@@ -343,17 +346,18 @@ internal fun ProjectApp(
                 ::showCreateProject, ::showOpenProject,
                 openSettings,
                 { entry -> action {
+                    if (!entry.isNull("remote")) projectServerAccess()
                     timeline.request("delete_project", "project" to entry)
                     catalogRevision++
                 } },
-                { entry ->
-                    if (!entry.isNull("path")) open(entry.getString("path"))
-                    else action {
-                        projectServerAccess()
+                { entry -> action {
+                    if (!entry.isNull("path")) {
+                        requestOpen(entry.getString("path"), remote = !entry.isNull("remote"))
+                    } else {
                         openRequest(JSONObject().put("op", "open_remote")
                             .put("directory", files.projectDirectory().absolutePath).put("project", entry))
                     }
-                })
+                } })
         } else {
             Editor(timeline, files, project, playback, status, !busy,
                 onError = { error = it },
