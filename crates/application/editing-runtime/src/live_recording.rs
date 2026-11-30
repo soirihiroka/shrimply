@@ -155,6 +155,7 @@ pub struct LiveRecordingCoordinator {
     #[cfg(not(target_os = "android"))]
     mesh_publish_in_flight: Arc<AtomicBool>,
     last_remote_recording_epoch: u64,
+    mesh_was_connected: bool,
     device_revision: u64,
     #[cfg(target_os = "android")]
     microphone_permission: MicrophonePermission,
@@ -184,6 +185,7 @@ impl LiveRecordingCoordinator {
             #[cfg(not(target_os = "android"))]
             mesh_publish_in_flight: Arc::new(AtomicBool::new(false)),
             last_remote_recording_epoch: 0,
+            mesh_was_connected: false,
             device_revision: 0,
             #[cfg(target_os = "android")]
             microphone_permission: MicrophonePermission::Unknown,
@@ -252,7 +254,13 @@ impl LiveRecordingCoordinator {
             );
         }
 
-        // 2. React to remote coordinated recording epochs from other peers.
+        // Baseline the epoch on connection. Attaching to a project must never
+        // replay a recording request that predates this editor connection.
+        let was_connected = std::mem::replace(&mut self.mesh_was_connected, mesh.connected);
+        if mesh.connected && !was_connected {
+            self.last_remote_recording_epoch =
+                mesh.live_recording.as_ref().map_or(0, |state| state.epoch);
+        }
         if let Some(remote_rec) = &mesh.live_recording
             && remote_rec.initiator_host_id != self.local_host_id
         {
