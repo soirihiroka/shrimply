@@ -13,7 +13,6 @@ use shrimply_components_gtk::{
 };
 use shrimply_inspector_core::{
     ControlKind, InspectorControl, InspectorController, InspectorTarget,
-    expression_editor::ExpressionValue,
 };
 use shrimply_project_document::project::Color;
 
@@ -646,53 +645,10 @@ fn attach(
             | ControlKind::LayeredVector3
             | ControlKind::LayeredDrawing
     ) {
-        let expression = control
-            .layered
-            .expression
-            .then(|| expression(context, target, &control));
-        section.add_wide_control(&super::layered::wrap(
-            context, target, control, editor, expression,
-        ));
+        section.add_wide_control(&super::layered::wrap(context, target, control, editor));
     } else {
         section.add_control_row(&control.label, &editor);
     }
-}
-
-fn expression(
-    context: &InspectorContext,
-    target: &InspectorTarget,
-    control: &InspectorControl,
-) -> gtk::Widget {
-    let kind = ExpressionValue::for_control(control.kind);
-    let controller = context.inspector_core.clone();
-    let source = control.clone();
-    let source_target = target.clone();
-    let output_controller = controller.clone();
-    let output = control.clone();
-    let output_target = target.clone();
-    super::expression::section(
-        context,
-        "native value expression",
-        move |refresh| {
-            crate::expression_editor::editor(
-                Some(source.layered.expression_source.clone()),
-                kind,
-                move |value| {
-                    report(controller.set_control_expression_source(
-                        &source_target,
-                        &source,
-                        &value,
-                    ));
-                    refresh();
-                },
-            )
-        },
-        move || {
-            output_controller
-                .control_expression_output(&output_target, &output)
-                .ok()
-        },
-    )
 }
 
 fn listen(

@@ -195,14 +195,7 @@ pub(super) fn view(
         let committed = control.clone();
         let input = CodeEditorView::new(
             &control.layered.expression_source,
-            shrimply_inspector_core::expression_editor::completion_words(
-                shrimply_inspector_core::expression_editor::ExpressionValue::for_control(
-                    control.kind,
-                ),
-            )
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+            shrimply_inspector_core::expression_editor::completion_words(control.kind),
             120.0,
             move |source| {
                 let result = editing.controller.set_control_expression_source(

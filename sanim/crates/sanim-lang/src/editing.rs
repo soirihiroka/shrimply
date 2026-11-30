@@ -2,8 +2,8 @@
 use crate::{
     AnalyzedModule, Limits,
     ast::{self, BindingKind, ExprKind, Module, Statement, StatementKind},
-    core::{Signature, Span, Type},
     core::code::{Highlight, normalize_highlights},
+    core::{Signature, Span, Type},
     parser::{Recovery, parse_highlighted},
     prelude,
 };
@@ -58,7 +58,11 @@ pub fn expression_completion<'a>(
     {
         return None;
     }
-    let end = cursor + after.bytes().take_while(|&byte| identifier_char(char::from(byte))).count();
+    let end = cursor
+        + after
+            .bytes()
+            .take_while(|&byte| identifier_char(char::from(byte)))
+            .count();
     let (recovery, highlights) = match parsed {
         Some(parsed) => parsed,
         None => {
@@ -71,11 +75,17 @@ pub fn expression_completion<'a>(
     }
     let candidates: BTreeSet<_> = names
         .into_iter()
-        .chain(prelude::all_builtins().filter(|entry| {
-            !entry.name.contains('.') && crate::expression::allows_builtin(entry)
-        }).map(|entry| entry.name))
-        .chain(["let", "mut", "fn", "if", "else", "for", "in", "repeat", "return", "match",
-            "case", "and", "or", "not", "true", "false"])
+        .chain(
+            prelude::all_builtins()
+                .filter(|entry| {
+                    !entry.name.contains('.') && crate::expression::allows_builtin(entry)
+                })
+                .map(|entry| entry.name),
+        )
+        .chain([
+            "let", "mut", "fn", "if", "else", "for", "in", "repeat", "return", "match", "case",
+            "and", "or", "not", "true", "false",
+        ])
         .chain(prelude::types().keys().copied())
         .chain(prelude::values().keys().copied())
         .filter(|candidate| candidate.starts_with(prefix))
@@ -123,7 +133,8 @@ pub fn symbols(module: &AnalyzedModule, length: usize) -> Vec<Symbol> {
 }
 
 fn visible_names(ast: &Module, length: usize, offset: usize) -> impl Iterator<Item = String> {
-    collect_symbols(ast, None, length).into_iter()
+    collect_symbols(ast, None, length)
+        .into_iter()
         .filter(move |symbol| visible(symbol, offset))
         .map(|symbol| symbol.name)
 }
@@ -163,7 +174,10 @@ fn collect_symbols(ast: &Module, module: Option<&AnalyzedModule>, length: usize)
             };
             if let Some(name) = name {
                 let ty = module.and_then(|module| {
-                    module.checked.binding_types.get(&statement.span.start)
+                    module
+                        .checked
+                        .binding_types
+                        .get(&statement.span.start)
                         .or_else(|| {
                             (!matches!(statement.kind, StatementKind::Bind { .. }))
                                 .then(|| module.checked.exports.get(name))
@@ -241,7 +255,8 @@ fn collect_symbols(ast: &Module, module: Option<&AnalyzedModule>, length: usize)
         module: Option<&AnalyzedModule>,
         out: &mut Vec<Symbol>,
     ) {
-        let signature = module.and_then(|module| declaration_signature(module, name, statement.span));
+        let signature =
+            module.and_then(|module| declaration_signature(module, name, statement.span));
         for (index, parameter) in parameters.iter().enumerate() {
             let name = &parameter.name;
             out.push(Symbol {
@@ -270,7 +285,12 @@ fn collect_symbols(ast: &Module, module: Option<&AnalyzedModule>, length: usize)
             ..fallback
         }
     }
-    fn branch(body: &[Statement], fallback: Span, module: Option<&AnalyzedModule>, out: &mut Vec<Symbol>) {
+    fn branch(
+        body: &[Statement],
+        fallback: Span,
+        module: Option<&AnalyzedModule>,
+        out: &mut Vec<Symbol>,
+    ) {
         block(body, body_span(body, fallback), module, false, out);
     }
     let mut out = Vec::new();
@@ -300,7 +320,8 @@ mod tests {
     fn completion_replaces_the_whole_identifier_and_uses_scoped_names() {
         let source = "let kelvin = 2\nkelvno";
         let cursor = source.rfind("kelv").unwrap() + 4;
-        let completion = expression_completion(source, cursor, ["kelvin_scale"], true, None).unwrap();
+        let completion =
+            expression_completion(source, cursor, ["kelvin_scale"], true, None).unwrap();
         assert_eq!(&source[completion.replacement], "kelvno");
         assert_eq!(completion.candidates, ["kelvin", "kelvin_scale"]);
     }
@@ -310,9 +331,16 @@ mod tests {
         for (source, kind) in [("# dur", "comment"), ("r\"🙂 dur", "string")] {
             let (recovery, highlights) = parse_source(source);
             assert_eq!(highlights.last().map(|span| span.kind.as_ref()), Some(kind));
-            assert!(expression_completion(
-                source, source.len(), ["duration"], true, Some((&recovery, &highlights))
-            ).is_none());
+            assert!(
+                expression_completion(
+                    source,
+                    source.len(),
+                    ["duration"],
+                    true,
+                    Some((&recovery, &highlights))
+                )
+                .is_none()
+            );
         }
     }
 }

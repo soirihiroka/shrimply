@@ -6166,6 +6166,7 @@ dependencies = [
  "shrimply-components-core",
  "shrimply-components-demo-core",
  "shrimply-components-gtk",
+ "shrimply-components-skia",
  "shrimply-cross-ui-theme",
  "shrimply-keyframe-graph-skia",
  "shrimply-math-color",

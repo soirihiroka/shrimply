@@ -39,40 +39,6 @@ impl InspectorLayeredProperty {
         }
     }
 
-    pub fn new(
-        label: &str,
-        editor: &impl IsA<gtk::Widget>,
-        keyframe_section: &impl IsA<gtk::Widget>,
-        expression_section: &impl IsA<gtk::Widget>,
-        controller: LayeredPropertyController,
-    ) -> Self {
-        Self::build(
-            label,
-            editor,
-            Some(keyframe_section.upcast_ref()),
-            Some(expression_section.upcast_ref()),
-            controller,
-            false,
-        )
-    }
-
-    pub fn new_wide(
-        label: &str,
-        editor: &impl IsA<gtk::Widget>,
-        keyframe_section: &impl IsA<gtk::Widget>,
-        expression_section: &impl IsA<gtk::Widget>,
-        controller: LayeredPropertyController,
-    ) -> Self {
-        Self::build(
-            label,
-            editor,
-            Some(keyframe_section.upcast_ref()),
-            Some(expression_section.upcast_ref()),
-            controller,
-            true,
-        )
-    }
-
     fn build(
         label: &str,
         editor: &impl IsA<gtk::Widget>,

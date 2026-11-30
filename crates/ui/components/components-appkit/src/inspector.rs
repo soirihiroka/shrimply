@@ -342,8 +342,6 @@ fn highest_ancestor(view: &NSView) -> Retained<NSView> {
 
 pub struct ExpressionEditor {
     root: Retained<NSStackView>,
-    output: Retained<NSTextField>,
-    _editor: Retained<crate::CodeEditorView>,
 }
 
 impl ExpressionEditor {
@@ -370,18 +368,11 @@ impl ExpressionEditor {
         );
         column_append(&root, &editor);
         column_append(&root, &output_field);
-        Self {
-            root,
-            output: output_field,
-            _editor: editor,
-        }
+        Self { root }
     }
 
     pub fn view(&self) -> &NSStackView {
         &self.root
-    }
-    pub fn set_output(&self, value: &str) {
-        self.output.setStringValue(&NSString::from_str(value));
     }
 }
 

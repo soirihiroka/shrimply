@@ -2,11 +2,9 @@ mod code_editor_surface;
 mod color_picker;
 mod color_swatch;
 mod control_row;
-mod expression_editor;
 mod frame_graph;
 mod i18n;
 mod inspector_card;
-mod inspector_graph_property;
 mod inspector_layered_property;
 mod inspector_property_row;
 mod keyed_box;
@@ -31,11 +29,9 @@ pub use color_picker::{
     ColorPicker, ColorPickerBuilder, ColorPickerHandle, ColorPickerParts, WeakColorPickerHandle,
 };
 pub use control_row::control_row;
-pub use expression_editor::ExpressionEditor;
 pub use frame_graph::{FrameGraph, SharedFrameGraphState};
 pub use i18n::{I18nAlertDialogExt, I18nFileFilterExt, I18nMenuExt, I18nWidgetExt, menu_item_i18n};
 pub use inspector_card::InspectorCard;
-pub use inspector_graph_property::InspectorGraphProperty;
 pub use inspector_layered_property::{InspectorLayeredProperty, InspectorLayeredPropertyBuilder};
 pub use inspector_property_row::InspectorPropertyRow;
 pub use keyed_box::KeyedBox;

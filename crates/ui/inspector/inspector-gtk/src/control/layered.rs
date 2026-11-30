@@ -140,11 +140,7 @@ pub(super) fn number(
             }
         },
     );
-    let expression = control
-        .layered
-        .expression
-        .then(|| scalar_expression(context, target, &control));
-    section.add_wide_control(&wrap(context, target, control, picker.widget, expression));
+    section.add_wide_control(&wrap(context, target, control, picker.widget));
 }
 
 pub(crate) fn wrap(
@@ -152,7 +148,6 @@ pub(crate) fn wrap(
     target: &InspectorTarget,
     control: InspectorControl,
     editor: gtk::Widget,
-    expression: Option<gtk::Widget>,
 ) -> gtk::Widget {
     let state = LayeredPropertyController::default();
     state.set_keyframes(control.layered.keyframes);
@@ -171,8 +166,9 @@ pub(crate) fn wrap(
     if control.keyframes_only {
         property = property.without_expression();
     }
-    if let Some(expression) = expression {
-        property = property.expression_section(&expression);
+    if control.layered.expression {
+        property =
+            property.expression_section(&super::expression::section(context, target, &control));
     }
     let keyframe_controller = context.inspector_core.clone();
     let keyframe_target = target.clone();
@@ -373,42 +369,6 @@ fn graph(
         },
     );
     graph.widget().clone().upcast()
-}
-
-fn scalar_expression(
-    context: &InspectorContext,
-    target: &InspectorTarget,
-    control: &InspectorControl,
-) -> gtk::Widget {
-    let controller = context.inspector_core.clone();
-    let target = target.clone();
-    let source_control = control.clone();
-    let output_control = control.clone();
-    let output_controller = controller.clone();
-    let output_target = target.clone();
-    super::expression::section(
-        context,
-        "native scalar expression",
-        move |refresh| {
-            crate::expression_editor::editor(
-                Some(source_control.layered.expression_source.clone()),
-                crate::expression_editor::ExpressionValue::Scalar,
-                move |source| {
-                    report(controller.set_control_expression_source(
-                        &target,
-                        &source_control,
-                        &source,
-                    ));
-                    refresh();
-                },
-            )
-        },
-        move || {
-            output_controller
-                .control_expression_output(&output_target, &output_control)
-                .ok()
-        },
-    )
 }
 
 fn report<T>(result: Result<T, String>) -> bool {

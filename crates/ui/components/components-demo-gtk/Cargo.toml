@@ -15,5 +15,6 @@ shrimply-components-core = { workspace = true }
 shrimply-components-demo-core = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-components-gtk = { workspace = true }
+shrimply-components-skia = { workspace = true }
 shrimply-keyframe-graph-skia = { workspace = true }
 shrimply-math-color = { workspace = true }

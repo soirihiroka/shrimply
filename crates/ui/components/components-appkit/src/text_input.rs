@@ -1,7 +1,7 @@
 use objc2::ffi::{OBJC_ASSOCIATION_RETAIN_NONATOMIC, objc_setAssociatedObject};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSControlTextEditingDelegate, NSScrollView, NSTextDelegate, NSTextField, NSTextFieldDelegate,
     NSTextView, NSTextViewDelegate,
@@ -290,10 +290,8 @@ impl MultilineTextInput {
             on_commit: Rc::new(on_commit),
         });
         let target: Retained<MultilineTarget> = unsafe { msg_send![super(target), init] };
-        unsafe {
-            view.setDelegate(Some(ProtocolObject::from_ref(&*target)));
-            retain_target(&*view, &target, &MULTILINE_TARGET_KEY);
-        }
+        view.setDelegate(Some(ProtocolObject::from_ref(&*target)));
+        retain_target(&*view, &target, &MULTILINE_TARGET_KEY);
         let scroll = NSScrollView::initWithFrame(
             NSScrollView::alloc(mtm),
             NSRect::new(

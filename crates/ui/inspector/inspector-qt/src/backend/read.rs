@@ -1417,10 +1417,10 @@ impl qobject::InspectorBackend {
     }
 
     pub fn expression_names(&self, category: i32, item: i32, control: i32) -> QStringList {
-        use shrimply_inspector_core::expression_editor::{ExpressionValue, completion_words};
+        use shrimply_inspector_core::expression_editor::completion_words;
         self.control(category, item, control)
             .map_or_else(QStringList::default, |control| {
-                completion_words(ExpressionValue::for_control(control.kind))
+                completion_words(control.kind)
                     .into_iter()
                     .map(QString::from)
                     .collect()

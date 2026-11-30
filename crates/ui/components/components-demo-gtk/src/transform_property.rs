@@ -1,11 +1,16 @@
-use std::{cell::Cell, rc::Rc};
+use gtk::prelude::*;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use shrimply_components_core::layered::{
     LayeredEdit, LayeredPropertyController, component_changes,
 };
 use shrimply_components_gtk::ui::{
-    ExpressionEditor, FrameGraph, InspectorGraphProperty, NumberPickerHandle,
+    FrameGraph, InspectorLayeredProperty, NumberPickerHandle, code_editor_surface, read_only_field,
 };
+use shrimply_components_skia::code_editor::Editor;
 
 pub fn graph(label: &str, value: f64, log: Rc<dyn Fn(String)>) -> FrameGraph {
     let label = label.to_string();
@@ -69,7 +74,7 @@ pub fn scalar_property(
     graph: FrameGraph,
     controller: LayeredPropertyController,
     log: Rc<dyn Fn(String)>,
-) -> InspectorGraphProperty {
+) -> InspectorLayeredProperty {
     let handle = handle.clone();
     property(config, editor, graph, controller, log, move |value| {
         handle.set_f64(value);
@@ -84,7 +89,7 @@ pub fn pair_property(
     controller: LayeredPropertyController,
     value: Rc<Cell<[f64; 2]>>,
     log: Rc<dyn Fn(String)>,
-) -> InspectorGraphProperty {
+) -> InspectorLayeredProperty {
     value.set(config.initial_values);
     let handles = [handles[0].clone(), handles[1].clone()];
     for (handle, initial) in handles.iter().zip(config.initial_values) {
@@ -136,7 +141,7 @@ fn property(
     controller: LayeredPropertyController,
     log: Rc<dyn Fn(String)>,
     on_graph_value: impl Fn(f64) + 'static,
-) -> InspectorGraphProperty {
+) -> InspectorLayeredProperty {
     on_graph_value(config.initial_value);
     let status_controller = controller.clone();
     graph.connect_status({
@@ -147,22 +152,29 @@ fn property(
         }
     });
     let expression_label = config.label.to_string();
-    let expression = ExpressionEditor::new(
-        shrimply_components_demo_core::EXPRESSION_SOURCE,
-        &shrimply_components_demo_core::expression_output(
-            shrimply_components_demo_core::EXPRESSION_SOURCE,
-        ),
-        {
+    let source = shrimply_components_demo_core::EXPRESSION_SOURCE;
+    let output = read_only_field(&shrimply_components_demo_core::expression_output(source));
+    let expression = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    expression.append(&code_editor_surface(
+        Rc::new(RefCell::new(Editor::new(source.into(), Vec::new()))),
+        Rc::new({
+            let output = output.clone();
             move |value| {
                 log(format!(
                     "{expression_label} expression edited ({} chars)",
                     value.len()
                 ));
-                shrimply_components_demo_core::expression_output(&value)
+                output.set_label(&shrimply_components_demo_core::expression_output(&value));
             }
-        },
-    );
-    let property = InspectorGraphProperty::new(config.label, editor, graph, expression, controller);
+        }),
+        Rc::new(|| {}),
+        180,
+    ));
+    expression.append(&output);
+    let property = InspectorLayeredProperty::builder(config.label, editor, controller)
+        .keyframe_section(graph.widget())
+        .expression_section(&expression)
+        .build();
     property.set_keyframes_active(config.modes.0);
     property.set_expression_active(config.modes.1);
     property
