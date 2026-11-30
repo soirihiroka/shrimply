@@ -18,7 +18,7 @@ Shrimply Dev repository:
 
 .. code-block:: console
 
-   $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-prerelease.flatpakref
+   $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
    $ flatpak run dev.shrimply.Shrimply
 
 Update

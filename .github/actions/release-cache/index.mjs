@@ -11,11 +11,6 @@ import { pipeline } from 'node:stream/promises';
 const env = process.env;
 const input = (name) => (env['INPUT_' + name.toUpperCase()] ?? '').trim();
 const scope = input('scope');
-const seedScope = {
-  'flatpak-dep': 'native',
-  'flatpak-cargo-sources': 'sources',
-  'flatpak-cargo-target': 'target',
-}[scope];
 const key = input('key');
 const prefix = input('restore-prefix');
 const mode = input('mode');
@@ -91,17 +86,10 @@ async function listAssets(draft) {
 }
 
 function snapshots(assets) {
-  const entries = [];
-  for (const asset of assets) {
-    const namespaced = asset.name.startsWith(`${scope}--`) ||
-      (seedScope && asset.name.startsWith(`${seedScope}--`));
-    if (namespaced && /\.(?:tar\.zst|json)$/.test(asset.name)) {
-      entries.push({ asset, key: asset.label, parts: asset.name.endsWith('.json') });
-    } else if (seedScope && asset.name.startsWith(`${seedScope}-`) && asset.name.endsWith('.tar.zst')) {
-      entries.push({ asset, key: asset.name.slice(seedScope.length + 1, -8), parts: false });
-    }
-  }
-  return entries.sort((left, right) => right.asset.id - left.asset.id);
+  return assets
+    .filter((asset) => asset.name.startsWith(`${scope}--`) && /\.(?:tar\.zst|json)$/.test(asset.name))
+    .map((asset) => ({ asset, key: asset.label, parts: asset.name.endsWith('.json') }))
+    .sort((left, right) => right.asset.id - left.asset.id);
 }
 
 async function download(asset, destination, append = false) {

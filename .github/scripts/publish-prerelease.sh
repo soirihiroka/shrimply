@@ -19,7 +19,7 @@ Platform assets are added as their builds finish. GitHub displays the SHA-256 ch
 - **Linux Flatpak:** Install the attached \`shrimply-gtk-x86_64.flatpak\` with \`flatpak install --user ./shrimply-gtk-x86_64.flatpak\`, or use the updating remote:
 
 \`\`\`console
-flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-prerelease.flatpakref
+flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
 flatpak update --user dev.shrimply.Shrimply
 \`\`\`
 EOF

@@ -228,9 +228,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends flatpak
           export FLATPAK_USER_DIR="${RUNNER_TEMP}/flatpak-user"
-          descriptor="${RUNNER_TEMP}/shrimply-prerelease.flatpakrepo"
-          curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 \
-            "${FLATPAK_PAGES_URL}/shrimply-prerelease.flatpakrepo" --output "${descriptor}"
+          for extension in flatpakref flatpakrepo; do
+            for channel in dev prerelease; do
+              filename="shrimply-${channel}.${extension}"
+              curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 \
+                "${FLATPAK_PAGES_URL}/${filename}" --output "${RUNNER_TEMP}/${filename}"
+            done
+            cmp "${RUNNER_TEMP}/shrimply-dev.${extension}" "${RUNNER_TEMP}/shrimply-prerelease.${extension}"
+          done
+          descriptor="${RUNNER_TEMP}/shrimply-dev.flatpakrepo"
           flatpak remote-add --user shrimply-prerelease "${descriptor}"
           actual_commit="$(flatpak remote-info --user --show-commit shrimply-prerelease dev.shrimply.Shrimply/x86_64/master)"
           test "${actual_commit}" = "${EXPECTED_COMMIT}"
