@@ -20,6 +20,7 @@ runs:
         "CARGO_TARGET_DIR=C:\t" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         "CARGO_UNSTABLE_CHECKSUM_FRESHNESS=true" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         "LLVM_HOME=C:\Program Files\LLVM" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+        "UV_CACHE_DIR=$env:GITHUB_WORKSPACE\.ci\uv-cache" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         "RUSTUP_HOME=C:\r" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         "SKIA_ARCHIVE=target/windows-skia.tar.gz" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         "VCPKG_DEFAULT_TRIPLET=x64-windows" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
@@ -69,11 +70,19 @@ runs:
         "skia=msvc-$env:VCToolsVersion-sdk-$sdk-clang-$clang-bindgen-$libclang" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
         "key=ffmpeg-$ffmpeg-$env:ImageOS-$env:ImageVersion-msvc-$env:VCToolsVersion-sdk-$sdk-x64-vcpkg-$vcpkg" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
 
+    - name: Cache uv distributions
+      uses: ./.github/actions/release-cache
+      with:
+        scope: windows-uv
+        paths: .ci/uv-cache
+        key: 0.12.12-${{ hashFiles('**/uv.lock', '**/pyproject.toml') }}
+        restore-prefix: 0.12.12-
+
     - name: Install uv
       uses: astral-sh/setup-uv@v7
       with:
         version: 0.12.12
-        enable-cache: true
+        enable-cache: false
 
     - name: Install pinned Rust toolchain
       shell: powershell
@@ -86,7 +95,16 @@ runs:
         "$env:CARGO_HOME\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
         & "$env:CARGO_HOME\bin\rustup.exe" toolchain install --no-self-update
 
+    - name: Cache Qt 6.11.1
+      id: qt-cache
+      uses: ./.github/actions/release-cache
+      with:
+        scope: windows-qt
+        paths: .ci/qt/Qt
+        key: qt-6.11.1-msvc2022-aqt-076e1659
+
     - name: Install Qt 6.11.1
+      if: steps.qt-cache.outputs.cache-hit != 'true'
       uses: jurplel/install-qt-action@v4
       with:
         version: 6.11.1
@@ -94,14 +112,27 @@ runs:
         target: desktop
         arch: win64_msvc2022_64
         aqtsource: https://github.com/miurahr/aqtinstall/archive/076e1659807d0b362a3ed684d54c2e9c775eb9c7.zip
-        cache: true
-        cache-key-prefix: windows-qt-6.11.1-msvc2022-aqt-076e1659
+        dir: ${{ github.workspace }}/.ci/qt
+        set-env: false
+
+    - name: Export Qt environment
+      shell: powershell
+      run: |
+        $qt = Join-Path $env:GITHUB_WORKSPACE ".ci/qt/Qt/6.11.1/msvc2022_64"
+        if (!(Test-Path "$qt/bin/qmake.exe")) { throw "Missing Qt installation at $qt" }
+        "QT_ROOT_DIR=$qt" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+        "QT_PLUGIN_PATH=$qt/plugins" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+        "QML2_IMPORT_PATH=$qt/qml" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+        "$qt/bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
     - name: Restore installed CUDA 12.9.2
       id: cuda-cache
-      uses: actions/cache/restore@v6
+      uses: ./.github/actions/release-cache
       with:
-        path: C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9
+        mode: restore
+        scope: windows-cuda
+        root: C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA
+        paths: v12.9
         key: windows-2022-x64-cuda-12.9.2-v2
 
     - name: Install CUDA 12.9.2
@@ -111,7 +142,7 @@ runs:
         cuda: 12.9.2
         method: local
         sub-packages: '["nvcc", "cudart"]'
-        use-github-cache: true
+        use-github-cache: false
 
     - name: Export CUDA environment
       shell: powershell
@@ -131,9 +162,12 @@ runs:
 
     - name: Save installed CUDA 12.9.2
       if: steps.cuda-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
+      uses: ./.github/actions/release-cache
       with:
-        path: C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9
+        mode: save
+        scope: windows-cuda
+        root: C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA
+        paths: v12.9
         key: ${{ steps.cuda-cache.outputs.cache-primary-key }}
 
     - name: Bootstrap vcpkg
@@ -143,12 +177,13 @@ runs:
     # vcpkg validates each restored archive against its own package ABI.
     - name: Restore native library cache
       id: runtime-cache
-      uses: actions/cache/restore@v6
+      uses: ./.github/actions/release-cache
       with:
-        path: .ci/vcpkg/binary-cache/runtime
+        mode: restore
+        scope: windows-vcpkg
+        paths: .ci/vcpkg/binary-cache/runtime
         key: windows-vcpkg-runtime-v4-cuda-12.9.2-${{ steps.native-cache-abi.outputs.key }}-${{ hashFiles('packaging/windows/vcpkg/**', 'packaging/windows/build-ffmpeg.ps1', 'packaging/windows-ffmpeg.py', 'packaging/native_sources.py') }}
-        restore-keys: |
-          windows-vcpkg-runtime-v4-cuda-12.9.2-
+        restore-prefix: '*'
 
     - name: Install native libraries
       shell: powershell
@@ -162,9 +197,11 @@ runs:
 
     - name: Save native library cache
       if: steps.runtime-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
+      uses: ./.github/actions/release-cache
       with:
-        path: .ci/vcpkg/binary-cache/runtime
+        mode: save
+        scope: windows-vcpkg
+        paths: .ci/vcpkg/binary-cache/runtime
         key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
 
     - name: Validate FFmpeg installation
@@ -198,9 +235,11 @@ runs:
 
     - name: Restore Windows Skia binaries
       id: skia-cache
-      uses: actions/cache/restore@v6
+      uses: ./.github/actions/release-cache
       with:
-        path: ${{ env.SKIA_ARCHIVE }}
+        mode: restore
+        scope: windows-skia
+        paths: ${{ env.SKIA_ARCHIVE }}
         key: windows-skia-v1-${{ runner.arch }}-${{ steps.native-cache-abi.outputs.skia }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'external/**/Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml', 'Makefile', 'packaging/windows/windows-release.ps1') }}
 
     - name: Use cached Skia binaries

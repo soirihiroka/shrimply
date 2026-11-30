@@ -4,13 +4,6 @@ inputs:
   profile:
     description: Cargo profile for the application cache.
     required: true
-outputs:
-  application-key:
-    description: Cache key for compiled Cargo artifacts.
-    value: ${{ steps.application-cache.outputs.cache-primary-key }}
-  application-hit:
-    description: Whether the compiled Cargo artifacts were restored.
-    value: ${{ steps.application-cache.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -40,14 +33,14 @@ runs:
           ripgrep \
           uv
 
-    - name: Restore Rust toolchain
-      id: rust-cache
-      uses: actions/cache/restore@v6
+    - name: Cache Rust toolchain
+      uses: ./.github/actions/release-cache
       with:
-        path: |
-          ${{ env.CARGO_HOME }}/bin
-          ${{ env.RUSTUP_HOME }}
-        key: rust-v2-macos-26-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+        scope: macos-rust-${{ runner.arch }}
+        paths: |
+          .ci/cargo/bin
+          .ci/rustup
+        key: ${{ hashFiles('rust-toolchain.toml') }}
 
     - name: Install Rust toolchain
       shell: bash
@@ -63,62 +56,38 @@ runs:
         echo "${CARGO_HOME}/bin" >> "${GITHUB_PATH}"
         "${CARGO_HOME}/bin/rustup" toolchain install --no-self-update
 
-    - name: Save Rust toolchain
-      if: steps.rust-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
-      with:
-        path: |
-          ${{ env.CARGO_HOME }}/bin
-          ${{ env.RUSTUP_HOME }}
-        key: ${{ steps.rust-cache.outputs.cache-primary-key }}
-
-    - name: Resolve application cache key
-      id: application-cache-key
+    - name: Resolve application cache ABI
+      id: abi
       shell: bash
       run: |
         ffmpeg_revision="$(git -C external/ffmpeg rev-parse HEAD)"
-        native_versions="$(brew list --versions)"
-        legacy_hash="$(printf '%s\n' "${ImageOS}" "${ImageVersion}" "${native_versions}" "${ffmpeg_revision}" \
-          | LC_ALL=C sort | shasum -a 256 | cut -d ' ' -f 1)"
-        sdk="$(xcodebuild -version; xcrun --sdk macosx --show-sdk-build-version)"
-        libraries=(ffmpeg librsvg llvm@22 pkgconf poppler)
-        abi_hash="$({
-          printf '%s\n' "${sdk}"
-          brew list --versions "${libraries[@]}" cairo freetype glib pango | LC_ALL=C sort
-          printf '%s\n' "${MACOSX_DEPLOYMENT_TARGET}" "${ffmpeg_revision}"
-        } | shasum -a 256 | cut -d ' ' -f 1)"
         native_hash="$({
-          printf '%s\n' "${sdk}"
-          brew list --versions "${libraries[@]}" $(brew deps --installed ffmpeg)
-          printf '%s\n' "${MACOSX_DEPLOYMENT_TARGET}" "${ffmpeg_revision}"
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-build-version
+          brew list --versions ffmpeg librsvg llvm@22 pkgconf poppler libvorbis libogg \
+            cairo freetype glib pango $(brew deps --installed ffmpeg) | LC_ALL=C sort
+          printf '%s\n' "$MACOSX_DEPLOYMENT_TARGET" "$ffmpeg_revision"
         } | shasum -a 256 | cut -d ' ' -f 1)"
-        prefix="macos-application-v2${{ inputs.profile == 'debug' && '-debug' || '' }}-macos-26-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}"
-        vorbis_hash="$(brew list --versions libvorbis libogg | LC_ALL=C sort | shasum -a 256 | cut -d ' ' -f 1)"
-        echo "native-hash=${native_hash}-${vorbis_hash}" >> "${GITHUB_OUTPUT}"
-        echo "legacy-prefix=${prefix}-${legacy_hash}" >> "${GITHUB_OUTPUT}"
-        echo "cargo-prefix=${prefix}-cargo-${abi_hash}" >> "${GITHUB_OUTPUT}"
-        echo "previous-cargo-prefix=${prefix}-cargo-${native_hash}" >> "${GITHUB_OUTPUT}"
+        echo "native=$native_hash" >> "$GITHUB_OUTPUT"
 
-    - name: Restore macOS application cache
-      id: application-cache
-      uses: actions/cache/restore@v6
+    - name: Cache compiled Cargo artifacts
+      uses: ./.github/actions/release-cache
       with:
-        path: target/${{ inputs.profile }}
-        key: ${{ steps.application-cache-key.outputs.cargo-prefix }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'vendor/**/Cargo.toml', 'external/**/Cargo.toml', '.cargo/config.toml', 'Makefile', 'packaging/native_sources.py', 'packaging/macos-ffmpeg.py', 'packaging/macos/ffmpeg-hardware.patch') }}
-        restore-keys: |
-          ${{ steps.application-cache-key.outputs.cargo-prefix }}-
-          ${{ steps.application-cache-key.outputs.previous-cargo-prefix }}-
-          ${{ steps.application-cache-key.outputs.legacy-prefix }}-
+        scope: macos-application-${{ inputs.profile }}-${{ runner.arch }}
+        paths: target/${{ inputs.profile }}
+        key: ${{ steps.abi.outputs.native }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Makefile') }}-${{ github.sha }}
+        restore-prefix: ${{ steps.abi.outputs.native }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Makefile') }}-
 
     - name: Cache hardware-only FFmpeg
-      uses: actions/cache@v6
+      uses: ./.github/actions/release-cache
       with:
-        path: target/macos-ffmpeg
-        key: macos-ffmpeg-v1-${{ runner.arch }}-${{ steps.application-cache-key.outputs.native-hash }}-${{ hashFiles('packaging/native_sources.py', 'packaging/macos-ffmpeg.py', 'packaging/macos/ffmpeg-hardware.patch') }}
-        restore-keys: ${{ steps.application-cache-key.outputs.legacy-prefix }}-ffmpeg-${{ hashFiles('packaging/native_sources.py', 'packaging/macos-ffmpeg.py', 'packaging/macos/ffmpeg-hardware.patch') }}
+        scope: macos-ffmpeg-${{ runner.arch }}
+        paths: target/macos-ffmpeg
+        key: ${{ steps.abi.outputs.native }}-${{ hashFiles('packaging/native_sources.py', 'packaging/macos-ffmpeg.py', 'packaging/macos/ffmpeg-hardware.patch') }}
 
     - name: Cache PocketSphinx resources
-      uses: actions/cache@v6
+      uses: ./.github/actions/release-cache
       with:
-        path: target/pocketsphinx-cache
-        key: pocketsphinx-model-v1-${{ runner.os }}-${{ hashFiles('vendor/pocketsphinx/build.rs') }}
+        scope: macos-pocketsphinx-${{ runner.arch }}
+        paths: target/pocketsphinx-cache
+        key: ${{ hashFiles('vendor/pocketsphinx/build.rs') }}

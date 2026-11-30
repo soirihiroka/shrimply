@@ -7,6 +7,7 @@ on:
     paths:
       - ".github/workflows/flatpak.yml"
       - ".github/actions/setup-flatpak/**"
+      - ".github/actions/release-cache/**"
       - ".github/scripts/**"
       - "packaging/flatpak/**"
       - "packaging/linux/**"
@@ -76,7 +77,9 @@ jobs:
         run: |
           mkdir -p "$FLATPAK_REPO_DIR" "$(dirname "$FLATPAK_BUNDLE")"
           git config --global --add safe.directory '*'
-          bash packaging/flatpak/ci-build.sh --repo="$FLATPAK_REPO_DIR" 2>&1 | tee "$RUNNER_TEMP/flatpak-build.log"
+          read -ra builder_options <<< "$FLATPAK_BUILDER_OPTIONS"
+          flatpak-builder "${builder_options[@]}" --state-dir="$FLATPAK_STATE_DIR" \
+            --repo="$FLATPAK_REPO_DIR" "$FLATPAK_BUILD_DIR" "$FLATPAK_MANIFEST" 2>&1 | tee "$RUNNER_TEMP/flatpak-build.log"
           df -h /
 
       - name: Verify exported launcher
@@ -99,18 +102,23 @@ jobs:
         run: |
           log="$RUNNER_TEMP/flatpak-build.log"
           fresh=$(grep -Ec '^[[:space:]]*Fresh ' "$log" || true)
-          echo "Cargo reused $fresh compiled units"
+          compiled=$(grep -Ec '^[[:space:]]*Compiling ' "$log" || true)
+          echo "Cargo reused $fresh compiled units and compiled $compiled"
           test "$fresh" -ge 50
+          test "$fresh" -gt "$compiled"
           if grep -E 'Downloading crates|Updating crates.io index|Building module ' "$log" | grep -v 'Building module shrimply-gtk'; then
             exit 1
           fi
 
       - name: Save compiled application in the draft release
         if: steps.setup.outputs.target-hit != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_KEY: ${{ steps.setup.outputs.target-key }}
-        run: bash packaging/flatpak/release-cache.sh save target "$TARGET_KEY"
+        uses: ./.github/actions/release-cache
+        with:
+          mode: save
+          scope: target
+          root: ${{ env.FLATPAK_STATE_DIR }}
+          paths: ccache/cargo-target
+          key: ${{ steps.setup.outputs.target-key }}
 
       - name: Prepare signed repository and bundle
         if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'

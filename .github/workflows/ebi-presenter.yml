@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/workflows/ebi-presenter.yml"
       - ".github/actions/cache-cargo/**"
+      - ".github/actions/release-cache/**"
       - ".cargo/**"
       - "Cargo.toml"
       - "crates/**"
@@ -23,6 +24,8 @@ defaults:
 
 jobs:
   build:
+    permissions:
+      contents: write
     strategy:
       matrix:
         include:

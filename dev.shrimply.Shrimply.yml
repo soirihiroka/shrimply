@@ -183,7 +183,12 @@ modules:
         LIBCLANG_PATH: /run/host/usr/lib/llvm-18/lib
         LIBRARY_PATH: /run/host/usr/local/cuda-12.9/lib64/stubs
     build-commands:
-      - make install PREFIX=/app CARGO_BUILD_FLAGS=--locked DESKTOP_COMMAND=shrimply
+      - |
+        set -e
+        lockfile=$(sha256sum Cargo.lock)
+        make install PREFIX=/app
+        printf '%s\n' "$lockfile" | sha256sum --check --status
+        install -m644 assets/dev.shrimply.Shrimply.desktop /app/share/applications/dev.shrimply.Shrimply.desktop
       # Compile Python extensions against the SDK, never on the user's machine.
       - >-
         UV_PROJECT_ENVIRONMENT=/app/share/shrimply/crates/media/visual/manim/manim-bridge/python/.venv

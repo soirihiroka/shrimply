@@ -1,0 +1,32 @@
+name: Cache build files in a draft release
+description: Restore build caches from the repository's draft release and save them after a successful job.
+inputs:
+  scope:
+    description: Independent cache family with its own retention.
+    required: true
+  key:
+    description: Exact source or build identity.
+    required: true
+  restore-prefix:
+    description: Accept the newest prior key with this prefix after an exact miss.
+  root:
+    description: Archive and extraction root.
+    default: '.'
+  paths:
+    description: Newline-separated files, directories, or globs relative to root.
+  mode:
+    description: Restore and save on success (cache), or run a single restore or save.
+    default: cache
+  token:
+    description: GitHub token with access to the repository's draft release.
+    default: ${{ github.token }}
+outputs:
+  cache-hit:
+    description: True only after restoring an exact key.
+  cache-primary-key:
+    description: Effective key for a subsequent explicit save.
+runs:
+  using: node24
+  main: index.mjs
+  post: index.mjs
+  post-if: success()

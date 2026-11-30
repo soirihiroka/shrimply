@@ -7,11 +7,13 @@ on:
     paths:
       - ".github/workflows/ebi-extensions.yml"
       - ".github/actions/cache-cargo/**"
+      - ".github/actions/release-cache/**"
       - "crates/ebi/editors/**"
   pull_request:
     paths:
       - ".github/workflows/ebi-extensions.yml"
       - ".github/actions/cache-cargo/**"
+      - ".github/actions/release-cache/**"
       - "crates/ebi/editors/**"
   workflow_dispatch:
 
@@ -27,6 +29,8 @@ env:
 
 jobs:
   zed:
+    permissions:
+      contents: write
     name: Zed
     runs-on: ubuntu-24.04
     defaults:

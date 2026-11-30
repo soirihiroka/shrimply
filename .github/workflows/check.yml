@@ -42,6 +42,8 @@ jobs:
             timeout: 180
             command: make android-check ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write
     timeout-minutes: ${{ matrix.timeout || 360 }}
     env:
       CARGO_BUILD_JOBS: ${{ matrix.platform == 'windows' && '3' || '2' }}
@@ -61,9 +63,10 @@ jobs:
       - name: Restore Linux Skia binaries
         if: matrix.platform == 'linux'
         id: linux-skia
-        uses: actions/cache@v6
+        uses: ./.github/actions/release-cache
         with:
-          path: target/linux-skia.tar.gz
+          scope: linux-skia-${{ runner.arch }}
+          paths: target/linux-skia.tar.gz
           key: linux-skia-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'flake.nix', 'flake.lock', 'pkgs/**/*.nix', '.cargo/config.toml', 'Makefile', 'rust-toolchain.toml', 'packaging/cache-skia.py') }}
       - name: Use cached Linux Skia binaries
         if: steps.linux-skia.outputs.cache-hit == 'true'
@@ -79,7 +82,6 @@ jobs:
 
       - if: matrix.platform == 'macos'
         uses: ./.github/actions/setup-macos
-        id: macos-setup
         with:
           profile: debug
       - if: matrix.platform == 'windows'
@@ -93,13 +95,6 @@ jobs:
       - name: Archive Linux Skia binaries
         if: matrix.platform == 'linux' && steps.linux-skia.outputs.cache-hit != 'true'
         run: python3 packaging/cache-skia.py target/debug/build target/linux-skia.tar.gz
-
-      - name: Save macOS check cache
-        if: matrix.platform == 'macos' && steps.macos-setup.outputs.application-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: target/debug
-          key: ${{ steps.macos-setup.outputs.application-key }}
 
       - name: Upload build diagnostics
         if: always() && matrix.platform == 'windows'

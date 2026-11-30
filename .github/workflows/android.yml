@@ -7,6 +7,7 @@ on:
       - ".github/workflows/android.yml"
       - ".github/workflows/publish-zip.yml"
       - ".github/actions/cache-cargo/**"
+      - ".github/actions/release-cache/**"
       - ".github/actions/setup-android/**"
       - ".github/scripts/publish-prerelease.sh"
       - "android/**"
@@ -37,6 +38,8 @@ env:
 
 jobs:
   build:
+    permissions:
+      contents: write
     concurrency:
       group: android-build-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
@@ -52,9 +55,10 @@ jobs:
         id: setup
 
       - name: Cache compiled Cargo artifacts
-        uses: actions/cache@v6
+        uses: ./.github/actions/release-cache
         with:
-          path: |
+          scope: android-target
+          paths: |
             target/release
             target/aarch64-linux-android/release
           key: android-cargo-target-v1-${{ steps.setup.outputs.skia-key }}
@@ -69,9 +73,11 @@ jobs:
 
       - name: Save Android Skia binaries
         if: steps.skia-archive.outputs.ready == 'true'
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/release-cache
         with:
-          path: ${{ env.SKIA_ARCHIVE }}
+          mode: save
+          scope: android-skia
+          paths: ${{ env.SKIA_ARCHIVE }}
           key: ${{ steps.setup.outputs.skia-key }}
 
       - name: Sign, verify, and package the release APK

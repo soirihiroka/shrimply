@@ -10,7 +10,7 @@ outputs:
     value: ${{ steps.cache-keys.outputs.target }}
   target-hit:
     description: Whether the exact build target was restored.
-    value: ${{ steps.target.outputs.exact }}
+    value: ${{ steps.target.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -23,6 +23,7 @@ runs:
           echo "CUDA_VERSION=12.9"
           echo "GNOME_RUNTIME_VERSION=51"
           echo "FLATPAK_BUILD_DIR=target/flatpak-gtk/build"
+          echo "FLATPAK_BUILDER_OPTIONS=--user --ccache --disable-rofiles-fuse --force-clean --install-deps-from=flathub"
           echo "FLATPAK_STATE_DIR=target/flatpak-gtk/state"
         } >> "${GITHUB_ENV}"
 
@@ -88,14 +89,15 @@ runs:
         test -f "/usr/local/cuda-${CUDA_VERSION}/include/cuda.h"
         test -f "/usr/local/cuda-${CUDA_VERSION}/lib64/stubs/libcuda.so"
 
-    - name: Restore Rust toolchain
-      id: rust-cache
-      uses: actions/cache/restore@v6
+    - name: Cache Rust toolchain
+      uses: ./.github/actions/release-cache
       with:
-        path: |
-          /usr/local/cargo
-          /usr/local/rustup
-        key: rust-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+        scope: flatpak-rust
+        root: /usr/local
+        paths: |
+          cargo/bin
+          rustup
+        key: ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
 
     - name: Install Rust toolchain
       shell: bash
@@ -110,15 +112,6 @@ runs:
         fi
         echo "${CARGO_HOME}/bin" >> "${GITHUB_PATH}"
         "${CARGO_HOME}/bin/rustup" toolchain install --no-self-update
-
-    - name: Save Rust toolchain
-      if: steps.rust-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
-      with:
-        path: |
-          /usr/local/cargo
-          /usr/local/rustup
-        key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
     - name: Install GNOME SDK
       shell: bash
@@ -158,41 +151,48 @@ runs:
 
     - name: Restore Flatpak release caches
       id: native
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-        NATIVE_KEY: ${{ steps.cache-keys.outputs.native }}
-      run: bash packaging/flatpak/release-cache.sh restore native "$NATIVE_KEY"
+      uses: ./.github/actions/release-cache
+      with:
+        mode: restore
+        scope: native
+        root: ${{ env.FLATPAK_STATE_DIR }}
+        key: ${{ steps.cache-keys.outputs.native }}
 
     - name: Restore Cargo sources
       id: sources
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-        SOURCES_KEY: ${{ steps.cache-keys.outputs.sources }}
-      run: bash packaging/flatpak/release-cache.sh restore sources "$SOURCES_KEY" ""
+      uses: ./.github/actions/release-cache
+      with:
+        mode: restore
+        scope: sources
+        root: ${{ env.FLATPAK_STATE_DIR }}
+        key: ${{ steps.cache-keys.outputs.sources }}
+        restore-prefix: '*'
 
     - name: Fetch locked Cargo sources
       shell: bash
       env:
         CARGO_HOME: ${{ github.workspace }}/${{ env.FLATPAK_STATE_DIR }}/ccache/cargo-home
-        CACHE_HIT: ${{ steps.sources.outputs.exact }}
+        CACHE_HIT: ${{ steps.sources.outputs.cache-hit }}
         REQUIRE_CACHE: ${{ inputs.require-cache }}
       run: |
         if [[ "$CACHE_HIT" == true || "$REQUIRE_CACHE" == true ]]; then
           test "$CACHE_HIT" = true
-          CARGO_NET_OFFLINE=true make flatpak-fetch
-        else
-          make flatpak-fetch
+          export CARGO_NET_OFFLINE=true
         fi
+        cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
 
     - name: Save Cargo sources in the draft release
-      if: steps.sources.outputs.exact != 'true'
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-        SOURCES_KEY: ${{ steps.cache-keys.outputs.sources }}
-      run: bash packaging/flatpak/release-cache.sh save sources "$SOURCES_KEY"
+      if: steps.sources.outputs.cache-hit != 'true'
+      uses: ./.github/actions/release-cache
+      with:
+        mode: save
+        scope: sources
+        root: ${{ env.FLATPAK_STATE_DIR }}
+        paths: |
+          ccache/cargo-home/registry/cache
+          ccache/cargo-home/registry/index
+          ccache/cargo-home/git/db
+        key: ${{ steps.cache-keys.outputs.sources }}
 
     - name: Create Flatpak source archive
       shell: bash
@@ -211,34 +211,43 @@ runs:
         echo "FLATPAK_MANIFEST=$manifest" >> "$GITHUB_ENV"
 
     - name: Prepare uncached Flatpak dependencies
-      if: steps.native.outputs.exact != 'true'
+      if: steps.native.outputs.cache-hit != 'true'
       shell: bash
       env:
         REQUIRE_CACHE: ${{ inputs.require-cache }}
       run: |
         test "$REQUIRE_CACHE" != true
-        bash packaging/flatpak/ci-build.sh --stop-at=shrimply-gtk
+        read -ra builder_options <<< "$FLATPAK_BUILDER_OPTIONS"
+        flatpak-builder "${builder_options[@]}" --state-dir="$FLATPAK_STATE_DIR" \
+          --stop-at=shrimply-gtk "$FLATPAK_BUILD_DIR" "$FLATPAK_MANIFEST"
 
     - name: Save Flatpak dependencies in the draft release
-      if: steps.native.outputs.exact != 'true'
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-        NATIVE_KEY: ${{ steps.cache-keys.outputs.native }}
-      run: bash packaging/flatpak/release-cache.sh save native "$NATIVE_KEY"
+      if: steps.native.outputs.cache-hit != 'true'
+      uses: ./.github/actions/release-cache
+      with:
+        mode: save
+        scope: native
+        root: ${{ env.FLATPAK_STATE_DIR }}
+        paths: |
+          cache
+          checksums
+          downloads
+          git
+        key: ${{ steps.cache-keys.outputs.native }}
 
     - name: Restore compiled Flatpak application
       id: target
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-        TARGET_KEY: ${{ steps.cache-keys.outputs.target }}
-        TARGET_PREFIX: ${{ steps.cache-keys.outputs.target-prefix }}
-      run: bash packaging/flatpak/release-cache.sh restore target "$TARGET_KEY" "$TARGET_PREFIX"
+      uses: ./.github/actions/release-cache
+      with:
+        mode: restore
+        scope: target
+        root: ${{ env.FLATPAK_STATE_DIR }}
+        key: ${{ steps.cache-keys.outputs.target }}
+        restore-prefix: ${{ steps.cache-keys.outputs.target-prefix }}
 
     - name: Require compiled application cache
       if: inputs.require-cache == 'true'
       shell: bash
       env:
-        CACHE_HIT: ${{ steps.target.outputs.exact }}
+        CACHE_HIT: ${{ steps.target.outputs.cache-hit }}
       run: test "$CACHE_HIT" = true

@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - ".github/workflows/compute-server.yml"
+      - ".github/actions/release-cache/**"
       - "compute-server/**"
       - "!**/*.md"
       - "!**/*.rst"
@@ -27,7 +28,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
+      contents: write
       packages: write
     strategy:
       fail-fast: false
@@ -54,6 +55,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Restore compute server build layers
+        uses: ./.github/actions/release-cache
+        with:
+          mode: restore
+          scope: compute-server-docker-${{ matrix.cuda == '12.6' && 'cuda12' || 'cuda13' }}
+          root: ${{ runner.temp }}/compute-buildkit
+          key: ${{ github.sha }}
+          restore-prefix: '*'
+
       - name: Build CUDA ${{ matrix.cuda }} image
         uses: docker/build-push-action@v7
         with:
@@ -67,8 +77,8 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/soirihiroka/shrimply
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=registry,ref=${{ env.SERVER_IMAGE }}:buildcache-cuda${{ matrix.cuda }}
-          cache-to: type=registry,ref=${{ env.SERVER_IMAGE }}:buildcache-cuda${{ matrix.cuda }},mode=max
+          cache-from: type=local,src=${{ runner.temp }}/compute-buildkit
+          cache-to: type=local,dest=${{ runner.temp }}/compute-buildkit-new,mode=max
 
       - name: Verify runtime installation and server startup
         run: |
@@ -96,6 +106,15 @@ jobs:
           assert status["torch"]["cuda_runtime"] == os.environ["CUDA_VERSION"], status
           '
           git diff --exit-code -- compute-server/pyproject.toml compute-server/uv.lock
+
+      - name: Save compute server build layers
+        uses: ./.github/actions/release-cache
+        with:
+          mode: save
+          scope: compute-server-docker-${{ matrix.cuda == '12.6' && 'cuda12' || 'cuda13' }}
+          root: ${{ runner.temp }}/compute-buildkit-new
+          paths: .
+          key: ${{ github.sha }}
 
       - name: Publish prerelease
         run: |

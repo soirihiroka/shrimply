@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths: &inputs
       - ".github/workflows/project-server.yml"
+      - ".github/actions/release-cache/**"
       - ".dockerignore"
       - "crates/integrations/project-protocol/**"
       - "crates/integrations/project-server/**"
@@ -33,12 +34,23 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - uses: docker/setup-buildx-action@v4
+
+      - name: Restore project server build layers
+        uses: ./.github/actions/release-cache
+        with:
+          mode: restore
+          scope: project-server-docker
+          root: ${{ runner.temp }}/project-buildkit
+          key: ${{ github.sha }}
+          restore-prefix: '*'
 
       - name: Build project server image
         uses: docker/build-push-action@v7
@@ -49,8 +61,8 @@ jobs:
           tags: shrimply-project-server:ci
           labels: org.opencontainers.image.revision=${{ github.sha }}
           build-args: SHRIMPLY_BUILD_GIT_HASH=${{ github.sha }}
-          cache-from: type=gha,scope=project-server
-          cache-to: type=gha,scope=project-server,mode=max
+          cache-from: ${{ github.event_name != 'pull_request' && format('type=local,src={0}/project-buildkit', runner.temp) || '' }}
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=local,dest={0}/project-buildkit-new,mode=max', runner.temp) || '' }}
 
       - name: Check out the workspace's vtracer dependency
         run: git submodule update --init --depth=1 external/vtracer
@@ -87,6 +99,15 @@ jobs:
           docker tag shrimply-project-server:ci "$timestamped"
           docker save "$image" "$timestamped" \
             | gzip > shrimply-project-server.tar.gz
+
+      - name: Save project server build layers
+        uses: ./.github/actions/release-cache
+        with:
+          mode: save
+          scope: project-server-docker
+          root: ${{ runner.temp }}/project-buildkit-new
+          paths: .
+          key: ${{ github.sha }}
 
       - uses: actions/upload-artifact@v6
         with:

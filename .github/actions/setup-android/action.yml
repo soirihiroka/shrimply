@@ -13,6 +13,8 @@ runs:
     - name: Configure Android build paths
       shell: bash
       run: |
+        echo "CARGO_UNSTABLE_CHECKSUM_FRESHNESS=true" >> "$GITHUB_ENV"
+        echo "UV_CACHE_DIR=$GITHUB_WORKSPACE/.ci/uv-cache" >> "$GITHUB_ENV"
         echo "CARGO_BUILD_JOBS=3" >> "$GITHUB_ENV"
         echo "ANDROID_NDK_VERSION=28.2.13676358" >> "$GITHUB_ENV"
         echo "SKIA_ARCHIVE=target/android-skia.tar.gz" >> "$GITHUB_ENV"
@@ -30,10 +32,17 @@ runs:
           autoconf automake build-essential clang cmake curl gettext \
           libclang-dev libglib2.0-dev-bin libtool nasm ninja-build patch pkg-config ripgrep spirv-tools zip
 
+    - name: Cache uv distributions
+      uses: ./.github/actions/release-cache
+      with:
+        scope: android-uv
+        paths: .ci/uv-cache
+        key: 0.12.12-meson-1.11.2
+
     - uses: astral-sh/setup-uv@v7
       with:
         version: 0.12.12
-        enable-cache: true
+        enable-cache: false
 
     - name: Install Meson
       shell: bash
@@ -56,46 +65,55 @@ runs:
         scope: android
 
     - name: Cache Gradle dependencies
-      uses: actions/cache@v6
+      uses: ./.github/actions/release-cache
       with:
-        path: |
-          ~/.gradle/caches
-          ~/.gradle/wrapper
+        scope: android-gradle
+        root: ~/.gradle
+        paths: |
+          caches/modules-2
+          wrapper
         key: android-gradle-v1-${{ runner.os }}-${{ hashFiles('android/**/*.kts', 'android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
-        restore-keys: |
-          android-gradle-v1-${{ runner.os }}-
+        restore-prefix: '*'
 
     - name: Read the pinned FFmpeg commit
       id: ffmpeg
       shell: bash
       run: echo "revision=$(git rev-parse :external/ffmpeg)" >> "${GITHUB_OUTPUT}"
 
-    - uses: actions/cache/restore@v6
+    - name: Restore Android native dependencies
       id: android-native-cache
+      uses: ./.github/actions/release-cache
       with:
-        path: |
+        mode: restore
+        scope: android-native
+        paths: |
           target/android-native/arm64-v8a/release/install
           target/android-native/arm64-v8a/release/*.sha256
         key: android-native-v1-${{ runner.os }}-arm64-v8a-release-${{ env.ANDROID_NDK_VERSION }}-${{ steps.ffmpeg.outputs.revision }}-${{ hashFiles('Cargo.lock', 'Makefile', 'packaging/android-*.py', 'packaging/native_sources.py', 'packaging/*.patch') }}
-        restore-keys: android-native-v1-${{ runner.os }}-arm64-v8a-release-${{ env.ANDROID_NDK_VERSION }}-
+        restore-prefix: android-native-v1-${{ runner.os }}-arm64-v8a-release-${{ env.ANDROID_NDK_VERSION }}-
 
     - name: Build Android native dependencies
       shell: bash
       run: make android-deps ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
 
-    - uses: actions/cache/save@v6
+    - name: Save Android native dependencies
       if: steps.android-native-cache.outputs.cache-hit != 'true'
+      uses: ./.github/actions/release-cache
       with:
-        path: |
+        mode: save
+        scope: android-native
+        paths: |
           target/android-native/arm64-v8a/release/install
           target/android-native/arm64-v8a/release/*.sha256
         key: ${{ steps.android-native-cache.outputs.cache-primary-key }}
 
     - name: Restore Android Skia binaries
       id: skia-cache
-      uses: actions/cache/restore@v6
+      uses: ./.github/actions/release-cache
       with:
-        path: ${{ env.SKIA_ARCHIVE }}
+        mode: restore
+        scope: android-skia
+        paths: ${{ env.SKIA_ARCHIVE }}
         key: android-skia-v1-${{ runner.os }}-${{ runner.arch }}-arm64-v8a-${{ env.ANDROID_NDK_VERSION }}-${{ steps.android-native-cache.outputs.cache-primary-key }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'external/**/Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml') }}
 
     - name: Use cached Skia binaries

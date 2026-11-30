@@ -7,6 +7,7 @@ on:
       - ".github/workflows/windows.yml"
       - ".github/workflows/publish-zip.yml"
       - ".github/actions/cache-cargo/**"
+      - ".github/actions/release-cache/**"
       - ".github/actions/setup-windows/**"
       - ".github/scripts/publish-prerelease.sh"
       - "packaging/windows/**"
@@ -36,6 +37,8 @@ env:
 
 jobs:
   build:
+    permissions:
+      contents: write
     concurrency:
       group: windows-build-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
@@ -50,9 +53,11 @@ jobs:
         id: setup
 
       - name: Cache compiled Cargo artifacts
-        uses: actions/cache@v6
+        uses: ./.github/actions/release-cache
         with:
-          path: ${{ env.CARGO_TARGET_DIR }}/release
+          scope: windows-target
+          root: ${{ env.CARGO_TARGET_DIR }}
+          paths: release
           key: windows-cargo-target-v1-${{ steps.setup.outputs.native-cache-key }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'vendor/**/Cargo.toml', 'external/**/Cargo.toml', 'external/optix-dev/include/**', 'rust-toolchain.toml', '.cargo/config.toml', 'Makefile', 'packaging/windows/windows-release.ps1', '.github/actions/setup-windows/action.yml') }}
 
       - name: Package portable application
@@ -67,9 +72,11 @@ jobs:
 
       - name: Save Windows Skia binaries
         if: steps.skia-archive.outputs.ready == 'true'
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/release-cache
         with:
-          path: ${{ env.SKIA_ARCHIVE }}
+          mode: save
+          scope: windows-skia
+          paths: ${{ env.SKIA_ARCHIVE }}
           key: ${{ steps.setup.outputs.skia-key }}
 
       - name: Upload portable ZIP

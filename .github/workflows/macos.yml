@@ -8,6 +8,7 @@ on:
       - ".github/workflows/macos.yml"
       - ".github/workflows/publish-zip.yml"
       - ".github/actions/cache-cargo/**"
+      - ".github/actions/release-cache/**"
       - ".github/actions/setup-macos/**"
       - ".github/scripts/**"
       - "packaging/macos/**"
@@ -43,8 +44,7 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: macos-26
     permissions:
-      actions: write
-      contents: read
+      contents: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -52,30 +52,11 @@ jobs:
           submodules: recursive
 
       - uses: ./.github/actions/setup-macos
-        id: setup
         with:
           profile: release
 
       - name: Build AppKit release
         run: make appkit-release
-
-      - name: Save macOS application cache
-        id: save-application-cache
-        if: ${{ github.ref == 'refs/heads/main' && success() && steps.setup.outputs.application-hit != 'true' }}
-        uses: actions/cache/save@v6
-        with:
-          path: target/release
-          key: ${{ steps.setup.outputs.application-key }}
-
-      - name: Prune old macOS application caches
-        if: steps.save-application-cache.outcome == 'success'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CACHE_KEY: ${{ steps.setup.outputs.application-key }}
-        run: |
-          bash .github/scripts/prune-application-caches.sh "${CACHE_KEY}" \
-            "macos-application-v2-macos-26-${{ runner.arch }}-" \
-            "macos-application-prebuilt-macos-26-${{ runner.arch }}-"
 
       - name: Assemble application bundle
         shell: bash
