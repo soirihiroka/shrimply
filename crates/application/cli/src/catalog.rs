@@ -68,7 +68,7 @@ pub fn cli() -> Command {
         }
         command.subcommand(Command::new("lsp").about(crate::lsp::SUMMARY))
     });
-    root = root.version(BuildVersion::DEV_LABEL.unwrap_or(env!("CARGO_PKG_VERSION")));
+    root = root.version(BuildVersion::application_version());
     root
 }
 

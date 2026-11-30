@@ -36,7 +36,7 @@ pub fn version() -> String {
 }
 
 pub fn about_version() -> &'static str {
-    BuildVersion::DEV_LABEL.unwrap_or(env!("CARGO_PKG_VERSION"))
+    BuildVersion::application_version()
 }
 
 pub const EDITOR_OPEN_CANCELED_EXIT_CODE: u8 = 2;
