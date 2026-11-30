@@ -191,6 +191,7 @@ open class SettingsActivity : ComponentActivity() {
         val files = model.projects
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
+        val projectServerAccess = rememberProjectServerAccess()
         val document by model.settings.snapshot.collectAsStateWithLifecycle()
         var failure by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
@@ -272,6 +273,7 @@ open class SettingsActivity : ComponentActivity() {
                     submitEditor = { command ->
                         if (command.optString("action") != "project_server_sign_in") send(command)
                         else {
+                            projectServerAccess()
                             val initial = model.settings.request(command).getJSONObject("project_server_sign_in")
                             val result = if (initial.getBoolean("pending")) {
                                 model.settings.snapshot.first {

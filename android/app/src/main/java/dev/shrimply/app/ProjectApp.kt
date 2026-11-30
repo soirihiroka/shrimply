@@ -77,6 +77,7 @@ internal fun ProjectApp(
     val playback = event.optJSONObject("playback") ?: JSONObject()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val projectServerAccess = rememberProjectServerAccess()
     var busy by remember { mutableStateOf(false) }
     val operations = remember { Mutex() }
     var progress by remember { mutableStateOf("") }
@@ -138,6 +139,7 @@ internal fun ProjectApp(
         if (project != null) return@LaunchedEffect
         try {
             for (includeRemote in if (servers.isEmpty()) listOf(false) else listOf(false, true)) {
+                if (includeRemote) projectServerAccess()
                 val response = withContext(Dispatchers.IO) { JSONObject(NativeTimeline.listProjects(includeRemote)) }
                 check(!response.has("error")) { response.getString("error") }
                 projects = response.getJSONArray("projects").objects()
@@ -347,6 +349,7 @@ internal fun ProjectApp(
                 { entry ->
                     if (!entry.isNull("path")) open(entry.getString("path"))
                     else action {
+                        projectServerAccess()
                         openRequest(JSONObject().put("op", "open_remote")
                             .put("directory", files.projectDirectory().absolutePath).put("project", entry))
                     }
@@ -443,6 +446,7 @@ internal fun ProjectApp(
         } },
         confirmButton = { TextButton(enabled = !busy && name.isNotBlank(), onClick = {
             action {
+                if (projectServer.isNotEmpty()) projectServerAccess()
                 closeProject()
                 timeline.request("create", "directory" to files.projectDirectory().absolutePath,
                     "name" to name, "canvas_width" to canvasWidth, "canvas_height" to canvasHeight,

@@ -207,13 +207,17 @@ in the server environment, then run it with a listen address and database path.
 
 .. code-block:: console
 
-   $ target/debug/shrimply-project-server 127.0.0.1:8788 projects.sqlite
+   $ target/debug/shrimply-project-server 0.0.0.0:8788 projects.sqlite
 
-The project server uses TCP and UDP on the configured port. Allow clients to
-reach UDP directly. Use host networking for Linux containers. For an HTTPS
-reverse proxy, forward ``GET /v1`` and ``POST /v1/rtc`` and strip any URL prefix.
-On a LAN, STUN is optional. Set ``SHRIMPLY_WEBRTC_STUN`` on the client to use
-a public STUN URL.
+The project server listens on TCP and UDP on the configured port. Bind to a LAN
+or VPN address that editors can reach directly over UDP, or use ``0.0.0.0`` to
+listen on all IPv4 interfaces. A loopback bind serves editors on the same
+machine. Use host networking for Linux containers.
+
+For an HTTPS reverse proxy, forward ``GET /v1`` and ``POST /v1/rtc`` and strip
+any URL prefix. Editors still need a route to an address advertised by the
+server over UDP. ``SHRIMPLY_WEBRTC_STUN`` adds public ICE candidates for the
+client. A LAN or VPN with direct routing needs no STUN server.
 
 Upgrade Shrimply and the project server together for project protocol 5. Keep
 the existing database, media directory and credentials. Before upgrading a
