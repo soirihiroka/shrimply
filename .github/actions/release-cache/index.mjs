@@ -9,7 +9,9 @@ import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
 const env = process.env;
-const input = (name) => (env['INPUT_' + name.toUpperCase()] ?? '').trim();
+const cacheInputs = ['scope', 'key', 'restore-prefix', 'root', 'paths', 'mode'];
+const savedInputs = JSON.parse(env.STATE_cacheInputs ?? 'null');
+const input = (name) => (savedInputs?.[name] ?? env['INPUT_' + name.toUpperCase()] ?? '').trim();
 const scope = input('scope');
 const key = input('key');
 const prefix = input('restore-prefix');
@@ -20,6 +22,10 @@ const releaseTag = 'ci-build-cache';
 const releaseName = 'CI build cache';
 const releases = `${env.GITHUB_API_URL}/repos/${env.GITHUB_REPOSITORY}/releases`;
 const partSize = 1900 * 1024 * 1024;
+const hash = (value) => createHash('sha256').update(value).digest('hex');
+const keyHash = hash(key);
+const prefixHash = prefix && hash(prefix);
+const label = Buffer.byteLength(key) <= 240 ? key : `sha256:${keyHash}:${prefixHash}`;
 let scratch;
 
 async function request(url, options = {}) {
@@ -34,7 +40,9 @@ async function request(url, options = {}) {
   });
   if (!response.ok) {
     if (options.method === 'DELETE' && response.status === 404) return response;
-    throw new Error(`${options.method ?? 'GET'} ${new URL(url).pathname} returned HTTP ${response.status}`);
+    const details = await response.json().catch(() => null);
+    const message = details?.errors?.[0]?.message || details?.message;
+    throw new Error(`${options.method ?? 'GET'} ${new URL(url).pathname} returned HTTP ${response.status}${message ? ` (${message})` : ''}`);
   }
   return response;
 }
@@ -160,8 +168,10 @@ async function runArchive(sourceCommand, destinationCommand) {
 
 async function restore(assets) {
   const entries = snapshots(assets);
-  const snapshot = entries.find((entry) => entry.key === key) ??
-    (prefix && entries.find((entry) => prefix === '*' || entry.key?.startsWith(prefix)));
+  const exact = entries.find((entry) => entry.key === key || entry.key?.startsWith(`sha256:${keyHash}:`));
+  const snapshot = exact ?? (prefix && entries.find((entry) => prefix === '*' ||
+    entry.key?.startsWith(prefix) ||
+    (entry.key?.startsWith('sha256:') && entry.key.endsWith(`:${prefixHash}`))));
   if (!snapshot) {
     console.log(`No ${scope} cache for ${key}`);
     return false;
@@ -178,7 +188,7 @@ async function restore(assets) {
   mkdirSync(root, { recursive: true });
   await runArchive(['zstd', ['-qdc', archive]], ['tar', ['-xf', '-']]);
   console.log(`Restored ${scope} cache ${snapshot.key} (${statSync(archive).size} bytes)`);
-  return snapshot.key;
+  return Boolean(exact);
 }
 
 async function save(draft, assets) {
@@ -194,12 +204,11 @@ async function save(draft, assets) {
   const archive = join(scratch, 'cache.tar.zst');
   await runArchive(['tar', ['-cf', '-', '--', ...paths]], ['zstd', ['-qT0', '-o', archive, '-']]);
   const size = statSync(archive).size;
-  const digest = createHash('sha256').update(key).digest('hex').slice(0, 24);
-  const stem = `${scope}--${digest}-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`;
+  const stem = `${scope}--${keyHash.slice(0, 24)}-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`;
   const uploaded = [];
   try {
     if (size < 2 * 1024 * 1024 * 1024) {
-      await upload(draft, archive, `${stem}.tar.zst`, key);
+      await upload(draft, archive, `${stem}.tar.zst`, label);
     } else {
       const part = join(scratch, 'part.zst');
       for (let start = 0; start < size; start += partSize) {
@@ -208,7 +217,7 @@ async function save(draft, assets) {
         uploaded.push(await upload(draft, part, `${stem}--part-${uploaded.length}.zst`));
       }
       writeFileSync(part, JSON.stringify(uploaded.map((asset) => asset.id)));
-      await upload(draft, part, `${stem}.json`, key);
+      await upload(draft, part, `${stem}.json`, label);
     }
   } catch (error) {
     const saved = snapshots(await listAssets(draft)).some((entry) => entry.asset.name === `${stem}.json`);
@@ -237,8 +246,8 @@ async function main() {
     throw new Error('Invalid release cache scope, key, or mode');
   }
   const saving = phase === 'save' || mode === 'save';
-  const reportRestore = (restored) => {
-    appendFileSync(env.GITHUB_OUTPUT, `cache-hit=${restored === key}\ncache-primary-key=${key}\n`);
+  const reportRestore = (hit) => {
+    appendFileSync(env.GITHUB_OUTPUT, `cache-hit=${hit}\ncache-primary-key=${key}\n`);
   };
   if (env.GITHUB_EVENT_NAME?.startsWith('pull_request')) {
     if (!saving) reportRestore(false);
@@ -246,17 +255,23 @@ async function main() {
     return;
   }
   scratch = mkdtempSync(join(env.RUNNER_TEMP, 'release-cache-'));
-  let restored = false;
+  let hit = false;
   try {
     const draft = await getDraft(saving);
     const assets = draft ? await listAssets(draft) : [];
     if (saving) await save(draft, assets);
-    else if (draft) restored = await restore(assets);
+    else if (draft) hit = await restore(assets);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-  if (!saving) reportRestore(restored);
-  if (!phase) appendFileSync(env.GITHUB_STATE, `cachePhase=${!saving && restored !== key && mode === 'cache' ? 'save' : 'skip'}\n`);
+  if (!saving) reportRestore(hit);
+  if (!phase) {
+    const saveAfterBuild = !saving && !hit && mode === 'cache';
+    const state = saveAfterBuild
+      ? `cacheInputs=${JSON.stringify(Object.fromEntries(cacheInputs.map((name) => [name, input(name)])))}\n`
+      : '';
+    appendFileSync(env.GITHUB_STATE, `cachePhase=${saveAfterBuild ? 'save' : 'skip'}\n${state}`);
+  }
 }
 
 try {

@@ -61,7 +61,8 @@ jobs:
           paths: |
             target/release
             target/aarch64-linux-android/release
-          key: android-cargo-target-v1-${{ steps.setup.outputs.skia-key }}
+          key: ${{ steps.setup.outputs.skia-key }}-${{ github.sha }}
+          restore-prefix: ${{ steps.setup.outputs.skia-key }}-
 
       - name: Build the release APK
         env:
