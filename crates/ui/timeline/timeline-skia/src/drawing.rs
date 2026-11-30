@@ -535,7 +535,7 @@ fn draw_collaborators(
         let label = rect(x.min(right - label_width), 2.0, label_width, 17.0);
         painter.rect_filled(label, 2, color);
         let mut name_bounds = label;
-        const PLAY_ICON_SIZE: f32 = 12.0;
+        const PLAY_ICON_SIZE: f32 = 10.0;
         const PLAY_ICON_PADDING: f32 = 4.0;
         if peer.playing && label.width() >= PLAY_ICON_SIZE + 2.0 * PLAY_ICON_PADDING {
             let icon = Rect::from_min_size(

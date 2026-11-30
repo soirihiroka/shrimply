@@ -84,7 +84,7 @@ struct TrackLabel<'a> {
     width: f64,
     index_width: f64,
     text: &'a str,
-    accent: Color,
+    fill: Color,
     selected: bool,
     theme: &'a shrimply_cross_ui_theme::Theme,
 }
@@ -95,7 +95,7 @@ fn draw_track_label(painter: &TimelinePainter, label: TrackLabel<'_>) {
         width,
         index_width,
         text,
-        accent,
+        fill,
         selected,
         theme,
     } = label;
@@ -113,17 +113,14 @@ fn draw_track_label(painter: &TimelinePainter, label: TrackLabel<'_>) {
         skia_safe::Rect::from(badge),
         &[square, rounded, rounded, square],
     );
-    painter.path_filled(
-        &skia_safe::Path::rrect(shape, None),
-        accent.lerp(Color::BLACK, 0.36),
-    );
+    painter.path_filled(&skia_safe::Path::rrect(shape, None), fill);
     draw_track_divider(painter, 0.0, y, width, theme.sidebar_shade);
     painter.with_clip_rect(badge).text(
         vec2(TRACK_INDEX_PADDING as f32, (y + TRACK_HEIGHT / 2.0) as f32),
         Align2::LeftCenter,
         text,
         FontId::proportional(LABEL_FONT_SIZE),
-        Color::WHITE,
+        Color::ACCENT_FG,
     );
 }
 

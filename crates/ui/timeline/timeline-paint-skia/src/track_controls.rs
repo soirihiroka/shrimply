@@ -54,7 +54,7 @@ pub fn draw_track_label_pane(
                 width: label_width,
                 index_width: view.track_index_width,
                 text: &format!("{prefix}{}", key.track_index),
-                accent: track_kind_label_color(key.kind),
+                fill: rows::color(key.kind),
                 selected: selected_tracks.contains(&track_row.address),
                 theme: &crate::theme::current(),
             },
