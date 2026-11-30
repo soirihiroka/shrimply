@@ -16,7 +16,8 @@ const prefix = input('restore-prefix');
 const mode = input('mode');
 const token = input('token');
 const root = resolve(input('root').replace(/^~(?=[\\/]|$)/, homedir()));
-const releaseTag = 'flatpak-build-cache';
+const releaseTag = 'ci-build-cache';
+const releaseName = 'CI build cache';
 const releases = `${env.GITHUB_API_URL}/repos/${env.GITHUB_REPOSITORY}/releases`;
 const partSize = 1900 * 1024 * 1024;
 let scratch;
@@ -48,7 +49,8 @@ async function* pages(url) {
 
 async function findDraft() {
   for await (const entries of pages(releases)) {
-    const draft = entries.find((entry) => entry.draft && entry.tag_name === releaseTag);
+    const draft = entries.find((entry) => entry.draft &&
+      (entry.tag_name === releaseTag || entry.name === releaseName));
     if (draft) return draft;
   }
 }
@@ -62,7 +64,7 @@ async function getDraft(save) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         tag_name: releaseTag,
-        name: 'CI build cache',
+        name: releaseName,
         draft: true,
         target_commitish: env.GITHUB_SHA,
       }),
