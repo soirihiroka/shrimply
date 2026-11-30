@@ -27,6 +27,7 @@ mod version;
 pub use shrimply_editing_api::protocol::BuildVersion;
 pub use version::{MatchVersion, VersionMismatch, VersionPrompt};
 
+const INVENTORY_INTERVAL: Duration = Duration::from_secs(2);
 const UPDATE_INTERVAL: Duration = Duration::from_millis(100);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -351,6 +352,7 @@ pub struct Editor {
     version: Cell<Option<SessionVersion>>,
     media: Option<Media>,
     next_update: Cell<Instant>,
+    next_inventory: Cell<Instant>,
     sync_error: RefCell<Option<String>>,
     server_connected: Cell<Option<bool>>,
     server_version: RefCell<Option<ServerVersion>>,
@@ -394,6 +396,12 @@ impl Editor {
                 }
             }
         });
+        if let Some(media) = &media {
+            shrimply_project_service::live::set_connection(
+                media.workspace.link().project_id,
+                media.client.clone(),
+            );
+        }
         Ok(Self {
             project,
             player,
@@ -403,6 +411,7 @@ impl Editor {
             version: Cell::new(None),
             media,
             next_update: Cell::new(Instant::now()),
+            next_inventory: Cell::new(Instant::now()),
             sync_error: RefCell::new(None),
             server_connected: Cell::new(None),
             server_version: RefCell::new(None),
@@ -418,9 +427,27 @@ impl Editor {
             match result {
                 Err(error) => {
                     self.sync_error.replace(Some(error));
+                    if self.media.is_some() {
+                        self.next_inventory.set(Instant::now());
+                        shrimply_project_service::live::update_sync(
+                            false,
+                            Vec::new(),
+                            Vec::new(),
+                            None,
+                        );
+                    }
                     player_state::set_collaborators(&self.player, Vec::new());
                 }
                 Ok(mut state) => {
+                    if self.media.is_some() {
+                        let mesh = state.mesh.take().unwrap_or_default();
+                        shrimply_project_service::live::update_sync(
+                            state.server_connected == Some(true),
+                            mesh.hosts,
+                            mesh.streams,
+                            mesh.recording,
+                        );
+                    }
                     self.sync_error.replace(state.sync_error.take());
                     if let Some(version) = state.server_version.take()
                         && self
@@ -478,11 +505,30 @@ impl Editor {
             &self.selection,
             &self.project.borrow(),
         );
-        self.next_update.set(Instant::now() + UPDATE_INTERVAL);
-        let _ = self.send.try_send(SessionUpdates {
-            version: self.version.get(),
-            presence,
-        });
+        let now = Instant::now();
+        self.next_update.set(now + UPDATE_INTERVAL);
+        let device_inventory =
+            (self.media.is_some() && now >= self.next_inventory.get()).then(|| {
+                let mesh = shrimply_project_service::live::snapshot();
+                shrimply_project_protocol::MeshHostDevices {
+                    host_id: mesh.local_host_id,
+                    host_name: mesh.local_host_name,
+                    devices: mesh.local_devices.to_vec(),
+                }
+            });
+        let sends_inventory = device_inventory.is_some();
+        if self
+            .send
+            .try_send(SessionUpdates {
+                version: self.version.get(),
+                presence,
+                device_inventory,
+            })
+            .is_ok()
+            && sends_inventory
+        {
+            self.next_inventory.set(now + INVENTORY_INTERVAL);
+        }
         version_notice
     }
 
@@ -525,6 +571,14 @@ impl Editor {
         }
         self.version.set(Some(state.version));
         Ok(())
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        if self.media.is_some() {
+            shrimply_project_service::live::clear();
+        }
     }
 }
 

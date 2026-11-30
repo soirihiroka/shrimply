@@ -681,6 +681,7 @@ impl Runtime {
             {
                 self.sync_error = None;
                 self.live_capture = self.backend.path().map(|_| Default::default());
+                self.attachment.take();
                 self.attachment = self.backend.path().and_then(|path| {
                     match shrimply_editing_runtime::attached::Editor::new(
                         path,

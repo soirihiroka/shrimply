@@ -40,17 +40,11 @@ internal fun cameraRecordingSizes(info: CameraCharacteristics): List<Size> =
         ?.getOutputSizes(MediaRecorder::class.java).orEmpty().distinct()
 
 internal fun recordingVideoSources(camera: CameraManager, screen: Size): JSONArray {
-    val avc = videoEncoders("video/avc", hardware = true).mapNotNull { (_, caps) -> caps.videoCapabilities }.toList()
-    val screenRates = listOf(24, 30, 60).filter { fps ->
-        avc.any { video ->
-            val width = (screen.width + video.widthAlignment - 1) / video.widthAlignment * video.widthAlignment
-            val height = (screen.height + video.heightAlignment - 1) / video.heightAlignment * video.heightAlignment
-            video.areSizeAndRateSupported(width, height, fps.toDouble())
-        }
-    }
+    val encoders = ScreenEncoders("video/avc")
+    val screenRates = listOf(24, 30, 60).filter { encoders.select(screen, it.toDouble()) != null }
     val sources = JSONArray().put(videoSource("screen", "Screen Capture", "android_media_projection",
         listOf(fps(screenRates))))
-    val cameras = camera.cameraIdList.mapNotNull { id ->
+    val cameras = runCatching { camera.cameraIdList }.getOrDefault(emptyArray()).mapNotNull { id ->
         runCatching { camera.getCameraCharacteristics(id) }.getOrNull()?.let { info ->
             val label = when (info.get(CameraCharacteristics.LENS_FACING)) {
                 CameraCharacteristics.LENS_FACING_FRONT -> "Front Camera"

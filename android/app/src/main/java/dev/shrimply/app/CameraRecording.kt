@@ -31,7 +31,7 @@ internal object NativeVideoRecordingPreview {
         itemId: String?,
     ): Surface
 
-    external fun isCapturing(): Boolean
+    external fun isCapturing(liveClip: Boolean): Boolean
     external fun closeSurface(id: String)
 }
 

@@ -166,6 +166,15 @@ pub struct SessionVersion {
 pub struct SessionUpdates {
     pub version: Option<SessionVersion>,
     pub presence: Presence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_inventory: Option<shrimply_project_protocol::MeshHostDevices>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SessionMesh {
+    pub hosts: Vec<shrimply_project_protocol::MeshHostDevices>,
+    pub streams: Vec<shrimply_project_protocol::LiveSessionSummary>,
+    pub recording: Option<shrimply_project_protocol::LiveRecordingSessionState>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -175,6 +184,8 @@ pub struct SessionState {
     pub participants: Vec<Presence>,
     pub sync_error: Option<String>,
     pub server_connected: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<SessionMesh>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_version: Option<shrimply_project_protocol::ServerVersion>,
 }

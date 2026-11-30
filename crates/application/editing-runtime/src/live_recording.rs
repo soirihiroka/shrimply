@@ -299,6 +299,31 @@ impl LiveRecordingCoordinator {
         let current_time = player_state::current_time(player_state);
         {
             let project = project_cell.borrow();
+            #[cfg(target_os = "android")]
+            if self.microphone_permission == MicrophonePermission::Unknown
+                && let Some(pass) = &self.recording
+                && project.live_clip_placements().iter().any(|clip| {
+                    let id = clip.address.item_id();
+                    clip.address.kind() == ItemKind::Audio
+                        && pass.targets.get(&id) == Some(&clip.address)
+                        && !pass.failed_inputs.contains(&id)
+                        && clip
+                            .live
+                            .source
+                            .device
+                            .targets_host(&self.local_host_id, mesh.project_id.is_some())
+                        && mesh
+                            .device(
+                                LiveMediaKind::Audio,
+                                None,
+                                clip.live.source.device.device_id.as_deref(),
+                            )
+                            .is_some()
+                })
+            {
+                // Obtain permission before the native video encoder can begin the pass.
+                self.microphone_permission = MicrophonePermission::Requested;
+            }
             self.sync_live_sessions(&project, selection_state, current_time, &mesh);
         }
 
@@ -593,7 +618,12 @@ impl LiveRecordingCoordinator {
                 return;
             }
             #[cfg(target_os = "android")]
-            if !recording_target {
+            if !recording_target
+                || self.microphone_permission == MicrophonePermission::Requested
+                || self
+                    .android_capture()
+                    .is_some_and(|capture| capture.stopping.get())
+            {
                 return;
             }
             #[cfg(target_os = "android")]
@@ -639,6 +669,7 @@ impl LiveRecordingCoordinator {
                 ));
                 match started {
                     Ok(session) => {
+                        #[cfg(any(target_os = "linux", windows))]
                         let sfu = self.pending_video_publishers.remove(&item_id).or_else(|| {
                             maybe_spawn_sfu_publisher(
                                 mesh,
@@ -654,7 +685,10 @@ impl LiveRecordingCoordinator {
                                 overrides,
                                 ready: false,
                                 session,
+                                #[cfg(any(target_os = "linux", windows))]
                                 sfu,
+                                #[cfg(target_os = "android")]
+                                sfu: None,
                             },
                         );
                     }
@@ -670,6 +704,7 @@ impl LiveRecordingCoordinator {
                 entry.session.apply_features(overrides.clone());
                 entry.overrides = overrides;
             }
+            #[cfg(not(target_os = "android"))]
             if entry.sfu.is_none() && mesh.connected {
                 entry.sfu = maybe_spawn_sfu_publisher(
                     mesh,

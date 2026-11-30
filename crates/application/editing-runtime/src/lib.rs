@@ -299,7 +299,12 @@ fn start_session(
                 let mut peers = actor_peers.borrow_mut();
                 peers.update(request.presence);
                 let mut participants = peers.active();
-                let remote = presence_remote.as_ref().map(|remote| remote.borrow());
+                let remote = presence_remote.as_ref().map(|remote| {
+                    if let Some(inventory) = request.device_inventory {
+                        remote.borrow_mut().set_inventory(inventory);
+                    }
+                    remote.borrow()
+                });
                 if let Some(remote) = &remote {
                     participants.extend_from_slice(remote.participants());
                 }
@@ -317,6 +322,7 @@ fn start_session(
                     participants,
                     sync_error: remote.as_ref().and_then(|remote| remote.sync_error()),
                     server_connected: remote.as_ref().map(|remote| remote.connected),
+                    mesh: remote.as_ref().map(|remote| remote.mesh.clone()),
                     server_version: remote.and_then(|remote| remote.server_version.clone()),
                 })
                 .map_err(|error| error.to_string())

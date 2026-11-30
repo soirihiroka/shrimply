@@ -187,8 +187,13 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
 pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_isCapturing(
     _env: EnvUnowned<'_>,
     _this: JObject<'_>,
+    live_clip: jboolean,
 ) -> jboolean {
-    shrimply_video_recording::live_preview::is_capturing() as jboolean
+    if live_clip != 0 {
+        shrimply_video_recording::live_preview::is_enabled() as jboolean
+    } else {
+        shrimply_video_recording::live_preview::is_capturing() as jboolean
+    }
 }
 
 #[unsafe(no_mangle)]

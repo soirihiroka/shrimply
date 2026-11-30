@@ -1,7 +1,5 @@
 package dev.shrimply.app
 
-import android.media.MediaCodecInfo
-
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -23,6 +21,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import android.util.Size
 import android.view.Surface
 import org.json.JSONObject
 import java.io.File
@@ -222,19 +221,13 @@ class ScreenRecordingService : Service() {
             val screenHeight = config.getInt("screen_height")
             val mime = config.getString("mime")
             val fps = config.getLong("fps_numerator").toDouble() / config.getLong("fps_denominator")
-            val settings = videoEncoders(mime, hardware = true).firstNotNullOfOrNull { (codec, caps) ->
-                if (MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface !in caps.colorFormats) return@firstNotNullOfOrNull null
-                val video = caps.videoCapabilities ?: return@firstNotNullOfOrNull null
-                fun align(size: Int, multiple: Int) = ((size + multiple - 1) / multiple) * multiple
-                val width = align(screenWidth, video.widthAlignment)
-                val height = align(screenHeight, video.heightAlignment)
-                if (!video.areSizeAndRateSupported(width, height, fps)) return@firstNotNullOfOrNull null
-                config.put("width", width).put("height", height).put("codec_name", codec.name)
-                    .put("bitrate", video.bitrateRange.clamp(config.getInt("bitrate")))
-            } ?: error("No hardware encoder supports the captured screen size and frame rate")
-            val width = settings.getInt("width")
-            val height = settings.getInt("height")
-            surface = NativeScreenRecorder.open(settings.toString())
+            val encoder = ScreenEncoders(mime).select(Size(screenWidth, screenHeight), fps)
+                ?: error("No hardware encoder supports the captured screen size and frame rate")
+            val width = encoder.width
+            val height = encoder.height
+            config.put("width", width).put("height", height).put("codec_name", encoder.name)
+                .put("bitrate", encoder.bitrate.clamp(config.getInt("bitrate")))
+            surface = NativeScreenRecorder.open(config.toString())
             val surfaces = ScreenRecordingSurfaces(width, height)
             captureSurfaces = surfaces
             val input = try {
@@ -262,7 +255,7 @@ class ScreenRecordingService : Service() {
             deliver(id, JSONObject().put("event", "ready").put("width", width).put("height", height))
             while (!stopping.get()) {
                 val drained = NativeScreenRecorder.poll()
-                captureSurfaces?.draw(!config.isNull("item_id") || NativeVideoRecordingPreview.isCapturing())
+                captureSurfaces?.draw(NativeVideoRecordingPreview.isCapturing(!config.isNull("item_id")))
                 if (!drained) Thread.sleep(PollIntervalMs)
             }
             val elapsedUs = TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - started)

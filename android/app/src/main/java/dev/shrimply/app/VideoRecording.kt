@@ -47,16 +47,20 @@ internal fun VideoRecordingAction(timeline: TimelineSession, onError: (String) -
     val bounds = activity.windowManager.maximumWindowMetrics.bounds
     val screenSize = Size(bounds.width(), bounds.height())
     val receive: (JSONObject) -> Unit = { value -> main.post { scope.launch {
+        val id = value.getString("id")
+        val terminal = when (value.getString("event")) {
+            "finished", "failed", "cancelled" -> true
+            else -> false
+        }
         try {
             timeline.request("video_recording_event", *value.keys().asSequence().map { it to value.get(it) }.toList().toTypedArray())
-            if (value.getString("event") in listOf("finished", "failed", "cancelled")) {
-                if (camera?.id == value.getString("id")) camera = null
-                ScreenRecordingService.acknowledge(value.getString("id"))
-            }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (error: Exception) {
-            if (value.getString("event") in listOf("finished", "failed", "cancelled")) ScreenRecordingService.acknowledge(value.getString("id"))
-            currentError(error.message ?: error.javaClass.simpleName)
+        catch (error: Exception) { currentError(error.message ?: error.javaClass.simpleName) }
+        finally {
+            if (terminal) {
+                if (camera?.id == id) camera = null
+                ScreenRecordingService.acknowledge(id)
+            }
         }
     } } }
     fun startCamera(config: JSONObject) {
@@ -111,8 +115,7 @@ internal fun VideoRecordingAction(timeline: TimelineSession, onError: (String) -
         if (lifecycle != Lifecycle.State.RESUMED || microphonePrompt) return@LaunchedEffect
         if (context.checkSelfPermission(microphone) == PackageManager.PERMISSION_GRANTED)
             timeline.request("live_microphone_permission", "granted" to true)
-        else if (requestMicrophone && !microphoneRequested && pending == null &&
-            (recording == null || recording.optString("id") == requested)) {
+        else if (requestMicrophone && !microphoneRequested && pending == null) {
             microphoneRequested = true
             microphonePrompt = true
             microphonePermission.launch(microphone)

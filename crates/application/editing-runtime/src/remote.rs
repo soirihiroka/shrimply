@@ -1,5 +1,7 @@
 use std::{path::Path, sync::Mutex};
 
+use shrimply_editing_api::protocol::SessionMesh;
+use shrimply_project_protocol::MeshHostDevices;
 use shrimply_project_service::{
     MediaCache, Presence, ProjectClient, ServerVersion, SharedWorkspace, WorkspaceUpdate,
 };
@@ -8,6 +10,7 @@ use super::*;
 
 const SYNC_INTERVAL: Duration = Duration::from_millis(200);
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
+const DEVICE_LEASE: Duration = Duration::from_secs(8);
 const DEVICE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 const VERSION_PROBE_INTERVAL: Duration = Duration::from_secs(15);
 
@@ -24,6 +27,8 @@ pub(super) struct Session {
     pending: bool,
     next_sync: Instant,
     participants: Vec<Presence>,
+    inventory: Option<(Instant, Arc<MeshHostDevices>)>,
+    pub(super) mesh: SessionMesh,
     revision: Option<u64>,
     last_error: Option<String>,
     pub(super) server_version: Option<ServerVersion>,
@@ -31,8 +36,13 @@ pub(super) struct Session {
 }
 
 struct SyncWorker {
-    send: async_channel::Sender<Vec<Presence>>,
+    send: async_channel::Sender<SyncRequest>,
     receive: async_channel::Receiver<(Option<ServerVersion>, Result<WorkspaceUpdate, String>)>,
+}
+
+struct SyncRequest {
+    presence: Vec<Presence>,
+    inventory: Option<Arc<MeshHostDevices>>,
 }
 
 impl SyncWorker {
@@ -60,23 +70,25 @@ impl SyncWorker {
             let mut workspace = workspace;
             let mut next_version_probe = Instant::now();
             let mut next_device_publish = Instant::now();
-            let mut announced = false;
-            while let Ok(presence) = incoming.recv_blocking() {
-                let mesh = shrimply_project_service::live::snapshot();
-                if !mesh.local_devices.is_empty() && Instant::now() >= next_device_publish {
-                    let inventory = shrimply_project_protocol::MeshHostDevices {
-                        host_id: mesh.local_host_id,
-                        host_name: mesh.local_host_name,
-                        devices: mesh.local_devices.to_vec(),
-                    };
-                    next_device_publish = Instant::now() + DEVICE_HEARTBEAT_INTERVAL;
-                    if let Err(error) =
-                        client.register_mesh_node(workspace.link().project_id, &inventory)
-                    {
-                        tracing::debug!(%error, "could not register local mesh devices");
-                    } else {
-                        announced = true;
+            let project_id = workspace.link().project_id;
+            let mut announced = None;
+            while let Ok(SyncRequest {
+                presence,
+                inventory,
+            }) = incoming.recv_blocking()
+            {
+                if let Some(inventory) = inventory {
+                    if Instant::now() >= next_device_publish {
+                        next_device_publish = Instant::now() + DEVICE_HEARTBEAT_INTERVAL;
+                        if let Err(error) = client.register_mesh_node(project_id, &inventory) {
+                            tracing::debug!(%error, "could not register local mesh devices");
+                        } else {
+                            announced = Some(inventory.host_id.clone());
+                        }
                     }
+                } else if let Some(host_id) = announced.take() {
+                    let _ = client.unregister_mesh_node(project_id, &host_id);
+                    next_device_publish = Instant::now();
                 }
                 if workspace.has_pending_uploads().unwrap_or_default() {
                     let _ = wake_upload.try_send(());
@@ -103,11 +115,8 @@ impl SyncWorker {
                     break;
                 }
             }
-            if announced {
-                let _ = client.unregister_mesh_node(
-                    workspace.link().project_id,
-                    &shrimply_project_service::live::local_host_id(),
-                );
+            if let Some(host_id) = announced {
+                let _ = client.unregister_mesh_node(project_id, &host_id);
             }
         });
         Self { send, receive }
@@ -138,10 +147,6 @@ impl Session {
         );
         let name = peers::local_name();
         let revision = Some(workspace.confirmed_revision()?);
-        shrimply_project_service::live::set_connection(
-            workspace.link().project_id,
-            media_client.clone(),
-        );
         let session = Self {
             workspace,
             worker,
@@ -155,6 +160,8 @@ impl Session {
             pending: false,
             next_sync: Instant::now(),
             participants: Vec::new(),
+            inventory: None,
+            mesh: SessionMesh::default(),
             revision,
             last_error: None,
             server_version: None,
@@ -185,6 +192,11 @@ impl Session {
     pub(super) fn bind_media(&self, project: &mut Project) -> Result<(), String> {
         self.workspace
             .bind_media(project, &self.media_client, &self.media_cache)
+    }
+
+    pub(super) fn set_inventory(&mut self, inventory: MeshHostDevices) {
+        self.inventory = (!inventory.devices.is_empty())
+            .then(|| (Instant::now() + DEVICE_LEASE, Arc::new(inventory)));
     }
 
     pub(super) fn participants(&self) -> &[Presence] {
@@ -234,17 +246,16 @@ impl Session {
                     .into_iter()
                     .filter(|participant| participant.id != self.id)
                     .collect();
-                shrimply_project_service::live::update_sync(
-                    true,
-                    update.mesh_devices,
-                    update.active_live_sessions,
-                    update.live_recording,
-                );
+                self.mesh = SessionMesh {
+                    hosts: update.mesh_devices,
+                    streams: update.active_live_sessions,
+                    recording: update.live_recording,
+                };
                 Ok(update.conflict)
             });
             self.connected = result.is_ok();
             if !self.connected {
-                shrimply_project_service::live::update_sync(false, Vec::new(), Vec::new(), None);
+                self.mesh = SessionMesh::default();
             }
             self.next_sync = Instant::now()
                 + if self.connected {
@@ -272,7 +283,15 @@ impl Session {
                 &self.project.borrow(),
             ));
         }
-        match self.worker.send.try_send(local) {
+        let inventory = self
+            .inventory
+            .as_ref()
+            .filter(|(until, _)| Instant::now() < *until)
+            .map(|(_, inventory)| Arc::clone(inventory));
+        match self.worker.send.try_send(SyncRequest {
+            presence: local,
+            inventory,
+        }) {
             Ok(()) => self.pending = true,
             Err(_) => {
                 self.connected = false;
@@ -295,11 +314,5 @@ impl Session {
         shrimply_project_document::project::commit_peer_snapshot(&draft)?;
         replace_live_project(&self.project, &self.player, &self.selection, draft);
         Ok(())
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        shrimply_project_service::live::clear();
     }
 }

@@ -12,7 +12,7 @@ const SCREEN_RECORDING_KEYFRAME_SECONDS: u32 = 1;
 const MICROSECONDS_PER_SECOND: i64 = 1_000_000;
 
 pub(super) struct Recording {
-    id: String,
+    id: uuid::Uuid,
     path: PathBuf,
     fps: Fraction,
     camera_id: Option<String>,
@@ -125,7 +125,7 @@ impl Runtime {
         let job = capture.android_capture();
         if let Some(recording) = &mut self.video_recording {
             if recording.live_item.is_some() {
-                if let Some(job) = job.filter(|job| job.id.to_string() == recording.id) {
+                if let Some(job) = job.filter(|job| job.id == recording.id) {
                     if !recording.stopping && job.stopping.get() {
                         recording.stopping = true;
                         changed = true;
@@ -137,7 +137,7 @@ impl Runtime {
                 }
             }
         } else if let Some(job) = job {
-            let id = job.id.to_string();
+            let id = job.id;
             match shrimply_path_core::recording_directory() {
                 Ok(directory) => {
                     self.video_recording = Some(Recording {
@@ -182,7 +182,7 @@ impl Runtime {
                     }
                     let result = (|| {
                         let directory = shrimply_path_core::recording_directory()?;
-                        let id = uuid::Uuid::new_v4().to_string();
+                        let id = uuid::Uuid::new_v4();
                         Ok(Recording {
                             path: directory.join(format!(".incoming-{id}")),
                             id,
@@ -266,8 +266,7 @@ impl Runtime {
                     .as_ref()
                     .and_then(|capture| capture.android_capture())
                     .filter(|job| {
-                        Some(job.config.item_id) == recording.live_item
-                            && job.id.to_string() == recording.id
+                        Some(job.config.item_id) == recording.live_item && job.id == recording.id
                     })
                 {
                     snapshot["item_id"] = json!(job.config.item_id);
@@ -282,7 +281,11 @@ impl Runtime {
         let Some(recording) = self.video_recording.as_ref() else {
             return Ok(json!({}));
         };
-        if request["id"].as_str() != Some(&recording.id) {
+        if request["id"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            != Some(recording.id)
+        {
             return Ok(json!({}));
         }
         let event = request["event"]
@@ -304,8 +307,7 @@ impl Runtime {
                 && !recording.discard
                 && let Some(capture) = &self.live_capture
             {
-                let capture_id =
-                    uuid::Uuid::parse_str(&recording.id).map_err(|error| error.to_string())?;
+                let capture_id = recording.id;
                 let values: shrimply_project_types::LiveTelemetryMap =
                     serde_json::from_value(request["values"].clone())
                         .map_err(|error| error.to_string())?;
@@ -333,9 +335,7 @@ impl Runtime {
             return Ok(json!({}));
         }
         #[cfg(target_os = "android")]
-        let live_id = recording
-            .live_item
-            .and_then(|_| uuid::Uuid::parse_str(&recording.id).ok());
+        let live_id = recording.live_item.map(|_| recording.id);
         let event = if event == "ready" {
             if recording.stopping {
                 return Ok(json!({}));
