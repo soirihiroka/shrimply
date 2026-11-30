@@ -252,17 +252,9 @@ fn record(
         .FrameArrived(
             &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(
                 move |sender, _| {
-                    let result = sender.ok().and_then(|pool| match pool.TryGetNextFrame() {
-                        Ok(frame) => read_frame_and_resize(
-                            pool,
-                            &callback_pool_size,
-                            &frame_readback,
-                            &frame,
-                        ),
-                        Err(error) if error.code().is_ok() => Ok(None),
-                        Err(error) => Err(error),
-                    });
-                    match result {
+                    match sender.ok().and_then(|pool| {
+                        next_capture_frame(pool, &callback_pool_size, &frame_readback)
+                    }) {
                         Ok(Some(frame)) => {
                             let _ = frame_tx.try_send(frame);
                         }
@@ -388,6 +380,18 @@ fn read_frame(
     let result = read_frame_inner(readback, frame);
     let _ = frame.Close();
     result
+}
+
+fn next_capture_frame(
+    pool: &Direct3D11CaptureFramePool,
+    pool_size: &Mutex<SizeInt32>,
+    readback: &Mutex<Readback>,
+) -> WindowsResult<Option<CapturedFrame>> {
+    match pool.TryGetNextFrame() {
+        Ok(frame) => read_frame_and_resize(pool, pool_size, readback, &frame),
+        Err(error) if error.code().is_ok() => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn read_frame_and_resize(
@@ -721,21 +725,16 @@ fn run_live_windows_inner(
         .FrameArrived(
             &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(
                 move |sender, _| {
-                    if let Some(pool) = sender.as_ref() {
-                        match read_frame(
-                            pool,
-                            &capture_device,
-                            &callback_pool_size,
-                            &frame_readback,
-                        ) {
-                            Ok(Some(captured)) => {
-                                let _ = frame_tx.try_send(captured);
-                            }
-                            Ok(None) => {}
-                            Err(error) => {
-                                let _ = frame_controls
-                                    .send(LiveWindowsCommand::Failed(windows_error(error)));
-                            }
+                    match sender.ok().and_then(|pool| {
+                        next_capture_frame(pool, &callback_pool_size, &frame_readback)
+                    }) {
+                        Ok(Some(frame)) => {
+                            let _ = frame_tx.try_send(frame);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            let _ = frame_controls
+                                .send(LiveWindowsCommand::Failed(windows_error(error)));
                         }
                     }
                     Ok(())
