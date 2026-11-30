@@ -189,7 +189,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
                                     match AndroidCaptureReadback::new(format, (width, height), dimensions) {
                                         Ok(copy) => readback = Some(copy),
                                         Err(error) => {
-                                            tracing::warn!(%item_id, %error, "could not relay Android capture");
+                                            eprintln!("Could not relay Android capture for {item_id}: {error}");
                                             break;
                                         }
                                     }
@@ -197,7 +197,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
                                 match readback.as_mut().expect("initialized Android readback").rgba(&image, rotation_degrees) {
                                     Ok(frame) => latest = Some(frame),
                                     Err(error) => {
-                                        tracing::warn!(%item_id, %error, "could not read Android capture for relay");
+                                        eprintln!("Could not read Android capture for {item_id}: {error}");
                                         break;
                                     }
                                 }
@@ -265,14 +265,14 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_isCaptu
     _this: JObject<'local>,
     item_id: JString<'local>,
 ) -> jboolean {
-    raw.with_env(|env| {
+    raw.with_env(|env| -> jni::errors::Result<jboolean> {
         let capturing = if item_id.is_null() {
             live_preview::is_capturing()
         } else {
             uuid::Uuid::parse_str(&item_id.try_to_string(env)?)
                 .is_ok_and(live_preview::wants_item_frames)
         };
-        Ok(capturing as jboolean)
+        Ok(capturing)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }

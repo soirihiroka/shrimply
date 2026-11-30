@@ -52,6 +52,9 @@ jobs:
           cache-from: type=gha,scope=project-server
           cache-to: type=gha,scope=project-server,mode=max
 
+      - name: Check out the workspace's vtracer dependency
+        run: git submodule update --init --depth=1 external/vtracer
+
       - name: Verify version, sign-in, and two-client sync
         env:
           SHRIMPLY_PROJECT_SERVER_USERNAME: editor
