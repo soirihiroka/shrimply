@@ -24,7 +24,8 @@ use shrimply_editing_api::protocol::{
     InsertCaptionsRequest, ListSttModelsResponse, ListTtsModelsResponse, LiveSnapshot,
     ManimClipResponse, ManimParameterValue as ProtocolManimParameterValue, MediaRewrites,
     PlayerSnapshot, ReloadManimSourceRequest, ReloadManimSourceResponse, ScopeRef, SessionState,
-    SessionVersion, SetManimClipRequest, TranscribeAudioRequest, TtsInputValue, ViewFrameResponse,
+    SessionUpdates, SessionVersion, SetManimClipRequest, TranscribeAudioRequest, TtsInputValue,
+    ViewFrameResponse,
 };
 use shrimply_editor_state::{
     player_state::{self, ProjectChange, SharedPlayerState},
@@ -295,17 +296,23 @@ fn start_session(
             } else if work.canceled.load(Ordering::Acquire) {
                 Err("editing API client canceled the request".into())
             } else {
-                let caller = request.presence.id;
+                let SessionUpdates {
+                    version: known_version,
+                    presence,
+                    device_inventory,
+                    recording_request,
+                } = *request;
+                let caller = presence.id;
                 let mut peers = actor_peers.borrow_mut();
-                peers.update(request.presence);
+                peers.update(presence);
                 let mut participants = peers.active();
                 let remote = presence_remote.as_ref().map(|remote| {
                     {
                         let mut remote = remote.borrow_mut();
-                        if let Some(inventory) = request.device_inventory {
+                        if let Some(inventory) = device_inventory {
                             remote.set_inventory(inventory);
                         }
-                        if let Some(recording) = request.recording_request {
+                        if let Some(recording) = recording_request {
                             remote.request_recording(recording);
                         }
                     }
@@ -323,7 +330,7 @@ fn start_session(
                 };
                 serde_json::to_value(SessionState {
                     version,
-                    project: (request.version != Some(version))
+                    project: (known_version != Some(version))
                         .then(|| presence_project.borrow().clone()),
                     participants,
                     sync_error: remote.as_ref().and_then(|remote| remote.sync_error()),
