@@ -193,8 +193,7 @@ pub(super) fn render_project_frame(
                 .clip_transition
                 .expect("Morph endpoint must have a transition");
             let incoming = &active_items[endpoint.peer_index];
-            morphed_items.insert(incoming.item.id);
-            match renderer.render_morph_pair(
+            let drew_morph = match renderer.render_morph_pair(
                 active.track_index,
                 active.track_id,
                 active.item,
@@ -203,13 +202,16 @@ pub(super) fn render_project_frame(
                 transition.progress,
                 &layers,
             ) {
+                Ok(morph_layers) if morph_layers.is_empty() => false,
                 Ok(morph_layers) => {
+                    morphed_items.insert(incoming.item.id);
                     if item_ids.is_some_and(|ids| {
                         ids.contains(&active.item.id) || ids.contains(&incoming.item.id)
                     }) {
                         selected_layers.extend(morph_layers.iter().cloned());
                     }
                     layers.extend(morph_layers);
+                    true
                 }
                 Err(error) => {
                     abort_render_if_superseded!(renderer.decode_control, {
@@ -220,12 +222,15 @@ pub(super) fn render_project_frame(
                         "Could not render Morph transition from {} to {}: {error}",
                         active.item.id, incoming.item.id
                     ));
+                    true
                 }
-            }
+            };
             if renderer.loading || renderer.superseded {
                 break;
             }
-            continue;
+            if drew_morph {
+                continue;
+            }
         }
         let Some(held_item) =
             renderer.preview_item(shrimply_visual_core::clip_transition::held_item(
@@ -716,8 +721,7 @@ impl FrameItemRenderer<'_> {
             {
                 let transition = transition.expect("Morph endpoint must have a transition");
                 let incoming = &active[endpoint.peer_index].2;
-                morphed_items.insert(incoming.id);
-                match self.render_morph_pair(
+                let drew_morph = match self.render_morph_pair(
                     *track_index,
                     *track_id,
                     child,
@@ -726,16 +730,23 @@ impl FrameItemRenderer<'_> {
                     transition.progress,
                     &layers,
                 ) {
-                    Ok(morph_layers) => layers.extend(morph_layers),
+                    Ok(morph_layers) if morph_layers.is_empty() => false,
+                    Ok(morph_layers) => {
+                        morphed_items.insert(incoming.id);
+                        layers.extend(morph_layers);
+                        true
+                    }
                     Err(value) => {
                         error = Some(value);
                         break;
                     }
-                }
-                if self.superseded {
+                };
+                if self.superseded || self.loading {
                     break;
                 }
-                continue;
+                if drew_morph {
+                    continue;
+                }
             }
             let child = shrimply_visual_core::clip_transition::held_item(
                 child,

@@ -56,7 +56,7 @@ struct ActiveRecording {
 struct State {
     active: Option<ActiveRecording>,
     items: HashMap<Uuid, Arc<LivePreviewFrame>>,
-    recording_items: HashSet<Uuid>,
+    recording_items: HashMap<Uuid, HashSet<Uuid>>,
     taps: HashMap<Uuid, Vec<Weak<FrameTap>>>,
     wakers: Vec<Weak<Waker>>,
 }
@@ -161,13 +161,18 @@ pub fn item_frame(item_id: Uuid) -> Option<Arc<LivePreviewFrame>> {
         .cloned()
 }
 
-pub fn set_recording_items(items: HashSet<Uuid>) {
+pub fn set_recording_items(owner: Uuid, items: HashSet<Uuid>) {
     let wakers = {
         let mut guard = state().lock().expect("live recording preview poisoned");
-        if guard.recording_items == items {
+        if items.is_empty() {
+            if guard.recording_items.remove(&owner).is_none() {
+                return;
+            }
+        } else if guard.recording_items.get(&owner) == Some(&items) {
             return;
+        } else {
+            guard.recording_items.insert(owner, items);
         }
-        guard.recording_items = items;
         GENERATION.fetch_add(1, Ordering::AcqRel);
         collect_wakers(&mut guard)
     };
@@ -179,7 +184,11 @@ pub fn has_recording_frame(item_id: Uuid) -> bool {
         return false;
     }
     let guard = state().lock().expect("live recording preview poisoned");
-    guard.recording_items.contains(&item_id) && guard.items.contains_key(&item_id)
+    guard.items.contains_key(&item_id)
+        && guard
+            .recording_items
+            .values()
+            .any(|items| items.contains(&item_id))
 }
 
 pub fn clear_item(item_id: Uuid) {

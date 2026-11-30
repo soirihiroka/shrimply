@@ -121,6 +121,7 @@ struct RecordingPass {
 }
 
 pub struct LiveRecordingCoordinator {
+    preview_owner: Uuid,
     local_host_id: String,
     video_sessions: HashMap<Uuid, ActiveVideoEntry>,
     pending_screen_sfu: HashMap<Uuid, SfuPublishBridge>,
@@ -143,6 +144,7 @@ impl Default for LiveRecordingCoordinator {
 impl LiveRecordingCoordinator {
     pub fn new() -> Self {
         Self {
+            preview_owner: Uuid::new_v4(),
             local_host_id: shrimply_project_service::live::local_host_id(),
             video_sessions: HashMap::new(),
             pending_screen_sfu: HashMap::new(),
@@ -771,6 +773,7 @@ impl LiveRecordingCoordinator {
         }
 
         live_preview::set_recording_items(
+            self.preview_owner,
             targets
                 .values()
                 .filter(|address| {
@@ -1099,7 +1102,7 @@ impl LiveRecordingCoordinator {
             (any_video, any_audio)
         };
 
-        live_preview::set_recording_items(HashSet::new());
+        live_preview::set_recording_items(self.preview_owner, HashSet::new());
         live_state::set_recording(false);
         if any_video || any_audio {
             player_state::refresh_project(
@@ -1119,7 +1122,7 @@ impl LiveRecordingCoordinator {
 
 impl Drop for LiveRecordingCoordinator {
     fn drop(&mut self) {
-        live_preview::set_recording_items(HashSet::new());
+        live_preview::set_recording_items(self.preview_owner, HashSet::new());
         live_state::set_recording(false);
         self.pending_screen_sfu.clear();
         for (id, entry) in self.video_sessions.drain() {
