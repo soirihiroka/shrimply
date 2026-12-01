@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn checks_the_application_release_and_explains_actual_mismatches() {
-        let server = "http://example.test:8788";
+        let server = "http://example.test";
         let mut version = ServerVersion {
             protocol: SERVER_PROTOCOL,
             version: Some(BuildVersion::current().version),

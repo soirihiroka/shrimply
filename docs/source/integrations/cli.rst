@@ -203,11 +203,8 @@ Sharing a project
 
 Build the optional server with ``make project-server``. Set
 ``SHRIMPLY_PROJECT_SERVER_USERNAME`` and ``SHRIMPLY_PROJECT_SERVER_PASSWORD``
-in the server environment, then run it with a listen address and database path.
-
-.. code-block:: console
-
-   $ target/debug/shrimply-project-server 127.0.0.1:8788 projects.sqlite
+in the server environment, then run it with a database path and an optional
+listen address before the path.
 
 For network access, use an HTTPS reverse proxy with HTTP/2 enabled. Forward
 ``/shrimply.project.v4.ProjectSignIn/*`` and ``/shrimply.project.v4.ProjectService/*``
@@ -215,10 +212,6 @@ to the project server over cleartext HTTP/2. Forward ``GET /v1`` for the
 unauthenticated version probe. A proxy serving the project server below a URL
 prefix must strip the prefix before forwarding. The configured account has
 access to all projects on that server.
-
-Upgrade Shrimply and the project server together for project protocol 4. Keep
-the existing database, media directory and credentials. Before upgrading a
-running local editing service, save and close its project with the old build.
 
 Sign in under :guilabel:`Project Servers` or run ``shrimply project login
 --server <url> --username <name>`` with the password piped on standard input
