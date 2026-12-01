@@ -74,6 +74,7 @@ message Node {
 message RecordingId {
   string project = 1;
   string recording_id = 2;
+  bool finalized = 3;
 }
 message LiveId {
   string project = 1;

@@ -501,10 +501,12 @@ impl ProjectClient {
         &self,
         id: Uuid,
         recording_id: Uuid,
+        finalized: bool,
     ) -> Result<(), RequestError> {
         let request = self.request(rpc::RecordingId {
             project: id.to_string(),
             recording_id: recording_id.to_string(),
+            finalized,
         })?;
         call(self.rpc(false).stop_clip_recording(request)).map(|_| ())
     }

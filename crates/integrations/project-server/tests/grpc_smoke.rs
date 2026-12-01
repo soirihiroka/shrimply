@@ -157,7 +157,7 @@ async fn exercise() {
     let source = MeshHostDevices {
         host_id: "bob".into(),
         host_name: "Bob".into(),
-        supports_independent_recordings: true,
+        supports_recording_finalization: true,
         devices: Vec::new(),
     };
     bob.register_node(authorized(
@@ -173,6 +173,7 @@ async fn exercise() {
         recording_id: Uuid::new_v4(),
         start_frame: 9,
         end_frame: 31,
+        stopping: false,
         clip: LiveRecordingClip {
             item_id: Uuid::new_v4(),
             sequence_path: vec![Uuid::new_v4()],
@@ -205,12 +206,17 @@ async fn exercise() {
     assert_eq!(seen.live_recordings.len(), 2);
     assert!(seen.live_recordings.contains(&recording));
     assert!(seen.live_recordings.contains(&other));
-    for (id, remaining) in [(Uuid::new_v4(), 2), (recording.recording_id, 1)] {
+    for (id, finalized, remaining, stopping) in [
+        (Uuid::new_v4(), false, 2, false),
+        (recording.recording_id, false, 2, true),
+        (recording.recording_id, true, 1, false),
+    ] {
         bob.stop_clip_recording(authorized(
             &b,
             rpc::RecordingId {
                 project: project.clone(),
                 recording_id: id.to_string(),
+                finalized,
             },
         ))
         .await
@@ -223,6 +229,27 @@ async fn exercise() {
         let seen: SyncResponse<Value, Value> = decode(&seen.msgpack).unwrap();
         assert_eq!(seen.live_recordings.len(), remaining);
         assert!(seen.live_recordings.contains(&other));
+        assert_eq!(
+            seen.live_recordings
+                .iter()
+                .any(|state| state.recording_id == recording.recording_id && state.stopping),
+            stopping
+        );
+        if stopping {
+            let mut restart = recording.clone();
+            restart.recording_id = Uuid::new_v4();
+            let error = alice
+                .start_clip_recording(authorized(
+                    &a,
+                    rpc::ProjectValue {
+                        project: project.clone(),
+                        msgpack: encode(&restart).unwrap(),
+                    },
+                ))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        }
     }
 
     let data: Vec<u8> = (0..UPLOAD_CHUNK_BYTES + TRANSFER_CHUNK_BYTES + 27)

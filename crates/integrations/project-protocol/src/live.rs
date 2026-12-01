@@ -11,7 +11,7 @@ pub struct MeshHostDevices {
     pub host_id: String,
     pub host_name: String,
     #[serde(default)]
-    pub supports_independent_recordings: bool,
+    pub supports_recording_finalization: bool,
     #[serde(default)]
     pub devices: Vec<LiveDeviceDescriptor>,
 }
@@ -59,10 +59,13 @@ pub struct LiveRecordingSessionState {
     pub start_frame: i64,
     pub end_frame: i64,
     pub clip: LiveRecordingClip,
+    #[serde(default)]
+    pub stopping: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum LiveRecordingRequest {
     Start(LiveRecordingSessionState),
     Stop(Uuid),
+    Finish(Uuid),
 }

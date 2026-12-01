@@ -135,7 +135,7 @@ enum RecordedMedia {
 
 enum RecordingPhase {
     Waiting(Instant),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "android"))]
     Starting(Instant),
     Capturing(Instant),
     StopRequested,
@@ -173,7 +173,7 @@ impl RecordingPass {
     fn stop(&mut self) {
         match self.phase {
             RecordingPhase::Waiting(_) => self.phase = RecordingPhase::Finished(Ok(None)),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "android"))]
             RecordingPhase::Starting(_) => self.phase = RecordingPhase::StopRequested,
             RecordingPhase::Capturing(_) => self.phase = RecordingPhase::StopRequested,
             _ => (),
@@ -181,7 +181,7 @@ impl RecordingPass {
     }
 
     fn started(&self) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "android"))]
         if matches!(self.phase, RecordingPhase::Starting(_)) {
             return true;
         }
@@ -326,10 +326,11 @@ impl LiveRecordingCoordinator {
         if mesh.connected {
             for pass in self.recordings.values_mut() {
                 if let Some(id) = pass.shared_id
-                    && !mesh
+                    && mesh
                         .live_recordings
                         .iter()
-                        .any(|recording| recording.recording_id == id)
+                        .find(|recording| recording.recording_id == id)
+                        .is_none_or(|recording| recording.stopping)
                 {
                     pass.stop();
                 }
@@ -868,6 +869,13 @@ impl LiveRecordingCoordinator {
                 ));
                 match started {
                     Ok(session) => {
+                        #[cfg(target_os = "android")]
+                        if recording_target
+                            && let Some(pass) = self.recordings.get_mut(&item_id)
+                            && matches!(pass.phase, RecordingPhase::Waiting(_))
+                        {
+                            pass.phase = RecordingPhase::Starting(Instant::now());
+                        }
                         let sfu = self.pending_video_publishers.remove(&item_id).or_else(|| {
                             maybe_spawn_sfu_publisher(
                                 mesh,
@@ -1023,6 +1031,12 @@ impl LiveRecordingCoordinator {
                 match entry.session.try_event() {
                     Ok(LiveSessionEvent::Ready { width, height }) => {
                         entry.capture_size = Some([width, height]);
+                        #[cfg(target_os = "android")]
+                        if let Some(pass) = self.recordings.get_mut(&item_id)
+                            && matches!(pass.phase, RecordingPhase::Starting(_))
+                        {
+                            pass.phase = RecordingPhase::Capturing(Instant::now());
+                        }
                         if let Some(publisher) = &entry.sfu {
                             *publisher.capture_size.lock().expect("live capture size") =
                                 entry.capture_size;
@@ -1150,7 +1164,9 @@ impl LiveRecordingCoordinator {
             .find(|recording| recording.clip.item_id == item_id)
         {
             if recording.clip.sequence_path == address.sequence_path() {
-                stop_shared_recording(recording.recording_id);
+                shrimply_project_service::live::queue_recording_request(
+                    LiveRecordingRequest::Stop(recording.recording_id),
+                );
             }
             return Ok(());
         }
@@ -1186,6 +1202,7 @@ impl LiveRecordingCoordinator {
                     recording_id: Uuid::new_v4(),
                     start_frame,
                     end_frame,
+                    stopping: false,
                     clip: LiveRecordingClip {
                         item_id,
                         sequence_path: address.sequence_path().to_vec(),
@@ -1201,6 +1218,10 @@ impl LiveRecordingCoordinator {
     }
 
     fn accept_recording(&mut self, project: &Project, recording: &LiveRecordingSessionState) {
+        if recording.stopping {
+            finish_shared_recording(recording.recording_id);
+            return;
+        }
         let target = &recording.clip;
         let result = project
             .live_clip_placements()
@@ -1222,7 +1243,7 @@ impl LiveRecordingCoordinator {
             .and_then(|clip| self.start_recording(clip, Some(recording.recording_id)));
         if let Err(error) = result {
             live_state::finish_with_error(error);
-            stop_shared_recording(recording.recording_id);
+            finish_shared_recording(recording.recording_id);
         }
     }
 
@@ -1294,7 +1315,7 @@ impl LiveRecordingCoordinator {
                         ));
                     }
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "android"))]
                 RecordingPhase::Starting(requested) => {
                     if now.duration_since(requested) >= INPUT_READY_TIMEOUT {
                         pass.stop();
@@ -1355,12 +1376,9 @@ impl LiveRecordingCoordinator {
             let mut project = project_cell.borrow_mut();
             for id in finished {
                 let completed = self.recordings.remove(&id).expect("finished recording");
-                if let Some(id) = completed.shared_id {
-                    stop_shared_recording(id);
-                }
-                match completed.phase {
+                let applied = match completed.phase {
                     RecordingPhase::Finished(Ok(Some(RecordedMedia::Video(mut media)))) => {
-                        if let Some(item) = project.video_item_mut(&completed.address) {
+                        project.video_item_mut(&completed.address).map(|item| {
                             item.file = Asset::from(media.path());
                             item.source_duration = media.duration;
                             item.source_width = media.width;
@@ -1374,22 +1392,29 @@ impl LiveRecordingCoordinator {
                             item.mark_live_recorded(std::mem::take(&mut media.recorded_telemetry));
                             media.keep();
                             video = true;
-                            commit_edit(&project, "record-live-clip");
-                        }
+                        })
                     }
                     RecordingPhase::Finished(Ok(Some(RecordedMedia::Audio(media)))) => {
-                        if let Some(item) = project.audio_item_mut(&completed.address) {
+                        project.audio_item_mut(&completed.address).map(|item| {
                             item.file = Asset::from(media.path.as_path());
                             item.source_duration = media.duration;
                             item.time_offset = completed.source_offset;
                             item.mark_live_recorded(media.recorded_telemetry);
                             audio = true;
-                            commit_edit(&project, "record-live-clip");
-                        }
+                        })
                     }
-                    RecordingPhase::Finished(Err(error)) => live_state::finish_with_error(error),
-                    RecordingPhase::Finished(Ok(None)) => (),
+                    RecordingPhase::Finished(Err(error)) => {
+                        live_state::finish_with_error(error);
+                        None
+                    }
+                    RecordingPhase::Finished(Ok(None)) => None,
                     _ => unreachable!("completed recording must have an outcome"),
+                };
+                if applied.is_some() {
+                    commit_edit(&project, "record-live-clip");
+                }
+                if let Some(id) = completed.shared_id {
+                    finish_shared_recording(id);
                 }
             }
         }
@@ -1407,8 +1432,8 @@ impl LiveRecordingCoordinator {
     }
 }
 
-fn stop_shared_recording(id: Uuid) {
-    shrimply_project_service::live::queue_recording_request(LiveRecordingRequest::Stop(id));
+fn finish_shared_recording(id: Uuid) {
+    shrimply_project_service::live::queue_recording_request(LiveRecordingRequest::Finish(id));
 }
 
 impl Drop for LiveRecordingCoordinator {

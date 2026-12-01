@@ -333,7 +333,7 @@ impl LiveHub {
     pub(super) fn start_recording(
         &self,
         project: Uuid,
-        state: LiveRecordingSessionState,
+        mut state: LiveRecordingSessionState,
     ) -> Result<LiveRecordingSessionState, Status> {
         if state.start_frame >= state.end_frame {
             return Err(Status::invalid_argument("a recording range is required"));
@@ -349,7 +349,7 @@ impl LiveHub {
             .get(&(project, clip.source_host_id.clone()))
             .filter(|(_, seen)| seen.elapsed() <= NODE_TTL)
             .ok_or_else(|| Status::failed_precondition("the source device is offline"))?;
-        if !source.supports_independent_recordings {
+        if !source.supports_recording_finalization {
             return Err(Status::failed_precondition(
                 "the source device needs a Shrimply build with clip recording support",
             ));
@@ -359,7 +359,8 @@ impl LiveHub {
             .iter()
             .find(|((id, _), prior)| *id == project && prior.clip.item_id == clip.item_id)
         {
-            if prior.clip == state.clip
+            if !prior.stopping
+                && prior.clip == state.clip
                 && prior.start_frame == state.start_frame
                 && prior.end_frame == state.end_frame
             {
@@ -369,16 +370,19 @@ impl LiveHub {
                 "this clip is already recording",
             ));
         }
+        state.stopping = false;
         inner.recordings.insert(key, state.clone());
         Ok(state)
     }
 
-    pub(super) fn stop_recording(&self, project: Uuid, recording_id: Uuid) {
-        self.inner
-            .lock()
-            .expect("live hub poisoned")
-            .recordings
-            .remove(&(project, recording_id));
+    pub(super) fn stop_recording(&self, project: Uuid, recording_id: Uuid, finalized: bool) {
+        let mut inner = self.inner.lock().expect("live hub poisoned");
+        let key = (project, recording_id);
+        if finalized {
+            inner.recordings.remove(&key);
+        } else if let Some(recording) = inner.recordings.get_mut(&key) {
+            recording.stopping = true;
+        }
     }
 
     pub(super) fn channel(

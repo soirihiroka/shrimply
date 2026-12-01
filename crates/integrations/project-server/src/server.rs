@@ -470,7 +470,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         self.project_exists(project).await?;
         self.0
             .live
-            .stop_recording(project, uuid(&request.recording_id)?);
+            .stop_recording(project, uuid(&request.recording_id)?, request.finalized);
         Ok(Response::new(rpc::Empty {}))
     }
 

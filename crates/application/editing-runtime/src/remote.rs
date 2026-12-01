@@ -133,7 +133,9 @@ impl SyncWorker {
                 let can_start =
                     result.is_ok() && matches!(workspace.has_pending_edits(), Ok(false));
                 pending_recordings.retain(|(until, request)| {
-                    let response = if Instant::now() >= *until {
+                    let response = if !matches!(request, LiveRecordingRequest::Finish(_))
+                        && Instant::now() >= *until
+                    {
                         if let Ok(update) = &mut result {
                             update.conflict.get_or_insert_with(|| {
                                 "Recording request expired while synchronizing the project.".into()
@@ -147,8 +149,12 @@ impl SyncWorker {
                             LiveRecordingRequest::Start(recording) => client
                                 .start_coordinated_recording(project_id, recording)
                                 .map(|_| ()),
-                            LiveRecordingRequest::Stop(id) => {
-                                client.stop_coordinated_recording(project_id, *id)
+                            LiveRecordingRequest::Stop(id) | LiveRecordingRequest::Finish(id) => {
+                                client.stop_coordinated_recording(
+                                    project_id,
+                                    *id,
+                                    matches!(request, LiveRecordingRequest::Finish(_)),
+                                )
                             }
                         }
                     };
