@@ -284,8 +284,7 @@ struct GraphOverscroll {
 }
 
 enum PendingMove {
-    Optimistic,
-    Step(KeyframeGraph),
+    Optimistic(KeyframeGraph),
     Refreshed,
 }
 
@@ -653,13 +652,13 @@ impl FrameGraphState {
                 .find_map(|(_, raw_time, time)| raw_time.approx_eq(source).then_some(*time))
                 .unwrap_or(source)
         };
-        match self.pending_move.take() {
-            Some(PendingMove::Step(mut graph)) => {
+        if let Some(PendingMove::Optimistic(mut graph)) = self.pending_move.take() {
+            if matches!(graph, KeyframeGraph::Step { .. }) {
                 Self::move_step_points(&mut graph, moves);
                 self.graph = graph;
+            } else {
+                remap_graph_times(&mut self.graph, canonical);
             }
-            Some(PendingMove::Optimistic) => remap_graph_times(&mut self.graph, canonical),
-            Some(PendingMove::Refreshed) | None => {}
         }
         self.remap_drag_times(canonical);
     }
@@ -707,10 +706,8 @@ impl FrameGraphState {
                 .find_map(|(time, raw_time)| raw_time.approx_eq(source).then_some(*time))
                 .unwrap_or(source)
         };
-        match self.pending_move.take() {
-            Some(PendingMove::Step(graph)) => self.graph = graph,
-            Some(PendingMove::Optimistic) => remap_graph_times(&mut self.graph, restored),
-            Some(PendingMove::Refreshed) | None => {}
+        if let Some(PendingMove::Optimistic(graph)) = self.pending_move.take() {
+            self.graph = graph;
         }
         self.remap_drag_times(restored);
     }
@@ -988,8 +985,7 @@ impl FrameGraphState {
                     &self.graph,
                     value_at_y(y, graph_content_height(height), range),
                 );
-                let authoritative_step_graph =
-                    matches!(self.graph, KeyframeGraph::Step { .. }).then(|| self.graph.clone());
+                let before = self.graph.clone();
                 let (updates, selected, focused) = move_selected_graph_points(
                     &mut self.graph,
                     &self.selected_keys,
@@ -1001,9 +997,7 @@ impl FrameGraphState {
                 if updates.is_empty() {
                     return Vec::new();
                 }
-                self.pending_move = Some(
-                    authoritative_step_graph.map_or(PendingMove::Optimistic, PendingMove::Step),
-                );
+                self.pending_move = Some(PendingMove::Optimistic(before));
                 self.selected_keys = selected;
                 self.focused_key = Some(focused);
                 if let Some(active) = self.active_drag.as_mut() {

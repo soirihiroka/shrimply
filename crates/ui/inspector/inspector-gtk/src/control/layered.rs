@@ -375,11 +375,10 @@ fn graph(
                     refreshed.set_playhead(time);
                 }
             } else if let Ok(Some(source)) = controller.control_graph(&target, &control) {
-                let mut control = control.clone();
-                control.scalar_graph = Some(source.clone());
-                let next = shrimply_inspector_core::document::graph::frame_graph(&control)
-                    .expect("current keyframe graph");
-                state.replace_active_graph(next.graph().clone());
+                let model =
+                    shrimply_inspector_core::document::graph::graph_model(&control, &source)
+                        .expect("current keyframe graph");
+                state.replace_active_graph(model);
                 state.set_view(
                     source.range,
                     source.frame_step,

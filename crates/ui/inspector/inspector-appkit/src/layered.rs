@@ -187,6 +187,7 @@ pub(super) fn view(
                             );
                             return;
                         }
+                        let moved = matches!(action, FrameGraphAction::KeysMoved(_));
                         let live = matches!(
                             action,
                             FrameGraphAction::EditStarted
@@ -196,7 +197,7 @@ pub(super) fn view(
                         if !live {
                             editing.end_editing();
                         }
-                        let result = edit.borrow_mut().apply(
+                        let mut result = edit.borrow_mut().apply(
                             &editing.controller,
                             &editing.target,
                             action,
@@ -209,6 +210,22 @@ pub(super) fn view(
                                 )
                             },
                         );
+                        if moved {
+                            let reload = editing
+                                .controller
+                                .control_graph(&editing.target, &edited)
+                                .and_then(|source| {
+                                    let source =
+                                        source.ok_or("inspector keyframe graph is unavailable")?;
+                                    let model =
+                                        shrimply_inspector_core::document::graph::graph_model(
+                                            &edited, &source,
+                                        )?;
+                                    action_state.replace_active_graph(model);
+                                    Ok(())
+                                });
+                            result = result.and(reload);
+                        }
                         if live && result.is_ok() {
                             editing.finish(result);
                         } else {

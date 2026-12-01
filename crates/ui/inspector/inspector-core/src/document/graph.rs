@@ -5,7 +5,7 @@ use crate::keyframe_graph::{
 };
 use crate::{
     AudioModifierKeyframeMove, ControlKind, InspectorCommit, InspectorControl, InspectorController,
-    InspectorGraphKind, InspectorTarget,
+    InspectorGraphKind, InspectorTarget, ScalarGraph,
 };
 use shrimply_project_document::project::Time;
 
@@ -14,6 +14,21 @@ pub fn frame_graph(control: &InspectorControl) -> Result<FrameGraphState, String
         .scalar_graph
         .as_ref()
         .ok_or("inspector keyframe graph is unavailable")?;
+    let mut state = FrameGraphState::new(
+        graph_model(control, graph)?,
+        graph.range,
+        graph.frame_step,
+        graph.playhead,
+    );
+    state.set_external_clipboard(true);
+    state.set_text_interpolation(control.kind == ControlKind::LayeredText);
+    Ok(state)
+}
+
+pub fn graph_model(
+    control: &InspectorControl,
+    graph: &ScalarGraph,
+) -> Result<KeyframeGraph, String> {
     let points = graph
         .points
         .iter()
@@ -61,10 +76,7 @@ pub fn frame_graph(control: &InspectorControl) -> Result<FrameGraphState, String
                 static_value: 0.0,
             },
         };
-    let mut state = FrameGraphState::new(model, graph.range, graph.frame_step, graph.playhead);
-    state.set_external_clipboard(true);
-    state.set_text_interpolation(control.kind == ControlKind::LayeredText);
-    Ok(state)
+    Ok(model)
 }
 
 impl InspectorController {

@@ -278,11 +278,14 @@ InspectorProperty {
                 onKeysMoved: function(component, oldTimes, times, values) {
                     if (!root.graphMoveHandler || times.length === 0)
                         return
+                    const graph = graphLoader.graph
                     const canonical = root.graphMoveHandler(component, oldTimes, times, values)
+                    if (!graph || graphLoader.graph !== graph)
+                        return
                     if (canonical.length === times.length)
-                        graphLoader.graph.reconcileMoves(component, oldTimes, times, canonical)
+                        graph.reconcileMoves(component, oldTimes, times, canonical)
                     else
-                        graphLoader.graph.rollbackMoves(component, oldTimes, times)
+                        graph.rollbackMoves(component, oldTimes, times)
                 }
                 onKeysDeleted: function(component, times) {
                     root.graphKeysDeleted(component, times)

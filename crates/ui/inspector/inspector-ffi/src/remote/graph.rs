@@ -60,13 +60,16 @@ impl GraphSession {
     }
 
     fn update_view(&mut self) -> Result<(), String> {
-        let state = shrimply_inspector_core::document::graph::frame_graph(&self.control)?;
-        self.core.replace_active_graph(state.graph().clone());
         let graph = self
             .control
             .scalar_graph
             .as_ref()
-            .expect("frame graph requires a graph");
+            .ok_or("inspector keyframe graph is unavailable")?;
+        self.core
+            .replace_active_graph(shrimply_inspector_core::document::graph::graph_model(
+                &self.control,
+                graph,
+            )?);
         self.core.set_view(
             graph.range,
             graph.frame_step,
@@ -235,16 +238,21 @@ impl GraphSession {
                     let items = menu.values.into_iter().zip(menu.labels).map(|(value,label)|json!({"label":text(&label),"selected":value == menu.value,"command":{"op":"framegraph_action","serial":self.serial,"action":"text-interpolation","owner":owner_id,"index":value.parse::<usize>().expect("text interpolation index")}})).collect();
                     self.menu = Some(self.choice_menu(items, x, y, touch));
                 }
-                action => self
-                    .edit
-                    .apply(controller, &self.target, action, |action| {
-                        controller.apply_control_graph_input(
-                            &self.target,
-                            &self.control,
-                            action,
-                            |moves, times| self.core.settle_key_moves(moves, times),
-                        )
-                    })?,
+                action => {
+                    if let Err(error) =
+                        self.edit.apply(controller, &self.target, action, |action| {
+                            controller.apply_control_graph_input(
+                                &self.target,
+                                &self.control,
+                                action,
+                                |moves, times| self.core.settle_key_moves(moves, times),
+                            )
+                        })
+                    {
+                        self.refresh(controller)?;
+                        return Err(error);
+                    }
+                }
             }
         }
         self.refresh(controller)?;
