@@ -171,7 +171,6 @@ async fn exercise() {
     .unwrap();
     let recording = LiveRecordingSessionState {
         recording_id: Uuid::new_v4(),
-        initiator_host_id: "alice".into(),
         start_frame: 9,
         end_frame: 31,
         clip: LiveRecordingClip {

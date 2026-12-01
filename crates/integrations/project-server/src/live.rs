@@ -354,11 +354,17 @@ impl LiveHub {
                 "the source device needs a Shrimply build with clip recording support",
             ));
         }
-        if inner
+        if let Some((_, prior)) = inner
             .recordings
             .iter()
-            .any(|((id, _), prior)| *id == project && prior.clip.item_id == clip.item_id)
+            .find(|((id, _), prior)| *id == project && prior.clip.item_id == clip.item_id)
         {
+            if prior.clip == state.clip
+                && prior.start_frame == state.start_frame
+                && prior.end_frame == state.end_frame
+            {
+                return Ok(prior.clone());
+            }
             return Err(Status::failed_precondition(
                 "this clip is already recording",
             ));

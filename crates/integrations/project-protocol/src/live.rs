@@ -56,7 +56,6 @@ pub struct LiveRecordingClip {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveRecordingSessionState {
     pub recording_id: Uuid,
-    pub initiator_host_id: String,
     pub start_frame: i64,
     pub end_frame: i64,
     pub clip: LiveRecordingClip,

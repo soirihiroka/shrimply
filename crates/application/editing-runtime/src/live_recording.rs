@@ -135,6 +135,8 @@ enum RecordedMedia {
 
 enum RecordingPhase {
     Waiting(Instant),
+    #[cfg(target_os = "macos")]
+    Starting(Instant),
     Capturing(Instant),
     StopRequested,
     FinalizingVideo,
@@ -171,12 +173,18 @@ impl RecordingPass {
     fn stop(&mut self) {
         match self.phase {
             RecordingPhase::Waiting(_) => self.phase = RecordingPhase::Finished(Ok(None)),
+            #[cfg(target_os = "macos")]
+            RecordingPhase::Starting(_) => self.phase = RecordingPhase::StopRequested,
             RecordingPhase::Capturing(_) => self.phase = RecordingPhase::StopRequested,
             _ => (),
         }
     }
 
     fn started(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if matches!(self.phase, RecordingPhase::Starting(_)) {
+            return true;
+        }
         matches!(
             self.phase,
             RecordingPhase::Capturing(_)
@@ -1024,7 +1032,13 @@ impl LiveRecordingCoordinator {
                         live_state::set_telemetry(item_id, values)
                     }
                     #[cfg(target_os = "macos")]
-                    Ok(LiveSessionEvent::RecordingStarted) => (),
+                    Ok(LiveSessionEvent::RecordingStarted) => {
+                        if let Some(pass) = self.recordings.get_mut(&item_id)
+                            && matches!(pass.phase, RecordingPhase::Starting(_))
+                        {
+                            pass.phase = RecordingPhase::Capturing(Instant::now());
+                        }
+                    }
                     Ok(LiveSessionEvent::Cancelled) => {
                         drop_sessions.push((item_id, !entry.key.is_screen, None));
                         break;
@@ -1170,7 +1184,6 @@ impl LiveRecordingCoordinator {
             shrimply_project_service::live::queue_recording_request(LiveRecordingRequest::Start(
                 LiveRecordingSessionState {
                     recording_id: Uuid::new_v4(),
-                    initiator_host_id: self.local_host_id.clone(),
                     start_frame,
                     end_frame,
                     clip: LiveRecordingClip {
@@ -1266,6 +1279,11 @@ impl LiveRecordingCoordinator {
                         if let Some(entry) = video {
                             entry.session.begin_recording(entry.key.config.fps);
                         }
+                        #[cfg(target_os = "macos")]
+                        if video.is_some() {
+                            pass.phase = RecordingPhase::Starting(now);
+                            continue;
+                        }
                         if let Some(entry) = mic {
                             entry.session.begin_recording();
                         }
@@ -1274,6 +1292,12 @@ impl LiveRecordingCoordinator {
                         pass.phase = RecordingPhase::Finished(Err(
                             "The recording input did not become ready".into(),
                         ));
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                RecordingPhase::Starting(requested) => {
+                    if now.duration_since(requested) >= INPUT_READY_TIMEOUT {
+                        pass.stop();
                     }
                 }
                 RecordingPhase::Capturing(started) => {
