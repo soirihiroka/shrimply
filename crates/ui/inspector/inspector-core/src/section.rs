@@ -226,8 +226,11 @@ pub enum InspectorControlAction {
         modifier_id: uuid::Uuid,
     },
     ToggleCameraAnalysis,
-    ToggleLiveRecord,
+    ToggleLiveRecord {
+        manual: bool,
+    },
     ClearLiveRecording,
+    ResetLiveInput,
     PickLiveScreen,
 }
 

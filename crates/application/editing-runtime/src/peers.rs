@@ -26,18 +26,42 @@ pub(super) fn capture(
     project: &Project,
 ) -> Presence {
     let player = player_state::snapshot(player);
+    let scope = selection_state::active_scope(selection);
+    let frame = shrimply_math_core::frame_index(player.position, project.fps);
     Presence {
         id,
         name: name.to_owned(),
         position: player.position,
         playing: player.playing,
         scope: ScopeRef {
-            sequence_path: selection_state::active_scope(selection)
-                .instance_ids()
-                .to_vec(),
+            sequence_path: scope.instance_ids().to_vec(),
         },
         clips: selection_state::selected_item_addresses(selection, project),
         tracks: selection_state::selected_track_addresses(selection, project),
+        playing_live: if player.playing
+            && let Some(frame) = frame
+        {
+            project
+                .live_clip_placements()
+                .into_iter()
+                .filter(|clip| {
+                    clip.needs_recording
+                        && clip
+                            .address
+                            .sequence_path()
+                            .starts_with(scope.instance_ids())
+                        && clip.visible_start <= player.position
+                        && player.position < clip.visible_end
+                })
+                .map(|clip| shrimply_project_protocol::LivePlaybackClaim {
+                    item_id: clip.address.item_id(),
+                    sequence_path: clip.address.sequence_path().to_vec(),
+                    frame,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
     }
 }
 

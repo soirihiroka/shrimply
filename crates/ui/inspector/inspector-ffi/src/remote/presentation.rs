@@ -135,7 +135,7 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
             if let Some(automatic) = control.automatic {
                 let mut toggle = command("automatic");
                 toggle["enabled"] = json!(!automatic);
-                result["automatic"] = json!({"checked":automatic,"enabled":control.editable,"label":text("Auto"),"icon":"view-refresh-symbolic","command":toggle});
+                result["automatic"] = json!({"checked":automatic,"enabled":control.editable,"label":text("Auto"),"icon":if automatic {"padlock2-open-symbolic"} else {"padlock2-symbolic"},"command":toggle});
             }
             let mut number = super::numeric::presentation(
                 control,

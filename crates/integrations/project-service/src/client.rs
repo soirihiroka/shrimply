@@ -434,6 +434,7 @@ impl ProjectClient {
             mesh_devices: reply.mesh_devices,
             active_live_sessions: reply.active_live_sessions,
             live_recordings: reply.live_recordings,
+            live_playback: reply.live_playback,
         })
     }
 
@@ -494,7 +495,13 @@ impl ProjectClient {
         state: &LiveRecordingSessionState,
     ) -> Result<LiveRecordingSessionState, RequestError> {
         let request = self.request(project_value(id, state)?)?;
-        decode_payload(&call(self.rpc(false).start_clip_recording(request))?.msgpack)
+        let mut client = self.rpc(false);
+        let reply = if state.manual {
+            call(client.start_manual_clip_recording(request))?
+        } else {
+            call(client.start_clip_recording(request))?
+        };
+        decode_payload(&reply.msgpack)
     }
 
     pub fn stop_coordinated_recording(

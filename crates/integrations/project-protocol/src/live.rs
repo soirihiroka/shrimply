@@ -13,6 +13,8 @@ pub struct MeshHostDevices {
     #[serde(default)]
     pub supports_recording_finalization: bool,
     #[serde(default)]
+    pub supports_manual_recording: bool,
+    #[serde(default)]
     pub devices: Vec<LiveDeviceDescriptor>,
 }
 
@@ -54,11 +56,26 @@ pub struct LiveRecordingClip {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LivePlaybackClaim {
+    pub item_id: Uuid,
+    pub sequence_path: Vec<Uuid>,
+    pub frame: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LivePlaybackOwner {
+    pub participant: Uuid,
+    pub clip: LivePlaybackClaim,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveRecordingSessionState {
     pub recording_id: Uuid,
     pub start_frame: i64,
     pub end_frame: i64,
     pub clip: LiveRecordingClip,
+    #[serde(default)]
+    pub manual: bool,
     #[serde(default)]
     pub stopping: bool,
 }

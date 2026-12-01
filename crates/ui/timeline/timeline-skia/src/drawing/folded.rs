@@ -138,6 +138,11 @@ pub fn draw_expanded_video_tracks(
                 draw.view,
                 selected,
             );
+            draw_live_playback_lock(
+                draw.painter,
+                item,
+                rect(item_x, y, item_width, TRACK_HEIGHT),
+            );
             super::source_events::draw(draw, project, item, &address, y);
             if !matches!(
                 item.content,

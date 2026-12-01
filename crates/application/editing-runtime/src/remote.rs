@@ -331,6 +331,7 @@ impl Session {
                     hosts: update.mesh_devices,
                     streams: update.active_live_sessions,
                     recordings: update.live_recordings,
+                    live_playback: update.live_playback,
                 };
                 Ok(update.conflict)
             });

@@ -303,6 +303,9 @@ impl crate::InspectorController {
                 asset,
                 kind,
             }) => crate::video::reload_asset(asset, *kind),
+            BasicInspectorAction::Video(crate::video::VideoCardAction::Live(action)) => self
+                .activate_live_action(target, *action)
+                .expect("live card actions must be handled"),
             BasicInspectorAction::Reset { path, value } => {
                 self.set_value(target, path, value.clone())
             }

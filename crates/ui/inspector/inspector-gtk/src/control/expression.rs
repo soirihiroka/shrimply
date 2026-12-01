@@ -30,8 +30,18 @@ pub(super) fn section(
     output_row.append(&output_title);
     output_row.append(&output);
 
+    let diagnostic = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(pango::WrapMode::WordChar)
+        .selectable(true)
+        .css_classes(["error", "caption"])
+        .build();
+    set_diagnostic(&diagnostic, &source);
+
     let refresh: Rc<dyn Fn()> = Rc::new({
         let output = output.downgrade();
+        let diagnostic = diagnostic.downgrade();
         let controller = controller.clone();
         let target = target.clone();
         let control = control.clone();
@@ -39,12 +49,16 @@ pub(super) fn section(
             let Some(output) = output.upgrade().filter(|output| output.is_mapped()) else {
                 return;
             };
-            let Ok(result) = controller.control_expression_output(&target, &control) else {
-                return;
+            let (value, error) = match controller.control_expression_output(&target, &control) {
+                Ok(result) => (result.value, result.error),
+                Err(error) => (String::new(), Some(error)),
             };
-            output.set_label(&result.value);
-            output.set_tooltip_text(result.error.as_deref());
-            if result.error.is_some() {
+            output.set_label(&value);
+            output.set_tooltip_text(error.as_deref());
+            if let Some(diagnostic) = diagnostic.upgrade() {
+                show_diagnostic(&diagnostic, error.as_deref());
+            }
+            if error.is_some() {
                 output.add_css_class("error");
             } else {
                 output.remove_css_class("error");
@@ -57,14 +71,6 @@ pub(super) fn section(
         completion_words(control.kind),
     )));
     let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let diagnostic = gtk::Label::builder()
-        .xalign(0.0)
-        .wrap(true)
-        .wrap_mode(pango::WrapMode::WordChar)
-        .selectable(true)
-        .css_classes(["error", "caption"])
-        .build();
-    set_diagnostic(&diagnostic, &source);
     let changed: Rc<dyn Fn(String)> = Rc::new({
         let diagnostic = diagnostic.downgrade();
         let refresh = refresh.clone();
@@ -143,6 +149,10 @@ pub(super) fn section(
 
 fn set_diagnostic(label: &gtk::Label, source: &str) {
     let message = syntax_diagnostic(source).map(|diagnostic| diagnostic.message);
+    show_diagnostic(label, message.as_deref());
+}
+
+fn show_diagnostic(label: &gtk::Label, message: Option<&str>) {
     label.set_visible(message.is_some());
-    label.set_label(message.as_deref().unwrap_or_default());
+    label.set_label(message.unwrap_or_default());
 }

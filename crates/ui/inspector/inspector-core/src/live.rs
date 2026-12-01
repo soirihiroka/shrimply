@@ -3,8 +3,8 @@ use shrimply_editor_state::live_state::{self, LiveCommand};
 use shrimply_editor_state::player_state::{self, ProjectChange};
 use shrimply_math_core::Time;
 use shrimply_project_document::project::{
-    AudioItem, ItemAddress, LiveAutomation, LiveClip, LiveClipState, LiveDeviceRef, Project,
-    VideoItem, commit_edit,
+    AudioItem, ItemAddress, LiveAutomation, LiveClip, LiveDeviceRef, Project, VideoItem,
+    commit_edit,
 };
 use shrimply_project_types::{
     DeviceFeatureDescriptor, DeviceFeatureKind, DeviceFeatureValue, LiveMediaKind,
@@ -14,9 +14,11 @@ use shrimply_property_model::timeline_value::{
 };
 
 use crate::{
-    ActionButtonStyle, ControlKind, InspectorControl, InspectorControlAction, InspectorController,
-    InspectorRuntime, InspectorSection, InspectorTarget, LayeredState, NumberSpec, selector,
-    video::VideoCard,
+    ControlKind, InspectorControl, InspectorControlAction, InspectorController, InspectorRuntime,
+    InspectorSection, InspectorTarget, LayeredState, NumberSpec,
+    item::HeaderAction,
+    selector,
+    video::{VideoCard, VideoCardAction},
 };
 
 const LIVE_PREFIX: &str = "/live/";
@@ -57,42 +59,55 @@ pub(crate) fn automation_id(path: &str) -> Option<String> {
         .map(|id| id.replace("~1", "/").replace("~0", "~"))
 }
 
-fn record_button_control(
+fn recording_actions(
     address: &ItemAddress,
-    state: LiveClipState,
-    has_recorded_file: bool,
-) -> InspectorControl {
-    let active = live_state::recording_path(address.item_id());
-    let recording = active.as_deref() == Some(address.sequence_path());
-    let (label, style, icon) = if recording {
-        (
-            "Stop",
-            ActionButtonStyle::Destructive,
-            "media-playback-stop-symbolic",
-        )
-    } else if state.needs_recording() {
-        (
-            "Record",
-            ActionButtonStyle::Primary,
-            "media-record-symbolic",
-        )
-    } else {
-        ("Record", ActionButtonStyle::Flat, "media-record-symbolic")
+    live: &LiveClip,
+    has_file: bool,
+    available: bool,
+) -> Vec<HeaderAction<VideoCardAction>> {
+    let active = live_state::recording(address.item_id());
+    let record = |manual, icon, tooltip| {
+        let stopping = active.as_ref().is_some_and(|recording| {
+            recording.manual == manual && recording.sequence_path == address.sequence_path()
+        });
+        HeaderAction {
+            icon: if stopping {
+                "media-playback-stop-symbolic"
+            } else {
+                icon
+            },
+            tooltip: if stopping { "Stop Recording" } else { tooltip },
+            sensitive: stopping || (available && active.is_none()),
+            activate: VideoCardAction::Live(InspectorControlAction::ToggleLiveRecord { manual }),
+        }
     };
-    let mut control = InspectorControl::new(ControlKind::Action, "/live/record", label)
-        .value(label)
-        .action(InspectorControlAction::ToggleLiveRecord)
-        .action_style(style);
-    control.prefix_icon = icon.into();
-    if active.is_some() && !recording {
-        control.sensitive = false;
-    }
-    if has_recorded_file && active.is_none() {
-        control = control
-            .secondary_action(InspectorControlAction::ClearLiveRecording)
-            .action_icon("edit-clear-symbolic", "Clear Recording");
-    }
-    control
+    let mut actions = if has_file && active.is_none() {
+        vec![HeaderAction {
+            icon: "user-trash-symbolic",
+            tooltip: "Delete Recording",
+            sensitive: true,
+            activate: VideoCardAction::Live(InspectorControlAction::ClearLiveRecording),
+        }]
+    } else {
+        vec![
+            record(false, "media-record-symbolic", "Record Clip"),
+            record(
+                true,
+                "media-playlist-repeat-symbolic",
+                "Record Until Stopped",
+            ),
+        ]
+    };
+    actions.push(HeaderAction {
+        icon: "edit-undo-symbolic",
+        tooltip: "Reset Live Input",
+        sensitive: active.is_none()
+            && !(live.source.settings.is_empty()
+                && live.source.automation.is_empty()
+                && live.source.automatic.is_empty()),
+        activate: VideoCardAction::Live(InspectorControlAction::ResetLiveInput),
+    });
+    actions
 }
 
 pub fn video_card(
@@ -100,46 +115,36 @@ pub fn video_card(
     item: &VideoItem,
     runtime: InspectorRuntime,
 ) -> Option<VideoCard> {
-    Some(VideoCard::new(
-        "live-input",
-        "Live Input",
-        section(
-            address,
-            item.live_item()?,
-            item.live_state()?,
-            item.has_recorded_live_media(),
-            LiveMediaKind::Video,
-            runtime,
-            shrimply_project_document::project::video_source_time(item, runtime.position),
-        ),
+    Some(card(
+        address,
+        item.live_item()?,
+        item.has_recorded_live_media(),
+        LiveMediaKind::Video,
+        runtime,
     ))
 }
 
-pub fn audio_section(
+pub fn audio_card(
     address: &ItemAddress,
     item: &AudioItem,
     runtime: InspectorRuntime,
-) -> Option<InspectorSection> {
-    Some(section(
+) -> Option<VideoCard> {
+    Some(card(
         address,
         item.live_item()?,
-        item.live_state()?,
         item.has_recorded_live_media(),
         LiveMediaKind::Audio,
         runtime,
-        shrimply_project_document::project::audio_source_time(item, runtime.position),
     ))
 }
 
-fn section(
+fn card(
     address: &ItemAddress,
     live: &LiveClip,
-    state: LiveClipState,
     has_file: bool,
     media: LiveMediaKind,
     runtime: InspectorRuntime,
-    recorded_time: Time,
-) -> InspectorSection {
+) -> VideoCard {
     let item_id = address.item_id();
     let mut section = InspectorSection::default();
     let mesh = shrimply_project_service::live::snapshot();
@@ -195,7 +200,6 @@ fn section(
         source = source.subtitle(format!("{width} × {height} px"));
     }
     section.add(source);
-    section.add(record_button_control(address, state, has_file));
 
     let telemetry = live_state::telemetry(item_id);
     if let Some(descriptor) = descriptor {
@@ -203,35 +207,30 @@ fn section(
             if descriptor.is_linked_auto(&feature.id) {
                 continue;
             }
-            if let Some(control) =
-                feature_control(live, media, feature, telemetry.get(&feature.id), runtime)
-            {
+            if let Some(control) = feature_control(
+                live,
+                media,
+                feature,
+                telemetry.get(&feature.id),
+                None,
+                runtime,
+            ) {
                 section.add(control);
             }
         }
     }
-    if has_file && !live.recorded_telemetry.is_empty() {
-        for (id, samples) in &live.recorded_telemetry {
-            let index = samples.partition_point(|(time, _)| *time <= recorded_time);
-            let Some((_, value)) = samples.get(index.saturating_sub(1)) else {
-                continue;
-            };
-            let label = descriptor
-                .and_then(|device| device.feature(id))
-                .map_or(id.as_str(), |feature| feature.label.as_str());
-            let text = match value {
-                DeviceFeatureValue::Bool(flag) => flag.to_string(),
-                DeviceFeatureValue::Int(number) => number.to_string(),
-                DeviceFeatureValue::Float(number) => format!("{number:.2}"),
-                DeviceFeatureValue::Choice(choice) => choice.clone(),
-                DeviceFeatureValue::Trigger => continue,
-            };
-            section.add(
-                InspectorControl::new(ControlKind::ReadOnly, format!("/live/recorded/{id}"), label)
-                    .value(text)
-                    .subtitle("Recorded")
-                    .read_only(),
-            );
+    if has_file {
+        for recorded in live.recorded_controls.values() {
+            if let Some(control) = feature_control(
+                live,
+                media,
+                &recorded.feature,
+                None,
+                Some(&recorded.curve),
+                runtime,
+            ) {
+                section.add(control.subtitle("Recorded"));
+            }
         }
     }
     if media == LiveMediaKind::Audio && !has_file {
@@ -240,11 +239,16 @@ fn section(
                 .value(live_state::is_mic_monitored(item_id).to_string()),
         );
     }
-    section
+    VideoCard::new("live-input", "Live Input", section).actions(recording_actions(
+        address,
+        live,
+        has_file,
+        descriptor.is_some(),
+    ))
 }
 
 fn source_change_allowed(item_id: uuid::Uuid, selected_source_available: bool) -> bool {
-    live_state::recording_path(item_id).is_none() || !selected_source_available
+    live_state::recording(item_id).is_none() || !selected_source_available
 }
 
 fn feature_control(
@@ -252,13 +256,14 @@ fn feature_control(
     media: LiveMediaKind,
     feature: &DeviceFeatureDescriptor,
     telemetry: Option<&DeviceFeatureValue>,
+    recorded: Option<&LiveAutomation>,
     runtime: InspectorRuntime,
 ) -> Option<InspectorControl> {
     if !feature.is_adjustable() {
         return None;
     }
     let time = runtime.keyframe_playhead.unwrap_or(Time::ZERO);
-    let curve = live.source.manual_curve(&feature.id);
+    let curve = recorded.or_else(|| live.source.manual_curve(&feature.id));
     let value = curve
         .and_then(|curve| curve.value_at(&feature.kind, time))
         .or_else(|| live.source.settings.get(&feature.id).cloned())
@@ -271,7 +276,11 @@ fn feature_control(
             "source"
         };
         let id = feature.id.replace('~', "~0").replace('/', "~1");
-        format!("/{container}{AUTOMATION_SEGMENT}{id}")
+        if recorded.is_some() {
+            format!("/{container}/recorded_controls/{id}/curve")
+        } else {
+            format!("/{container}{AUTOMATION_SEGMENT}{id}")
+        }
     } else {
         format!("{SETTING_PREFIX}{}", feature.id)
     };
@@ -352,7 +361,9 @@ fn feature_control(
                 };
                 control =
                     control.layered(path, timeline.map(LayeredState::from).unwrap_or_default());
-                control.automatic = Some(timeline.is_none());
+                if recorded.is_none() {
+                    control.automatic = Some(timeline.is_none());
+                }
                 if let Some(curve) = timeline {
                     control = control.timeline(
                         curve.id,
@@ -624,17 +635,39 @@ impl InspectorController {
         action: InspectorControlAction,
     ) -> Option<Result<(), String>> {
         match action {
-            InspectorControlAction::ToggleLiveRecord => {
+            InspectorControlAction::ToggleLiveRecord { manual } => {
                 let InspectorTarget::Item(address) = target else {
                     return Some(Err("recording requires a live clip".into()));
                 };
-                live_state::push_command(LiveCommand::ToggleRecord(address.clone()));
+                live_state::push_command(LiveCommand::ToggleRecord {
+                    address: address.clone(),
+                    manual,
+                });
                 Some(Ok(()))
             }
+            InspectorControlAction::ResetLiveInput => Some((|| {
+                let InspectorTarget::Item(address) = target else {
+                    return Err("Live settings require an item target".into());
+                };
+                if live_state::recording(address.item_id()).is_some() {
+                    return Err("Stop recording before resetting the source".into());
+                }
+                let mut project = self.project.borrow_mut();
+                let (live, media) =
+                    live_item_mut(&mut project, address).ok_or("Live clip is unavailable")?;
+                live.source = shrimply_project_document::LiveInput::new(live.source.device.clone());
+                commit_edit(&project, "reset-live-input");
+                drop(project);
+                self.refresh_live_input(media);
+                Ok(())
+            })()),
             InspectorControlAction::ClearLiveRecording => {
                 let InspectorTarget::Item(address) = target else {
                     return Some(Err("clear recording requires an item".into()));
                 };
+                if live_state::recording(address.item_id()).is_some() {
+                    return Some(Err("Stop recording before deleting its media".into()));
+                }
                 let mut project = self.project.borrow_mut();
                 let (video, audio) = match address {
                     ItemAddress::Video { .. } => {

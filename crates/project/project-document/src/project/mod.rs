@@ -1487,6 +1487,9 @@ fn ensure_unique_id(id: &mut Uuid, seen: &mut HashSet<Uuid>) {
 }
 
 fn ensure_video_property_ids(item: &mut VideoItem, seen: &mut HashSet<Uuid>) {
+    if let Some(live) = item.live_item_mut() {
+        live.ensure_recorded_control_ids(seen);
+    }
     ensure_transform_ids(&mut item.transform, seen);
     ensure_timeline_value_ids(&mut item.compositing.opacity, seen);
     ensure_timeline_value_ids(&mut item.compositing.blend_mode, seen);
@@ -1635,6 +1638,9 @@ pub fn ensure_alpha_mask_ids(mask: &mut VisualAlphaMask, seen: &mut HashSet<Uuid
 }
 
 fn ensure_audio_property_ids(item: &mut AudioItem, seen: &mut HashSet<Uuid>) {
+    if let Some(live) = item.live_item_mut() {
+        live.ensure_recorded_control_ids(seen);
+    }
     item.gain.ensure_ids(seen);
     if let AudioSource::Generator(generator) = &mut item.source {
         generator.ensure_ids(seen);

@@ -349,7 +349,9 @@ impl LiveHub {
             .get(&(project, clip.source_host_id.clone()))
             .filter(|(_, seen)| seen.elapsed() <= NODE_TTL)
             .ok_or_else(|| Status::failed_precondition("the source device is offline"))?;
-        if !source.supports_recording_finalization {
+        if !source.supports_recording_finalization
+            || (state.manual && !source.supports_manual_recording)
+        {
             return Err(Status::failed_precondition(
                 "the source device needs a Shrimply build with clip recording support",
             ));
@@ -363,6 +365,7 @@ impl LiveHub {
                 && prior.clip == state.clip
                 && prior.start_frame == state.start_frame
                 && prior.end_frame == state.end_frame
+                && prior.manual == state.manual
             {
                 return Ok(prior.clone());
             }

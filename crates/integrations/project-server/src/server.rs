@@ -245,6 +245,14 @@ impl ProjectRpc {
         self.store(move |store| store.exists(project)).await
     }
 
+    async fn start_recording(&self, request: rpc::ProjectValue, manual: bool) -> Reply<rpc::Value> {
+        let project = uuid(&request.project)?;
+        let mut recording: LiveRecordingSessionState = decode_value(&request.msgpack)?;
+        recording.manual = manual;
+        self.project_exists(project).await?;
+        value_reply(&self.0.live.start_recording(project, recording)?)
+    }
+
     async fn live_id(&self, id: rpc::LiveId) -> Result<(Uuid, Uuid), Status> {
         let project = uuid(&id.project)?;
         let item = uuid(&id.item)?;
@@ -457,11 +465,14 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     }
 
     async fn start_clip_recording(&self, request: Request<rpc::ProjectValue>) -> Reply<rpc::Value> {
-        let request = request.into_inner();
-        let project = uuid(&request.project)?;
-        let recording: LiveRecordingSessionState = decode_value(&request.msgpack)?;
-        self.project_exists(project).await?;
-        value_reply(&self.0.live.start_recording(project, recording)?)
+        self.start_recording(request.into_inner(), false).await
+    }
+
+    async fn start_manual_clip_recording(
+        &self,
+        request: Request<rpc::ProjectValue>,
+    ) -> Reply<rpc::Value> {
+        self.start_recording(request.into_inner(), true).await
     }
 
     async fn stop_clip_recording(&self, request: Request<rpc::RecordingId>) -> Reply<rpc::Empty> {

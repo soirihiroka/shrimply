@@ -66,6 +66,7 @@ pub enum VideoCardScope {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VideoCardAction {
     ReloadAsset { asset: String, kind: ReloadKind },
+    Live(InspectorControlAction),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -754,8 +755,9 @@ impl InspectorController {
             InspectorControlAction::ToggleCameraAnalysis => {
                 return Err("camera analysis requires the configured compute server".to_string());
             }
-            InspectorControlAction::ToggleLiveRecord
+            InspectorControlAction::ToggleLiveRecord { .. }
             | InspectorControlAction::ClearLiveRecording
+            | InspectorControlAction::ResetLiveInput
             | InspectorControlAction::PickLiveScreen => {
                 self.activate_live_action(target, action)
                     .expect("live action must be handled")?;

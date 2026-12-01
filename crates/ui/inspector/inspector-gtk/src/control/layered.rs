@@ -155,7 +155,11 @@ pub(crate) fn wrap(
     let editor = if let Some(automatic) = control.automatic {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let auto = gtk::ToggleButton::new();
-        auto.set_icon_name("view-refresh-symbolic");
+        auto.set_icon_name(if automatic {
+            "padlock2-open-symbolic"
+        } else {
+            "padlock2-symbolic"
+        });
         auto.set_tooltip_text(Some(tr!("Auto").as_ref()));
         auto.update_property(&[gtk::accessible::Property::Label(tr!("Auto").as_ref())]);
         auto.set_active(automatic);

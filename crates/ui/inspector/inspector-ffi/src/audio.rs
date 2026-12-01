@@ -38,13 +38,10 @@ pub(super) fn categories(
         icon: CategoryIcon::Audio,
         items: vec![output],
     }];
-    if let Some(live_section) =
-        shrimply_inspector_core::live::audio_section(address, &audio, runtime)
-    {
-        categories[0].items.insert(
-            0,
-            InspectorItem::new("live-input", "Live Input", live_section).boxed(),
-        );
+    if let Some(card) = shrimply_inspector_core::live::audio_card(address, &audio, runtime) {
+        categories[0]
+            .items
+            .insert(0, super::video::inspector_item(card).boxed());
     }
     if let AudioSource::Generator(generator) = &audio.source {
         categories[0]

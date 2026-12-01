@@ -12,10 +12,11 @@ use shrimply_audio_engine::recording::{
     FinishedRecording as FinishedAudioRecording, LiveMicConfig, LiveMicSession,
     clear_live_audio_peak, live_audio_peak_db, set_live_audio_peak_db,
 };
-use shrimply_editor_state::live_state::{self, LiveCommand};
+use shrimply_editor_state::live_state::{self, ActiveRecording, LiveCommand};
 use shrimply_editor_state::player_state::{self, ProjectChange, SharedPlayerState};
 use shrimply_math_core::{
-    Fraction, Time, frame_index, live_recording_progress, warped_recording_rate,
+    Fraction, Time, frame_index, live_recording_progress, time_from_signed_frame,
+    warped_recording_rate,
 };
 use shrimply_project_document::project::{
     ItemAddress, ItemKind, ItemRef, LiveAutomation, LiveClip, LiveClipPlacement, LiveDeviceRef,
@@ -150,11 +151,12 @@ struct RecordingPass {
     speed: Fraction,
     playhead: Time,
     shared_id: Option<Uuid>,
+    manual: bool,
     phase: RecordingPhase,
 }
 
 impl RecordingPass {
-    fn new(clip: LiveClipPlacement<'_>, shared_id: Option<Uuid>) -> Self {
+    fn new(clip: LiveClipPlacement<'_>, shared_id: Option<Uuid>, manual: bool) -> Self {
         let skipped = clip
             .visible_start
             .saturating_sub(clip.start)
@@ -166,6 +168,7 @@ impl RecordingPass {
             speed: clip.speed,
             playhead: clip.visible_start,
             shared_id,
+            manual,
             phase: RecordingPhase::Waiting(Instant::now()),
         }
     }
@@ -352,9 +355,9 @@ impl LiveRecordingCoordinator {
 
         for command in live_state::drain_commands() {
             match command {
-                LiveCommand::ToggleRecord(address) => {
+                LiveCommand::ToggleRecord { address, manual } => {
                     if let Err(error) =
-                        self.toggle_recording(&project_cell.borrow(), &mesh, &address)
+                        self.toggle_recording(&project_cell.borrow(), &mesh, &address, manual)
                     {
                         live_state::finish_with_error(error);
                     }
@@ -382,6 +385,28 @@ impl LiveRecordingCoordinator {
         // Apply terminal events before deciding whether a capture needs to be replaced.
         self.poll_video_events();
 
+        let selected: HashSet<ItemAddress> =
+            selection_state::selected_item_addresses(selection_state, &project_cell.borrow())
+                .into_iter()
+                .collect();
+        if !selected.is_empty() {
+            let mut project = project_cell.borrow_mut();
+            let migrated = selected.iter().fold(false, |migrated, address| {
+                project.migrate_recorded_controls(address) || migrated
+            });
+            if migrated {
+                commit_edit(&project, "migrate-recorded-controls");
+                drop(project);
+                player_state::refresh_project(
+                    player_state,
+                    ProjectChange {
+                        inspector: true,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+
         // Synchronize active live preview sessions (local capture + remote SFU streams).
         {
             let project = project_cell.borrow();
@@ -394,18 +419,30 @@ impl LiveRecordingCoordinator {
             {
                 self.microphone_permission = MicrophonePermission::Requested;
             }
-            self.sync_live_sessions(&project, selection_state, player_state, &mesh);
+            self.sync_live_sessions(&project, &selected, player_state, &mesh);
         }
         let mut active: HashMap<_, _> = mesh
             .live_recordings
             .iter()
-            .map(|recording| (recording.clip.item_id, recording.clip.sequence_path.clone()))
+            .map(|recording| {
+                (
+                    recording.clip.item_id,
+                    ActiveRecording {
+                        sequence_path: recording.clip.sequence_path.clone(),
+                        manual: recording.manual,
+                    },
+                )
+            })
             .collect();
-        active.extend(
-            self.recordings
-                .iter()
-                .map(|(&id, pass)| (id, pass.address.sequence_path().to_vec())),
-        );
+        active.extend(self.recordings.iter().map(|(&id, pass)| {
+            (
+                id,
+                ActiveRecording {
+                    sequence_path: pass.address.sequence_path().to_vec(),
+                    manual: pass.manual,
+                },
+            )
+        }));
         live_preview::set_recording_items(self.preview_owner, active.keys().copied().collect());
         if live_state::set_recordings(active) {
             player_state::refresh_project(
@@ -495,7 +532,7 @@ impl LiveRecordingCoordinator {
     fn sync_live_sessions(
         &mut self,
         project: &Project,
-        selection_state: &SharedSelectionState,
+        selected: &HashSet<ItemAddress>,
         player_state: &SharedPlayerState,
         mesh: &shrimply_project_service::live::MeshSnapshot,
     ) {
@@ -503,11 +540,6 @@ impl LiveRecordingCoordinator {
         let current_time = player.position;
         self.capture_retry
             .retain(|_, failed_at| failed_at.elapsed() < REMOTE_STREAM_RETRY_DELAY);
-        let selected: HashSet<ItemAddress> =
-            selection_state::selected_item_addresses(selection_state, project)
-                .into_iter()
-                .collect();
-
         let mut desired_local_videos = HashSet::new();
         let mut desired_video_publishers = HashSet::new();
         let mut desired_remote_streams = HashMap::new();
@@ -526,16 +558,18 @@ impl LiveRecordingCoordinator {
                 recording.clip.item_id == item_id
                     && recording.clip.sequence_path == clip.address.sequence_path()
             });
+            if !(recording_target || peer_recording || clip.needs_recording) {
+                continue;
+            }
+            let owner = mesh.playback_owner(item_id);
             if !(recording_target || peer_recording)
-                && clip.has_recording
-                && !project
-                    .video_item(&clip.address)
-                    .and_then(|item| item.live_state())
-                    .is_some_and(|state| state.needs_recording())
+                && owner
+                    .is_some_and(|owner| owner.clip.sequence_path != clip.address.sequence_path())
             {
                 continue;
             }
-            let visible = selected.contains(&clip.address)
+            let visible = owner.is_some()
+                || selected.contains(&clip.address)
                 || (clip.visible_start <= current_time && current_time < clip.visible_end);
             let media = if clip.address.kind() == ItemKind::Video {
                 LiveMediaKind::Video
@@ -572,7 +606,14 @@ impl LiveRecordingCoordinator {
                 {
                     continue;
                 }
-                let playhead = local_pass.map_or(current_time, |pass| pass.playhead);
+                let playhead = local_pass
+                    .map(|pass| pass.playhead)
+                    .or_else(|| {
+                        let owner =
+                            owner.filter(|owner| owner.participant != mesh.local_participant)?;
+                        time_from_signed_frame(owner.clip.frame, project.fps)
+                    })
+                    .unwrap_or(current_time);
                 let time = project
                     .keyframe_time(&clip.address, playhead)
                     .unwrap_or(Time::ZERO);
@@ -591,16 +632,13 @@ impl LiveRecordingCoordinator {
                     let evaluation =
                         evaluation.get_or_insert_with(|| match project.item(&clip.address) {
                             Some(ItemRef::Video(item)) => {
-                                let position = project
-                                    .timeline_time_to_sequence(&clip.address.track(), playhead)
-                                    .unwrap_or(playhead);
                                 let audio = self.expression_audio.sample(
                                     project,
                                     playhead,
                                     player.revision,
                                 );
-                                VisualEvaluation::for_item_at_local_time_with_audio(
-                                    project, item, position, time, &audio,
+                                VisualEvaluation::for_item_local_time_with_audio(
+                                    project, item, time, &audio,
                                 )
                             }
                             Some(ItemRef::Audio(item)) => {
@@ -1150,10 +1188,11 @@ impl LiveRecordingCoordinator {
         project: &Project,
         mesh: &shrimply_project_service::live::MeshSnapshot,
         address: &ItemAddress,
+        manual: bool,
     ) -> Result<(), String> {
         let item_id = address.item_id();
         if let Some(pass) = self.recordings.get_mut(&item_id) {
-            if &pass.address == address {
+            if &pass.address == address && pass.manual == manual {
                 pass.stop();
             }
             return Ok(());
@@ -1163,7 +1202,8 @@ impl LiveRecordingCoordinator {
             .iter()
             .find(|recording| recording.clip.item_id == item_id)
         {
-            if recording.clip.sequence_path == address.sequence_path() {
+            if recording.clip.sequence_path == address.sequence_path() && recording.manual == manual
+            {
                 shrimply_project_service::live::queue_recording_request(
                     LiveRecordingRequest::Stop(recording.recording_id),
                 );
@@ -1202,6 +1242,7 @@ impl LiveRecordingCoordinator {
                     recording_id: Uuid::new_v4(),
                     start_frame,
                     end_frame,
+                    manual,
                     stopping: false,
                     clip: LiveRecordingClip {
                         item_id,
@@ -1212,7 +1253,7 @@ impl LiveRecordingCoordinator {
                 },
             ));
         } else {
-            self.start_recording(clip, None)?;
+            self.start_recording(clip, None, manual)?;
         }
         Ok(())
     }
@@ -1240,7 +1281,9 @@ impl LiveRecordingCoordinator {
                         == (recording.start_frame, recording.end_frame)
             })
             .ok_or_else(|| "The recording clip changed before capture started".into())
-            .and_then(|clip| self.start_recording(clip, Some(recording.recording_id)));
+            .and_then(|clip| {
+                self.start_recording(clip, Some(recording.recording_id), recording.manual)
+            });
         if let Err(error) = result {
             live_state::finish_with_error(error);
             finish_shared_recording(recording.recording_id);
@@ -1251,6 +1294,7 @@ impl LiveRecordingCoordinator {
         &mut self,
         clip: LiveClipPlacement<'_>,
         id: Option<Uuid>,
+        manual: bool,
     ) -> Result<(), String> {
         #[cfg(target_os = "android")]
         {
@@ -1270,7 +1314,7 @@ impl LiveRecordingCoordinator {
             }
         }
         self.recordings
-            .insert(clip.address.item_id(), RecordingPass::new(clip, id));
+            .insert(clip.address.item_id(), RecordingPass::new(clip, id, manual));
         Ok(())
     }
 
@@ -1328,19 +1372,21 @@ impl LiveRecordingCoordinator {
                     pass.playhead = pass
                         .range
                         .start
-                        .saturating_add(elapsed.scaled(warped_recording_rate(&[pass.speed])))
-                        .min(pass.range.end);
-                    live_state::set_recording_progress(
-                        id,
-                        live_recording_progress(
-                            elapsed,
-                            pass.range.end.saturating_sub(pass.range.start),
-                            pass.speed,
-                            fps,
-                        ),
-                    );
-                    if pass.playhead >= pass.range.end {
-                        pass.stop();
+                        .saturating_add(elapsed.scaled(warped_recording_rate(&[pass.speed])));
+                    if !pass.manual {
+                        pass.playhead = pass.playhead.min(pass.range.end);
+                        live_state::set_recording_progress(
+                            id,
+                            live_recording_progress(
+                                elapsed,
+                                pass.range.end.saturating_sub(pass.range.start),
+                                pass.speed,
+                                fps,
+                            ),
+                        );
+                        if pass.playhead >= pass.range.end {
+                            pass.stop();
+                        }
                     }
                 }
                 _ => (),
@@ -1374,8 +1420,26 @@ impl LiveRecordingCoordinator {
         let mut audio = false;
         {
             let mut project = project_cell.borrow_mut();
+            let mesh = shrimply_project_service::live::snapshot();
             for id in finished {
                 let completed = self.recordings.remove(&id).expect("finished recording");
+                let device = match project.item(&completed.address) {
+                    Some(ItemRef::Video(item)) => {
+                        item.live_item().map(|live| (LiveMediaKind::Video, live))
+                    }
+                    Some(ItemRef::Audio(item)) => {
+                        item.live_item().map(|live| (LiveMediaKind::Audio, live))
+                    }
+                    _ => None,
+                }
+                .and_then(|(media, live)| {
+                    mesh.device(
+                        media,
+                        live.source.device.host_id.as_deref(),
+                        live.source.device.device_id.as_deref(),
+                    )
+                });
+                let features = device.map_or(&[][..], |device| device.features.as_slice());
                 let applied = match completed.phase {
                     RecordingPhase::Finished(Ok(Some(RecordedMedia::Video(mut media)))) => {
                         project.video_item_mut(&completed.address).map(|item| {
@@ -1389,7 +1453,10 @@ impl LiveRecordingCoordinator {
                                     TimelineValue::new_const(media.rotation_degrees as f32);
                             }
                             item.time_offset = completed.source_offset;
-                            item.mark_live_recorded(std::mem::take(&mut media.recorded_telemetry));
+                            item.mark_live_recorded(
+                                std::mem::take(&mut media.recorded_telemetry),
+                                features,
+                            );
                             media.keep();
                             video = true;
                         })
@@ -1399,7 +1466,7 @@ impl LiveRecordingCoordinator {
                             item.file = Asset::from(media.path.as_path());
                             item.source_duration = media.duration;
                             item.time_offset = completed.source_offset;
-                            item.mark_live_recorded(media.recorded_telemetry);
+                            item.mark_live_recorded(media.recorded_telemetry, features);
                             audio = true;
                         })
                     }

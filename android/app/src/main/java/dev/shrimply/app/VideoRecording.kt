@@ -14,13 +14,13 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Size
 import android.view.Surface
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.LocalActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
@@ -169,12 +169,14 @@ internal fun VideoRecordingAction(timeline: TimelineSession, onError: (String) -
         }
     }
     val id = recording?.optString("id")
-    val view = LocalView.current
-    val keepAwake = id != null || event.optJSONObject("playback")?.optBoolean("local_recording") == true
-    DisposableEffect(view, keepAwake) {
-        val previous = view.keepScreenOn
-        if (keepAwake) view.keepScreenOn = true
-        onDispose { if (keepAwake) view.keepScreenOn = previous }
+    val window = activity.window
+    val keepAwake = camera != null || id != null ||
+        event.optJSONObject("playback")?.optBoolean("local_recording") == true
+    DisposableEffect(window, keepAwake) {
+        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        val added = keepAwake && (window.attributes.flags and flag) == 0
+        if (added) window.addFlags(flag)
+        onDispose { if (added) window.clearFlags(flag) }
     }
     DisposableEffect(timeline.identity, id) {
         if (id != null) ScreenRecordingService.observe(timeline.identity, id, receive)

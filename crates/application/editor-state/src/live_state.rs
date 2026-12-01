@@ -6,14 +6,20 @@ use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LiveCommand {
-    ToggleRecord(ItemAddress),
+    ToggleRecord { address: ItemAddress, manual: bool },
     PickScreen(Uuid),
     VideoSourceChanged(Uuid),
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActiveRecording {
+    pub sequence_path: Vec<Uuid>,
+    pub manual: bool,
+}
+
 #[derive(Default)]
 struct LiveRuntimeState {
-    recordings: HashMap<Uuid, Vec<Uuid>>,
+    recordings: HashMap<Uuid, ActiveRecording>,
     progress: HashMap<Uuid, f64>,
     telemetry: HashMap<Uuid, LiveTelemetryMap>,
     monitored_mics: HashSet<Uuid>,
@@ -33,14 +39,14 @@ pub fn is_recording() -> bool {
         .is_ok_and(|guard| !guard.recordings.is_empty())
 }
 
-pub fn recording_path(item_id: Uuid) -> Option<Vec<Uuid>> {
+pub fn recording(item_id: Uuid) -> Option<ActiveRecording> {
     state()
         .lock()
         .ok()
         .and_then(|guard| guard.recordings.get(&item_id).cloned())
 }
 
-pub fn set_recordings(recordings: HashMap<Uuid, Vec<Uuid>>) -> bool {
+pub fn set_recordings(recordings: HashMap<Uuid, ActiveRecording>) -> bool {
     let Ok(mut guard) = state().lock() else {
         return false;
     };

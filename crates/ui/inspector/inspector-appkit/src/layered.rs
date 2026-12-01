@@ -74,7 +74,11 @@ pub(super) fn view(
         let edited = control.clone();
         let editing = context.clone();
         let auto = ActionButton::symbol_toggle(
-            "view-refresh-symbolic",
+            if automatic {
+                "padlock2-open-symbolic"
+            } else {
+                "padlock2-symbolic"
+            },
             &shrimply_i18n::text("Auto"),
             automatic,
             move |requested| {

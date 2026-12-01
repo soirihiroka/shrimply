@@ -20,6 +20,7 @@ service ProjectService {
   rpc WatchLiveControl(LiveId) returns (stream Control);
   rpc PickScreen(LiveId) returns (Empty);
   rpc StartClipRecording(ProjectValue) returns (Value);
+  rpc StartManualClipRecording(ProjectValue) returns (Value);
   rpc StopClipRecording(RecordingId) returns (Empty);
   rpc PublishLive(stream LiveUpload) returns (Empty);
   rpc SubscribeLive(LiveId) returns (stream LiveFrame);

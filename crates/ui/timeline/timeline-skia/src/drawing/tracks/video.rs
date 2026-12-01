@@ -99,6 +99,11 @@ pub fn draw(
                         view,
                         selected,
                     );
+                    draw_live_playback_lock(
+                        painter,
+                        item,
+                        rect(item_x, y, item_width, TRACK_HEIGHT),
+                    );
                     if item.is_live()
                         && let Some(progress) =
                             shrimply_editor_state::live_state::recording_progress(item.id)

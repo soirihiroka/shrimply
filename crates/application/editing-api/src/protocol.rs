@@ -143,6 +143,8 @@ pub struct Presence {
     pub scope: ScopeRef,
     pub clips: Vec<ClipAddress>,
     pub tracks: Vec<TrackAddress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub playing_live: Vec<shrimply_project_protocol::LivePlaybackClaim>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -178,6 +180,8 @@ pub struct SessionMesh {
     pub streams: Vec<shrimply_project_protocol::LiveSessionSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recordings: Vec<shrimply_project_protocol::LiveRecordingSessionState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_playback: Vec<shrimply_project_protocol::LivePlaybackOwner>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

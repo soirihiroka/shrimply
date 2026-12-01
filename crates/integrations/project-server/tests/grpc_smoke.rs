@@ -154,10 +154,71 @@ async fn exercise() {
     let version: ServerVersion = seen.server_version.unwrap();
     assert_eq!(version.protocol, 4);
 
+    let clip = Uuid::new_v4();
+    let other_clip = Uuid::new_v4();
+    let playing = |peer: &Value, is_playing, clips: &[Uuid]| {
+        let mut peer = peer.clone();
+        peer["playing"] = json!(is_playing);
+        peer["playing_live"] = json!(
+            clips
+                .iter()
+                .map(|clip| json!({
+                    "item_id": clip, "sequence_path": [], "frame": 10,
+                }))
+                .collect::<Vec<_>>()
+        );
+        peer
+    };
+    let alice_playing = playing(&presence[0], true, &[clip]);
+    let bob_playing = playing(&presence[1], true, &[clip, other_clip]);
+    alice
+        .sync(authorized(&a, sync(0, &alice_playing)))
+        .await
+        .unwrap();
+    let seen = bob
+        .sync(authorized(&b, sync(0, &bob_playing)))
+        .await
+        .unwrap()
+        .into_inner();
+    let seen: SyncResponse<Value, Value> = decode(&seen.msgpack).unwrap();
+    let alice_id = serde_json::from_value::<Uuid>(presence[0]["id"].clone()).unwrap();
+    let bob_id = serde_json::from_value::<Uuid>(presence[1]["id"].clone()).unwrap();
+    assert!(
+        seen.live_playback
+            .iter()
+            .any(|owner| owner.clip.item_id == clip && owner.participant == alice_id)
+    );
+    assert!(
+        seen.live_playback
+            .iter()
+            .any(|owner| owner.clip.item_id == other_clip && owner.participant == bob_id)
+    );
+    let paused = playing(&presence[0], false, &[clip]);
+    let seen = alice
+        .sync(authorized(&a, sync(0, &paused)))
+        .await
+        .unwrap()
+        .into_inner();
+    let seen: SyncResponse<Value, Value> = decode(&seen.msgpack).unwrap();
+    assert!(
+        seen.live_playback
+            .iter()
+            .any(|owner| owner.clip.item_id == clip && owner.participant == bob_id)
+    );
+    let left = playing(&presence[1], true, &[]);
+    let seen = bob
+        .sync(authorized(&b, sync(0, &left)))
+        .await
+        .unwrap()
+        .into_inner();
+    let seen: SyncResponse<Value, Value> = decode(&seen.msgpack).unwrap();
+    assert!(seen.live_playback.is_empty());
+
     let source = MeshHostDevices {
         host_id: "bob".into(),
         host_name: "Bob".into(),
         supports_recording_finalization: true,
+        supports_manual_recording: true,
         devices: Vec::new(),
     };
     bob.register_node(authorized(
@@ -173,6 +234,7 @@ async fn exercise() {
         recording_id: Uuid::new_v4(),
         start_frame: 9,
         end_frame: 31,
+        manual: false,
         stopping: false,
         clip: LiveRecordingClip {
             item_id: Uuid::new_v4(),
@@ -183,19 +245,22 @@ async fn exercise() {
     };
     let mut other = recording.clone();
     other.recording_id = Uuid::new_v4();
+    other.manual = true;
     other.clip.item_id = Uuid::new_v4();
     other.clip.source_device_id = Some("microphone".into());
-    for request in [&recording, &other] {
-        alice
-            .start_clip_recording(authorized(
-                &a,
-                rpc::ProjectValue {
-                    project: project.clone(),
-                    msgpack: encode(request).unwrap(),
-                },
-            ))
-            .await
-            .unwrap();
+    for state in [&recording, &other] {
+        let request = authorized(
+            &a,
+            rpc::ProjectValue {
+                project: project.clone(),
+                msgpack: encode(state).unwrap(),
+            },
+        );
+        if state.manual {
+            alice.start_manual_clip_recording(request).await.unwrap();
+        } else {
+            alice.start_clip_recording(request).await.unwrap();
+        }
     }
     let seen = bob
         .sync(authorized(&b, sync(0, &presence[1])))

@@ -1,8 +1,9 @@
 pub mod grpc;
 pub mod live;
 pub use live::{
-    LiveRecordingClip, LiveRecordingRequest, LiveRecordingSessionState, LiveSessionSummary,
-    LiveStreamKind, MAX_LIVE_FRAME_BYTES, MeshHostDevices,
+    LivePlaybackClaim, LivePlaybackOwner, LiveRecordingClip, LiveRecordingRequest,
+    LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind, MAX_LIVE_FRAME_BYTES,
+    MeshHostDevices,
 };
 
 use std::{
@@ -104,6 +105,8 @@ pub struct SyncResponse<T, P> {
     pub active_live_sessions: Vec<LiveSessionSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub live_recordings: Vec<LiveRecordingSessionState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_playback: Vec<LivePlaybackOwner>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

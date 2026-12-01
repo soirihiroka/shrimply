@@ -1,5 +1,5 @@
 //! Client-side mesh device registry and active shared live-session state.
-use shrimply_project_protocol::LiveRecordingRequest;
+use shrimply_project_protocol::{LivePlaybackOwner, LiveRecordingRequest};
 
 use std::{
     fs,
@@ -24,10 +24,18 @@ pub struct MeshSnapshot {
     pub device_revision: u64,
     pub active_sessions: Vec<LiveSessionSummary>,
     pub live_recordings: Vec<LiveRecordingSessionState>,
+    pub local_participant: Uuid,
+    pub live_playback: Vec<LivePlaybackOwner>,
     recording_requests: Vec<LiveRecordingRequest>,
 }
 
 impl MeshSnapshot {
+    pub fn playback_owner(&self, item_id: Uuid) -> Option<&LivePlaybackOwner> {
+        self.live_playback
+            .iter()
+            .find(|owner| owner.clip.item_id == item_id)
+    }
+
     pub fn devices(
         &self,
         media: LiveMediaKind,
@@ -160,6 +168,12 @@ pub fn snapshot() -> MeshSnapshot {
     state().lock().expect("mesh state poisoned").clone()
 }
 
+pub fn playback_owned_remotely(item_id: Uuid) -> bool {
+    let mesh = state().lock().expect("mesh state poisoned");
+    mesh.playback_owner(item_id)
+        .is_some_and(|owner| owner.participant != mesh.local_participant)
+}
+
 pub fn set_connection(project_id: Uuid, client: ProjectClient) {
     let mut guard = state().lock().expect("mesh state poisoned");
     guard.project_id = Some(project_id);
@@ -189,11 +203,14 @@ pub fn take_recording_requests(can_start: bool) -> Vec<LiveRecordingRequest> {
 
 pub fn update_sync(
     connected: bool,
+    local_participant: Uuid,
     hosts: Vec<MeshHostDevices>,
     active_sessions: Vec<LiveSessionSummary>,
     live_recordings: Vec<LiveRecordingSessionState>,
+    live_playback: Vec<LivePlaybackOwner>,
 ) {
     let mut guard = state().lock().expect("mesh state poisoned");
+    guard.local_participant = local_participant;
     if guard.hosts.len() != hosts.len()
         || !guard.hosts.iter().zip(&hosts).all(|(a, b)| {
             a.host_id == b.host_id
@@ -210,10 +227,12 @@ pub fn update_sync(
         guard.hosts = hosts;
         guard.active_sessions = active_sessions;
         guard.live_recordings = live_recordings;
+        guard.live_playback = live_playback;
     } else {
         guard.hosts.clear();
         guard.active_sessions.clear();
         guard.live_recordings.clear();
+        guard.live_playback.clear();
     }
 }
 

@@ -3,10 +3,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use shrimply_math_core::{Fraction, Time};
 use shrimply_project_types::{
-    DeviceFeatureKind, DeviceFeatureValue, LiveDeviceDescriptor, LiveTelemetryMap,
-    RecordedFeatureTelemetry,
+    DeviceFeatureDescriptor, DeviceFeatureKind, DeviceFeatureValue, LiveDeviceDescriptor,
+    LiveTelemetryMap, RecordedFeatureTelemetry,
 };
-use shrimply_property_model::timeline_value::{TimelineBool, TimelineValue};
+use shrimply_property_model::timeline_value::{
+    Interpolation, TimelineBase, TimelineBool, TimelineCurveKeyframe, TimelineStepKeyframe,
+    TimelineValue,
+};
+use uuid::Uuid;
 
 use super::{
     AudioItem, AudioSource, CanvasSize, ItemAddress, ItemKind, ItemRef, Project, Transform,
@@ -153,7 +157,107 @@ pub struct LiveClip {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_settings_hash: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub recorded_telemetry: RecordedFeatureTelemetry,
+    recorded_telemetry: RecordedFeatureTelemetry,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recorded_controls: BTreeMap<String, RecordedControl>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RecordedControl {
+    pub feature: DeviceFeatureDescriptor,
+    pub curve: LiveAutomation,
+}
+
+impl RecordedControl {
+    fn from_samples(
+        id: &str,
+        samples: &[(Time, DeviceFeatureValue)],
+        feature: Option<&DeviceFeatureDescriptor>,
+        time: impl Fn(Time) -> Time,
+    ) -> Option<Self> {
+        let (_, initial) = samples.first()?;
+        let (curve, fallback) = if let DeviceFeatureValue::Bool(default) = initial {
+            let keys = samples
+                .iter()
+                .filter_map(|(sample_time, value)| {
+                    Some(TimelineStepKeyframe {
+                        id: Uuid::new_v4(),
+                        time: time(*sample_time),
+                        value: TimelineBool::from(value.as_bool()?),
+                    })
+                })
+                .collect();
+            (
+                LiveAutomation::Boolean(TimelineValue::new(TimelineBase::Keyframes(keys))),
+                DeviceFeatureKind::Bool { default: *default },
+            )
+        } else {
+            let default = initial.as_f32().filter(|value| value.is_finite())?;
+            let keys = samples
+                .iter()
+                .filter_map(|(sample_time, value)| {
+                    let value = value.as_f32().filter(|value| value.is_finite())?;
+                    Some(TimelineCurveKeyframe {
+                        id: Uuid::new_v4(),
+                        time: time(*sample_time),
+                        value,
+                        interpolation_to_next: Interpolation::Jump,
+                    })
+                })
+                .collect();
+            let kind = if let DeviceFeatureValue::Int(default) = initial {
+                DeviceFeatureKind::Int {
+                    min: i64::MIN,
+                    max: i64::MAX,
+                    step: 1,
+                    default: *default,
+                    unit: None,
+                }
+            } else {
+                DeviceFeatureKind::Float {
+                    min: f64::from(f32::MIN),
+                    max: f64::from(f32::MAX),
+                    step: 0.01,
+                    default: f64::from(default),
+                    unit: None,
+                }
+            };
+            (
+                LiveAutomation::Number(TimelineValue::new(TimelineBase::Keyframes(keys))),
+                kind,
+            )
+        };
+        let mut feature = feature.cloned().unwrap_or_else(|| DeviceFeatureDescriptor {
+            id: id.into(),
+            label: id
+                .split('_')
+                .filter(|word| !word.is_empty())
+                .map(|word| {
+                    let mut chars = word.chars();
+                    chars
+                        .next()
+                        .into_iter()
+                        .flat_map(char::to_uppercase)
+                        .chain(chars)
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            kind: fallback.clone(),
+            current: None,
+            keyframeable: true,
+            auto_feature_id: None,
+            read_only: false,
+        });
+        feature.keyframeable = true;
+        feature.read_only = false;
+        feature.current = None;
+        feature.auto_feature_id = None;
+        if !feature.supports_automation() || !feature.is_adjustable() {
+            feature.kind = fallback;
+        }
+        Some(Self { feature, curve })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -199,6 +303,7 @@ impl LiveClip {
     fn clear_recording(&mut self) {
         self.recorded_settings_hash = None;
         self.recorded_telemetry.clear();
+        self.recorded_controls.clear();
     }
 
     fn mark_recorded(
@@ -209,6 +314,52 @@ impl LiveClip {
     ) {
         self.recorded_settings_hash = Some(self.settings_hash(speed, duration));
         self.recorded_telemetry = telemetry;
+        self.recorded_controls.clear();
+    }
+
+    fn convert_recorded_controls(
+        &mut self,
+        speed: Fraction,
+        source_offset: Time,
+        animation_offset: Time,
+        features: &[DeviceFeatureDescriptor],
+    ) -> bool {
+        if super::playback_speed_is_zero(speed) || super::playback_speed_is_negative(speed) {
+            return false;
+        }
+        let before = self.recorded_telemetry.len();
+        self.recorded_telemetry.retain(|id, samples| {
+            let control = RecordedControl::from_samples(
+                id,
+                samples,
+                features.iter().find(|feature| feature.id == *id),
+                |time| {
+                    animation_offset.saturating_add(super::unscaled_time_delta(
+                        time.signed_sub(source_offset),
+                        speed,
+                    ))
+                },
+            );
+            if let Some(control) = control {
+                self.recorded_controls.insert(id.clone(), control);
+                false
+            } else {
+                true
+            }
+        });
+        self.recorded_telemetry.len() != before
+    }
+
+    pub(super) fn ensure_recorded_control_ids(
+        &mut self,
+        seen: &mut std::collections::HashSet<Uuid>,
+    ) {
+        for control in self.recorded_controls.values_mut() {
+            match &mut control.curve {
+                LiveAutomation::Number(curve) => super::ensure_timeline_value_ids(curve, seen),
+                LiveAutomation::Boolean(curve) => super::ensure_timeline_value_ids(curve, seen),
+            }
+        }
     }
 }
 
@@ -274,12 +425,27 @@ impl VisualItem {
         had_file
     }
 
-    pub fn mark_live_recorded(&mut self, telemetry: RecordedFeatureTelemetry) {
+    pub fn mark_live_recorded(
+        &mut self,
+        telemetry: RecordedFeatureTelemetry,
+        features: &[DeviceFeatureDescriptor],
+    ) {
         let duration = self.end.saturating_sub(self.start);
         let speed = self.playback_speed;
         if let Some(live) = self.live_item_mut() {
             live.mark_recorded(speed, duration, telemetry);
         }
+        self.convert_recorded_controls(features);
+    }
+
+    fn convert_recorded_controls(&mut self, features: &[DeviceFeatureDescriptor]) -> bool {
+        let (speed, offset, animation) = (
+            self.playback_speed,
+            self.time_offset,
+            self.animation_time_offset,
+        );
+        self.live_item_mut()
+            .is_some_and(|live| live.convert_recorded_controls(speed, offset, animation, features))
     }
 }
 
@@ -335,19 +501,30 @@ impl AudioItem {
         had_file
     }
 
-    pub fn mark_live_recorded(&mut self, telemetry: RecordedFeatureTelemetry) {
+    pub fn mark_live_recorded(
+        &mut self,
+        telemetry: RecordedFeatureTelemetry,
+        features: &[DeviceFeatureDescriptor],
+    ) {
         let duration = self.end.saturating_sub(self.start);
         let speed = self.playback_speed;
         if let Some(live) = self.live_item_mut() {
             live.mark_recorded(speed, duration, telemetry);
         }
+        self.convert_recorded_controls(features);
+    }
+
+    fn convert_recorded_controls(&mut self, features: &[DeviceFeatureDescriptor]) -> bool {
+        let (speed, offset) = (self.playback_speed, self.time_offset);
+        self.live_item_mut()
+            .is_some_and(|live| live.convert_recorded_controls(speed, offset, Time::ZERO, features))
     }
 }
 
 pub struct LiveClipPlacement<'a> {
     pub address: ItemAddress,
     pub live: &'a LiveClip,
-    pub has_recording: bool,
+    pub needs_recording: bool,
     pub visible_start: Time,
     pub visible_end: Time,
     pub start: Time,
@@ -357,6 +534,18 @@ pub struct LiveClipPlacement<'a> {
 }
 
 impl Project {
+    pub fn migrate_recorded_controls(&mut self, address: &ItemAddress) -> bool {
+        match address {
+            ItemAddress::Video { .. } => self
+                .video_item_mut(address)
+                .is_some_and(|item| item.convert_recorded_controls(&[])),
+            ItemAddress::Audio { .. } => self
+                .audio_item_mut(address)
+                .is_some_and(|item| item.convert_recorded_controls(&[])),
+            _ => false,
+        }
+    }
+
     pub fn live_clip_placements(&self) -> Vec<LiveClipPlacement<'_>> {
         let mut clips = Vec::new();
         for kind in [ItemKind::Video, ItemKind::Audio] {
@@ -447,6 +636,9 @@ impl Project {
                             && let Some((visible_start, visible_end)) =
                                 self.projected_item_times(&address)
                         {
+                            let needs_recording = live
+                                .state(has_recording, speed, local_end.saturating_sub(local_start))
+                                .needs_recording();
                             let forward = mapped_end > mapped_start
                                 && speed > shrimply_math_core::FRACTION_ZERO;
                             let start = mapped_start.min(mapped_end);
@@ -457,7 +649,7 @@ impl Project {
                             clips.push(LiveClipPlacement {
                                 address,
                                 live,
-                                has_recording,
+                                needs_recording,
                                 visible_start,
                                 visible_end,
                                 start,

@@ -42,3 +42,16 @@ pub fn draw_item_icon(painter: &TimelinePainter, item_rect: Rect, icon: Icon, co
     );
     draw_icon(painter, icon_rect, icon, color);
 }
+
+pub fn draw_item_lock(painter: &TimelinePainter, bounds: Rect, color: Color) {
+    const SIZE: f32 = 10.0;
+    let x = bounds.min.x + 24.0;
+    if x + SIZE + 6.0 <= bounds.max.x {
+        draw_icon(
+            painter,
+            Rect::from_min_size(vec2(x, bounds.center().y - SIZE / 2.0), vec2(SIZE, SIZE)),
+            Icon("padlock2-symbolic"),
+            color,
+        );
+    }
+}

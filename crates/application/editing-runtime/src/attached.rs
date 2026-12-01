@@ -437,6 +437,8 @@ impl Editor {
                         self.next_inventory.set(Instant::now());
                         shrimply_project_service::live::update_sync(
                             false,
+                            self.presence_id,
+                            Vec::new(),
                             Vec::new(),
                             Vec::new(),
                             Vec::new(),
@@ -478,9 +480,11 @@ impl Editor {
                         Ok(()) if self.media.is_some() => {
                             shrimply_project_service::live::update_sync(
                                 connected,
+                                self.presence_id,
                                 mesh.hosts,
                                 mesh.streams,
                                 mesh.recordings,
+                                mesh.live_playback,
                             );
                         }
                         Ok(()) => {}
@@ -524,6 +528,7 @@ impl Editor {
                     host_id: mesh.local_host_id,
                     host_name: mesh.local_host_name,
                     supports_recording_finalization: true,
+                    supports_manual_recording: true,
                     devices: mesh.local_devices.to_vec(),
                 }
             });

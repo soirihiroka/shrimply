@@ -10,8 +10,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use shrimply_project_protocol::{
-    LEGACY_CHECKPOINT_FIELD, ProjectSummary, ProjectVersion, PublishRequest, SyncResponse,
-    valid_digest,
+    LEGACY_CHECKPOINT_FIELD, LivePlaybackClaim, LivePlaybackOwner, ProjectSummary, ProjectVersion,
+    PublishRequest, SyncResponse, valid_digest,
 };
 use uuid::Uuid;
 
@@ -23,6 +23,10 @@ const LEGACY_HEADER: &[u8] = b"SHRIMP\0\x01\x07\0\0\0";
 pub(super) struct Presence {
     id: Uuid,
     name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    playing_live: Vec<LivePlaybackClaim>,
+    #[serde(skip)]
+    playing_since: BTreeMap<Uuid, Instant>,
     #[serde(flatten)]
     state: serde_json::Map<String, Value>,
 }
@@ -73,18 +77,56 @@ impl Session {
         let mut joined = false;
         self.participants
             .retain(|_, (updated, _)| now.duration_since(*updated) < PRESENCE_TTL);
-        for presence in presence {
+        for mut presence in presence {
             if presence.name.trim().is_empty() || presence.name.len() > 128 {
                 return Err(Failure::BadRequest(
                     "presence name must be between 1 and 128 bytes".into(),
                 ));
             }
+            let id = presence.id;
+            if presence.state.get("playing").and_then(Value::as_bool) != Some(true) {
+                presence.playing_live.clear();
+            }
+            let previous = self.participants.get(&id).map(|(_, presence)| presence);
+            presence.playing_since = presence
+                .playing_live
+                .iter()
+                .map(|claim| {
+                    let started = previous
+                        .and_then(|previous| previous.playing_since.get(&claim.item_id))
+                        .copied()
+                        .unwrap_or(now);
+                    (claim.item_id, started)
+                })
+                .collect();
             joined |= self
                 .participants
                 .insert(presence.id, (now, presence))
                 .is_none();
         }
         Ok(joined)
+    }
+
+    fn live_playback(&self) -> Vec<LivePlaybackOwner> {
+        let mut owners = BTreeMap::new();
+        for (participant, (_, presence)) in &self.participants {
+            for claim in &presence.playing_live {
+                let started = presence.playing_since[&claim.item_id];
+                let owner = owners
+                    .entry(claim.item_id)
+                    .or_insert((started, *participant, claim));
+                if started < owner.0 {
+                    *owner = (started, *participant, claim);
+                }
+            }
+        }
+        owners
+            .into_values()
+            .map(|(_, participant, claim)| LivePlaybackOwner {
+                participant,
+                clip: claim.clone(),
+            })
+            .collect()
     }
 }
 
@@ -280,6 +322,7 @@ impl Store {
             mesh_devices: Vec::new(),
             active_live_sessions: Vec::new(),
             live_recordings: Vec::new(),
+            live_playback: session.live_playback(),
         };
         if joined {
             self.record_access(id)?;
