@@ -1,10 +1,10 @@
 //! Screen projection produces frames directly on FFmpeg's MediaCodec input window.
-use super::encoder_window;
 use crate::video::mux::Muxer;
 use ffmpeg::{Rational, codec::encoder::video::Encoder, format::Pixel};
 use ffmpeg_next as ffmpeg;
 use ndk::native_window::NativeWindow;
 use serde::Deserialize;
+use shrimply_visual_frame::android::encoder_surface;
 use std::path::PathBuf;
 
 #[derive(Deserialize)]
@@ -58,7 +58,7 @@ impl Recording {
         );
         encoder.set_max_b_frames(0);
         encoder.set_format(Pixel::MEDIACODEC);
-        let window = encoder_window(&mut encoder)?;
+        let window = encoder_surface(&mut encoder)?;
         let mut options = ffmpeg::Dictionary::new();
         options.set("ndk_codec", "1");
         options.set("ndk_async", "0");
