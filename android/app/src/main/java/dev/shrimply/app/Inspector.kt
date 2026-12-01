@@ -157,9 +157,20 @@ private fun InspectorItemHeader(item: JSONObject, enabled: Boolean, send: (JSONO
                 Icon(iconVector(reset.getString("icon")), reset.getString("label"), Modifier.size(16.dp))
             }
         }
-        if (item.getJSONArray("actions").length() > 0) AdaptiveMenuButton(enabled,
+        val actions = item.getJSONArray("actions").objects()
+        if (item.optBoolean("inline_actions")) {
+            actions.forEach { action ->
+                IconButton(
+                    onClick = { send(action.getJSONObject("command")) },
+                    enabled = enabled && action.getBoolean("enabled"),
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(iconVector(action.getString("icon")), action.getString("label"), Modifier.size(16.dp))
+                }
+            }
+        } else if (actions.isNotEmpty()) AdaptiveMenuButton(enabled,
             icon = { Icon(iconVector("view-more-symbolic"), item.getString("actions_label"), Modifier.size(16.dp)) }) { dismiss ->
-            item.getJSONArray("actions").objects().forEach { action ->
+            actions.forEach { action ->
                 DropdownMenuItem(text = { Text(action.getString("label")) }, enabled = enabled && action.getBoolean("enabled"),
                     leadingIcon = { Icon(iconVector(action.getString("icon")), null, Modifier.size(16.dp)) },
                     onClick = { dismiss(); send(action.getJSONObject("command")) })

@@ -3,7 +3,10 @@
 use crate::{InspectorDocument, InspectorItem, InspectorListItem};
 use serde_json::{Value, json};
 use shrimply_i18n::text;
-use shrimply_inspector_core::{ControlKind, InspectorControl, InspectorController};
+use shrimply_inspector_core::{
+    BasicInspectorAction, ControlKind, InspectorControl, InspectorController,
+    video::VideoCardAction,
+};
 
 mod resources;
 mod tags;
@@ -43,10 +46,13 @@ pub fn snapshot(document: &InspectorDocument) -> Value {
             let controls: Vec<_> = section.controls.iter().enumerate().filter(|(_, control)| control.visible)
                 .map(|(index, control)| presentation::control(control, &id, &control_key(control, index))).collect();
             let actions: Vec<_> = header.into_iter().flat_map(|header| &header.actions).enumerate().map(|(index, action)| {
-                json!({"label":text(action.tooltip),"icon":action.icon,"enabled":action.sensitive,"command":{"item":id,"action":"header_action","index":index}})
+                json!({"label":text(action.tooltip),"icon":action.icon,"enabled":action.sensitive,"command":{"item":id,"action":"header_action","index":index,"icon":action.icon}})
             }).collect();
+            let inline_actions = header.is_some_and(|header| header.actions.iter().any(|action| {
+                matches!(&action.activate, BasicInspectorAction::Video(VideoCardAction::Live(_)))
+            }));
             if controls.is_empty() && actions.is_empty() && header.is_none_or(|header| header.reset.is_none() && header.toggle.is_none() && header.button_toggle.is_none()) { return None; }
-            Some(json!({"id":id,"key":key,"card":header.is_some(),"title":text(title),"controls":controls,"actions":actions,"actions_label":text("Actions"),
+            Some(json!({"id":id,"key":key,"card":header.is_some(),"title":text(title),"controls":controls,"actions":actions,"actions_label":text("Actions"),"inline_actions":inline_actions,
                 "reset":header.filter(|header|header.reset.is_some()).map(|_|json!({"label":text("Reset"),"icon":"edit-undo-symbolic","command":{"item":id,"action":"reset"}})),
                 "toggle":header.and_then(|header| header.toggle.as_ref()).map(|toggle|json!({"selected":toggle.active,"label":text(toggle.tooltip),"command":{"item":id,"action":"toggle"}})),
                 "button_toggle":header.and_then(|header| header.button_toggle.as_ref()).map(|toggle|json!({"selected":toggle.active,"label":text(toggle.tooltip),"icon":toggle.icon,"command":{"item":id,"action":"button_toggle"}}))}))
@@ -277,7 +283,12 @@ fn apply_header(
             let action = header
                 .actions
                 .get(index)
-                .filter(|action| action.sensitive)
+                .filter(|action| {
+                    action.sensitive
+                        && request["icon"]
+                            .as_str()
+                            .is_none_or(|icon| icon == action.icon)
+                })
                 .ok_or("inspector action is unavailable")?;
             action.activate.clone()
         }

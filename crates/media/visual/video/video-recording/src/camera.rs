@@ -318,11 +318,9 @@ fn run_live_camera(
         Instant,
         RecordedFeatureTelemetry,
     )> = None;
-    let mut pending_record_fps: Option<Fraction> = None;
     let mut packet = ffmpeg::Packet::empty();
     let mut captured = frame::Video::empty();
     let mut converted = frame::Video::empty();
-    let mut announced_ready = false;
     let mut last_telemetry_poll = Instant::now()
         .checked_sub(TELEMETRY_POLL_INTERVAL)
         .unwrap_or_else(Instant::now);
@@ -337,49 +335,41 @@ fn run_live_camera(
                     }
                 }
                 LiveCameraCommand::StartRecording(fps) => {
-                    if active_writer.is_none() {
-                        if let Some(color) = capture_format {
-                            let (path, temp) = writer::recording_paths()?;
-                            match writer::VideoWriter::new(
-                                color,
-                                writer::valid_fps(fps),
-                                path,
-                                temp.clone(),
-                            ) {
-                                Ok(w) => {
-                                    let started = Instant::now();
-                                    let mut log = RecordedFeatureTelemetry::new();
-                                    if let Ok(snapshot) = read_camera_features(device_id) {
-                                        record_telemetry_snapshot(
-                                            &mut log,
-                                            Time::ZERO,
-                                            &snapshot,
-                                            true,
-                                        );
-                                        if snapshot != last_telemetry {
-                                            last_telemetry = snapshot.clone();
-                                            let _ =
-                                                events.send(LiveSessionEvent::Telemetry(snapshot));
-                                        }
-                                    }
-                                    active_writer = Some((w, temp, started, log));
-                                }
-                                Err(error) => {
-                                    remove_incomplete_recording(&temp);
-                                    let _ = events.send(LiveSessionEvent::Recorded(Err(error)));
+                    if active_writer.is_some() {
+                        continue;
+                    }
+                    let started = (|| {
+                        let format = capture_format
+                            .ok_or("No video frame is available from the selected camera")?;
+                        let stride = i32::try_from(converted.stride(0))
+                            .map_err(|_| "Camera frame is too wide")?;
+                        writer::VideoWriter::start_with_frame(
+                            format,
+                            fps,
+                            converted.data(0),
+                            stride,
+                        )
+                    })();
+                    match started {
+                        Ok((writer, temp)) => {
+                            let started = Instant::now();
+                            let mut log = RecordedFeatureTelemetry::new();
+                            if let Ok(snapshot) = read_camera_features(device_id) {
+                                record_telemetry_snapshot(&mut log, Time::ZERO, &snapshot, true);
+                                if snapshot != last_telemetry {
+                                    last_telemetry = snapshot.clone();
+                                    let _ = events.send(LiveSessionEvent::Telemetry(snapshot));
                                 }
                             }
-                        } else {
-                            pending_record_fps = Some(fps);
+                            active_writer = Some((writer, temp, started, log));
+                            let _ = events.send(LiveSessionEvent::RecordingStarted);
+                        }
+                        Err(error) => {
+                            let _ = events.send(LiveSessionEvent::Recorded(Err(error)));
                         }
                     }
                 }
                 LiveCameraCommand::StopRecording => {
-                    if pending_record_fps.take().is_some() {
-                        let _ = events.send(LiveSessionEvent::Recorded(Err(
-                            "Camera captured no frames".into(),
-                        )));
-                    }
                     if let Some((w, temp, started, mut log)) = active_writer.take() {
                         if let Ok(snapshot) = read_camera_features(device_id) {
                             record_telemetry_snapshot(
@@ -454,44 +444,6 @@ fn run_live_camera(
                 Some(scaler) => scaler,
                 entry @ None => {
                     let pixel = format::Pixel::BGRA;
-                    let color = writer::CaptureFormat {
-                        pixel,
-                        width,
-                        height,
-                        alpha: None,
-                    };
-                    capture_format = Some(color);
-                    if !announced_ready {
-                        announced_ready = true;
-                        let _ = events.send(LiveSessionEvent::Ready { width, height });
-                    }
-                    if let Some(fps) = pending_record_fps.take() {
-                        let (path, temp) = writer::recording_paths()?;
-                        match writer::VideoWriter::new(
-                            color,
-                            writer::valid_fps(fps),
-                            path,
-                            temp.clone(),
-                        ) {
-                            Ok(w) => {
-                                let started = Instant::now();
-                                let mut log = RecordedFeatureTelemetry::new();
-                                if let Ok(snapshot) = read_camera_features(device_id) {
-                                    record_telemetry_snapshot(
-                                        &mut log,
-                                        Time::ZERO,
-                                        &snapshot,
-                                        true,
-                                    );
-                                }
-                                active_writer = Some((w, temp, started, log));
-                            }
-                            Err(error) => {
-                                remove_incomplete_recording(&temp);
-                                let _ = events.send(LiveSessionEvent::Recorded(Err(error)));
-                            }
-                        }
-                    }
                     entry.insert(
                         software::scaling::Context::get(
                             captured.format(),
@@ -512,6 +464,15 @@ fn run_live_camera(
             let stride =
                 i32::try_from(converted.stride(0)).map_err(|_| "Camera frame is too wide")?;
             let bytes = converted.data(0);
+            if capture_format.is_none() {
+                capture_format = Some(writer::CaptureFormat {
+                    pixel: format::Pixel::BGRA,
+                    width,
+                    height,
+                    alpha: None,
+                });
+                let _ = events.send(LiveSessionEvent::Ready { width, height });
+            }
             preview.publish(
                 width,
                 height,

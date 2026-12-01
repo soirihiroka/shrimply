@@ -1,13 +1,14 @@
 use crate::{
-    LiveSessionEvent, LiveVideoConfig, live_preview, remove_incomplete_recording,
-    writer::{BYTES_PER_PIXEL, CaptureFormat, VideoWriter, recording_paths, valid_fps},
+    LiveSessionEvent, LiveVideoConfig, live_preview,
+    screen::ScreenRecorder,
+    writer::{BYTES_PER_PIXEL, CaptureFormat},
 };
 
 use ffmpeg::format::Pixel;
 use ffmpeg_next as ffmpeg;
 use shrimply_math_core::Fraction;
 
-use std::path::PathBuf;
+use std::borrow::Cow;
 use std::rc::Rc;
 use std::sync::{
     Arc, Mutex,
@@ -477,45 +478,14 @@ fn run_live_windows_inner(
         .map_err(windows_error)?;
     session.StartCapture().map_err(windows_error)?;
 
-    let mut active_writer: Option<(VideoWriter, PathBuf)> = None;
-    let mut pending_record_fps: Option<Fraction> = None;
-    let mut last_format: Option<CaptureFormat> = None;
+    let mut recorder = ScreenRecorder::new(preview, events);
     let mut result = Ok(());
 
     'capture: loop {
         while let Ok(command) = control_rx.try_recv() {
             match command {
-                LiveWindowsCommand::StartRecording(fps) => {
-                    if active_writer.is_none() {
-                        if let Some(input) = last_format {
-                            match recording_paths().and_then(|(final_path, temp)| {
-                                VideoWriter::new(input, valid_fps(fps), final_path, temp.clone())
-                                    .map(|w| (w, temp))
-                            }) {
-                                Ok(w) => active_writer = Some(w),
-                                Err(error) => {
-                                    let _ = events.send(LiveSessionEvent::Recorded(Err(error)));
-                                }
-                            }
-                        } else {
-                            pending_record_fps = Some(fps);
-                        }
-                    }
-                }
-                LiveWindowsCommand::StopRecording => {
-                    if pending_record_fps.take().is_some() {
-                        let _ = events.send(LiveSessionEvent::Recorded(Err(
-                            "Screen capture produced no frames".into(),
-                        )));
-                    }
-                    if let Some((w, temp)) = active_writer.take() {
-                        let finished = w.finish();
-                        if finished.is_err() {
-                            remove_incomplete_recording(&temp);
-                        }
-                        let _ = events.send(LiveSessionEvent::Recorded(finished));
-                    }
-                }
+                LiveWindowsCommand::StartRecording(fps) => recorder.begin(fps),
+                LiveWindowsCommand::StopRecording => recorder.finish(),
                 LiveWindowsCommand::Stop => break 'capture,
                 LiveWindowsCommand::Failed(error) => {
                     result = Err(error);
@@ -531,47 +501,12 @@ fn run_live_windows_inner(
                     height: captured.height,
                     alpha: config.capture_alpha.then_some(true),
                 };
-                if last_format
-                    .is_none_or(|old| (old.width, old.height) != (input.width, input.height))
-                {
-                    let _ = events.send(LiveSessionEvent::Ready {
-                        width: captured.width,
-                        height: captured.height,
-                    });
-                }
-                last_format = Some(input);
-                if let Some(fps) = pending_record_fps.take() {
-                    match recording_paths().and_then(|(final_path, temp)| {
-                        VideoWriter::new(input, valid_fps(fps), final_path, temp.clone())
-                            .map(|w| (w, temp))
-                    }) {
-                        Ok(w) => active_writer = Some(w),
-                        Err(error) => {
-                            let _ = events.send(LiveSessionEvent::Recorded(Err(error)));
-                        }
-                    }
-                }
-                preview.publish(
-                    captured.width,
-                    captured.height,
+                recorder.push_frame(
+                    input,
                     captured.stride,
-                    if config.capture_alpha {
-                        live_preview::PixelFormat::Bgra
-                    } else {
-                        live_preview::PixelFormat::Bgrx
-                    },
-                    &captured.bytes,
+                    Cow::Owned(captured.bytes),
+                    captured.timestamp,
                 );
-                if let Some((w, temp)) = active_writer.as_mut()
-                    && let Err(error) = w.configure_input(input).and_then(|()| {
-                        w.write_frame(&captured.bytes, captured.stride, captured.timestamp)
-                    })
-                {
-                    let temp = temp.clone();
-                    active_writer = None;
-                    remove_incomplete_recording(&temp);
-                    let _ = events.send(LiveSessionEvent::Recorded(Err(error)));
-                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -582,12 +517,6 @@ fn run_live_windows_inner(
     let _ = item.RemoveClosed(closed_token);
     let _ = session.Close();
     let _ = pool.Close();
-    if let Some((w, temp)) = active_writer.take() {
-        let finished = w.finish();
-        if finished.is_err() {
-            remove_incomplete_recording(&temp);
-        }
-        let _ = events.send(LiveSessionEvent::Recorded(finished));
-    }
+    recorder.finish();
     result
 }

@@ -111,7 +111,8 @@ pub extern "system" fn Java_dev_shrimply_app_NativeScreenRecorder_finish<'local>
             CAPTURE
                 .take()
                 .ok_or_else(|| "Screen recording is closed".into())
-                .and_then(|recording| recording.finish(elapsed_us)),
+                .and_then(|recording| recording.finish(elapsed_us))
+                .map(|duration| duration.unwrap_or_default()),
         )
     })
     .resolve::<ThrowRuntimeExAndDefault>()

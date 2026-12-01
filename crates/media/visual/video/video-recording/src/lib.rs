@@ -22,6 +22,8 @@ pub use macos::{LiveCameraSession, LiveScreenSession, camera_devices, local_vide
 pub use camera_controls::local_video_devices;
 pub use shrimply_project_types::SCREEN_DEVICE_ID;
 
+#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
+mod screen;
 #[cfg(all(feature = "capture", target_os = "linux"))]
 mod wayland;
 #[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
@@ -107,7 +109,7 @@ pub enum LiveSessionEvent {
         height: u32,
     },
     Telemetry(LiveTelemetryMap),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     RecordingStarted,
     Cancelled,
     #[cfg(any(target_os = "android", target_os = "macos"))]
@@ -243,11 +245,8 @@ impl VideoRecording {
                 LiveSessionEvent::Ready { width, height } => {
                     if self.capture_size.replace(Some((width, height))).is_none() {
                         self.session.begin_recording(self.fps);
-                        #[cfg(not(target_os = "macos"))]
-                        return Ok(VideoRecordingEvent::Ready { width, height });
                     }
                 }
-                #[cfg(target_os = "macos")]
                 LiveSessionEvent::RecordingStarted => {
                     if let Some((width, height)) = self.capture_size.get() {
                         return Ok(VideoRecordingEvent::Ready { width, height });

@@ -45,7 +45,7 @@ class ScreenRecordingService : Service() {
         private const val NotificationId = 1
         private const val Stop = "dev.shrimply.app.STOP_SCREEN_RECORDING"
         private const val PollIntervalMs = 10L
-        private const val ImageTimeoutMs = 10_000L
+        private const val FirstFrameTimeoutMs = 10_000L
         private class Delivery(val owner: String, @Volatile var event: (JSONObject) -> Unit) {
             @Volatile var terminal: JSONObject? = null
             @Volatile var image: Bitmap? = null
@@ -174,7 +174,7 @@ class ScreenRecordingService : Service() {
             projection = capture
             display = capture.createVirtualDisplay(config.getString("notification_title"), width, height,
                 config.getInt("density_dpi"), DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, images.surface, null, null)
-            val deadline = android.os.SystemClock.elapsedRealtime() + ImageTimeoutMs
+            val deadline = android.os.SystemClock.elapsedRealtime() + FirstFrameTimeoutMs
             while (!stopping.get()) {
                 check(android.os.SystemClock.elapsedRealtime() < deadline) { "Screen capture returned no image" }
                 if (!frames.tryAcquire(100, TimeUnit.MILLISECONDS)) continue
@@ -263,15 +263,25 @@ class ScreenRecordingService : Service() {
             projection = activeProjection
             display = checkNotNull(activeProjection.createVirtualDisplay(config.getString("notification_title"), width, height,
                 config.getInt("density_dpi"), DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, input, null, null)) { "Could not create the recording display" }
-            val started = System.nanoTime()
-            deliver(id, JSONObject().put("event", "ready").put("width", width).put("height", height))
+            val ready = JSONObject().put("event", "ready").put("width", width).put("height", height)
+            if (previewOnly) deliver(id, ready)
+            val deadline = android.os.SystemClock.elapsedRealtime() + FirstFrameTimeoutMs
+            var startedAt: Long? = null
             while (!stopping.get()) {
                 val drained = !previewOnly && NativeScreenRecorder.poll()
                 captureSurfaces?.draw(NativeVideoRecordingPreview.isCapturing(itemId))
+                if (!previewOnly && startedAt == null) {
+                    if (drained) {
+                        startedAt = System.nanoTime()
+                        deliver(id, ready)
+                    } else {
+                        check(android.os.SystemClock.elapsedRealtime() < deadline) { "Screen capture returned no video frames" }
+                    }
+                }
                 if (!drained) Thread.sleep(PollIntervalMs)
             }
             if (previewOnly) return
-            val elapsedUs = TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - started)
+            val elapsedUs = startedAt?.let { TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - it) } ?: 0L
             display.release()
             display = null
             activeProjection.stop()
@@ -279,6 +289,7 @@ class ScreenRecordingService : Service() {
             captureSurfaces?.close()
             captureSurfaces = null
             val duration = NativeScreenRecorder.finish(elapsedUs)
+            if (duration == 0L) return
             terminal = JSONObject().put("event", "finished").put("width", width).put("height", height)
                 .put("duration_us", duration)
             successful = true

@@ -115,15 +115,14 @@ impl Recording {
         }
     }
 
-    pub fn finish(mut self, elapsed_us: i64) -> Result<i64, String> {
+    pub fn finish(mut self, elapsed_us: i64) -> Result<Option<i64>, String> {
         self.encoder.send_eof().map_err(|error| error.to_string())?;
         while self.poll()?.is_some() {}
         // Some encoders stop repeating frames on a static screen. Hold the
         // last sample until projection stops, including the idle tail in MP4.
-        let mut last = self
-            .pending
-            .take()
-            .ok_or("Screen recording captured no video frames")?;
+        let Some(mut last) = self.pending.take() else {
+            return Ok(None);
+        };
         let last_pts = last.pts().expect("normalized packet has a timestamp");
         let duration = elapsed_us.max(
             last_pts
@@ -133,6 +132,6 @@ impl Recording {
         last.set_duration(duration - last_pts);
         self.muxer.write_video(last, &self.encoder)?;
         self.muxer.finish()?;
-        Ok(duration)
+        Ok(Some(duration))
     }
 }

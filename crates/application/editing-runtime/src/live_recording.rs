@@ -136,7 +136,6 @@ enum RecordedMedia {
 
 enum RecordingPhase {
     Waiting(Instant),
-    #[cfg(any(target_os = "macos", target_os = "android"))]
     Starting(Instant),
     Capturing(Instant),
     StopRequested,
@@ -176,21 +175,18 @@ impl RecordingPass {
     fn stop(&mut self) {
         match self.phase {
             RecordingPhase::Waiting(_) => self.phase = RecordingPhase::Finished(Ok(None)),
-            #[cfg(any(target_os = "macos", target_os = "android"))]
-            RecordingPhase::Starting(_) => self.phase = RecordingPhase::StopRequested,
-            RecordingPhase::Capturing(_) => self.phase = RecordingPhase::StopRequested,
+            RecordingPhase::Starting(_) | RecordingPhase::Capturing(_) => {
+                self.phase = RecordingPhase::StopRequested
+            }
             _ => (),
         }
     }
 
     fn started(&self) -> bool {
-        #[cfg(any(target_os = "macos", target_os = "android"))]
-        if matches!(self.phase, RecordingPhase::Starting(_)) {
-            return true;
-        }
         matches!(
             self.phase,
-            RecordingPhase::Capturing(_)
+            RecordingPhase::Starting(_)
+                | RecordingPhase::Capturing(_)
                 | RecordingPhase::StopRequested
                 | RecordingPhase::FinalizingVideo
         )
@@ -807,17 +803,36 @@ impl LiveRecordingCoordinator {
             if self.capture_retry.contains_key(&item_id) {
                 return;
             }
-            if let Some(entry) = self.video_sessions.get_mut(&item_id)
-                && entry.key != key
+            #[cfg(target_os = "linux")]
+            if key.is_screen
+                && let Some(entry) = self.video_sessions.get_mut(&item_id)
+                && entry.key.device_id == key.device_id
+                && let LiveVideoSession::Screen(screen) = &mut entry.session
             {
-                // The old channel retains a keyframe from the previous capture format.
-                entry.sfu = None;
+                // The current portal stream belongs to the recording until finalization.
+                if !self
+                    .recordings
+                    .get(&item_id)
+                    .is_some_and(RecordingPass::started)
+                    && screen.reconfigure(config)
+                {
+                    entry.key = key;
+                    entry.capture_size = None;
+                    entry.sfu = None;
+                }
+                return;
             }
             if let Some(pass) = self.recordings.get_mut(&item_id)
                 && pass.started()
             {
                 pass.stop();
                 return;
+            }
+            if let Some(entry) = self.video_sessions.get_mut(&item_id)
+                && entry.key != key
+            {
+                // The old channel retains a keyframe from the previous capture format.
+                entry.sfu = None;
             }
             self.reset_local_video_session(item_id);
             #[cfg(target_os = "android")]
@@ -1066,7 +1081,7 @@ impl LiveRecordingCoordinator {
                     Ok(LiveSessionEvent::Telemetry(values)) => {
                         live_state::set_telemetry(item_id, values)
                     }
-                    #[cfg(target_os = "macos")]
+                    #[cfg(not(target_os = "android"))]
                     Ok(LiveSessionEvent::RecordingStarted) => {
                         if let Some(pass) = self.recordings.get_mut(&item_id)
                             && matches!(pass.phase, RecordingPhase::Starting(_))
@@ -1326,9 +1341,6 @@ impl LiveRecordingCoordinator {
                         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
                         if let Some(entry) = video {
                             entry.session.begin_recording(entry.key.config.fps);
-                        }
-                        #[cfg(target_os = "macos")]
-                        if video.is_some() {
                             pass.phase = RecordingPhase::Starting(now);
                             continue;
                         }
@@ -1342,7 +1354,6 @@ impl LiveRecordingCoordinator {
                         ));
                     }
                 }
-                #[cfg(any(target_os = "macos", target_os = "android"))]
                 RecordingPhase::Starting(requested) => {
                     if now.duration_since(requested) >= INPUT_READY_TIMEOUT {
                         pass.stop();

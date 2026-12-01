@@ -1,18 +1,19 @@
 use crate::{
-    LiveSessionEvent, LiveVideoConfig, live_preview, remove_incomplete_recording,
-    writer::{CaptureFormat, VideoWriter, recording_paths, valid_fps},
+    LiveSessionEvent, LiveVideoConfig, live_preview,
+    screen::ScreenRecorder,
+    writer::{CaptureFormat, valid_fps},
 };
 use hashbrown::HashMap;
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 use std::future::{Future, poll_fn};
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicU32, Ordering},
     mpsc,
 };
 use std::task::Poll;
@@ -62,7 +63,8 @@ async fn open_portal_stream_with_cursor(
     state: Rc<RefCell<PortalState>>,
     cancelled: &async_channel::Receiver<()>,
     show_cursor: bool,
-) -> Result<(OwnedFd, PipeWireTarget), PortalFailure> {
+    restore_token: Option<String>,
+) -> Result<(OwnedFd, PipeWireTarget, Option<String>), PortalFailure> {
     let proxy = until_cancelled(
         gio::DBusProxy::for_bus_future(
             gio::BusType::Session,
@@ -134,7 +136,19 @@ async fn open_portal_stream_with_cursor(
     select_options.insert_value("handle_token", &select_token.to_variant());
     select_options.insert_value("types", &recording_sources.to_variant());
     select_options.insert_value("multiple", &false.to_variant());
-    select_options.insert_value("cursor_mode", &cursor_mode.to_variant());
+    let version = proxy
+        .cached_property("version")
+        .and_then(|value| value.get::<u32>())
+        .unwrap_or_default();
+    if version >= 2 && cursor_modes & cursor_mode != 0 {
+        select_options.insert_value("cursor_mode", &cursor_mode.to_variant());
+    }
+    if version >= 4 {
+        select_options.insert_value("persist_mode", &1u32.to_variant());
+        if let Some(token) = restore_token {
+            select_options.insert_value("restore_token", &token.to_variant());
+        }
+    }
     portal_request(
         &proxy,
         &state,
@@ -213,7 +227,10 @@ async fn open_portal_stream_with_cursor(
         })?
         .get(handle.0)
         .map_err(portal_error)?;
-    Ok((fd, target))
+    let restore_token = start_results
+        .get("restore_token")
+        .and_then(|value| value.get::<String>());
+    Ok((fd, target, restore_token))
 }
 
 async fn portal_request(
@@ -369,22 +386,19 @@ fn portal_error(error: glib::Error) -> PortalFailure {
     }
 }
 
-fn close_portal_object(connection: Option<&gio::DBusConnection>, path: &str, interface: &str) {
-    let Some(connection) = connection else {
-        return;
-    };
-    connection.call(
-        Some(PORTAL_DESTINATION),
-        path,
-        interface,
-        "Close",
-        None,
-        None,
-        gio::DBusCallFlags::NONE,
-        -1,
-        None::<&gio::Cancellable>,
-        |_| {},
-    );
+async fn close_portal_object(connection: &gio::DBusConnection, path: &str, interface: &str) {
+    let _ = connection
+        .call_future(
+            Some(PORTAL_DESTINATION),
+            path,
+            interface,
+            "Close",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            -1,
+        )
+        .await;
 }
 
 fn capture_format(
@@ -417,66 +431,102 @@ fn fps_parts(fps: Fraction) -> (u32, u32) {
 enum LiveScreenCommand {
     StartRecording(Fraction),
     StopRecording,
+    SourceClosed,
     Stop,
+}
+
+struct PortalCapture {
+    commands: pw::channel::Sender<LiveScreenCommand>,
+    connection: gio::DBusConnection,
+    restore_token: Option<String>,
+}
+
+struct ScreenRestore {
+    closed: async_channel::Receiver<()>,
+    // Keep the previous D-Bus sender alive while opening the replacement session.
+    _connection: gio::DBusConnection,
+    token: Option<String>,
 }
 
 pub struct LiveScreenSession {
     preview: live_preview::ItemCapture,
     cancel: async_channel::Sender<()>,
-    commands: Arc<Mutex<Option<pw::channel::Sender<LiveScreenCommand>>>>,
+    closed: async_channel::Receiver<()>,
+    portal: Arc<Mutex<Option<PortalCapture>>>,
     events: mpsc::Receiver<LiveSessionEvent>,
-    stopped: AtomicBool,
 }
 
 impl LiveScreenSession {
     pub fn start(config: LiveVideoConfig) -> Result<Self, String> {
+        Ok(Self::open(config, None))
+    }
+
+    fn open(config: LiveVideoConfig, restore: Option<ScreenRestore>) -> Self {
         let (cancel, cancelled) = async_channel::bounded(1);
-        let commands = Arc::new(Mutex::new(None));
+        let (closed_tx, closed) = async_channel::bounded(1);
+        let portal = Arc::new(Mutex::new(None));
         let (event_tx, events) = mpsc::channel();
-        let worker_commands = commands.clone();
+        let worker_portal = portal.clone();
         let preview = config.preview();
         thread::spawn(move || {
             let context = glib::MainContext::new();
             context.block_on(run_live_portal(
-                Rc::new(RefCell::new(PortalState::default())),
                 cancelled,
-                worker_commands,
+                worker_portal,
                 event_tx,
                 config,
                 preview,
+                restore,
             ));
             preview.finish();
+            closed_tx.close();
         });
-        Ok(Self {
+        Self {
             preview,
             cancel,
-            commands,
+            closed,
+            portal,
             events,
-            stopped: AtomicBool::new(false),
-        })
+        }
+    }
+
+    pub fn reconfigure(&mut self, config: LiveVideoConfig) -> bool {
+        let restore = {
+            let mut portal = self.portal.lock().expect("screen capture portal");
+            let Some(capture) = portal.as_mut() else {
+                return false;
+            };
+            ScreenRestore {
+                closed: self.closed.clone(),
+                _connection: capture.connection.clone(),
+                token: capture.restore_token.take(),
+            }
+        };
+        self.stop();
+        *self = Self::open(config, Some(restore));
+        true
+    }
+
+    fn send(&self, command: LiveScreenCommand) {
+        if let Ok(portal) = self.portal.lock()
+            && let Some(capture) = portal.as_ref()
+        {
+            let _ = capture.commands.send(command);
+        }
     }
 
     pub fn begin_recording(&self, fps: Fraction) {
-        if let Some(commands) = self.commands.lock().ok().and_then(|v| v.clone()) {
-            let _ = commands.send(LiveScreenCommand::StartRecording(fps));
-        }
+        self.send(LiveScreenCommand::StartRecording(fps));
     }
 
     pub fn stop_recording(&self) {
-        if let Some(commands) = self.commands.lock().ok().and_then(|v| v.clone()) {
-            let _ = commands.send(LiveScreenCommand::StopRecording);
-        }
+        self.send(LiveScreenCommand::StopRecording);
     }
 
     pub fn stop(&self) {
-        if self.stopped.swap(true, Ordering::Relaxed) {
-            return;
+        if self.cancel.close() {
+            self.preview.finish();
         }
-        let _ = self.cancel.try_send(());
-        if let Some(commands) = self.commands.lock().ok().and_then(|v| v.clone()) {
-            let _ = commands.send(LiveScreenCommand::Stop);
-        }
-        self.preview.finish();
     }
 
     pub fn try_event(&self) -> Result<LiveSessionEvent, mpsc::TryRecvError> {
@@ -491,20 +541,61 @@ impl Drop for LiveScreenSession {
 }
 
 async fn run_live_portal(
-    state: Rc<RefCell<PortalState>>,
     cancelled: async_channel::Receiver<()>,
-    commands: Arc<Mutex<Option<pw::channel::Sender<LiveScreenCommand>>>>,
+    portal: Arc<Mutex<Option<PortalCapture>>>,
     events: mpsc::Sender<LiveSessionEvent>,
     config: LiveVideoConfig,
     preview: live_preview::ItemCapture,
+    mut restore: Option<ScreenRestore>,
 ) {
-    let result =
-        open_portal_stream_with_cursor(state.clone(), &cancelled, config.show_cursor).await;
+    let restore_token = if let Some(previous) = &mut restore {
+        if until_cancelled(previous.closed.recv(), &cancelled)
+            .await
+            .is_none()
+        {
+            return;
+        }
+        previous.token.take()
+    } else {
+        None
+    };
+    let state = Rc::new(RefCell::new(PortalState::default()));
+    let result = open_portal_stream_with_cursor(
+        state.clone(),
+        &cancelled,
+        config.show_cursor,
+        restore_token,
+    )
+    .await;
+    drop(restore);
     match result {
-        Ok((fd, target)) => {
+        Ok((fd, target, restore_token)) => {
             let (command_tx, command_rx) = pw::channel::channel();
-            if let Ok(mut slot) = commands.lock() {
-                *slot = Some(command_tx.clone());
+            let (connection, session_path) = {
+                let state = state.borrow();
+                (
+                    state.connection.clone().expect("open portal connection"),
+                    state.session_path.clone().expect("open portal session"),
+                )
+            };
+            let on_closed = command_tx.clone();
+            let subscription = connection.subscribe_to_signal(
+                Some(PORTAL_DESTINATION),
+                Some(SESSION_INTERFACE),
+                Some("Closed"),
+                Some(&session_path),
+                None,
+                gio::DBusSignalFlags::NONE,
+                move |_| {
+                    let _ = on_closed.send(LiveScreenCommand::SourceClosed);
+                },
+            );
+            if let Ok(mut portal) = portal.lock() {
+                *portal = Some(PortalCapture {
+                    commands: command_tx.clone(),
+                    connection,
+                    restore_token,
+                });
             }
             thread::spawn(move || {
                 if let Err(error) =
@@ -514,6 +605,7 @@ async fn run_live_portal(
                 }
             });
             let _ = cancelled.recv().await;
+            drop(subscription);
             let _ = command_tx.send(LiveScreenCommand::Stop);
         }
         Err(error) if error.cancelled => {
@@ -523,23 +615,25 @@ async fn run_live_portal(
             let _ = events.send(LiveSessionEvent::Error(error.message));
         }
     }
-    let mut state = state.borrow_mut();
-    if let Some(path) = state.request_path.take() {
-        close_portal_object(state.connection.as_ref(), &path, REQUEST_INTERFACE);
-    }
-    if let Some(path) = state.session_path.take() {
-        close_portal_object(state.connection.as_ref(), &path, SESSION_INTERFACE);
+    let PortalState {
+        connection,
+        request_path,
+        session_path,
+    } = state.take();
+    if let Some(connection) = connection {
+        if let Some(path) = request_path {
+            close_portal_object(&connection, &path, REQUEST_INTERFACE).await;
+        }
+        if let Some(path) = session_path {
+            close_portal_object(&connection, &path, SESSION_INTERFACE).await;
+        }
     }
 }
 
 struct LivePipeWireState {
-    config: LiveVideoConfig,
-    preview: live_preview::ItemCapture,
     format: Option<CaptureFormat>,
-    writer: Option<(VideoWriter, PathBuf)>,
-    pending_record_fps: Option<Fraction>,
+    recorder: ScreenRecorder,
     error: Option<String>,
-    events: mpsc::Sender<LiveSessionEvent>,
 }
 
 fn run_live_pipewire(
@@ -572,53 +666,24 @@ fn run_live_pipewire(
     let stream = pw::stream::StreamBox::new(&core, "Shrimply live screen", properties)
         .map_err(|error| error.to_string())?;
     let state = Rc::new(RefCell::new(LivePipeWireState {
-        config,
-        preview,
         format: None,
-        writer: None,
-        pending_record_fps: None,
+        recorder: ScreenRecorder::new(preview, events),
         error: None,
-        events,
     }));
 
     let command_mainloop = mainloop.clone();
     let command_state = state.clone();
     let _commands = command_rx.attach(mainloop.loop_(), move |command| match command {
         LiveScreenCommand::StartRecording(fps) => {
-            let mut st = command_state.borrow_mut();
-            if st.writer.is_none() {
-                if let Some(mut input) = st.format {
-                    if !st.config.capture_alpha {
-                        input.alpha = None;
-                    }
-                    match recording_paths().and_then(|(final_path, temp)| {
-                        VideoWriter::new(input, valid_fps(fps), final_path, temp.clone())
-                            .map(|w| (w, temp))
-                    }) {
-                        Ok(w) => st.writer = Some(w),
-                        Err(error) => {
-                            let _ = st.events.send(LiveSessionEvent::Recorded(Err(error)));
-                        }
-                    }
-                } else {
-                    st.pending_record_fps = Some(fps);
-                }
+            let mut state = command_state.borrow_mut();
+            if state.error.is_none() {
+                state.recorder.begin(fps);
             }
         }
-        LiveScreenCommand::StopRecording => {
-            let mut st = command_state.borrow_mut();
-            if st.pending_record_fps.take().is_some() {
-                let _ = st.events.send(LiveSessionEvent::Recorded(Err(
-                    "Screen capture produced no frames".into(),
-                )));
-            }
-            if let Some((w, temp)) = st.writer.take() {
-                let finished = w.finish();
-                if finished.is_err() {
-                    remove_incomplete_recording(&temp);
-                }
-                let _ = st.events.send(LiveSessionEvent::Recorded(finished));
-            }
+        LiveScreenCommand::StopRecording => command_state.borrow_mut().recorder.finish(),
+        LiveScreenCommand::SourceClosed => {
+            command_state.borrow_mut().error = Some("The screen-sharing session ended".into());
+            command_mainloop.quit();
         }
         LiveScreenCommand::Stop => command_mainloop.quit(),
     });
@@ -628,11 +693,17 @@ fn run_live_pipewire(
     let process_mainloop = mainloop.clone();
     let _listener = stream
         .add_local_listener_with_user_data(state.clone())
-        .state_changed(move |_, state, _, new| {
-            if let pw::stream::StreamState::Error(error) = new {
-                state.borrow_mut().error = Some(format!("PipeWire stream failed: {error}"));
-                error_mainloop.quit();
-            }
+        .state_changed(move |_, state, old, new| {
+            use pw::stream::StreamState;
+            let error = match (old, new) {
+                (_, StreamState::Error(error)) => format!("PipeWire stream failed: {error}"),
+                (StreamState::Paused | StreamState::Streaming, StreamState::Unconnected) => {
+                    "The selected screen disconnected from PipeWire".into()
+                }
+                _ => return,
+            };
+            state.borrow_mut().error = Some(error);
+            error_mainloop.quit();
         })
         .param_changed(move |_, state, id, parameter| {
             if id != spa::param::ParamType::Format.as_raw() {
@@ -654,29 +725,10 @@ fn run_live_pipewire(
                     return Err(format!("PipeWire negotiated invalid size {width}x{height}"));
                 }
                 let mut input = capture_format(info.format(), width, height)?;
-                if !st.config.capture_alpha {
+                if !config.capture_alpha {
                     input.alpha = None;
                 }
-                let size_changed = st
-                    .format
-                    .is_none_or(|old| (old.width, old.height) != (width, height));
                 st.format = Some(input);
-                if let Some((writer, _)) = st.writer.as_mut() {
-                    writer.configure_input(input)?;
-                }
-                if size_changed {
-                    let _ = st.events.send(LiveSessionEvent::Ready { width, height });
-                }
-                if let Some(fps) = st.pending_record_fps.take() {
-                    let (final_path, temp) = recording_paths()?;
-                    match VideoWriter::new(input, valid_fps(fps), final_path, temp.clone()) {
-                        Ok(w) => st.writer = Some((w, temp)),
-                        Err(error) => {
-                            remove_incomplete_recording(&temp);
-                            let _ = st.events.send(LiveSessionEvent::Recorded(Err(error)));
-                        }
-                    }
-                }
                 Ok(())
             })();
             if let Err(error) = result {
@@ -695,7 +747,7 @@ fn run_live_pipewire(
         .register()
         .map_err(|error| error.to_string())?;
 
-    let fraction = fps_parts(valid_fps(state.borrow().config.fps));
+    let fraction = fps_parts(valid_fps(config.fps));
     let format = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamFormat,
         spa::param::ParamType::EnumFormat,
@@ -755,13 +807,7 @@ fn run_live_pipewire(
     mainloop.run();
 
     let mut st = state.borrow_mut();
-    if let Some((w, temp)) = st.writer.take() {
-        let finished = w.finish();
-        if finished.is_err() {
-            remove_incomplete_recording(&temp);
-        }
-        let _ = st.events.send(LiveSessionEvent::Recorded(finished));
-    }
+    st.recorder.finish();
     if let Some(error) = st.error.take() {
         return Err(error);
     }
@@ -806,23 +852,11 @@ fn process_live_frame(
         .checked_add(size)
         .filter(|end| *end <= bytes.len())
         .ok_or_else(|| "PipeWire returned video data outside its mapped buffer".to_string())?;
-    let slice = &bytes[offset..end];
-    let preview_format = match (format.pixel, format.alpha == Some(true)) {
-        (Pixel::RGBA, true) => live_preview::PixelFormat::Rgba,
-        (Pixel::RGBA | Pixel::RGBZ, false) => live_preview::PixelFormat::Rgbx,
-        (Pixel::BGRA, true) => live_preview::PixelFormat::Bgra,
-        _ => live_preview::PixelFormat::Bgrx,
-    };
-    state
-        .preview
-        .publish(format.width, format.height, stride, preview_format, slice);
-    if let Some((writer, temp)) = state.writer.as_mut()
-        && let Err(error) = writer.write_frame(slice, stride, timestamp)
-    {
-        let temp = temp.clone();
-        state.writer = None;
-        remove_incomplete_recording(&temp);
-        let _ = state.events.send(LiveSessionEvent::Recorded(Err(error)));
-    }
+    state.recorder.push_frame(
+        format,
+        stride,
+        Cow::Borrowed(&bytes[offset..end]),
+        timestamp,
+    );
     Ok(())
 }

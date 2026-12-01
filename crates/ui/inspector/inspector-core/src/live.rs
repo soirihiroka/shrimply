@@ -91,11 +91,7 @@ fn recording_actions(
     } else {
         vec![
             record(false, "media-record-symbolic", "Record Clip"),
-            record(
-                true,
-                "media-playlist-repeat-symbolic",
-                "Record Until Stopped",
-            ),
+            record(true, "circle-arrow-symbolic", "Record Until Stopped"),
         ]
     };
     actions.push(HeaderAction {

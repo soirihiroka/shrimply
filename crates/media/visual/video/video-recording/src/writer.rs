@@ -1,4 +1,4 @@
-use crate::FinishedVideoRecording;
+use crate::{FinishedVideoRecording, remove_incomplete_recording};
 use ffmpeg::{format::Pixel, software::scaling};
 use ffmpeg_next as ffmpeg;
 use shrimply_math_core::{Fraction, Time};
@@ -13,7 +13,7 @@ const NVENC_CONSTANT_QP: &str = "20";
 const NVENC_B_FRAMES: usize = 0;
 const NVENC_KEYFRAME_INTERVAL_SECONDS: u32 = 1;
 
-pub(super) fn recording_paths() -> Result<(PathBuf, PathBuf), String> {
+fn recording_paths() -> Result<(PathBuf, PathBuf), String> {
     let directory = shrimply_path_core::recording_directory()?;
     let name = Uuid::new_v4().to_string();
     let final_path = directory.join(format!("{name}.mp4"));
@@ -100,6 +100,17 @@ pub(super) struct CaptureFormat {
     pub height: u32,
     /// A separate alpha track can use the fourth byte or be filled with opaque samples.
     pub alpha: Option<bool>,
+}
+
+impl CaptureFormat {
+    pub fn frame_layout(self, stride: i32, len: usize) -> Option<(usize, usize)> {
+        let stride = stride.unsigned_abs() as usize;
+        let row_bytes = self.width as usize * BYTES_PER_PIXEL;
+        let required = stride
+            .saturating_mul(self.height.saturating_sub(1) as usize)
+            .saturating_add(row_bytes);
+        (stride >= row_bytes && len >= required).then_some((stride, row_bytes))
+    }
 }
 
 struct Track {
@@ -221,7 +232,24 @@ pub(super) struct VideoWriter {
 }
 
 impl VideoWriter {
-    pub fn new(
+    pub fn start_with_frame(
+        input: CaptureFormat,
+        fps: Fraction,
+        bytes: &[u8],
+        stride: i32,
+    ) -> Result<(Self, PathBuf), String> {
+        let (path, temp) = recording_paths()?;
+        let result = Self::new(input, valid_fps(fps), path, temp.clone()).and_then(|mut writer| {
+            writer.write_frame(bytes, stride, None)?;
+            Ok(writer)
+        });
+        if result.is_err() {
+            remove_incomplete_recording(&temp);
+        }
+        result.map(|writer| (writer, temp))
+    }
+
+    fn new(
         input: CaptureFormat,
         fps: Fraction,
         final_path: PathBuf,
@@ -284,14 +312,12 @@ impl VideoWriter {
         timestamp: Option<i64>,
     ) -> Result<(), String> {
         let bottom_up = stride < 0;
-        let stride = stride.unsigned_abs() as usize;
+        let (stride, row_bytes) = self
+            .input
+            .frame_layout(stride, bytes.len())
+            .ok_or("Screen capture returned an incomplete frame")?;
         let width = self.input.width as usize;
         let height = self.input.height as usize;
-        let row_bytes = width * BYTES_PER_PIXEL;
-        let required = stride.saturating_mul(height - 1).saturating_add(row_bytes);
-        if stride < row_bytes || bytes.len() < required {
-            return Err("Screen capture returned an incomplete frame".into());
-        }
         let wall_time = self.started.get_or_insert_with(Instant::now).elapsed();
         let elapsed_ns = u64::try_from(wall_time.as_nanos()).unwrap_or(u64::MAX);
         let elapsed = match timestamp {
