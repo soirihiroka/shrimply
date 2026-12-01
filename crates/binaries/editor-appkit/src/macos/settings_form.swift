@@ -37,7 +37,20 @@ public func showSettingsEditor(_ host: UnsafeRawPointer, _ owner: UnsafeRawPoint
     editor.owner = Unmanaged<NSObject>.fromOpaque(owner).takeUnretainedValue()
     editor.pending = false
     editor.message = nil
+    editor.discovery = nil
     editor.form = try! decoder.decode(SettingsEditor.Form.self, from: Data(json.utf8))
+}
+
+@MainActor
+@_cdecl("shrimply_settings_editor_discovery")
+public func updateSettingsDiscovery(_ host: UnsafeRawPointer, _ document: UnsafeRawPointer) {
+    let editor = settingsHost(host).rootView.editor
+    guard editor.form?.discovery != nil else { return }
+    let json = Unmanaged<NSString>.fromOpaque(document).takeUnretainedValue() as String
+    let result = try! JSONDecoder().decode(SettingsEditor.Discovery?.self, from: Data(json.utf8))
+    if result != editor.discovery {
+        editor.discovery = result
+    }
 }
 
 @MainActor
@@ -241,7 +254,22 @@ private struct SettingsListRows: View {
 
 @MainActor
 private final class SettingsEditor: ObservableObject {
+    struct Discovery: Decodable, Equatable {
+        struct Server: Decodable, Equatable {
+            let label: String
+            let url: String
+        }
+
+        let message: String?
+        let label: String?
+        let servers: [Server]?
+    }
+
     struct Form: Decodable, Identifiable {
+        struct DiscoveryCommand: Decodable {
+            let action: String
+        }
+
         struct Field: Decodable {
             let label: String?
             let value: String
@@ -252,12 +280,14 @@ private final class SettingsEditor: ObservableObject {
         let fields: [Field]
         let confirmLabel: String
         let cancelLabel: String
+        let discovery: DiscoveryCommand?
         var id: String { title }
     }
 
     @Published var form: Form?
     @Published var pending = false
     @Published var message: String?
+    @Published var discovery: Discovery?
     weak var owner: NSObject?
 }
 
@@ -277,6 +307,17 @@ private struct SettingsEditorSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(form.title).font(.headline)
+            if let message = editor.discovery?.message {
+                Text(message).foregroundStyle(.secondary)
+            }
+            if let servers = editor.discovery?.servers, let label = editor.discovery?.label {
+                Menu(label) {
+                    ForEach(servers, id: \.url) { server in
+                        Button(server.label) { values[0] = server.url }
+                    }
+                }
+                .disabled(editor.pending)
+            }
             ForEach(form.fields.indices, id: \.self) { index in
                 let field = form.fields[index]
                 Group {

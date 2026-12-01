@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use shrimply_i18n::{text, text_args};
 use shrimply_preferences_core::{self as preferences, SharedPreferences};
+use shrimply_project_service::discovery::DiscoveredServer;
 use shrimply_project_service::{self as service, ProjectClient};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -16,6 +17,15 @@ pub fn check_project_server_version(url: String) -> async_channel::Receiver<Vers
             .and_then(|client| client.version().map_err(|error| error.to_string()))
             .map(|version| text_args("Version %{version}", &[("version", version.to_string())]));
         let _ = sender.send_blocking(result);
+    });
+    receiver
+}
+
+pub fn discover_project_servers() -> async_channel::Receiver<Result<Vec<DiscoveredServer>, String>>
+{
+    let (sender, receiver) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = sender.send_blocking(service::discovery::discover());
     });
     receiver
 }
@@ -61,6 +71,8 @@ pub(super) struct Settings {
     sign_in: Option<Receiver<SignIn>>,
     error: Option<String>,
     versions: Vec<VersionCheck>,
+    discovery: Option<async_channel::Receiver<Result<Vec<DiscoveredServer>, String>>>,
+    discoveries: Value,
 }
 
 impl Settings {
@@ -69,6 +81,24 @@ impl Settings {
     }
 
     pub fn decorate(&mut self, store: &SharedPreferences, document: &mut Value) {
+        if let Some(receiver) = &self.discovery {
+            let result = match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(async_channel::TryRecvError::Empty) => None,
+                Err(async_channel::TryRecvError::Closed) => Some(Err(String::new())),
+            };
+            if let Some(result) = result {
+                self.discovery = None;
+                self.discoveries = match result {
+                    Ok(servers) if servers.is_empty() => {
+                        json!({"message":text("No project servers found on this network")})
+                    }
+                    Ok(servers) => json!({"label":text("Nearby Servers"),"servers":servers}),
+                    Err(_) => json!({"message":text("Could not discover project servers")}),
+                };
+            }
+        }
+        document["project_server_discovery"] = self.discoveries.clone();
         if let Some(receiver) = &self.sign_in {
             let result = match receiver.try_recv() {
                 Ok(result) => Some(result),
@@ -137,6 +167,12 @@ impl Settings {
         self.error = None;
         let previous = request["url"].as_str().map(str::to_owned);
         match request["action"].as_str() {
+            Some("project_server_discover") => {
+                self.discovery = Some(discover_project_servers());
+                self.discoveries =
+                    json!({"pending":true,"message":text("Looking for nearby project servers…")});
+                Ok(())
+            }
             Some("project_server_remove") => service::update_server(
                 store,
                 Some(
@@ -176,6 +212,7 @@ fn editor(label: &str, url: Option<&str>, enabled: bool) -> Value {
             {"label":text("Server URL"),"value":url.unwrap_or_default(),"keyboard":"text","multiline":false},
             {"label":text("Username"),"value":"","keyboard":"text","multiline":false},
             {"label":text("Password"),"value":"","keyboard":"password","multiline":false}
-        ],"command":{"action":"project_server_sign_in","url":url},"confirm_label":text("Sign In"),"cancel_label":text("Cancel")}
+        ],"command":{"action":"project_server_sign_in","url":url},"confirm_label":text("Sign In"),"cancel_label":text("Cancel"),
+        "discovery":url.is_none().then(|| json!({"action":"project_server_discover"}))}
     })
 }

@@ -3,7 +3,7 @@
 mod desktop;
 mod project_servers;
 mod trust;
-pub use project_servers::check_project_server_version;
+pub use project_servers::{check_project_server_version, discover_project_servers};
 use serde_json::{Value, json};
 use shrimply_preferences_core::{self as preferences, SharedPreferences};
 

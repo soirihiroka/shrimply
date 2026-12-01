@@ -315,12 +315,30 @@ ApplicationWindow {
         property bool submitting: false
         property string signInError: ""
         readonly property bool projectSignIn: settings.command?.action === "project_server_sign_in"
+        readonly property var discovery: settings.discovery ? root.document.project_server_discovery : null
         modal: true
         closePolicy: submitting ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
         anchors.centerIn: parent
         width: Math.min(root.width - 32, 420)
         title: settings.title || ""
         contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                visible: !!editor.discovery?.message
+                text: editor.discovery?.message || ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+            }
+            ComboBox {
+                Layout.fillWidth: true
+                enabled: !editor.submitting
+                visible: model.length > 0
+                model: (editor.discovery?.servers || []).map(server => server.label)
+                currentIndex: -1
+                displayText: editor.discovery?.label || ""
+                Accessible.name: displayText
+                onActivated: index => inputs.itemAt(0).text = editor.discovery.servers[index].url
+            }
             Repeater {
                 id: inputs
                 model: editor.settings.fields || []
@@ -385,6 +403,7 @@ ApplicationWindow {
                     editor.accept()
             }
         }
+        onOpened: if (settings.discovery) root.send(settings.discovery)
         onAccepted: if (!projectSignIn) submit()
         onClosed: {
             settings = ({})

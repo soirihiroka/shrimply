@@ -4,7 +4,7 @@ use std::{
     fs::File,
     future::Future,
     io::{self, SeekFrom},
-    net::{IpAddr, SocketAddr},
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -17,9 +17,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use shrimply_project_document::project::{Project, ProjectEncoding};
 use shrimply_project_protocol::{
-    LEGACY_CHECKPOINT_FIELD, LiveControlState, LiveFrame, LiveRecordingSessionState,
-    LiveSessionSummary, MediaBlob, MeshHostDevices, ProjectSummary, ProjectVersionReceipt,
-    PublishRequest, SERVER_PROTOCOL, ServerVersion, UPLOAD_CHUNK_BYTES,
+    DEFAULT_HTTP_PORT, LEGACY_CHECKPOINT_FIELD, LiveControlState, LiveFrame,
+    LiveRecordingSessionState, LiveSessionSummary, MediaBlob, MeshHostDevices, ProjectSummary,
+    ProjectVersionReceipt, PublishRequest, SERVER_PROTOCOL, ServerVersion, UPLOAD_CHUNK_BYTES,
     grpc::{
         CONNECTION_WINDOW_BYTES, MAX_RPC_BYTES, REVISION_METADATA, STREAM_WINDOW_BYTES,
         TRANSFER_CHUNK_BYTES,
@@ -40,7 +40,6 @@ use uuid::Uuid;
 
 use crate::{MediaCache, MediaReader, ProjectVersion, SyncRequest, SyncResponse};
 
-const DEFAULT_HTTP_PORT: u16 = 8788;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 type RpcClient = rpc::project_service_client::ProjectServiceClient<Channel>;
@@ -229,22 +228,29 @@ impl ProjectClient {
 
     fn sign_in_endpoints(address: &str) -> Result<(Url, Option<Url>), String> {
         let address = address.trim();
+        if address.contains("://") {
+            let url = shrimply_preferences_core::normalize_project_server_url(address)?;
+            return Ok((Self::parse_base(&url)?, None));
+        }
         let ip = address
             .strip_prefix('[')
             .and_then(|address| address.strip_suffix(']'))
             .unwrap_or(address)
             .parse::<IpAddr>();
-        if let Ok(ip) = ip {
-            return Ok((
-                Self::parse_base(&format!("https://{}", SocketAddr::new(ip, 443)))?,
-                Some(Self::parse_base(&format!(
-                    "http://{}",
-                    SocketAddr::new(ip, DEFAULT_HTTP_PORT)
-                ))?),
-            ));
-        }
-        let url = shrimply_preferences_core::normalize_project_server_url(address)?;
-        Ok((Self::parse_base(&url)?, None))
+        let host = match ip {
+            Ok(IpAddr::V6(ip)) => format!("[{ip}]"),
+            Ok(IpAddr::V4(ip)) => ip.to_string(),
+            Err(_) if address.contains([':', '/', '\\', '@', '?', '#', '[', ']']) => {
+                return Err("Enter a host name, IP address, or HTTP or HTTPS URL".into());
+            }
+            Err(_) => address.to_owned(),
+        };
+        Ok((
+            Self::parse_base(&format!("https://{host}"))?,
+            Some(Self::parse_base(&format!(
+                "http://{host}:{DEFAULT_HTTP_PORT}"
+            ))?),
+        ))
     }
 
     fn parse_base(base: &str) -> Result<Url, String> {

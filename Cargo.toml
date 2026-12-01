@@ -177,6 +177,7 @@ futures-util = "0.3"
 http-body-util = "0.1"
 hyper-util = "0.1"
 http = "1"
+mdns-sd = { version = "0.22", default-features = false }
 prost = "0.14.4"
 protoc-bin-vendored = "3.3"
 tonic = "0.14.9"

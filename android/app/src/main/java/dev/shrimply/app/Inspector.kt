@@ -169,7 +169,7 @@ private fun InspectorItemHeader(item: JSONObject, enabled: Boolean, send: (JSONO
 }
 
 @Composable
-internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit, selectFile: (JSONObject) -> Unit, settings: Boolean = false, submitEditor: (suspend (JSONObject) -> Unit)? = null) {
+internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit, selectFile: (JSONObject) -> Unit, settings: Boolean = false, submitEditor: (suspend (JSONObject) -> Unit)? = null, discover: (suspend (JSONObject) -> JSONObject)? = null) {
     val title = control.getString("label")
     val label = if (control.optBoolean("wide")) "" else title
     val summary = control.getString("subtitle")
@@ -214,7 +214,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
             "group" -> {
                 val children: @Composable ColumnScope.() -> Unit = {
                     control.getJSONArray("controls").objects().forEach { child ->
-                        key(child.getString("id")) { InspectorControl(timeline, child, active, send, selectFile, settings, submitEditor) }
+                        key(child.getString("id")) { InspectorControl(timeline, child, active, send, selectFile, settings, submitEditor, discover) }
                     }
                 }
                 if (settings) SettingsGroup(label, content = children)
@@ -377,7 +377,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
             }
         }
     }
-    editor?.let { description -> InspectorEdit(description, { editor = null }, submitEditor ?: { send(it) }) }
+    editor?.let { description -> InspectorEdit(description, { editor = null }, submitEditor ?: { send(it) }, discover) }
     confirmation?.let { action ->
         val dialog = action.getJSONObject("confirmation")
         AlertDialog(onDismissRequest = { confirmation = null },
@@ -579,15 +579,41 @@ private fun InspectorImage(control: JSONObject) {
 }
 
 @Composable
-private fun InspectorEdit(editor: JSONObject, dismiss: () -> Unit, submit: suspend (JSONObject) -> Unit) {
+private fun InspectorEdit(editor: JSONObject, dismiss: () -> Unit, submit: suspend (JSONObject) -> Unit, discover: (suspend (JSONObject) -> JSONObject)?) {
     val fields = editor.getJSONArray("fields").objects()
     val values = remember(editor) { fields.map { mutableStateOf(it.getString("value")) } }
     val scope = rememberCoroutineScope()
     val signInError = tr("Could not sign in")
     var busy by remember(editor) { mutableStateOf(false) }
     var failure by remember(editor) { mutableStateOf<String?>(null) }
+    var nearby by remember(editor) { mutableStateOf<JSONObject?>(null) }
+    val discoveryError = tr("Could not discover project servers")
+    val discoveryProgress = tr("Looking for nearby project servers…")
+    LaunchedEffect(editor) {
+        val command = editor.optJSONObject("discovery") ?: return@LaunchedEffect
+        val browse = discover ?: return@LaunchedEffect
+        nearby = JSONObject().put("message", discoveryProgress)
+        try {
+            nearby = browse(command)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            nearby = JSONObject().put("message", discoveryError)
+        }
+    }
     AlertDialog(modifier = Modifier.imePadding(), onDismissRequest = { if (!busy) dismiss() }, title = { Text(editor.getString("title")) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            nearby?.let { discovery ->
+                discovery.optString("message").takeIf { it.isNotEmpty() }?.let { Text(it) }
+                val servers = discovery.optJSONArray("servers")?.objects().orEmpty()
+                if (servers.isNotEmpty() && !busy) {
+                    val labels = servers.map { it.getString("label") }
+                    val index = servers.indexOfFirst { it.getString("url") == values[0].value }
+                    ChoiceInput(discovery.getString("label"), labels.getOrNull(index).orEmpty(), labels) {
+                        values[0].value = servers[it].getString("url")
+                    }
+                }
+            }
             fields.forEachIndexed { index, field ->
                 val choices = field.optJSONArray("choices")
                 if (choices != null) {

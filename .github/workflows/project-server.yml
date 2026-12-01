@@ -78,7 +78,8 @@ jobs:
         run: |
           expected="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           test "$(docker run --rm "$SERVER_IMAGE:dev" --version)" = "shrimply-project-server ${expected}"
-          port=8788
+          exposed="$(docker image inspect --format '{{range $port, $_ := .Config.ExposedPorts}}{{$port}}{{end}}' "$SERVER_IMAGE:dev")"
+          port="${exposed%/tcp}"
           docker run --detach --name project-server-smoke --hostname project-server-smoke \
             --env SHRIMPLY_PROJECT_SERVER_USERNAME --env SHRIMPLY_PROJECT_SERVER_PASSWORD \
             --publish "127.0.0.1::${port}/tcp" \

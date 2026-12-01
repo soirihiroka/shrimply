@@ -59,6 +59,7 @@ unsafe extern "C" {
         document: *const c_void,
     );
     fn shrimply_settings_editor_status(host: *const c_void, pending: bool, message: *const c_void);
+    fn shrimply_settings_editor_discovery(host: *const c_void, document: *const c_void);
 }
 
 struct Layout {
@@ -500,6 +501,13 @@ impl SettingsWindow {
 
     fn render(&self, document: &Value) {
         let layout = self.ivars().layout.get().expect("settings layout");
+        let discovery = NSString::from_str(&document["project_server_discovery"].to_string());
+        unsafe {
+            shrimply_settings_editor_discovery(
+                Retained::as_ptr(&layout.form).cast(),
+                Retained::as_ptr(&discovery).cast(),
+            );
+        }
         let status = &document["project_server_sign_in"];
         if status["pending"] == false && self.ivars().signing_in.replace(false) {
             self.update_editor(false, status["error"].as_str());
@@ -966,6 +974,9 @@ impl SettingsWindow {
                 std::ptr::from_ref(self).cast(),
                 Retained::as_ptr(&document).cast(),
             );
+        }
+        if editor["discovery"].is_object() {
+            self.apply(&editor["discovery"]);
         }
     }
 

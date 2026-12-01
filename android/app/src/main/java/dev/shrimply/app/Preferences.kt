@@ -282,6 +282,20 @@ open class SettingsActivity : ComponentActivity() {
                             } else initial
                             if (!result.isNull("error")) error(result.getString("error"))
                         }
+                    }, discover = { command ->
+                        projectServerAccess()
+                        val lock = context.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+                            ?.createMulticastLock("shrimply-project-discovery")
+                        lock?.acquire()
+                        try {
+                            val initial = model.settings.request(command).getJSONObject("project_server_discovery")
+                            if (!initial.optBoolean("pending")) initial
+                            else model.settings.snapshot.first {
+                                it?.optJSONObject("project_server_discovery")?.optBoolean("pending") == false
+                            }!!.getJSONObject("project_server_discovery")
+                        } finally {
+                            lock?.release()
+                        }
                     })
             } }
         }

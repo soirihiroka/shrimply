@@ -30,5 +30,11 @@
 	<string>Shrimply uses the camera when recording video.</string>
 	<key>NSCameraUseContinuityCameraDeviceType</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Shrimply looks for project servers on your local network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_shrimply._tcp</string>
+	</array>
 </dict>
 </plist>

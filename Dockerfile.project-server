@@ -59,8 +59,8 @@ RUN apk add --no-cache libgcc && install -d -o 10001 -g 10001 /data
 COPY --from=builder /usr/local/bin/shrimply-project-server /usr/local/bin/shrimply-project-server
 USER 10001:10001
 WORKDIR /data
-EXPOSE 8788
+EXPOSE 27486
 ARG SHRIMPLY_BUILD_GIT_HASH
 ENV SHRIMPLY_BUILD_GIT_HASH=$SHRIMPLY_BUILD_GIT_HASH
 ENTRYPOINT ["/usr/local/bin/shrimply-project-server"]
-CMD ["0.0.0.0:8788", "/data/projects.sqlite"]
+CMD ["/data/projects.sqlite"]

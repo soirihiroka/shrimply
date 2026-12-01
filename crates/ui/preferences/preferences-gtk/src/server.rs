@@ -608,6 +608,48 @@ fn show_server_editor(
         .build();
     status.add_css_class("dim-label");
     let group = adw::PreferencesGroup::new();
+    if project && initial_url.is_none() {
+        let nearby = adw::ComboRow::builder()
+            .title(tr!("Nearby Servers").as_ref())
+            .subtitle(tr!("Looking for nearby project servers…").as_ref())
+            .sensitive(false)
+            .build();
+        group.add(&nearby);
+        let nearby = nearby.downgrade();
+        let entry = url.downgrade();
+        let discovery = shrimply_settings_ffi::discover_project_servers();
+        glib::spawn_future_local(async move {
+            let result = discovery.recv().await;
+            let Some(row) = nearby.upgrade() else { return };
+            let servers = match result {
+                Ok(Ok(servers)) if !servers.is_empty() => servers,
+                Ok(Ok(_)) => {
+                    row.set_subtitle(tr!("No project servers found on this network").as_ref());
+                    return;
+                }
+                _ => {
+                    row.set_subtitle(tr!("Could not discover project servers").as_ref());
+                    return;
+                }
+            };
+            let labels: Vec<_> = servers
+                .iter()
+                .map(|server| server.label.as_str())
+                .collect();
+            row.set_model(Some(&gtk::StringList::new(&labels)));
+            row.set_selected(gtk::INVALID_LIST_POSITION);
+            row.set_subtitle("");
+            row.set_sensitive(true);
+            row.connect_selected_notify(move |row| {
+                if let Some(entry) = entry.upgrade()
+                    && entry.is_sensitive()
+                    && let Some(server) = servers.get(row.selected() as usize)
+                {
+                    entry.set_text(&server.url);
+                }
+            });
+        });
+    }
     group.add(&url);
     if project {
         let username = adw::EntryRow::builder()

@@ -3,7 +3,9 @@ mod media;
 mod server;
 mod store;
 
-use std::path::Path;
+use std::{net::Ipv4Addr, path::Path};
+
+use shrimply_project_protocol::DEFAULT_HTTP_PORT;
 
 #[tokio::main]
 async fn main() -> Result<(), String> {
@@ -12,17 +14,21 @@ async fn main() -> Result<(), String> {
         println!("shrimply-project-server {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    let [address, database]: [std::ffi::OsString; 2] = arguments
-        .try_into()
-        .map_err(|_| "usage: shrimply-project-server LISTEN_ADDRESS DATABASE_PATH")?;
-    let address = address
-        .to_str()
-        .ok_or("listen address must be UTF-8")?
-        .parse()
-        .map_err(|error| format!("invalid listen address: {error}"))?;
+    let (address, database) = match arguments.as_slice() {
+        [database] => ((Ipv4Addr::UNSPECIFIED, DEFAULT_HTTP_PORT).into(), database),
+        [address, database] => (
+            address
+                .to_str()
+                .ok_or("listen address must be UTF-8")?
+                .parse()
+                .map_err(|error| format!("invalid listen address: {error}"))?,
+            database,
+        ),
+        _ => return Err("usage: shrimply-project-server [LISTEN_ADDRESS] DATABASE_PATH".into()),
+    };
     let username = std::env::var("SHRIMPLY_PROJECT_SERVER_USERNAME")
         .map_err(|_| "set SHRIMPLY_PROJECT_SERVER_USERNAME")?;
     let password = std::env::var("SHRIMPLY_PROJECT_SERVER_PASSWORD")
         .map_err(|_| "set SHRIMPLY_PROJECT_SERVER_PASSWORD")?;
-    server::serve(address, Path::new(&database), username, password).await
+    server::serve(address, Path::new(database), username, password).await
 }

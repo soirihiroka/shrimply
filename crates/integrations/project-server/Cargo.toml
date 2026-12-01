@@ -9,6 +9,7 @@ bytes.workspace = true
 futures-util.workspace = true
 http.workspace = true
 http-body-util.workspace = true
+mdns-sd.workspace = true
 ring = "0.17"
 rmp-serde.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }

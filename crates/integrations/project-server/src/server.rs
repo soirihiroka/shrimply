@@ -18,8 +18,8 @@ use ring::hmac;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use shrimply_project_protocol::{
-    LiveRecordingSessionState, LiveSessionSummary, MeshHostDevices, PublishRequest, ServerVersion,
-    SyncRequest, UPLOAD_CHUNK_BYTES,
+    DNS_SD_SERVICE, LiveRecordingSessionState, LiveSessionSummary, MeshHostDevices, PublishRequest,
+    ServerVersion, SyncRequest, UPLOAD_CHUNK_BYTES,
     grpc::{
         CONNECTION_WINDOW_BYTES, MAX_DOCUMENT_BYTES, MAX_RPC_BYTES, REVISION_METADATA,
         STREAM_WINDOW_BYTES, TRANSFER_CHUNK_BYTES, validate_live_frame,
@@ -123,10 +123,21 @@ pub async fn serve(
     let listener = TcpListener::bind(address)
         .await
         .map_err(|error| error.to_string())?;
-    eprintln!(
-        "Project server listening on {}",
-        listener.local_addr().map_err(|error| error.to_string())?
-    );
+    let address = listener.local_addr().map_err(|error| error.to_string())?;
+    eprintln!("Project server listening on {address}");
+    let discovery = if !address.ip().is_loopback()
+        && std::env::var("SHRIMPLY_PROJECT_SERVER_DISCOVERY").as_deref() != Ok("0")
+    {
+        match advertise(address, authority.version.name.as_deref()) {
+            Ok(discovery) => Some(discovery),
+            Err(error) => {
+                eprintln!("Could not advertise the project server: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let metadata = serde_json::to_vec(&authority.version).map_err(|error| error.to_string())?;
     let login =
@@ -168,14 +179,48 @@ pub async fn serve(
                 }
             }),
         );
-    Server::builder()
+    let result = Server::builder()
         .accept_http1(true)
         .initial_stream_window_size(STREAM_WINDOW_BYTES)
         .initial_connection_window_size(CONNECTION_WINDOW_BYTES)
         .add_routes(routes.into())
         .serve_with_incoming(TcpIncoming::from(listener).with_nodelay(Some(true)))
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string());
+    if let Some(discovery) = discovery {
+        let _ = discovery.shutdown();
+    }
+    result
+}
+
+fn advertise(address: SocketAddr, name: Option<&str>) -> mdns_sd::Result<mdns_sd::ServiceDaemon> {
+    use mdns_sd::{IfKind, ServiceDaemon, ServiceInfo};
+
+    let id = format!("shrimply-{}", Uuid::new_v4().simple());
+    let ip = Some(address.ip()).filter(|ip| !ip.is_unspecified());
+    let name = name.unwrap_or("Shrimply Project Server");
+    let mut service = ServiceInfo::new(
+        DNS_SD_SERVICE,
+        &id,
+        &format!("{id}.local."),
+        ip.as_slice(),
+        address.port(),
+        &[("name", &name[..name.floor_char_boundary(250)])][..],
+    )?;
+    if address.ip().is_unspecified() {
+        if address.is_ipv4() {
+            service.set_interfaces(vec![IfKind::IPv4]);
+        }
+        service = service.enable_addr_auto();
+    } else {
+        service.set_interfaces(vec![IfKind::Addr(address.ip())]);
+    }
+    let discovery = ServiceDaemon::new()?;
+    if let Err(error) = discovery.register(service) {
+        let _ = discovery.shutdown();
+        return Err(error);
+    }
+    Ok(discovery)
 }
 
 struct ProjectRpc(Arc<Authority>);

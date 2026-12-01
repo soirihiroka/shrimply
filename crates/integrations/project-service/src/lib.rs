@@ -1,6 +1,7 @@
 mod cache;
 pub mod catalog;
 mod client;
+pub mod discovery;
 pub mod live;
 mod workspace;
 
