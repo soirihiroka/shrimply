@@ -24,11 +24,17 @@ pub(super) struct Presence {
     id: Uuid,
     name: String,
     #[serde(default, skip_serializing)]
-    playing_live: Vec<LivePlaybackClaim>,
-    #[serde(skip)]
-    playing_since: BTreeMap<Uuid, Instant>,
+    playing_live: Vec<PlayingLiveClip>,
     #[serde(flatten)]
     state: serde_json::Map<String, Value>,
+}
+
+#[derive(Clone, Deserialize)]
+struct PlayingLiveClip {
+    #[serde(flatten)]
+    clip: LivePlaybackClaim,
+    #[serde(skip, default = "Instant::now")]
+    started: Instant,
 }
 
 const PRESENCE_TTL: Duration = Duration::from_secs(5);
@@ -88,23 +94,16 @@ impl Session {
                 presence.playing_live.clear();
             }
             let previous = self.participants.get(&id).map(|(_, presence)| presence);
-            presence.playing_since = presence
-                .playing_live
-                .iter()
-                .map(|claim| {
-                    let started = previous
-                        .filter(|previous| {
-                            previous.playing_live.iter().any(|prior| {
-                                prior.item_id == claim.item_id
-                                    && prior.sequence_path == claim.sequence_path
-                            })
+            for claim in &mut presence.playing_live {
+                claim.started = previous
+                    .and_then(|previous| {
+                        previous.playing_live.iter().find(|prior| {
+                            prior.clip.item_id == claim.clip.item_id
+                                && prior.clip.sequence_path == claim.clip.sequence_path
                         })
-                        .and_then(|previous| previous.playing_since.get(&claim.item_id))
-                        .copied()
-                        .unwrap_or(now);
-                    (claim.item_id, started)
-                })
-                .collect();
+                    })
+                    .map_or(now, |prior| prior.started);
+            }
             joined |= self
                 .participants
                 .insert(presence.id, (now, presence))
@@ -117,12 +116,13 @@ impl Session {
         let mut owners = BTreeMap::new();
         for (participant, (_, presence)) in &self.participants {
             for claim in &presence.playing_live {
-                let started = presence.playing_since[&claim.item_id];
-                let owner = owners
-                    .entry(claim.item_id)
-                    .or_insert((started, *participant, claim));
-                if started < owner.0 {
-                    *owner = (started, *participant, claim);
+                let owner = owners.entry(claim.clip.item_id).or_insert((
+                    claim.started,
+                    *participant,
+                    &claim.clip,
+                ));
+                if claim.started < owner.0 {
+                    *owner = (claim.started, *participant, &claim.clip);
                 }
             }
         }
