@@ -386,10 +386,10 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
                 )
             })
             .await?;
-        let (mesh, sessions, recording) = self.0.live.snapshot(project);
+        let (mesh, sessions, recordings) = self.0.live.snapshot(project);
         sync.mesh_devices = mesh;
         sync.active_live_sessions = sessions;
-        sync.live_recording = recording;
+        sync.live_recordings = recordings;
         sync.server_version = Some(self.0.version.clone());
         value_reply(&sync)
     }
@@ -464,16 +464,14 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         value_reply(&self.0.live.start_recording(project, recording)?)
     }
 
-    async fn stop_clip_recording(&self, request: Request<rpc::RecordingId>) -> Reply<rpc::Value> {
+    async fn stop_clip_recording(&self, request: Request<rpc::RecordingId>) -> Reply<rpc::Empty> {
         let request = request.into_inner();
         let project = uuid(&request.project)?;
         self.project_exists(project).await?;
-        value_reply(
-            &self
-                .0
-                .live
-                .stop_recording(project, uuid(&request.recording_id)?)?,
-        )
+        self.0
+            .live
+            .stop_recording(project, uuid(&request.recording_id)?);
+        Ok(Response::new(rpc::Empty {}))
     }
 
     async fn publish_live(

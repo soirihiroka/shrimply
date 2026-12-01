@@ -5,7 +5,7 @@ use std::{
 };
 
 use shrimply_editing_api::protocol::SessionMesh;
-use shrimply_project_protocol::{LiveRecordingSessionState, MeshHostDevices};
+use shrimply_project_protocol::{LiveRecordingRequest, MeshHostDevices};
 use shrimply_project_service::{
     MediaCache, Presence, ProjectClient, RequestError, ServerVersion, SharedWorkspace,
     WorkspaceUpdate,
@@ -33,7 +33,7 @@ pub(super) struct Session {
     pending: bool,
     next_sync: Instant,
     participants: Vec<Presence>,
-    recording_request: Option<LiveRecordingSessionState>,
+    recording_requests: Vec<LiveRecordingRequest>,
     pub(super) mesh: SessionMesh,
     revision: Option<u64>,
     last_error: Option<String>,
@@ -49,7 +49,7 @@ struct SyncWorker {
 
 struct SyncRequest {
     presence: Vec<Presence>,
-    recording_request: Option<LiveRecordingSessionState>,
+    recording_requests: Vec<LiveRecordingRequest>,
 }
 
 impl SyncWorker {
@@ -105,26 +105,18 @@ impl SyncWorker {
         thread::spawn(move || {
             let mut workspace = workspace;
             let mut next_version_probe = Instant::now();
-            let mut pending_recording = None;
+            let mut pending_recordings = Vec::new();
             while let Ok(SyncRequest {
                 presence,
-                recording_request,
+                recording_requests,
             }) = incoming.recv_blocking()
             {
-                if let Some(recording) = recording_request {
-                    pending_recording =
-                        Some((Instant::now() + RECORDING_REQUEST_TIMEOUT, recording));
-                }
-                if let Some((_, recording)) = &pending_recording
-                    && !recording.active
-                {
-                    match client.stop_coordinated_recording(project_id, recording.recording_id) {
-                        Ok(_) | Err(RequestError::Rejected { .. }) => pending_recording = None,
-                        Err(error) => {
-                            tracing::debug!(%error, "could not stop coordinated recording yet")
-                        }
-                    }
-                }
+                let deadline = Instant::now() + RECORDING_REQUEST_TIMEOUT;
+                pending_recordings.extend(
+                    recording_requests
+                        .into_iter()
+                        .map(|request| (deadline, request)),
+                );
                 if workspace.has_pending_uploads().unwrap_or_default() {
                     let _ = wake_upload.try_send(());
                 }
@@ -137,38 +129,47 @@ impl SyncWorker {
                     }
                     update
                 });
-                if pending_recording
-                    .as_ref()
-                    .is_some_and(|(until, _)| Instant::now() >= *until)
-                {
-                    pending_recording = None;
-                    if let Ok(update) = &mut result {
-                        update.conflict.get_or_insert_with(|| {
-                            "Recording request expired while synchronizing the project.".into()
-                        });
+                let rejected = result.as_ref().is_ok_and(|update| update.rejected_edits);
+                let can_start =
+                    result.is_ok() && matches!(workspace.has_pending_edits(), Ok(false));
+                pending_recordings.retain(|(until, request)| {
+                    let response = if Instant::now() >= *until {
+                        if let Ok(update) = &mut result {
+                            update.conflict.get_or_insert_with(|| {
+                                "Recording request expired while synchronizing the project.".into()
+                            });
+                        }
+                        return false;
+                    } else {
+                        match request {
+                            LiveRecordingRequest::Start(_) if rejected => return false,
+                            LiveRecordingRequest::Start(_) if !can_start => return true,
+                            LiveRecordingRequest::Start(recording) => client
+                                .start_coordinated_recording(project_id, recording)
+                                .map(|_| ()),
+                            LiveRecordingRequest::Stop(id) => {
+                                client.stop_coordinated_recording(project_id, *id)
+                            }
+                        }
+                    };
+                    match response {
+                        Ok(()) => false,
+                        Err(error @ RequestError::Rejected { .. })
+                        | Err(error @ RequestError::Rpc(_))
+                            if matches!(request, LiveRecordingRequest::Start(_)) =>
+                        {
+                            if let Ok(update) = &mut result {
+                                update.conflict.get_or_insert_with(|| error.to_string());
+                            }
+                            false
+                        }
+                        Err(RequestError::Rejected { .. }) => false,
+                        Err(error) => {
+                            tracing::debug!(%error, "recording request will retry");
+                            true
+                        }
                     }
-                }
-                if pending_recording
-                    .as_ref()
-                    .is_some_and(|(_, request)| request.active)
-                    && result.as_ref().is_ok_and(|update| update.rejected_edits)
-                {
-                    pending_recording = None;
-                }
-                // Publish the device assignment before another editor can act on Record.
-                if pending_recording
-                    .as_ref()
-                    .is_some_and(|(_, request)| request.active)
-                    && result.is_ok()
-                    && matches!(workspace.has_pending_edits(), Ok(false))
-                    && let Some((_, recording)) = pending_recording.take()
-                    && let Err(error) = client.start_coordinated_recording(project_id, &recording)
-                {
-                    if let Ok(update) = &mut result {
-                        update.conflict.get_or_insert_with(|| error.to_string());
-                    }
-                    tracing::warn!(%error, "could not start coordinated recording");
-                }
+                });
                 let mut version = result
                     .as_mut()
                     .ok()
@@ -228,7 +229,7 @@ impl Session {
             pending: false,
             next_sync: Instant::now(),
             participants: Vec::new(),
-            recording_request: None,
+            recording_requests: Vec::new(),
             mesh: SessionMesh::default(),
             revision,
             last_error: None,
@@ -269,8 +270,8 @@ impl Session {
             .try_send((Instant::now() + DEVICE_LEASE, inventory));
     }
 
-    pub(super) fn request_recording(&mut self, recording: LiveRecordingSessionState) {
-        self.recording_request = Some(recording);
+    pub(super) fn request_recordings(&mut self, requests: Vec<LiveRecordingRequest>) {
+        self.recording_requests.extend(requests);
     }
 
     pub(super) fn participants(&self) -> &[Presence] {
@@ -323,7 +324,7 @@ impl Session {
                 self.mesh = SessionMesh {
                     hosts: update.mesh_devices,
                     streams: update.active_live_sessions,
-                    recording: update.live_recording,
+                    recordings: update.live_recordings,
                 };
                 Ok(update.conflict)
             });
@@ -359,11 +360,11 @@ impl Session {
         }
         match self.worker.send.try_send(SyncRequest {
             presence: local,
-            recording_request: self.recording_request.take(),
+            recording_requests: std::mem::take(&mut self.recording_requests),
         }) {
             Ok(()) => self.pending = true,
             Err(error) => {
-                self.recording_request = error.into_inner().recording_request;
+                self.recording_requests = error.into_inner().recording_requests;
                 self.connected = false;
                 self.participants.clear();
                 self.next_sync = Instant::now() + RETRY_INTERVAL;

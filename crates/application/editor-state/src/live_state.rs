@@ -13,7 +13,7 @@ pub enum LiveCommand {
 
 #[derive(Default)]
 struct LiveRuntimeState {
-    recording: Option<(Uuid, Vec<Uuid>)>,
+    recordings: HashMap<Uuid, Vec<Uuid>>,
     progress: HashMap<Uuid, f64>,
     telemetry: HashMap<Uuid, LiveTelemetryMap>,
     monitored_mics: HashSet<Uuid>,
@@ -28,23 +28,30 @@ fn state() -> &'static Mutex<LiveRuntimeState> {
 }
 
 pub fn is_recording() -> bool {
-    state().lock().is_ok_and(|guard| guard.recording.is_some())
+    state()
+        .lock()
+        .is_ok_and(|guard| !guard.recordings.is_empty())
 }
 
-pub fn recording_item() -> Option<(Uuid, Vec<Uuid>)> {
+pub fn recording_path(item_id: Uuid) -> Option<Vec<Uuid>> {
     state()
         .lock()
         .ok()
-        .and_then(|guard| guard.recording.clone())
+        .and_then(|guard| guard.recordings.get(&item_id).cloned())
 }
 
-pub fn set_recording(recording: Option<(Uuid, Vec<Uuid>)>) {
-    if let Ok(mut guard) = state().lock() {
-        if recording.is_none() {
-            guard.progress.clear();
-        }
-        guard.recording = recording;
+pub fn set_recordings(recordings: HashMap<Uuid, Vec<Uuid>>) -> bool {
+    let Ok(mut guard) = state().lock() else {
+        return false;
+    };
+    if guard.recordings == recordings {
+        return false;
     }
+    guard
+        .progress
+        .retain(|item, _| recordings.contains_key(item));
+    guard.recordings = recordings;
+    true
 }
 
 pub fn recording_progress(item_id: Uuid) -> Option<f64> {
@@ -54,9 +61,9 @@ pub fn recording_progress(item_id: Uuid) -> Option<f64> {
         .and_then(|guard| guard.progress.get(&item_id).copied())
 }
 
-pub fn set_recording_progress(progress: HashMap<Uuid, f64>) {
+pub fn set_recording_progress(item_id: Uuid, progress: f64) {
     if let Ok(mut guard) = state().lock() {
-        guard.progress = progress;
+        guard.progress.insert(item_id, progress);
     }
 }
 

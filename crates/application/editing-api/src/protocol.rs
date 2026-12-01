@@ -168,15 +168,16 @@ pub struct SessionUpdates {
     pub presence: Presence,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_inventory: Option<shrimply_project_protocol::MeshHostDevices>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recording_request: Option<shrimply_project_protocol::LiveRecordingSessionState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recording_requests: Vec<shrimply_project_protocol::LiveRecordingRequest>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SessionMesh {
     pub hosts: Vec<shrimply_project_protocol::MeshHostDevices>,
     pub streams: Vec<shrimply_project_protocol::LiveSessionSummary>,
-    pub recording: Option<shrimply_project_protocol::LiveRecordingSessionState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recordings: Vec<shrimply_project_protocol::LiveRecordingSessionState>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

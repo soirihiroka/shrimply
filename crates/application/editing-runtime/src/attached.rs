@@ -439,7 +439,7 @@ impl Editor {
                             false,
                             Vec::new(),
                             Vec::new(),
-                            None,
+                            Vec::new(),
                         );
                     }
                     player_state::set_collaborators(&self.player, Vec::new());
@@ -480,7 +480,7 @@ impl Editor {
                                 connected,
                                 mesh.hosts,
                                 mesh.streams,
-                                mesh.recording,
+                                mesh.recordings,
                             );
                         }
                         Ok(()) => {}
@@ -523,27 +523,26 @@ impl Editor {
                 shrimply_project_protocol::MeshHostDevices {
                     host_id: mesh.local_host_id,
                     host_name: mesh.local_host_name,
-                    supports_clip_recording: true,
+                    supports_independent_recordings: true,
                     devices: mesh.local_devices.to_vec(),
                 }
             });
         let sends_inventory = device_inventory.is_some();
-        let recording_request =
-            self.media.as_ref().and_then(|_| {
-                shrimply_project_service::live::take_recording_request(
-                    !project::has_unpublished_edits(),
-                )
-            });
+        let recording_requests = self.media.as_ref().map_or_else(Vec::new, |_| {
+            shrimply_project_service::live::take_recording_requests(
+                !project::has_unpublished_edits(),
+            )
+        });
         match self.send.try_send(SessionUpdates {
             version: self.version.get(),
             presence,
             device_inventory,
-            recording_request,
+            recording_requests,
         }) {
             Ok(()) if sends_inventory => self.next_inventory.set(now + INVENTORY_INTERVAL),
             Ok(()) => {}
             Err(error) => {
-                if let Some(request) = error.into_inner().recording_request {
+                for request in error.into_inner().recording_requests {
                     shrimply_project_service::live::queue_recording_request(request);
                 }
             }

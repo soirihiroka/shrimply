@@ -433,7 +433,7 @@ impl ProjectClient {
             server_version: reply.server_version,
             mesh_devices: reply.mesh_devices,
             active_live_sessions: reply.active_live_sessions,
-            live_recording: reply.live_recording,
+            live_recordings: reply.live_recordings,
         })
     }
 
@@ -501,12 +501,12 @@ impl ProjectClient {
         &self,
         id: Uuid,
         recording_id: Uuid,
-    ) -> Result<LiveRecordingSessionState, RequestError> {
+    ) -> Result<(), RequestError> {
         let request = self.request(rpc::RecordingId {
             project: id.to_string(),
             recording_id: recording_id.to_string(),
         })?;
-        decode_payload(&call(self.rpc(false).stop_clip_recording(request))?.msgpack)
+        call(self.rpc(false).stop_clip_recording(request)).map(|_| ())
     }
 
     pub fn open_live_stream(

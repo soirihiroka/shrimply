@@ -262,7 +262,7 @@ fn start_session(
                     version: known_version,
                     presence,
                     device_inventory,
-                    recording_request,
+                    recording_requests,
                 } = *request;
                 let caller = presence.id;
                 let mut peers = actor_peers.borrow_mut();
@@ -274,9 +274,7 @@ fn start_session(
                         if let Some(inventory) = device_inventory {
                             remote.set_inventory(inventory);
                         }
-                        if let Some(recording) = recording_request {
-                            remote.request_recording(recording);
-                        }
+                        remote.request_recordings(recording_requests);
                     }
                     remote.borrow()
                 });

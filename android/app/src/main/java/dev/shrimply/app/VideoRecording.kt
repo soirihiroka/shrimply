@@ -170,10 +170,11 @@ internal fun VideoRecordingAction(timeline: TimelineSession, onError: (String) -
     }
     val id = recording?.optString("id")
     val view = LocalView.current
-    DisposableEffect(view, id != null) {
+    val keepAwake = id != null || event.optJSONObject("playback")?.optBoolean("local_recording") == true
+    DisposableEffect(view, keepAwake) {
         val previous = view.keepScreenOn
-        if (id != null) view.keepScreenOn = true
-        onDispose { if (id != null) view.keepScreenOn = previous }
+        if (keepAwake) view.keepScreenOn = true
+        onDispose { if (keepAwake) view.keepScreenOn = previous }
     }
     DisposableEffect(timeline.identity, id) {
         if (id != null) ScreenRecordingService.observe(timeline.identity, id, receive)

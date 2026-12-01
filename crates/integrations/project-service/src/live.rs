@@ -1,4 +1,6 @@
 //! Client-side mesh device registry and active shared live-session state.
+use shrimply_project_protocol::LiveRecordingRequest;
+
 use std::{
     fs,
     sync::{Arc, Mutex, OnceLock},
@@ -21,8 +23,8 @@ pub struct MeshSnapshot {
     pub local_devices: Arc<[LiveDeviceDescriptor]>,
     pub device_revision: u64,
     pub active_sessions: Vec<LiveSessionSummary>,
-    pub live_recording: Option<LiveRecordingSessionState>,
-    recording_request: Option<LiveRecordingSessionState>,
+    pub live_recordings: Vec<LiveRecordingSessionState>,
+    recording_requests: Vec<LiveRecordingRequest>,
 }
 
 impl MeshSnapshot {
@@ -164,31 +166,32 @@ pub fn set_connection(project_id: Uuid, client: ProjectClient) {
     guard.client = Some(client);
 }
 
-pub fn queue_recording_request(request: LiveRecordingSessionState) {
+pub fn queue_recording_request(request: LiveRecordingRequest) {
     state()
         .lock()
         .expect("mesh state poisoned")
-        .recording_request = Some(request);
+        .recording_requests
+        .push(request);
 }
 
-pub fn take_recording_request(can_start: bool) -> Option<LiveRecordingSessionState> {
+pub fn take_recording_requests(can_start: bool) -> Vec<LiveRecordingRequest> {
     let mut mesh = state().lock().expect("mesh state poisoned");
-    if !can_start
-        && mesh
-            .recording_request
-            .as_ref()
-            .is_some_and(|request| request.active)
-    {
-        return None;
+    let requests = std::mem::take(&mut mesh.recording_requests);
+    if can_start {
+        return requests;
     }
-    mesh.recording_request.take()
+    let (starts, stops) = requests
+        .into_iter()
+        .partition(|request| matches!(request, LiveRecordingRequest::Start(_)));
+    mesh.recording_requests = starts;
+    stops
 }
 
 pub fn update_sync(
     connected: bool,
     hosts: Vec<MeshHostDevices>,
     active_sessions: Vec<LiveSessionSummary>,
-    live_recording: Option<LiveRecordingSessionState>,
+    live_recordings: Vec<LiveRecordingSessionState>,
 ) {
     let mut guard = state().lock().expect("mesh state poisoned");
     if guard.hosts.len() != hosts.len()
@@ -206,11 +209,11 @@ pub fn update_sync(
     if connected {
         guard.hosts = hosts;
         guard.active_sessions = active_sessions;
-        guard.live_recording = live_recording;
+        guard.live_recordings = live_recordings;
     } else {
         guard.hosts.clear();
         guard.active_sessions.clear();
-        guard.live_recording = None;
+        guard.live_recordings.clear();
     }
 }
 

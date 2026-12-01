@@ -35,7 +35,7 @@ pub struct WorkspaceUpdate {
     pub server_version: Option<ServerVersion>,
     pub mesh_devices: Vec<crate::MeshHostDevices>,
     pub active_live_sessions: Vec<crate::LiveSessionSummary>,
-    pub live_recording: Option<crate::LiveRecordingSessionState>,
+    pub live_recordings: Vec<crate::LiveRecordingSessionState>,
 }
 
 /// Durable working state for a shared project on this device.
@@ -466,7 +466,7 @@ impl SharedWorkspace {
             server_version: update.server_version,
             mesh_devices: update.mesh_devices,
             active_live_sessions: update.active_live_sessions,
-            live_recording: update.live_recording,
+            live_recordings: update.live_recordings,
         })
     }
 

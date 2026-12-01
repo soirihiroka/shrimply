@@ -176,7 +176,7 @@ impl LiveChannel {
 struct HubInner {
     nodes: HashMap<(Uuid, String), (MeshHostDevices, Instant)>,
     channels: HashMap<(Uuid, Uuid), Arc<LiveChannel>>,
-    recordings: HashMap<Uuid, LiveRecordingSessionState>,
+    recordings: HashMap<(Uuid, Uuid), LiveRecordingSessionState>,
 }
 
 #[derive(Default)]
@@ -196,6 +196,9 @@ impl LiveHub {
     pub(super) fn remove_node(&self, project: Uuid, host_id: &str) {
         let mut inner = self.inner.lock().expect("live hub poisoned");
         inner.nodes.remove(&(project, host_id.to_owned()));
+        inner.recordings.retain(|(id, _), recording| {
+            *id != project || recording.clip.source_host_id != host_id
+        });
         inner.channels.retain(|(proj, _), channel| {
             let keep = *proj != project
                 || channel
@@ -221,7 +224,7 @@ impl LiveHub {
                 true
             }
         });
-        inner.recordings.remove(&project);
+        inner.recordings.retain(|(id, _), _| *id != project);
     }
 
     pub(super) fn snapshot(
@@ -230,7 +233,7 @@ impl LiveHub {
     ) -> (
         Vec<MeshHostDevices>,
         Vec<LiveSessionSummary>,
-        Option<LiveRecordingSessionState>,
+        Vec<LiveRecordingSessionState>,
     ) {
         let mut inner = self.inner.lock().expect("live hub poisoned");
         let now = Instant::now();
@@ -267,17 +270,20 @@ impl LiveHub {
             .collect();
         sessions.sort_by_key(|s| s.item_id);
 
-        let recording = inner.recordings.get_mut(&project).map(|recording| {
-            if recording.active
-                && recording.clip.as_ref().is_some_and(|clip| {
-                    !nodes.iter().any(|host| host.host_id == clip.source_host_id)
-                })
-            {
-                recording.active = false;
-            }
-            recording.clone()
+        inner.recordings.retain(|(id, _), recording| {
+            *id != project
+                || nodes
+                    .iter()
+                    .any(|node| node.host_id == recording.clip.source_host_id)
         });
-        (nodes, sessions, recording)
+        let mut recordings: Vec<_> = inner
+            .recordings
+            .iter()
+            .filter(|((id, _), _)| *id == project)
+            .map(|(_, recording)| recording.clone())
+            .collect();
+        recordings.sort_by_key(|recording| recording.clip.item_id);
+        (nodes, sessions, recordings)
     }
 
     pub(super) fn announce(
@@ -327,53 +333,46 @@ impl LiveHub {
     pub(super) fn start_recording(
         &self,
         project: Uuid,
-        mut state: LiveRecordingSessionState,
+        state: LiveRecordingSessionState,
     ) -> Result<LiveRecordingSessionState, Status> {
-        let clip = state
-            .clip
-            .as_ref()
-            .filter(|_| state.start_frame < state.end_frame)
-            .ok_or_else(|| {
-                Status::invalid_argument("a live clip and recording range are required")
-            })?;
-        let mut inner = self.inner.lock().expect("live hub poisoned");
-        if let Some(prior) = inner.recordings.get(&project) {
-            if prior.recording_id == state.recording_id {
-                return Ok(prior.clone());
-            }
-            if prior.active {
-                return Err(Status::failed_precondition("a clip is already recording"));
-            }
+        if state.start_frame >= state.end_frame {
+            return Err(Status::invalid_argument("a recording range is required"));
         }
+        let mut inner = self.inner.lock().expect("live hub poisoned");
+        let key = (project, state.recording_id);
+        if let Some(prior) = inner.recordings.get(&key) {
+            return Ok(prior.clone());
+        }
+        let clip = &state.clip;
         let (source, _) = inner
             .nodes
             .get(&(project, clip.source_host_id.clone()))
             .filter(|(_, seen)| seen.elapsed() <= NODE_TTL)
             .ok_or_else(|| Status::failed_precondition("the source device is offline"))?;
-        if !source.supports_clip_recording {
+        if !source.supports_independent_recordings {
             return Err(Status::failed_precondition(
                 "the source device needs a Shrimply build with clip recording support",
             ));
         }
-        state.active = true;
-        inner.recordings.insert(project, state.clone());
+        if inner
+            .recordings
+            .iter()
+            .any(|((id, _), prior)| *id == project && prior.clip.item_id == clip.item_id)
+        {
+            return Err(Status::failed_precondition(
+                "this clip is already recording",
+            ));
+        }
+        inner.recordings.insert(key, state.clone());
         Ok(state)
     }
 
-    pub(super) fn stop_recording(
-        &self,
-        project: Uuid,
-        recording_id: Uuid,
-    ) -> Result<LiveRecordingSessionState, Status> {
-        let mut inner = self.inner.lock().expect("live hub poisoned");
-        let state = inner
+    pub(super) fn stop_recording(&self, project: Uuid, recording_id: Uuid) {
+        self.inner
+            .lock()
+            .expect("live hub poisoned")
             .recordings
-            .get_mut(&project)
-            .ok_or_else(|| Status::not_found("no recording session exists"))?;
-        if state.recording_id == recording_id {
-            state.active = false;
-        }
-        Ok(state.clone())
+            .remove(&(project, recording_id));
     }
 
     pub(super) fn channel(

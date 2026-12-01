@@ -955,9 +955,14 @@ impl Runtime {
         #[cfg(not(target_os = "android"))]
         let export: Option<&Value> = None;
         let snapshot = player::snapshot(&self.player);
+        #[cfg(target_os = "android")]
+        let local_recording = self.live_recording_active();
+        #[cfg(not(target_os = "android"))]
+        let local_recording = false;
         let playback = json!({"position_frame":snapshot.position.as_frame(snapshot.frame_rate),
             "total_frames":snapshot.duration.as_frame_ceil(snapshot.frame_rate), "playing":snapshot.playing,
             "time_label":format!("{} / {}", time_format::playback_time(snapshot.position), time_format::playback_time(snapshot.duration)),
+            "local_recording": local_recording,
             "request_microphone": self.request_live_microphone()});
         let tools = shrimply_timeline_skia::TimelineTools::new(self.backend.preferences.clone());
         let state = tools.state();

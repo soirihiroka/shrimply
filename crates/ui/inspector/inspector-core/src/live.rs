@@ -62,10 +62,8 @@ fn record_button_control(
     state: LiveClipState,
     has_recorded_file: bool,
 ) -> InspectorControl {
-    let active = live_state::recording_item();
-    let recording = active
-        .as_ref()
-        .is_some_and(|(id, path)| *id == address.item_id() && path == address.sequence_path());
+    let active = live_state::recording_path(address.item_id());
+    let recording = active.as_deref() == Some(address.sequence_path());
     let (label, style, icon) = if recording {
         (
             "Stop",
@@ -182,7 +180,7 @@ fn section(
         choices.insert(0, (id.clone(), label.into()));
     }
     let mut source = selector::selector("/live/device", "Source", id, choices)
-        .sensitive(has_sources && source_change_allowed(descriptor.is_some()))
+        .sensitive(has_sources && source_change_allowed(item_id, descriptor.is_some()))
         .immediate_commit("live-device");
     if descriptor.is_some()
         && let Some([width, height]) = mesh
@@ -245,8 +243,8 @@ fn section(
     section
 }
 
-fn source_change_allowed(selected_source_available: bool) -> bool {
-    !live_state::is_recording() || !selected_source_available
+fn source_change_allowed(item_id: uuid::Uuid, selected_source_available: bool) -> bool {
+    live_state::recording_path(item_id).is_none() || !selected_source_available
 }
 
 fn feature_control(
@@ -433,6 +431,7 @@ impl InspectorController {
                 let mesh = shrimply_project_service::live::snapshot();
                 let previous = &live.source.device;
                 if !source_change_allowed(
+                    address.item_id(),
                     mesh.device(
                         media,
                         previous.host_id.as_deref(),
