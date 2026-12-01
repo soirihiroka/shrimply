@@ -1742,10 +1742,9 @@ fn spawn_remote_subscriber(
                     if let Some(decoder) = decoder.as_mut()
                         && let Ok(Some((w, h, rgba))) =
                             decoder.decode(&frame.data, frame.keyframe, frame.pts_us)
+                        && let Some(preview) = preview
                     {
-                        if let Some(preview) = preview {
-                            preview.publish_rgba(w, h, rgba);
-                        }
+                        preview.publish_rgba(w, h, rgba);
                     }
                 }
             }
