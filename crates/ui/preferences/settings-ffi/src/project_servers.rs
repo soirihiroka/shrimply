@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 type SignIn = Result<(Option<String>, String), String>;
 type VersionResult = Result<String, String>;
+type DiscoveryResult = Result<Vec<DiscoveredServer>, String>;
 const VERSION_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 pub fn check_project_server_version(url: String) -> async_channel::Receiver<VersionResult> {
@@ -21,8 +22,7 @@ pub fn check_project_server_version(url: String) -> async_channel::Receiver<Vers
     receiver
 }
 
-pub fn discover_project_servers() -> async_channel::Receiver<Result<Vec<DiscoveredServer>, String>>
-{
+pub fn discover_project_servers() -> async_channel::Receiver<DiscoveryResult> {
     let (sender, receiver) = async_channel::bounded(1);
     std::thread::spawn(move || {
         let _ = sender.send_blocking(service::discovery::discover());
@@ -71,7 +71,7 @@ pub(super) struct Settings {
     sign_in: Option<Receiver<SignIn>>,
     error: Option<String>,
     versions: Vec<VersionCheck>,
-    discovery: Option<async_channel::Receiver<Result<Vec<DiscoveredServer>, String>>>,
+    discovery: Option<Box<async_channel::Receiver<DiscoveryResult>>>,
     discoveries: Value,
 }
 
@@ -168,7 +168,7 @@ impl Settings {
         let previous = request["url"].as_str().map(str::to_owned);
         match request["action"].as_str() {
             Some("project_server_discover") => {
-                self.discovery = Some(discover_project_servers());
+                self.discovery = Some(Box::new(discover_project_servers()));
                 self.discoveries =
                     json!({"pending":true,"message":text("Looking for nearby project servers…")});
                 Ok(())

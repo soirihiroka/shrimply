@@ -2,8 +2,8 @@
 use shrimply_project_types::{DeviceFeatureValue, LiveDeviceDescriptor, LiveTelemetryMap};
 
 #[cfg(target_os = "linux")]
-use crate::devices::resolution_choice_descriptor;
-use crate::devices::{fps_choice_descriptor, screen_device_descriptor};
+use crate::devices::{fps_choice_descriptor, resolution_choice_descriptor};
+use crate::devices::screen_device_descriptor;
 #[cfg(target_os = "linux")]
 use shrimply_project_types::DeviceFeatureOption;
 use shrimply_project_types::{DeviceFeatureDescriptor, DeviceFeatureKind, LiveMediaKind};
