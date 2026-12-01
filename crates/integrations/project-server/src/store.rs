@@ -23,7 +23,7 @@ const LEGACY_HEADER: &[u8] = b"SHRIMP\0\x01\x07\0\0\0";
 pub(super) struct Presence {
     id: Uuid,
     name: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing)]
     playing_live: Vec<LivePlaybackClaim>,
     #[serde(skip)]
     playing_since: BTreeMap<Uuid, Instant>,
@@ -93,6 +93,12 @@ impl Session {
                 .iter()
                 .map(|claim| {
                     let started = previous
+                        .filter(|previous| {
+                            previous.playing_live.iter().any(|prior| {
+                                prior.item_id == claim.item_id
+                                    && prior.sequence_path == claim.sequence_path
+                            })
+                        })
                         .and_then(|previous| previous.playing_since.get(&claim.item_id))
                         .copied()
                         .unwrap_or(now);

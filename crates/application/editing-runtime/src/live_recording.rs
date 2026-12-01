@@ -389,24 +389,6 @@ impl LiveRecordingCoordinator {
             selection_state::selected_item_addresses(selection_state, &project_cell.borrow())
                 .into_iter()
                 .collect();
-        if !selected.is_empty() {
-            let mut project = project_cell.borrow_mut();
-            let migrated = selected.iter().fold(false, |migrated, address| {
-                project.migrate_recorded_controls(address) || migrated
-            });
-            if migrated {
-                commit_edit(&project, "migrate-recorded-controls");
-                drop(project);
-                player_state::refresh_project(
-                    player_state,
-                    ProjectChange {
-                        inspector: true,
-                        ..Default::default()
-                    },
-                );
-            }
-        }
-
         // Synchronize active live preview sessions (local capture + remote SFU streams).
         {
             let project = project_cell.borrow();
@@ -558,18 +540,11 @@ impl LiveRecordingCoordinator {
                 recording.clip.item_id == item_id
                     && recording.clip.sequence_path == clip.address.sequence_path()
             });
-            if !(recording_target || peer_recording || clip.needs_recording) {
+            if !(recording_target || peer_recording || clip.state.needs_recording()) {
                 continue;
             }
             let owner = mesh.playback_owner(item_id);
-            if !(recording_target || peer_recording)
-                && owner
-                    .is_some_and(|owner| owner.clip.sequence_path != clip.address.sequence_path())
-            {
-                continue;
-            }
-            let visible = owner.is_some()
-                || selected.contains(&clip.address)
+            let visible = selected.contains(&clip.address)
                 || (clip.visible_start <= current_time && current_time < clip.visible_end);
             let media = if clip.address.kind() == ItemKind::Video {
                 LiveMediaKind::Video
@@ -578,6 +553,13 @@ impl LiveRecordingCoordinator {
             };
             let device = &clip.live.source.device;
             if device.targets_host(&self.local_host_id, mesh.project_id.is_some()) {
+                if !(recording_target || peer_recording)
+                    && owner.is_some_and(|owner| {
+                        owner.clip.sequence_path != clip.address.sequence_path()
+                    })
+                {
+                    continue;
+                }
                 let Some(descriptor) = mesh.device(media, None, device.device_id.as_deref()) else {
                     continue;
                 };
@@ -599,6 +581,7 @@ impl LiveRecordingCoordinator {
                         .is_some_and(|publisher| publisher.demand.load(Ordering::Acquire));
                 }
                 if !(visible
+                    || owner.is_some()
                     || peer_viewing
                     || recording_target
                     || self.screen_pick_pending.contains(&item_id))

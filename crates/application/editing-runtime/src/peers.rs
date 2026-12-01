@@ -45,7 +45,7 @@ pub(super) fn capture(
                 .live_clip_placements()
                 .into_iter()
                 .filter(|clip| {
-                    clip.needs_recording
+                    clip.state.needs_recording()
                         && clip
                             .address
                             .sequence_path()

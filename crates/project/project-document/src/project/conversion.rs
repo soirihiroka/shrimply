@@ -88,7 +88,8 @@ pub(super) fn from_json(contents: &str) -> Result<Project, String> {
     let value = to_latest(value)?;
     let bytes = serde_json::to_vec(&value)
         .map_err(|error| format!("could not encode converted project JSON: {error}"))?;
-    serde_json::from_slice(&bytes)
+    serde_json::from_slice::<Project>(&bytes)
+        .map(Project::upgrade_recorded_controls)
         .map_err(|error| format!("could not decode converted project JSON: {error}"))
 }
 
@@ -98,7 +99,8 @@ pub(super) fn from_messagepack(bytes: &[u8]) -> Result<Project, String> {
     let value = to_latest(value)?;
     let bytes = rmp_serde::to_vec_named(&value)
         .map_err(|error| format!("could not encode converted MessagePack project: {error}"))?;
-    rmp_serde::from_slice(&bytes)
+    rmp_serde::from_slice::<Project>(&bytes)
+        .map(Project::upgrade_recorded_controls)
         .map_err(|error| format!("could not decode converted MessagePack project: {error}"))
 }
 

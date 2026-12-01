@@ -52,7 +52,7 @@ pub fn from_json_value_with_frame_grid_repair(
 ) -> Result<ProjectValidationOutcome, String> {
     let project: Project = serde_json::from_value(value)
         .map_err(|error| format!("could not decode imported project: {error}"))?;
-    let outcome = validate_with_frame_grid_repair(project)
+    let outcome = validate_with_frame_grid_repair(project.upgrade_recorded_controls())
         .map_err(|error| format!("could not validate imported project: {error}"))?;
     Ok(prepare_imported_outcome(outcome))
 }

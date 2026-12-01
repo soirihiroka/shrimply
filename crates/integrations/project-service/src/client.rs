@@ -828,6 +828,7 @@ fn decode_version(
         serde_json::from_value(value)
             .map_err(|error| RequestError::InvalidProject(error.to_string()))?
     };
+    let project = project.upgrade_recorded_controls();
     project.validate().map_err(RequestError::InvalidProject)?;
     Ok(ProjectVersion {
         revision: version.revision,

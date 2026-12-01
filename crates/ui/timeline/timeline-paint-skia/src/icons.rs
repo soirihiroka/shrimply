@@ -1,6 +1,9 @@
 use super::*;
 
 pub use shrimply_components_skia::icon::Icon;
+
+const ITEM_ICON_SIZE: f32 = 16.0;
+const ITEM_ICON_PADDING: f32 = 6.0;
 pub fn draw_track_toggle_icon(
     painter: &TimelinePainter,
     rect: Rect,
@@ -28,25 +31,24 @@ pub fn draw_icon(painter: &TimelinePainter, rect: Rect, icon: Icon, color: Color
 }
 
 pub fn draw_item_icon(painter: &TimelinePainter, item_rect: Rect, icon: Icon, color: Color) {
-    const ICON_SIZE: f32 = 16.0;
-    const ICON_PADDING: f32 = 6.0;
-    if item_rect.width() < ICON_SIZE + ICON_PADDING * 2.0 {
+    if item_rect.width() < ITEM_ICON_SIZE + ITEM_ICON_PADDING * 2.0 {
         return;
     }
     let icon_rect = Rect::from_min_size(
         vec2(
-            item_rect.min.x + ICON_PADDING,
-            item_rect.center().y - ICON_SIZE / 2.0,
+            item_rect.min.x + ITEM_ICON_PADDING,
+            item_rect.center().y - ITEM_ICON_SIZE / 2.0,
         ),
-        vec2(ICON_SIZE, ICON_SIZE),
+        vec2(ITEM_ICON_SIZE, ITEM_ICON_SIZE),
     );
     draw_icon(painter, icon_rect, icon, color);
 }
 
 pub fn draw_item_lock(painter: &TimelinePainter, bounds: Rect, color: Color) {
     const SIZE: f32 = 10.0;
-    let x = bounds.min.x + 24.0;
-    if x + SIZE + 6.0 <= bounds.max.x {
+    const GAP: f32 = 2.0;
+    let x = bounds.min.x + ITEM_ICON_PADDING + ITEM_ICON_SIZE + GAP;
+    if x + SIZE + ITEM_ICON_PADDING <= bounds.max.x {
         draw_icon(
             painter,
             Rect::from_min_size(vec2(x, bounds.center().y - SIZE / 2.0), vec2(SIZE, SIZE)),
