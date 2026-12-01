@@ -32,7 +32,7 @@ InspectorProperty {
     property var graphLifecycleHandler: null
     signal graphPlaybackToggled()
     signal graphPlayheadChanged(int component, var numerator, var denominator)
-    signal graphKeysMoved(int component, var oldTimes, var times, var values)
+    property var graphMoveHandler: null
     signal graphKeysDeleted(int component, var times)
     signal graphKeyAdded(int component, var numerator, var denominator)
     signal graphCopyRequested(int component, var times)
@@ -102,14 +102,6 @@ InspectorProperty {
     function replaceStepGraphComponent(component, times, values) {
         if (graphLoader.graph)
             graphLoader.graph.replaceStepGraph(component, times, values)
-    }
-    function reconcileStepGraphMoves(component, oldTimes, rawTimes, times) {
-        if (graphLoader.graph)
-            graphLoader.graph.reconcileStepMoves(component, oldTimes, rawTimes, times)
-    }
-    function rollbackStepGraphMoves(component, oldTimes, rawTimes) {
-        if (graphLoader.graph)
-            graphLoader.graph.rollbackStepMoves(component, oldTimes, rawTimes)
     }
     function replaceSpeedGraphComponent(component, keys, segments, staticValue) {
         if (graphLoader.graph)
@@ -284,7 +276,13 @@ InspectorProperty {
                     root.graphPlayheadChanged(component, numerator, denominator)
                 }
                 onKeysMoved: function(component, oldTimes, times, values) {
-                    root.graphKeysMoved(component, oldTimes, times, values)
+                    if (!root.graphMoveHandler || times.length === 0)
+                        return
+                    const canonical = root.graphMoveHandler(component, oldTimes, times, values)
+                    if (canonical.length === times.length)
+                        graphLoader.graph.reconcileMoves(component, oldTimes, times, canonical)
+                    else
+                        graphLoader.graph.rollbackMoves(component, oldTimes, times)
                 }
                 onKeysDeleted: function(component, times) {
                     root.graphKeysDeleted(component, times)

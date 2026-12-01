@@ -4,8 +4,8 @@ use shrimply_components_skia::canvas::TimelinePainter;
 pub use shrimply_keyframe_graph_skia::{
     FRAME_GRAPH_CONTEXT_ACTIONS, FrameGraphAction, FrameGraphCommand, FrameGraphComponentAction,
     FrameGraphComponents, FrameGraphContextAction, FrameGraphInputResult, FrameGraphKey,
-    FrameGraphModifiers, FrameGraphPointerButton, FrameGraphPointerPosition, FrameGraphScrollInput,
-    FrameGraphState, FrameGraphStatus,
+    FrameGraphKeyMove, FrameGraphModifiers, FrameGraphPointerButton, FrameGraphPointerPosition,
+    FrameGraphScrollInput, FrameGraphState, FrameGraphStatus,
 };
 use shrimply_keyframe_graph_skia::{GraphDomain, KeyframeGraph};
 use shrimply_math_core::Time;
@@ -81,6 +81,26 @@ impl FrameGraphCore {
         self.components
             .borrow_mut()
             .replace_component_graph(component, graph);
+    }
+
+    pub fn settle_key_moves(&self, moves: &[FrameGraphKeyMove], times: Option<&[Time]>) {
+        let mut state = self.components.borrow_mut();
+        let component = state.active_component();
+        if let Some(times) = times {
+            assert_eq!(moves.len(), times.len(), "incomplete keyframe move reply");
+            let moves = moves
+                .iter()
+                .zip(times)
+                .map(|(movement, &time)| (movement.old_time, movement.time, time))
+                .collect::<Vec<_>>();
+            state.reconcile_component_moves(component, &moves);
+        } else {
+            let moves = moves
+                .iter()
+                .map(|movement| (movement.old_time, movement.time))
+                .collect::<Vec<_>>();
+            state.rollback_component_moves(component, &moves);
+        }
     }
 
     pub fn set_view(

@@ -47,11 +47,11 @@ FocusScope {
     function replaceStepGraph(component, times, values) {
         graph.replaceStepGraph(component, times, values)
     }
-    function reconcileStepMoves(component, oldTimes, rawTimes, times) {
-        graph.reconcileStepGraphMoves(component, oldTimes, rawTimes, times)
+    function reconcileMoves(component, oldTimes, rawTimes, times) {
+        graph.reconcileGraphMoves(component, oldTimes, rawTimes, times)
     }
-    function rollbackStepMoves(component, oldTimes, rawTimes) {
-        graph.rollbackStepGraphMoves(component, oldTimes, rawTimes)
+    function rollbackMoves(component, oldTimes, rawTimes) {
+        graph.rollbackGraphMoves(component, oldTimes, rawTimes)
     }
     function replaceRawGraph(component, pointTimes, pointValues, segments, staticValue) {
         graph.replaceRawGraph(component, pointTimes, pointValues, segments, staticValue)

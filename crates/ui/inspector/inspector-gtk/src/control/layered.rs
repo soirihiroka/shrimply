@@ -248,6 +248,7 @@ fn graph(
     let action_control = control.clone();
     let area = Rc::new(RefCell::new(None::<gtk::glib::WeakRef<gtk::GLArea>>));
     let action_area = area.clone();
+    let action_state = state.clone();
     let edit = RefCell::new(shrimply_inspector_core::InspectorGraphEdit::default());
     let graph = FrameGraph::with_shared_components(state.clone(), move |action| {
         let action = action.action;
@@ -343,10 +344,11 @@ fn graph(
                         confirmation(&area, count, false);
                     }
                 } else {
-                    controller.apply_control_graph_action(
+                    controller.apply_control_graph_input(
                         &action_target,
                         &action_control,
                         action,
+                        |moves, times| action_state.settle_key_moves(moves, times),
                     )?;
                 }
                 Ok(())

@@ -337,6 +337,7 @@ impl InspectorBackend {
                     .collect()
             }
             Err(error) => {
+                crate::GRAPH_DIRTY.set(true);
                 self.as_mut().finish(Err(error));
                 QStringList::default()
             }

@@ -93,6 +93,8 @@ impl InspectorGraphEdit {
             FrameGraphAction::KeysMoved(_) => {
                 if let Some(transaction) = self.transaction.as_mut() {
                     transaction.apply(controller, |_| edit(action))
+                } else if controller.control_edit_active() {
+                    Err("Finish the current control gesture before editing another control".into())
                 } else {
                     edit(action)
                 }

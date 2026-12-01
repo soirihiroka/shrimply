@@ -238,7 +238,12 @@ impl GraphSession {
                 action => self
                     .edit
                     .apply(controller, &self.target, action, |action| {
-                        controller.apply_control_graph_action(&self.target, &self.control, action)
+                        controller.apply_control_graph_input(
+                            &self.target,
+                            &self.control,
+                            action,
+                            |moves, times| self.core.settle_key_moves(moves, times),
+                        )
                     })?,
             }
         }

@@ -201,7 +201,19 @@ impl InspectorController {
         control: &InspectorControl,
         action: FrameGraphAction,
     ) -> Result<(), String> {
-        self.ensure_control_timeline(target, control)?;
+        self.apply_control_graph_input(target, control, action, |_, _| {})
+    }
+
+    pub fn apply_control_graph_input(
+        &self,
+        target: &InspectorTarget,
+        control: &InspectorControl,
+        action: FrameGraphAction,
+        settle_keys: impl FnOnce(&[FrameGraphKeyMove], Option<&[Time]>),
+    ) -> Result<(), String> {
+        if !matches!(action, FrameGraphAction::KeysMoved(_)) {
+            self.ensure_control_timeline(target, control)?;
+        }
         match action {
             FrameGraphAction::PlayheadChanged(time) => {
                 if control.audio_modifier {
@@ -222,9 +234,11 @@ impl InspectorController {
             | FrameGraphAction::HistoryRequested { .. } => {
                 Err("Graph lifecycle actions require an InspectorGraphEdit session".into())
             }
-            FrameGraphAction::KeysMoved(moves) => self
-                .move_control_graph_keys(target, control, &moves)
-                .map(|_| ()),
+            FrameGraphAction::KeysMoved(moves) => {
+                let result = self.move_control_graph_keys(target, control, &moves);
+                settle_keys(&moves, result.as_deref().ok());
+                result.map(|_| ())
+            }
             FrameGraphAction::KeyAdded(point) => {
                 self.add_control_keyframe(target, control, point.time)
             }

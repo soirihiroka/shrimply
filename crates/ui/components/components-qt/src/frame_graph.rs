@@ -186,8 +186,8 @@ pub mod qobject {
             values: &QStringList,
         );
         #[qinvokable]
-        #[cxx_name = "reconcileStepGraphMoves"]
-        fn reconcile_step_graph_moves(
+        #[cxx_name = "reconcileGraphMoves"]
+        fn reconcile_graph_moves(
             self: Pin<&mut FrameGraphItem>,
             component: i32,
             old_times: &QStringList,
@@ -195,8 +195,8 @@ pub mod qobject {
             times: &QStringList,
         );
         #[qinvokable]
-        #[cxx_name = "rollbackStepGraphMoves"]
-        fn rollback_step_graph_moves(
+        #[cxx_name = "rollbackGraphMoves"]
+        fn rollback_graph_moves(
             self: Pin<&mut FrameGraphItem>,
             component: i32,
             old_times: &QStringList,
@@ -756,7 +756,7 @@ impl qobject::FrameGraphItem {
         );
     }
 
-    pub fn reconcile_step_graph_moves(
+    pub fn reconcile_graph_moves(
         self: Pin<&mut Self>,
         component: i32,
         old_times: &QStringList,
@@ -783,13 +783,11 @@ impl qobject::FrameGraphItem {
             })
             .collect::<Vec<_>>();
         self.update_graph(|graph| {
-            graph
-                .state
-                .reconcile_component_step_moves(component, &moves);
+            graph.state.reconcile_component_moves(component, &moves);
         });
     }
 
-    pub fn rollback_step_graph_moves(
+    pub fn rollback_graph_moves(
         self: Pin<&mut Self>,
         component: i32,
         old_times: &QStringList,
@@ -807,7 +805,7 @@ impl qobject::FrameGraphItem {
             .map(|(old_time, raw_time)| (parse_time(old_time), parse_time(raw_time)))
             .collect::<Vec<_>>();
         self.update_graph(|graph| {
-            graph.state.rollback_component_step_moves(component, &moves);
+            graph.state.rollback_component_moves(component, &moves);
         });
     }
 

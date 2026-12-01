@@ -283,6 +283,12 @@ struct GraphOverscroll {
     distance: f64,
 }
 
+enum PendingMove {
+    Optimistic,
+    Step(KeyframeGraph),
+    Refreshed,
+}
+
 pub struct FrameGraphState {
     graph: KeyframeGraph,
     item_range: GraphDomain,
@@ -303,7 +309,7 @@ pub struct FrameGraphState {
     snap_radius_px: f64,
     accent_color: Color,
     viewport_width: f64,
-    pending_step_graph: Option<KeyframeGraph>,
+    pending_move: Option<PendingMove>,
 }
 
 pub struct FrameGraphComponents {
@@ -442,22 +448,18 @@ impl FrameGraphComponents {
             .collect()
     }
 
-    pub fn reconcile_component_step_moves(
-        &mut self,
-        component: usize,
-        moves: &[(Time, Time, Time)],
-    ) {
+    pub fn reconcile_component_moves(&mut self, component: usize, moves: &[(Time, Time, Time)]) {
         self.states
             .get_mut(component)
             .expect("frame graph component is out of bounds")
-            .reconcile_step_moves(moves);
+            .reconcile_moves(moves);
     }
 
-    pub fn rollback_component_step_moves(&mut self, component: usize, moves: &[(Time, Time)]) {
+    pub fn rollback_component_moves(&mut self, component: usize, moves: &[(Time, Time)]) {
         self.states
             .get_mut(component)
             .expect("frame graph component is out of bounds")
-            .rollback_step_moves(moves);
+            .rollback_moves(moves);
     }
 }
 
@@ -513,7 +515,7 @@ impl FrameGraphState {
             snap_radius_px: SNAP_RADIUS_PX,
             accent_color: Color::<u8>::new(0x35, 0x84, 0xe4, 0xff).into(),
             viewport_width: 1.0,
-            pending_step_graph: None,
+            pending_move: None,
         }
     }
 
@@ -599,8 +601,11 @@ impl FrameGraphState {
                     / shrimply_discrete_keyframe_graph_skia::MAX_FRAME_WIDTH
             });
         self.graph = graph;
-        self.pending_step_graph = None;
-        self.retain_valid_selection();
+        if self.pending_move.is_some() {
+            self.pending_move = Some(PendingMove::Refreshed);
+        } else {
+            self.retain_valid_selection();
+        }
     }
 
     pub fn set_item_range(&mut self, item_range: GraphDomain) {
@@ -641,12 +646,26 @@ impl FrameGraphState {
         self.text_interpolation = enabled;
     }
 
-    fn reconcile_step_moves(&mut self, moves: &[(Time, Time, Time)]) {
-        let mut graph = self
-            .pending_step_graph
-            .take()
-            .expect("step graph move has no authoritative source");
-        let KeyframeGraph::Step { points } = &mut graph else {
+    fn reconcile_moves(&mut self, moves: &[(Time, Time, Time)]) {
+        let canonical = |source: Time| {
+            moves
+                .iter()
+                .find_map(|(_, raw_time, time)| raw_time.approx_eq(source).then_some(*time))
+                .unwrap_or(source)
+        };
+        match self.pending_move.take() {
+            Some(PendingMove::Step(mut graph)) => {
+                Self::move_step_points(&mut graph, moves);
+                self.graph = graph;
+            }
+            Some(PendingMove::Optimistic) => remap_graph_times(&mut self.graph, canonical),
+            Some(PendingMove::Refreshed) | None => {}
+        }
+        self.remap_drag_times(canonical);
+    }
+
+    fn move_step_points(graph: &mut KeyframeGraph, moves: &[(Time, Time, Time)]) {
+        let KeyframeGraph::Step { points } = graph else {
             panic!("only step graphs can reconcile canonical step keyframe times");
         };
         let mut moved = Vec::with_capacity(moves.len());
@@ -679,51 +698,38 @@ impl FrameGraphState {
         }
         points.extend(destinations);
         points.sort_by_key(|point| point.time);
-        self.graph = graph;
-        let reconciled = |source: Time| {
-            moves
-                .iter()
-                .find_map(|(_, raw_time, time)| raw_time.approx_eq(source).then_some(*time))
-                .unwrap_or(source)
-        };
-        for selected in &mut self.selected_keys {
-            *selected = reconciled(*selected);
-        }
-        self.focused_key = self.focused_key.map(reconciled);
-        if let Some(ActiveDrag {
-            target: DragTarget::Point(active),
-            ..
-        }) = &mut self.active_drag
-        {
-            *active = reconciled(*active);
-        }
-        self.selected_keys.sort();
-        self.selected_keys
-            .dedup_by(|left, right| left.approx_eq(*right));
     }
 
-    fn rollback_step_moves(&mut self, moves: &[(Time, Time)]) {
-        self.graph = self
-            .pending_step_graph
-            .take()
-            .expect("step graph move has no authoritative source");
+    fn rollback_moves(&mut self, moves: &[(Time, Time)]) {
         let restored = |source: Time| {
             moves
                 .iter()
                 .find_map(|(time, raw_time)| raw_time.approx_eq(source).then_some(*time))
                 .unwrap_or(source)
         };
-        for selected in &mut self.selected_keys {
-            *selected = restored(*selected);
+        match self.pending_move.take() {
+            Some(PendingMove::Step(graph)) => self.graph = graph,
+            Some(PendingMove::Optimistic) => remap_graph_times(&mut self.graph, restored),
+            Some(PendingMove::Refreshed) | None => {}
         }
-        self.focused_key = self.focused_key.map(restored);
+        self.remap_drag_times(restored);
+    }
+
+    fn remap_drag_times(&mut self, remap: impl Fn(Time) -> Time) {
+        for selected in &mut self.selected_keys {
+            *selected = remap(*selected);
+        }
+        self.focused_key = self.focused_key.map(&remap);
         if let Some(ActiveDrag {
             target: DragTarget::Point(active),
             ..
         }) = &mut self.active_drag
         {
-            *active = restored(*active);
+            *active = remap(*active);
         }
+        self.selected_keys.sort();
+        self.selected_keys
+            .dedup_by(|left, right| left.approx_eq(*right));
         self.retain_valid_selection();
     }
 
@@ -992,9 +998,12 @@ impl FrameGraphState {
                     requested_value,
                     self.item_range,
                 );
-                self.pending_step_graph = (!updates.is_empty())
-                    .then_some(authoritative_step_graph)
-                    .flatten();
+                if updates.is_empty() {
+                    return Vec::new();
+                }
+                self.pending_move = Some(
+                    authoritative_step_graph.map_or(PendingMove::Optimistic, PendingMove::Step),
+                );
                 self.selected_keys = selected;
                 self.focused_key = Some(focused);
                 if let Some(active) = self.active_drag.as_mut() {
@@ -1025,7 +1034,8 @@ impl FrameGraphState {
         self.scrollbar.end_drag();
         self.selection_box = None;
         self.active_drag = None;
-        self.pending_step_graph = None;
+        self.pending_move = None;
+        self.retain_valid_selection();
         edited
             .then_some(FrameGraphAction::EditFinished)
             .into_iter()
@@ -1691,6 +1701,36 @@ fn move_selected_graph_points(
     selected.dedup_by(|left, right| left.approx_eq(*right));
     let focused = Time::from_seconds_f64(focus_time.as_secs_f64() + delta);
     (updates, selected, focused)
+}
+
+fn remap_graph_times(graph: &mut KeyframeGraph, remap: impl Fn(Time) -> Time) {
+    match graph {
+        KeyframeGraph::Step { points } => {
+            for point in points {
+                point.time = remap(point.time);
+            }
+        }
+        KeyframeGraph::RawValue {
+            points, segments, ..
+        } => {
+            for point in points {
+                point.time = remap(point.time);
+            }
+            for segment in segments {
+                segment.start = remap(segment.start);
+                segment.end = remap(segment.end);
+            }
+        }
+        KeyframeGraph::Speed { segments, keys, .. } => {
+            for key in keys {
+                *key = remap(*key);
+            }
+            for segment in segments {
+                segment.start = remap(segment.start);
+                segment.end = remap(segment.end);
+            }
+        }
+    }
 }
 
 fn update_graph_point(graph: &mut KeyframeGraph, old_time: Time, time: Time, value: f64) {

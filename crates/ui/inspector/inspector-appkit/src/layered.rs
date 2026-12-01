@@ -124,10 +124,13 @@ pub(super) fn view(
                 let edited = control.clone();
                 let canvas = Rc::new(RefCell::new(None::<Weak<NSView>>));
                 let action_canvas = canvas.clone();
+                let state = shrimply_components_appkit::SharedFrameGraphState::single(state);
+                let action_state = state.clone();
                 let edit = RefCell::new(shrimply_inspector_core::InspectorGraphEdit::default());
-                let graph = FrameGraph::with_actions(
+                let graph = FrameGraph::with_shared_components(
                     state,
                     move |action| {
+                        let action = action.action;
                         if let FrameGraphAction::TextInterpolationRequested {
                             owner_id,
                             x,
@@ -198,10 +201,11 @@ pub(super) fn view(
                             &editing.target,
                             action,
                             |action| {
-                                editing.controller.apply_control_graph_action(
+                                editing.controller.apply_control_graph_input(
                                     &editing.target,
                                     &edited,
                                     action,
+                                    |moves, times| action_state.settle_key_moves(moves, times),
                                 )
                             },
                         );

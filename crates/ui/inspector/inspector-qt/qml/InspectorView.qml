@@ -458,6 +458,11 @@ Item {
                     function graphLifecycle(phase, redo) {
                         backend.controlGraphLifecycle(categoryIndex, itemIndex, index, phase, redo)
                     }
+                    function moveGraphKeys(component, oldTimes, times, values) {
+                        return component === 0
+                            ? backend.moveControlGraphKeys(categoryIndex, itemIndex, index, oldTimes, times, values)
+                            : []
+                    }
 
                     Component {
                         id: booleanControl
@@ -703,13 +708,7 @@ Item {
                                         controlLoader.itemIndex, controlLoader.index,
                                         numerator, denominator)
                             }
-                            onGraphKeysMoved: function(component, oldTimes, times, values) {
-                                if (component === 0)
-                                    backend.moveControlGraphKeys(
-                                        controlLoader.categoryIndex,
-                                        controlLoader.itemIndex, controlLoader.index,
-                                        oldTimes, times, values)
-                            }
+                            graphMoveHandler: controlLoader.moveGraphKeys
                             graphLifecycleHandler: controlLoader.graphLifecycle
                             onGraphKeysDeleted: function(component, times) {
                                 if (component === 0)
@@ -1035,13 +1034,7 @@ Item {
                                         controlLoader.itemIndex, controlLoader.index,
                                         numerator, denominator)
                             }
-                            onGraphKeysMoved: function(component, oldTimes, times, values) {
-                                if (component === 0)
-                                    backend.moveControlGraphKeys(
-                                        controlLoader.categoryIndex,
-                                        controlLoader.itemIndex, controlLoader.index,
-                                        oldTimes, times, values)
-                            }
+                            graphMoveHandler: controlLoader.moveGraphKeys
                             graphLifecycleHandler: controlLoader.graphLifecycle
                             onGraphKeysDeleted: function(component, times) {
                                 if (component === 0)
@@ -1354,14 +1347,7 @@ Item {
                                     controlLoader.itemIndex, controlLoader.index,
                                     numerator, denominator)
                             }
-                            onGraphKeysMoved: function(component, oldTimes, times, values) {
-                                if (component !== 0)
-                                    return
-                                backend.moveControlGraphKeys(
-                                    controlLoader.categoryIndex,
-                                    controlLoader.itemIndex, controlLoader.index,
-                                    oldTimes, times, values)
-                            }
+                            graphMoveHandler: controlLoader.moveGraphKeys
                             graphLifecycleHandler: controlLoader.graphLifecycle
                             onGraphKeysDeleted: function(component, times) {
                                 if (component !== 0)
@@ -1508,12 +1494,7 @@ Item {
                                         controlLoader.itemIndex, controlLoader.index,
                                         numerator, denominator)
                             }
-                            onGraphKeysMoved: function(component, oldTimes, times, values) {
-                                if (component === 0)
-                                    backend.moveControlGraphKeys(controlLoader.categoryIndex,
-                                        controlLoader.itemIndex, controlLoader.index,
-                                        oldTimes, times, values)
-                            }
+                            graphMoveHandler: controlLoader.moveGraphKeys
                             graphLifecycleHandler: controlLoader.graphLifecycle
                             onGraphKeysDeleted: function(component, times) {
                                 if (component === 0)
@@ -1661,22 +1642,7 @@ Item {
                                     controlLoader.itemIndex, controlLoader.index,
                                     numerator, denominator)
                             }
-                            onGraphKeysMoved: function(component, oldTimes, times, values) {
-                                if (component !== 0)
-                                    return
-                                if (times.length === 0)
-                                    return
-                                const canonicalTimes = backend.moveControlGraphKeys(
-                                    controlLoader.categoryIndex,
-                                    controlLoader.itemIndex, controlLoader.index,
-                                    oldTimes, times, values)
-                                if (canonicalTimes.length === times.length)
-                                    propertyGraph.reconcileStepGraphMoves(
-                                        component, oldTimes, times, canonicalTimes)
-                                else
-                                    propertyGraph.rollbackStepGraphMoves(
-                                        component, oldTimes, times)
-                            }
+                            graphMoveHandler: controlLoader.moveGraphKeys
                             graphLifecycleHandler: controlLoader.graphLifecycle
                             onGraphKeysDeleted: function(component, times) {
                                 if (component !== 0)
@@ -1845,22 +1811,7 @@ Item {
                                     controlLoader.itemIndex, controlLoader.index,
                                     numerator, denominator)
                             }
-                            onGraphKeysMoved: function(component, oldTimes, times, pointValues) {
-                                if (component !== 0)
-                                    return
-                                if (times.length === 0)
-                                    return
-                                const canonicalTimes = backend.moveControlGraphKeys(
-                                    controlLoader.categoryIndex,
-                                    controlLoader.itemIndex, controlLoader.index,
-                                    oldTimes, times, pointValues)
-                                if (canonicalTimes.length === times.length)
-                                    propertyGraph.reconcileStepGraphMoves(
-                                        component, oldTimes, times, canonicalTimes)
-                                else
-                                    propertyGraph.rollbackStepGraphMoves(
-                                        component, oldTimes, times)
-                            }
+                            graphMoveHandler: controlLoader.moveGraphKeys
                             graphLifecycleHandler: controlLoader.graphLifecycle
                             onGraphKeysDeleted: function(component, times) {
                                 if (component !== 0)
@@ -2112,14 +2063,7 @@ Item {
                                     controlLoader.itemIndex, controlLoader.index,
                                     numerator, denominator)
                             }
-                            onGraphKeysMoved: function(component, oldTimes, times, values) {
-                                if (component !== 0)
-                                    return
-                                backend.moveControlGraphKeys(
-                                    controlLoader.categoryIndex,
-                                    controlLoader.itemIndex, controlLoader.index,
-                                    oldTimes, times, values)
-                            }
+                            graphMoveHandler: controlLoader.moveGraphKeys
                             graphLifecycleHandler: controlLoader.graphLifecycle
                             onGraphKeysDeleted: function(component, times) {
                                 if (component !== 0)
@@ -2499,14 +2443,7 @@ Item {
                                     controlLoader.itemIndex, controlLoader.index,
                                     numerator, denominator)
                             }
-                            onGraphKeysMoved: function(component, oldTimes, times, values) {
-                                if (component !== 0)
-                                    return
-                                backend.moveControlGraphKeys(
-                                    controlLoader.categoryIndex,
-                                    controlLoader.itemIndex, controlLoader.index,
-                                    oldTimes, times, values)
-                            }
+                            graphMoveHandler: controlLoader.moveGraphKeys
                             graphLifecycleHandler: controlLoader.graphLifecycle
                             onGraphKeysDeleted: function(component, times) {
                                 if (component !== 0)
