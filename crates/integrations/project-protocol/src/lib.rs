@@ -1,8 +1,8 @@
 pub mod grpc;
 pub mod live;
 pub use live::{
-    LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind, MAX_LIVE_FRAME_BYTES,
-    MeshHostDevices,
+    LiveRecordingClip, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
+    MAX_LIVE_FRAME_BYTES, MeshHostDevices,
 };
 
 use std::{

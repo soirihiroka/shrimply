@@ -345,12 +345,15 @@ impl LiveHub {
                 return Err(Status::failed_precondition("a clip is already recording"));
             }
         }
-        if !inner
+        let (source, _) = inner
             .nodes
             .get(&(project, clip.source_host_id.clone()))
-            .is_some_and(|(_, seen)| seen.elapsed() <= NODE_TTL)
-        {
-            return Err(Status::failed_precondition("the source device is offline"));
+            .filter(|(_, seen)| seen.elapsed() <= NODE_TTL)
+            .ok_or_else(|| Status::failed_precondition("the source device is offline"))?;
+        if !source.supports_clip_recording {
+            return Err(Status::failed_precondition(
+                "the source device needs a Shrimply build with clip recording support",
+            ));
         }
         state.active = true;
         inner.recordings.insert(project, state.clone());

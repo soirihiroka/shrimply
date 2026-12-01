@@ -157,6 +157,7 @@ async fn exercise() {
     let source = MeshHostDevices {
         host_id: "bob".into(),
         host_name: "Bob".into(),
+        supports_clip_recording: true,
         devices: Vec::new(),
     };
     bob.register_node(authorized(

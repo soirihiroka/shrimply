@@ -523,6 +523,7 @@ impl Editor {
                 shrimply_project_protocol::MeshHostDevices {
                     host_id: mesh.local_host_id,
                     host_name: mesh.local_host_name,
+                    supports_clip_recording: true,
                     devices: mesh.local_devices.to_vec(),
                 }
             });

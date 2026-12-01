@@ -11,6 +11,8 @@ pub struct MeshHostDevices {
     pub host_id: String,
     pub host_name: String,
     #[serde(default)]
+    pub supports_clip_recording: bool,
+    #[serde(default)]
     pub devices: Vec<LiveDeviceDescriptor>,
 }
 
