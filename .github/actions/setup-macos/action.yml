@@ -76,7 +76,7 @@ runs:
         scope: macos-application-${{ inputs.profile }}-${{ runner.arch }}
         paths: target/${{ inputs.profile }}
         key: ${{ steps.abi.outputs.native }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Makefile') }}-${{ github.sha }}
-        restore-prefix: ${{ steps.abi.outputs.native }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Makefile') }}-
+        restore-prefix: ${{ steps.abi.outputs.native }}-
 
     - name: Cache hardware-only FFmpeg
       uses: ./.github/actions/release-cache
