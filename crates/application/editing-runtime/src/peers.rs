@@ -33,12 +33,13 @@ pub(super) fn capture(
         name: name.to_owned(),
         position: player.position,
         playing: player.playing,
+        scrubbing: player.scrubbing,
         scope: ScopeRef {
             sequence_path: scope.instance_ids().to_vec(),
         },
         clips: selection_state::selected_item_addresses(selection, project),
         tracks: selection_state::selected_track_addresses(selection, project),
-        playing_live: if player.playing
+        playing_live: if (player.playing || player.scrubbing)
             && let Some(frame) = frame
         {
             project

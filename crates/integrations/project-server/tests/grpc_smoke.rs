@@ -194,6 +194,19 @@ async fn exercise() {
             .any(|owner| owner.clip.item_id == other_clip && owner.participant == bob_id)
     );
     let paused = playing(&presence[0], false, &[clip]);
+    let mut scrubbing = paused.clone();
+    scrubbing["scrubbing"] = json!(true);
+    let seen = alice
+        .sync(authorized(&a, sync(0, &scrubbing)))
+        .await
+        .unwrap()
+        .into_inner();
+    let seen: SyncResponse<Value, Value> = decode(&seen.msgpack).unwrap();
+    assert!(
+        seen.live_playback
+            .iter()
+            .any(|owner| owner.clip.item_id == clip && owner.participant == alice_id)
+    );
     let seen = alice
         .sync(authorized(&a, sync(0, &paused)))
         .await

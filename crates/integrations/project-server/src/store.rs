@@ -90,7 +90,10 @@ impl Session {
                 ));
             }
             let id = presence.id;
-            if presence.state.get("playing").and_then(Value::as_bool) != Some(true) {
+            if !["playing", "scrubbing"]
+                .into_iter()
+                .any(|activity| presence.state.get(activity).and_then(Value::as_bool) == Some(true))
+            {
                 presence.playing_live.clear();
             }
             let previous = self.participants.get(&id).map(|(_, presence)| presence);

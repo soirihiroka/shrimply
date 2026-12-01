@@ -128,6 +128,9 @@ pub mod qobject {
         #[cxx_name = "seekFrame"]
         fn seek_frame(self: Pin<&mut EditorBackend>, frame: i64);
         #[qinvokable]
+        #[cxx_name = "setScrubbing"]
+        fn set_scrubbing(self: Pin<&mut EditorBackend>, scrubbing: bool);
+        #[qinvokable]
         #[cxx_name = "projectMenu"]
         fn project_menu(self: &EditorBackend) -> QString;
         #[qinvokable]
@@ -554,6 +557,12 @@ impl qobject::EditorBackend {
         let fps = player_state::snapshot(&session.player_state).frame_rate;
         if let Some(position) = time_from_signed_frame(frame.max(0), fps) {
             player_state::seek_time(&session.player_state, position);
+        }
+    }
+
+    pub fn set_scrubbing(self: Pin<&mut Self>, scrubbing: bool) {
+        if let Some(session) = self.session.as_deref() {
+            player_state::set_scrubbing(&session.player_state, scrubbing);
         }
     }
 

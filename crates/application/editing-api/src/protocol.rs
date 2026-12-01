@@ -140,6 +140,8 @@ pub struct Presence {
     pub name: String,
     pub position: Time,
     pub playing: bool,
+    #[serde(default)]
+    pub scrubbing: bool,
     pub scope: ScopeRef,
     pub clips: Vec<ClipAddress>,
     pub tracks: Vec<TrackAddress>,

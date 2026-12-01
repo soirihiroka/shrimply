@@ -592,6 +592,7 @@ ApplicationWindow {
                                 from: 0
                                 to: Math.max(1, backend.durationFrame)
                                 value: backend.positionFrame
+                                onPressedChanged: backend.setScrubbing(pressed)
                                 onMoved: backend.seekFrame(Math.round(value))
                             }
                             Label {
