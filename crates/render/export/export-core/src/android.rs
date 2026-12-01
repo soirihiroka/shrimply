@@ -8,15 +8,14 @@ use ffmpeg_next::{
     format::{Pixel, context::StreamIo},
     sys,
 };
-use ndk::native_window::NativeWindow;
 use shrimply_preview_render_vulkan::{Compositor, Rendered};
 use shrimply_project_document::project::{Project, Time};
 use shrimply_render_vulkan::surface::Renderer;
+use shrimply_visual_frame::android::{encoder_submission, encoder_surface};
 use std::{
     fs::File,
     io::{self, Seek, Write},
     os::fd::AsRawFd,
-    ptr,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -29,13 +28,6 @@ pub struct Backend {
     surface: Option<Renderer>,
     buffer_format: Option<Pixel>,
     scaler: Option<ffmpeg::software::scaling::Context>,
-}
-
-struct Hardware(*mut sys::AVBufferRef);
-impl Drop for Hardware {
-    fn drop(&mut self) {
-        unsafe { sys::av_buffer_unref(&mut self.0) };
-    }
 }
 
 pub mod recording;
@@ -111,40 +103,6 @@ fn set_input_options(options: &mut ffmpeg::Dictionary<'static>, name: &str) {
     options.set("pts_as_dts", "0");
 }
 
-fn encoder_window(
-    encoder: &mut ffmpeg::codec::encoder::video::Video,
-) -> Result<NativeWindow, String> {
-    let mut hardware = Hardware(ptr::null_mut());
-    let mut options = ffmpeg::Dictionary::new();
-    options.set("create_window", "1");
-    let mut raw_options = unsafe { options.disown() };
-    let result = unsafe {
-        sys::av_hwdevice_ctx_create(
-            &mut hardware.0,
-            sys::AVHWDeviceType::AV_HWDEVICE_TYPE_MEDIACODEC,
-            ptr::null(),
-            raw_options,
-            0,
-        )
-    };
-    unsafe { sys::av_dict_free(&mut raw_options) };
-    core::ffmpeg_check(result, "Create MediaCodec encoder surface")?;
-    let device = unsafe { &*(*hardware.0).data.cast::<sys::AVHWDeviceContext>() };
-    let native = unsafe { &*device.hwctx.cast::<sys::AVMediaCodecDeviceContext>() };
-    let window = std::ptr::NonNull::new(native.native_window.cast())
-        .ok_or("MediaCodec did not create an encoder input surface")?;
-    let window = unsafe { NativeWindow::clone_from_ptr(window) };
-    window
-        .set_buffers_geometry(encoder.width() as i32, encoder.height() as i32, None)
-        .map_err(|error| format!("Set encoder surface dimensions: {error}"))?;
-    // Move our sole device reference into the codec context. NativeWindow
-    // also owns a reference and can outlive the encoder during teardown.
-    unsafe {
-        (*encoder.as_mut_ptr()).hw_device_ctx = std::mem::replace(&mut hardware.0, ptr::null_mut())
-    };
-    Ok(window)
-}
-
 fn open_encoder(
     mut encoder: ffmpeg::codec::encoder::video::Video,
     options: ffmpeg::Dictionary<'static>,
@@ -155,7 +113,7 @@ fn open_encoder(
         .name()
         .to_owned();
     let window = (encoder.format() == Pixel::MEDIACODEC)
-        .then(|| encoder_window(&mut encoder))
+        .then(|| encoder_surface(&mut encoder))
         .transpose()?;
     let encoder = encoder.open_with(options).map_err(|error| match error {
         ffmpeg::Error::Other { errno } if errno == libc::ENOSYS => {
@@ -358,20 +316,8 @@ impl VideoBackend for Backend {
         // Pixels have already been queued directly on the encoder's GPU input
         // surface. FFmpeg consumes this reference-counted frame as a submission
         // marker, then drains MediaCodec's actual compressed output packets.
-        let mut frame = ffmpeg::frame::Video::empty();
-        frame.set_format(Pixel::MEDIACODEC);
-        frame.set_width(rendered.width);
-        frame.set_height(rendered.height);
-        unsafe {
-            let buffer = sys::av_buffer_alloc(1);
-            if buffer.is_null() {
-                return Err("Allocate encoder submission reference".into());
-            }
-            (*frame.as_mut_ptr()).buf[0] = buffer;
-            (*frame.as_mut_ptr()).data[0] = (*buffer).data;
-        }
         Ok(RenderedFrame {
-            frame,
+            frame: encoder_submission(rendered.width, rendered.height)?,
             timing: FrameTiming::default(),
         })
     }

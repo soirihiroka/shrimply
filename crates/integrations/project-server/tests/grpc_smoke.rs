@@ -342,6 +342,8 @@ async fn live(alice: &mut Client, a: &str, bob: &mut Client, b: &str, project: &
         codec: None,
         width: 0,
         height: 0,
+        capture_width: 0,
+        capture_height: 0,
         peak_db: None,
         subscriber_count: 0,
     };

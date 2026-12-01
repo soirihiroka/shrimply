@@ -19,7 +19,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class ScreenRecordingSurfaces(
     private val width: Int,
     private val height: Int,
-    private val readablePreview: Boolean,
 ) : AutoCloseable {
     private val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private var config: EGLConfig? = null
@@ -49,7 +48,7 @@ internal class ScreenRecordingSurfaces(
             EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
             EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_ALPHA_SIZE, if (readablePreview) 8 else 0,
+            EGL14.EGL_ALPHA_SIZE, 0,
             EGLExt.EGL_RECORDABLE_ANDROID, EGL14.EGL_TRUE, EGL14.EGL_NONE,
         )
         requireEgl(EGL14.eglChooseConfig(display, attributes, 0, configs, 0, configs.size, count, 0))

@@ -56,7 +56,7 @@ pub struct CanvasState {
     transcription_probe: RefCell<Option<context_menu::TranscriptionProbe>>,
     transcription_alert: RefCell<Option<Retained<objc2_app_kit::NSAlert>>>,
     frame_capture: RefCell<Option<context_frame::FrameCapture>>,
-    video_recording: RefCell<Option<screen_recording::VideoRecording>>,
+    video_recording: RefCell<Option<shrimply_video_recording::VideoRecording>>,
     drop_source: RefCell<Option<(std::path::PathBuf, super::media::ScopedUrl)>>,
     tools: RefCell<Vec<(TimelineTool, Retained<NSButton>)>>,
     timeline_chrome: RefCell<Option<super::timeline::Chrome>>,

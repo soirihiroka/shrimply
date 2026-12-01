@@ -632,10 +632,7 @@ fn show_server_editor(
                     return;
                 }
             };
-            let labels: Vec<_> = servers
-                .iter()
-                .map(|server| server.label.as_str())
-                .collect();
+            let labels: Vec<_> = servers.iter().map(|server| server.label.as_str()).collect();
             row.set_model(Some(&gtk::StringList::new(&labels)));
             row.set_selected(gtk::INVALID_LIST_POSITION);
             row.set_subtitle("");

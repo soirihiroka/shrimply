@@ -46,6 +46,7 @@ shrimply-video-recording = { workspace = true, features = ["capture", "stream"] 
 
 [target.'cfg(target_os = "macos")'.dependencies]
 shrimply-preview-render-metal.workspace = true
+shrimply-video-recording = { workspace = true, features = ["capture"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 shrimply-preview-render-vulkan.workspace = true

@@ -1,6 +1,5 @@
 use crate::{
-    LiveSessionEvent, LiveVideoConfig, VideoRecordingEvent, live_preview,
-    remove_incomplete_recording,
+    LiveSessionEvent, LiveVideoConfig, live_preview, remove_incomplete_recording,
     writer::{CaptureFormat, VideoWriter, recording_paths, valid_fps},
 };
 use hashbrown::HashMap;
@@ -42,22 +41,11 @@ const CURSOR_HIDDEN: u32 = 1;
 const CURSOR_EMBEDDED: u32 = 2;
 static PORTAL_TOKEN: AtomicU32 = AtomicU32::new(1);
 
-pub struct ScreenRecording {
-    cancel: async_channel::Sender<()>,
-    commands: Arc<Mutex<Option<pw::channel::Sender<RecordingCommand>>>>,
-    events: mpsc::Receiver<VideoRecordingEvent>,
-    stopped: AtomicBool,
-}
-
 #[derive(Default)]
 struct PortalState {
     connection: Option<gio::DBusConnection>,
     request_path: Option<String>,
     session_path: Option<String>,
-}
-
-enum RecordingCommand {
-    Stop,
 }
 
 struct PortalFailure {
@@ -68,118 +56,6 @@ struct PortalFailure {
 struct PipeWireTarget {
     node_id: u32,
     serial: Option<u64>,
-}
-
-struct CaptureState {
-    writer: Option<VideoWriter>,
-    error: Option<String>,
-    events: mpsc::Sender<VideoRecordingEvent>,
-    final_path: PathBuf,
-    temporary_path: PathBuf,
-    fps: Fraction,
-}
-
-impl ScreenRecording {
-    pub fn start(fps: Fraction) -> Result<Self, String> {
-        let (final_path, temporary_path) = recording_paths()?;
-        let (cancel, cancelled) = async_channel::bounded(1);
-        let commands = Arc::new(Mutex::new(None));
-        let (event_tx, events) = mpsc::channel();
-
-        let worker_commands = commands.clone();
-        thread::spawn(move || {
-            let context = glib::MainContext::new();
-            context.block_on(run_portal(
-                Rc::new(RefCell::new(PortalState::default())),
-                cancelled,
-                worker_commands,
-                event_tx,
-                final_path,
-                temporary_path,
-                valid_fps(fps),
-            ));
-        });
-
-        Ok(Self {
-            cancel,
-            commands,
-            events,
-            stopped: AtomicBool::new(false),
-        })
-    }
-
-    pub fn stop(&self) {
-        if self.stopped.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        let _ = self.cancel.try_send(());
-        if let Some(commands) = self.commands.lock().ok().and_then(|value| value.clone()) {
-            let _ = commands.send(RecordingCommand::Stop);
-        }
-    }
-
-    pub fn try_event(&self) -> Result<VideoRecordingEvent, mpsc::TryRecvError> {
-        self.events.try_recv()
-    }
-}
-
-impl Drop for ScreenRecording {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-async fn run_portal(
-    state: Rc<RefCell<PortalState>>,
-    cancelled: async_channel::Receiver<()>,
-    commands: Arc<Mutex<Option<pw::channel::Sender<RecordingCommand>>>>,
-    events: mpsc::Sender<VideoRecordingEvent>,
-    final_path: PathBuf,
-    temporary_path: PathBuf,
-    fps: Fraction,
-) {
-    let result = open_portal_stream(state.clone(), &cancelled).await;
-    match result {
-        Ok((fd, target)) => {
-            let (command_tx, command_rx) = pw::channel::channel();
-            if let Ok(mut slot) = commands.lock() {
-                *slot = Some(command_tx.clone());
-            }
-            thread::spawn(move || {
-                record_pipewire(
-                    fd,
-                    target,
-                    command_rx,
-                    events,
-                    final_path,
-                    temporary_path,
-                    fps,
-                )
-            });
-            let _ = cancelled.recv().await;
-            let _ = command_tx.send(RecordingCommand::Stop);
-        }
-        Err(error) if error.cancelled => {
-            let _ = events.send(VideoRecordingEvent::Cancelled);
-        }
-        Err(error) => {
-            let _ = events.send(VideoRecordingEvent::Finished(Err(error.message)));
-        }
-    }
-    let mut state = state.borrow_mut();
-    if let Some(path) = state.request_path.take() {
-        close_portal_object(state.connection.as_ref(), &path, REQUEST_INTERFACE);
-    }
-    if let Some(path) = state.session_path.take() {
-        close_portal_object(state.connection.as_ref(), &path, SESSION_INTERFACE);
-    }
-}
-
-async fn open_portal_stream(
-    state: Rc<RefCell<PortalState>>,
-    cancelled: &async_channel::Receiver<()>,
-) -> Result<(OwnedFd, PipeWireTarget), PortalFailure> {
-    open_portal_stream_with_cursor(state, cancelled, true).await
 }
 
 async fn open_portal_stream_with_cursor(
@@ -511,255 +387,6 @@ fn close_portal_object(connection: Option<&gio::DBusConnection>, path: &str, int
     );
 }
 
-fn record_pipewire(
-    fd: OwnedFd,
-    target: PipeWireTarget,
-    command_rx: pw::channel::Receiver<RecordingCommand>,
-    events: mpsc::Sender<VideoRecordingEvent>,
-    final_path: PathBuf,
-    temporary_path: PathBuf,
-    fps: Fraction,
-) {
-    let cleanup_path = temporary_path.clone();
-    if let Err(error) = record_pipewire_inner(
-        fd,
-        target,
-        command_rx,
-        events.clone(),
-        final_path,
-        temporary_path,
-        fps,
-    ) {
-        remove_incomplete_recording(&cleanup_path);
-        let _ = events.send(VideoRecordingEvent::Finished(Err(error)));
-    }
-}
-
-fn record_pipewire_inner(
-    fd: OwnedFd,
-    target: PipeWireTarget,
-    command_rx: pw::channel::Receiver<RecordingCommand>,
-    events: mpsc::Sender<VideoRecordingEvent>,
-    final_path: PathBuf,
-    temporary_path: PathBuf,
-    fps: Fraction,
-) -> Result<(), String> {
-    pw::init();
-    ffmpeg::init().map_err(|error| error.to_string())?;
-    let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(|error| error.to_string())?;
-    let context =
-        pw::context::ContextRc::new(&mainloop, None).map_err(|error| error.to_string())?;
-    let core = context
-        .connect_fd_rc(fd, None)
-        .map_err(|error| error.to_string())?;
-    let mut properties = pw::properties::properties! {
-        *pw::keys::MEDIA_TYPE => "Video",
-        *pw::keys::MEDIA_CATEGORY => "Capture",
-        *pw::keys::MEDIA_ROLE => "Screen",
-    };
-    let node_id = if let Some(serial) = target.serial {
-        properties.insert(*pw::keys::TARGET_OBJECT, serial.to_string());
-        None
-    } else {
-        Some(target.node_id)
-    };
-    let stream = pw::stream::StreamBox::new(&core, "Shrimply screen recording", properties)
-        .map_err(|error| error.to_string())?;
-    let state = Rc::new(RefCell::new(CaptureState {
-        writer: None,
-        error: None,
-        events,
-        final_path,
-        temporary_path,
-        fps,
-    }));
-
-    let command_mainloop = mainloop.clone();
-    let _commands = command_rx.attach(mainloop.loop_(), move |command| match command {
-        RecordingCommand::Stop => command_mainloop.quit(),
-    });
-    let error_mainloop = mainloop.clone();
-    let format_mainloop = mainloop.clone();
-    let process_mainloop = mainloop.clone();
-    let _listener = stream
-        .add_local_listener_with_user_data(state.clone())
-        .state_changed(move |_, state, _, new| {
-            if let pw::stream::StreamState::Error(error) = new {
-                state.borrow_mut().error = Some(format!("PipeWire stream failed: {error}"));
-                error_mainloop.quit();
-            }
-        })
-        .param_changed(move |_, state, id, parameter| {
-            if id != spa::param::ParamType::Format.as_raw() {
-                return;
-            }
-            let Some(parameter) = parameter else {
-                return;
-            };
-            let result = configure_format(&mut state.borrow_mut(), parameter);
-            if let Err(error) = result {
-                state.borrow_mut().error = Some(error);
-                format_mainloop.quit();
-            }
-        })
-        .process(move |stream, state| {
-            let result = process_frame(stream, &mut state.borrow_mut());
-            if let Err(error) = result {
-                state.borrow_mut().error = Some(error);
-                process_mainloop.quit();
-            }
-        })
-        .register()
-        .map_err(|error| error.to_string())?;
-
-    let fraction = fps_parts(fps);
-    let format = spa::pod::object!(
-        spa::utils::SpaTypes::ObjectParamFormat,
-        spa::param::ParamType::EnumFormat,
-        spa::pod::property!(
-            spa::param::format::FormatProperties::MediaType,
-            Id,
-            MediaType::Video
-        ),
-        spa::pod::property!(
-            spa::param::format::FormatProperties::MediaSubtype,
-            Id,
-            MediaSubtype::Raw
-        ),
-        spa::pod::property!(
-            spa::param::format::FormatProperties::VideoFormat,
-            Choice,
-            Enum,
-            Id,
-            spa::param::video::VideoFormat::BGRA,
-            spa::param::video::VideoFormat::BGRA,
-            spa::param::video::VideoFormat::RGBA,
-            spa::param::video::VideoFormat::BGRx,
-            spa::param::video::VideoFormat::RGBx
-        ),
-        spa::pod::property!(
-            spa::param::format::FormatProperties::VideoFramerate,
-            Choice,
-            Range,
-            Fraction,
-            spa::utils::Fraction {
-                num: fraction.0,
-                denom: fraction.1
-            },
-            spa::utils::Fraction { num: 0, denom: 1 },
-            spa::utils::Fraction {
-                num: fraction.0,
-                denom: fraction.1
-            }
-        )
-    );
-    let bytes = spa::pod::serialize::PodSerializer::serialize(
-        std::io::Cursor::new(Vec::new()),
-        &spa::pod::Value::Object(format),
-    )
-    .map_err(|error| error.to_string())?
-    .0
-    .into_inner();
-    let mut parameters = [Pod::from_bytes(&bytes).ok_or("Could not build PipeWire video format")?];
-    stream
-        .connect(
-            spa::utils::Direction::Input,
-            node_id,
-            pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
-            &mut parameters,
-        )
-        .map_err(|error| error.to_string())?;
-    mainloop.run();
-
-    let mut state = state.borrow_mut();
-    if let Some(error) = state.error.take() {
-        return Err(error);
-    }
-    let writer = state
-        .writer
-        .take()
-        .ok_or_else(|| "Screen capture ended before receiving a video format".to_string())?;
-    let finished = writer.finish()?;
-    let _ = state
-        .events
-        .send(VideoRecordingEvent::Finished(Ok(finished)));
-    Ok(())
-}
-
-fn configure_format(state: &mut CaptureState, parameter: &Pod) -> Result<(), String> {
-    let (media_type, media_subtype) =
-        spa::param::format_utils::parse_format(parameter).map_err(|error| error.to_string())?;
-    if media_type != MediaType::Video || media_subtype != MediaSubtype::Raw {
-        return Err("PipeWire negotiated a non-video stream".to_string());
-    }
-    let mut info = spa::param::video::VideoInfoRaw::new();
-    info.parse(parameter).map_err(|error| error.to_string())?;
-    let width = info.size().width;
-    let height = info.size().height;
-    if width < 2 || height < 2 {
-        return Err(format!(
-            "PipeWire negotiated an invalid video size {width}x{height}"
-        ));
-    }
-    let input = capture_format(info.format(), width, height)?;
-    if let Some(writer) = state.writer.as_mut() {
-        writer.configure_input(input)?;
-        return Ok(());
-    }
-    let writer = VideoWriter::new(
-        input,
-        state.fps,
-        state.final_path.clone(),
-        state.temporary_path.clone(),
-    )?
-    .with_quick_preview();
-    let ready = VideoRecordingEvent::Ready {
-        width: writer.width,
-        height: writer.height,
-    };
-    state.writer = Some(writer);
-    let _ = state.events.send(ready);
-    Ok(())
-}
-
-fn process_frame(stream: &pw::stream::Stream, state: &mut CaptureState) -> Result<(), String> {
-    let Some(writer) = state.writer.as_mut() else {
-        return Ok(());
-    };
-    let Some(mut buffer) = stream.dequeue_buffer() else {
-        return Ok(());
-    };
-    let header = buffer.find_meta::<MetaHeader>();
-    if header.is_some_and(|header| header.flags().contains(MetaHeaderFlags::CORRUPTED)) {
-        return Ok(());
-    }
-    let timestamp = header.map(MetaHeader::pts).filter(|value| *value >= 0);
-    let data = buffer
-        .datas_mut()
-        .first_mut()
-        .ok_or_else(|| "PipeWire returned a video buffer without data".to_string())?;
-    if data
-        .chunk()
-        .flags()
-        .contains(spa::buffer::ChunkFlags::CORRUPTED)
-        || data.chunk().size() == 0
-    {
-        return Ok(());
-    }
-    let offset = data.chunk().offset() as usize;
-    let size = data.chunk().size() as usize;
-    let stride = data.chunk().stride();
-    let data_type = data.type_();
-    let bytes = data
-        .data()
-        .ok_or_else(|| format!("PipeWire returned an unmapped {data_type:?} video buffer"))?;
-    let end = offset
-        .checked_add(size)
-        .filter(|end| *end <= bytes.len())
-        .ok_or_else(|| "PipeWire returned video data outside its mapped buffer".to_string())?;
-    writer.write_frame(&bytes[offset..end], stride, timestamp)
-}
-
 fn capture_format(
     format: spa::param::video::VideoFormat,
     width: u32,
@@ -807,7 +434,7 @@ impl LiveScreenSession {
         let commands = Arc::new(Mutex::new(None));
         let (event_tx, events) = mpsc::channel();
         let worker_commands = commands.clone();
-        let preview = live_preview::ItemCapture::start(config.item_id);
+        let preview = config.preview();
         thread::spawn(move || {
             let context = glib::MainContext::new();
             context.block_on(run_live_portal(
@@ -913,7 +540,6 @@ struct LivePipeWireState {
     pending_record_fps: Option<Fraction>,
     error: Option<String>,
     events: mpsc::Sender<LiveSessionEvent>,
-    announced_ready: bool,
 }
 
 fn run_live_pipewire(
@@ -953,7 +579,6 @@ fn run_live_pipewire(
         pending_record_fps: None,
         error: None,
         events,
-        announced_ready: false,
     }));
 
     let command_mainloop = mainloop.clone();
@@ -1032,12 +657,14 @@ fn run_live_pipewire(
                 if !st.config.capture_alpha {
                     input.alpha = None;
                 }
+                let size_changed = st
+                    .format
+                    .is_none_or(|old| (old.width, old.height) != (width, height));
                 st.format = Some(input);
                 if let Some((writer, _)) = st.writer.as_mut() {
                     writer.configure_input(input)?;
                 }
-                if !st.announced_ready {
-                    st.announced_ready = true;
+                if size_changed {
                     let _ = st.events.send(LiveSessionEvent::Ready { width, height });
                 }
                 if let Some(fps) = st.pending_record_fps.take() {

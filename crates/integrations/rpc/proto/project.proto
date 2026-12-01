@@ -96,6 +96,8 @@ message LiveFrame {
   uint32 height = 7;
   float peak_db = 8;
   bytes data = 9;
+  uint32 capture_width = 10;
+  uint32 capture_height = 11;
 }
 message LiveUpload {
   oneof packet {

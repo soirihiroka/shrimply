@@ -1,13 +1,14 @@
 //! Bounded decoder surfaces. Images stay acquired until the final GPU reader
 //! releases its VideoFrame; retaining an AHardwareBuffer alone is insufficient
 //! because the producer could otherwise overwrite its pixels.
-use ffmpeg_next::{format::Pixel, frame::Video, software::scaling};
+use ffmpeg_next::{self as ffmpeg, format::Pixel, frame::Video, sys};
 use ndk::{
     hardware_buffer::{HardwareBuffer, HardwareBufferRef, HardwareBufferUsage},
     media::image_reader::{AcquireResult, Image, ImageFormat, ImageReader},
     native_window::NativeWindow,
 };
 use std::{
+    ptr,
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -286,13 +287,10 @@ impl AndroidLiveSurface {
             .ok()
             .filter(|&value| value > 0)
             .ok_or("Live preview height is invalid")?;
-        let usage = match format {
-            ImageFormat::RGBA_8888 => {
-                HardwareBufferUsage::GPU_COLOR_OUTPUT | HardwareBufferUsage::CPU_READ_OFTEN
-            }
-            ImageFormat::YUV_420_888 => HardwareBufferUsage::CPU_READ_OFTEN,
-            _ => HardwareBufferUsage::empty(),
-        } | HardwareBufferUsage::GPU_SAMPLED_IMAGE;
+        let mut usage = HardwareBufferUsage::GPU_SAMPLED_IMAGE;
+        if format == ImageFormat::RGBA_8888 {
+            usage |= HardwareBufferUsage::GPU_COLOR_OUTPUT;
+        }
         let reader = ImageReader::new_with_usage(
             width_i32,
             height_i32,
@@ -350,126 +348,6 @@ impl AndroidLiveSurface {
     }
 }
 
-/// On-demand CPU copy of the same capture image that the local GPU previews.
-pub struct AndroidCaptureReadback {
-    source: Video,
-    output: Video,
-    scaler: scaling::Context,
-}
-
-impl AndroidCaptureReadback {
-    pub fn new(
-        format: ImageFormat,
-        (width, height): (u32, u32),
-        (output_width, output_height): (u32, u32),
-    ) -> Result<Self, String> {
-        let pixel = match format {
-            ImageFormat::RGBA_8888 => Pixel::RGBA,
-            ImageFormat::YUV_420_888 => Pixel::YUV420P,
-            _ => return Err("Capture does not provide readable image planes".into()),
-        };
-        let scaler = scaling::Context::get(
-            pixel,
-            width,
-            height,
-            Pixel::RGBA,
-            output_width,
-            output_height,
-            scaling::Flags::BILINEAR,
-        )
-        .map_err(|error| error.to_string())?;
-        Ok(Self {
-            source: Video::new(pixel, width, height),
-            output: Video::new(Pixel::RGBA, output_width, output_height),
-            scaler,
-        })
-    }
-
-    pub fn rgba(
-        &mut self,
-        image: &AndroidImage,
-        rotation: i32,
-    ) -> Result<(u32, u32, Vec<u8>), String> {
-        let rgba = self.source.format() == Pixel::RGBA;
-        let width = self.source.width() as usize;
-        let height = self.source.height() as usize;
-        for plane in 0..if rgba { 1 } else { 3 } {
-            let index = plane as i32;
-            let rows = if plane == 0 {
-                height
-            } else {
-                height.div_ceil(2)
-            };
-            let columns = if plane == 0 { width } else { width.div_ceil(2) };
-            let pixel_bytes = if rgba { 4 } else { 1 };
-            let bytes = image
-                ._image
-                .plane_data(index)
-                .map_err(|error| error.to_string())?;
-            let row_stride = image
-                ._image
-                .plane_row_stride(index)
-                .map_err(|error| error.to_string())? as usize;
-            let pixel_stride = image
-                ._image
-                .plane_pixel_stride(index)
-                .map_err(|error| error.to_string())? as usize;
-            let stride = self.source.stride(plane);
-            let destination = self.source.data_mut(plane);
-            for row in 0..rows {
-                let input = bytes
-                    .get(row * row_stride..)
-                    .ok_or("Truncated capture plane")?;
-                let target = &mut destination[row * stride..row * stride + columns * pixel_bytes];
-                if pixel_stride == pixel_bytes {
-                    let input = input.get(..target.len()).ok_or("Truncated capture row")?;
-                    target.copy_from_slice(input);
-                } else {
-                    for (column, target) in target.chunks_mut(pixel_bytes).enumerate() {
-                        let offset = column * pixel_stride;
-                        target.copy_from_slice(
-                            input
-                                .get(offset..offset + pixel_bytes)
-                                .ok_or("Truncated capture pixel")?,
-                        );
-                    }
-                }
-            }
-        }
-        self.scaler
-            .run(&self.source, &mut self.output)
-            .map_err(|error| error.to_string())?;
-        let width = self.output.width() as usize;
-        let height = self.output.height() as usize;
-        let (output_width, output_height) = if matches!(rotation, 90 | 270) {
-            (height, width)
-        } else {
-            (width, height)
-        };
-        let stride = self.output.stride(0);
-        let input = self.output.data(0);
-        let mut output = vec![0; width * height * 4];
-        for y in 0..output_height {
-            let row = &mut output[y * output_width * 4..(y + 1) * output_width * 4];
-            if rotation == 0 {
-                row.copy_from_slice(&input[y * stride..y * stride + width * 4]);
-            } else {
-                for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    let (sx, sy) = match rotation {
-                        90 => (y, height - x - 1),
-                        180 => (width - x - 1, height - y - 1),
-                        270 => (width - y - 1, x),
-                        _ => (x, y),
-                    };
-                    let offset = sy * stride + sx * 4;
-                    pixel.copy_from_slice(&input[offset..offset + 4]);
-                }
-            }
-        }
-        Ok((output_width as u32, output_height as u32, output))
-    }
-}
-
 impl Drop for AndroidLiveSurface {
     fn drop(&mut self) {
         let (lock, ready) = &*self.gate;
@@ -483,4 +361,66 @@ impl Drop for AndroidLiveSurface {
         // `self.reader` remains held until `in_flight == 0`, guaranteeing no
         // callback can drop the final reader reference or outlive `image_cb`.
     }
+}
+
+struct Hardware(*mut sys::AVBufferRef);
+impl Drop for Hardware {
+    fn drop(&mut self) {
+        unsafe { sys::av_buffer_unref(&mut self.0) };
+    }
+}
+
+pub fn encoder_surface(
+    encoder: &mut ffmpeg::codec::encoder::video::Video,
+) -> Result<NativeWindow, String> {
+    let mut hardware = Hardware(ptr::null_mut());
+    let mut options = ffmpeg::Dictionary::new();
+    options.set("create_window", "1");
+    let mut raw_options = unsafe { options.disown() };
+    let result = unsafe {
+        sys::av_hwdevice_ctx_create(
+            &mut hardware.0,
+            sys::AVHWDeviceType::AV_HWDEVICE_TYPE_MEDIACODEC,
+            ptr::null(),
+            raw_options,
+            0,
+        )
+    };
+    unsafe { sys::av_dict_free(&mut raw_options) };
+    if result < 0 {
+        return Err(format!(
+            "Create MediaCodec encoder surface: {}",
+            ffmpeg::Error::from(result)
+        ));
+    }
+    let device = unsafe { &*(*hardware.0).data.cast::<sys::AVHWDeviceContext>() };
+    let native = unsafe { &*device.hwctx.cast::<sys::AVMediaCodecDeviceContext>() };
+    let window = std::ptr::NonNull::new(native.native_window.cast())
+        .ok_or("MediaCodec did not create an encoder input surface")?;
+    let window = unsafe { NativeWindow::clone_from_ptr(window) };
+    window
+        .set_buffers_geometry(encoder.width() as i32, encoder.height() as i32, None)
+        .map_err(|error| format!("Set encoder surface dimensions: {error}"))?;
+    // Move our sole device reference into the codec context. NativeWindow
+    // also owns a reference and can outlive the encoder during teardown.
+    unsafe {
+        (*encoder.as_mut_ptr()).hw_device_ctx = std::mem::replace(&mut hardware.0, ptr::null_mut())
+    };
+    Ok(window)
+}
+
+pub fn encoder_submission(width: u32, height: u32) -> Result<Video, String> {
+    let mut frame = Video::empty();
+    frame.set_format(Pixel::MEDIACODEC);
+    frame.set_width(width);
+    frame.set_height(height);
+    unsafe {
+        let buffer = sys::av_buffer_alloc(1);
+        if buffer.is_null() {
+            return Err("Allocate encoder submission reference".into());
+        }
+        (*frame.as_mut_ptr()).buf[0] = buffer;
+        (*frame.as_mut_ptr()).data[0] = (*buffer).data;
+    }
+    Ok(frame)
 }

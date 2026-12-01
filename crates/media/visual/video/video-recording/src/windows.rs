@@ -1,6 +1,5 @@
 use crate::{
-    LiveSessionEvent, LiveVideoConfig, VideoRecordingEvent, live_preview,
-    remove_incomplete_recording,
+    LiveSessionEvent, LiveVideoConfig, live_preview, remove_incomplete_recording,
     writer::{BYTES_PER_PIXEL, CaptureFormat, VideoWriter, recording_paths, valid_fps},
 };
 
@@ -43,19 +42,6 @@ use windows_future::{AsyncStatus, IAsyncOperation};
 const WGC_FRAME_POOL_SIZE: i32 = 2;
 const CAPTURE_WAIT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 const HUNDRED_NANOSECONDS_TO_NANOSECONDS: i64 = 100;
-pub struct ScreenRecording {
-    controls: mpsc::Sender<CaptureControl>,
-    events: mpsc::Receiver<VideoRecordingEvent>,
-    stopped: AtomicBool,
-    selection: Mutex<Option<Selection>>,
-    _winrt: WinrtApartment,
-}
-
-enum CaptureControl {
-    Stop,
-    Failed(String),
-}
-
 struct CapturedFrame {
     bytes: Vec<u8>,
     width: u32,
@@ -64,285 +50,10 @@ struct CapturedFrame {
     timestamp: Option<i64>,
 }
 
-struct Selection {
-    operation: IAsyncOperation<GraphicsCaptureItem>,
-    fps: Fraction,
-    controls: mpsc::Sender<CaptureControl>,
-    control_rx: mpsc::Receiver<CaptureControl>,
-    events: mpsc::Sender<VideoRecordingEvent>,
-    final_path: PathBuf,
-    temporary_path: PathBuf,
-}
-
 struct Readback {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     staging: Option<(D3D11_TEXTURE2D_DESC, ID3D11Texture2D)>,
-}
-
-impl ScreenRecording {
-    pub fn start(fps: Fraction, native_window: usize) -> Result<Self, String> {
-        if native_window == 0 {
-            return Err("The Windows capture picker has no owner window".into());
-        }
-        let (final_path, temporary_path) = recording_paths()?;
-        let (control_tx, control_rx) = mpsc::channel();
-        let (event_tx, events) = mpsc::channel();
-        let winrt = WinrtApartment::new()?;
-        let picker = GraphicsCapturePicker::new().map_err(windows_error)?;
-        let initialize: IInitializeWithWindow = picker.cast().map_err(windows_error)?;
-        unsafe { initialize.Initialize(HWND(native_window as *mut _)) }.map_err(windows_error)?;
-        let operation = picker.PickSingleItemAsync().map_err(windows_error)?;
-        Ok(Self {
-            controls: control_tx.clone(),
-            events,
-            stopped: AtomicBool::new(false),
-            selection: Mutex::new(Some(Selection {
-                operation,
-                fps: valid_fps(fps),
-                controls: control_tx,
-                control_rx,
-                events: event_tx,
-                final_path,
-                temporary_path,
-            })),
-            _winrt: winrt,
-        })
-    }
-
-    pub fn stop(&self) {
-        if !self.stopped.swap(true, Ordering::Relaxed) {
-            if let Ok(selection) = self.selection.lock()
-                && let Some(selection) = selection.as_ref()
-            {
-                let _ = selection.operation.Cancel();
-            }
-            let _ = self.controls.send(CaptureControl::Stop);
-        }
-    }
-
-    pub fn try_event(&self) -> Result<VideoRecordingEvent, mpsc::TryRecvError> {
-        match self.events.try_recv() {
-            Ok(event) => return Ok(event),
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(error) => return Err(error),
-        }
-        let mut selection = self
-            .selection
-            .lock()
-            .map_err(|_| mpsc::TryRecvError::Disconnected)?;
-        let Some(pending) = selection.as_ref() else {
-            return Err(mpsc::TryRecvError::Empty);
-        };
-        match pending.operation.Status() {
-            Ok(AsyncStatus::Started) => Err(mpsc::TryRecvError::Empty),
-            Ok(AsyncStatus::Completed) => {
-                let selection = selection.take().expect("capture selection exists");
-                match selection.operation.GetResults() {
-                    Ok(item) => {
-                        thread::spawn(move || start_selected_capture(item, selection));
-                        Err(mpsc::TryRecvError::Empty)
-                    }
-                    Err(error) if picker_cancelled(&error) => Ok(VideoRecordingEvent::Cancelled),
-                    Err(error) => Ok(VideoRecordingEvent::Finished(Err(windows_error(error)))),
-                }
-            }
-            Ok(AsyncStatus::Canceled) => {
-                selection.take();
-                Ok(VideoRecordingEvent::Cancelled)
-            }
-            Ok(AsyncStatus::Error) => {
-                let selection = selection.take().expect("capture selection exists");
-                match selection.operation.GetResults() {
-                    Err(error) if picker_cancelled(&error) => Ok(VideoRecordingEvent::Cancelled),
-                    Err(error) => Ok(VideoRecordingEvent::Finished(Err(windows_error(error)))),
-                    Ok(_) => Ok(VideoRecordingEvent::Finished(Err(
-                        "Windows capture picker reported an error without an error result".into(),
-                    ))),
-                }
-            }
-            Err(error) => {
-                selection.take();
-                Ok(VideoRecordingEvent::Finished(Err(windows_error(error))))
-            }
-            Ok(status) => Ok(VideoRecordingEvent::Finished(Err(format!(
-                "Windows capture picker returned unknown status {}",
-                status.0
-            )))),
-        }
-    }
-}
-
-impl Drop for ScreenRecording {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-fn start_selected_capture(item: GraphicsCaptureItem, selection: Selection) {
-    let Selection {
-        operation,
-        fps,
-        controls,
-        control_rx,
-        events,
-        final_path,
-        temporary_path,
-    } = selection;
-    let cleanup_path = temporary_path.clone();
-    let _winrt = match WinrtApartment::new() {
-        Ok(apartment) => apartment,
-        Err(error) => {
-            let _ = events.send(VideoRecordingEvent::Finished(Err(error)));
-            return;
-        }
-    };
-    drop(operation);
-    if let Err(error) = record(
-        item,
-        fps,
-        controls,
-        control_rx,
-        events.clone(),
-        final_path,
-        temporary_path,
-    ) {
-        remove_incomplete_recording(&cleanup_path);
-        let _ = events.send(VideoRecordingEvent::Finished(Err(error)));
-    }
-}
-
-fn record(
-    item: GraphicsCaptureItem,
-    fps: Fraction,
-    controls: mpsc::Sender<CaptureControl>,
-    control_rx: mpsc::Receiver<CaptureControl>,
-    events: mpsc::Sender<VideoRecordingEvent>,
-    final_path: PathBuf,
-    temporary_path: PathBuf,
-) -> Result<(), String> {
-    ffmpeg::init().map_err(|error| error.to_string())?;
-    let size = item.Size().map_err(windows_error)?;
-    if size.Width <= 0 || size.Height <= 0 {
-        return Err("Windows Graphics Capture selected an empty source".into());
-    }
-    let (device, context, capture_device) = create_device()?;
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-        &capture_device,
-        DirectXPixelFormat::B8G8R8A8UIntNormalized,
-        WGC_FRAME_POOL_SIZE,
-        size,
-    )
-    .map_err(windows_error)?;
-    let session = pool.CreateCaptureSession(&item).map_err(windows_error)?;
-    session
-        .SetIsCursorCaptureEnabled(true)
-        .map_err(windows_error)?;
-    let readback = Arc::new(Mutex::new(Readback {
-        device,
-        context,
-        staging: None,
-    }));
-    let (frame_tx, frame_rx) = mpsc::sync_channel(WGC_FRAME_POOL_SIZE as usize);
-    let frame_controls = controls.clone();
-    let frame_readback = readback.clone();
-    let frame_pool_size = Arc::new(Mutex::new(size));
-    let callback_pool_size = frame_pool_size.clone();
-    let frame_token = pool
-        .FrameArrived(
-            &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(
-                move |sender, _| {
-                    match sender.ok().and_then(|pool| {
-                        next_capture_frame(pool, &callback_pool_size, &frame_readback)
-                    }) {
-                        Ok(Some(frame)) => {
-                            let _ = frame_tx.try_send(frame);
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            let _ =
-                                frame_controls.send(CaptureControl::Failed(windows_error(error)));
-                        }
-                    }
-                    Ok(())
-                },
-            ),
-        )
-        .map_err(windows_error)?;
-    let closed_controls = controls;
-    let closed_token = item
-        .Closed(
-            &TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
-                let _ = closed_controls.send(CaptureControl::Stop);
-                Ok(())
-            }),
-        )
-        .map_err(windows_error)?;
-    session.StartCapture().map_err(windows_error)?;
-
-    let mut writer: Option<VideoWriter> = None;
-    let recording_result = loop {
-        match control_rx.try_recv() {
-            Ok(CaptureControl::Stop) => {
-                break writer
-                    .take()
-                    .ok_or_else(|| "Screen recording captured no video frames".to_string())
-                    .and_then(VideoWriter::finish);
-            }
-            Ok(CaptureControl::Failed(error)) => break Err(error),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                break Err("Windows screen capture control channel closed".into());
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-        match frame_rx.recv_timeout(CAPTURE_WAIT_INTERVAL) {
-            Ok(frame) => {
-                let input = CaptureFormat {
-                    width: frame.width,
-                    height: frame.height,
-                    pixel: Pixel::BGRA,
-                    alpha: None,
-                };
-                if writer.is_none() {
-                    let value = match VideoWriter::new(
-                        input,
-                        fps,
-                        final_path.clone(),
-                        temporary_path.clone(),
-                    ) {
-                        Ok(value) => value.with_quick_preview(),
-                        Err(error) => break Err(error),
-                    };
-                    let _ = events.send(VideoRecordingEvent::Ready {
-                        width: value.width,
-                        height: value.height,
-                    });
-                    writer = Some(value);
-                }
-                let writer = writer.as_mut().expect("video writer exists");
-                if let Err(error) = writer
-                    .configure_input(input)
-                    .and_then(|()| writer.write_frame(&frame.bytes, frame.stride, frame.timestamp))
-                {
-                    break Err(error);
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                break Err("Windows screen capture frame channel closed".into());
-            }
-        }
-    };
-    let _ = pool.RemoveFrameArrived(frame_token);
-    let _ = item.RemoveClosed(closed_token);
-    let _ = session.Close();
-    let _ = pool.Close();
-    if recording_result.is_err() {
-        drop(writer.take());
-        remove_incomplete_recording(&temporary_path);
-    }
-    let _ = events.send(VideoRecordingEvent::Finished(recording_result));
-    Ok(())
 }
 
 fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext, IDirect3DDevice), String> {
@@ -562,7 +273,14 @@ impl LiveScreenSession {
     pub fn start(config: LiveVideoConfig) -> Result<Self, String> {
         // The shared coordinator runs on the editor's UI thread.
         let owner = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
-        if owner.0.is_null() {
+        Self::start_with_owner(config, owner.0 as usize)
+    }
+
+    pub(super) fn start_with_owner(
+        config: LiveVideoConfig,
+        native_window: usize,
+    ) -> Result<Self, String> {
+        if native_window == 0 {
             return Err("The Windows capture picker has no owner window".into());
         }
         let (control_tx, control_rx) = mpsc::channel();
@@ -570,9 +288,9 @@ impl LiveScreenSession {
         let winrt = WinrtApartment::new()?;
         let picker = GraphicsCapturePicker::new().map_err(windows_error)?;
         let initialize: IInitializeWithWindow = picker.cast().map_err(windows_error)?;
-        unsafe { initialize.Initialize(owner) }.map_err(windows_error)?;
+        unsafe { initialize.Initialize(HWND(native_window as *mut _)) }.map_err(windows_error)?;
         let operation = picker.PickSingleItemAsync().map_err(windows_error)?;
-        let preview = live_preview::ItemCapture::start(config.item_id);
+        let preview = config.preview();
         Ok(Self {
             preview,
             controls: control_tx.clone(),
@@ -762,7 +480,6 @@ fn run_live_windows_inner(
     let mut active_writer: Option<(VideoWriter, PathBuf)> = None;
     let mut pending_record_fps: Option<Fraction> = None;
     let mut last_format: Option<CaptureFormat> = None;
-    let mut announced_ready = false;
     let mut result = Ok(());
 
     'capture: loop {
@@ -814,14 +531,15 @@ fn run_live_windows_inner(
                     height: captured.height,
                     alpha: config.capture_alpha.then_some(true),
                 };
-                last_format = Some(input);
-                if !announced_ready {
-                    announced_ready = true;
+                if last_format
+                    .is_none_or(|old| (old.width, old.height) != (input.width, input.height))
+                {
                     let _ = events.send(LiveSessionEvent::Ready {
                         width: captured.width,
                         height: captured.height,
                     });
                 }
+                last_format = Some(input);
                 if let Some(fps) = pending_record_fps.take() {
                     match recording_paths().and_then(|(final_path, temp)| {
                         VideoWriter::new(input, valid_fps(fps), final_path, temp.clone())

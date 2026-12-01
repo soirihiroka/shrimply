@@ -5,37 +5,38 @@
  #include "libavutil/opt.h"
  #include "libavutil/thread.h"
 +#include "libavutil/time.h"
-
+ 
  #include "avcodec.h"
  #include "bsf.h"
 @@ -44,6 +45,7 @@
-
+ 
  #define INPUT_DEQUEUE_TIMEOUT_US 8000
  #define OUTPUT_DEQUEUE_TIMEOUT_US 8000
 +#define ENCODE_TIMEOUT_US (5 * AV_TIME_BASE)
-
+ 
  enum BitrateMode {
      /* Constant quality mode */
 @@ -68,7 +70,6 @@
      const char *name;
      FFANativeWindow *window;
-
+ 
 -    int fps;
      int width;
      int height;
-
-@@ -83,6 +84,8 @@
+ 
+@@ -83,6 +84,9 @@
      int level;
      int pts_as_dts;
      int extract_extradata;
 +    int screen_capture;
++    int repeat_headers;
 +    int output_eos;
      // Ref. MediaFormat KEY_OPERATING_RATE
      int operating_rate;
      int async_mode;
-@@ -586,23 +589,18 @@
+@@ -586,23 +590,18 @@
          goto bailout;
-
+ 
      // frame-rate and i-frame-interval are required to configure codec
 -    if (avctx->framerate.num >= avctx->framerate.den && avctx->framerate.den > 0) {
 -        s->fps = avctx->framerate.num / avctx->framerate.den;
@@ -67,22 +68,22 @@
 +    if (s->screen_capture)
 +        ff_AMediaFormat_setFloat(format, "max-fps-to-encoder", av_q2d(rate));
      ff_AMediaFormat_setInt32(format, "i-frame-interval", gop);
-
+ 
      ret = ff_AMediaCodecProfile_getProfileFromAVCodecContext(avctx);
-@@ -736,6 +734,9 @@
+@@ -736,6 +735,9 @@
      int ret;
      int extradata_size = 0;
-
+ 
 +    if (s->output_eos)
 +        return AVERROR_EOF;
 +
      ret = mediacodec_get_output_index(avctx, &index, &out_info);
      if (ret < 0)
          return ret;
-@@ -756,8 +757,14 @@
+@@ -756,8 +758,14 @@
      if (index < 0)
          return AVERROR_EXTERNAL;
-
+ 
 -    if (out_info.flags & ff_AMediaCodec_getBufferFlagEndOfStream(codec))
 -        return AVERROR_EOF;
 +    if (out_info.flags & ff_AMediaCodec_getBufferFlagEndOfStream(codec)) {
@@ -93,16 +94,38 @@
 +        }
 +        // A nonempty EOS buffer still contains the final packet.
 +    }
-
+ 
      out_buf = ff_AMediaCodec_getOutputBuffer(codec, index, &out_size);
      if (!out_buf) {
-@@ -907,13 +914,15 @@
+@@ -787,13 +795,15 @@
+         return mediacodec_receive(avctx, pkt);
+     }
+ 
+-    ret = ff_get_encode_buffer(avctx, pkt, out_info.size + s->extradata_size, 0);
++    if (!s->repeat_headers || (out_info.flags & ff_AMediaCodec_getBufferFlagKeyFrame(codec)))
++        extradata_size = s->extradata_size;
++    ret = ff_get_encode_buffer(avctx, pkt, out_info.size + extradata_size, 0);
+     if (ret < 0)
+-      goto bailout;
+-
+-    if (s->extradata_size) {
+-        extradata_size = s->extradata_size;
+-        s->extradata_size = 0;
++        goto bailout;
++
++    if (extradata_size) {
++        if (!s->repeat_headers)
++            s->extradata_size = 0;
+         memcpy(pkt->data, s->extradata, extradata_size);
+     }
+     memcpy(pkt->data + extradata_size, out_buf + out_info.offset, out_info.size);
+@@ -907,13 +917,15 @@
  static int mediacodec_encode(AVCodecContext *avctx, AVPacket *pkt)
  {
      MediaCodecEncContext *s = avctx->priv_data;
 +    int64_t deadline = av_gettime_relative() + ENCODE_TIMEOUT_US;
      int ret;
-
+ 
      // Return on three case:
      // 1. Serious error
      // 2. Got a packet success
@@ -113,16 +136,16 @@
          if (s->bsf) {
              ret = av_bsf_receive_packet(s->bsf, pkt);
              if (!ret)
-@@ -947,7 +956,7 @@
+@@ -947,7 +959,7 @@
              return ret;
      }
-
+ 
 -    return 0;
 +    return AVERROR(ETIMEDOUT);
  }
-
+ 
  static int mediacodec_send_dummy_frame(AVCodecContext *avctx)
-@@ -1048,6 +1057,7 @@
+@@ -1048,6 +1060,7 @@
  bailout:
      if (s->eof_sent) {
          s->eof_sent = 0;
@@ -130,7 +153,7 @@
          ff_AMediaCodec_flush(s->codec);
      }
      av_bsf_flush(s->bsf);
-@@ -1083,6 +1093,8 @@
+@@ -1083,6 +1096,8 @@
      if (s->bsf)
          av_bsf_flush(s->bsf);
      av_frame_unref(s->frame);
@@ -138,13 +161,15 @@
 +    s->output_eos = 0;
      ff_AMediaCodec_flush(s->codec);
  }
-
-@@ -1112,6 +1124,8 @@
+ 
+@@ -1112,6 +1127,10 @@
                      OFFSET(use_ndk_codec), AV_OPT_TYPE_BOOL, {.i64 = -1}, -1, 1, VE },                      \
      { "ndk_async", "Try NDK MediaCodec in async mode",                                                      \
                      OFFSET(async_mode), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VE },                           \
 +    { "screen_capture", "Configure frame-rate limiting for a live input Surface",                              \
 +                    OFFSET(screen_capture), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VE },                        \
++    { "repeat_headers", "Include codec configuration with each sync frame", \
++                    OFFSET(repeat_headers), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VE }, \
      { "codec_name", "Select codec by name",                                                                 \
                      OFFSET(name), AV_OPT_TYPE_STRING, {0}, 0, 0, VE },                                      \
      { "bitrate_mode", "Bitrate control method",                                                             \

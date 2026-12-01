@@ -26,6 +26,10 @@ pub struct LiveSessionSummary {
     pub width: u32,
     #[serde(default)]
     pub height: u32,
+    #[serde(default)]
+    pub capture_width: u32,
+    #[serde(default)]
+    pub capture_height: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_db: Option<f32>,
     #[serde(default)]

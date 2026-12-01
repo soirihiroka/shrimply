@@ -164,7 +164,7 @@ fn section(
     }
     section.add(
         selector::selector("/live/device", "Source", id, choices)
-            .sensitive(has_sources && !live_state::is_recording())
+            .sensitive(has_sources && source_change_allowed(descriptor.is_some()))
             .immediate_commit("live-device"),
     );
     section.add(record_button_control(state, has_file));
@@ -213,6 +213,10 @@ fn section(
         );
     }
     section
+}
+
+fn source_change_allowed(selected_source_available: bool) -> bool {
+    !live_state::is_recording() || !selected_source_available
 }
 
 fn feature_control(
@@ -396,10 +400,18 @@ impl InspectorController {
                 if live.source.device == device {
                     return Ok(());
                 }
-                if live_state::is_recording() {
+                let mesh = shrimply_project_service::live::snapshot();
+                let previous = &live.source.device;
+                if !source_change_allowed(
+                    mesh.device(
+                        media,
+                        previous.host_id.as_deref(),
+                        previous.device_id.as_deref(),
+                    )
+                    .is_some(),
+                ) {
                     return Err("Stop recording before changing the source".into());
                 }
-                let mesh = shrimply_project_service::live::snapshot();
                 if (mesh.project_id.is_some() && device.host_id.is_none())
                     || mesh
                         .device(

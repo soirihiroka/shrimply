@@ -55,7 +55,7 @@ impl CanvasView {
             scene.prepare_context_menu_with_cameras(
                 point,
                 touch,
-                super::screen_recording::camera::devices,
+                shrimply_video_recording::camera_devices,
             )
         };
         if definition.sections.is_empty() {

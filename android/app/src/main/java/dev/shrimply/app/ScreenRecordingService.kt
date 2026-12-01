@@ -238,7 +238,7 @@ class ScreenRecordingService : Service() {
                     .put("bitrate", encoder.bitrate.clamp(config.getInt("bitrate")))
                 val output = NativeScreenRecorder.open(config.toString())
                 surface = output
-                val surfaces = ScreenRecordingSurfaces(width, height, readablePreview = itemId != null)
+                val surfaces = ScreenRecordingSurfaces(width, height)
                 captureSurfaces = surfaces
                 val captureInput = try {
                     surfaces.open(output)
@@ -250,8 +250,7 @@ class ScreenRecordingService : Service() {
                 }
                 if (captureSurfaces != null) {
                     try {
-                        val format = if (itemId == null) ImageFormat.PRIVATE else PixelFormat.RGBA_8888
-                        val preview = NativeVideoRecordingPreview.openSurface(id, width, height, width, height, 0, itemId, format)
+                        val preview = NativeVideoRecordingPreview.openSurface(id, width, height, width, height, 0, itemId, ImageFormat.PRIVATE)
                         previewSurface = preview
                         surfaces.attachPreview(preview)
                     } catch (error: IllegalStateException) {

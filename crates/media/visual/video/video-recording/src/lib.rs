@@ -6,8 +6,17 @@ use uuid::Uuid;
 
 #[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
 mod camera_controls;
+#[cfg(all(
+    feature = "capture",
+    any(target_os = "linux", windows, target_os = "macos")
+))]
+mod devices;
 pub mod live_preview;
 pub mod live_stream;
+#[cfg(all(feature = "capture", target_os = "macos"))]
+mod macos;
+#[cfg(all(feature = "capture", target_os = "macos"))]
+pub use macos::{LiveCameraSession, LiveScreenSession, camera_devices, local_video_devices};
 
 #[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
 pub use camera_controls::local_video_devices;
@@ -18,12 +27,12 @@ mod wayland;
 #[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
 mod writer;
 #[cfg(all(feature = "capture", target_os = "linux"))]
-pub use wayland::{LiveScreenSession, ScreenRecording};
+pub use wayland::LiveScreenSession;
 #[cfg(all(feature = "capture", windows))]
 #[path = "windows.rs"]
 mod windows_capture;
 #[cfg(all(feature = "capture", windows))]
-pub use windows_capture::{LiveScreenSession, ScreenRecording};
+pub use windows_capture::LiveScreenSession;
 
 #[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
 mod camera;
@@ -38,6 +47,11 @@ pub struct LiveVideoConfig {
     pub resolution: Option<[u32; 2]>,
     pub show_cursor: bool,
     pub capture_alpha: bool,
+    #[cfg(all(
+        feature = "capture",
+        any(target_os = "linux", windows, target_os = "macos")
+    ))]
+    quick: bool,
 }
 
 impl LiveVideoConfig {
@@ -66,6 +80,23 @@ impl LiveVideoConfig {
             resolution,
             show_cursor: flag("show_cursor").unwrap_or(true),
             capture_alpha: flag("capture_alpha").unwrap_or(false),
+            #[cfg(all(
+                feature = "capture",
+                any(target_os = "linux", windows, target_os = "macos")
+            ))]
+            quick: false,
+        }
+    }
+
+    #[cfg(all(
+        feature = "capture",
+        any(target_os = "linux", windows, target_os = "macos")
+    ))]
+    fn preview(self) -> live_preview::ItemCapture {
+        if self.quick {
+            live_preview::ItemCapture::start_quick(self.item_id)
+        } else {
+            live_preview::ItemCapture::start(self.item_id)
         }
     }
 }
@@ -77,19 +108,25 @@ pub enum LiveSessionEvent {
     },
     Telemetry(LiveTelemetryMap),
     Cancelled,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "macos"))]
     PermissionDenied(String),
     Recorded(Result<FinishedVideoRecording, String>),
     Error(String),
 }
 
-#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
+#[cfg(all(
+    feature = "capture",
+    any(target_os = "linux", windows, target_os = "macos")
+))]
 pub enum LiveVideoSession {
     Camera(LiveCameraSession),
     Screen(LiveScreenSession),
 }
 
-#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
+#[cfg(all(
+    feature = "capture",
+    any(target_os = "linux", windows, target_os = "macos")
+))]
 impl LiveVideoSession {
     pub fn start_camera(
         device_id: &str,
@@ -104,9 +141,12 @@ impl LiveVideoSession {
     }
 
     pub fn apply_features(&self, updates: LiveTelemetryMap) {
+        #[cfg(any(target_os = "linux", windows))]
         if let Self::Camera(session) = self {
             session.apply_features(updates);
         }
+        #[cfg(target_os = "macos")]
+        let _ = updates;
     }
 
     pub fn begin_recording(&self, fps: Fraction) {
@@ -138,40 +178,85 @@ impl LiveVideoSession {
     }
 }
 
-#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
-pub enum VideoRecording {
-    Screen(ScreenRecording),
-    Camera(camera::CameraRecording),
+#[cfg(all(
+    feature = "capture",
+    any(target_os = "linux", windows, target_os = "macos")
+))]
+pub struct VideoRecording {
+    session: LiveVideoSession,
+    fps: Fraction,
+    ready: std::cell::Cell<bool>,
+    cancelled: std::cell::Cell<bool>,
 }
 
-#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
+#[cfg(all(
+    feature = "capture",
+    any(target_os = "linux", windows, target_os = "macos")
+))]
 impl VideoRecording {
     pub fn start(
         fps: shrimply_math_core::Fraction,
         source: Option<&str>,
         #[cfg(windows)] native_window: usize,
     ) -> Result<Self, String> {
-        if let Some(source) = source {
-            return camera::CameraRecording::start(source, fps).map(Self::Camera);
-        }
+        let mut config =
+            LiveVideoConfig::from_features(Uuid::new_v4(), fps, &LiveTelemetryMap::new());
+        config.quick = true;
         #[cfg(target_os = "linux")]
-        let result = ScreenRecording::start(fps);
-        #[cfg(windows)]
-        let result = ScreenRecording::start(fps, native_window);
-        result.map(Self::Screen)
+        if source.is_none() {
+            config.capture_alpha = true;
+        }
+        let session = if let Some(source) = source {
+            LiveVideoSession::start_camera(source, config, LiveTelemetryMap::new())?
+        } else {
+            #[cfg(windows)]
+            let screen = LiveScreenSession::start_with_owner(config, native_window)?;
+            #[cfg(not(windows))]
+            let screen = LiveScreenSession::start(config)?;
+            LiveVideoSession::Screen(screen)
+        };
+        Ok(Self {
+            session,
+            fps,
+            ready: false.into(),
+            cancelled: false.into(),
+        })
     }
 
     pub fn stop(&self) {
-        match self {
-            Self::Screen(recording) => recording.stop(),
-            Self::Camera(recording) => recording.stop(),
+        if self.ready.get() {
+            self.session.stop_recording();
+        } else {
+            self.cancelled.set(true);
+            self.session.stop();
         }
     }
 
     pub fn try_event(&self) -> Result<VideoRecordingEvent, std::sync::mpsc::TryRecvError> {
-        match self {
-            Self::Screen(recording) => recording.try_event(),
-            Self::Camera(recording) => recording.try_event(),
+        if self.cancelled.get() {
+            return Ok(VideoRecordingEvent::Cancelled);
+        }
+        loop {
+            match self.session.try_event()? {
+                LiveSessionEvent::Ready { width, height } => {
+                    if !self.ready.replace(true) {
+                        self.session.begin_recording(self.fps);
+                        return Ok(VideoRecordingEvent::Ready { width, height });
+                    }
+                }
+                LiveSessionEvent::Telemetry(_) => (),
+                LiveSessionEvent::Cancelled => return Ok(VideoRecordingEvent::Cancelled),
+                LiveSessionEvent::Recorded(result) => {
+                    return Ok(VideoRecordingEvent::Finished(result));
+                }
+                LiveSessionEvent::Error(error) => {
+                    return Ok(VideoRecordingEvent::Finished(Err(error)));
+                }
+                #[cfg(target_os = "macos")]
+                LiveSessionEvent::PermissionDenied(error) => {
+                    return Ok(VideoRecordingEvent::Finished(Err(error)));
+                }
+            }
         }
     }
 }

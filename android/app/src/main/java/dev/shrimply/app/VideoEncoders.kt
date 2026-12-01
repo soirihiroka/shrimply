@@ -21,10 +21,9 @@ internal fun streamingHardwareEncoders(): JSONArray = JSONArray().apply {
     for ((mime, format) in listOf("video/hevc" to "hevc", "video/avc" to "h264")) {
         for ((codec, caps) in videoEncoders(mime, hardware = true)) {
             if (caps.encoderCapabilities?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) != true) continue
-            val formats = caps.colorFormats
-            val nv12 = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar in formats
-            if (nv12 || MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar in formats) {
-                put(JSONArray(listOf(format, codec.name, nv12)))
+            val video = caps.videoCapabilities ?: continue
+            if (MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface in caps.colorFormats) {
+                put(JSONArray(listOf(format, codec.name, video.widthAlignment, video.heightAlignment)))
             }
         }
     }

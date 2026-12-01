@@ -9,32 +9,24 @@ use jni::{
 };
 use ndk::media::image_reader::ImageFormat;
 use shrimply_export_core::android::recording::Recording;
-use shrimply_video_recording::{
-    live_preview,
-    live_stream::{STREAM_MAX_LONG_EDGE, stream_dimensions},
-};
-use shrimply_visual_frame::android::{AndroidCaptureReadback, AndroidImage, AndroidLiveSurface};
+use shrimply_video_recording::live_preview;
+use shrimply_visual_frame::android::AndroidLiveSurface;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
 
 thread_local! {
     static CAPTURE: RefCell<Option<Recording>> = RefCell::default();
 }
 
 struct LiveSurface {
-    // Disconnect readback before releasing the reader and its acquired images.
-    _frames: Option<Arc<mpsc::SyncSender<Arc<AndroidImage>>>>,
     _surface: Option<AndroidLiveSurface>,
-    capture: Option<live_preview::ItemCapture>,
+    capture: live_preview::ItemCapture,
 }
 
 impl Drop for LiveSurface {
     fn drop(&mut self) {
-        if let Some(capture) = self.capture {
-            capture.finish();
-        }
+        self.capture.finish();
     }
 }
 
@@ -159,81 +151,22 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
                 u32::try_from(display_height).map_err(|_| "Invalid recording height")?;
             let format = ImageFormat::from(format);
             let mut live = LiveSurface {
-                _frames: None,
                 _surface: None,
-                capture: item_id.map(live_preview::ItemCapture::start),
+                capture: item_id.map_or_else(
+                    || live_preview::ItemCapture::start_quick(uuid::Uuid::new_v4()),
+                    live_preview::ItemCapture::start,
+                ),
             };
             let capture = live.capture;
-            live._frames = if let (Some(item_id), Some(capture)) = (item_id, capture)
-                && format != ImageFormat::PRIVATE
-            {
-                let (send, receive) = mpsc::sync_channel::<Arc<AndroidImage>>(1);
-                std::thread::Builder::new()
-                    .name("live-capture-transfer".into())
-                    .spawn(move || {
-                        let dimensions = stream_dimensions(width, height, STREAM_MAX_LONG_EDGE);
-                        let mut readback = None;
-                        let mut pending = None;
-                        let mut latest = None;
-                        loop {
-                            match receive.recv_timeout(Duration::from_millis(100)) {
-                                Ok(image) => pending = Some(image),
-                                Err(mpsc::RecvTimeoutError::Timeout) => (),
-                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                            }
-                            if !live_preview::has_item_taps(item_id) {
-                                continue;
-                            }
-                            if let Some(image) = pending.take() {
-                                if readback.is_none() {
-                                    match AndroidCaptureReadback::new(format, (width, height), dimensions) {
-                                        Ok(copy) => readback = Some(copy),
-                                        Err(error) => {
-                                            eprintln!("Could not relay Android capture for {item_id}: {error}");
-                                            break;
-                                        }
-                                    }
-                                }
-                                match readback.as_mut().expect("initialized Android readback").rgba(&image, rotation_degrees) {
-                                    Ok(frame) => latest = Some(frame),
-                                    Err(error) => {
-                                        eprintln!("Could not read Android capture for {item_id}: {error}");
-                                        break;
-                                    }
-                                }
-                            }
-                            if let Some((width, height, rgba)) = &latest {
-                                capture.tap_rgba(*width, *height, rgba);
-                            }
-                        }
-                    })
-                    .map_err(|error| error.to_string())?;
-                Some(Arc::new(send))
-            } else {
-                None
-            };
-            let on_frame_relay = live._frames.as_ref().map(Arc::downgrade);
             let (reader, window) = AndroidLiveSurface::new(
                 width,
                 height,
                 format,
-                move || item_id.map_or_else(live_preview::is_capturing, live_preview::wants_item_frames),
+                move || {
+                    item_id.map_or_else(live_preview::is_capturing, live_preview::wants_item_frames)
+                },
                 move |image| {
-                    if let Some(capture) = capture {
-                        if let Some(relay) = on_frame_relay.as_ref().and_then(std::sync::Weak::upgrade) {
-                            let _ = relay.try_send(Arc::clone(&image));
-                        }
-                        capture.publish_native(
-                            width,
-                            height,
-                            display_width,
-                            display_height,
-                            rotation_degrees,
-                            image,
-                        );
-                        return;
-                    }
-                    live_preview::publish_native(
+                    capture.publish_native(
                         width,
                         height,
                         display_width,

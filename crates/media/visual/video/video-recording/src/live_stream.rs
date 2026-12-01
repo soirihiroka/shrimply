@@ -35,9 +35,11 @@ pub fn stream_dimensions(width: u32, height: u32, max_long_edge: u32) -> (u32, u
 #[cfg(feature = "stream")]
 mod codec_impl {
     use super::*;
-    use crate::live_preview::{PixelFormat, convert_to_rgba};
+    use crate::live_preview::{CapturedFrame, PixelFormat, convert_to_rgba};
     use ffmpeg::{codec, format::Pixel, frame, picture, software::scaling};
     use ffmpeg_next as ffmpeg;
+    #[cfg(target_os = "android")]
+    use shrimply_render_vulkan::surface::Renderer;
 
     const DEFAULT_STREAM_FPS: i32 = 24;
     const DEFAULT_BITRATE_BPS: usize = 750_000;
@@ -46,11 +48,11 @@ mod codec_impl {
     const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
 
     #[cfg(target_os = "android")]
-    static ANDROID_ENCODERS: std::sync::Mutex<Vec<(LiveVideoCodec, String, bool)>> =
+    static ANDROID_ENCODERS: std::sync::Mutex<Vec<(LiveVideoCodec, String, u32, u32)>> =
         std::sync::Mutex::new(Vec::new());
 
     #[cfg(target_os = "android")]
-    pub fn set_android_hardware_encoders(encoders: Vec<(LiveVideoCodec, String, bool)>) {
+    pub fn set_android_hardware_encoders(encoders: Vec<(LiveVideoCodec, String, u32, u32)>) {
         *ANDROID_ENCODERS
             .lock()
             .expect("Android encoder inventory poisoned") = encoders;
@@ -88,7 +90,7 @@ mod codec_impl {
         EncoderCandidate {
             name: "hevc_mediacodec",
             codec: LiveVideoCodec::Hevc,
-            pixel: Pixel::NV12,
+            pixel: Pixel::MEDIACODEC,
         },
         // 2. Hardware H.264
         EncoderCandidate {
@@ -114,7 +116,7 @@ mod codec_impl {
         EncoderCandidate {
             name: "h264_mediacodec",
             codec: LiveVideoCodec::H264,
-            pixel: Pixel::NV12,
+            pixel: Pixel::MEDIACODEC,
         },
         // 3. VP9 fallback
         EncoderCandidate {
@@ -129,15 +131,11 @@ mod codec_impl {
         },
     ];
 
-    pub struct RawVideoFrame<'a> {
-        pub width: u32,
-        pub height: u32,
-        pub stride: i32,
-        pub format: PixelFormat,
-        pub bytes: &'a [u8],
-    }
-
     pub struct LiveVideoEncoder {
+        #[cfg(target_os = "android")]
+        surface: Option<Renderer>,
+        #[cfg(target_os = "android")]
+        uploader: Option<shrimply_render_vulkan::Renderer>,
         codec: LiveVideoCodec,
         encoder: codec::encoder::video::Encoder,
         scaler: Option<scaling::Context>,
@@ -161,16 +159,26 @@ mod codec_impl {
             let (out_w, out_h) =
                 stream_dimensions(source_width, source_height, STREAM_MAX_LONG_EDGE);
             let fps = fps.unwrap_or(DEFAULT_STREAM_FPS).clamp(5, 60);
-            let (codec, encoder, pixel) = open_best_encoder(out_w, out_h, fps)?;
+            let opened = open_best_encoder(out_w, out_h, fps)?;
+            let output_dims = (opened.encoder.width(), opened.encoder.height());
+            let encoded_frame = if opened.pixel == Pixel::MEDIACODEC {
+                frame::Video::empty()
+            } else {
+                frame::Video::new(opened.pixel, output_dims.0, output_dims.1)
+            };
             Ok(Self {
-                codec,
-                encoder,
+                #[cfg(target_os = "android")]
+                surface: opened.surface,
+                #[cfg(target_os = "android")]
+                uploader: None,
+                codec: opened.codec,
+                encoder: opened.encoder,
                 scaler: None,
                 input_dims: (0, 0),
-                output_dims: (out_w, out_h),
-                pixel,
+                output_dims,
+                pixel: opened.pixel,
                 rgba_frame: frame::Video::empty(),
-                encoded_frame: frame::Video::new(pixel, out_w, out_h),
+                encoded_frame,
                 fps: fps as u64,
                 last_pts: None,
                 force_keyframe: true,
@@ -187,7 +195,7 @@ mod codec_impl {
 
         pub fn encode_frame(
             &mut self,
-            frame: RawVideoFrame<'_>,
+            frame: &CapturedFrame,
             pts_us: u64,
             force_keyframe: bool,
         ) -> Result<Vec<LiveEncodedPacket>, String> {
@@ -196,20 +204,117 @@ mod codec_impl {
             if self.last_pts.is_some_and(|last| pts <= last) {
                 return self.drain_packets();
             }
-            if frame.format == PixelFormat::Rgba
-                && i64::from(frame.stride) == i64::from(frame.width) * 4
-            {
-                return self.encode_rgba(frame.width, frame.height, frame.bytes, pts);
+            match frame {
+                CapturedFrame::Pixels {
+                    width,
+                    height,
+                    stride,
+                    format,
+                    bytes,
+                } => {
+                    if *format == PixelFormat::Rgba && i64::from(*stride) == i64::from(*width) * 4 {
+                        self.encode_rgba(*width, *height, bytes, pts)
+                    } else {
+                        let rgba = convert_to_rgba(*width, *height, *stride, *format, bytes)
+                            .ok_or("Invalid live frame buffer")?;
+                        self.encode_rgba(*width, *height, &rgba, pts)
+                    }
+                }
+                #[cfg(target_os = "android")]
+                CapturedFrame::Native {
+                    width,
+                    height,
+                    rotation,
+                    image,
+                } => {
+                    let image = image
+                        .clone()
+                        .downcast::<shrimply_visual_frame::android::AndroidImage>()
+                        .map_err(|_| "Invalid native Android capture frame")?;
+                    self.encode_native(&image, (*width, *height), *rotation, pts)
+                }
             }
-            let rgba = convert_to_rgba(
-                frame.width,
-                frame.height,
-                frame.stride,
-                frame.format,
-                frame.bytes,
-            )
-            .ok_or("Invalid live frame buffer")?;
-            self.encode_rgba(frame.width, frame.height, &rgba, pts)
+        }
+
+        #[cfg(target_os = "android")]
+        fn encode_native(
+            &mut self,
+            image: &std::sync::Arc<shrimply_visual_frame::android::AndroidImage>,
+            (width, height): (u32, u32),
+            rotation: i32,
+            pts: i64,
+        ) -> Result<Vec<LiveEncodedPacket>, String> {
+            use skia_safe::{Paint, Rect};
+            if self.uploader.is_none() {
+                self.uploader = Some(shrimply_render_vulkan::Renderer::new()?);
+            }
+            let uploader = self.uploader.as_mut().expect("Android capture renderer");
+            let (width, height) = stream_dimensions(width, height, STREAM_MAX_LONG_EDGE);
+            let (buffer, imported) = uploader.import_android_image(image, (width, height))?;
+            imported.wait()?;
+            if let Some(surface) = &mut self.surface {
+                let (texture, submitted) = uploader.presentation_texture(&buffer, width, height)?;
+                submitted.wait()?;
+                let timestamp = (pts as u64).saturating_mul(1_000_000_000) / self.fps;
+                let valid = surface.draw_texture(
+                    Some(&texture),
+                    Some(timestamp.max(1)),
+                    |canvas, image, width, height| {
+                        let (width, height) = (width as f32, height as f32);
+                        let (origin, source) = match rotation {
+                            90 => ((width, 0.0), (height, width)),
+                            180 => ((width, height), (width, height)),
+                            270 => ((0.0, height), (height, width)),
+                            _ => ((0.0, 0.0), (width, height)),
+                        };
+                        canvas.translate(origin);
+                        canvas.rotate(rotation as f32, None);
+                        canvas.draw_image_rect(
+                            image.expect("Android capture texture"),
+                            None,
+                            Rect::from_wh(source.0, source.1),
+                            &Paint::default(),
+                        );
+                    },
+                );
+                if !valid {
+                    return Err("Live encoder surface could not accept the frame".into());
+                }
+                let mut frame = shrimply_visual_frame::android::encoder_submission(
+                    self.output_dims.0,
+                    self.output_dims.1,
+                )?;
+                frame.set_pts(Some(pts));
+                self.encoder
+                    .send_frame(&frame)
+                    .map_err(|error| error.to_string())?;
+                self.last_pts = Some(pts);
+                self.force_keyframe = false;
+                return self.drain_packets();
+            }
+            let rgba = uploader.readback(&buffer)?;
+            if rotation == 0 {
+                return self.encode_rgba(width, height, &rgba, pts);
+            }
+            let (width, height) = (width as usize, height as usize);
+            let (out_width, out_height) = if matches!(rotation, 90 | 270) {
+                (height, width)
+            } else {
+                (width, height)
+            };
+            let mut oriented = vec![0; rgba.len()];
+            for (index, pixel) in oriented.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = (index % out_width, index / out_width);
+                let (sx, sy) = match rotation {
+                    90 => (y, height - x - 1),
+                    180 => (width - x - 1, height - y - 1),
+                    270 => (width - y - 1, x),
+                    _ => (x, y),
+                };
+                let offset = (sy * width + sx) * 4;
+                pixel.copy_from_slice(&rgba[offset..offset + 4]);
+            }
+            self.encode_rgba(out_width as u32, out_height as u32, &oriented, pts)
         }
 
         fn encode_rgba(
@@ -219,6 +324,13 @@ mod codec_impl {
             rgba: &[u8],
             pts: i64,
         ) -> Result<Vec<LiveEncodedPacket>, String> {
+            let row_bytes = width as usize * 4;
+            let expected_bytes = row_bytes
+                .checked_mul(height as usize)
+                .ok_or("Live RGBA frame dimensions overflow")?;
+            let rgba = rgba
+                .get(..expected_bytes)
+                .ok_or("Live RGBA frame buffer is shorter than expected")?;
             if self.input_dims != (width, height) || self.scaler.is_none() {
                 self.scaler = Some(
                     scaling::Context::get(
@@ -234,13 +346,6 @@ mod codec_impl {
                 );
                 self.rgba_frame = frame::Video::new(Pixel::RGBA, width, height);
                 self.input_dims = (width, height);
-            }
-            let row_bytes = width as usize * 4;
-            let expected_bytes = row_bytes
-                .checked_mul(height as usize)
-                .ok_or("Live RGBA frame dimensions overflow")?;
-            if rgba.len() < expected_bytes {
-                return Err("Live RGBA frame buffer is shorter than expected".into());
             }
             let dst_stride = self.rgba_frame.stride(0);
             let dst = self.rgba_frame.data_mut(0);
@@ -297,11 +402,15 @@ mod codec_impl {
         }
     }
 
-    fn open_best_encoder(
-        width: u32,
-        height: u32,
-        fps: i32,
-    ) -> Result<(LiveVideoCodec, codec::encoder::video::Encoder, Pixel), String> {
+    struct OpenEncoder {
+        codec: LiveVideoCodec,
+        encoder: codec::encoder::video::Encoder,
+        pixel: Pixel,
+        #[cfg(target_os = "android")]
+        surface: Option<Renderer>,
+    }
+
+    fn open_best_encoder(width: u32, height: u32, fps: i32) -> Result<OpenEncoder, String> {
         let mut errors = Vec::new();
         #[cfg(target_os = "android")]
         let hardware = ANDROID_ENCODERS
@@ -313,22 +422,21 @@ mod codec_impl {
             if candidate.name.ends_with("_mediacodec") {
                 return hardware
                     .iter()
-                    .filter(|(codec, _, _)| *codec == candidate.codec)
-                    .map(|(_, name, nv12)| {
-                        (
-                            candidate,
-                            if *nv12 { Pixel::NV12 } else { Pixel::YUV420P },
-                            Some(name.as_str()),
-                        )
+                    .filter(|(codec, _, _, _)| *codec == candidate.codec)
+                    .filter_map(|(_, name, width_alignment, height_alignment)| {
+                        let width = width.checked_next_multiple_of((*width_alignment).max(2))?;
+                        let height = height.checked_next_multiple_of((*height_alignment).max(2))?;
+                        Some((candidate, Some(name.as_str()), width, height))
                     })
                     .collect();
             }
-            vec![(candidate, candidate.pixel, None::<&str>)]
+            vec![(candidate, None::<&str>, width, height)]
         });
-        for (candidate, pixel, device_name) in candidates {
+        for (candidate, device_name, width, height) in candidates {
             let Some(codec) = codec::encoder::find_by_name(candidate.name) else {
                 continue;
             };
+            let pixel = candidate.pixel;
             let mut encoder = match codec::Context::new_with_codec(codec).encoder().video() {
                 Ok(enc) => enc,
                 Err(error) => {
@@ -387,6 +495,8 @@ mod codec_impl {
                 }
                 "hevc_mediacodec" | "h264_mediacodec" => {
                     options.set("bitrate_mode", "cbr");
+                    options.set("ndk_codec", "1");
+                    options.set("repeat_headers", "1");
                     options.set("operating_rate", &fps.to_string());
                 }
                 "libvpx-vp9" => {
@@ -404,7 +514,35 @@ mod codec_impl {
                 }
                 _ => {}
             }
-            match encoder.open_as_with(codec, options) {
+            let opened = (|| {
+                #[cfg(target_os = "android")]
+                let window = (pixel == Pixel::MEDIACODEC)
+                    .then(|| {
+                        if !shrimply_render_vulkan::device::Device::get()?.presentation_timing {
+                            return Err(
+                                "Android encoder surface requires Vulkan presentation timing"
+                                    .into(),
+                            );
+                        }
+                        shrimply_visual_frame::android::encoder_surface(&mut encoder)
+                    })
+                    .transpose()?;
+                let encoder = encoder
+                    .open_as_with(codec, options)
+                    .map_err(|error| error.to_string())?;
+                #[cfg(target_os = "android")]
+                let surface = window
+                    .map(|window| Renderer::try_new(&window, width, height))
+                    .transpose()?;
+                Ok::<_, String>(OpenEncoder {
+                    codec: candidate.codec,
+                    encoder,
+                    pixel,
+                    #[cfg(target_os = "android")]
+                    surface,
+                })
+            })();
+            match opened {
                 Ok(opened) => {
                     tracing::info!(
                         encoder = candidate.name,
@@ -416,7 +554,7 @@ mod codec_impl {
                         bitrate = DEFAULT_BITRATE_BPS,
                         "Opened live preview stream encoder"
                     );
-                    return Ok((candidate.codec, opened, pixel));
+                    return Ok(opened);
                 }
                 Err(error) => {
                     errors.push(format!("{}: {error}", candidate.name));
@@ -548,7 +686,7 @@ mod codec_impl {
 }
 
 #[cfg(feature = "stream")]
-pub use codec_impl::{LiveVideoDecoder, LiveVideoEncoder, RawVideoFrame};
+pub use codec_impl::{LiveVideoDecoder, LiveVideoEncoder};
 
 #[cfg(all(feature = "stream", target_os = "android"))]
 pub use codec_impl::set_android_hardware_encoders;

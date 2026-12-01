@@ -218,17 +218,17 @@ internal class CameraRecording(
                 opening = false
                 if (finished) { device.close(); return }
                 camera = device
-                fun configure(previewFormat: Int) {
+                attempt {
                     val previewSizes = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                        ?.getOutputSizes(previewFormat).orEmpty()
-                    val previewSize = previewSizes.filter { it.width <= 1920 && it.height <= 1080 }
+                        ?.getOutputSizes(ImageFormat.PRIVATE).orEmpty()
+                    val previewSize = previewSizes.filter { previewOnly || it.width <= 1920 && it.height <= 1080 }
                         .minWithOrNull(compareBy(
                             { kotlin.math.abs(it.width.toDouble() / it.height - size.width.toDouble() / size.height) },
                             { kotlin.math.abs(byArea(it) - byArea(size)) },
                         )) ?: previewSizes.minByOrNull(byArea) ?: size
                     val liveSurface = NativeVideoRecordingPreview.openSurface(
                         id, previewSize.width, previewSize.height, size.width, size.height,
-                        orientationHint, itemId, previewFormat,
+                        orientationHint, itemId, ImageFormat.PRIVATE,
                     )
                     previewSurface = liveSurface
                     request = device.createCaptureRequest(if (previewOnly) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD).apply {
@@ -248,29 +248,18 @@ internal class CameraRecording(
                                     video?.start()
                                     recordedAt = System.nanoTime()
                                     started = true
-                                    deliver(event("ready"))
+                                    deliver(event("ready").apply {
+                                        if (previewOnly) put("width", previewSize.width).put("height", previewSize.height)
+                                    })
                                 }
                             }
                             override fun onConfigureFailed(capture: CameraCaptureSession) {
                                 capture.close()
                                 if (finished) return
-                                if (previewFormat == ImageFormat.PRIVATE) finish("Could not configure the camera")
-                                else attempt {
-                                    releasePreviewSurface()
-                                    configure(ImageFormat.PRIVATE)
-                                }
+                                finish("Could not configure the camera")
                             }
                         },
                     ))
-                }
-                attempt {
-                    if (itemId == null) configure(ImageFormat.PRIVATE)
-                    else try {
-                        configure(ImageFormat.YUV_420_888)
-                    } catch (unsupported: RuntimeException) {
-                        releasePreviewSurface()
-                        configure(ImageFormat.PRIVATE)
-                    }
                 }
             }
             override fun onDisconnected(device: CameraDevice) {

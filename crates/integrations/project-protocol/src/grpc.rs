@@ -19,7 +19,15 @@ pub fn validate_live_frame(frame: &LiveFrame) -> Result<Option<LiveVideoCodec>, 
                 .ok_or("invalid live video codec")?,
         ),
     };
-    if u16::try_from(frame.width).is_err() || u16::try_from(frame.height).is_err() {
+    if [
+        frame.width,
+        frame.height,
+        frame.capture_width,
+        frame.capture_height,
+    ]
+    .into_iter()
+    .any(|dimension| u16::try_from(dimension).is_err())
+    {
         return Err("invalid live video dimensions");
     }
     if frame.data.len() > MAX_LIVE_FRAME_BYTES {

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -27,18 +27,21 @@ use shrimply_project_service::ProjectClient;
 use shrimply_project_types::{DeviceFeatureValue, LiveMediaKind, LiveTelemetryMap};
 use shrimply_property_model::timeline_value::TimelineValue;
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
-use shrimply_video_recording::live_preview::{self, PixelFormat};
-use shrimply_video_recording::live_stream::{
-    LiveVideoCodec, LiveVideoDecoder, LiveVideoEncoder, RawVideoFrame,
-};
+use shrimply_video_recording::live_preview::{self, CapturedFrame};
+use shrimply_video_recording::live_stream::{LiveVideoCodec, LiveVideoDecoder, LiveVideoEncoder};
 use shrimply_video_recording::{FinishedVideoRecording, LiveVideoConfig};
 use uuid::Uuid;
 
 #[cfg(not(target_os = "android"))]
 use shrimply_audio_engine::recording::local_audio_devices;
-#[cfg(any(target_os = "linux", windows, target_os = "android"))]
+#[cfg(any(
+    target_os = "linux",
+    windows,
+    target_os = "macos",
+    target_os = "android"
+))]
 use shrimply_video_recording::LiveSessionEvent;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use shrimply_video_recording::LiveVideoSession;
 
 #[cfg(target_os = "android")]
@@ -78,8 +81,8 @@ struct MicSessionKey {
 struct ActiveVideoEntry {
     key: VideoSessionKey,
     overrides: LiveTelemetryMap,
-    ready: bool,
-    #[cfg(any(target_os = "linux", windows))]
+    capture_size: Option<[u32; 2]>,
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     session: LiveVideoSession,
     #[cfg(target_os = "android")]
     session: AndroidCapture,
@@ -113,6 +116,7 @@ struct SfuPublishBridge {
     demand: Arc<AtomicBool>,
     pick_epoch: Arc<AtomicU64>,
     last_handled_pick_epoch: u64,
+    capture_size: Arc<Mutex<Option<[u32; 2]>>>,
 }
 
 impl Drop for SfuPublishBridge {
@@ -161,7 +165,7 @@ pub struct LiveRecordingCoordinator {
     microphone_permission: MicrophonePermission,
     #[cfg(target_os = "android")]
     quick_video_active: bool,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "macos"))]
     denied_previews: HashMap<Uuid, VideoSessionKey>,
 }
 
@@ -196,7 +200,7 @@ impl LiveRecordingCoordinator {
             microphone_permission: MicrophonePermission::Unknown,
             #[cfg(target_os = "android")]
             quick_video_active: false,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "macos"))]
             denied_previews: HashMap::new(),
         }
     }
@@ -318,7 +322,7 @@ impl LiveRecordingCoordinator {
                     self.remote_streams.remove(&item_id);
                     self.capture_retry.remove(&item_id);
                     self.screen_pick_pending.remove(&item_id);
-                    #[cfg(target_os = "android")]
+                    #[cfg(any(target_os = "android", target_os = "macos"))]
                     self.denied_previews.remove(&item_id);
                 }
             }
@@ -366,7 +370,7 @@ impl LiveRecordingCoordinator {
 
     #[cfg(not(target_os = "android"))]
     fn refresh_device_inventory(&mut self, mesh: &shrimply_project_service::live::MeshSnapshot) {
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         let _ = mesh;
         if self
             .last_mesh_publish
@@ -383,11 +387,11 @@ impl LiveRecordingCoordinator {
         }
         self.last_mesh_publish = Some(Instant::now());
         let in_flight = self.mesh_publish_in_flight.clone();
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         let previous = Arc::clone(&mesh.local_devices);
         thread::spawn(move || {
             let devices = local_audio_devices();
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
             let devices = devices
                 .into_iter()
                 .chain(shrimply_video_recording::local_video_devices(&previous))
@@ -651,7 +655,7 @@ impl LiveRecordingCoordinator {
         self.pending_video_publishers.retain(|id, _| {
             desired_video_publishers.contains(id) && !self.video_sessions.contains_key(id)
         });
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "macos"))]
         self.denied_previews
             .retain(|id, _| desired_local_videos.contains(id));
 
@@ -712,7 +716,12 @@ impl LiveRecordingCoordinator {
         recording_target: bool,
         mesh: &shrimply_project_service::live::MeshSnapshot,
     ) {
-        #[cfg(any(target_os = "linux", windows, target_os = "android"))]
+        #[cfg(any(
+            target_os = "linux",
+            windows,
+            target_os = "macos",
+            target_os = "android"
+        ))]
         let config = key.config;
         let needs_restart = self.video_sessions.get(&item_id).is_none_or(|existing| {
             #[cfg(target_os = "android")]
@@ -771,14 +780,28 @@ impl LiveRecordingCoordinator {
                     return;
                 }
             }
+            #[cfg(target_os = "macos")]
+            if !recording_target && self.denied_previews.get(&item_id) == Some(&key) {
+                return;
+            }
             // Only the owning device can authorize screen capture.
             let can_capture_screen =
                 !key.is_screen || self.screen_pick_pending.remove(&item_id) || recording_target;
-            #[cfg(not(any(target_os = "linux", windows, target_os = "android")))]
+            #[cfg(not(any(
+                target_os = "linux",
+                windows,
+                target_os = "macos",
+                target_os = "android"
+            )))]
             let _ = can_capture_screen;
-            #[cfg(any(target_os = "linux", windows, target_os = "android"))]
+            #[cfg(any(
+                target_os = "linux",
+                windows,
+                target_os = "macos",
+                target_os = "android"
+            ))]
             if can_capture_screen {
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
                 let started = if key.is_screen {
                     LiveVideoSession::start_screen(config)
                 } else {
@@ -806,7 +829,7 @@ impl LiveRecordingCoordinator {
                             ActiveVideoEntry {
                                 key,
                                 overrides,
-                                ready: false,
+                                capture_size: None,
                                 session,
                                 sfu,
                             },
@@ -821,7 +844,12 @@ impl LiveRecordingCoordinator {
             }
         } else if let Some(entry) = self.video_sessions.get_mut(&item_id) {
             if !entry.key.is_screen && entry.overrides != overrides {
-                #[cfg(any(target_os = "linux", windows, target_os = "android"))]
+                #[cfg(any(
+                    target_os = "linux",
+                    windows,
+                    target_os = "macos",
+                    target_os = "android"
+                ))]
                 entry.session.apply_features(overrides.clone());
                 entry.overrides = overrides;
             }
@@ -832,6 +860,9 @@ impl LiveRecordingCoordinator {
                     item_id,
                     LiveStreamKind::Video,
                 );
+                if let Some(publisher) = &entry.sfu {
+                    *publisher.capture_size.lock().expect("live capture size") = entry.capture_size;
+                }
             }
         }
     }
@@ -903,7 +934,12 @@ impl LiveRecordingCoordinator {
 
     fn poll_video_events(&mut self) {
         let mut pick_triggered = Vec::new();
-        #[cfg(any(target_os = "linux", windows, target_os = "android"))]
+        #[cfg(any(
+            target_os = "linux",
+            windows,
+            target_os = "macos",
+            target_os = "android"
+        ))]
         let mut drop_sessions = Vec::new();
 
         for (&item_id, sfu) in &mut self.pending_video_publishers {
@@ -914,7 +950,12 @@ impl LiveRecordingCoordinator {
             }
         }
 
-        #[cfg(any(target_os = "linux", windows, target_os = "android"))]
+        #[cfg(any(
+            target_os = "linux",
+            windows,
+            target_os = "macos",
+            target_os = "android"
+        ))]
         for (&item_id, entry) in &mut self.video_sessions {
             if let Some(sfu) = &mut entry.sfu {
                 let epoch = sfu.pick_epoch.load(Ordering::Acquire);
@@ -927,7 +968,13 @@ impl LiveRecordingCoordinator {
             }
             loop {
                 match entry.session.try_event() {
-                    Ok(LiveSessionEvent::Ready { .. }) => entry.ready = true,
+                    Ok(LiveSessionEvent::Ready { width, height }) => {
+                        entry.capture_size = Some([width, height]);
+                        if let Some(publisher) = &entry.sfu {
+                            *publisher.capture_size.lock().expect("live capture size") =
+                                entry.capture_size;
+                        }
+                    }
                     Ok(LiveSessionEvent::Telemetry(values)) => {
                         live_state::set_telemetry(item_id, values)
                     }
@@ -935,7 +982,7 @@ impl LiveRecordingCoordinator {
                         drop_sessions.push((item_id, !entry.key.is_screen));
                         break;
                     }
-                    #[cfg(target_os = "android")]
+                    #[cfg(any(target_os = "android", target_os = "macos"))]
                     Ok(LiveSessionEvent::PermissionDenied(error)) => {
                         live_state::set_last_error(Some(error));
                         drop_sessions.push((item_id, false));
@@ -973,7 +1020,12 @@ impl LiveRecordingCoordinator {
                 }
             }
         }
-        #[cfg(any(target_os = "linux", windows, target_os = "android"))]
+        #[cfg(any(
+            target_os = "linux",
+            windows,
+            target_os = "macos",
+            target_os = "android"
+        ))]
         for (id, retry) in drop_sessions {
             if retry {
                 self.capture_retry.insert(id, Instant::now());
@@ -987,6 +1039,13 @@ impl LiveRecordingCoordinator {
                 }
                 self.reset_local_video_session(id);
                 continue;
+            }
+            #[cfg(target_os = "macos")]
+            if !retry
+                && let Some(entry) = self.video_sessions.get(&id)
+                && !entry.key.is_screen
+            {
+                self.denied_previews.insert(id, entry.key.clone());
             }
             if let Some(pass) = self.recording.as_mut()
                 && !pass.finished_videos.contains_key(&id)
@@ -1175,7 +1234,7 @@ impl LiveRecordingCoordinator {
                                     && !self
                                         .video_sessions
                                         .get(&id)
-                                        .is_some_and(|entry| entry.ready)
+                                        .is_some_and(|entry| entry.capture_size.is_some())
                             } else {
                                 !pass.started_audios.contains_key(&id)
                                     && !self.mic_sessions.contains_key(&id)
@@ -1214,13 +1273,24 @@ impl LiveRecordingCoordinator {
                     let ended = pass.playhead >= clip.end;
                     let start_time = match clip.address.kind() {
                         ItemKind::Video => {
-                            #[cfg(any(target_os = "linux", windows, target_os = "android"))]
-                            if let Some(entry) =
-                                self.video_sessions.get(&id).filter(|entry| entry.ready)
+                            #[cfg(any(
+                                target_os = "linux",
+                                windows,
+                                target_os = "macos",
+                                target_os = "android"
+                            ))]
+                            if let Some(entry) = self
+                                .video_sessions
+                                .get(&id)
+                                .filter(|entry| entry.capture_size.is_some())
                             {
                                 if active {
                                     pass.started_videos.entry(id).or_insert_with(|| {
-                                        #[cfg(any(target_os = "linux", windows))]
+                                        #[cfg(any(
+                                            target_os = "linux",
+                                            windows,
+                                            target_os = "macos"
+                                        ))]
                                         entry.session.begin_recording(entry.key.config.fps);
                                         now
                                     });
@@ -1304,7 +1374,12 @@ impl LiveRecordingCoordinator {
                 .filter(|id| !pass.stopped_videos.contains(id))
                 .collect();
             for id in pending_videos {
-                #[cfg(any(target_os = "linux", windows, target_os = "android"))]
+                #[cfg(any(
+                    target_os = "linux",
+                    windows,
+                    target_os = "macos",
+                    target_os = "android"
+                ))]
                 if let Some(entry) = self.video_sessions.get(&id) {
                     entry.session.stop_recording();
                 }
@@ -1429,7 +1504,7 @@ impl Drop for LiveRecordingCoordinator {
         live_state::set_recording(false);
         self.pending_video_publishers.clear();
         for (id, entry) in self.video_sessions.drain() {
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
             entry.session.stop();
             drop(entry);
             live_preview::clear_item(id);
@@ -1465,10 +1540,12 @@ fn maybe_spawn_sfu_publisher(
     let stop = Arc::new(AtomicBool::new(false));
     let demand = Arc::new(AtomicBool::new(false));
     let pick_epoch = Arc::new(AtomicU64::new(0));
+    let capture_size = Arc::new(Mutex::new(None));
 
     let worker_stop = stop.clone();
     let worker_demand = demand.clone();
     let worker_pick = pick_epoch.clone();
+    let worker_size = capture_size.clone();
     let host_id = local_host_id.to_owned();
     let host_name = mesh.local_host_name.clone();
 
@@ -1481,6 +1558,8 @@ fn maybe_spawn_sfu_publisher(
             codec: (kind == LiveStreamKind::Video).then_some(LiveVideoCodec::Hevc),
             width: 0,
             height: 0,
+            capture_width: 0,
+            capture_height: 0,
             peak_db: None,
             subscriber_count: 0,
         };
@@ -1521,6 +1600,7 @@ fn maybe_spawn_sfu_publisher(
                         item_id,
                         publisher,
                         kind,
+                        worker_size.clone(),
                     ));
                 }
                 if control.keyframe_epoch > last_keyframe_epoch {
@@ -1555,6 +1635,7 @@ fn maybe_spawn_sfu_publisher(
         demand,
         pick_epoch,
         last_handled_pick_epoch: 0,
+        capture_size,
     })
 }
 
@@ -1572,6 +1653,7 @@ impl ActivePublishStream {
         item_id: Uuid,
         publisher: Uuid,
         kind: LiveStreamKind,
+        capture_size: Arc<Mutex<Option<[u32; 2]>>>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let force_keyframe = Arc::new(AtomicBool::new(false));
@@ -1579,12 +1661,10 @@ impl ActivePublishStream {
 
         let tap = match kind {
             LiveStreamKind::Video => {
-                let (frame_tx, frame_rx) =
-                    mpsc::sync_channel::<(u32, u32, i32, PixelFormat, Vec<u8>)>(2);
-                let tap: Arc<live_preview::FrameTap> =
-                    Arc::new(move |w, h, stride, fmt, pixels| {
-                        let _ = frame_tx.try_send((w, h, stride, fmt, pixels.to_vec()));
-                    });
+                let (frame_tx, frame_rx) = mpsc::sync_channel::<CapturedFrame>(1);
+                let tap: Arc<live_preview::FrameTap> = Arc::new(move |frame| {
+                    let _ = frame_tx.try_send(frame);
+                });
                 live_preview::register_tap(item_id, Arc::downgrade(&tap));
 
                 let enc_stop = stop.clone();
@@ -1596,7 +1676,8 @@ impl ActivePublishStream {
                     let start = Instant::now();
                     while !enc_stop.load(Ordering::Acquire) {
                         let packets = match frame_rx.recv_timeout(Duration::from_millis(16)) {
-                            Ok((w, h, stride, fmt, pixels)) => {
+                            Ok(frame) => {
+                                let (w, h) = frame.dimensions();
                                 if encoder.is_none() || last_dims != (w, h) {
                                     match LiveVideoEncoder::new(w, h, None) {
                                         Ok(enc) => {
@@ -1609,18 +1690,11 @@ impl ActivePublishStream {
                                         }
                                     }
                                 }
-                                let raw = RawVideoFrame {
-                                    width: w,
-                                    height: h,
-                                    stride,
-                                    format: fmt,
-                                    bytes: &pixels,
-                                };
                                 encoder
                                     .as_mut()
                                     .expect("initialized live stream encoder")
                                     .encode_frame(
-                                        raw,
+                                        &frame,
                                         start.elapsed().as_micros() as u64,
                                         enc_kf.swap(false, Ordering::AcqRel),
                                     )
@@ -1633,10 +1707,18 @@ impl ActivePublishStream {
                             }
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         };
-                        let Ok(packets) = packets else {
-                            continue;
+                        let packets = match packets {
+                            Ok(packets) => packets,
+                            Err(error) => {
+                                tracing::warn!(%item_id, %error, "could not encode live preview");
+                                break;
+                            }
                         };
                         for pkt in packets {
+                            let [capture_width, capture_height] = capture_size
+                                .lock()
+                                .expect("live capture size")
+                                .unwrap_or([last_dims.0, last_dims.1]);
                             let wire = LiveFrame {
                                 codec: pkt.codec.wire_id().into(),
                                 keyframe: pkt.keyframe,
@@ -1645,6 +1727,8 @@ impl ActivePublishStream {
                                 pts_us: pkt.pts_us,
                                 width: pkt.width.min(u32::from(u16::MAX)),
                                 height: pkt.height.min(u32::from(u16::MAX)),
+                                capture_width,
+                                capture_height,
                                 peak_db: f32::NEG_INFINITY,
                                 data: pkt.data.into(),
                             };
@@ -1721,6 +1805,7 @@ fn spawn_remote_subscriber(
                 continue;
             };
             let mut decoder: Option<LiveVideoDecoder> = None;
+            let mut format = None;
             while !worker_stop.load(Ordering::Acquire) {
                 let frame = match response.next(LIVE_STREAM_CANCEL_POLL) {
                     Ok(Some(frame)) => frame,
@@ -1733,11 +1818,10 @@ fn spawn_remote_subscriber(
                 if frame.audio {
                     set_live_audio_peak_db(item_id, frame.peak_db);
                 } else if let Some(codec) = codec {
-                    if decoder
-                        .as_ref()
-                        .is_none_or(|decoder| decoder.codec() != codec)
-                    {
+                    let frame_format = (codec, frame.width, frame.height);
+                    if format != Some(frame_format) || decoder.is_none() {
                         decoder = LiveVideoDecoder::new(codec).ok();
+                        format = Some(frame_format);
                     }
                     if let Some(decoder) = decoder.as_mut()
                         && let Ok(Some((w, h, rgba))) =

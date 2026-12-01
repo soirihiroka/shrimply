@@ -149,6 +149,10 @@ impl LiveChannel {
                 summary.width = frame.width;
                 summary.height = frame.height;
             }
+            if frame.capture_width > 0 && frame.capture_height > 0 {
+                summary.capture_width = frame.capture_width;
+                summary.capture_height = frame.capture_height;
+            }
             if frame.audio {
                 summary.peak_db = Some(frame.peak_db);
             }
