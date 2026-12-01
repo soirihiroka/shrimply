@@ -137,6 +137,7 @@ mod codec_impl {
         #[cfg(target_os = "android")]
         uploader: Option<shrimply_render_vulkan::Renderer>,
         codec: LiveVideoCodec,
+        hardware: bool,
         encoder: codec::encoder::video::Encoder,
         scaler: Option<scaling::Context>,
         input_dims: (u32, u32),
@@ -154,12 +155,13 @@ mod codec_impl {
             source_width: u32,
             source_height: u32,
             fps: Option<i32>,
+            allow_hardware: bool,
         ) -> Result<Self, String> {
             ffmpeg::init().map_err(|e| e.to_string())?;
             let (out_w, out_h) =
                 stream_dimensions(source_width, source_height, STREAM_MAX_LONG_EDGE);
             let fps = fps.unwrap_or(DEFAULT_STREAM_FPS).clamp(5, 60);
-            let opened = open_best_encoder(out_w, out_h, fps)?;
+            let opened = open_best_encoder(out_w, out_h, fps, allow_hardware)?;
             let output_dims = (opened.encoder.width(), opened.encoder.height());
             let encoded_frame = if opened.pixel == Pixel::MEDIACODEC {
                 frame::Video::empty()
@@ -172,6 +174,7 @@ mod codec_impl {
                 #[cfg(target_os = "android")]
                 uploader: None,
                 codec: opened.codec,
+                hardware: opened.hardware,
                 encoder: opened.encoder,
                 scaler: None,
                 input_dims: (0, 0),
@@ -185,12 +188,8 @@ mod codec_impl {
             })
         }
 
-        pub fn codec(&self) -> LiveVideoCodec {
-            self.codec
-        }
-
-        pub fn output_size(&self) -> (u32, u32) {
-            self.output_dims
+        pub fn uses_hardware(&self) -> bool {
+            self.hardware
         }
 
         pub fn encode_frame(
@@ -404,13 +403,19 @@ mod codec_impl {
 
     struct OpenEncoder {
         codec: LiveVideoCodec,
+        hardware: bool,
         encoder: codec::encoder::video::Encoder,
         pixel: Pixel,
         #[cfg(target_os = "android")]
         surface: Option<Renderer>,
     }
 
-    fn open_best_encoder(width: u32, height: u32, fps: i32) -> Result<OpenEncoder, String> {
+    fn open_best_encoder(
+        width: u32,
+        height: u32,
+        fps: i32,
+        allow_hardware: bool,
+    ) -> Result<OpenEncoder, String> {
         let mut errors = Vec::new();
         #[cfg(target_os = "android")]
         let hardware = ANDROID_ENCODERS
@@ -433,6 +438,10 @@ mod codec_impl {
             vec![(candidate, None::<&str>, width, height)]
         });
         for (candidate, device_name, width, height) in candidates {
+            let hardware = !candidate.name.starts_with("lib");
+            if hardware && !allow_hardware {
+                continue;
+            }
             let Some(codec) = codec::encoder::find_by_name(candidate.name) else {
                 continue;
             };
@@ -532,10 +541,17 @@ mod codec_impl {
                     .map_err(|error| error.to_string())?;
                 #[cfg(target_os = "android")]
                 let surface = window
-                    .map(|window| Renderer::try_new(&window, width, height))
+                    .map(|window| {
+                        let renderer = Renderer::try_new(&window, width, height)?;
+                        if renderer.size() != (encoder.width(), encoder.height()) {
+                            return Err("Live encoder surface has an unexpected size".into());
+                        }
+                        Ok::<_, String>(renderer)
+                    })
                     .transpose()?;
                 Ok::<_, String>(OpenEncoder {
                     codec: candidate.codec,
+                    hardware,
                     encoder,
                     pixel,
                     #[cfg(target_os = "android")]
@@ -568,7 +584,6 @@ mod codec_impl {
     }
 
     pub struct LiveVideoDecoder {
-        codec: LiveVideoCodec,
         decoder: codec::decoder::Video,
         scaler: Option<scaling::Context>,
         scaler_key: (Pixel, u32, u32),
@@ -594,7 +609,6 @@ mod codec_impl {
             }
             let decoder = context.decoder().video().map_err(|e| e.to_string())?;
             Ok(Self {
-                codec: live_codec,
                 decoder,
                 scaler: None,
                 scaler_key: (Pixel::None, 0, 0),
@@ -602,10 +616,6 @@ mod codec_impl {
                 rgba: frame::Video::empty(),
                 synced: false,
             })
-        }
-
-        pub fn codec(&self) -> LiveVideoCodec {
-            self.codec
         }
 
         pub fn reset_sync(&mut self) {

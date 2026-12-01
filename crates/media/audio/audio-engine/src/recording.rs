@@ -44,12 +44,6 @@ static TTS_REFERENCE_WAV_CACHE: LazyLock<Mutex<LruCache<AssetSnapshot, Vec<u8>>>
         )
     });
 
-pub struct MicRecording {
-    stream: cpal::Stream,
-    samples: Arc<Mutex<Vec<f32>>>,
-    sample_rate: u32,
-}
-
 pub struct FinishedRecording {
     pub path: PathBuf,
     pub duration: Time,
@@ -301,7 +295,7 @@ impl LiveMicTelemetryRecorder {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LiveMicConfig {
     sample_rate: Option<u32>,
     auto_gain: bool,
@@ -358,7 +352,7 @@ struct LiveMicShared {
 pub struct LiveMicSession {
     item_id: Uuid,
     _input_stream: cpal::Stream,
-    _monitor_stream: Option<cpal::Stream>,
+    monitor_stream: std::cell::OnceCell<Option<cpal::Stream>>,
     shared: Arc<LiveMicShared>,
     sample_rate: u32,
 }
@@ -423,11 +417,10 @@ impl LiveMicSession {
             shared.clone(),
         )?;
         input_stream.play().map_err(|error| error.to_string())?;
-        let monitor_stream = build_monitor_output_stream(&host, shared.clone()).ok();
         Ok(Self {
             item_id,
             _input_stream: input_stream,
-            _monitor_stream: monitor_stream,
+            monitor_stream: std::cell::OnceCell::new(),
             shared,
             sample_rate,
         })
@@ -469,6 +462,14 @@ impl LiveMicSession {
     }
 
     pub fn set_monitor(&self, enabled: bool) {
+        let enabled = enabled
+            && self
+                .monitor_stream
+                .get_or_init(|| {
+                    let host = super::host::connect().ok()?;
+                    build_monitor_output_stream(&host, self.shared.clone()).ok()
+                })
+                .is_some();
         self.shared.monitor.store(enabled, Ordering::Relaxed);
         if !enabled && let Ok(mut ring) = self.shared.monitor_ring.lock() {
             ring.clear();
@@ -626,6 +627,21 @@ fn build_live_input_stream(
         cpal::SampleFormat::U16 => {
             build_typed_live_input_stream::<u16>(device, config, input_channels, shared)
         }
+        cpal::SampleFormat::I8 => {
+            build_typed_live_input_stream::<i8>(device, config, input_channels, shared)
+        }
+        cpal::SampleFormat::I64 => {
+            build_typed_live_input_stream::<i64>(device, config, input_channels, shared)
+        }
+        cpal::SampleFormat::U8 => {
+            build_typed_live_input_stream::<u8>(device, config, input_channels, shared)
+        }
+        cpal::SampleFormat::U32 => {
+            build_typed_live_input_stream::<u32>(device, config, input_channels, shared)
+        }
+        cpal::SampleFormat::U64 => {
+            build_typed_live_input_stream::<u64>(device, config, input_channels, shared)
+        }
         other => Err(format!("Unsupported audio input sample format {other:?}")),
     }
 }
@@ -771,103 +787,6 @@ where
             None,
         )
         .map_err(|error| error.to_string())
-}
-
-impl MicRecording {
-    pub fn start(source: Option<&str>) -> Result<Self, String> {
-        let host = super::host::connect()?;
-        let device = match source {
-            Some(source) => {
-                let id = source
-                    .parse()
-                    .map_err(|error: cpal::Error| error.to_string())?;
-                host.device_by_id(&id)
-                    .ok_or("The selected audio input is unavailable")?
-            }
-            None => host
-                .default_input_device()
-                .ok_or("No default audio input device")?,
-        };
-        let input_config = device
-            .default_input_config()
-            .map_err(|error| error.to_string())?;
-        let config = input_config.config();
-        let input_channels = config.channels as usize;
-        let sample_rate = config.sample_rate;
-        let samples = Arc::new(Mutex::new(Vec::new()));
-        let stream = build_input_stream(
-            &device,
-            &config,
-            input_config.sample_format(),
-            input_channels,
-            samples.clone(),
-        )?;
-
-        stream.play().map_err(|error| error.to_string())?;
-        tracing::info!(
-            "Microphone recording started: host={}, device={}, sample_format={:?}, sample_rate={}, channels={}",
-            host.id().name(),
-            device,
-            input_config.sample_format(),
-            sample_rate,
-            input_channels
-        );
-
-        Ok(Self {
-            stream,
-            samples,
-            sample_rate,
-        })
-    }
-
-    pub fn finish(self) -> Result<FinishedRecording, String> {
-        let Self {
-            stream,
-            samples,
-            sample_rate,
-        } = self;
-        drop(stream);
-
-        let samples = samples
-            .lock()
-            .map_err(|_| "Recording buffer died".to_string())?;
-        if samples.len() < CHANNELS {
-            return Err("Recording captured no audio".to_string());
-        }
-
-        let directory = shrimply_path_core::recording_directory()?;
-        let path = directory.join(format!("{}.opus", Uuid::new_v4()));
-        publish_opus(&path, |staged| write_opus(staged, &samples, sample_rate))?;
-        let frames = samples.len() / CHANNELS;
-        let duration = Time::from_nanos(
-            ((frames as u128 * 1_000_000_000_u128) / sample_rate as u128).min(u64::MAX as u128)
-                as u64,
-        );
-        tracing::info!(
-            "Microphone recording saved: {} frames={} sample_rate={}",
-            path.display(),
-            frames,
-            sample_rate
-        );
-
-        Ok(FinishedRecording {
-            path,
-            duration,
-            recorded_telemetry: RecordedFeatureTelemetry::new(),
-        })
-    }
-
-    pub fn snapshot(&self) -> MicRecordingSnapshot {
-        let samples = self
-            .samples
-            .lock()
-            .map(|samples| samples.clone())
-            .unwrap_or_default();
-        MicRecordingSnapshot {
-            samples,
-            sample_rate: self.sample_rate,
-        }
-    }
 }
 
 pub fn transcode_to_opus(input_path: &Path, output_path: &Path) -> Result<Time, String> {
@@ -1080,91 +999,6 @@ fn receive_resampled_samples(
         }
     }
     Ok(())
-}
-
-fn build_input_stream(
-    device: &cpal::Device,
-    config: &cpal::StreamConfig,
-    sample_format: cpal::SampleFormat,
-    input_channels: usize,
-    samples: Arc<Mutex<Vec<f32>>>,
-) -> Result<cpal::Stream, String> {
-    match sample_format {
-        cpal::SampleFormat::F32 => {
-            build_typed_input_stream::<f32>(device, config, input_channels, samples)
-        }
-        cpal::SampleFormat::F64 => {
-            build_typed_input_stream::<f64>(device, config, input_channels, samples)
-        }
-        cpal::SampleFormat::I8 => {
-            build_typed_input_stream::<i8>(device, config, input_channels, samples)
-        }
-        cpal::SampleFormat::I16 => {
-            build_typed_input_stream::<i16>(device, config, input_channels, samples)
-        }
-        cpal::SampleFormat::I24 => {
-            build_typed_input_stream::<cpal::I24>(device, config, input_channels, samples)
-        }
-        cpal::SampleFormat::I32 => {
-            build_typed_input_stream::<i32>(device, config, input_channels, samples)
-        }
-        cpal::SampleFormat::I64 => {
-            build_typed_input_stream::<i64>(device, config, input_channels, samples)
-        }
-        cpal::SampleFormat::U8 => {
-            build_typed_input_stream::<u8>(device, config, input_channels, samples)
-        }
-        cpal::SampleFormat::U16 => {
-            build_typed_input_stream::<u16>(device, config, input_channels, samples)
-        }
-        cpal::SampleFormat::U32 => {
-            build_typed_input_stream::<u32>(device, config, input_channels, samples)
-        }
-        cpal::SampleFormat::U64 => {
-            build_typed_input_stream::<u64>(device, config, input_channels, samples)
-        }
-        other => Err(format!("Unsupported audio input sample format {other:?}")),
-    }
-}
-
-fn build_typed_input_stream<T>(
-    device: &cpal::Device,
-    config: &cpal::StreamConfig,
-    input_channels: usize,
-    samples: Arc<Mutex<Vec<f32>>>,
-) -> Result<cpal::Stream, String>
-where
-    T: Sample + SizedSample + Send + 'static,
-    f32: FromSample<T>,
-{
-    device
-        .build_input_stream(
-            *config,
-            move |data: &[T], _| append_input_samples(data, input_channels, &samples),
-            |error| tracing::error!("Microphone input stream error: {error}"),
-            None,
-        )
-        .map_err(|error| error.to_string())
-}
-
-fn append_input_samples<T>(data: &[T], input_channels: usize, samples: &Arc<Mutex<Vec<f32>>>)
-where
-    T: Sample,
-    f32: FromSample<T>,
-{
-    if input_channels == 0 {
-        return;
-    }
-    let Ok(mut output) = samples.lock() else {
-        return;
-    };
-    output.reserve(data.len() / input_channels * CHANNELS);
-    for frame in data.chunks(input_channels) {
-        let left = frame.first().copied().map(Sample::to_sample).unwrap_or(0.0);
-        let right = frame.get(1).copied().map(Sample::to_sample).unwrap_or(left);
-        output.push(left);
-        output.push(right);
-    }
 }
 
 fn write_opus(path: &Path, samples: &[f32], input_rate: u32) -> Result<(), String> {

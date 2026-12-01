@@ -69,7 +69,8 @@ define_class!(
 
         #[unsafe(method(contentSharingPickerStartDidFailWithError:))]
         unsafe fn picker_failed(&self, error: &NSError) {
-            self.detach(&unsafe { SCContentSharingPicker::sharedPicker() });
+            let picker = unsafe { SCContentSharingPicker::sharedPicker() };
+            self.detach(&picker);
             self.ivars().output.event(LiveSessionEvent::Error(
                 error.localizedDescription().to_string(),
             ));

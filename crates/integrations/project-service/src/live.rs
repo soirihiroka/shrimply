@@ -82,6 +82,16 @@ fn same_devices(left: &[LiveDeviceDescriptor], right: &[LiveDeviceDescriptor]) -
         })
 }
 
+fn capture_sizes(sessions: &[LiveSessionSummary]) -> impl Iterator<Item = (Uuid, &str, [u32; 2])> {
+    sessions.iter().filter_map(|session| {
+        Some((
+            session.item_id,
+            session.host_id.as_str(),
+            session.capture_size()?,
+        ))
+    })
+}
+
 /// New Live items in shared projects default to recording on their creator's device.
 pub fn bind_new_clip(
     project: &mut shrimply_project_document::Project,
@@ -188,6 +198,7 @@ pub fn update_sync(
                 && same_devices(&a.devices, &b.devices)
         })
         || guard.connected != connected
+        || capture_sizes(&guard.active_sessions).ne(capture_sizes(&active_sessions))
     {
         guard.device_revision = guard.device_revision.wrapping_add(1);
     }

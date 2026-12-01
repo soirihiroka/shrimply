@@ -4,10 +4,10 @@ use shrimply_project_types::{DeviceFeatureValue, LiveDeviceDescriptor, LiveTelem
 #[cfg(target_os = "linux")]
 use crate::devices::resolution_choice_descriptor;
 use crate::devices::{fps_choice_descriptor, screen_device_descriptor};
+#[cfg(target_os = "linux")]
+use shrimply_project_types::DeviceFeatureOption;
 pub use shrimply_project_types::SCREEN_DEVICE_ID;
-use shrimply_project_types::{
-    DeviceFeatureDescriptor, DeviceFeatureKind, DeviceFeatureOption, LiveMediaKind,
-};
+use shrimply_project_types::{DeviceFeatureDescriptor, DeviceFeatureKind, LiveMediaKind};
 
 #[cfg(all(feature = "capture", target_os = "linux"))]
 mod v4l2 {

@@ -28,7 +28,7 @@ use shrimply_project_types::{DeviceFeatureValue, LiveMediaKind, LiveTelemetryMap
 use shrimply_property_model::timeline_value::TimelineValue;
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 use shrimply_video_recording::live_preview::{self, CapturedFrame};
-use shrimply_video_recording::live_stream::{LiveVideoCodec, LiveVideoDecoder, LiveVideoEncoder};
+use shrimply_video_recording::live_stream::{LiveVideoDecoder, LiveVideoEncoder};
 use shrimply_video_recording::{FinishedVideoRecording, LiveVideoConfig};
 use uuid::Uuid;
 
@@ -978,6 +978,8 @@ impl LiveRecordingCoordinator {
                     Ok(LiveSessionEvent::Telemetry(values)) => {
                         live_state::set_telemetry(item_id, values)
                     }
+                    #[cfg(target_os = "macos")]
+                    Ok(LiveSessionEvent::RecordingStarted) => (),
                     Ok(LiveSessionEvent::Cancelled) => {
                         drop_sessions.push((item_id, !entry.key.is_screen));
                         break;
@@ -1555,7 +1557,7 @@ fn maybe_spawn_sfu_publisher(
             host_id,
             host_name,
             kind,
-            codec: (kind == LiveStreamKind::Video).then_some(LiveVideoCodec::Hevc),
+            codec: None,
             width: 0,
             height: 0,
             capture_width: 0,
@@ -1671,6 +1673,7 @@ impl ActivePublishStream {
                 let enc_kf = force_keyframe.clone();
                 thread::spawn(move || {
                     let mut encoder: Option<LiveVideoEncoder> = None;
+                    let mut allow_hardware = true;
                     let mut last_dims = (0_u32, 0_u32);
                     let mut seq = 1_u64;
                     let start = Instant::now();
@@ -1679,7 +1682,7 @@ impl ActivePublishStream {
                             Ok(frame) => {
                                 let (w, h) = frame.dimensions();
                                 if encoder.is_none() || last_dims != (w, h) {
-                                    match LiveVideoEncoder::new(w, h, None) {
+                                    match LiveVideoEncoder::new(w, h, None, allow_hardware) {
                                         Ok(enc) => {
                                             last_dims = (w, h);
                                             encoder = Some(enc);
@@ -1711,6 +1714,14 @@ impl ActivePublishStream {
                             Ok(packets) => packets,
                             Err(error) => {
                                 tracing::warn!(%item_id, %error, "could not encode live preview");
+                                if encoder
+                                    .as_ref()
+                                    .is_some_and(LiveVideoEncoder::uses_hardware)
+                                {
+                                    allow_hardware = false;
+                                    encoder = None;
+                                    continue;
+                                }
                                 break;
                             }
                         };

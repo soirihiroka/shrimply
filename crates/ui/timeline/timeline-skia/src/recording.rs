@@ -9,6 +9,7 @@ use crate::{
     },
     scene::Scene,
 };
+use shrimply_audio_engine::recording::{LiveMicConfig, LiveMicSession};
 use shrimply_player_core::{self as player_state, ProjectChange, SharedPlayerState};
 use shrimply_property_model::timeline_value::{TimelineBool, TimelineValue};
 use std::cell::RefCell;
@@ -16,7 +17,7 @@ use std::cell::RefCell;
 pub struct AudioRecording {
     pub key: TrackKey,
     pub start: Time,
-    recording: shrimply_audio_engine::recording::MicRecording,
+    recording: LiveMicSession,
 }
 
 impl AudioRecording {
@@ -31,7 +32,9 @@ impl AudioRecording {
             return Err("Audio track no longer exists".into());
         }
         let start = position.snapped(project.frame_step());
-        let recording = shrimply_audio_engine::recording::MicRecording::start(source)?;
+        let recording =
+            LiveMicSession::start(uuid::Uuid::new_v4(), source, &LiveMicConfig::default())?;
+        recording.begin_recording();
         ensure_duration(player, start);
         player_state::seek_time(player, start);
         player_state::set_playing(player, true);
@@ -47,7 +50,7 @@ impl AudioRecording {
         project: &RefCell<Project>,
         player: &SharedPlayerState,
     ) -> Result<(), String> {
-        let finished = self.recording.finish()?;
+        let finished = self.recording.finish_recording()?;
         if finished.duration <= Time::ZERO {
             return Ok(());
         }
@@ -91,7 +94,7 @@ impl AudioRecording {
     }
 
     pub fn draw(&self, waveform_chunks_per_second: u32) -> Option<LiveRecordingDraw> {
-        let snapshot = self.recording.snapshot();
+        let snapshot = self.recording.recorded_snapshot();
         const CHANNELS: usize = 2;
         let frames = snapshot.samples.len() / CHANNELS;
         if frames == 0 {

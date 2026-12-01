@@ -377,6 +377,10 @@ async fn live(alice: &mut Client, a: &str, bob: &mut Client, b: &str, project: &
         packet: Some(Packet::Frame(rpc::LiveFrame {
             sequence,
             keyframe,
+            width: 960,
+            height: 540,
+            capture_width: 1920,
+            capture_height: 1080,
             data: Bytes::from_static(b"encoded"),
             ..Default::default()
         })),
@@ -393,6 +397,8 @@ async fn live(alice: &mut Client, a: &str, bob: &mut Client, b: &str, project: &
         let got = viewer.message().await.unwrap().unwrap();
         assert!(got.keyframe);
         assert_eq!(got.sequence, sequence);
+        assert_eq!((got.width, got.height), (960, 540));
+        assert_eq!((got.capture_width, got.capture_height), (1920, 1080));
         assert_eq!(got.data, Bytes::from_static(b"encoded"));
     }
     let replacement = rpc::LiveId {

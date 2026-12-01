@@ -36,6 +36,13 @@ pub struct LiveSessionSummary {
     pub subscriber_count: u32,
 }
 
+impl LiveSessionSummary {
+    pub fn capture_size(&self) -> Option<[u32; 2]> {
+        (self.capture_width > 0 && self.capture_height > 0)
+            .then_some([self.capture_width, self.capture_height])
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveRecordingSessionState {
     pub active: bool,

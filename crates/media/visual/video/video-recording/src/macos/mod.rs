@@ -89,6 +89,11 @@ define_class!(
     }
 
     unsafe impl SCRecordingOutputDelegate for CaptureOutput {
+        #[unsafe(method(recordingOutputDidStartRecording:))]
+        unsafe fn screen_record_started(&self, _: &SCRecordingOutput) {
+            self.event(LiveSessionEvent::RecordingStarted);
+        }
+
         #[unsafe(method(recordingOutput:didFailWithError:))]
         unsafe fn screen_record_failed(&self, _: &SCRecordingOutput, error: &NSError) {
             self.finished(Err(error.localizedDescription().to_string()));
@@ -113,6 +118,16 @@ define_class!(
     }
 
     unsafe impl AVCaptureFileOutputRecordingDelegate for CaptureOutput {
+        #[unsafe(method(captureOutput:didStartRecordingToOutputFileAtURL:fromConnections:))]
+        unsafe fn camera_record_started(
+            &self,
+            _: &AVCaptureFileOutput,
+            _: &NSURL,
+            _: &NSArray<AVCaptureConnection>,
+        ) {
+            self.event(LiveSessionEvent::RecordingStarted);
+        }
+
         #[unsafe(method(captureOutput:didFinishRecordingToOutputFileAtURL:fromConnections:error:))]
         unsafe fn camera_record_finished(
             &self,

@@ -157,7 +157,10 @@ fn collect_wakers(guard: &mut State) -> Vec<Arc<Waker>> {
 
 #[cfg(any(
     target_os = "android",
-    all(feature = "capture", any(target_os = "linux", windows))
+    all(
+        feature = "capture",
+        any(target_os = "linux", windows, target_os = "macos")
+    )
 ))]
 fn collect_taps(guard: &mut State, item_id: Uuid) -> Vec<Arc<FrameTap>> {
     let Some(entries) = guard.taps.get_mut(&item_id) else {

@@ -162,11 +162,22 @@ fn section(
         };
         choices.insert(0, (id.clone(), label.into()));
     }
-    section.add(
-        selector::selector("/live/device", "Source", id, choices)
-            .sensitive(has_sources && source_change_allowed(descriptor.is_some()))
-            .immediate_commit("live-device"),
-    );
+    let mut source = selector::selector("/live/device", "Source", id, choices)
+        .sensitive(has_sources && source_change_allowed(descriptor.is_some()))
+        .immediate_commit("live-device");
+    if descriptor.is_some()
+        && let Some([width, height]) = mesh
+            .active_sessions
+            .iter()
+            .find(|session| {
+                session.item_id == item_id
+                    && session.host_id == device.host_id.as_deref().unwrap_or(&mesh.local_host_id)
+            })
+            .and_then(|session| session.capture_size())
+    {
+        source = source.subtitle(format!("{width} × {height} px"));
+    }
+    section.add(source);
     section.add(record_button_control(state, has_file));
 
     let telemetry = live_state::telemetry(item_id);

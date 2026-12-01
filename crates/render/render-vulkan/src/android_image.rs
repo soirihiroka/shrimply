@@ -189,10 +189,12 @@ impl Renderer {
         native: &Arc<shrimply_visual_frame::android::AndroidImage>,
         size: (u32, u32),
     ) -> Result<(Buffer, Submission), String> {
-        let crop = native
-            .crop_rect()
-            .unwrap_or([0, 0, size.0 as i32, size.1 as i32]);
-        self.import_hardware_image(native.buffer(), size, crop, native.clone())
+        let buffer = native.buffer();
+        let crop = native.crop_rect().unwrap_or_else(|_| {
+            let description = buffer.describe();
+            [0, 0, description.width as i32, description.height as i32]
+        });
+        self.import_hardware_image(buffer, size, crop, native.clone())
     }
 
     fn import_hardware_image(

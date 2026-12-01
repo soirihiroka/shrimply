@@ -107,6 +107,8 @@ pub enum LiveSessionEvent {
         height: u32,
     },
     Telemetry(LiveTelemetryMap),
+    #[cfg(target_os = "macos")]
+    RecordingStarted,
     Cancelled,
     #[cfg(any(target_os = "android", target_os = "macos"))]
     PermissionDenied(String),
@@ -185,7 +187,7 @@ impl LiveVideoSession {
 pub struct VideoRecording {
     session: LiveVideoSession,
     fps: Fraction,
-    ready: std::cell::Cell<bool>,
+    capture_size: std::cell::Cell<Option<(u32, u32)>>,
     cancelled: std::cell::Cell<bool>,
 }
 
@@ -218,13 +220,13 @@ impl VideoRecording {
         Ok(Self {
             session,
             fps,
-            ready: false.into(),
+            capture_size: None.into(),
             cancelled: false.into(),
         })
     }
 
     pub fn stop(&self) {
-        if self.ready.get() {
+        if self.capture_size.get().is_some() {
             self.session.stop_recording();
         } else {
             self.cancelled.set(true);
@@ -239,8 +241,15 @@ impl VideoRecording {
         loop {
             match self.session.try_event()? {
                 LiveSessionEvent::Ready { width, height } => {
-                    if !self.ready.replace(true) {
+                    if self.capture_size.replace(Some((width, height))).is_none() {
                         self.session.begin_recording(self.fps);
+                        #[cfg(not(target_os = "macos"))]
+                        return Ok(VideoRecordingEvent::Ready { width, height });
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                LiveSessionEvent::RecordingStarted => {
+                    if let Some((width, height)) = self.capture_size.get() {
                         return Ok(VideoRecordingEvent::Ready { width, height });
                     }
                 }
