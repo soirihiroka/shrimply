@@ -369,13 +369,19 @@ impl crate::InspectorController {
         control: &InspectorControl,
         value: &str,
     ) -> Result<(), String> {
-        if control.automatic.is_some() {
-            let value = value.parse::<f32>().map_err(|_| "Invalid device value")?;
-            if !value.is_finite() {
-                return Err("Device value must be finite".into());
-            }
+        if crate::live::automation_id(&control.path).is_some() {
+            use crate::live::AutomationEdit;
+            let edit = if control.kind == ControlKind::LayeredBoolean {
+                AutomationEdit::Boolean(value.parse().map_err(|_| "Invalid device value")?)
+            } else {
+                let value = value.parse::<f32>().map_err(|_| "Invalid device value")?;
+                if !value.is_finite() {
+                    return Err("Device value must be finite".into());
+                }
+                AutomationEdit::Number(value)
+            };
             return self
-                .edit_live_automation(target, control, crate::live::AutomationEdit::Value(value))
+                .edit_live_automation(target, control, edit)
                 .expect("Live device value has an automation path");
         }
         self.ensure_control_timeline(target, control)?;

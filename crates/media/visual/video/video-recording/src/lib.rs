@@ -74,6 +74,8 @@ pub enum LiveSessionEvent {
     Ready { width: u32, height: u32 },
     Telemetry(LiveTelemetryMap),
     Cancelled,
+    #[cfg(target_os = "android")]
+    PermissionDenied(String),
     Recorded(Result<FinishedVideoRecording, String>),
     Error(String),
 }

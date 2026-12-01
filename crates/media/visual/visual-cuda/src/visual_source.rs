@@ -244,17 +244,8 @@ impl VisualElement for LivePreviewElement {
             .1
             .clone();
         compositor.prepare_host_backed_frame(&gpu_frame, "live clip preview")?;
-        if request.item.source_width > 0
-            && request.item.source_height > 0
-            && (frame.width != request.item.source_width
-                || frame.height != request.item.source_height)
-        {
-            let scale = glam::Vec2::new(
-                request.item.source_width as f32 / frame.width.max(1) as f32,
-                request.item.source_height as f32 / frame.height.max(1) as f32,
-            );
-            request.state.transform.matrix *= glam::Mat3::from_scale(scale);
-        }
+        request.state.transform.matrix *=
+            shrimply_preview_render_core::live_clip_frame_transform(request.item, &frame);
         Ok(VisualRender::Ready(Visual::Raster(
             crate::layer::RasterVisual::materialized(
                 crate::layer::GpuFrame::Rgba(gpu_frame),

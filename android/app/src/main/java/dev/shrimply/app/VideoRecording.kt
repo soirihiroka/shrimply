@@ -134,7 +134,7 @@ internal fun VideoRecordingAction(timeline: TimelineSession, onError: (String) -
             if (current?.optString("id") == id && current.optString("state") == "start") {
                 if (granted) startCamera(config)
                 else receive(JSONObject().put("id", id).put("event", "failed")
-                    .put("error", cameraPermissionMessage))
+                    .put("error", cameraPermissionMessage).put("permission_denied", true))
             }
         }
     }

@@ -223,7 +223,12 @@ pub fn live_preview_item(
     if !item.has_recorded_live_media() {
         return enabled.then_some(item);
     }
-    if enabled && shrimply_video_recording::live_preview::has_recording_frame(item.id) {
+    use shrimply_video_recording::live_preview::{has_recording_frame, item_frame};
+    if enabled
+        && (has_recording_frame(item.id)
+            || (item_frame(item.id).is_some()
+                && item.live_state().is_some_and(|state| state.needs_recording())))
+    {
         let mut live = item.into_owned();
         live.file = Default::default();
         live.alpha_mask_video = None;
@@ -231,6 +236,41 @@ pub fn live_preview_item(
         return Some(Cow::Owned(live));
     }
     Some(item)
+}
+
+pub fn live_clip_frame_transform(
+    item: &shrimply_project_document::VideoItem,
+    frame: &shrimply_video_recording::live_preview::LivePreviewFrame,
+) -> glam::Mat3 {
+    use glam::{Mat3, Vec2};
+
+    let pixels = Vec2::new(frame.width as f32, frame.height as f32).max(Vec2::ONE);
+    let display =
+        Vec2::new(frame.display_width as f32, frame.display_height as f32).max(Vec2::ONE);
+    let transposed = matches!(frame.rotation_degrees.rem_euclid(360), 90 | 270);
+    let oriented = |size: Vec2| {
+        if transposed {
+            Vec2::new(size.y, size.x)
+        } else {
+            size
+        }
+    };
+    let display = oriented(display);
+    let bounds = if item.source_width > 0 && item.source_height > 0 {
+        Vec2::new(item.source_width as f32, item.source_height as f32)
+    } else {
+        display
+    };
+    let fitted = display * (bounds / display).min_element();
+    Mat3::from_translation((bounds - fitted) * 0.5)
+        * Mat3::from_scale(fitted / oriented(pixels))
+        * shrimply_math_geometry::ResolvedTransform2D {
+            position: oriented(pixels) * 0.5,
+            anchor: pixels * 0.5,
+            rotation_degrees: frame.rotation_degrees as f32,
+            ..shrimply_math_geometry::ResolvedTransform2D::IDENTITY
+        }
+        .matrix()
 }
 
 pub fn live_recording_transform(

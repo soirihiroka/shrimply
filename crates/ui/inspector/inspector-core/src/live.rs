@@ -3,13 +3,14 @@ use shrimply_editor_state::live_state::{self, LiveCommand};
 use shrimply_editor_state::player_state::{self, ProjectChange};
 use shrimply_math_core::Time;
 use shrimply_project_document::project::{
-    AudioItem, ItemAddress, LiveClip, LiveClipState, LiveDeviceRef, Project, VideoItem, commit_edit,
+    AudioItem, ItemAddress, LiveAutomation, LiveClip, LiveClipState, LiveDeviceRef, Project,
+    VideoItem, commit_edit,
 };
 use shrimply_project_types::{
     DeviceFeatureDescriptor, DeviceFeatureKind, DeviceFeatureValue, LiveMediaKind,
 };
 use shrimply_property_model::timeline_value::{
-    TimelineValue, set_expression_enabled, set_keyframes_enabled,
+    TimelineBool, TimelineValue, TimelineValueType, set_expression_enabled, set_keyframes_enabled,
 };
 
 use crate::{
@@ -25,9 +26,28 @@ const AUTOMATION_SEGMENT: &str = "/source/automation/";
 #[derive(Clone, Copy)]
 pub(crate) enum AutomationEdit {
     Auto(bool),
-    Value(f32),
+    Number(f32),
+    Boolean(bool),
     Keyframes(bool),
     Expression(bool),
+}
+
+fn edit_curve_mode<T: TimelineValueType>(
+    curve: &mut TimelineValue<T>,
+    time: Time,
+    edit: AutomationEdit,
+    default_expression: &str,
+) -> bool {
+    match edit {
+        AutomationEdit::Keyframes(enabled) => {
+            let value = curve.value_at(time);
+            set_keyframes_enabled(curve, time, value, enabled)
+        }
+        AutomationEdit::Expression(enabled) => {
+            set_expression_enabled(curve, enabled, default_expression)
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn automation_id(path: &str) -> Option<String> {
@@ -208,13 +228,11 @@ fn feature_control(
     let time = runtime.keyframe_playhead.unwrap_or(Time::ZERO);
     let curve = live.source.manual_curve(&feature.id);
     let value = curve
-        .and_then(|curve| {
-            DeviceFeatureValue::from_f32_for_kind(&feature.kind, curve.value_at(time))
-        })
+        .and_then(|curve| curve.value_at(&feature.kind, time))
         .or_else(|| live.source.settings.get(&feature.id).cloned())
         .or_else(|| telemetry.and_then(|value| value.validated_for(&feature.kind)))
         .unwrap_or_else(|| feature.default_value());
-    let path = if feature.keyframeable && feature.numeric_bounds().is_some() {
+    let path = if feature.supports_automation() {
         let container = if media == LiveMediaKind::Video {
             "content"
         } else {
@@ -235,9 +253,27 @@ fn feature_control(
                 .action(InspectorControlAction::PickLiveScreen)
         }
         DeviceFeatureKind::Action { .. } => return None,
-        DeviceFeatureKind::Bool { .. } => InspectorControl::new(ControlKind::Boolean, path, label)
-            .value(value.as_bool()?.to_string())
-            .immediate_commit("live-setting"),
+        DeviceFeatureKind::Bool { .. } => {
+            let kind = if feature.supports_automation() {
+                ControlKind::LayeredBoolean
+            } else {
+                ControlKind::Boolean
+            };
+            let mut control = InspectorControl::new(kind, &path, label)
+                .value(value.as_bool()?.to_string())
+                .immediate_commit("live-setting");
+            if feature.supports_automation() {
+                let timeline = match curve {
+                    Some(LiveAutomation::Boolean(curve)) => Some(curve),
+                    _ => None,
+                };
+                control = control.layered(path, timeline.map(LayeredState::from).unwrap_or_default());
+                if let Some(timeline) = timeline {
+                    control = control.timeline(timeline.id, selector::step_graph(timeline, runtime));
+                }
+            }
+            control
+        }
         DeviceFeatureKind::Choice { options, .. } if !feature.keyframeable => selector::selector(
             path,
             label,
@@ -276,15 +312,17 @@ fn feature_control(
                 .suffix(unit.unwrap_or_default())
                 .live_commit("live-setting");
             if feature.keyframeable {
-                control = control.layered(path, curve.map(LayeredState::from).unwrap_or_default());
-                control.automatic = Some(curve.is_none());
-                if let Some(curve) = curve {
+                let timeline = match curve {
+                    Some(LiveAutomation::Number(curve)) => Some(curve),
+                    _ => None,
+                };
+                control = control.layered(path, timeline.map(LayeredState::from).unwrap_or_default());
+                control.automatic = Some(timeline.is_none());
+                if let Some(curve) = timeline {
                     control = control.timeline(
                         curve.id,
                         crate::keyframe_graph::scalar_graph(curve, runtime, f64::from),
                     );
-                } else {
-                    control = control.subtitle("Follows device settings");
                 }
             }
             control
@@ -435,10 +473,11 @@ impl InspectorController {
                 .keyframe_time(address, player_state::current_time(&self.player_state))
                 .unwrap_or(Time::ZERO)
                 .max(Time::ZERO);
+            let frame_step = project.frame_step();
             let (live, media) =
                 live_item_mut(&mut project, address).ok_or("Live clip is unavailable")?;
             let feature = feature_descriptor(live, media, id)?;
-            if !feature.keyframeable || feature.numeric_bounds().is_none() {
+            if !feature.supports_automation() {
                 return Err("Device control does not support automation".into());
             }
             let changed = if matches!(edit, AutomationEdit::Auto(true)) {
@@ -454,14 +493,20 @@ impl InspectorController {
                     return Ok(());
                 }
                 if !live.source.automation.contains_key(id) {
-                    let current = live_state::telemetry(address.item_id())
+                    let current = live.source.settings.get(id).cloned().or_else(|| {
+                        live_state::telemetry(address.item_id())
                         .get(id)
-                        .and_then(DeviceFeatureValue::as_f32)
-                        .or_else(|| feature.default_value().as_f32())
-                        .ok_or("Device control value is unavailable")?;
-                    live.source
-                        .automation
-                        .insert(id.to_owned(), TimelineValue::new_const(current));
+                        .and_then(|value| value.validated_for(&feature.kind))
+                    }).unwrap_or_else(|| feature.default_value());
+                    let curve = match current {
+                        DeviceFeatureValue::Bool(value) => LiveAutomation::Boolean(
+                            TimelineValue::new_const(TimelineBool::from(value)),
+                        ),
+                        _ => LiveAutomation::Number(TimelineValue::new_const(
+                            current.as_f32().ok_or("Device control value is unavailable")?,
+                        )),
+                    };
+                    live.source.automation.insert(id.to_owned(), curve);
                 }
                 live.source.automatic.remove(id);
                 let timeline = live
@@ -469,17 +514,19 @@ impl InspectorController {
                     .automation
                     .get_mut(id)
                     .expect("device automation");
-                let edited = match edit {
-                    AutomationEdit::Auto(_) => false,
-                    AutomationEdit::Keyframes(enabled) => {
-                        let value = timeline.value_at(time);
-                        set_keyframes_enabled(timeline, time, value, enabled)
+                let default_expression = control.kind.default_expression();
+                let edited = match (timeline, edit) {
+                    (LiveAutomation::Number(curve), AutomationEdit::Number(value)) => {
+                        crate::keyframe_model::set_scalar_value(curve, time, value)
                     }
-                    AutomationEdit::Expression(enabled) => {
-                        set_expression_enabled(timeline, enabled, control.kind.default_expression())
+                    (LiveAutomation::Boolean(curve), AutomationEdit::Boolean(value)) => {
+                        crate::keyframe_model::set_discrete_value(curve, time, value.into(), frame_step)
                     }
-                    AutomationEdit::Value(value) => {
-                        crate::keyframe_model::set_scalar_value(timeline, time, value)
+                    (LiveAutomation::Number(curve), mode) => {
+                        edit_curve_mode(curve, time, mode, default_expression)
+                    }
+                    (LiveAutomation::Boolean(curve), mode) => {
+                        edit_curve_mode(curve, time, mode, default_expression)
                     }
                 };
                 was_auto || edited
@@ -487,7 +534,7 @@ impl InspectorController {
             if !changed {
                 return Ok(());
             }
-            let dragging = matches!(edit, AutomationEdit::Value(_));
+            let dragging = matches!(edit, AutomationEdit::Number(_));
             if !dragging {
                 commit_edit(&project, "edit-live-input");
             }

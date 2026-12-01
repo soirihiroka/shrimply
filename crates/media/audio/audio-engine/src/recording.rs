@@ -342,6 +342,7 @@ struct LiveMicCapture {
 struct LiveMicShared {
     item_id: Uuid,
     sample_rate: u32,
+    input_failed: AtomicBool,
     recording: AtomicBool,
     monitor: AtomicBool,
     auto_gain: AtomicBool,
@@ -402,6 +403,7 @@ impl LiveMicSession {
         let shared = Arc::new(LiveMicShared {
             item_id,
             sample_rate,
+            input_failed: AtomicBool::new(false),
             recording: AtomicBool::new(false),
             monitor: AtomicBool::new(false),
             auto_gain: AtomicBool::new(auto_gain),
@@ -437,6 +439,10 @@ impl LiveMicSession {
         self.shared
             .channel_mode
             .store(config.channel_mode, Ordering::Relaxed);
+    }
+
+    pub fn input_failed(&self) -> bool {
+        self.shared.input_failed.load(Ordering::Acquire)
     }
 
     fn set_auto_gain(&self, enabled: bool) {
@@ -634,6 +640,7 @@ where
     T: Sample + SizedSample + Send + 'static,
     f32: FromSample<T>,
 {
+    let error_state = Arc::clone(&shared);
     const MAX_MONITOR_SAMPLES: usize = 48_000;
     let mut agc_gain_db = 0.0_f32;
     device
@@ -757,7 +764,10 @@ where
                     }
                 }
             },
-            |error| tracing::error!("Live microphone input stream error: {error}"),
+            move |error| {
+                error_state.input_failed.store(true, Ordering::Release);
+                tracing::error!("Live microphone input stream error: {error}");
+            },
             None,
         )
         .map_err(|error| error.to_string())

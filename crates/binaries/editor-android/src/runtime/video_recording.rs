@@ -412,6 +412,11 @@ impl Runtime {
                         LiveSessionEvent::Ready { width, height }
                     }
                     VideoRecordingEvent::Cancelled => LiveSessionEvent::Cancelled,
+                    VideoRecordingEvent::Finished(Err(error))
+                        if request["permission_denied"] == true =>
+                    {
+                        LiveSessionEvent::PermissionDenied(error)
+                    }
                     VideoRecordingEvent::Finished(result) => LiveSessionEvent::Recorded(result),
                 };
                 capture.deliver_android_capture(id, event);

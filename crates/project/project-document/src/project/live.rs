@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use shrimply_math_core::{Fraction, Time};
 use shrimply_project_types::{
-    DeviceFeatureValue, LiveDeviceDescriptor, LiveTelemetryMap, RecordedFeatureTelemetry,
+    DeviceFeatureKind, DeviceFeatureValue, LiveDeviceDescriptor, LiveTelemetryMap,
+    RecordedFeatureTelemetry,
 };
-use shrimply_property_model::timeline_value::TimelineValue;
+use shrimply_property_model::timeline_value::{TimelineBool, TimelineValue};
 
 use super::{
     AudioItem, AudioSource, CanvasSize, ItemAddress, ItemKind, ItemRef, Project, Transform,
@@ -66,9 +67,25 @@ pub struct LiveInput {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: LiveTelemetryMap,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub automation: BTreeMap<String, TimelineValue<f32>>,
+    pub automation: BTreeMap<String, LiveAutomation>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub automatic: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LiveAutomation {
+    Number(TimelineValue<f32>),
+    Boolean(TimelineValue<TimelineBool>),
+}
+
+impl LiveAutomation {
+    pub fn value_at(&self, kind: &DeviceFeatureKind, time: Time) -> Option<DeviceFeatureValue> {
+        match self {
+            Self::Number(curve) => DeviceFeatureValue::from_f32_for_kind(kind, curve.value_at(time)),
+            Self::Boolean(curve) => DeviceFeatureValue::Bool(curve.value_at(time).get()).validated_for(kind),
+        }
+    }
 }
 
 impl LiveInput {
@@ -89,7 +106,7 @@ impl LiveInput {
         self.device.device_id.as_deref() == Some(shrimply_project_types::SCREEN_DEVICE_ID)
     }
 
-    pub fn manual_curve(&self, id: &str) -> Option<&TimelineValue<f32>> {
+    pub fn manual_curve(&self, id: &str) -> Option<&LiveAutomation> {
         self.automation
             .get(id)
             .filter(|_| !self.automatic.contains(id))
@@ -98,18 +115,21 @@ impl LiveInput {
     pub fn overrides(
         &self,
         device: &LiveDeviceDescriptor,
-        mut evaluate: impl FnMut(&TimelineValue<f32>) -> f32,
+        mut evaluate: impl FnMut(&LiveAutomation, &DeviceFeatureKind) -> Option<DeviceFeatureValue>,
     ) -> LiveTelemetryMap {
         device
             .features
             .iter()
-            .filter(|feature| feature.is_adjustable() && !device.is_linked_auto(&feature.id))
+            .filter(|feature| {
+                feature.is_adjustable()
+                    && !device.is_linked_auto(&feature.id)
+                    && !self.automatic.contains(&feature.id)
+            })
             .filter_map(|feature| {
-                let value = if feature.keyframeable {
-                    DeviceFeatureValue::from_f32_for_kind(
-                        &feature.kind,
-                        evaluate(self.manual_curve(&feature.id)?),
-                    )
+                let value = if let Some(curve) = self.manual_curve(&feature.id)
+                    && feature.supports_automation()
+                {
+                    evaluate(curve, &feature.kind)
                 } else {
                     self.settings.get(&feature.id)?.validated_for(&feature.kind)
                 }?;

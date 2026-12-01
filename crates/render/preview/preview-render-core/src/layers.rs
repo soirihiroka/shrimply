@@ -652,34 +652,7 @@ impl Scene {
                     };
                     let width = frame.width;
                     let height = frame.height;
-                    let pixels = glam::Vec2::new(width as f32, height as f32);
-                    let transposed = matches!(frame.rotation_degrees, 90 | 270);
-                    let oriented = if transposed {
-                        glam::Vec2::new(pixels.y, pixels.x)
-                    } else {
-                        pixels
-                    };
-                    let logical = if item.source_width > 0 && item.source_height > 0 {
-                        glam::Vec2::new(item.source_width as f32, item.source_height as f32)
-                    } else {
-                        let display = glam::Vec2::new(
-                            frame.display_width as f32,
-                            frame.display_height as f32,
-                        );
-                        if transposed {
-                            glam::Vec2::new(display.y, display.x)
-                        } else {
-                            display
-                        }
-                    };
-                    raster_transform *= glam::Mat3::from_scale(logical / oriented)
-                        * shrimply_math_geometry::ResolvedTransform2D {
-                            position: oriented * 0.5,
-                            anchor: pixels * 0.5,
-                            rotation_degrees: frame.rotation_degrees as f32,
-                            ..shrimply_math_geometry::ResolvedTransform2D::IDENTITY
-                        }
-                        .matrix();
+                    raster_transform *= crate::live_clip_frame_transform(item, &frame);
                     (Source::LivePreview(frame), width, height)
                 }
                 _ => {

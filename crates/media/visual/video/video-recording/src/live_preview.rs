@@ -263,20 +263,12 @@ fn clear_frame(guard: &mut State, item_id: Uuid) -> Vec<Arc<Waker>> {
     collect_wakers(guard)
 }
 
-#[cfg(any(
-    target_os = "android",
-    all(feature = "capture", any(target_os = "linux", windows))
-))]
 #[derive(Clone, Copy)]
 pub struct ItemCapture {
     item_id: Uuid,
     serial: u64,
 }
 
-#[cfg(any(
-    target_os = "android",
-    all(feature = "capture", any(target_os = "linux", windows))
-))]
 impl ItemCapture {
     pub fn start(item_id: Uuid) -> Self {
         let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
@@ -301,6 +293,29 @@ impl ItemCapture {
         notify(wakers);
     }
 
+    pub fn clear(self) {
+        let wakers = {
+            let mut guard = state().lock().expect("live recording preview poisoned");
+            if guard.captures.get(&self.item_id) != Some(&self.serial) {
+                return;
+            }
+            clear_frame(&mut guard, self.item_id)
+        };
+        notify(wakers);
+    }
+
+    pub fn publish_rgba(self, width: u32, height: u32, rgba: Vec<u8>) {
+        store_item_frame(
+            self.item_id,
+            self.serial,
+            build_frame(width, height, width, height, 0, LivePreviewPixels::Rgba(rgba)),
+        );
+    }
+
+    #[cfg(any(
+        target_os = "android",
+        all(feature = "capture", any(target_os = "linux", windows))
+    ))]
     fn audience(self) -> (Vec<Arc<FrameTap>>, bool) {
         let mut guard = state().lock().expect("live recording preview poisoned");
         if guard.captures.get(&self.item_id) != Some(&self.serial) {
@@ -336,7 +351,7 @@ impl ItemCapture {
         };
         store_item_frame(
             self.item_id,
-            Some(self.serial),
+            self.serial,
             build_frame(
                 width,
                 height,
@@ -371,7 +386,7 @@ impl ItemCapture {
     ) {
         store_item_frame(
             self.item_id,
-            Some(self.serial),
+            self.serial,
             build_frame(
                 width,
                 height,
@@ -399,35 +414,13 @@ fn stale_capture_cannot_replace_or_clear_the_current_preview() {
     assert!(item_frame(item_id).is_none());
 }
 
-pub fn publish_item_rgba(
-    item_id: Uuid,
-    width: u32,
-    height: u32,
-    rotation_degrees: i32,
-    rgba: Vec<u8>,
-) {
-    store_item_frame(
-        item_id,
-        None,
-        build_frame(
-            width,
-            height,
-            width,
-            height,
-            rotation_degrees,
-            LivePreviewPixels::Rgba(rgba),
-        ),
-    );
-}
-
-fn store_item_frame(item_id: Uuid, capture: Option<u64>, frame: Option<Arc<LivePreviewFrame>>) {
+fn store_item_frame(item_id: Uuid, capture: u64, frame: Option<Arc<LivePreviewFrame>>) {
     let Some(frame) = frame else {
         return;
     };
     let wakers = {
         let mut guard = state().lock().expect("live recording preview poisoned");
-        if !guard.item_preview_enabled(item_id) || guard.captures.get(&item_id).copied() != capture
-        {
+        if !guard.item_preview_enabled(item_id) || guard.captures.get(&item_id) != Some(&capture) {
             return;
         }
         guard.items.insert(item_id, frame);

@@ -2,7 +2,10 @@ package dev.shrimply.app
 
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.media.MediaRecorder
+import android.os.Build
+import android.util.Range
 import android.util.Size
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,8 +22,8 @@ private fun choice(id: String, label: String, options: List<Pair<String, String>
 private fun fps(rates: List<Int>) = choice("fps", "Frame Rate",
     listOf("" to "Project FPS") + rates.distinct().sorted().map { it.toString() to "$it FPS" })
 
-private fun boolean(id: String, label: String, default: Boolean) =
-    feature(id, label, JSONObject().put("kind", "bool").put("default", default))
+private fun boolean(id: String, label: String, default: Boolean, keyframeable: Boolean = false) =
+    feature(id, label, JSONObject().put("kind", "bool").put("default", default), keyframeable)
 
 private fun integer(id: String, label: String, min: Number, max: Number, default: Number, unit: String? = null,
     automatic: String? = null) = feature(id, label,
@@ -38,6 +41,23 @@ private fun videoSource(id: String, name: String, type: String, features: List<J
 internal fun cameraRecordingSizes(info: CameraCharacteristics): List<Size> =
     info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         ?.getOutputSizes(MediaRecorder::class.java).orEmpty().distinct()
+
+internal data class CameraWhiteBalance(val temperature: Range<Int>, val supportsTint: Boolean)
+
+internal val cameraTintRange = Range(-50, 50)
+
+internal fun cameraWhiteBalance(info: CameraCharacteristics): CameraWhiteBalance? {
+    if (Build.VERSION.SDK_INT < 36 ||
+        info.get(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_MODES)
+            ?.contains(CaptureRequest.COLOR_CORRECTION_MODE_CCT) != true ||
+        info.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)
+            ?.contains(CaptureRequest.CONTROL_AWB_MODE_OFF) != true) return null
+    val keys = info.availableCaptureRequestKeys.orEmpty()
+    if (CaptureRequest.COLOR_CORRECTION_COLOR_TEMPERATURE !in keys) return null
+    val temperature = info.get(CameraCharacteristics.COLOR_CORRECTION_COLOR_TEMPERATURE_RANGE)
+        ?.takeIf { it.lower < it.upper } ?: return null
+    return CameraWhiteBalance(temperature, CaptureRequest.COLOR_CORRECTION_COLOR_TINT in keys)
+}
 
 internal fun recordingVideoSources(camera: CameraManager, screen: Size): JSONArray {
     val encoders = ScreenEncoders("video/avc")
@@ -67,7 +87,8 @@ internal fun recordingVideoSources(camera: CameraManager, screen: Size): JSONArr
             info.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.takeIf { it.lower < it.upper }?.let {
                 add(decimal("zoom", "Zoom", it.lower, it.upper, 0.01f, it.clamp(1f), "×"))
             }
-            if (info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true) add(boolean("torch", "Torch", false))
+            if (info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true)
+                add(boolean("torch", "Torch", false, keyframeable = true))
             val ev = info.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
             val evStep = info.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat()
             if (ev != null && evStep != null && evStep > 0 && ev.lower < ev.upper) {
@@ -94,8 +115,20 @@ internal fun recordingVideoSources(camera: CameraManager, screen: Size): JSONArr
                     .put("max", focus).put("step", 0.01).put("default", 0).put("unit", "dpt"),
                     keyframeable = true, automatic = "auto_focus"))
             }
-            if (info.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true)
+            val whiteBalance = cameraWhiteBalance(info)
+            if (whiteBalance != null) {
+                val temperature = whiteBalance.temperature
+                add(boolean("auto_white_balance", "Automatic White Balance", true))
+                add(integer("white_balance_temperature", "White Balance Temperature",
+                    temperature.lower, temperature.upper, temperature.clamp(5000),
+                    "K", automatic = "auto_white_balance"))
+                if (whiteBalance.supportsTint) {
+                    add(integer("white_balance_tint", "White Balance Tint",
+                        cameraTintRange.lower, cameraTintRange.upper, 0, automatic = "auto_white_balance"))
+                }
+            } else if (info.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true) {
                 add(boolean("white_balance_lock", "Lock White Balance", false))
+            }
         }
         sources.put(videoSource(id, if (names.getValue(name) == 1) name else "$name ($id)", "android_camera2", features))
     }

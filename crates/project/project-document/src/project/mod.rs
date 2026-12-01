@@ -83,8 +83,8 @@ pub use item_address::{
 };
 pub use lifecycle::*;
 pub use live::{
-    DEFAULT_LIVE_CLIP_DURATION_SECONDS, LiveClip, LiveClipPlacement, LiveClipState, LiveDeviceRef,
-    LiveInput,
+    DEFAULT_LIVE_CLIP_DURATION_SECONDS, LiveAutomation, LiveClip, LiveClipPlacement, LiveClipState,
+    LiveDeviceRef, LiveInput,
 };
 pub use ownership::{
     ProjectLoadError, ProjectLockError, ProjectLockOwner, acquire_project_lock,

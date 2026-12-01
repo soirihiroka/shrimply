@@ -213,6 +213,12 @@ pub struct DeviceFeatureDescriptor {
 }
 
 impl DeviceFeatureDescriptor {
+    pub fn supports_automation(&self) -> bool {
+        self.keyframeable
+            && (matches!(self.kind, DeviceFeatureKind::Bool { .. })
+                || self.numeric_bounds().is_some())
+    }
+
     pub fn is_adjustable(&self) -> bool {
         !self.read_only
             && match &self.kind {

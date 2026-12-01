@@ -14,6 +14,7 @@ import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Size
@@ -55,6 +56,7 @@ internal class CameraRecording(
     private var recorder: MediaRecorder? = null
     private var previewSurface: Surface? = null
     private var camera: CameraDevice? = null
+    private var whiteBalance: CameraWhiteBalance? = null
     private var session: CameraCaptureSession? = null
     private var opening = false
     private var started = false
@@ -89,6 +91,15 @@ internal class CameraRecording(
             put("exposure_us", "int", result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.div(1000))
             put("zoom", "float", result.get(CaptureResult.CONTROL_ZOOM_RATIO))
             put("focus", "float", result.get(CaptureResult.LENS_FOCUS_DISTANCE))
+            if (characteristics?.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true)
+                result.get(CaptureResult.FLASH_MODE)?.let { mode ->
+                    values.put("torch", JSONObject().put("kind", "bool")
+                        .put("value", mode == CaptureRequest.FLASH_MODE_TORCH))
+                }
+            if (Build.VERSION.SDK_INT >= 36 && whiteBalance != null) {
+                put("white_balance_temperature", "int", result.get(CaptureResult.COLOR_CORRECTION_COLOR_TEMPERATURE))
+                put("white_balance_tint", "int", result.get(CaptureResult.COLOR_CORRECTION_COLOR_TINT))
+            }
             if (values.length() > 0) deliver(event("telemetry").put("values", values)
                 .put("elapsed_us", (now - recordedAt) / 1000))
         }
@@ -136,7 +147,19 @@ internal class CameraRecording(
                     (value("focus")?.getDouble("value")?.toFloat()
                         ?: lastResult?.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f).coerceIn(0f, minFocus))
             }
-            if (info.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true)
+            if (Build.VERSION.SDK_INT >= 36) whiteBalance?.let { whiteBalance ->
+                val temperature = value("white_balance_temperature")?.getInt("value")
+                val tint = value("white_balance_tint")?.getInt("value")
+                val manual = temperature != null || tint != null
+                builder.set(CaptureRequest.CONTROL_AWB_MODE,
+                    if (manual) CaptureRequest.CONTROL_AWB_MODE_OFF else CaptureRequest.CONTROL_AWB_MODE_AUTO)
+                builder.set(CaptureRequest.COLOR_CORRECTION_MODE,
+                    if (manual) CaptureRequest.COLOR_CORRECTION_MODE_CCT else CaptureRequest.COLOR_CORRECTION_MODE_FAST)
+                builder.set(CaptureRequest.COLOR_CORRECTION_COLOR_TEMPERATURE, temperature?.let(whiteBalance.temperature::clamp))
+                if (whiteBalance.supportsTint)
+                    builder.set(CaptureRequest.COLOR_CORRECTION_COLOR_TINT, tint?.let(cameraTintRange::clamp))
+            }
+            if (whiteBalance == null && info.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true)
                 builder.set(CaptureRequest.CONTROL_AWB_LOCK, value("white_balance_lock")?.getBoolean("value") == true)
         }
         capture.setRepeatingRequest(builder.build(), captureResults, handler)
@@ -148,6 +171,7 @@ internal class CameraRecording(
         val cameraId = config.getString("camera_id")
         val characteristics = manager.getCameraCharacteristics(cameraId)
         this.characteristics = characteristics
+        whiteBalance = cameraWhiteBalance(characteristics)
         val sizes = cameraRecordingSizes(characteristics)
         val byArea: (Size) -> Long = { it.width.toLong() * it.height.toLong() }
         val resolution = config.optJSONArray("resolution")
