@@ -4,9 +4,10 @@ set -euo pipefail
 [[ "$#" -gt 0 ]] || { echo "Release assets are required" >&2; exit 1; }
 
 short_sha="${GITHUB_SHA:0:12}"
+timestamp="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%dT%H%M%SZ "${GITHUB_SHA}")"
 release_date="$(TZ=UTC git show -s --format=%cd --date='format-local:%Y-%m-%d %H:%M:%S UTC' "${GITHUB_SHA}")"
 version="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["workspace"]["package"]["version"])' "${GITHUB_WORKSPACE}/Cargo.toml")"
-tag="dev-${version}-(${short_sha:0:7})"
+tag="dev-${timestamp}-${version}-${short_sha}"
 release_notes="${RUNNER_TEMP}/prerelease.md"
 cat > "${release_notes}" <<EOF
 Automated build of commit [\`${short_sha}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}), committed ${release_date}.
