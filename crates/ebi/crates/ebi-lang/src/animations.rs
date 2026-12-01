@@ -49,24 +49,84 @@ pub(crate) fn definitions() -> &'static [Definition] {
         .expect("position unit union");
         let p = |name, ty, required| Parameter { name, ty, required };
         [
-            (Kind::MoveTo, "Element.move_to"),
-            (Kind::Shift, "Element.shift"),
-            (Kind::RotateTo, "Element.rotate_to"),
-            (Kind::ScaleTo, "Element.scale_to"),
-            (Kind::FillTo, "Element.fill_to"),
-            (Kind::FadeIn, "Element.fade_in"),
-            (Kind::FadeOut, "Element.fade_out"),
-            (Kind::Create, "Element.create"),
-            (Kind::Uncreate, "Element.uncreate"),
-            (Kind::Write, "Element.write"),
-            (Kind::Unwrite, "Element.unwrite"),
-            (Kind::GrowFromCenter, "Element.grow_from_center"),
-            (Kind::ShrinkToCenter, "Element.shrink_to_center"),
-            (Kind::ExpandX, "Element.expand_x"),
-            (Kind::StretchXTo, "Element.stretch_x_to"),
+            (
+                Kind::MoveTo,
+                "Element.move_to",
+                "Animate this element to an absolute position.",
+            ),
+            (
+                Kind::Shift,
+                "Element.shift",
+                "Animate this element by a relative displacement.",
+            ),
+            (
+                Kind::RotateTo,
+                "Element.rotate_to",
+                "Animate this element to an absolute rotation.",
+            ),
+            (
+                Kind::ScaleTo,
+                "Element.scale_to",
+                "Animate this element to an absolute scale factor.",
+            ),
+            (
+                Kind::FillTo,
+                "Element.fill_to",
+                "Animate this element's fill to a new paint.",
+            ),
+            (
+                Kind::FadeIn,
+                "Element.fade_in",
+                "Bring this element into view by increasing its opacity.",
+            ),
+            (
+                Kind::FadeOut,
+                "Element.fade_out",
+                "Hide this element by reducing its opacity.",
+            ),
+            (
+                Kind::Create,
+                "Element.create",
+                "Reveal this element's outline or geometry over time.",
+            ),
+            (
+                Kind::Uncreate,
+                "Element.uncreate",
+                "Reverse the element's creation reveal.",
+            ),
+            (
+                Kind::Write,
+                "Element.write",
+                "Reveal the element progressively in writing order.",
+            ),
+            (
+                Kind::Unwrite,
+                "Element.unwrite",
+                "Reverse the element's writing reveal.",
+            ),
+            (
+                Kind::GrowFromCenter,
+                "Element.grow_from_center",
+                "Grow this element from its center to full size.",
+            ),
+            (
+                Kind::ShrinkToCenter,
+                "Element.shrink_to_center",
+                "Shrink this element toward its center.",
+            ),
+            (
+                Kind::ExpandX,
+                "Element.expand_x",
+                "Reveal this element horizontally from an origin.",
+            ),
+            (
+                Kind::StretchXTo,
+                "Element.stretch_x_to",
+                "Animate this element's horizontal stretch from a chosen origin.",
+            ),
         ]
         .into_iter()
-        .map(|(kind, name)| {
+        .map(|(kind, name, documentation)| {
             let mut parameters = vec![p("element", target.clone(), true)];
             let to = match kind {
                 Kind::MoveTo | Kind::Shift => Some(position.clone()),
@@ -100,6 +160,7 @@ pub(crate) fn definitions() -> &'static [Definition] {
             };
             let mut builtin = Builtin {
                 name,
+                documentation,
                 parameters,
                 result: Type::Animation,
                 state_effect: false,

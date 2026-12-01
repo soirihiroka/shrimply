@@ -52,17 +52,48 @@ fn copied_path_bytes(len: usize, paths: usize) -> Result<usize, String> {
         .ok_or_else(|| "list edit copy-on-write budget overflow".into())
 }
 
+const EDITS: &[(&str, &str, &[&str])] = &[
+    (
+        "append",
+        "Return the list with a value added at the end.",
+        &["items", "value"],
+    ),
+    (
+        "insert",
+        "Return the list with a value inserted at the requested index.",
+        &["items", "index", "value"],
+    ),
+    (
+        "pop",
+        "Return the list with its last item removed. Supply an index to remove a different item.",
+        &["items", "index"],
+    ),
+    (
+        "popleft",
+        "Return the list with its first item removed.",
+        &["items"],
+    ),
+    (
+        "replace_at",
+        "Return the list with the value at an index replaced.",
+        &["items", "index", "value"],
+    ),
+    (
+        "move_item",
+        "Return the list with one item relocated to another index.",
+        &["items", "from_index", "to_index"],
+    ),
+];
+
+pub(crate) fn edit_names() -> impl Iterator<Item = &'static str> {
+    EDITS.iter().map(|&(name, _, _)| name)
+}
+
 pub(crate) fn register(builtins: &mut Vec<Builtin>) {
-    for (operation, arguments) in [
-        ("append", &["items", "value"][..]),
-        ("insert", &["items", "index", "value"][..]),
-        ("pop", &["items", "index"][..]),
-        ("popleft", &["items"][..]),
-        ("replace_at", &["items", "index", "value"][..]),
-        ("move_item", &["items", "from_index", "to_index"][..]),
-    ] {
+    for &(operation, documentation, arguments) in EDITS {
         builtins.push(Builtin {
             name: operation,
+            documentation,
             parameters: arguments
                 .iter()
                 .map(|name| Parameter {

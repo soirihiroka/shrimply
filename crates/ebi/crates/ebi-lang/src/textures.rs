@@ -10,6 +10,7 @@ fn builtin(operation: Op) -> Builtin {
     let (parameters, result) = native.signature();
     let mut builtin = Builtin::pure(
         native.name(),
+        native.documentation(),
         parameters
             .into_iter()
             .map(|(name, ty, required)| parameter(name, ty, required))

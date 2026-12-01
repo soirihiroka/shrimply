@@ -1144,7 +1144,7 @@ impl<'a, 's> Runtime<'a, 's> {
                 Ok(current)
             }
             ExprKind::Name(name) if prelude::values().contains_key(name.as_str()) => {
-                Ok(prelude::values()[name.as_str()].clone())
+                Ok(prelude::values()[name.as_str()].value.clone())
             }
             ExprKind::Name(name) => {
                 let binding = env.get(name).cloned().ok_or_else(|| {
@@ -1681,12 +1681,19 @@ impl<'a, 's> Runtime<'a, 's> {
                 continue;
             }
             let value = self.sample_signal(value, span)?;
-            let value = match implicit_arguments
+            let converted = implicit_arguments
                 .iter()
-                .find(|(argument, _)| argument == name)
+                .find(|(argument, _)| argument == name);
+            let value = if let Some((_, converted)) = converted {
+                converted.clone()
+            } else if let Some(ty) = &parameter_type
+                && group.clauses.len() == 1
+                && ordered.contains_key(name)
             {
-                Some((_, converted)) => converted.clone(),
-                None => value,
+                math::cast::coerce_value(ty, value, math::cast::CastContext::Argument)
+                    .map_err(|message| self.error("S305", message, span))?
+            } else {
+                value
             };
             let value = if let Some(ty) = &parameter_type {
                 self.typed_value(&value, ty, span)?

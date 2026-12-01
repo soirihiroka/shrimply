@@ -14,7 +14,7 @@ fn name<'a>(module: &'a AnalyzedModule, ty: &Type) -> Option<&'a str> {
 fn native_name(ty: &Type) -> Option<&'static str> {
     prelude::types()
         .iter()
-        .filter_map(|(name, definition)| match definition {
+        .filter_map(|(name, definition)| match &definition.definition {
             prelude::TypeDefinition::Plain(schema)
                 if matches!(schema, Type::Record(_)) && schema == ty =>
             {
@@ -129,7 +129,7 @@ pub(crate) fn annotation(module: &AnalyzedModule, ty: &Type) -> Option<String> {
         Type::Function(_) => None,
         Type::Numeric(_) | Type::RefinedNumeric(_) => {
             prelude::types().iter().find_map(|(name, definition)| {
-                matches!(definition, prelude::TypeDefinition::Plain(schema) if schema == ty)
+                matches!(&definition.definition, prelude::TypeDefinition::Plain(schema) if schema == ty)
                     .then(|| (*name).into())
             })
         }

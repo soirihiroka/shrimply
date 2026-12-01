@@ -29,6 +29,30 @@ Capabilities belong to function types (e.g., ``fn (value: Number): Number`` or
 require. Regular boolean ``assert(condition, message=...)`` and read-only data
 queries are pure.
 
+Function documentation
+----------------------
+
+Put consecutive ``#`` or ``##`` comment lines immediately above a function
+declaration to document it. The language server shows the Markdown summary
+in hover, completion, and signature help. Use ``@param`` for an individual
+parameter, ``@returns`` for the result, and ``@example`` for example code.
+
+.. code-block:: ebi
+
+   ## Offset a position by the scene margin.
+   ## @param position - The original horizontal position.
+   ## @returns The position with the margin added.
+   fn inset(position: Length): Length { return position + 8pt }
+
+Write separate comments above overload clauses to describe their behavior.
+The language server also displays documentation for standard library
+functions, types, constants, and methods.
+
+Rust native declarations carry Markdown in their ``documentation`` field.
+Host integrations can supply the same text with
+``Interface::documented_function(...)``. Native docs use the same doc tags as
+Ebi function comments.
+
 Anonymous functions
 -------------------
 

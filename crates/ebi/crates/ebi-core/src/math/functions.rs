@@ -5,22 +5,73 @@ use crate::{Fraction, Number, Type, Unit};
 use fraction::Sign;
 use num_traits::{CheckedDiv, CheckedMul, Zero};
 
-pub const CONSTANTS: &[(&str, f64)] = &[
-    ("PI", std::f64::consts::PI),
-    ("TAU", std::f64::consts::TAU),
-    ("E", std::f64::consts::E),
-    ("SQRT_2", std::f64::consts::SQRT_2),
-    ("LN_2", std::f64::consts::LN_2),
-    ("LN_10", std::f64::consts::LN_10),
-    ("LOG2_E", std::f64::consts::LOG2_E),
-    ("LOG10_E", std::f64::consts::LOG10_E),
-    ("FRAC_PI_2", std::f64::consts::FRAC_PI_2),
-    ("FRAC_PI_4", std::f64::consts::FRAC_PI_4),
-    ("FRAC_1_PI", std::f64::consts::FRAC_1_PI),
-    ("FRAC_1_SQRT_2", std::f64::consts::FRAC_1_SQRT_2),
+pub const CONSTANTS: &[(&str, f64, &str)] = &[
+    (
+        "PI",
+        std::f64::consts::PI,
+        "The ratio of a circle's circumference to its diameter.",
+    ),
+    (
+        "TAU",
+        std::f64::consts::TAU,
+        "Two times pi, or one full turn in radians.",
+    ),
+    (
+        "E",
+        std::f64::consts::E,
+        "Euler's number, the base of natural logarithms.",
+    ),
+    (
+        "SQRT_2",
+        std::f64::consts::SQRT_2,
+        "The positive square root of two.",
+    ),
+    (
+        "LN_2",
+        std::f64::consts::LN_2,
+        "The natural logarithm of two.",
+    ),
+    (
+        "LN_10",
+        std::f64::consts::LN_10,
+        "The natural logarithm of ten.",
+    ),
+    (
+        "LOG2_E",
+        std::f64::consts::LOG2_E,
+        "The base-two logarithm of Euler's number.",
+    ),
+    (
+        "LOG10_E",
+        std::f64::consts::LOG10_E,
+        "The base-ten logarithm of Euler's number.",
+    ),
+    (
+        "FRAC_PI_2",
+        std::f64::consts::FRAC_PI_2,
+        "Pi divided by two.",
+    ),
+    (
+        "FRAC_PI_4",
+        std::f64::consts::FRAC_PI_4,
+        "Pi divided by four.",
+    ),
+    (
+        "FRAC_1_PI",
+        std::f64::consts::FRAC_1_PI,
+        "The reciprocal of pi.",
+    ),
+    (
+        "FRAC_1_SQRT_2",
+        std::f64::consts::FRAC_1_SQRT_2,
+        "The reciprocal of the square root of two.",
+    ),
 ];
 pub fn constant(name: &str) -> Option<f64> {
-    CONSTANTS.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
+    CONSTANTS
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, v, _)| *v)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,6 +82,7 @@ pub enum Domain {
 }
 pub struct Function {
     pub name: &'static str,
+    pub documentation: &'static str,
     pub parameters: &'static [(&'static str, bool)],
     pub domain: Domain,
 }
@@ -127,47 +179,69 @@ impl Function {
     }
 }
 macro_rules! unary {
-    ($($name:literal => $domain:ident),* $(,)?) => { &[$(Function { name:$name, parameters:&[("value",true)], domain:Domain::$domain }),*] };
+    ($($name:literal => $domain:ident, $documentation:literal),* $(,)?) => { &[$(Function { name:$name, documentation:$documentation, parameters:&[("value",true)], domain:Domain::$domain }),*] };
 }
 pub const UNARY: &[Function] = unary![
-    "sin"=>Trig,"cos"=>Trig,"tan"=>Trig,"asin"=>Scalar,"acos"=>Scalar,"atan"=>Scalar,
-    "sqrt"=>Scalar,"cbrt"=>Scalar,"exp"=>Scalar,"exp2"=>Scalar,
-    "ln"=>Scalar,"log2"=>Scalar,"log10"=>Scalar,
-    "abs"=>Numeric,"floor"=>Numeric,"ceil"=>Numeric,"round"=>Numeric,"trunc"=>Numeric,"sign"=>Numeric,
+    "sin" => Trig, "Return sine for an angle or unitless radians. Duration inputs use seconds.",
+    "cos" => Trig, "Return cosine for an angle or unitless radians. Duration inputs use seconds.",
+    "tan" => Trig, "Return tangent for an angle or unitless radians. Duration inputs use seconds.",
+    "asin" => Scalar, "Return the inverse sine in radians.",
+    "acos" => Scalar, "Return the inverse cosine in radians.",
+    "atan" => Scalar, "Return the inverse tangent in radians.",
+    "sqrt" => Scalar, "Return the nonnegative square root.",
+    "cbrt" => Scalar, "Return the real cube root.",
+    "exp" => Scalar, "Raise Euler's number to the given power.",
+    "exp2" => Scalar, "Raise two to the given power.",
+    "ln" => Scalar, "Return the natural logarithm of a positive value.",
+    "log2" => Scalar, "Return the base-two logarithm of a positive value.",
+    "log10" => Scalar, "Return the base-ten logarithm of a positive value.",
+    "abs" => Numeric, "Return the absolute magnitude, preserving the input unit.",
+    "floor" => Numeric, "Round toward negative infinity.",
+    "ceil" => Numeric, "Round toward positive infinity.",
+    "round" => Numeric, "Round to the nearest integer.",
+    "trunc" => Numeric, "Discard the fractional part by rounding toward zero.",
+    "sign" => Numeric, "Return -1 for negative input, 0 for zero, and 1 for positive input.",
 ];
 pub const MULTI: &[Function] = &[
     Function {
         name: "min",
+        documentation: "Return the lesser of two values.",
         parameters: &[("a", true), ("b", true)],
         domain: Domain::Numeric,
     },
     Function {
         name: "max",
+        documentation: "Return the greater of two values.",
         parameters: &[("a", true), ("b", true)],
         domain: Domain::Numeric,
     },
     Function {
         name: "clamp",
+        documentation: "Constrain a value to the inclusive low and high bounds.",
         parameters: &[("value", true), ("low", true), ("high", true)],
         domain: Domain::Numeric,
     },
     Function {
         name: "log",
+        documentation: "Return the logarithm of a positive value. The optional base defaults to Euler’s number.",
         parameters: &[("value", true), ("base", false)],
         domain: Domain::Scalar,
     },
     Function {
         name: "pow",
+        documentation: "Raise the base to the given exponent.",
         parameters: &[("base", true), ("exponent", true)],
         domain: Domain::Scalar,
     },
     Function {
         name: "atan2",
+        documentation: "Return the angle in radians of the vector with components x and y, preserving the quadrant.",
         parameters: &[("y", true), ("x", true)],
         domain: Domain::Scalar,
     },
     Function {
         name: "hypot",
+        documentation: "Return the hypotenuse given two perpendicular components.",
         parameters: &[("a", true), ("b", true)],
         domain: Domain::Numeric,
     },

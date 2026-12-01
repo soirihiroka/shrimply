@@ -32,6 +32,8 @@ pub enum Native {
     Camera(crate::voxel::camera::Op),
     Perceptual(crate::math::color::Op),
     Texture(crate::math::texture::Op),
+    String(crate::math::string::Op),
+    Len,
 }
 impl Native {
     pub const CODE_VALUES: &'static [Self] = &[
@@ -43,6 +45,9 @@ impl Native {
         Self::CodeTheme,
     ];
     pub fn from_name(name: &str) -> Option<Self> {
+        if let Some(operation) = crate::math::string::Op::from_name(name) {
+            return Some(Self::String(operation));
+        }
         if let Some(operation) = crate::math::texture::Op::from_name(name) {
             return Some(Self::Texture(operation));
         }
@@ -60,35 +65,86 @@ impl Native {
             Self::SunLight,
             Self::PointLight,
             Self::Environment,
+            Self::Len,
         ]
         .into_iter()
         .chain(Self::CODE_VALUES.iter().copied())
         .find(|operation| operation.name() == name)
     }
     pub fn name(self) -> &'static str {
+        self.declaration().0
+    }
+    pub fn documentation(self) -> &'static str {
+        self.declaration().1
+    }
+    pub fn declaration(self) -> (&'static str, &'static str) {
         match self {
-            Self::Texture(operation) => operation.name(),
-            Self::Perceptual(operation) => operation.name(),
-            Self::Camera(operation) => operation.name(),
-            Self::Color => "Color",
-            Self::Font => "Font",
-            Self::VoxelBox => "VoxelBox",
-            Self::VoxelPart => "VoxelPart",
-            Self::SunLight => "SunLight",
-            Self::PointLight => "PointLight",
-            Self::Environment => "Environment",
-            Self::CodeStyle => "CodeStyle",
-            Self::CodeRule => "CodeRule",
-            Self::CodeSpan => "CodeSpan",
-            Self::CodeRange => "CodeRange",
-            Self::CodeLines => "CodeLines",
-            Self::CodeTheme => "CodeTheme",
+            Self::Texture(operation) => operation.declaration(),
+            Self::String(operation) => operation.declaration(),
+            Self::Perceptual(operation) => operation.declaration(),
+            Self::Camera(operation) => operation.declaration(),
+            Self::Color => (
+                "Color",
+                "Make a color from a supported color string, such as a CSS hex color or a named color.",
+            ),
+            Self::Len => (
+                "len",
+                "Count items in a collection or Unicode scalar values in a String. Use `len(value)` or `value.len()` for the same result.\n\
+                 @param items - The text or collection to measure.\n\
+                 @returns The count as a Number.",
+            ),
+            Self::Font => (
+                "Font",
+                "Select a font family and an optional fallback family.",
+            ),
+            Self::VoxelBox => (
+                "VoxelBox",
+                "Arrange voxel assets or child layouts using a 3D layout flow and spacing.",
+            ),
+            Self::VoxelPart => (
+                "VoxelPart",
+                "Wrap a voxel asset as a configurable child in a 3D layout.",
+            ),
+            Self::SunLight => (
+                "SunLight",
+                "Configure a directional light with color, intensity, and angular diameter.",
+            ),
+            Self::PointLight => (
+                "PointLight",
+                "Configure a position-dependent light with color, intensity, and radius.",
+            ),
+            Self::Environment => (
+                "Environment",
+                "Configure the color and intensity of the light environment, and whether it is visible as the background.",
+            ),
+            Self::CodeStyle => (
+                "CodeStyle",
+                "Specify text and background paint, text decorations, and opacity for a code span.",
+            ),
+            Self::CodeRule => (
+                "CodeRule",
+                "Associate a syntax capture name with a code style.",
+            ),
+            Self::CodeSpan => ("CodeSpan", "Associate a code range with an override style."),
+            Self::CodeRange => (
+                "CodeRange",
+                "Define source coordinates for a range of code. A range queried from a view is bound to its source revision.",
+            ),
+            Self::CodeLines => (
+                "CodeLines",
+                "Define a code range by inclusive line numbers.",
+            ),
+            Self::CodeTheme => (
+                "CodeTheme",
+                "Configure syntax capture styles, selection paint, dimming, and line-number styles.",
+            ),
         }
     }
     pub fn signature(self) -> (Vec<(&'static str, Type, bool)>, Type) {
         let num = Type::Numeric(Unit::Number);
         match self {
             Self::Texture(operation) => operation.signature(),
+            Self::String(operation) => operation.signature(),
             Self::Perceptual(operation) => operation.signature(),
             Self::Camera(operation) => crate::voxel::camera::signature(operation),
             Self::VoxelBox | Self::VoxelPart => crate::voxel::config::signature(self.name()),
@@ -96,6 +152,7 @@ impl Native {
                 crate::voxel::lights::signature(self.name())
             }
             Self::Color => (vec![("value", Type::String, false)], Type::Color),
+            Self::Len => (vec![("items", Type::Unknown, true)], num),
             Self::Font => (
                 vec![
                     ("family", Type::String, false),
@@ -186,6 +243,10 @@ impl Native {
             Self::Texture(_) => unreachable!("texture work is reserved by atomic evaluate"),
             Self::Perceptual(operation) => Ok(operation.work()),
             Self::Camera(operation) => crate::voxel::camera::work(operation, args),
+            Self::Len => Ok(args
+                .get("items")
+                .and_then(|value| value.string().ok())
+                .map_or(0, str::len)),
             _ => Ok(0),
         }
     }
@@ -195,8 +256,10 @@ impl Native {
         args: &imbl::OrdMap<String, Value>,
         mut reserve: impl FnMut(NativeCost) -> Result<(), String>,
     ) -> Result<Value, String> {
-        if let Self::Texture(operation) = self {
-            return operation.evaluate(args, reserve);
+        match self {
+            Self::Texture(operation) => return operation.evaluate(args, reserve),
+            Self::String(operation) => return operation.evaluate(args, reserve),
+            _ => {}
         }
         reserve(NativeCost {
             work: self.work(args)?,
@@ -206,8 +269,10 @@ impl Native {
         self.execute(args)
     }
     pub fn execute(self, args: &imbl::OrdMap<String, Value>) -> Result<Value, String> {
-        if let Self::Texture(operation) = self {
-            return operation.execute(args);
+        match self {
+            Self::Texture(operation) => return operation.execute(args),
+            Self::String(operation) => return operation.evaluate(args, |_| Ok(())),
+            _ => {}
         }
         if let Self::Perceptual(operation) = self {
             return operation.execute(args);
@@ -240,6 +305,19 @@ impl Native {
                     .transpose()?
                     .unwrap_or(crate::Font::DEFAULT_FAMILY),
             )?)),
+            "len" => {
+                let size = match required("items")? {
+                    Value::String(text) => text.chars().count(),
+                    Value::Dict(items) => items.len(),
+                    Value::Data(items) => match items.as_ref() {
+                        serde_json::Value::Object(items) => items.len(),
+                        serde_json::Value::Array(items) => items.len(),
+                        _ => return Err("len requires object or array Data".into()),
+                    },
+                    value => value.list()?.len(),
+                };
+                Ok(scalar(size))
+            }
             "CodeStyle" => {
                 let mut fields = imbl::OrdMap::new();
                 for name in [

@@ -15,6 +15,7 @@ pub(crate) fn register(output: &mut Vec<Builtin>) {
     parameters.extend(crate::prelude::element_parameters());
     output.push(Builtin {
         name: "Image",
+        documentation: "Render an image resource or texture as a scene element.",
         parameters,
         result: Type::Element,
         state_effect: false,

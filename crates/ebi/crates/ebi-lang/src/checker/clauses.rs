@@ -1,5 +1,6 @@
 //! Clause selection uses checked type domains, never a second predicate language.
 use super::*;
+use ebi_core::math::cast::Cast;
 
 impl Checker<'_> {
     pub(super) fn declare_clauses(
@@ -170,8 +171,7 @@ impl Checker<'_> {
                     .transpose()
             })
             .collect::<Result<Vec<_>, _>>()?;
-        use ebi_core::math::cast::Cast;
-        let mut matching = candidates(signatures, &actual);
+        let matching = candidates(signatures.iter(), &actual, false);
         if matching.is_empty() && first.parameters.iter().any(|p| p.kind == BindingKind::Sig) {
             let mut fallback = signatures
                 .iter()
@@ -219,67 +219,9 @@ impl Checker<'_> {
                         )?);
                     }
                 }
-                matching = candidates(signatures, &actual);
             }
         }
-        // Several direct clauses can cover the whole domain of a single argument.
-        let covered = if let [Some(actual)] = actual.as_slice() {
-            Type::union(
-                matching
-                    .iter()
-                    .map(|signature| signature.parameters[0].ty.clone()),
-            )
-            .is_ok_and(|domain| domain.accepts(actual))
-        } else {
-            false
-        };
-        if !covered {
-            let possible = signatures
-                .iter()
-                .filter_map(|signature| {
-                    let mut minimum = (0, 0);
-                    let mut maximum = Some((0, 0));
-                    for (parameter, actual) in signature.parameters.iter().zip(&actual) {
-                        let Some(actual) = actual else {
-                            continue;
-                        };
-                        let expected = &parameter.ty;
-                        if expected.accepts(actual) {
-                            continue;
-                        }
-                        if !expected.overlaps(actual) {
-                            if parameter.kind == BindingKind::Sig {
-                                return None;
-                            }
-                            let (count, text) = Cast::cheapest(expected, actual)?.cost();
-                            minimum.0 += count;
-                            minimum.1 += text;
-                        }
-                        maximum = maximum.and_then(|(count, text)| {
-                            if parameter.kind == BindingKind::Sig {
-                                return None;
-                            }
-                            let (_, conversion) =
-                                coerce_type(expected, actual, CastContext::Argument)?;
-                            let conversion = conversion.filter(|cast| cast.guaranteed(actual))?;
-                            let (a, b) = conversion.cost();
-                            Some((count + a, text + b))
-                        });
-                    }
-                    Some((signature, minimum, maximum))
-                })
-                .collect::<Vec<_>>();
-            let best_guaranteed = possible
-                .iter()
-                .filter_map(|&(_, _, maximum)| maximum)
-                .min()
-                .unwrap_or((usize::MAX, usize::MAX));
-            matching = possible
-                .into_iter()
-                .filter_map(|(signature, cost, _)| (cost <= best_guaranteed).then_some(signature))
-                .collect();
-        }
-        let candidates = matching;
+        let candidates = ranked_candidates(signatures.iter(), &actual);
         let Some(first) = candidates.first() else {
             return Err(self.error(
                 "S127",
@@ -360,25 +302,106 @@ impl Checker<'_> {
     }
 }
 
+fn arity_matches(signature: &Signature, actual: &[Option<Type>]) -> bool {
+    (signature.parameters.len() - signature.default_count..=signature.parameters.len())
+        .contains(&actual.len())
+}
+
+fn argument_cast(
+    parameter: &ebi_core::FunctionParameter,
+    actual: Option<&Type>,
+    allow_casts: bool,
+) -> Option<Option<Cast>> {
+    let Some(actual) = actual.filter(|actual| !parameter.ty.overlaps(actual)) else {
+        return Some(None);
+    };
+    if !allow_casts || parameter.kind == BindingKind::Sig {
+        return None;
+    }
+    Cast::cheapest(&parameter.ty, actual).map(Some)
+}
+
 pub(super) fn candidates<'a>(
-    signatures: &'a [Signature],
+    signatures: impl Iterator<Item = &'a Signature>,
     actual: &[Option<Type>],
+    allow_casts: bool,
 ) -> Vec<&'a Signature> {
     signatures
-        .iter()
         .filter(|signature| {
-            actual.len() >= signature.parameters.len() - signature.default_count
-                && actual.len() <= signature.parameters.len()
+            arity_matches(signature, actual)
                 && signature
                     .parameters
                     .iter()
                     .zip(actual)
                     .all(|(parameter, actual)| {
-                        actual
-                            .as_ref()
-                            .is_none_or(|actual| parameter.ty.overlaps(actual))
+                        argument_cast(parameter, actual.as_ref(), allow_casts).is_some()
                     })
         })
+        .collect()
+}
+
+pub(super) fn accepts_argument(expected: &Type, actual: &Type) -> bool {
+    expected.accepts(actual) || coerce_type(expected, actual, CastContext::Argument).is_some()
+}
+
+pub(super) fn overlaps_argument(expected: &Type, actual: &Type) -> bool {
+    expected.overlaps(actual) || Cast::cheapest(expected, actual).is_some()
+}
+
+pub(super) fn ranked_candidates<'a>(
+    signatures: impl Iterator<Item = &'a Signature> + Clone,
+    actual: &[Option<Type>],
+) -> Vec<&'a Signature> {
+    let direct = candidates(signatures.clone(), actual, false);
+    // Several direct clauses can cover the whole domain of a single argument.
+    if let [Some(actual)] = actual
+        && Type::union(
+            direct
+                .iter()
+                .map(|signature| signature.parameters[0].ty.clone()),
+        )
+        .is_ok_and(|domain| domain.accepts(actual))
+    {
+        return direct;
+    }
+    let possible = signatures
+        .filter(|signature| arity_matches(signature, actual))
+        .filter_map(|signature| {
+            let mut minimum = (0, 0);
+            let mut maximum = Some((0, 0));
+            for (parameter, actual) in signature.parameters.iter().zip(actual) {
+                let Some(actual) = actual else {
+                    continue;
+                };
+                let expected = &parameter.ty;
+                if expected.accepts(actual) {
+                    continue;
+                }
+                if let Some(cast) = argument_cast(parameter, Some(actual), true)? {
+                    let (count, text) = cast.cost();
+                    minimum.0 += count;
+                    minimum.1 += text;
+                }
+                maximum = maximum.and_then(|(count, text)| {
+                    if parameter.kind == BindingKind::Sig {
+                        return None;
+                    }
+                    let (_, conversion) = coerce_type(expected, actual, CastContext::Argument)?;
+                    let (a, b) = conversion.filter(|cast| cast.guaranteed(actual))?.cost();
+                    Some((count + a, text + b))
+                });
+            }
+            Some((signature, minimum, maximum))
+        })
+        .collect::<Vec<_>>();
+    let best_guaranteed = possible
+        .iter()
+        .filter_map(|&(_, _, maximum)| maximum)
+        .min()
+        .unwrap_or((usize::MAX, usize::MAX));
+    possible
+        .into_iter()
+        .filter_map(|(signature, cost, _)| (cost <= best_guaranteed).then_some(signature))
         .collect()
 }
 

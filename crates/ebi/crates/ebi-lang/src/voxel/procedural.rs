@@ -10,23 +10,79 @@ use ebi_voxel::procedural::{
 };
 use std::sync::Arc;
 
-const BINARY_METHODS: [(&str, Binary); 8] = [
-    ("Density.add", Binary::Add),
-    ("Density.subtract", Binary::Subtract),
-    ("Density.multiply", Binary::Multiply),
-    ("Density.divide", Binary::Divide),
-    ("Density.min", Binary::Min),
-    ("Density.max", Binary::Max),
-    ("Density.pow", Binary::Power),
-    ("Density.mod", Binary::Modulo),
+const BINARY_METHODS: [(&str, &str, Binary); 8] = [
+    (
+        "Density.add",
+        "Add a scalar or field to this field pointwise.",
+        Binary::Add,
+    ),
+    (
+        "Density.subtract",
+        "Subtract a scalar or field pointwise.",
+        Binary::Subtract,
+    ),
+    (
+        "Density.multiply",
+        "Multiply by the supplied scalar or field pointwise.",
+        Binary::Multiply,
+    ),
+    (
+        "Density.divide",
+        "Divide the field by the supplied scalar or field pointwise.",
+        Binary::Divide,
+    ),
+    (
+        "Density.min",
+        "Take the pointwise minimum with a scalar or field.",
+        Binary::Min,
+    ),
+    (
+        "Density.max",
+        "Take the pointwise maximum with a scalar or field.",
+        Binary::Max,
+    ),
+    (
+        "Density.pow",
+        "Raise field values to the supplied power.",
+        Binary::Power,
+    ),
+    (
+        "Density.mod",
+        "Apply modulo to the field values.",
+        Binary::Modulo,
+    ),
 ];
-const UNARY_METHODS: [(&str, Unary); 6] = [
-    ("Density.abs", Unary::Abs),
-    ("Density.negate", Unary::Negate),
-    ("Density.floor", Unary::Floor),
-    ("Density.fract", Unary::Fract),
-    ("Density.sin", Unary::Sin),
-    ("Density.cos", Unary::Cos),
+const UNARY_METHODS: [(&str, &str, Unary); 6] = [
+    (
+        "Density.abs",
+        "Take the absolute value of the field at each point.",
+        Unary::Abs,
+    ),
+    (
+        "Density.negate",
+        "Reverse the sign of the field values.",
+        Unary::Negate,
+    ),
+    (
+        "Density.floor",
+        "Round each field value down.",
+        Unary::Floor,
+    ),
+    (
+        "Density.fract",
+        "Return the fractional part of each field value.",
+        Unary::Fract,
+    ),
+    (
+        "Density.sin",
+        "Apply sine to each sampled field value.",
+        Unary::Sin,
+    ),
+    (
+        "Density.cos",
+        "Apply cosine to each sampled field value.",
+        Unary::Cos,
+    ),
 ];
 
 fn number() -> Type {
@@ -45,21 +101,24 @@ fn literals(values: impl IntoIterator<Item = &'static str>) -> Type {
 }
 fn builtin(
     name: &'static str,
+    documentation: &'static str,
     parameters: Vec<crate::prelude::Parameter>,
     result: Type,
 ) -> Builtin {
-    let mut builtin = declaration(name, parameters, result);
+    let mut builtin = declaration(name, documentation, parameters, result);
     builtin.execute = Execution::Native(execute);
     builtin
 }
 pub(super) fn register(out: &mut Vec<Builtin>) {
     out.push(builtin(
         "Random",
+        "Construct a deterministic random source. Use its indexed methods for repeatable samples.",
         vec![parameter("seed", number(), false)],
         Type::Random,
     ));
     out.push(builtin(
         "Noise",
+        "Build a seeded procedural density field with configurable frequency and octaves.",
         vec![
             parameter("seed", number(), false),
             parameter("kind", literals(NoiseKind::ALL.map(NoiseKind::name)), false),
@@ -73,6 +132,7 @@ pub(super) fn register(out: &mut Vec<Builtin>) {
     ));
     out.push(builtin(
         "Density",
+        "Build a spatial scalar field from a constant or an axis with scale and offset.",
         vec![
             parameter("value", number(), false),
             parameter("axis", literals(["x", "y", "z"]), false),
@@ -83,6 +143,7 @@ pub(super) fn register(out: &mut Vec<Builtin>) {
     ));
     out.push(builtin(
         "Distance",
+        "Make a distance field from a center and selected axes.",
         vec![
             parameter("center", vector(), false),
             parameter("axes", literals(Axes::ALL.map(Axes::name)), false),
@@ -91,6 +152,7 @@ pub(super) fn register(out: &mut Vec<Builtin>) {
     ));
     out.push(builtin(
         "Instances",
+        "Repeat a voxel asset at the specified positions.",
         vec![
             parameter("asset", Type::VoxelGrid, true),
             parameter(
@@ -105,7 +167,20 @@ pub(super) fn register(out: &mut Vec<Builtin>) {
 }
 pub(super) fn methods() -> Vec<Builtin> {
     let mut out = Vec::new();
-    for name in ["Random.number", "Random.integer", "Random.chance"] {
+    for (name, documentation) in [
+        (
+            "Random.number",
+            "Sample a deterministic number in the requested range at an index.",
+        ),
+        (
+            "Random.integer",
+            "Sample a deterministic integer in the requested range at an index.",
+        ),
+        (
+            "Random.chance",
+            "Sample a Boolean outcome at an index using the supplied probability.",
+        ),
+    ] {
         let mut parameters = vec![
             parameter("random", Type::Random, true),
             parameter("index", number(), true),
@@ -120,6 +195,7 @@ pub(super) fn methods() -> Vec<Builtin> {
         }
         out.push(builtin(
             name,
+            documentation,
             parameters,
             if name == "Random.chance" {
                 Type::Bool
@@ -129,9 +205,10 @@ pub(super) fn methods() -> Vec<Builtin> {
         ));
     }
     let scalar = Type::union([number(), Type::Density]).expect("field operands");
-    for (name, _) in BINARY_METHODS {
+    for (name, documentation, _) in BINARY_METHODS {
         out.push(builtin(
             name,
+            documentation,
             vec![
                 parameter("field", Type::Density, true),
                 parameter("value", scalar.clone(), true),
@@ -139,16 +216,27 @@ pub(super) fn methods() -> Vec<Builtin> {
             Type::Density,
         ));
     }
-    for (name, _) in UNARY_METHODS {
+    for (name, documentation, _) in UNARY_METHODS {
         out.push(builtin(
             name,
+            documentation,
             vec![parameter("field", Type::Density, true)],
             Type::Density,
         ));
     }
-    for name in ["Density.clamp", "Density.smoothstep"] {
+    for (name, documentation) in [
+        (
+            "Density.clamp",
+            "Restrict the field values to a supplied interval.",
+        ),
+        (
+            "Density.smoothstep",
+            "Apply a smooth interpolation from zero to one across the supplied interval.",
+        ),
+    ] {
         out.push(builtin(
             name,
+            documentation,
             vec![
                 parameter("field", Type::Density, true),
                 parameter("min", number(), false),
@@ -159,6 +247,7 @@ pub(super) fn methods() -> Vec<Builtin> {
     }
     out.push(builtin(
         "Density.remap",
+        "Map values from one interval to another.",
         vec![
             parameter("field", Type::Density, true),
             parameter("from_min", number(), true),
@@ -170,6 +259,7 @@ pub(super) fn methods() -> Vec<Builtin> {
     ));
     out.push(builtin(
         "Density.translate",
+        "Sample the field at translated coordinates.",
         vec![
             parameter("field", Type::Density, true),
             parameter("offset", vector(), true),
@@ -178,6 +268,7 @@ pub(super) fn methods() -> Vec<Builtin> {
     ));
     out.push(builtin(
         "Density.scale",
+        "Scale the coordinates used to sample the field.",
         vec![
             parameter("field", Type::Density, true),
             parameter(
@@ -190,6 +281,7 @@ pub(super) fn methods() -> Vec<Builtin> {
     ));
     out.push(builtin(
         "Density.warp",
+        "Distort sample coordinates with seeded noise.",
         vec![
             parameter("field", Type::Density, true),
             parameter("seed", number(), false),
@@ -201,6 +293,7 @@ pub(super) fn methods() -> Vec<Builtin> {
     ));
     out.push(builtin(
         "Density.sample",
+        "Evaluate the field at a spatial position.",
         vec![
             parameter("field", Type::Density, true),
             parameter("position", vector(), true),
@@ -208,10 +301,19 @@ pub(super) fn methods() -> Vec<Builtin> {
         number(),
     ));
     let material = Type::union([Type::Color, Type::VoxelMaterial]).expect("field material");
-    for name in [
-        "VoxelGrid.heightmap",
-        "VoxelGrid.density",
-        "VoxelGrid.carve",
+    for (name, documentation) in [
+        (
+            "VoxelGrid.heightmap",
+            "Fill columns to heights sampled from a scalar field.",
+        ),
+        (
+            "VoxelGrid.density",
+            "Fill voxels where a density field meets a threshold, optionally within bounds.",
+        ),
+        (
+            "VoxelGrid.carve",
+            "Remove voxels selected by a density field and threshold.",
+        ),
     ] {
         let mut parameters = vec![
             parameter("grid", Type::VoxelGrid, true),
@@ -227,10 +329,11 @@ pub(super) fn methods() -> Vec<Builtin> {
                 parameter("max", coordinate_type(), false),
             ]);
         }
-        out.push(builtin(name, parameters, Type::VoxelGrid));
+        out.push(builtin(name, documentation, parameters, Type::VoxelGrid));
     }
     out.push(builtin(
         "VoxelGrid.surface",
+        "Apply material to exposed voxels or a surface layer, optionally masked.",
         vec![
             parameter("grid", Type::VoxelGrid, true),
             parameter("material", material.clone(), true),
@@ -241,6 +344,7 @@ pub(super) fn methods() -> Vec<Builtin> {
     ));
     out.push(builtin(
         "VoxelGrid.flood",
+        "Fill empty cells up to the requested level with a material.",
         vec![
             parameter("grid", Type::VoxelGrid, true),
             parameter("level", number(), true),
@@ -250,6 +354,7 @@ pub(super) fn methods() -> Vec<Builtin> {
     ));
     out.push(builtin(
         "VoxelGrid.scatter",
+        "Seed a distribution of material on the grid's surface.",
         vec![
             parameter("grid", Type::VoxelGrid, true),
             parameter("material", material, true),
@@ -261,6 +366,7 @@ pub(super) fn methods() -> Vec<Builtin> {
     ));
     out.push(builtin(
         "VoxelGrid.surface_points",
+        "Sample positions on the surface using spacing, seed, jitter, and slope constraints.",
         vec![
             parameter("grid", Type::VoxelGrid, true),
             parameter("step", number(), false),
@@ -274,6 +380,7 @@ pub(super) fn methods() -> Vec<Builtin> {
     ));
     out.push(builtin(
         "VoxelGrid.place_many",
+        "Place copies of an asset at multiple positions.",
         vec![
             parameter("grid", Type::VoxelGrid, true),
             parameter("child", Type::VoxelGrid, true),
@@ -556,12 +663,12 @@ fn execute(
                     .binary(Binary::Add, &Field::constant(c)?)?
             }
             _ => {
-                if let Some((_, operation)) =
-                    UNARY_METHODS.iter().find(|(method, _)| *method == name)
+                if let Some((_, _, operation)) =
+                    UNARY_METHODS.iter().find(|(method, _, _)| *method == name)
                 {
                     field.unary(*operation)?
-                } else if let Some((_, operation)) =
-                    BINARY_METHODS.iter().find(|(method, _)| *method == name)
+                } else if let Some((_, _, operation)) =
+                    BINARY_METHODS.iter().find(|(method, _, _)| *method == name)
                 {
                     field.binary(*operation, density(required(args, "value")?)?.as_ref())?
                 } else {

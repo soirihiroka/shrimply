@@ -9,22 +9,27 @@ pub(crate) fn list_math(builtin: &Builtin, actuals: &[Type]) -> Result<Type, Str
         .expect("registered numeric List function")
         .result_type(actuals)
 }
-pub(crate) fn len(_builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
-    if matches!(&actuals[0],Type::DataFrame{groups,..} if !groups.is_empty()) {
-        return Err("aggregate a grouped DataFrame before requesting its length".into());
-    }
-    if !matches!(
-        &actuals[0],
-        Type::Dict
+pub(crate) fn has_length(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::String
+            | Type::StringLiteral(_)
+            | Type::Dict
             | Type::Data
             | Type::List(_, _)
             | Type::Array(_)
             | Type::DataFrame { .. }
             | Type::Series(_)
-    ) {
-        return Err("len requires Dict, Data, List, Array, DataFrame, or Series".into());
+    )
+}
+pub(crate) fn len(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
+    if matches!(&actuals[0], Type::DataFrame { groups, .. } if !groups.is_empty()) {
+        return Err("aggregate a grouped DataFrame before requesting its length".into());
     }
-    Ok(Type::Numeric(Unit::Number))
+    if !has_length(&actuals[0]) {
+        return Err("len requires String, Dict, Data, List, Array, DataFrame, or Series".into());
+    }
+    Ok(builtin.result.clone())
 }
 pub(crate) fn get(_builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
     let inner = match &actuals[0] {

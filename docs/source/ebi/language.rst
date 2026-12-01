@@ -95,6 +95,26 @@ braces. Triple quotes (``"""..."""`` / ``'''...'''``) preserve multiline text.
 ``conversion="s"|"r"|"a"``, alignment/fill, sign, and precision; locale ``n``
 is rejected).
 
+Use ``text.len()`` or ``len(text)`` to count Unicode scalar values. Strings
+support ``trim()``, ``split(separator)``, and ``replace(from, to)``. Split keeps empty
+pieces and requires a nonempty separator. Use ``pad_start(width, fill?)``,
+``pad_end(width, fill?)``, or ``pad_center(width, fill?)`` for a minimum width
+measured in Unicode scalar values. Fill is one character and defaults to a
+space. Use ``"home" / "user"`` to join filesystem paths with the host's native
+path rules.
+
+Receiver methods for values
+---------------------------
+
+``value.len()`` and ``len(value)`` are equivalent for strings, lists, arrays,
+dictionaries, data objects and arrays, DataFrames, and series. Collection
+lookups also use receiver syntax, such as ``items.get(0)`` and ``data.keys()``.
+Use ``option.unwrap(default)`` to get a value or its fallback.
+
+List edits such as ``items.append(value)``, ``items.pop()``, and
+``items.replace_at(index, value)`` return the updated list. For example,
+``[1, 2].append(3).len()`` returns ``3``.
+
 Types, records, enums, and unions
 ---------------------------------
 
@@ -125,6 +145,11 @@ duration strings such as ``"1s500ms"`` and convert
 booleans to 0 or 1. ``bool(value)`` accepts numeric zero and nonzero values
 as false and true, and parses strings such as ``"false"`` and ``"true"``.
 Use ``str(value)`` to convert these values to text.
+
+Use ``Duration(value)`` to convert a number or fraction of seconds, or to
+parse unit-bearing text. For example, ``Duration("1s500ms")`` equals
+``1500ms`` exactly. Use ``try_int``, ``try_float``, ``try_bool``, or
+``try_duration`` to get an ``Option`` when input may fail to parse.
 
 Record types are structural and compose with ``&`` and ``-``:
 

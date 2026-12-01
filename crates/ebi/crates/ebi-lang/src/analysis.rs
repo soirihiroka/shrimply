@@ -27,7 +27,11 @@ pub(crate) fn constant(expr: &Expr, values: &BTreeMap<String, Value>) -> Option<
         ExprKind::Bool(v) => Some(Value::Bool(*v)),
         ExprKind::Name(name) => values
             .get(name)
-            .or_else(|| prelude::values().get(name.as_str()))
+            .or_else(|| {
+                prelude::values()
+                    .get(name.as_str())
+                    .map(|declaration| &declaration.value)
+            })
             .cloned(),
         ExprKind::Unary(op, value) => math::operations::unary(op, constant(value, values)?).ok(),
         ExprKind::Binary(op, a, b) => {

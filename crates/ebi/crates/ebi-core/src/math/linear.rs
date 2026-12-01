@@ -108,19 +108,43 @@ pub enum ListFunction {
     Transpose,
     Inverse,
 }
-pub const LIST_FUNCTIONS: &[(&str, ListFunction)] = &[
-    ("dot", ListFunction::Dot),
-    ("norm", ListFunction::Norm),
-    ("cross", ListFunction::Cross),
-    ("concat", ListFunction::Concat),
-    ("transpose", ListFunction::Transpose),
-    ("inverse", ListFunction::Inverse),
+pub const LIST_FUNCTIONS: &[(&str, ListFunction, &str)] = &[
+    (
+        "dot",
+        ListFunction::Dot,
+        "Calculate the dot product of compatible vectors.",
+    ),
+    (
+        "norm",
+        ListFunction::Norm,
+        "Calculate the Euclidean length of a numeric vector.",
+    ),
+    (
+        "cross",
+        ListFunction::Cross,
+        "Calculate the cross product of two three-dimensional vectors.",
+    ),
+    (
+        "concat",
+        ListFunction::Concat,
+        "Concatenate compatible numeric arrays.",
+    ),
+    (
+        "transpose",
+        ListFunction::Transpose,
+        "Swap the axes of a matrix.",
+    ),
+    (
+        "inverse",
+        ListFunction::Inverse,
+        "Invert a square numeric matrix.",
+    ),
 ];
 pub fn list_function(name: &str) -> Option<ListFunction> {
     LIST_FUNCTIONS
         .iter()
-        .find(|(registered, _)| *registered == name)
-        .map(|(_, function)| *function)
+        .find(|(registered, _, _)| *registered == name)
+        .map(|(_, function, _)| *function)
 }
 impl ListFunction {
     pub fn arity(self) -> usize {

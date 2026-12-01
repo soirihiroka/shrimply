@@ -13,6 +13,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
             .expect("scroll units");
         let mut method = Builtin {
             name: "Element.scroll_to",
+            documentation: "Animate a scroll container to a coordinate, line, or source range.",
             parameters: vec![
                 Parameter {
                     name: "view",

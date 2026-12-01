@@ -18,17 +18,57 @@ pub enum Op {
     Over,
     Distance,
 }
-const METHODS: [(Op, &str); 10] = [
-    (Op::Mix, "Color.mix"),
-    (Op::Alpha, "Color.with_alpha"),
-    (Op::Lightness, "Color.with_lightness"),
-    (Op::Chroma, "Color.with_chroma"),
-    (Op::Hue, "Color.with_hue"),
-    (Op::Rotate, "Color.rotate_hue"),
-    (Op::Luminance, "Color.luminance"),
-    (Op::Contrast, "Color.contrast"),
-    (Op::Over, "Color.over"),
-    (Op::Distance, "Color.distance"),
+const METHODS: [(Op, &str, &str); 10] = [
+    (
+        Op::Mix,
+        "Color.mix",
+        "Interpolate toward another color using an amount, color space, hue path, and gamut policy.",
+    ),
+    (
+        Op::Alpha,
+        "Color.with_alpha",
+        "Return the same color with the requested opacity.",
+    ),
+    (
+        Op::Lightness,
+        "Color.with_lightness",
+        "Set the perceptual lightness, applying the specified gamut policy.",
+    ),
+    (
+        Op::Chroma,
+        "Color.with_chroma",
+        "Set the OKLCH chroma, applying the specified gamut policy.",
+    ),
+    (
+        Op::Hue,
+        "Color.with_hue",
+        "Set the OKLCH hue, applying the specified gamut policy.",
+    ),
+    (
+        Op::Rotate,
+        "Color.rotate_hue",
+        "Rotate the color's hue by an angle.",
+    ),
+    (
+        Op::Luminance,
+        "Color.luminance",
+        "Calculate the color's relative luminance from linear RGB.",
+    ),
+    (
+        Op::Contrast,
+        "Color.contrast",
+        "Calculate the WCAG contrast ratio between two colors from their relative luminance.",
+    ),
+    (
+        Op::Over,
+        "Color.over",
+        "Alpha-composite this foreground color over a background.",
+    ),
+    (
+        Op::Distance,
+        "Color.distance",
+        "Calculate the perceptual distance between two colors in OKLab.",
+    ),
 ];
 pub(super) fn number() -> Type {
     Type::Numeric(Unit::Number)
@@ -49,21 +89,33 @@ impl Op {
         Space::ALL
             .into_iter()
             .flat_map(|space| [Self::Construct(space), Self::Convert(space)])
-            .chain(METHODS.map(|(operation, _)| operation))
+            .chain(METHODS.map(|(operation, _, _)| operation))
     }
     pub fn from_name(name: &str) -> Option<Self> {
         Self::all().find(|operation| operation.name() == name)
     }
     pub fn name(self) -> &'static str {
+        self.declaration().0
+    }
+    pub fn documentation(self) -> &'static str {
+        self.declaration().1
+    }
+    pub fn declaration(self) -> (&'static str, &'static str) {
         match self {
-            Self::Construct(space) => space.definition().constructor,
-            Self::Convert(space) => space.definition().method,
+            Self::Construct(space) => {
+                let definition = space.definition();
+                (definition.constructor, definition.constructor_docs)
+            }
+            Self::Convert(space) => {
+                let definition = space.definition();
+                (definition.method, definition.method_docs)
+            }
             _ => {
-                METHODS
+                let (_, name, documentation) = METHODS
                     .iter()
-                    .find(|(operation, _)| *operation == self)
-                    .expect("native color operation")
-                    .1
+                    .find(|(operation, _, _)| *operation == self)
+                    .expect("native color operation");
+                (name, documentation)
             }
         }
     }

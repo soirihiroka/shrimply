@@ -132,28 +132,6 @@ pub(crate) fn list_math(
     context.charge_work(work)?;
     function.evaluate(&values)
 }
-pub(crate) fn len(
-    _name: &str,
-    args: &imbl::OrdMap<String, Value>,
-    _context: Context<'_>,
-) -> Result<Value, String> {
-    let required = |name: &str| {
-        args.get(name)
-            .ok_or_else(|| format!("missing argument '{name}'"))
-    };
-    let size = match required("items")? {
-        Value::Dict(items) => items.len(),
-        Value::Data(items) if items.is_object() => items.as_object().expect("object").len(),
-        Value::Data(items) if items.is_array() => items.as_array().expect("array").len(),
-        Value::Data(_) => return Err("len requires object or array Data".into()),
-        value => value.list()?.len(),
-    };
-    Ok(Value::Number(Number {
-        value: Fraction::from(size as u64),
-        unit: Unit::Number,
-    }))
-}
-
 pub(crate) fn range(
     _name: &str,
     args: &imbl::OrdMap<String, Value>,
@@ -302,11 +280,14 @@ pub(crate) fn str(
 pub(crate) fn cast(
     name: &str,
     args: &imbl::OrdMap<String, Value>,
-    _context: Context<'_>,
+    mut context: Context<'_>,
 ) -> Result<Value, String> {
-    math::cast::Cast::named(name)
-        .expect("registered cast")
-        .evaluate(args.get("value").ok_or("cast requires a value")?)
+    let (cast, fallible) = math::cast::Cast::function(name).expect("registered cast");
+    let value = required(args, "value")?;
+    if let Value::String(text) = value {
+        context.charge_work(text.len())?;
+    }
+    cast.call(value, fallible)
         .map_err(|message| format!("{name}: {message}"))
 }
 

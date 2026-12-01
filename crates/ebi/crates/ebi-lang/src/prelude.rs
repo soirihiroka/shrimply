@@ -47,6 +47,8 @@ pub enum MarkupContent {
 #[derive(Clone, Debug)]
 pub struct Builtin {
     pub name: &'static str,
+    /// Markdown with the same optional doc tags as Ebi function comments.
+    pub documentation: &'static str,
     pub parameters: Vec<Parameter>,
     pub result: Type,
     /// Scene/assertion effects remain impure even when they consume zero timeline time.
@@ -59,12 +61,14 @@ pub struct Builtin {
 impl Builtin {
     pub(crate) fn pure(
         name: &'static str,
+        documentation: &'static str,
         parameters: Vec<Parameter>,
         result: Type,
         evaluate: Evaluator,
     ) -> Self {
         Self {
             name,
+            documentation,
             parameters,
             result,
             state_effect: false,
@@ -201,9 +205,10 @@ fn build_builtins() -> Vec<Builtin> {
     crate::templates::register(&mut out);
     crate::voxel::register(&mut out);
     crate::textures::register(&mut out);
-    let mut add = |name, parameters, result, state_effect, execute, check| {
+    let mut add = |name, documentation, parameters, result, state_effect, execute, check| {
         out.push(Builtin {
             name,
+            documentation,
             parameters,
             result,
             state_effect,
@@ -220,6 +225,7 @@ fn build_builtins() -> Vec<Builtin> {
         let (parameters, result) = operation.signature();
         add(
             operation.name(),
+            operation.documentation(),
             parameters
                 .into_iter()
                 .map(|(name, ty, required)| p(name, ty, required))
@@ -232,6 +238,7 @@ fn build_builtins() -> Vec<Builtin> {
     }
     add(
         "Fraction",
+        "Construct an exact rational number from an integer numerator and a nonzero integer denominator.",
         vec![
             p("numerator", num.clone(), false),
             p("denominator", num.clone(), false),
@@ -241,7 +248,7 @@ fn build_builtins() -> Vec<Builtin> {
         Execution::Native(native::fraction),
         native_types::fixed,
     );
-    for &(name, function) in ebi_core::math::linear::LIST_FUNCTIONS {
+    for &(name, function, documentation) in ebi_core::math::linear::LIST_FUNCTIONS {
         let argument = function.argument_type();
         let parameters = ["a", "b"]
             .into_iter()
@@ -253,6 +260,7 @@ fn build_builtins() -> Vec<Builtin> {
             .expect("registered numeric List signature");
         add(
             name,
+            documentation,
             parameters,
             result,
             false,
@@ -276,6 +284,7 @@ fn build_builtins() -> Vec<Builtin> {
     ]);
     add(
         "Box",
+        "A rectangular element and layout container. Use children to compose horizontal, vertical, or overlaid layouts.",
         params,
         Element,
         false,
@@ -296,6 +305,7 @@ fn build_builtins() -> Vec<Builtin> {
     ]);
     add(
         "Line",
+        "Draw a line segment with a configurable stroke.",
         params,
         Element,
         false,
@@ -316,6 +326,7 @@ fn build_builtins() -> Vec<Builtin> {
     ));
     add(
         "Polygon",
+        "Draw a closed shape from points with configurable fill and stroke.",
         params,
         Element,
         false,
@@ -325,9 +336,19 @@ fn build_builtins() -> Vec<Builtin> {
     let mut params = vec![p("text", String, true), p("font", Font, false)];
     params.extend(common());
     params.push(p("font_size", length.clone(), false));
-    for name in ["Text", "Label"] {
+    for (name, documentation) in [
+        (
+            "Text",
+            "Render styled text with font, wrapping, and layout options.",
+        ),
+        (
+            "Label",
+            "Render text as a label with a font and element layout options.",
+        ),
+    ] {
         add(
             name,
+            documentation,
             params.clone(),
             Element,
             false,
@@ -337,6 +358,7 @@ fn build_builtins() -> Vec<Builtin> {
     }
     add(
         "bg",
+        "Set the scene background color.",
         vec![p("color", Color, true)],
         Unit,
         true,
@@ -345,6 +367,7 @@ fn build_builtins() -> Vec<Builtin> {
     );
     add(
         "read",
+        "Read a supported structured data file relative to the Ebi source.",
         vec![p("path", String, true)],
         Unknown,
         false,
@@ -353,6 +376,7 @@ fn build_builtins() -> Vec<Builtin> {
     );
     add(
         "Data",
+        "Represent structured data that can be read, decoded, or used for typed conversion.",
         vec![p("value", Unknown, true)],
         Data,
         false,
@@ -361,6 +385,7 @@ fn build_builtins() -> Vec<Builtin> {
     );
     add(
         "decode",
+        "Decode structured data into the expected Ebi type.",
         vec![p("value", Unknown, true)],
         Unknown,
         false,
@@ -369,6 +394,7 @@ fn build_builtins() -> Vec<Builtin> {
     );
     add(
         "query",
+        "Run a SQL query against named in-memory DataFrames.",
         vec![
             p(
                 "sql",
@@ -384,6 +410,7 @@ fn build_builtins() -> Vec<Builtin> {
     );
     add(
         "keys",
+        "Return the string keys of a Dict or object Data. Also available as a receiver method.",
         vec![p("value", Unknown, true)],
         List(Box::new(String), ebi_core::ListLength::Unknown),
         false,
@@ -392,14 +419,16 @@ fn build_builtins() -> Vec<Builtin> {
     );
     add(
         "len",
+        ebi_core::code::values::Native::Len.documentation(),
         vec![p("items", Unknown, true)],
         num.clone(),
         false,
-        Execution::Access(native::len),
+        Execution::Access(native::configuration),
         native_types::len,
     );
     add(
         "range",
+        "Generate ascending or descending integer values with an exclusive end and optional start and step.",
         vec![
             p("end", num.clone(), true),
             p("start", num.clone(), false),
@@ -412,6 +441,7 @@ fn build_builtins() -> Vec<Builtin> {
     );
     add(
         "get",
+        "Look up a list or array item by its zero-based index, or a Dict or Data item by its key or index. Returns an Option. Also available as a receiver method.",
         vec![
             p("items", Unknown, true),
             p("index", Type::Union(vec![String, num.clone()]), true),
@@ -423,6 +453,7 @@ fn build_builtins() -> Vec<Builtin> {
     );
     add(
         "Some",
+        "Wrap a value in a present Option.",
         vec![p("value", Unknown, true)],
         Unknown,
         false,
@@ -431,6 +462,7 @@ fn build_builtins() -> Vec<Builtin> {
     );
     add(
         "unwrap",
+        "Extract a present Option value, or use the supplied fallback for an absent Option. Also available as a receiver method.",
         vec![p("option", Unknown, true), p("default", Unknown, true)],
         Unknown,
         false,
@@ -439,6 +471,7 @@ fn build_builtins() -> Vec<Builtin> {
     );
     add(
         "str",
+        "Format a value into text, optionally using an Ebi format specifier. Durations retain units, for example `1s500ms`.",
         vec![
             p("value", Unknown, true),
             p("format", String, false),
@@ -449,18 +482,26 @@ fn build_builtins() -> Vec<Builtin> {
         Execution::Native(native::str),
         native_types::fixed,
     );
-    for cast in ebi_core::math::cast::Cast::EXPLICIT {
-        add(
-            cast.name(),
-            vec![p("value", cast.input_type(), true)],
-            cast.result_type(),
-            false,
-            Execution::Native(native::cast),
-            native_types::fixed,
-        );
+    for (cast, name, fallible, documentation, fallible_docs) in ebi_core::math::cast::Cast::EXPLICIT
+    {
+        for (name, documentation, fallible) in [
+            (name, documentation, false),
+            (fallible, fallible_docs, true),
+        ] {
+            add(
+                name,
+                documentation,
+                vec![p("value", cast.input_type(), true)],
+                cast.function_result(fallible),
+                false,
+                Execution::Native(native::cast),
+                native_types::fixed,
+            );
+        }
     }
     add(
         "assert",
+        "Validate a Boolean condition or scene predicate and report the supplied message when it fails.",
         vec![
             p("condition", Unknown, true),
             p("message", String, false),
@@ -473,6 +514,7 @@ fn build_builtins() -> Vec<Builtin> {
     );
     add(
         "check",
+        "Report a nonfatal diagnostic when a Boolean condition or scene predicate fails.",
         vec![
             p("condition", Unknown, true),
             p("message", String, false),
@@ -483,11 +525,43 @@ fn build_builtins() -> Vec<Builtin> {
         Execution::Assertion { required: false },
         native_types::assertion,
     );
-    for name in [
-        "above", "below", "left_of", "right_of", "overlaps", "disjoint", "contains", "touches",
+    for (name, documentation) in [
+        (
+            "above",
+            "Build a layout predicate requiring one element to lie above another with the optional gap.",
+        ),
+        (
+            "below",
+            "Build a layout predicate requiring one element to lie below another with the optional gap.",
+        ),
+        (
+            "left_of",
+            "Build a layout predicate requiring one element to lie left of another with the optional gap.",
+        ),
+        (
+            "right_of",
+            "Build a layout predicate requiring one element to lie right of another with the optional gap.",
+        ),
+        (
+            "overlaps",
+            "Build a layout predicate requiring two elements' bounds to intersect.",
+        ),
+        (
+            "disjoint",
+            "Build a layout predicate requiring two elements to remain separated.",
+        ),
+        (
+            "contains",
+            "Build a layout predicate requiring the first element to enclose the second with the optional inset.",
+        ),
+        (
+            "touches",
+            "Build a layout predicate requiring two bounds to touch within the specified tolerance.",
+        ),
     ] {
         add(
             name,
+            documentation,
             vec![
                 p("a", Element, true),
                 p("b", Element, true),
@@ -501,6 +575,7 @@ fn build_builtins() -> Vec<Builtin> {
     }
     add(
         "always",
+        "Require the scene predicate to hold over the animation interval.",
         vec![p("condition", Type::Predicate, true)],
         Type::Predicate,
         false,
@@ -509,6 +584,7 @@ fn build_builtins() -> Vec<Builtin> {
     );
     add(
         "inside_canvas",
+        "Build a predicate requiring an element to fit within the scene canvas.",
         vec![p("element", Element, true)],
         Type::Predicate,
         false,
@@ -522,6 +598,7 @@ fn build_builtins() -> Vec<Builtin> {
     let rate_type = Type::Numeric(Dimension::Rate);
     add(
         "frame_index",
+        "Convert elapsed time at the given frame rate into a zero-based frame index.",
         vec![
             p("time", Type::Numeric(Dimension::Duration), true),
             p("fps", rate_type.clone(), true),
@@ -531,10 +608,15 @@ fn build_builtins() -> Vec<Builtin> {
         Execution::Native(native::timecode),
         native_types::fixed,
     );
-    for (name, result) in [
-        ("timecode", Type::String),
+    for (name, documentation, result) in [
+        (
+            "timecode",
+            "Format a frame index as timecode at the given frame rate, with optional drop-frame numbering.",
+            Type::String,
+        ),
         (
             "timecode_parts",
+            "Return the hours, minutes, seconds, and frame fields of a timecode.",
             Type::Record(
                 native::TIMECODE_FIELDS
                     .into_iter()
@@ -545,6 +627,7 @@ fn build_builtins() -> Vec<Builtin> {
     ] {
         add(
             name,
+            documentation,
             vec![
                 p("frame", num.clone(), true),
                 p("fps", rate_type.clone(), true),
@@ -558,6 +641,7 @@ fn build_builtins() -> Vec<Builtin> {
     }
     add(
         "lerp",
+        "Interpolate from a to b at the requested progress.",
         vec![
             p("a", Unknown, true),
             p("b", Unknown, true),
@@ -572,6 +656,7 @@ fn build_builtins() -> Vec<Builtin> {
         let argument = function.argument_type();
         add(
             function.name,
+            function.documentation,
             function
                 .parameters
                 .iter()
@@ -605,6 +690,28 @@ pub(crate) fn finalize(builtin: &mut Builtin) {
     builtin.parameters.reverse();
 }
 
+fn string_methods() -> &'static [Builtin] {
+    static METHODS: std::sync::OnceLock<Vec<Builtin>> = std::sync::OnceLock::new();
+    METHODS.get_or_init(|| {
+        ebi_core::math::string::Op::ALL
+            .into_iter()
+            .map(|operation| {
+                let (parameters, result) = operation.signature();
+                Builtin::pure(
+                    operation.name(),
+                    operation.documentation(),
+                    parameters
+                        .into_iter()
+                        .map(|(name, ty, required)| Parameter { name, ty, required })
+                        .collect(),
+                    result,
+                    native::configuration,
+                )
+            })
+            .collect()
+    })
+}
+
 /// All native declarations, including receiver methods, from their owning registries.
 pub fn all_builtins() -> impl Iterator<Item = &'static Builtin> {
     builtins()
@@ -621,6 +728,7 @@ pub fn all_builtins() -> impl Iterator<Item = &'static Builtin> {
         .chain(crate::voxel::methods().iter())
         .chain(crate::colors::methods().iter())
         .chain(crate::textures::methods().iter())
+        .chain(string_methods())
         .chain(
             crate::list_functions::definitions()
                 .iter()
@@ -641,6 +749,23 @@ pub fn builtin(name: &str) -> Option<&'static Builtin> {
         .copied()
 }
 
+// These methods use the same registry entries as the free functions. Method
+// dispatch supplies the receiver as their first positional argument.
+fn value_methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
+    let accessors: &[&str] = match receiver {
+        Type::List(..) | Type::Array(_) => &["get"],
+        Type::Dict | Type::Data => &["get", "keys"],
+        Type::Option(_) => &["unwrap"],
+        _ => &[],
+    };
+    native_types::has_length(receiver)
+        .then_some("len")
+        .into_iter()
+        .chain(accessors.iter().copied())
+        .chain(crate::lists::edit_names().filter(move |_| matches!(receiver, Type::List(..))))
+        .map(|name| builtin(name).expect("registered value method"))
+}
+
 pub fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
     crate::animation_plan::methods_for(receiver)
         .chain(crate::animations::methods_for(receiver))
@@ -651,6 +776,12 @@ pub fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
         .chain(crate::voxel::methods_for(receiver))
         .chain(crate::colors::methods_for(receiver))
         .chain(crate::textures::methods_for(receiver))
+        .chain(value_methods_for(receiver))
+        .chain(
+            string_methods()
+                .iter()
+                .filter(move |_| Type::String.accepts(receiver)),
+        )
 }
 
 #[derive(Clone)]
@@ -673,103 +804,164 @@ impl TypeDefinition {
         }
     }
 }
-pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDefinition> {
-    static TYPES: std::sync::OnceLock<std::collections::BTreeMap<&'static str, TypeDefinition>> =
+pub struct Declaration<T> {
+    pub value: T,
+    pub documentation: &'static str,
+}
+
+impl<T> Declaration<T> {
+    const fn new(value: T, documentation: &'static str) -> Self {
+        Self {
+            value,
+            documentation,
+        }
+    }
+}
+
+pub struct TypeDeclaration {
+    pub definition: TypeDefinition,
+    pub documentation: &'static str,
+    pub variants: &'static [(&'static str, &'static str)],
+}
+
+impl TypeDeclaration {
+    fn new(definition: TypeDefinition, documentation: &'static str) -> Self {
+        Self {
+            definition,
+            documentation,
+            variants: &[],
+        }
+    }
+
+    fn enumeration<E: NativeEnum>() -> Self {
+        Self {
+            definition: TypeDefinition::Plain(E::ty()),
+            documentation: E::DOCUMENTATION,
+            variants: E::VARIANT_DOCUMENTATION,
+        }
+    }
+}
+
+pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclaration> {
+    static TYPES: std::sync::OnceLock<std::collections::BTreeMap<&'static str, TypeDeclaration>> =
         std::sync::OnceLock::new();
     TYPES.get_or_init(|| {
         use TypeDefinition::*;
         let mut out = std::collections::BTreeMap::new();
-        for (name, ty) in [
-            ("Number", Type::Numeric(Dimension::Number)),
-            ("Int", ebi_core::math::cast::Cast::Int.result_type()),
-            ("Length", Type::Numeric(Dimension::Length)),
-            ("Duration", Type::Numeric(Dimension::Duration)),
-            ("Angle", Type::Numeric(Dimension::Angle)),
-            ("Rate", Type::Numeric(Dimension::Rate)),
-            ("Percent", Type::Numeric(Dimension::Percent)),
-            ("Bool", Type::Bool),
-            ("String", Type::String),
-            ("Template", Type::Template),
-            ("Sql", Type::Sql),
-            ("SqlIdent", Type::SqlIdent),
-            ("Color", Type::Color),
-            ("Align", ebi_core::Align::ty()),
-            ("Justify", ebi_core::Justify::ty()),
-            ("Fraction", Type::Fraction),
-            ("VoxelGrid", Type::VoxelGrid),
-            ("VoxelMaterial", Type::VoxelMaterial),
-            ("Texture", Type::Texture),
-            ("VoxelLayout", Type::VoxelLayout),
-            ("Density", Type::Density),
-            ("Random", Type::Random),
-            ("Element", Type::Element),
-            ("Font", Type::Font),
-            ("Data", Type::Data),
-            ("Dict", Type::Dict),
-            ("Unit", Type::Unit),
-            ("Animation", Type::Animation),
-            ("Forever", Type::Forever),
-            ("Predicate", Type::Predicate),
+        for (name, definition, documentation) in [
+            ("Number", Plain(Type::Numeric(Dimension::Number)), "A unitless numeric value. In a Duration parameter its magnitude represents seconds."),
+            ("Int", Plain(ebi_core::math::cast::Cast::Int.result_type()), "A unitless number constrained to integer values."),
+            ("Length", Plain(Type::Numeric(Dimension::Length)), "A spatial measurement, for example `24pt` or `32px`."),
+            ("Angle", Plain(Type::Numeric(Dimension::Angle)), "An angle written with units, for example `90deg`."),
+            ("Rate", Plain(Type::Numeric(Dimension::Rate)), "A frequency, for example a frame rate written in frames per second."),
+            ("Percent", Plain(Type::Numeric(Dimension::Percent)), "A percentage written with a percent sign, such as `50%`."),
+            ("Bool", Plain(Type::Bool), "A logical value, either `true` or `false`."),
+            ("String", Plain(Type::String), "UTF-8 text. Use `/` between strings to join native filesystem path components."),
+            ("Template", Plain(Type::Template), "Interpolated text with structured values and format specifications."),
+            ("VoxelLayout", Plain(Type::VoxelLayout), "A 3D arrangement of voxel assets and nested layouts."),
+            ("Element", Plain(Type::Element), "A visual node placed in the scene and optionally animated."),
+            ("Dict", Plain(Type::Dict), "A dictionary of structured data indexed by string keys."),
+            ("Unit", Plain(Type::Unit), "The type of an operation that yields no value."),
+            ("Forever", Plain(Type::Forever), "The type of `forever`, used for unbounded repetition."),
+            ("Predicate", Plain(Type::Predicate), "A scene relationship that can be verified during animation preparation."),
+            ("List", List, "A persistent ordered collection. Use `List<T, N>` to require exactly N items."),
+            ("Series", Container(Type::Series), "A typed column of table data."),
+            ("Array", Container(Type::Array), "A typed array whose length is determined at runtime."),
+            ("Option", Container(Type::Option), "A value that can be present as `Some(value)` or absent."),
+            ("Numeric", Bound(ebi_core::TypeBound::Numeric), "A generic constraint for numbers, optionally with a unit."),
+            ("Readable", Bound(ebi_core::TypeBound::Readable), "A generic constraint for types that can be decoded from structured data."),
+            ("Reflectable", Bound(ebi_core::TypeBound::Reflectable), "A generic constraint for types usable as reflected editor inputs."),
         ] {
-            out.insert(name, Plain(ty));
+            out.insert(name, TypeDeclaration::new(definition, documentation));
         }
-        for builtin in builtins().iter().filter(|b| b.result == Type::Element) {
-            out.insert(builtin.name, Plain(Type::Element));
+        out.insert("Align", TypeDeclaration::enumeration::<ebi_core::Align>());
+        out.insert("Justify", TypeDeclaration::enumeration::<ebi_core::Justify>());
+        for (name, definition) in [
+            ("Duration", Plain(Type::Numeric(Dimension::Duration))),
+            ("Sql", Plain(Type::Sql)),
+            ("SqlIdent", Plain(Type::SqlIdent)),
+            ("Color", Plain(Type::Color)),
+            ("Fraction", Plain(Type::Fraction)),
+            ("VoxelGrid", Plain(Type::VoxelGrid)),
+            ("VoxelMaterial", Plain(Type::VoxelMaterial)),
+            ("Texture", Plain(Type::Texture)),
+            ("Density", Plain(Type::Density)),
+            ("Random", Plain(Type::Random)),
+            ("Font", Plain(Type::Font)),
+            ("Data", Plain(Type::Data)),
+            ("Animation", Plain(Type::Animation)),
+            ("DataFrame", Container(|row| Type::DataFrame { row, groups: Vec::new() })),
+            ("Curve", Container(Type::Curve)),
+        ] {
+            let documentation = builtin(name).expect("declared native constructor").documentation;
+            out.insert(name, TypeDeclaration::new(definition, documentation));
         }
-        // Record-valued constructors also provide usable structural type names.
-        // Keep these aliases derived from the constructor registry.
         for builtin in builtins().iter().filter(|builtin| {
-            builtin.name.starts_with(char::is_uppercase)
-                && matches!(builtin.result, Type::Record(_))
+            builtin.result == Type::Element
+                || builtin.name.starts_with(char::is_uppercase) && matches!(builtin.result, Type::Record(_))
         }) {
-            out.insert(builtin.name, Plain(builtin.result.clone()));
-        }
-        out.insert("List", List);
-        out.insert(
-            "DataFrame",
-            Container(|row| Type::DataFrame {
-                row,
-                groups: Vec::new(),
-            }),
-        );
-        out.insert("Series", Container(Type::Series));
-        out.insert("Curve", Container(Type::Curve));
-        out.insert("Array", Container(Type::Array));
-        out.insert("Option", Container(Type::Option));
-        for (name, bound) in [
-            ("Numeric", ebi_core::TypeBound::Numeric),
-            ("Readable", ebi_core::TypeBound::Readable),
-            ("Reflectable", ebi_core::TypeBound::Reflectable),
-        ] {
-            out.insert(name, Bound(bound));
+            out.insert(builtin.name, TypeDeclaration::new(Plain(builtin.result.clone()), builtin.documentation));
         }
         out
     })
 }
-pub fn values() -> &'static std::collections::BTreeMap<&'static str, ebi_core::Value> {
-    static VALUES: std::sync::OnceLock<std::collections::BTreeMap<&'static str, ebi_core::Value>> =
-        std::sync::OnceLock::new();
+
+pub fn values() -> &'static std::collections::BTreeMap<&'static str, Declaration<ebi_core::Value>> {
+    static VALUES: std::sync::OnceLock<
+        std::collections::BTreeMap<&'static str, Declaration<ebi_core::Value>>,
+    > = std::sync::OnceLock::new();
     VALUES.get_or_init(|| {
         let mut out = std::collections::BTreeMap::new();
-        out.insert("forever", ebi_core::Value::Forever);
-        for (name, definition) in types() {
-            if let TypeDefinition::Plain(ty @ Type::Enum { .. }) = definition {
-                out.insert(*name, ebi_core::enum_namespace(ty));
+        out.insert(
+            "forever",
+            Declaration::new(
+                ebi_core::Value::Forever,
+                "Repeat an animation without a fixed final cycle.",
+            ),
+        );
+        for (name, declaration) in types() {
+            if let TypeDefinition::Plain(ty @ Type::Enum { .. }) = &declaration.definition {
+                out.insert(
+                    *name,
+                    Declaration::new(ebi_core::enum_namespace(ty), declaration.documentation),
+                );
             }
         }
-        for (name, value) in ebi_core::math::functions::CONSTANTS {
-            out.insert(
-                *name,
-                ebi_core::Value::Number(ebi_core::Number {
-                    value: ebi_core::math::from_f64(*value)
-                        .expect("native math constant must be representable"),
-                    unit: Dimension::Number,
-                }),
-            );
+        for &(name, value, documentation) in ebi_core::math::functions::CONSTANTS {
+            let value = ebi_core::Value::Number(ebi_core::Number {
+                value: ebi_core::math::from_f64(value)
+                    .expect("native math constant must be representable"),
+                unit: Dimension::Number,
+            });
+            out.insert(name, Declaration::new(value, documentation));
         }
         out
     })
 }
+
+/// Documentation for a native declaration, including enum variants.
+pub fn documentation(name: &str) -> Option<&'static str> {
+    if let Some(builtin) = builtin(name) {
+        return Some(builtin.documentation);
+    }
+    if let Some((parent, variant)) = name.split_once('.') {
+        return types()
+            .get(parent)?
+            .variants
+            .iter()
+            .find(|(name, _)| *name == variant)
+            .map(|(_, documentation)| *documentation);
+    }
+    types()
+        .get(name)
+        .map(|declaration| declaration.documentation)
+        .or_else(|| {
+            values()
+                .get(name)
+                .map(|declaration| declaration.documentation)
+        })
+}
+
 pub fn protected(name: &str) -> bool {
     types().contains_key(name)
         || builtin(name).is_some()

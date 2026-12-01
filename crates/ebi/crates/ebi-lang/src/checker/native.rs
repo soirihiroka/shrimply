@@ -281,7 +281,7 @@ impl Checker<'_> {
                     _ => &parameter.ty,
                 };
                 let ty = self.expression(value, env, Some(expected), variables)?;
-                let cast = ebi_core::math::cast::Cast::named(name);
+                let cast = ebi_core::math::cast::Cast::function(name).map(|(cast, _)| cast);
                 let ty = if cast.is_none() {
                     self.coerce_argument(expected, ty, value.span)?
                 } else {

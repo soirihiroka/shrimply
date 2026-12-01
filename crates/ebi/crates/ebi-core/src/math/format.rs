@@ -480,17 +480,36 @@ fn grouped(body: &str, separator: char, group: usize, integer: bool) -> String {
     out
 }
 
+pub(crate) fn pad_text(
+    body: &str,
+    width: usize,
+    fill: char,
+    align: char,
+    reserve: impl FnOnce(usize) -> Result<(), String>,
+) -> Result<String, String> {
+    if width > MAX_WIDTH {
+        return Err(format!("padding width exceeds {MAX_WIDTH}"));
+    }
+    let padding = width.saturating_sub(body.chars().count());
+    reserve(body.len().saturating_add(padding * fill.len_utf8()))?;
+    Ok(pad_body(body, 0, padding, fill, align))
+}
+
 fn pad(body: &str, head: usize, spec: &Spec, numeric: bool) -> String {
     let padding = spec.width.saturating_sub(body.chars().count());
-    if padding == 0 {
-        return body.into();
-    }
     let fill = spec.fill.unwrap_or(if spec.zero { '0' } else { ' ' });
     let align = spec.align.unwrap_or(if numeric {
         if spec.zero { '=' } else { '>' }
     } else {
         '<'
     });
+    pad_body(body, head, padding, fill, align)
+}
+
+fn pad_body(body: &str, head: usize, padding: usize, fill: char, align: char) -> String {
+    if padding == 0 {
+        return body.into();
+    }
     let repeat = |count| std::iter::repeat_n(fill, count).collect::<String>();
     match align {
         '<' => format!("{body}{}", repeat(padding)),

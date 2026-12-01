@@ -66,30 +66,84 @@ impl Op {
         Self::Draw,
     ];
     pub const fn name(self) -> &'static str {
+        self.declaration().0
+    }
+    pub const fn documentation(self) -> &'static str {
+        self.declaration().1
+    }
+    pub const fn declaration(self) -> (&'static str, &'static str) {
         match self {
-            Self::Texture => "Texture",
-            Self::Size => "Texture.size",
-            Self::Pixel => "Texture.pixel",
-            Self::Crop => "Texture.crop",
-            Self::Resize => "Texture.resize",
-            Self::Flip => "Texture.flip",
-            Self::Rotate => "Texture.rotate",
-            Self::Pad => "Texture.pad",
-            Self::Tile => "Texture.tile",
-            Self::Blur => "Texture.blur",
-            Self::Sharpen => "Texture.sharpen",
-            Self::Grayscale => "Texture.grayscale",
-            Self::Invert => "Texture.invert",
-            Self::Brightness => "Texture.brightness",
-            Self::Contrast => "Texture.contrast",
-            Self::Saturation => "Texture.saturation",
-            Self::Hue => "Texture.hue",
-            Self::Blend => "Texture.blend",
-            Self::Composite => "Texture.composite",
-            Self::Mask => "Texture.mask",
-            Self::WithAlpha => "Texture.with_alpha",
-            Self::Cutout => "Texture.cutout",
-            Self::Draw => "Texture.draw",
+            Self::Texture => (
+                "Texture",
+                "Build a texture from pixels, a solid fill, or a sampled field and color ramp.",
+            ),
+            Self::Size => ("Texture.size", "Return the texture dimensions in pixels."),
+            Self::Pixel => ("Texture.pixel", "Read the color at a pixel coordinate."),
+            Self::Crop => (
+                "Texture.crop",
+                "Copy a rectangular region of the texture into a new texture.",
+            ),
+            Self::Resize => (
+                "Texture.resize",
+                "Resample the texture to the requested pixel dimensions using a filter.",
+            ),
+            Self::Flip => (
+                "Texture.flip",
+                "Mirror the texture along the requested axes.",
+            ),
+            Self::Rotate => (
+                "Texture.rotate",
+                "Rotate the texture with optional expansion, sampling filter, and edge fill.",
+            ),
+            Self::Pad => (
+                "Texture.pad",
+                "Place the texture on a canvas of a new size with a background fill.",
+            ),
+            Self::Tile => (
+                "Texture.tile",
+                "Repeat the texture to cover the requested size.",
+            ),
+            Self::Blur => ("Texture.blur", "Blur the image using the supplied radius."),
+            Self::Sharpen => (
+                "Texture.sharpen",
+                "Sharpen details with a radius, amount, and threshold.",
+            ),
+            Self::Grayscale => (
+                "Texture.grayscale",
+                "Convert the color channels to grayscale.",
+            ),
+            Self::Invert => ("Texture.invert", "Invert the texture's colors."),
+            Self::Brightness => ("Texture.brightness", "Adjust brightness by a factor."),
+            Self::Contrast => ("Texture.contrast", "Adjust pixel contrast by a factor."),
+            Self::Saturation => ("Texture.saturation", "Scale pixel color saturation."),
+            Self::Hue => (
+                "Texture.hue",
+                "Rotate the hues of texture pixels by an angle.",
+            ),
+            Self::Blend => (
+                "Texture.blend",
+                "Interpolate the texture with another texture in the selected color space.",
+            ),
+            Self::Composite => (
+                "Texture.composite",
+                "Composite an overlay at a position using a blend mode and opacity.",
+            ),
+            Self::Mask => (
+                "Texture.mask",
+                "Mask the texture using a channel from another texture.",
+            ),
+            Self::WithAlpha => (
+                "Texture.with_alpha",
+                "Set the texture's alpha using a constant or a channel from another texture.",
+            ),
+            Self::Cutout => (
+                "Texture.cutout",
+                "Turn alpha into a hard mask using a threshold.",
+            ),
+            Self::Draw => (
+                "Texture.draw",
+                "Render scene element content over the texture.",
+            ),
         }
     }
     pub fn from_name(name: &str) -> Option<Self> {

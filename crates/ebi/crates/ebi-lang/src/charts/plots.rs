@@ -15,23 +15,63 @@ enum Kind {
     Ecdf,
     Legend,
 }
-const PLOTS: &[(&str, Kind)] = &[
-    ("Polyline", Kind::Polyline),
-    ("DataRange", Kind::Range),
-    ("LinePlot", Kind::Line),
-    ("AreaPlot", Kind::Area),
-    ("BandPlot", Kind::Band),
-    ("Histogram", Kind::Histogram),
-    ("DensityPlot", Kind::Density),
-    ("NormalCurve", Kind::Normal),
-    ("ECDFPlot", Kind::Ecdf),
-    ("Legend", Kind::Legend),
+const PLOTS: &[(&str, &str, Kind)] = &[
+    (
+        "Polyline",
+        "Draw an open path connecting a series of points.",
+        Kind::Polyline,
+    ),
+    (
+        "DataRange",
+        "Calculate a plotting domain covering the values, optionally padding it and including zero.",
+        Kind::Range,
+    ),
+    (
+        "LinePlot",
+        "Draw connected data points using quantitative scales.",
+        Kind::Line,
+    ),
+    (
+        "AreaPlot",
+        "Draw a filled area between a data series and a baseline.",
+        Kind::Area,
+    ),
+    (
+        "BandPlot",
+        "Draw the filled region between lower and upper series.",
+        Kind::Band,
+    ),
+    (
+        "Histogram",
+        "Group observations into numerical bins and draw their frequencies or densities.",
+        Kind::Histogram,
+    ),
+    (
+        "DensityPlot",
+        "Draw a kernel density estimate of the supplied observations.",
+        Kind::Density,
+    ),
+    (
+        "NormalCurve",
+        "Draw a normal distribution from its mean and spread.",
+        Kind::Normal,
+    ),
+    (
+        "ECDFPlot",
+        "Draw the empirical cumulative distribution of the supplied values.",
+        Kind::Ecdf,
+    ),
+    (
+        "Legend",
+        "Draw labeled swatches for plotted series.",
+        Kind::Legend,
+    ),
 ];
 
 pub(super) fn expensive(name: &str) -> Option<&'static str> {
     let kind = PLOTS
         .iter()
-        .find_map(|(candidate, kind)| (*candidate == name).then_some(*kind))?;
+        .find_map(|(candidate, _, kind)| (*candidate == name).then_some(*kind))?;
     Some(match kind {
         Kind::Density => "Gaussian kernel density estimation",
         Kind::Histogram | Kind::Ecdf | Kind::Range => "statistical data processing",
@@ -49,7 +89,7 @@ pub(super) fn builtins(common: &[Parameter]) -> Vec<Builtin> {
     let p = |name, ty, required| Parameter { name, ty, required };
     PLOTS
         .iter()
-        .map(|&(name, kind)| {
+        .map(|&(name, documentation, kind)| {
             let mut parameters = if matches!(kind, Kind::Range) {
                 Vec::new()
             } else {
@@ -153,6 +193,7 @@ pub(super) fn builtins(common: &[Parameter]) -> Vec<Builtin> {
             }
             Builtin {
                 name,
+                documentation,
                 parameters,
                 result: if matches!(kind, Kind::Range) {
                     Type::List(
@@ -376,7 +417,7 @@ fn evaluate(
 ) -> Result<Value, String> {
     let kind = PLOTS
         .iter()
-        .find_map(|(candidate, kind)| (*candidate == name).then_some(*kind))
+        .find_map(|(candidate, _, kind)| (*candidate == name).then_some(*kind))
         .ok_or("unknown plot constructor")?;
     let max_work = usize::try_from(context.remaining_work).unwrap_or(usize::MAX);
     context.charge_work(work_units(kind, args)?)?;

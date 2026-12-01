@@ -2,6 +2,7 @@
 use crate::{features, text::Document};
 use ebi_lang::{
     core::{Span, Type},
+    documentation::Documentation,
     prelude,
 };
 use serde_json::{Value, json};
@@ -24,7 +25,7 @@ fn reference() -> &'static Reference {
         }
         for (name, definition) in prelude::types() {
             use prelude::TypeDefinition;
-            let description = match definition {
+            let description = match &definition.definition {
                 TypeDefinition::Plain(Type::Record(fields)) => format!("type {name} = {}", Type::Record(fields.clone())),
                 TypeDefinition::Plain(Type::Enum { variants, .. }) => {
                     for (variant, fields) in variants {
@@ -42,8 +43,8 @@ fn reference() -> &'static Reference {
             sections.entry((*name).into()).or_default().push(description);
         }
         for (name, value) in prelude::values() {
-            if !matches!(value.ty(), Type::Record(_)) {
-                sections.entry((*name).into()).or_default().push(format!("```ebi\nlet {name}: {}\n```", value.ty()));
+            if !matches!(value.value.ty(), Type::Record(_)) {
+                sections.entry((*name).into()).or_default().push(format!("```ebi\nlet {name}: {}\n```", value.value.ty()));
             }
         }
         let mut text = String::from("# Ebi standard library\n\nRead-only native declarations generated from the running compiler. Native implementations live in Rust; this reference is not an executable Ebi module.\n\n");
@@ -52,9 +53,13 @@ fn reference() -> &'static Reference {
             text.push_str("## ");
             let start = text.len();
             text.push_str(&name);
-            definitions.insert(name, Span { start, end: text.len(), ..Default::default() });
+            definitions.insert(name.clone(), Span { start, end: text.len(), ..Default::default() });
             text.push_str("\n\n");
             text.push_str(&descriptions.join("\n\n"));
+            if let Some(documentation) = prelude::documentation(&name).and_then(|docs| Documentation::parse(docs).markdown(true)) {
+                text.push_str("\n\n");
+                text.push_str(&documentation);
+            }
             text.push_str("\n\n");
         }
         Reference { document: Document::new(text, 0), definitions }
@@ -92,6 +97,10 @@ mod tests {
         }
         for (name, span) in &reference().definitions {
             assert_eq!(&content()[span.start..span.end], name);
+            assert!(
+                prelude::documentation(name).is_some_and(|doc| !doc.is_empty()),
+                "missing documentation for {name}"
+            );
         }
     }
 }

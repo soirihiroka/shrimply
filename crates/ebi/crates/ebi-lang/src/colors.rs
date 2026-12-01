@@ -10,6 +10,7 @@ fn declaration(operation: Op) -> Builtin {
     let (parameters, result) = operation.signature();
     Builtin::pure(
         operation.name(),
+        operation.documentation(),
         parameters
             .into_iter()
             .map(|(name, ty, required)| parameter(name, ty, required))

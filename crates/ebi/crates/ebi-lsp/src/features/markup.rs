@@ -43,6 +43,18 @@ pub(super) fn non_code(syntax: &Syntax, offset: usize) -> bool {
     ebi_lang::editing::non_code(&syntax.highlights, offset)
 }
 
+pub(super) fn native_tag_at(
+    syntax: &Syntax,
+    offset: usize,
+) -> Option<(&'static prelude::Builtin, Span)> {
+    let opening = opening_at(syntax, offset)?;
+    let span = [Some(opening.name_span), opening.closing]
+        .into_iter()
+        .flatten()
+        .find(|span| span.start <= offset && offset < span.end)?;
+    Some((tags().get(opening.name.as_str()).copied()?, span))
+}
+
 pub(super) fn attribute_position(syntax: &Syntax, offset: usize) -> Option<(&MarkupOpening, Span)> {
     let opening = opening_at(syntax, offset)?;
     if offset < opening.span.start || offset > opening.span.end || non_code(syntax, offset) {
@@ -157,7 +169,10 @@ pub(super) fn completion(
             let text = if insert_body {
                 if body { format!("{name} $1>$0</{name}>") } else { format!("{name} $0/>") }
             } else { (*name).to_owned() };
-            let mut item = json!({"label":name,"kind":7,"detail":super::native_signature(builtin,false).0,"textEdit":{"range":document.range(opening.name_span),"newText":text}});
+            let mut item = super::with_docs(
+                json!({"label":name,"kind":7,"detail":super::native_signature(builtin,false).0,"textEdit":{"range":document.range(opening.name_span),"newText":text}}),
+                super::docs::markdown(builtin.documentation),
+            );
             if insert_body { item["insertTextFormat"] = json!(2); }
             item
         }).collect();

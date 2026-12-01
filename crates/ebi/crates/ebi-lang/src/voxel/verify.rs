@@ -8,12 +8,23 @@ use ebi_core::{Geometry, Type, Unit, Value, math};
 
 pub(super) fn methods() -> Vec<Builtin> {
     let mut result = Vec::new();
-    for (name, first, second) in [
-        ("VoxelLayout.assert_disjoint", "first", "second"),
-        ("VoxelLayout.assert_within", "inner", "outer"),
+    for (name, documentation, first, second) in [
+        (
+            "VoxelLayout.assert_disjoint",
+            "Check that two named parts occupy disjoint bounds in the layout.",
+            "first",
+            "second",
+        ),
+        (
+            "VoxelLayout.assert_within",
+            "Check that a named inner part stays within an outer part's bounds.",
+            "inner",
+            "outer",
+        ),
     ] {
         result.push(declaration(
             name,
+            documentation,
             vec![
                 parameter("root", Type::VoxelLayout, true),
                 parameter(first, Type::VoxelLayout, true),
@@ -24,6 +35,7 @@ pub(super) fn methods() -> Vec<Builtin> {
     }
     result.push(declaration(
         "Element.assert_framed",
+        "Check that a voxel scene fits within the view bounds at the requested margin.",
         vec![
             parameter("scene", Type::Element, true),
             parameter("margin", Type::Numeric(Unit::Percent), false),

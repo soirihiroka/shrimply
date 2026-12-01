@@ -46,6 +46,7 @@ pub(crate) struct Definition {
 }
 type Spec = (
     &'static str,
+    &'static str,
     Operation,
     &'static [(&'static str, bool)],
     Option<Callback>,
@@ -65,96 +66,96 @@ pub(crate) fn definitions() -> &'static [Definition] {
         };
         let specs: &[Spec] = &[
             (
-                "List.map",
+                "List.map", "Call the callback for each item and collect its results in order.",
                 Map,
                 &[("callback", true)],
                 callback("callback", 1, 1, CallbackCount::All),
             ),
             (
-                "List.filter",
+                "List.filter", "Keep items for which the callback returns true.",
                 Filter,
                 &[("callback", true)],
                 callback("callback", 1, 1, CallbackCount::All),
             ),
             (
-                "List.flat_map",
+                "List.flat_map", "Map items to lists and concatenate the results in order.",
                 FlatMap,
                 &[("callback", true)],
                 callback("callback", 1, 1, CallbackCount::All),
             ),
             (
-                "List.reduce",
+                "List.reduce", "Use the first item as the accumulator and combine it with each following item.",
                 Reduce,
                 &[("callback", true)],
                 callback("callback", 1, 2, WithoutFirst),
             ),
             (
-                "List.fold",
+                "List.fold", "Accumulate from an explicit initial value and return the final accumulator.",
                 Fold,
                 &[("initial", true), ("callback", true)],
                 callback("callback", 2, 2, CallbackCount::All),
             ),
             (
-                "List.scan",
+                "List.scan", "Accumulate from an initial value and collect the running accumulators.",
                 Scan,
                 &[("initial", true), ("callback", true)],
                 callback("callback", 2, 2, CallbackCount::All),
             ),
             (
-                "List.any",
+                "List.any", "Return whether the predicate succeeds for at least one item. An empty list returns false.",
                 Any,
                 &[("callback", true)],
                 callback("callback", 1, 1, EarlyExit),
             ),
             (
-                "List.all",
+                "List.all", "Return whether the predicate succeeds for every item. An empty list returns true.",
                 Operation::All,
                 &[("callback", true)],
                 callback("callback", 1, 1, EarlyExit),
             ),
             (
-                "List.find",
+                "List.find", "Return the first matching item as an Option.",
                 Find,
                 &[("callback", true)],
                 callback("callback", 1, 1, EarlyExit),
             ),
             (
-                "List.position",
+                "List.position", "Return the zero-based index of the first matching item as an Option.",
                 Position,
                 &[("callback", true)],
                 callback("callback", 1, 1, EarlyExit),
             ),
-            ("List.enumerate", Enumerate, &[], None),
-            ("List.zip", Zip, &[("other", true)], None),
-            ("List.take", Take, &[("count", true)], None),
-            ("List.drop", Drop, &[("count", true)], None),
+            ("List.enumerate", "Pair every item with its zero-based index.", Enumerate, &[], None),
+            ("List.zip", "Pair items by position, stopping at the end of the shorter list.", Zip, &[("other", true)], None),
+            ("List.take", "Keep up to the requested number of leading items.", Take, &[("count", true)], None),
+            ("List.drop", "Skip the requested number of leading items.", Drop, &[("count", true)], None),
             (
-                "List.slice",
+                "List.slice", "Take items from the start index up to the exclusive end index.",
                 Slice,
                 &[("start", false), ("end", false)],
                 None,
             ),
-            ("List.reverse", Reverse, &[], None),
+            ("List.reverse", "Return the items in reverse order.", Reverse, &[], None),
             (
-                "List.sort",
+                "List.sort", "Return items ordered by their value or a callback key, optionally in reverse.",
                 Sort,
                 &[("key", false), ("reverse", false)],
                 callback("key", 1, 1, CallbackCount::All),
             ),
             (
-                "List.unique",
+                "List.unique", "Keep the first item for each distinct value or callback key.",
                 Unique,
                 &[("key", false)],
                 callback("key", 1, 1, CallbackCount::All),
             ),
             (
-                "List.bisect_left",
+                "List.bisect_left", "Find the insertion index before equal keys in a sorted list or its selected index interval.",
                 BisectLeft,
                 &[("value", true), ("lo", false), ("hi", false)],
                 None,
             ),
             (
-                "List.bisect_right",
+                "List.bisect_right", "Find the insertion index after equal keys in a sorted list or its selected index interval.",
                 BisectRight,
                 &[("value", true), ("lo", false), ("hi", false)],
                 None,
@@ -162,7 +163,7 @@ pub(crate) fn definitions() -> &'static [Definition] {
         ];
         specs
             .iter()
-            .map(|(name, operation, arguments, callback)| {
+            .map(|(name, documentation, operation, arguments, callback)| {
                 let mut parameters = vec![Parameter {
                     name: "items",
                     ty: Type::List(Box::new(Type::Unknown), ebi_core::ListLength::Unknown),
@@ -182,6 +183,7 @@ pub(crate) fn definitions() -> &'static [Definition] {
                 }));
                 let mut builtin = Builtin {
                     name,
+                    documentation,
                     parameters,
                     result: Type::Unknown,
                     state_effect: false,

@@ -620,8 +620,9 @@ impl Checker<'_> {
                 .as_ref()
                 .map(|expr| {
                     if let TypeExpr::Named(name, args) = expr
-                        && let Some(prelude::TypeDefinition::Bound(bound)) =
-                            prelude::types().get(name.as_str())
+                        && let Some(prelude::TypeDefinition::Bound(bound)) = prelude::types()
+                            .get(name.as_str())
+                            .map(|declaration| &declaration.definition)
                     {
                         if !args.is_empty() {
                             return Err(self.error(
@@ -701,7 +702,7 @@ impl Checker<'_> {
                 self.validate_template(result,variables,depth+1,span)?
             }
             TypeExpr::Named(name, args) => {
-                if matches!(prelude::types().get(name.as_str()),Some(prelude::TypeDefinition::List)) {
+                if matches!(prelude::types().get(name.as_str()).map(|declaration| &declaration.definition),Some(prelude::TypeDefinition::List)) {
                     let (inner,_)=self.list_type_arguments(args,span)?;
                     return self.validate_template(inner,variables,depth+1,span);
                 }
@@ -873,7 +874,7 @@ impl Checker<'_> {
                     }
                     return self.copy_type(ty, span);
                 }
-                if let Some(definition) = prelude::types().get(name.as_str()) {
+                if let Some(definition) = prelude::types().get(name.as_str()).map(|declaration| &declaration.definition) {
                     if matches!(definition,prelude::TypeDefinition::List) {
                         let (inner,length)=self.list_type_arguments(args,span)?;
                         return Ok(Type::List(Box::new(self.resolve(inner,variables,depth+1,span)?),length));
@@ -1479,7 +1480,10 @@ impl Checker<'_> {
                             .extend(origin);
                     }
                 }
-                if let Some(value) = prelude::values().get(name.as_str()) {
+                if let Some(value) = prelude::values()
+                    .get(name.as_str())
+                    .map(|declaration| &declaration.value)
+                {
                     Ok(value.ty())
                 } else {
                     env.get(name.as_str()).ok_or_else(|| {

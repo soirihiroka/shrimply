@@ -320,17 +320,37 @@ impl Layout {
     }
 }
 macro_rules! native_enum {
-    ($name:ident {$($(#[$attribute:meta])* $variant:ident),* $(,)?})=>{
-        #[derive(Clone,Copy,Debug,Default,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
-        pub enum $name {$($(#[$attribute])* $variant),*}
+    ($name:ident, $documentation:literal, {$($(#[$attribute:meta])* $variant:ident => $description:literal),* $(,)?}) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+        pub enum $name { $($(#[$attribute])* $variant),* }
         impl crate::NativeEnum for $name {
-            const NAME:&'static str=stringify!($name);
-            const VARIANTS:&'static [(&'static str,Self)]=&[$((stringify!($variant),Self::$variant)),*];
+            const NAME: &'static str = stringify!($name);
+            const VARIANTS: &'static [(&'static str, Self)] = &[$((stringify!($variant), Self::$variant)),*];
+            const DOCUMENTATION: &'static str = $documentation;
+            const VARIANT_DOCUMENTATION: &'static [(&'static str, &'static str)] =
+                &[$((stringify!($variant), $description)),*];
         }
     };
 }
-native_enum! {Align {Start,#[default] Center,End}}
-native_enum! {Justify {#[default] Start,Center,End,SpaceBetween,SpaceAround,SpaceEvenly}}
+native_enum! {
+    Align, "Alignment of an item within the available space.", {
+        Start => "Align the item with the leading edge.",
+        #[default]
+        Center => "Center the item between the two edges.",
+        End => "Align the item with the trailing edge.",
+    }
+}
+native_enum! {
+    Justify, "Distribution of children along a layout's main axis.", {
+        #[default]
+        Start => "Pack children against the leading edge.",
+        Center => "Center the children as a group.",
+        End => "Pack children against the trailing edge.",
+        SpaceBetween => "Put all free space in the gaps between children.",
+        SpaceAround => "Distribute free space around every child, with half gaps at the two edges.",
+        SpaceEvenly => "Use equal gaps between children and at the two edges.",
+    }
+}
 impl Align {
     pub fn fraction(self) -> Fraction {
         match self {

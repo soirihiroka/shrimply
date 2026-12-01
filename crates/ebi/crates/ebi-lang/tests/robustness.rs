@@ -372,7 +372,11 @@ fn registered_types_functions_and_constants_are_automatically_protected() {
         .keys()
         .copied()
         .chain(ebi_lang::prelude::builtins().iter().map(|b| b.name))
-        .chain(ebi_core::math::functions::CONSTANTS.iter().map(|(n, _)| *n))
+        .chain(
+            ebi_core::math::functions::CONSTANTS
+                .iter()
+                .map(|(n, ..)| *n),
+        )
     {
         assert!(ebi_lang::prelude::protected(name), "{name}");
         let mut files = MemorySources::default();

@@ -31,8 +31,19 @@ impl Interface {
     }
 
     pub fn function(
+        self,
+        name: &'static str,
+        result: Type,
+        parameters: impl IntoIterator<Item = prelude::Parameter>,
+    ) -> Self {
+        self.documented_function(name, "", result, parameters)
+    }
+
+    /// Register a host function with Markdown documentation and optional doc tags.
+    pub fn documented_function(
         mut self,
         name: &'static str,
+        documentation: &'static str,
         result: Type,
         parameters: impl IntoIterator<Item = prelude::Parameter>,
     ) -> Self {
@@ -40,6 +51,7 @@ impl Interface {
             name,
             prelude::Builtin {
                 name,
+                documentation,
                 parameters: parameters.into_iter().collect(),
                 result,
                 state_effect: false,
@@ -192,11 +204,12 @@ pub fn allows_builtin(builtin: &prelude::Builtin) -> bool {
     use prelude::Execution;
     let name = builtin.name;
     matches!(builtin.execute, Execution::Host | Execution::List)
-        || ebi_core::math::cast::Cast::named(name).is_some()
+        || ebi_core::math::cast::Cast::function(name).is_some()
+        || ebi_core::math::string::Op::from_name(name).is_some()
         || ebi_core::math::functions::function(name).is_some()
         || ebi_core::math::linear::LIST_FUNCTIONS
             .iter()
-            .any(|(function, _)| *function == name)
+            .any(|(function, _, _)| *function == name)
         || ebi_core::math::color::Op::from_name(name).is_some()
         || matches!(
             name,

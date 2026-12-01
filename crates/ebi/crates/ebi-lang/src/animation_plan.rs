@@ -66,9 +66,10 @@ pub(crate) fn children_type() -> Type {
         ListLength::Unknown,
     )
 }
-fn builtin(name: &'static str, parameters: Vec<Parameter>) -> Builtin {
+fn builtin(name: &'static str, documentation: &'static str, parameters: Vec<Parameter>) -> Builtin {
     Builtin {
         name,
+        documentation,
         parameters,
         result: Type::Animation,
         state_effect: false,
@@ -87,6 +88,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
     };
     out.push(builtin(
         "Animation",
+        "Group actions into a timed plan. Set the flow, spacing, or duration to control how the child actions are scheduled.",
         vec![
             p("children", children_type(), false),
             p(
@@ -128,15 +130,21 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
     ));
     out.push(builtin(
         "wait",
+        "Insert a pause of the requested duration into the animation timeline.",
         vec![p(
             "duration",
             Type::union([duration.clone(), Type::Forever]).expect("hold duration"),
             true,
         )],
     ));
-    out.push(builtin("page", vec![]));
+    out.push(builtin(
+        "page",
+        "Create a page boundary in the animation timeline.",
+        vec![],
+    ));
     out.push(builtin(
         "animate",
+        "Schedule an element or property transition to a target value with duration, easing, or a curve.",
         vec![
             p("target", Type::Unknown, true),
             p("to", Type::Unknown, false),
@@ -158,6 +166,7 @@ fn repeat_builtin() -> &'static Builtin {
     REPEAT.get_or_init(|| {
         builtin(
             "Animation.repeat",
+            "Repeat an animation for a count of cycles or use `forever` to keep cycling.",
             vec![
                 Parameter {
                     name: "animation",

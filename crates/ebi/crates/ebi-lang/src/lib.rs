@@ -11,6 +11,7 @@ mod checker;
 mod code_view;
 mod colors;
 pub mod dataframe;
+pub mod documentation;
 pub mod editing;
 mod eval;
 pub mod expression;

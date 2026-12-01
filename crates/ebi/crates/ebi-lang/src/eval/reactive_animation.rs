@@ -459,7 +459,7 @@ impl Runtime<'_, '_> {
             }
             ExprKind::Name(name)=>{
                 if let Some(node)=locals.get(name){return Ok(*node);}
-                if let Some(value)=prelude::values().get(name.as_str()){return self.graph_node(Node::Constant(value.clone()),expr.span);}
+                if let Some(declaration)=prelude::values().get(name.as_str()){return self.graph_node(Node::Constant(declaration.value.clone()),expr.span);}
                 let binding=env.get(name).cloned().ok_or_else(||self.error("S120",format!("unknown retained expression name '{name}'"),expr.span))?;
                 self.lower_binding(&binding,expr.span,depth)
             }
@@ -489,37 +489,45 @@ impl Runtime<'_, '_> {
                 }
             }
             ExprKind::Call{callee,args,..}=>{
-                let native_call = self.loaded.iter().find(|module|module.id==self.module)
-                    .and_then(|module|crate::timing::builtin_call(callee,args,&module.checked.native_methods))
-                    .and_then(|call|ebi_core::code::values::Native::from_name(call.builtin.name).map(|operation| {
-                        let expressions=call.builtin.parameters.iter().enumerate()
-                            .filter_map(|(index,parameter)|call.argument(index).map(|value|(parameter.name.to_owned(),value.clone())))
-                            .collect::<Vec<_>>();
-                        (operation,expressions)
-                    }));
-                if let Some((operation,expressions))=native_call {
-                    let arguments=expressions.into_iter().map(|(name,value)|self.lower_expression(&value,env,locals,depth+1).map(|node|(name,node))).collect::<Result<BTreeMap<_,_>,_>>()?;
-                    return self.graph_node(Node::NativeConfig{operation,arguments},expr.span);
-                }
-                let mut args = args.iter();
-                if let ExprKind::Name(name)=&callee.kind && prelude::builtin(name).is_some(){
+                let native_call = self.loaded.iter().find(|module| module.id == self.module)
+                    .and_then(|module| crate::timing::builtin_call(callee, args, &module.checked.native_methods));
+                if let Some(call) = native_call {
+                    let name = call.builtin.name;
+                    let supplied = call.builtin.parameters.iter().enumerate().filter_map(|(index, parameter)| {
+                        call.argument(index).map(|value| (parameter.name, value))
+                    });
+                    if let Some(operation) = ebi_core::code::values::Native::from_name(name) {
+                        let arguments = supplied.map(|(name, value)| {
+                            self.lower_expression(value, env, locals, depth + 1)
+                                .map(|node| (name.to_owned(), node))
+                        }).collect::<Result<BTreeMap<_, _>, _>>()?;
+                        return self.graph_node(Node::NativeConfig { operation, arguments }, expr.span);
+                    }
                     if name == "str" && args.len() == 1 {
-                        let (_, value) = args.next().expect("checked str value");
+                        let value = call.argument(0).expect("checked str value");
                         let value = self.lower_expression(value, env, locals, depth + 1)?;
                         return self.graph_node(Node::Template { parts: vec![
                             ebi_core::TemplatePart::Hole { value, format: None, conversion: None },
                         ].into() }, expr.span);
                     }
-                    if math::functions::function(name).is_none() && math::linear::list_function(name).is_none() && math::cast::Cast::named(name).is_none(){
-                        let mut names=BTreeSet::new();dependencies(expr,&mut names);
-                        if !self.has_live_observation(expr) && names.iter().all(|name|!locals.contains_key(name)&&!env.get(name).is_some_and(Binding::is_dynamic)) {let value=self.expression(expr,env)?;return self.graph_node(Node::Constant(value),expr.span);}
+                    if math::functions::function(name).is_none()
+                        && math::linear::list_function(name).is_none()
+                        && math::cast::Cast::function(name).is_none()
+                    {
+                        let mut names = BTreeSet::new();
+                        dependencies(expr, &mut names);
+                        if !self.has_live_observation(expr) && names.iter().all(|name| {
+                            !locals.contains_key(name) && !env.get(name).is_some_and(Binding::is_dynamic)
+                        }) {
+                            let value = self.expression(expr, env)?;
+                            return self.graph_node(Node::Constant(value), expr.span);
+                        }
                     }
-                    let builtin=prelude::builtin(name).expect("known native");
-                    let mut supplied=BTreeMap::new();let mut positional=0;
-                    for (label,value) in args {let label=if let Some(label)=label{label.clone()}else{let label=builtin.parameters.get(positional).ok_or_else(||self.error("S140","too many retained math arguments",value.span))?.name.to_owned();positional+=1;label};supplied.insert(label,self.lower_expression(value,env,locals,depth+1)?);}
-                    let args=builtin.parameters.iter().filter_map(|parameter|supplied.remove(parameter.name)).collect();
-                    return self.graph_node(Node::Math{name:name.clone(),args},expr.span);
+                    let args = supplied.map(|(_, value)| self.lower_expression(value, env, locals, depth + 1))
+                        .collect::<Result<_, _>>()?;
+                    return self.graph_node(Node::Math { name: name.to_owned(), args }, expr.span);
                 }
+                let args = args.iter();
                 let Value::Function(key)=self.expression(callee,env)? else{return Err(self.error("S140","retained signals require direct pure helper calls",expr.span));};
                 let group=self.function_group(&key).cloned().ok_or_else(||self.error("S140","retained constructor/data calls must be snapshotted with let first",expr.span))?;
                 if group.clauses.len()!=1 {return Err(self.error("S140","retained animated helpers require one straight-line clause; snapshot a guarded helper call with let before retaining it",expr.span));}

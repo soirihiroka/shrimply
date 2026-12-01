@@ -43,6 +43,36 @@ diffs require ``file``. Invalid patch context fails.
 * ``fade`` crossfades the old/new source.
 * ``typewriter`` backspaces removed text, then types inserted text.
 
+Regex and Vim-style edits
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Both commands animate changes to the displayed source. Use the same
+``duration``, ``ease``, and ``animation`` options as for a patch.
+
+.. code-block:: ebi
+
+   code.substitute(r"count_([0-9]+)", "total_$1", all=true, duration=500ms)
+   code.vim("ggVj", duration=300ms)
+   code.vim("gg0cwtotal<Esc>", animation="typewriter", duration=700ms)
+
+``substitute(pattern, replacement, all=false, range?)`` replaces the first
+regex match in the view or the given range. Set ``all=true`` for every
+non-overlapping match. Line anchors match at individual lines. In replacement
+text, use ``$1`` or ``${name}`` for captures and ``$$`` for a literal dollar sign.
+
+``vim(keys, range?)`` starts in Normal mode at the start of the view or the
+given range. Ending in ``v`` highlights the character selection. Ending in
+``V`` highlights whole lines. Ending in Normal or Insert mode clears the previous
+highlight. Compose multiple calls to time a highlight and an edit separately.
+
+* Move with ``h``, ``j``, ``k``, ``l``, ``0``, ``^``, ``$``, ``w``, ``b``, ``e``,
+  ``gg``, and ``G``. Counts work with repeated motions, and ``3G`` goes to line 3.
+* Insert with ``i``, ``a``, ``I``, ``A``, ``o``, or ``O``. Use ``<Esc>`` to return
+  to Normal mode, ``<CR>`` for a new line, and ``<BS>`` to remove the previous
+  character. Use ``<lt>`` for a literal less-than sign before key notation.
+* Use ``x`` to delete a character and ``r`` to replace one. Use ``d`` or ``c``
+  with a motion or in Visual mode. ``dd`` deletes a line and ``cc`` changes one.
+
 Select a range
 --------------
 

@@ -11,7 +11,9 @@ pub enum Space {
 }
 pub(super) struct Definition {
     pub space: Space,
+    pub constructor_docs: &'static str,
     pub constructor: &'static str,
+    pub method_docs: &'static str,
     pub method: &'static str,
     pub channels: [(&'static str, Unit); 3],
 }
@@ -19,7 +21,9 @@ const DEFINITIONS: [Definition; 5] = [
     Definition {
         space: Space::Rgb,
         constructor: "Rgb",
+        constructor_docs: "Construct a color from red, green, blue, and optional alpha components.",
         method: "Color.to_rgb",
+        method_docs: "Convert the color to red, green, blue, and alpha components.",
         channels: [
             ("red", Unit::Number),
             ("green", Unit::Number),
@@ -29,7 +33,9 @@ const DEFINITIONS: [Definition; 5] = [
     Definition {
         space: Space::Hsl,
         constructor: "Hsl",
+        constructor_docs: "Construct a color from hue, saturation, lightness, and optional alpha.",
         method: "Color.to_hsl",
+        method_docs: "Convert the color to hue, saturation, lightness, and alpha components.",
         channels: [
             ("hue", Unit::Angle),
             ("saturation", Unit::Number),
@@ -39,7 +45,9 @@ const DEFINITIONS: [Definition; 5] = [
     Definition {
         space: Space::Hsv,
         constructor: "Hsv",
+        constructor_docs: "Construct a color from hue, saturation, value, and optional alpha.",
         method: "Color.to_hsv",
+        method_docs: "Convert the color to hue, saturation, value, and alpha components.",
         channels: [
             ("hue", Unit::Angle),
             ("saturation", Unit::Number),
@@ -49,7 +57,9 @@ const DEFINITIONS: [Definition; 5] = [
     Definition {
         space: Space::Oklab,
         constructor: "Oklab",
+        constructor_docs: "Construct a color from OKLab lightness, a, b, and optional alpha.",
         method: "Color.to_oklab",
+        method_docs: "Convert the color to OKLab lightness, a, b, and alpha components.",
         channels: [
             ("lightness", Unit::Number),
             ("a", Unit::Number),
@@ -59,7 +69,9 @@ const DEFINITIONS: [Definition; 5] = [
     Definition {
         space: Space::Oklch,
         constructor: "Oklch",
+        constructor_docs: "Construct a color from OKLCH lightness, chroma, hue, and optional alpha.",
         method: "Color.to_oklch",
+        method_docs: "Convert the color to OKLCH lightness, chroma, hue, and alpha components.",
         channels: [
             ("lightness", Unit::Number),
             ("chroma", Unit::Number),

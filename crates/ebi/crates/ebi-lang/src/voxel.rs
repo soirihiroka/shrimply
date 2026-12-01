@@ -10,8 +10,13 @@ use crate::{
 use ebi_core::*;
 use std::sync::{Arc, OnceLock};
 
-fn declaration(name: &'static str, parameters: Vec<Parameter>, result: Type) -> Builtin {
-    Builtin::pure(name, parameters, result, execute)
+fn declaration(
+    name: &'static str,
+    documentation: &'static str,
+    parameters: Vec<Parameter>,
+    result: Type,
+) -> Builtin {
+    Builtin::pure(name, documentation, parameters, result, execute)
 }
 
 use ebi_core::voxel::config::coordinate_type;
@@ -29,6 +34,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
         let (parameters, result) = operation.signature();
         let mut builtin = declaration(
             operation.name(),
+            operation.documentation(),
             parameters
                 .into_iter()
                 .map(|(name, ty, required)| parameter(name, ty, required))
@@ -40,6 +46,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
     }
     out.push(declaration(
         "VoxelGrid",
+        "Construct a voxel volume of the requested dimensions.",
         vec![parameter(
             "size",
             Type::List(Box::new(Type::Numeric(Unit::Number)), ListLength::Exact(3)),
@@ -49,6 +56,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
     ));
     out.push(declaration(
         "VoxelMaterial",
+        "Describe a voxel's color, texture, geometry, emission, and light transmission.",
         material::parameters(),
         Type::VoxelMaterial,
     ));
@@ -63,7 +71,12 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
             false,
         )
     }));
-    let mut scene = declaration("VoxelScene", scene, Type::Element);
+    let mut scene = declaration(
+        "VoxelScene",
+        "Render a voxel volume or layout with a camera, lights, and environment.",
+        scene,
+        Type::Element,
+    );
     scene.check = scene_type;
     out.push(scene);
 }
@@ -116,6 +129,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
         let mut methods = vec![
             declaration(
                 "VoxelGrid.set",
+                "Set the material at one voxel coordinate.",
                 vec![
                     parameter("grid", Type::VoxelGrid, true),
                     parameter("position", coordinate_type(), true),
@@ -125,6 +139,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
             ),
             declaration(
                 "VoxelGrid.fill",
+                "Set the material in a bounded region.",
                 vec![
                     parameter("grid", Type::VoxelGrid, true),
                     parameter("min", coordinate_type(), true),
@@ -135,6 +150,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
             ),
             declaration(
                 "VoxelGrid.get",
+                "Read the material at a voxel coordinate.",
                 vec![
                     parameter("grid", Type::VoxelGrid, true),
                     parameter("position", coordinate_type(), true),
@@ -143,6 +159,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
             ),
             declaration(
                 "VoxelGrid.erase",
+                "Clear material in a bounded region.",
                 vec![
                     parameter("grid", Type::VoxelGrid, true),
                     parameter("min", coordinate_type(), true),
@@ -152,6 +169,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
             ),
             declaration(
                 "VoxelGrid.place",
+                "Place a voxel asset relative to a coordinate, anchor, and offset.",
                 vec![
                     parameter("grid", Type::VoxelGrid, true),
                     parameter("child", Type::VoxelGrid, true),

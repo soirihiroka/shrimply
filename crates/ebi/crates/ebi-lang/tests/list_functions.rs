@@ -359,7 +359,7 @@ fn bisect_work_grows_with_tree_probes_without_rescanning_the_list() {
 fn callback_type_errors_and_bounds_fail_with_readable_context() {
     for (source, expected) in [
         (
-            "fn wrong(value:String):String{return value}\nlet result=[1].map(wrong)",
+            "fn wrong(value:Angle):Angle{return value}\nlet result=[1].map(wrong)",
             "callback",
         ),
         (

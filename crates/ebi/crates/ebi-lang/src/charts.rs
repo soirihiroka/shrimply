@@ -44,9 +44,10 @@ pub(crate) fn builtins(common: Vec<Parameter>) -> Vec<Builtin> {
     let p = |name, ty, required| Parameter { name, ty, required };
     let list = |ty| Type::List(Box::new(ty), ebi_core::ListLength::Unknown);
     let mut out = vec![];
-    let mut add = |name, parameters, result| {
+    let mut add = |name, documentation, parameters, result| {
         out.push(Builtin {
             name,
+            documentation,
             parameters,
             result,
             state_effect: false,
@@ -58,6 +59,7 @@ pub(crate) fn builtins(common: Vec<Parameter>) -> Vec<Builtin> {
     };
     add(
         "LinearScale",
+        "Map a numeric input domain onto an output range, with optional clamping.",
         vec![
             p(
                 "domain",
@@ -81,6 +83,7 @@ pub(crate) fn builtins(common: Vec<Parameter>) -> Vec<Builtin> {
     );
     add(
         "scale_value",
+        "Apply a numeric scale to one value.",
         vec![
             p("scale", scale_type(), true),
             p("value", number.clone(), true),
@@ -89,10 +92,22 @@ pub(crate) fn builtins(common: Vec<Parameter>) -> Vec<Builtin> {
     );
     add(
         "BoxSummary",
+        "Calculate quartiles, whiskers, and outliers for a box plot.",
         vec![p("values", list(number.clone()), true)],
         summary_type(),
     );
-    for name in ["Axis", "Grid", "Scatter", "BoxPlot"] {
+    for (name, documentation) in [
+        (
+            "Axis",
+            "Draw a quantitative axis with ticks and labels from a scale.",
+        ),
+        ("Grid", "Draw plot grid lines from a numeric scale."),
+        ("Scatter", "Plot observations as individual markers."),
+        (
+            "BoxPlot",
+            "Draw a box-and-whisker representation of a distribution.",
+        ),
+    ] {
         let mut params: Vec<_> = common
             .iter()
             .filter(|p| p.name != "scale")
@@ -158,7 +173,7 @@ pub(crate) fn builtins(common: Vec<Parameter>) -> Vec<Builtin> {
                 }
             }
         }
-        add(name, params, Type::Element);
+        add(name, documentation, params, Type::Element);
     }
     out.extend(plots::builtins(&common));
     out

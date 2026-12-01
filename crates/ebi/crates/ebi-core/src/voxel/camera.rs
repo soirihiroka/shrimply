@@ -22,39 +22,105 @@ pub enum Op {
     Roll,
     LookAt,
 }
-const OPERATIONS: &[(Op, &str)] = &[
-    (Op::Camera, "Camera"),
-    (Op::OrbitCamera, "OrbitCamera"),
-    (Op::Curve, "Curve"),
-    (Op::Keyframe, "Keyframe"),
-    (Op::CurveSample, "Curve.sample"),
-    (Op::CurveDuration, "Curve.duration"),
-    (Op::CurveAt, "Curve.at"),
-    (Op::CurveDirection, "Curve.direction"),
-    (Op::Pan, "Camera.pan"),
-    (Op::Offset, "Camera.offset"),
-    (Op::Dolly, "Camera.dolly"),
-    (Op::DollyZoom, "Camera.dolly_zoom"),
-    (Op::Zoom, "Camera.zoom"),
-    (Op::Roll, "Camera.roll"),
-    (Op::LookAt, "Camera.look_at"),
+const OPERATIONS: &[(Op, &str, &str)] = &[
+    (
+        Op::Camera,
+        "Camera",
+        "Configure a 3D camera by position and target, or sample its position from a path.",
+    ),
+    (
+        Op::OrbitCamera,
+        "OrbitCamera",
+        "Configure a camera orbiting a target at a radius, azimuth, and elevation.",
+    ),
+    (
+        Op::Curve,
+        "Curve",
+        "Construct a sampled path or an interpolated timeline of typed keyframes.",
+    ),
+    (
+        Op::Keyframe,
+        "Keyframe",
+        "Define a curve sample at a time, with optional interpolation and tangent handles.",
+    ),
+    (
+        Op::CurveSample,
+        "Curve.sample",
+        "Evaluate the timed curve at an elapsed duration.",
+    ),
+    (
+        Op::CurveDuration,
+        "Curve.duration",
+        "Return the duration of a timed curve from its keyframes.",
+    ),
+    (
+        Op::CurveAt,
+        "Curve.at",
+        "Sample a path at normalized progress along the curve.",
+    ),
+    (
+        Op::CurveDirection,
+        "Curve.direction",
+        "Return the path's direction at normalized progress.",
+    ),
+    (
+        Op::Pan,
+        "Camera.pan",
+        "Pan the camera by an offset in its viewing frame.",
+    ),
+    (
+        Op::Offset,
+        "Camera.offset",
+        "Translate the camera and its target by a world-space displacement.",
+    ),
+    (
+        Op::Dolly,
+        "Camera.dolly",
+        "Move the camera toward or away from its target.",
+    ),
+    (
+        Op::DollyZoom,
+        "Camera.dolly_zoom",
+        "Move along the viewing direction and adjust the zoom to preserve the target's apparent scale.",
+    ),
+    (
+        Op::Zoom,
+        "Camera.zoom",
+        "Multiply the camera's zoom by a factor.",
+    ),
+    (
+        Op::Roll,
+        "Camera.roll",
+        "Rotate the camera around its viewing direction.",
+    ),
+    (
+        Op::LookAt,
+        "Camera.look_at",
+        "Return a camera aimed at the given target.",
+    ),
 ];
 impl Op {
     pub fn all() -> impl Iterator<Item = Self> {
-        OPERATIONS.iter().map(|(op, _)| *op)
+        OPERATIONS.iter().map(|(op, _, _)| *op)
     }
     pub fn name(self) -> &'static str {
-        OPERATIONS
+        self.declaration().0
+    }
+    pub fn documentation(self) -> &'static str {
+        self.declaration().1
+    }
+    pub fn declaration(self) -> (&'static str, &'static str) {
+        let (_, name, documentation) = OPERATIONS
             .iter()
-            .find(|(op, _)| *op == self)
-            .expect("registered camera operation")
-            .1
+            .find(|(op, _, _)| *op == self)
+            .expect("registered camera operation");
+        (name, documentation)
     }
     pub fn from_name(name: &str) -> Option<Self> {
         OPERATIONS
             .iter()
-            .find(|(_, n)| *n == name)
-            .map(|(op, _)| *op)
+            .find(|(_, n, _)| *n == name)
+            .map(|(op, _, _)| *op)
     }
     pub fn is_method(self) -> bool {
         self.name().contains('.')

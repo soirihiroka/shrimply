@@ -1,5 +1,5 @@
 use super::*;
-use ebi_core::code::view::State;
+use ebi_core::code::view::{RangeOrigin, SourceIndex, State, source_revision};
 use std::collections::BTreeSet;
 
 pub(super) fn execute(
@@ -70,14 +70,26 @@ pub(super) fn execute(
             view.id, state.end
         ));
     }
-    if name == "CodeView.patch"
-        && context
-            .animation
-            .reactive
-            .binding(&view.id, Property::Code)
-            .is_some()
-    {
-        return Err("CodeView.patch cannot also write signal-controlled code; assign the mutable Code source instead, or use a static CodeView for explicit timed patches".into());
+    let writes_code = matches!(
+        name,
+        "CodeView.patch" | "CodeView.substitute" | "CodeView.vim"
+    );
+    let signal_code = context
+        .animation
+        .reactive
+        .binding(&view.id, Property::Code)
+        .is_some();
+    let require_writable = || {
+        if signal_code {
+            Err(format!(
+                "{name} cannot also write signal-controlled code; assign the mutable Code source instead"
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    if writes_code && name != "CodeView.vim" {
+        require_writable()?;
     }
     if name == "CodeView.style"
         && let Some((argument, _)) =
@@ -103,40 +115,72 @@ pub(super) fn execute(
     }
     let before = state.snapshot();
     match name {
-        "CodeView.patch" => {
-            let target_size = args
-                .get("code")
-                .map(Value::string)
-                .transpose()?
-                .map(str::len)
-                .or_else(|| {
-                    args.get("to")
-                        .and_then(|value| document(value).ok())
-                        .map(|document| document.text.len())
-                })
-                .unwrap_or(0);
-            context.charge_work(state.document.text.len().saturating_add(target_size))?;
-            let document = patch_edit::apply(&state.document, args, &view.id)?;
-            state.document = Arc::new(syntax::parse(document)?);
-            context.created.push(Value::Code(state.document.clone()));
-            let valid: BTreeSet<_> = state
-                .document
-                .scopes
-                .iter()
-                .map(|scope| scope.id.clone())
-                .collect();
-            state.folded = state
-                .folded
-                .iter()
-                .filter(|scope| valid.contains(*scope))
-                .cloned()
-                .collect();
-            // Selection ranges describe a source revision; retaining offsets after
-            // an edit would silently select unrelated code. Choose them again.
-            state.selection = Arc::from([]);
-            Arc::make_mut(&mut state.options)
-                .spans
-                .retain(|span| span.range.origin.is_none());
+        "CodeView.patch" | "CodeView.substitute" | "CodeView.vim" => {
+            let mut visual = None;
+            let document = match name {
+                "CodeView.patch" => {
+                    let bytes = args
+                        .get("code")
+                        .map(Value::string)
+                        .transpose()?
+                        .map(str::len)
+                        .or_else(|| {
+                            args.get("to")
+                                .and_then(|value| document(value).ok())
+                                .map(|document| document.text.len())
+                        })
+                        .unwrap_or(0);
+                    context.charge_work(state.document.text.len().saturating_add(bytes))?;
+                    patch_edit::apply(&state.document, args, &view.id)?
+                }
+                "CodeView.substitute" => {
+                    commands::substitute(&state.document, args, &view.id, &mut context)?
+                }
+                _ => {
+                    let (document, selection) =
+                        commands::vim(&state.document, args, &view.id, &mut context)?;
+                    visual = selection;
+                    document
+                }
+            };
+            if document.text != state.document.text
+                || document.language != state.document.language
+                || document.path != state.document.path
+            {
+                require_writable()?;
+                context.charge_work(document.text.len())?;
+                state.document = Arc::new(syntax::parse(document)?);
+                context.created.push(Value::Code(state.document.clone()));
+                let valid: BTreeSet<_> = state
+                    .document
+                    .scopes
+                    .iter()
+                    .map(|scope| scope.id.clone())
+                    .collect();
+                state.folded = state
+                    .folded
+                    .iter()
+                    .filter(|scope| valid.contains(*scope))
+                    .cloned()
+                    .collect();
+                // Existing ranges refer to a particular source revision.
+                state.selection = Arc::from([]);
+                Arc::make_mut(&mut state.options)
+                    .spans
+                    .retain(|span| span.range.origin.is_none());
+            }
+            if name == "CodeView.vim" {
+                state.selection = if let Some(visual) = visual {
+                    let origin = Arc::new(RangeOrigin {
+                        owner: view.id.as_str().into(),
+                        revision: source_revision(&state.document),
+                        scope_id: None,
+                    });
+                    vec![SourceIndex::new(&state.document.text).range(visual, Some(origin))?].into()
+                } else {
+                    Arc::from([])
+                };
+            }
         }
         "CodeView.select" => {
             if let Some(value) = args.get("ranges") {
@@ -200,7 +244,7 @@ pub(super) fn execute(
         }
         _ => return Err(format!("unknown code operation '{name}'")),
     }
-    let animation = if name == "CodeView.patch" {
+    let animation = if writes_code {
         ebi_core::code::view::PatchAnimation::parse(
             args.get("animation")
                 .map(Value::string)

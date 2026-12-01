@@ -16,12 +16,25 @@ pub(crate) fn expected(ty: Option<&Type>) -> bool {
     }
 }
 pub(crate) fn register(output: &mut Vec<Builtin>) {
-    for (name, parameter, ty, result) in [
-        ("Sql", "template", Type::Template, Type::Sql),
-        ("SqlIdent", "name", Type::String, Type::SqlIdent),
+    for (name, documentation, parameter, ty, result) in [
+        (
+            "Sql",
+            "Build a SQL query from a template with bound values.",
+            "template",
+            Type::Template,
+            Type::Sql,
+        ),
+        (
+            "SqlIdent",
+            "Quote an identifier for safe insertion as a SQL identifier.",
+            "name",
+            Type::String,
+            Type::SqlIdent,
+        ),
     ] {
         output.push(Builtin {
             name,
+            documentation,
             parameters: vec![Parameter {
                 name: parameter,
                 ty,

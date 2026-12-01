@@ -243,11 +243,7 @@ impl Runtime<'_, '_> {
         }
         let mut conversion_error = None;
         for allow_conversion in [false, true] {
-            if allow_conversion
-                && !arguments
-                    .values()
-                    .any(|value| math::cast::scalar_type(value).is_some())
-            {
+            if allow_conversion && !arguments.values().any(math::cast::is_scalar) {
                 break;
             }
             let mut selected = None;

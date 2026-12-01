@@ -17,6 +17,7 @@ pub(crate) fn builtins() -> Vec<Builtin> {
     };
     vec![Builtin {
         name: "LinearGradient",
+        documentation: "Construct a gradient paint from colors or a list of stops and an orientation.",
         parameters: vec![
             parameter("from", Type::Color, false),
             parameter("to", Type::Color, false),

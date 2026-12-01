@@ -1,4 +1,5 @@
 //! Native source-code elements and timeline presentation methods.
+mod commands;
 mod edits;
 mod patch_edit;
 mod selectors;
@@ -25,6 +26,7 @@ pub(crate) fn register(output: &mut Vec<Builtin>, common: Vec<Parameter>) {
         let (parameters, result) = operation.signature();
         output.push(Builtin {
             name: operation.name(),
+            documentation: operation.documentation(),
             parameters: parameters
                 .into_iter()
                 .map(|(name, ty, required)| p(name, ty, required))
@@ -57,6 +59,7 @@ pub(crate) fn register(output: &mut Vec<Builtin>, common: Vec<Parameter>) {
     parameters.extend(common);
     output.push(Builtin {
         name: "CodeView",
+        documentation: "Render source code with syntax highlighting, optional line numbers, folding, selections, and animated edits.",
         parameters,
         result: Type::Element,
         state_effect: false,
@@ -113,9 +116,9 @@ pub(crate) fn methods() -> &'static [Builtin] {
     METHODS.get_or_init(|| {
         let p = |name, ty, required| Parameter { name, ty, required };
         let mut methods = Vec::new();
-        for (name, arguments, result, schedule) in [
+        for (name, documentation, arguments, result, schedule) in [
             (
-                "CodeView.patch",
+                "CodeView.patch", "Apply a unified diff or replace source from a file, optionally restricting changes to a range. The animation controls how the edit appears.",
                 vec![
                     p("src", Type::String, true),
                     p("animation", Type::String, false),
@@ -126,7 +129,29 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 true,
             ),
             (
-                "CodeView.select",
+                "CodeView.substitute", "Schedule a regex substitution on the source or a CodeRange. Set `all=true` to replace every match. Use `$1` or `$name` for captured text.",
+                vec![
+                    p("pattern", Type::String, true),
+                    p("replacement", Type::String, true),
+                    p("all", Type::Bool, false),
+                    p("range", range_type(), false),
+                    p("animation", Type::String, false),
+                ],
+                Type::Unit,
+                true,
+            ),
+            (
+                "CodeView.vim", "Apply a sequence of Vim-style keys to a code view. Ending in Visual mode leaves the resulting range highlighted.",
+                vec![
+                    p("keys", Type::String, true),
+                    p("range", range_type(), false),
+                    p("animation", Type::String, false),
+                ],
+                Type::Unit,
+                true,
+            ),
+            (
+                "CodeView.select", "Set the highlighted ranges. Omit ranges to clear the selection.",
                 vec![p(
                     "ranges",
                     Type::List(Box::new(range_type()), ebi_core::ListLength::Unknown),
@@ -136,7 +161,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 true,
             ),
             (
-                "CodeView.style",
+                "CodeView.style", "Schedule changes to presentation settings such as style spans, theme, or line numbers.",
                 vec![
                     p(
                         "spans",
@@ -151,46 +176,46 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 true,
             ),
             (
-                "CodeView.fold",
+                "CodeView.fold", "Schedule folding of the syntax scope identified by the range.",
                 vec![p("range", range_type(), true)],
                 Type::Unit,
                 true,
             ),
             (
-                "CodeView.unfold",
+                "CodeView.unfold", "Schedule expansion of the syntax scope identified by the range.",
                 vec![p("range", range_type(), true)],
                 Type::Unit,
                 true,
             ),
             (
-                "CodeView.range",
+                "CodeView.range", "Find one source range by syntax name or level, source coordinates, regex, or occurrence.",
                 selectors::parameters(false),
                 range_type(),
                 false,
             ),
             (
-                "CodeView.ranges",
+                "CodeView.ranges", "Find all source ranges that match a syntax, coordinate, or regex selector.",
                 selectors::parameters(true),
                 Type::List(Box::new(range_type()), ebi_core::ListLength::Unknown),
                 false,
             ),
-            ("CodeRange.fold", vec![], Type::Unit, true),
-            ("CodeRange.unfold", vec![], Type::Unit, true),
-            ("CodeRange.select", vec![], Type::Unit, true),
+            ("CodeRange.fold", "Schedule folding of the syntax scope identified by this range.", vec![], Type::Unit, true),
+            ("CodeRange.unfold", "Schedule expansion of the syntax scope identified by this range.", vec![], Type::Unit, true),
+            ("CodeRange.select", "Schedule a selection highlight for this range in its owning view.", vec![], Type::Unit, true),
             (
-                "CodeRange.scroll_to",
+                "CodeRange.scroll_to", "Scroll the owning view to this range with the requested alignment.",
                 vec![p("align", Type::String, false)],
                 Type::Unit,
                 true,
             ),
             (
-                "CodeRange.style",
+                "CodeRange.style", "Apply a style override to this range in its owning view.",
                 vec![p("style", style_type(), true)],
                 Type::Unit,
                 true,
             ),
             (
-                "CodeRange.edit",
+                "CodeRange.edit", "Replace the selected source with inline code, replacement source, or a unified patch scoped to the range.",
                 vec![
                     p("code", Type::String, false),
                     p("src", Type::String, false),
@@ -215,6 +240,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
             }
             let mut builtin = Builtin {
                 name,
+                documentation,
                 parameters,
                 result: if schedule { Type::Animation } else { result },
                 state_effect: false,

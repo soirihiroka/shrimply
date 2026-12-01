@@ -18,7 +18,36 @@ pub enum Cast {
 }
 
 impl Cast {
-    pub const EXPLICIT: [Self; 3] = [Self::Int, Self::Float, Self::Bool];
+    pub const EXPLICIT: [(Self, &'static str, &'static str, &'static str, &'static str); 4] = [
+        (
+            Self::Int,
+            Self::Int.name(),
+            "try_int",
+            "Convert to an integer. Numeric and Duration inputs truncate toward zero, with Duration measured in seconds.",
+            "Convert as `int`. Return `Some` on success and `None` when the input cannot be parsed.",
+        ),
+        (
+            Self::Float,
+            Self::Float.name(),
+            "try_float",
+            "Convert to a unitless Number. Duration inputs use seconds. Text can contain a number, fraction, or duration.",
+            "Convert as `float`. Return `Some` on success and `None` when the input cannot be parsed.",
+        ),
+        (
+            Self::Bool,
+            Self::Bool.name(),
+            "try_bool",
+            "Convert a number or Duration by testing for nonzero, or parse `true`, `false`, `1`, or `0` from text.",
+            "Convert as `bool`. Return `Some` on success and `None` when the input cannot be parsed.",
+        ),
+        (
+            Self::Duration,
+            Self::Duration.name(),
+            "try_duration",
+            "An exact length of time. Convert Number or Fraction as seconds, or parse text such as `\"1s500ms\"`, `\"250ms\"`, or `\"1/3s\"`.",
+            "Convert as `Duration`. Return `Some` on success and `None` when the input cannot be parsed.",
+        ),
+    ];
     const FALLBACKS: [Self; 5] = [
         Self::Float,
         Self::Int,
@@ -27,7 +56,7 @@ impl Cast {
         Self::Text,
     ];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Int => "int",
             Self::Float => "float",
@@ -37,8 +66,34 @@ impl Cast {
         }
     }
 
-    pub fn named(name: &str) -> Option<Self> {
-        Self::EXPLICIT.into_iter().find(|cast| cast.name() == name)
+    pub fn function(name: &str) -> Option<(Self, bool)> {
+        Self::EXPLICIT
+            .into_iter()
+            .find_map(|(cast, ordinary, fallible, _, _)| {
+                if name == ordinary {
+                    Some((cast, false))
+                } else {
+                    (name == fallible).then_some((cast, true))
+                }
+            })
+    }
+
+    pub fn function_result(self, fallible: bool) -> Type {
+        let result = self.result_type();
+        if fallible {
+            Type::Option(Box::new(result))
+        } else {
+            result
+        }
+    }
+
+    pub fn call(self, value: &Value, fallible: bool) -> Result<Value, String> {
+        let result = self.evaluate(value);
+        if fallible {
+            Ok(result.map_or(Value::None, |value| Value::Some(value.into())))
+        } else {
+            result
+        }
     }
 
     fn sources(self) -> &'static [Type] {
@@ -50,7 +105,12 @@ impl Cast {
             Type::Bool,
         ];
         match self {
-            Self::Duration => &[Type::Numeric(Unit::Number), Type::Fraction],
+            Self::Duration => &[
+                Type::Numeric(Unit::Number),
+                Type::Numeric(Unit::Duration),
+                Type::Fraction,
+                Type::String,
+            ],
             Self::Text => &[
                 Type::Numeric(Unit::Number),
                 Type::Numeric(Unit::Duration),
@@ -91,7 +151,7 @@ impl Cast {
     ) -> impl Iterator<Item = Self> {
         Self::FALLBACKS.into_iter().filter(move |cast| {
             let allowed = context == CastContext::Argument
-                || *cast == Self::Duration
+                || *cast == Self::Duration && scalar_unit(actual) == Some(Unit::Number)
                 || *cast == Self::Float && scalar_unit(actual) == Some(Unit::Duration);
             allowed
                 && cast.accepts(actual)
@@ -129,16 +189,8 @@ impl Cast {
         if self == Self::Text {
             return super::format::value(value, "", None).map(|text| Value::String(text.into()));
         }
-        if self == Self::Duration {
-            let mut number = value.number()?;
-            if number.unit != Unit::Number || !finite(&number.value) {
-                return Err("Duration expects finite seconds".into());
-            }
-            number.unit = Unit::Duration;
-            return Ok(Value::Number(number));
-        }
         let value = match value {
-            Value::Bool(boolean) => Fraction::from(u64::from(*boolean)),
+            Value::Bool(boolean) if self != Self::Duration => Fraction::from(u64::from(*boolean)),
             Value::String(text) if matches!(self, Self::Bool) => {
                 let text = text.trim();
                 if text.eq_ignore_ascii_case("true") || text == "1" {
@@ -151,21 +203,14 @@ impl Cast {
             }
             Value::String(text) => {
                 let text = text.trim();
-                let result = if text.ends_with(['s', 'm']) {
-                    let number = crate::Number::parse(text.strip_prefix('+').unwrap_or(text))?;
-                    if number.unit != Unit::Duration {
-                        return Err("expected a number or duration".into());
-                    }
-                    Ok(number.value)
-                } else if matches!(self, Self::Int) {
+                if self == Self::Int && !text.ends_with(['s', 'm']) {
                     text.parse::<Fraction>()
                         .ok()
                         .filter(|_| !text.contains(['.', '/']))
-                        .ok_or_else(|| "int expects a base-10 integer in range".to_string())
+                        .ok_or("int expects a base-10 integer in range")?
                 } else {
-                    parse_number(text)
-                };
-                result?
+                    parse_number(text)?
+                }
             }
             value => {
                 let number = value.number()?;
@@ -182,35 +227,48 @@ impl Cast {
         if !finite(&value) {
             return Err("cast requires a finite number".into());
         }
-        Ok(match self {
-            Self::Int => Value::Number(crate::Number {
-                value: value.trunc(),
-                unit: Unit::Number,
-            }),
-            Self::Float => Value::Number(crate::Number {
-                value,
-                unit: Unit::Number,
-            }),
-            Self::Bool => Value::Bool(!value.is_zero()),
-            Self::Duration | Self::Text => unreachable!("handled before numeric casts"),
+        Ok(if self == Self::Bool {
+            Value::Bool(!value.is_zero())
+        } else {
+            Value::Number(crate::Number {
+                value: if self == Self::Int {
+                    value.trunc()
+                } else {
+                    value
+                },
+                unit: if self == Self::Duration {
+                    Unit::Duration
+                } else {
+                    Unit::Number
+                },
+            })
         })
     }
 }
 
 fn parse_number(text: &str) -> Result<Fraction, String> {
+    let text = text.strip_prefix('+').unwrap_or(text);
+    if text.ends_with(['s', 'm']) {
+        let number = crate::Number::parse(text)?;
+        return if number.unit == Unit::Duration {
+            Ok(number.value)
+        } else {
+            Err("expected a number or duration".into())
+        };
+    }
     if let Some((mantissa, exponent)) = text.split_once(['e', 'E']) {
         let exponent = exponent
             .parse::<i32>()
             .map_err(|_| "invalid decimal exponent")?;
         let scale = power(Fraction::from(10), Fraction::from(exponent))?;
-        return decimal(mantissa.strip_prefix('+').unwrap_or(mantissa))?
+        return decimal(mantissa)?
             .checked_mul(&scale)
             .ok_or("decimal overflow".into());
     }
     if text.contains('/') {
         text.parse().map_err(|_| "invalid fraction".into())
     } else {
-        decimal(text.strip_prefix('+').unwrap_or(text))
+        decimal(text)
     }
 }
 
@@ -247,7 +305,7 @@ pub fn coerce_type(
     Some((ty, Some(conversion)))
 }
 
-pub fn scalar_type(value: &Value) -> Option<Type> {
+fn scalar_type(value: &Value) -> Option<Type> {
     match value {
         Value::Number(number) if finite(&number.value) => Some(Type::Numeric(number.unit)),
         Value::Fraction(fraction) if finite(fraction) => Some(Type::Fraction),
@@ -255,6 +313,10 @@ pub fn scalar_type(value: &Value) -> Option<Type> {
         Value::String(_) => Some(Type::String),
         _ => None,
     }
+}
+
+pub fn is_scalar(value: &Value) -> bool {
+    scalar_type(value).is_some()
 }
 
 /// Try the registered one-step casts for an argument that missed a direct match.
@@ -266,8 +328,17 @@ pub fn fallback_value(
     let Some(actual) = scalar_type(value) else {
         return Ok(None);
     };
+    convert(expected, value, &actual, context)
+}
+
+fn convert(
+    expected: &Type,
+    value: &Value,
+    actual: &Type,
+    context: CastContext,
+) -> Result<Option<(Value, Cast)>, String> {
     let mut failure = None;
-    for cast in Cast::applicable(expected, &actual, context) {
+    for cast in Cast::applicable(expected, actual, context) {
         match cast.evaluate(value) {
             Ok(value) => return Ok(Some((value, cast))),
             Err(message) => {
@@ -282,10 +353,13 @@ pub fn fallback_value(
 }
 
 pub fn coerce_value(expected: &Type, value: Value, context: CastContext) -> Result<Value, String> {
-    if scalar_type(&value).is_none() || crate::validate_value(expected, &value).is_ok() {
+    let Some(actual) = scalar_type(&value) else {
+        return Ok(value);
+    };
+    if expected.accepts(&actual) || crate::validate_value(expected, &value).is_ok() {
         return Ok(value);
     }
-    Ok(fallback_value(expected, &value, context)?.map_or(value, |(converted, _)| converted))
+    Ok(convert(expected, &value, &actual, context)?.map_or(value, |(converted, _)| converted))
 }
 
 pub fn seconds_type(actual: &Type) -> Type {
@@ -299,12 +373,10 @@ pub fn seconds_type(actual: &Type) -> Type {
     }
 }
 
-pub fn seconds(value: Value) -> Value {
-    match value {
-        Value::Number(mut number) if number.unit == Unit::Duration => {
-            number.unit = Unit::Number;
-            Value::Number(number)
-        }
-        value => value,
+pub fn seconds(value: Value) -> Result<Value, String> {
+    if matches!(&value, Value::Number(number) if number.unit == Unit::Duration) {
+        Cast::Float.evaluate(&value)
+    } else {
+        Ok(value)
     }
 }

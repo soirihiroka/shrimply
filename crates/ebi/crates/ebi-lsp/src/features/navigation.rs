@@ -146,43 +146,52 @@ fn imported(
     alias: &str,
     member: Option<&str>,
 ) -> Vec<Value> {
-    module
+    let Some((imported, uri)) = imported_module(workspace, analysis, module, alias) else {
+        return Vec::new();
+    };
+    let Some(source) = workspace.document_text(&uri) else {
+        return Vec::new();
+    };
+    let document = Document::new(source, 0);
+    if let Some(name) = member {
+        definition_symbols(
+            imported,
+            document.text.len(),
+            name,
+            document.text.len(),
+            &[],
+            false,
+        )
+        .into_iter()
+        .filter(|symbol| symbol.root)
+        .map(|symbol| json!({"uri":uri,"range":document.range(symbol.selection)}))
+        .collect()
+    } else {
+        vec![json!({"uri":uri,"range":document.range(Span::default())})]
+    }
+}
+
+pub(super) fn imported_module<'a>(
+    workspace: &Workspace,
+    analysis: &'a crate::workspace::Analysis,
+    module: &AnalyzedModule,
+    alias: &str,
+) -> Option<(&'a AnalyzedModule, String)> {
+    let path = module
         .ast
         .statements
         .iter()
-        .find_map(|statement| {
-            let StatementKind::Import {
+        .find_map(|statement| match &statement.kind {
+            StatementKind::Import {
                 path,
                 alias: import_alias,
-            } = &statement.kind
-            else {
-                return None;
-            };
-            if import_alias != alias {
-                return None;
-            }
-            let source = ebi_lang::source::resolve(&analysis.entry, path).ok()?;
-            let imported = analysis.modules.get(&source)?;
-            let uri = workspace.uri_for_path(&analysis.root.join(&source)).ok()?;
-            let document = Document::new(workspace.document_text(&uri)?, 0);
-            Some(if let Some(name) = member {
-                definition_symbols(
-                    imported,
-                    document.text.len(),
-                    name,
-                    document.text.len(),
-                    &[],
-                    false,
-                )
-                .into_iter()
-                .filter(|symbol| symbol.root)
-                .map(|symbol| json!({"uri":uri,"range":document.range(symbol.selection)}))
-                .collect()
-            } else {
-                vec![json!({"uri":uri,"range":document.range(Span::default())})]
-            })
-        })
-        .unwrap_or_default()
+            } if import_alias == alias => Some(path),
+            _ => None,
+        })?;
+    let source = ebi_lang::source::resolve(&analysis.entry, path).ok()?;
+    let imported = analysis.modules.get(&source)?;
+    let uri = workspace.uri_for_path(&analysis.root.join(&source)).ok()?;
+    Some((imported, uri))
 }
 
 fn definition_symbols(

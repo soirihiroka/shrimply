@@ -35,6 +35,7 @@ impl MaterializationEffect {
 
 pub(crate) struct Definition {
     pub name: &'static str,
+    documentation: &'static str,
     pub parameters: &'static [(&'static str, bool)],
     pub materialization: MaterializationEffect,
     receivers: u8,
@@ -42,102 +43,119 @@ pub(crate) struct Definition {
 const DEFINITIONS: &[Definition] = &[
     Definition {
         name: "DataFrame",
+        documentation: "Build a table from rows. The row type describes its columns.",
         parameters: &[("rows", true)],
         receivers: 0,
         materialization: MaterializationEffect::Never,
     },
     Definition {
         name: "DataFrame.to_list",
+        documentation: "Return the table's rows as an Ebi list.",
         parameters: &[("frame", true)],
         receivers: FRAME | SERIES,
         materialization: MaterializationEffect::Always,
     },
     Definition {
         name: "DataFrame.select",
+        documentation: "Keep the named columns in the requested order.",
         parameters: &[("frame", true), ("columns", true)],
         receivers: FRAME,
         materialization: MaterializationEffect::Never,
     },
     Definition {
         name: "DataFrame.drop",
+        documentation: "Remove named columns.",
         parameters: &[("frame", true), ("columns", true)],
         receivers: FRAME,
         materialization: MaterializationEffect::Never,
     },
     Definition {
         name: "DataFrame.rename",
+        documentation: "Rename columns according to the supplied mapping.",
         parameters: &[("frame", true), ("columns", true)],
         receivers: FRAME,
         materialization: MaterializationEffect::Never,
     },
     Definition {
         name: "DataFrame.assign",
+        documentation: "Add or replace columns with the provided values.",
         parameters: &[("frame", true), ("columns", true)],
         receivers: FRAME,
         materialization: MaterializationEffect::Never,
     },
     Definition {
         name: "DataFrame.head",
+        documentation: "Keep the first n rows.",
         parameters: &[("frame", true), ("n", false)],
         receivers: FRAME,
         materialization: MaterializationEffect::Never,
     },
     Definition {
         name: "DataFrame.tail",
+        documentation: "Keep the last n rows.",
         parameters: &[("frame", true), ("n", false)],
         receivers: FRAME,
         materialization: MaterializationEffect::Never,
     },
     Definition {
         name: "DataFrame.sort_values",
+        documentation: "Sort rows by selected columns in ascending or descending order.",
         parameters: &[("frame", true), ("by", true), ("ascending", false)],
         receivers: FRAME,
         materialization: MaterializationEffect::Never,
     },
     Definition {
         name: "DataFrame.groupby",
+        documentation: "Group rows by one or more columns for later aggregation.",
         parameters: &[("frame", true), ("by", true)],
         receivers: FRAME,
         materialization: MaterializationEffect::Never,
     },
     Definition {
         name: "DataFrame.agg",
+        documentation: "Aggregate selected columns according to the specified operations, respecting groups.",
         parameters: &[("frame", true), ("operations", true)],
         receivers: FRAME | GROUPED_FRAME,
         materialization: MaterializationEffect::Never,
     },
     Definition {
         name: "DataFrame.mean",
+        documentation: "Calculate column means, respecting groups.",
         parameters: &[("frame", true)],
         receivers: FRAME | SERIES | GROUPED_FRAME,
         materialization: MaterializationEffect::SeriesOnly,
     },
     Definition {
         name: "DataFrame.sum",
+        documentation: "Sum numeric columns, respecting groups.",
         parameters: &[("frame", true)],
         receivers: FRAME | SERIES | GROUPED_FRAME,
         materialization: MaterializationEffect::SeriesOnly,
     },
     Definition {
         name: "DataFrame.count",
+        documentation: "Count present values in the table's columns or groups.",
         parameters: &[("frame", true)],
         receivers: FRAME | SERIES | GROUPED_FRAME,
         materialization: MaterializationEffect::SeriesOnly,
     },
     Definition {
         name: "DataFrame.min",
+        documentation: "Calculate column minima, respecting groups.",
         parameters: &[("frame", true)],
         receivers: FRAME | SERIES | GROUPED_FRAME,
         materialization: MaterializationEffect::SeriesOnly,
     },
     Definition {
         name: "DataFrame.max",
+        documentation: "Calculate column maxima, respecting groups.",
         parameters: &[("frame", true)],
         receivers: FRAME | SERIES | GROUPED_FRAME,
         materialization: MaterializationEffect::SeriesOnly,
     },
     Definition {
         name: "DataFrame.merge",
+        documentation: "Join another table on key columns using the selected join strategy and collision suffixes.",
         parameters: &[
             ("frame", true),
             ("right", true),
@@ -150,18 +168,21 @@ const DEFINITIONS: &[Definition] = &[
     },
     Definition {
         name: "DataFrame.isna",
+        documentation: "Return a table of flags marking missing values.",
         parameters: &[("frame", true)],
         receivers: SERIES,
         materialization: MaterializationEffect::Never,
     },
     Definition {
         name: "DataFrame.fillna",
+        documentation: "Replace missing values with a supplied value.",
         parameters: &[("frame", true), ("value", true)],
         receivers: SERIES,
         materialization: MaterializationEffect::Never,
     },
     Definition {
         name: "DataFrame.dropna",
+        documentation: "Drop rows with missing values, optionally checking just the selected columns.",
         parameters: &[("frame", true), ("subset", false)],
         receivers: FRAME,
         materialization: MaterializationEffect::Never,
@@ -176,6 +197,7 @@ fn registry() -> &'static [Builtin] {
             .map(|definition| {
                 let mut builtin = Builtin {
                     name: definition.name,
+                    documentation: definition.documentation,
                     parameters: definition
                         .parameters
                         .iter()

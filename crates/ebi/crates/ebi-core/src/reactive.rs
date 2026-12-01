@@ -800,11 +800,11 @@ impl ReactiveGraph {
                     .collect::<Result<Vec<_>, String>>()?;
                 let ty = if let Some(function) = math::linear::list_function(name) {
                     function.result_type(&actuals)?
-                } else if let Some(cast) = math::cast::Cast::named(name) {
+                } else if let Some((cast, fallible)) = math::cast::Cast::function(name) {
                     if !matches!(actuals.as_slice(), [value] if cast.accepts(value)) {
                         return Err(format!("invalid retained {name} argument"));
                     }
-                    cast.result_type()
+                    cast.function_result(fallible)
                 } else {
                     math::functions::function(name)
                         .ok_or_else(|| format!("'{name}' is not a retained math function"))?
@@ -1317,8 +1317,8 @@ impl Sampler<'_> {
                 let mut values = args.iter().map(|id| self.value(*id));
                 if let Some(function) = math::linear::list_function(name) {
                     function.evaluate(&values.collect::<Result<Vec<_>, _>>()?)?
-                } else if let Some(cast) = math::cast::Cast::named(name) {
-                    cast.evaluate(&values.next().expect("checked cast argument")?)?
+                } else if let Some((cast, fallible)) = math::cast::Cast::function(name) {
+                    cast.call(&values.next().expect("checked cast argument")?, fallible)?
                 } else {
                     let numbers = values
                         .map(|value| value?.number())
@@ -1326,7 +1326,7 @@ impl Sampler<'_> {
                     Value::Number(math::functions::evaluate(name, &numbers)?)
                 }
             }
-            Node::Seconds(value) => math::cast::seconds(self.value(*value)?),
+            Node::Seconds(value) => math::cast::seconds(self.value(*value)?)?,
             Node::Coerce {
                 value,
                 expected,

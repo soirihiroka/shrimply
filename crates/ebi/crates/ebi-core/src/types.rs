@@ -1289,6 +1289,8 @@ impl std::ops::Deref for ReflectedInput {
 pub trait NativeEnum: Copy + Sized + 'static {
     const NAME: &'static str;
     const VARIANTS: &'static [(&'static str, Self)];
+    const DOCUMENTATION: &'static str = "";
+    const VARIANT_DOCUMENTATION: &'static [(&'static str, &'static str)] = &[];
     fn from_name(name: &str) -> Result<Self, String> {
         Self::VARIANTS
             .iter()
