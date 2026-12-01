@@ -25,10 +25,14 @@ impl Checker<'_> {
         for (parameter, value) in builtin.parameters.iter().zip(&ordered_args) {
             actuals.push(if let Some(value)=value {
                 let ty=self.expression(value,env,None,variables)?;
-                let ty=self.coerce_seconds(&parameter.ty,ty,value.span);
+                let expected = match (definition.operation, parameter.name, actuals.first()) {
+                    (Operation::BisectLeft | Operation::BisectRight, "value", Some(Type::List(inner, _))) => inner,
+                    _ => &parameter.ty,
+                };
+                let ty=self.coerce_argument(expected,ty,value.span)?;
                 if definition.callback.is_none_or(|callback|callback.name!=parameter.name) {
                     if ty.contains_function() { return Err(self.error("S111","only the declared callback parameter accepts a function; other List arguments must be values",value.span)); }
-                    self.expect(&parameter.ty,&ty,value.span)?;
+                    self.expect(expected,&ty,value.span)?;
                 } else if ty.signatures().is_empty() {
                     return Err(self.error("S106",format!("{} requires a function, such as items.map(fn(value:Number):Number {{ return value * 2 }}); found {ty}",parameter.name),value.span));
                 }
@@ -387,10 +391,6 @@ impl Checker<'_> {
             BisectLeft | BisectRight => {
                 if !ordered(&inner) {
                     return Err(self.error("S106",format!("{} requires an ascending list of ordered numeric or String values; found {inner}",builtin.name),expr.span));
-                }
-                let actual = argument("value").expect("required search value");
-                if inner != Type::Unknown {
-                    self.expect(&inner, actual, expr.span)?;
                 }
                 Type::Numeric(Unit::Number)
             }

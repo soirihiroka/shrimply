@@ -72,7 +72,7 @@ fn light_types_ranges_and_static_count_errors_are_readable() {
             "let light=PointLight(intensity=-1)\nAnimation()",
             "intensity",
         ),
-        ("let light=Environment(visible=1)\nAnimation()", "Bool"),
+        ("let light=Environment(visible=1pt)\nAnimation()", "Bool"),
     ] {
         let error = prepare(source).unwrap_err();
         assert!(error.message.contains(message), "{error}");

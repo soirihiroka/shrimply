@@ -243,9 +243,14 @@ pub(crate) fn constant_count(
         return default;
     };
     let value = crate::analysis::constant(expression, &std::collections::BTreeMap::new())?;
-    ebi_core::math::cast::seconds(value)
-        .number()
-        .ok()?
-        .usize()
-        .ok()
+    ebi_core::math::cast::coerce_value(
+        &Type::Numeric(Unit::Number),
+        value,
+        ebi_core::math::cast::CastContext::Argument,
+    )
+    .ok()?
+    .number()
+    .ok()?
+    .usize()
+    .ok()
 }

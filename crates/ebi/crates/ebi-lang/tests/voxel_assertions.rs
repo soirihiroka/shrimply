@@ -90,7 +90,7 @@ fn strict_framing_contract_is_typed_reflectable_and_preserved_by_snapshots() {
     .unwrap_err();
     assert!(error.message.contains("between 0% and 50%"), "{error}");
     let error = prepare(
-        "let scene=VoxelScene(volume=VoxelGrid(size=[16,16,16]),check_framing=1)\nAnimation()",
+        "let scene=VoxelScene(volume=VoxelGrid(size=[16,16,16]),check_framing=1pt)\nAnimation()",
     )
     .unwrap_err();
     assert!(error.message.contains("Bool"), "{error}");

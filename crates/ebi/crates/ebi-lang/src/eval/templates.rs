@@ -1,7 +1,9 @@
 use super::*;
+use crate::checker::ExpressionContext;
 use ebi_core::{Template, TemplatePart};
+use std::borrow::Cow;
 impl Runtime<'_, '_> {
-    pub(super) fn expression_context(&self, span: Span) -> Option<&Type> {
+    pub(super) fn expression_context(&self, span: Span) -> Option<&ExpressionContext> {
         self.loaded
             .iter()
             .find(|module| module.id == self.module)
@@ -13,15 +15,28 @@ impl Runtime<'_, '_> {
             })
     }
     pub(super) fn template_expected(&self, span: Span) -> bool {
-        self.expression_context(span) == Some(&Type::Template)
+        matches!(
+            self.expression_context(span),
+            Some(ExpressionContext::Template)
+        )
+    }
+    pub(super) fn coercion_target<'a>(&self, expected: &'a Type) -> Cow<'a, Type> {
+        if self.type_bindings.is_empty() || expected.is_concrete() {
+            Cow::Borrowed(expected)
+        } else {
+            Cow::Owned(expected.substitute(&self.type_bindings))
+        }
     }
     pub(super) fn contextual_value(&self, value: Value, span: Span) -> Result<Value, Diagnostic> {
         match (self.expression_context(span), value) {
-            (Some(Type::String), Value::Template(template)) => template
+            (Some(ExpressionContext::RenderTemplate), Value::Template(template)) => template
                 .render(self.limits.data.max_bytes)
                 .map(|text| Value::String(text.into()))
                 .map_err(|message| self.error("S305", message, span)),
-            (Some(Type::Numeric(Unit::Number)), value) => Ok(math::cast::seconds(value)),
+            (Some(ExpressionContext::Coerce(expected, context)), value) => {
+                math::cast::coerce_value(&self.coercion_target(expected), value, *context)
+                    .map_err(|message| self.error("S305", message, span))
+            }
             (_, value) => Ok(value),
         }
     }

@@ -101,7 +101,7 @@ pub fn binary_type(op: &str, a: &Type, b: &Type) -> Result<Type, String> {
             },
         );
     }
-    if op == "+" && Type::String.accepts(a) && Type::String.accepts(b) {
+    if matches!(op, "+" | "/") && Type::String.accepts(a) && Type::String.accepts(b) {
         return Ok(Type::String);
     }
     if op == "*"
@@ -325,6 +325,12 @@ pub fn binary(op: &str, a: Value, b: Value) -> Result<Value, String> {
         return Ok(b);
     }
     match (a, b) {
+        (Value::String(a), Value::String(b)) if op == "/" => std::path::Path::new(a.as_ref())
+            .join(b.as_ref())
+            .into_os_string()
+            .into_string()
+            .map(|path| Value::String(path.into()))
+            .map_err(|_| "joined path is not valid UTF-8".into()),
         (Value::String(a), Value::String(b)) => Ok(Value::String(format!("{a}{b}").into())),
         (Value::List(a), Value::List(b)) => {
             if op == "*" && linear::matrix::shape(&Value::List(a.clone()).ty()).is_some() {

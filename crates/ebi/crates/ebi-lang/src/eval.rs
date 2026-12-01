@@ -1620,7 +1620,7 @@ impl<'a, 's> Runtime<'a, 's> {
                 .collect::<Vec<_>>(),
         );
         let bindings = self.call_type_bindings(span, &group.types);
-        let (function, seconds_arguments) =
+        let (function, implicit_arguments) =
             self.select_function(&group, &ordered, &bindings, span)?;
         self.record_function(key, &group);
         let call_site = self.instance_site(span);
@@ -1681,10 +1681,12 @@ impl<'a, 's> Runtime<'a, 's> {
                 continue;
             }
             let value = self.sample_signal(value, span)?;
-            let value = if seconds_arguments.contains(name) {
-                math::cast::seconds(value)
-            } else {
-                value
+            let value = match implicit_arguments
+                .iter()
+                .find(|(argument, _)| argument == name)
+            {
+                Some((_, converted)) => converted.clone(),
+                None => value,
             };
             let value = if let Some(ty) = &parameter_type {
                 self.typed_value(&value, ty, span)?

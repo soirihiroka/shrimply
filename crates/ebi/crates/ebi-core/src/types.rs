@@ -258,6 +258,20 @@ impl Signature {
 }
 
 impl Type {
+    pub(crate) fn accepts_union(alternatives: &[Self], actual: &Self) -> bool {
+        match actual {
+            Self::Union(types) => {
+                !types.is_empty() && types.iter().all(|ty| Self::accepts_union(alternatives, ty))
+            }
+            Self::BoundedVariable(_, bound) if **bound == TypeBound::Numeric => {
+                alternatives.iter().any(|ty| ty.accepts(actual))
+                    || Self::accepts_union(alternatives, &Self::Numeric(Unit::Number))
+                        && Self::accepts_union(alternatives, &Self::Fraction)
+            }
+            _ => alternatives.iter().any(|ty| ty.accepts(actual)),
+        }
+    }
+
     /// Checked record projection is shared by the compiler and retained graph.
     pub fn record_field(&self, name: &str) -> Result<Self, String> {
         match self {
@@ -659,7 +673,7 @@ impl Type {
             return !alternatives.is_empty() && alternatives.iter().all(|ty| self.accepts(ty));
         }
         if let Self::Union(alternatives) = self {
-            return alternatives.iter().any(|ty| ty.accepts(actual));
+            return Self::accepts_union(alternatives, actual);
         }
         self == actual
             || matches!(actual,Self::BoundedVariable(_,bound) if matches!(bound.as_ref(),TypeBound::Type(ty) if self.accepts(ty)))

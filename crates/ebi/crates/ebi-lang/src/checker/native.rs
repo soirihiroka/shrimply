@@ -71,7 +71,7 @@ impl Checker<'_> {
             }
             if let Some(value) = to {
                 let actual = self.expression(value, env, Some(&ty), variables)?;
-                let actual = self.coerce_seconds(&ty, actual, value.span);
+                let actual = self.coerce_argument(&ty, actual, value.span)?;
                 self.expect(&ty, &actual, value.span)?;
             }
             for (parameter, argument) in builtin.parameters.iter().zip(ordered).skip(2) {
@@ -82,6 +82,7 @@ impl Checker<'_> {
                         parameter.ty.clone()
                     };
                     let actual = self.expression(argument, env, Some(&expected), variables)?;
+                    let actual = self.coerce_argument(&expected, actual, argument.span)?;
                     self.expect(&expected, &actual, argument.span)?;
                 }
             }
@@ -249,6 +250,7 @@ impl Checker<'_> {
             let ordered = self.arguments(args, &params, expr.span)?;
             let path = ordered[0].ok_or_else(|| self.error("S125", "missing path", expr.span))?;
             let actual = self.expression(path, env, Some(&Type::String), variables)?;
+            let actual = self.coerce_argument(&Type::String, actual, path.span)?;
             self.expect(&Type::String, &actual, path.span)?;
             self.result_types
                 .insert((expr.span.start, expr.span.end), ty.clone());
@@ -270,15 +272,26 @@ impl Checker<'_> {
         let mut actuals = vec![];
         for (parameter, value) in builtin.parameters.iter().zip(ordered.iter().copied()) {
             if let Some(value) = value {
-                let ty = self.expression(value, env, Some(&parameter.ty), variables)?;
-                let ty = self.coerce_seconds(&parameter.ty, ty, value.span);
+                let expected = match (name, parameter.name, actuals.first()) {
+                    ("get", "index", Some(Type::Dict)) => &Type::String,
+                    ("get", "index", Some(Type::List(..) | Type::Array(_))) => {
+                        &Type::Numeric(Unit::Number)
+                    }
+                    ("unwrap", "default", Some(Type::Option(inner))) => inner,
+                    _ => &parameter.ty,
+                };
+                let ty = self.expression(value, env, Some(expected), variables)?;
+                let cast = ebi_core::math::cast::Cast::named(name);
+                let ty = if cast.is_none() {
+                    self.coerce_argument(expected, ty, value.span)?
+                } else {
+                    ty
+                };
                 if ty.contains_function() {
                     return Err(self.error("S111","function values cannot be passed as arguments or stored in containers; call the function directly",value.span));
                 }
-                if ebi_core::math::cast::Cast::named(name).is_none()
-                    || !TypeBound::Numeric.accepts(&ty)
-                {
-                    self.expect(&parameter.ty, &ty, value.span)?;
+                if !cast.is_some_and(|cast| cast.accepts(&ty)) {
+                    self.expect(expected, &ty, value.span)?;
                 }
                 actuals.push(ty);
             } else {

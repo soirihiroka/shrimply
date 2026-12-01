@@ -449,10 +449,10 @@ fn build_builtins() -> Vec<Builtin> {
         Execution::Native(native::str),
         native_types::fixed,
     );
-    for cast in ebi_core::math::cast::Cast::ALL {
+    for cast in ebi_core::math::cast::Cast::EXPLICIT {
         add(
             cast.name(),
-            vec![p("value", ebi_core::math::cast::Cast::input_type(), true)],
+            vec![p("value", cast.input_type(), true)],
             cast.result_type(),
             false,
             Execution::Native(native::cast),
@@ -569,12 +569,13 @@ fn build_builtins() -> Vec<Builtin> {
         native_types::lerp,
     );
     for function in ebi_core::math::functions::functions() {
+        let argument = function.argument_type();
         add(
             function.name,
             function
                 .parameters
                 .iter()
-                .map(|(name, required)| p(name, Unknown, *required))
+                .map(|(name, required)| p(name, argument.clone(), *required))
                 .collect(),
             num.clone(),
             false,

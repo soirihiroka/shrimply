@@ -11,8 +11,10 @@ impl Checker<'_> {
     ) -> Result<Type, Diagnostic> {
         let structured = crate::templates::expected(expected);
         if structured {
-            self.expression_contexts
-                .insert((expr.span.start, expr.span.end), Type::Template);
+            self.expression_contexts.insert(
+                (expr.span.start, expr.span.end),
+                ExpressionContext::Template,
+            );
         }
         for part in parts {
             if let TemplatePart::Hole {

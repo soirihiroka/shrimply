@@ -35,27 +35,46 @@ pub struct Function {
     pub domain: Domain,
 }
 impl Function {
+    pub fn argument_type(&self) -> Type {
+        let mut alternatives = vec![Type::Fraction];
+        alternatives.extend(super::UNIT_SPELLINGS.iter().filter_map(
+            |&(_, unit, _, _, canonical)| {
+                let allowed = unit == Unit::Number
+                    || self.domain == Domain::Numeric
+                    || self.domain == Domain::Trig && unit == Unit::Angle;
+                (canonical && allowed).then_some(Type::Numeric(unit))
+            },
+        ));
+        Type::Union(alternatives)
+    }
+
     pub fn result_type(&self, args: &[Type]) -> Result<Type, String> {
-        self.result_unit(args.iter().map(|ty| {
-            let unit = super::operations::scalar_unit;
-            unit(ty)
-                .or_else(|| {
-                    if self.domain != Domain::Numeric
-                        && let Type::Union(types) = ty
-                        && types.iter().all(|ty| match unit(ty) {
-                            Some(Unit::Number | Unit::Duration) => true,
-                            Some(Unit::Angle) => self.domain == Domain::Trig,
-                            _ => false,
-                        })
-                    {
-                        Some(Unit::Number)
-                    } else {
-                        None
-                    }
-                })
+        let unit = |ty: &Type| {
+            super::operations::scalar_unit(ty)
                 .ok_or_else(|| format!("expected a numeric argument, found {ty}"))
-        }))
-        .map(Type::Numeric)
+        };
+        if args.len() <= self.parameters.len()
+            && let Some((index, Type::Union(types))) = args
+                .iter()
+                .enumerate()
+                .find(|(_, ty)| matches!(ty, Type::Union(_)))
+        {
+            // Unit alternatives are bounded by the units supported by Number.
+            let units = types
+                .iter()
+                .map(unit)
+                .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+            let mut narrowed = args.to_vec();
+            let results = units
+                .into_iter()
+                .map(|unit| {
+                    narrowed[index] = Type::Numeric(unit);
+                    self.result_type(&narrowed)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            return Type::union(results);
+        }
+        self.result_unit(args.iter().map(unit)).map(Type::Numeric)
     }
 
     fn result_unit(

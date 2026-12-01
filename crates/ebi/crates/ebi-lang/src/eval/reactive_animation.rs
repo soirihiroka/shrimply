@@ -378,6 +378,8 @@ impl Runtime<'_, '_> {
                             return Ok(node);
                         }
                         let previous = std::mem::replace(&mut self.module, signal.module.clone());
+                        let previous_types =
+                            std::mem::replace(&mut self.type_bindings, signal.types.clone());
                         let result = self.lower_expression(
                             &signal.expression,
                             &signal.scope,
@@ -385,6 +387,7 @@ impl Runtime<'_, '_> {
                             depth + 1,
                         );
                         self.module = previous;
+                        self.type_bindings = previous_types;
                         result?
                     }
                 };
@@ -401,8 +404,17 @@ impl Runtime<'_, '_> {
         depth: usize,
     ) -> Result<NodeId, Diagnostic> {
         let node = self.lower_expression_inner(expr, env, locals, depth)?;
-        if self.expression_context(expr.span) == Some(&Type::Numeric(Unit::Number)) {
-            return self.graph_node(Node::Seconds(node), expr.span);
+        if let Some(crate::checker::ExpressionContext::Coerce(expected, context)) =
+            self.expression_context(expr.span)
+        {
+            return self.graph_node(
+                Node::Coerce {
+                    value: node,
+                    expected: self.coercion_target(expected).into_owned(),
+                    context: *context,
+                },
+                expr.span,
+            );
         }
         Ok(node)
     }
@@ -517,6 +529,8 @@ impl Runtime<'_, '_> {
                 let mut inputs=BTreeMap::new();
                 for (index,(label,value)) in args.enumerate(){let name=label.as_ref().or_else(||function.parameters.get(index).map(|parameter| &parameter.name)).ok_or_else(||self.error("S140","invalid retained helper argument",value.span))?;inputs.insert(name.clone(),self.lower_expression(value,env,locals,depth+1)?);}
                 let scope=group.captures.clone().unwrap_or_else(||self.globals.get(&function.module).cloned().unwrap_or_default());
+                let bindings=self.call_type_bindings(expr.span,&group.types);
+                let previous_types=std::mem::replace(&mut self.type_bindings,bindings);
                 let previous=std::mem::replace(&mut self.module,function.module.clone());
                 let result=(||{
                     for parameter in &function.parameters {let name=&parameter.name; let default=&parameter.default;if !inputs.contains_key(name){let default=default.as_ref().ok_or_else(||self.error("S140",format!("retained helper is missing argument '{name}'"),expr.span))?;inputs.insert(name.clone(),self.lower_expression(default,&scope,&inputs,depth+1)?);}}
@@ -529,7 +543,10 @@ impl Runtime<'_, '_> {
                         }
                     }
                     Err(self.error("S140","retained helper must return a supported scalar, numeric List, or Color value",expr.span))
-                })();self.module=previous;result
+                })();
+                self.module=previous;
+                self.type_bindings=previous_types;
+                result
             }
             ExprKind::Number(_)|ExprKind::String(_)|ExprKind::Bool(_)=>{let value=self.expression(expr,env)?;self.graph_node(Node::Constant(value),expr.span)},
             _=>Err(self.error("S140","this signal operation cannot be retained for native playback; use scalar math, numeric Lists, colors, and straight-line pure helpers, or snapshot it with let",expr.span)),

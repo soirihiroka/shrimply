@@ -18,6 +18,8 @@ Syntax basics
   ``{ field = value }``). Colons declare types (``name: Type``) and separate
   dictionary entries (``{"key": value}``).
 * Standard names are protected and shadowing enclosing bindings is an error.
+* ``"home" / "user"`` joins path segments using the host platform's path rules.
+  It produces ``"home/user"`` on Unix and ``home\user`` on Windows.
 
 Bindings and reactivity
 -----------------------
@@ -100,14 +102,26 @@ Built-in types include ``Number``, ``Bool``, ``String``, ``Color``, numeric
 units, ``Fraction``, ``Element``, ``Font``, ``List<T, N>``, ``Option<T>``,
 ``Array<T>``, ``Dict``, ``Data``, records, and enums.
 
+Function calls try a direct match first. If needed, each argument can use
+one supported scalar cast. For example, a ``Number`` parameter can parse
+``"1.5"`` using the same conversion as ``float("1.5")``. An invalid
+string reports a conversion error.
+
 A ``Duration`` passed to a ``Number`` parameter becomes its exact value
-in seconds. When a function has matching ``Duration`` and ``Number``
-clauses, the ``Duration`` clause wins. For example, ``sin(500ms)``
-uses 0.5 radians.
+in seconds. A ``Number`` passed to a ``Duration`` parameter is interpreted
+as seconds, so ``wait(0.5)`` waits 500 milliseconds. A ``Number`` or
+``Duration`` passed to a ``String`` parameter uses the same formatting
+as ``str(value)``, so ``500ms`` becomes ``"500ms"``. If two clauses need
+the same number of casts, Ebi prefers the one that needs fewer string conversions.
+
+Default duration text uses seconds and milliseconds, such as ``"1s"``
+and ``"1s500ms"``. Values between millisecond boundaries use exact
+fractional seconds, such as ``"1/3s"``.
 
 Use ``float(value)`` to produce a ``Number`` explicitly. It parses
 decimal strings and converts durations to seconds. ``int(value)`` parses
-integer strings and truncates numeric inputs toward zero. Both convert
+integer strings and truncates numeric inputs toward zero. Both accept
+duration strings such as ``"1s500ms"`` and convert
 booleans to 0 or 1. ``bool(value)`` accepts numeric zero and nonzero values
 as false and true, and parses strings such as ``"false"`` and ``"true"``.
 Use ``str(value)`` to convert these values to text.

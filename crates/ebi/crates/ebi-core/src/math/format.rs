@@ -1,5 +1,5 @@
 //! Bounded Python-style numeric and string formatting for labels/interpolation.
-use crate::{Fraction, Type, Value};
+use crate::{Fraction, Number, Type, Unit, Value};
 use fraction::Sign;
 
 pub const MAX_WIDTH: usize = 16_384;
@@ -204,6 +204,7 @@ pub fn value(value: &Value, format: &str, conversion: Option<&str>) -> Result<St
         return string(&text, &spec);
     }
     match value {
+        Value::Number(number) if format.is_empty() => default_number(*number),
         Value::Number(number) => number_value(number.value, &spec),
         Value::Fraction(number) => number_value(*number, &spec),
         Value::Bool(boolean) if !format.is_empty() => {
@@ -223,7 +224,7 @@ fn plain(value: &Value) -> Result<String, String> {
             }
             Ok(text.to_string())
         }
-        Value::Number(number) => number_value(number.value, &Spec::default()),
+        Value::Number(number) => default_number(*number),
         Value::Fraction(number) => number_value(*number, &Spec::default()),
         Value::Bool(boolean) => Ok(boolean.to_string()),
         other => {
@@ -232,6 +233,33 @@ fn plain(value: &Value) -> Result<String, String> {
             String::from_utf8(output.0).map_err(|error| error.to_string())
         }
     }
+}
+
+fn default_number(number: Number) -> Result<String, String> {
+    if number.unit != Unit::Duration {
+        return number_value(number.value, &Spec::default());
+    }
+    let Fraction::Rational(sign, ratio) = number.value else {
+        return Err("cannot format a non-finite duration".into());
+    };
+    let (numerator, denominator) = (*ratio.numer(), *ratio.denom());
+    let seconds = numerator / denominator;
+    const MILLIS_PER_SECOND: u128 = 1_000;
+    let remainder = u128::from(numerator % denominator) * MILLIS_PER_SECOND;
+    let denominator = u128::from(denominator);
+    if !remainder.is_multiple_of(denominator) {
+        return Ok(format!("{}s", number.value));
+    }
+    let sign = if sign == Sign::Minus && numerator != 0 {
+        "-"
+    } else {
+        ""
+    };
+    Ok(match (seconds, remainder / denominator) {
+        (seconds, 0) => format!("{sign}{seconds}s"),
+        (0, millis) => format!("{sign}{millis}ms"),
+        (seconds, millis) => format!("{sign}{seconds}s{millis}ms"),
+    })
 }
 
 struct BoundedOutput(Vec<u8>);

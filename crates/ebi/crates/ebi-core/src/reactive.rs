@@ -51,6 +51,11 @@ pub enum Node {
         arguments: std::collections::BTreeMap<String, NodeId>,
     },
     Seconds(NodeId),
+    Coerce {
+        value: NodeId,
+        expected: Type,
+        context: math::cast::CastContext,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Expression {
@@ -188,7 +193,9 @@ impl ReactiveGraph {
                     cells.insert(*id);
                 }
                 Node::Constant(_) => {}
-                Node::Unary { value, .. } | Node::Seconds(value) => pending.push(*value),
+                Node::Unary { value, .. } | Node::Seconds(value) | Node::Coerce { value, .. } => {
+                    pending.push(*value);
+                }
                 Node::Binary { left, right, .. } => {
                     pending.push(*left);
                     pending.push(*right);
@@ -663,6 +670,16 @@ impl ReactiveGraph {
                 let child = child(*value)?;
                 Ok((math::cast::seconds_type(&child.ty), child.depth + 1))
             }
+            Node::Coerce {
+                value,
+                expected,
+                context,
+            } => {
+                let child = child(*value)?;
+                let (ty, _) = math::cast::coerce_type(expected, &child.ty, *context)
+                    .ok_or_else(|| format!("cannot convert {} to {expected}", child.ty))?;
+                Ok((ty, child.depth + 1))
+            }
             Node::List { values } => {
                 let mut depth = 0;
                 let mut types = Vec::with_capacity(values.len());
@@ -784,8 +801,7 @@ impl ReactiveGraph {
                 let ty = if let Some(function) = math::linear::list_function(name) {
                     function.result_type(&actuals)?
                 } else if let Some(cast) = math::cast::Cast::named(name) {
-                    if !matches!(actuals.as_slice(), [value] if math::cast::Cast::input_type().accepts(value))
-                    {
+                    if !matches!(actuals.as_slice(), [value] if cast.accepts(value)) {
                         return Err(format!("invalid retained {name} argument"));
                     }
                     cast.result_type()
@@ -1087,6 +1103,18 @@ impl ReactiveGraph {
                     children(*a, *b)
                 }
                 (Node::Seconds(a), Node::Seconds(b)) => children(*a, *b),
+                (
+                    Node::Coerce {
+                        value: a,
+                        expected: x,
+                        context: c,
+                    },
+                    Node::Coerce {
+                        value: b,
+                        expected: y,
+                        context: d,
+                    },
+                ) if x == y && c == d => children(*a, *b),
                 (Node::Math { name: a, args: x }, Node::Math { name: b, args: y })
                     if a == b && x.len() == y.len() =>
                 {
@@ -1170,6 +1198,7 @@ fn node_bytes(node: &Node) -> Result<usize, String> {
             Node::Constant(value) => state_value_bytes(&value.ty(), value)?,
             Node::Unary { op, .. } | Node::Binary { op, .. } => op.len(),
             Node::Math { name, args } => name.len() + args.len() * std::mem::size_of::<NodeId>(),
+            Node::Coerce { expected, .. } => state_schema_bytes(expected)?,
             Node::Field { name, .. } => name.len(),
             Node::List { values } => values.len() * std::mem::size_of::<NodeId>(),
             Node::Record { fields } => fields
@@ -1298,6 +1327,11 @@ impl Sampler<'_> {
                 }
             }
             Node::Seconds(value) => math::cast::seconds(self.value(*value)?),
+            Node::Coerce {
+                value,
+                expected,
+                context,
+            } => math::cast::coerce_value(expected, self.value(*value)?, *context)?,
             Node::Index { list, index } => self
                 .value(*list)?
                 .list()?

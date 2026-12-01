@@ -170,35 +170,53 @@ impl Checker<'_> {
                     .transpose()
             })
             .collect::<Result<Vec<_>, _>>()?;
+        use ebi_core::math::cast::Cast;
         let mut matching = candidates(signatures, &actual);
         if matching.is_empty() && first.parameters.iter().any(|p| p.kind == BindingKind::Sig) {
-            use ebi_core::math::cast::seconds_fallback;
-            let mut fallback = signatures.iter().filter_map(|signature| {
-                signature
-                    .parameters
+            let mut fallback = signatures
+                .iter()
+                .filter_map(|signature| {
+                    let conversions = signature
+                        .parameters
+                        .iter()
+                        .zip(&actual)
+                        .map(|(parameter, actual)| match actual {
+                            None => Some(None),
+                            Some(actual) if parameter.ty.overlaps(actual) => Some(None),
+                            Some(actual) => {
+                                coerce_type(&parameter.ty, actual, CastContext::Argument)
+                                    .map(|(_, cast)| cast)
+                            }
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    let cost = conversions
+                        .iter()
+                        .flatten()
+                        .fold((0, 0), |(n, text), cast| {
+                            let (a, b) = cast.cost();
+                            (n + a, text + b)
+                        });
+                    Some((signature, conversions, cost))
+                })
+                .collect::<Vec<_>>();
+            fallback.sort_by_key(|(_, _, cost)| *cost);
+            if let Some((signature, conversions, cost)) = fallback.first() {
+                if fallback
                     .iter()
-                    .zip(&actual)
-                    .map(|(parameter, actual)| match actual {
-                        None => Some(false),
-                        Some(actual) if parameter.ty.overlaps(actual) => Some(false),
-                        Some(actual) if seconds_fallback(&parameter.ty, actual) => Some(true),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()
-                    .map(|conversions| (signature, conversions))
-            });
-            if let Some((signature, conversions)) = fallback.next() {
-                if fallback.any(|(_, other)| other != conversions) {
-                    return Err(self.error("S127", "ambiguous Number fallback across function clauses; use float(...) on the argument you want to convert", span));
+                    .skip(1)
+                    .take_while(|(_, _, other)| other == cost)
+                    .any(|(_, other, _)| other != conversions)
+                {
+                    return Err(self.error("S127", "ambiguous implicit conversion across function clauses; use float(...) or str(...) on the argument you want to convert", span));
                 }
                 for (index, (value, convert)) in ordered.iter().zip(conversions).enumerate() {
-                    if let (Some(value), true) = (value, convert) {
+                    if let (Some(value), Some(_)) = (value, convert) {
                         let ty = actual[index].take().expect("checked argument");
-                        actual[index] = Some(self.coerce_seconds(
+                        actual[index] = Some(self.coerce_argument(
                             &signature.parameters[index].ty,
                             ty,
                             value.span,
-                        ));
+                        )?);
                     }
                 }
                 matching = candidates(signatures, &actual);
@@ -216,12 +234,11 @@ impl Checker<'_> {
             false
         };
         if !covered {
-            use ebi_core::math::cast::{seconds_fallback, seconds_overlap};
             let possible = signatures
                 .iter()
                 .filter_map(|signature| {
-                    let mut cost = 0;
-                    let mut guaranteed = true;
+                    let mut minimum = (0, 0);
+                    let mut maximum = Some((0, 0));
                     for (parameter, actual) in signature.parameters.iter().zip(&actual) {
                         let Some(actual) = actual else {
                             continue;
@@ -230,25 +247,33 @@ impl Checker<'_> {
                         if expected.accepts(actual) {
                             continue;
                         }
-                        if expected.overlaps(actual) {
-                            guaranteed = false;
-                        } else if parameter.kind != BindingKind::Sig
-                            && seconds_overlap(expected, actual)
-                        {
-                            cost += 1;
-                            guaranteed &= seconds_fallback(expected, actual);
-                        } else {
-                            return None;
+                        if !expected.overlaps(actual) {
+                            if parameter.kind == BindingKind::Sig {
+                                return None;
+                            }
+                            let (count, text) = Cast::cheapest(expected, actual)?.cost();
+                            minimum.0 += count;
+                            minimum.1 += text;
                         }
+                        maximum = maximum.and_then(|(count, text)| {
+                            if parameter.kind == BindingKind::Sig {
+                                return None;
+                            }
+                            let (_, conversion) =
+                                coerce_type(expected, actual, CastContext::Argument)?;
+                            let conversion = conversion.filter(|cast| cast.guaranteed(actual))?;
+                            let (a, b) = conversion.cost();
+                            Some((count + a, text + b))
+                        });
                     }
-                    Some((signature, cost, guaranteed))
+                    Some((signature, minimum, maximum))
                 })
                 .collect::<Vec<_>>();
             let best_guaranteed = possible
                 .iter()
-                .filter_map(|&(_, cost, guaranteed)| guaranteed.then_some(cost))
+                .filter_map(|&(_, _, maximum)| maximum)
                 .min()
-                .unwrap_or(usize::MAX);
+                .unwrap_or((usize::MAX, usize::MAX));
             matching = possible
                 .into_iter()
                 .filter_map(|(signature, cost, _)| (cost <= best_guaranteed).then_some(signature))

@@ -99,7 +99,7 @@ fn closure_checkpoints_restore_without_reexecuting_captured_prefix() {
 fn anonymous_functions_preserve_diagnostics_and_signal_purity() {
     for (source, expected) in [
         (
-            "let f=fn(value:Number):Number{return value}\nf(\"wrong\")",
+            "let f=fn(value:Number):Number{return value}\nf(1pt)",
             "expected Number",
         ),
         ("let f=fn():Number{let missing=1}", "must return"),

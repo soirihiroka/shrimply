@@ -10,6 +10,7 @@ mod native;
 mod templates;
 use crate::{ast::*, prelude};
 use clauses::{generic_variable, generic_variables, infer};
+use ebi_core::math::cast::{CastContext, coerce_type};
 use ebi_core::{Diagnostic, GenericParameter, Number, Signature, Span, Type, TypeBound, Unit};
 use functions::check_signal_purity;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +26,12 @@ pub struct NativeMethod {
     pub name: String,
     pub materializes: bool,
 }
+#[derive(Clone, Debug, serde::Serialize)]
+pub(crate) enum ExpressionContext {
+    Template,
+    RenderTemplate,
+    Coerce(Type, CastContext),
+}
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct Checked {
     /// Statement start -> index in the named export's canonical signatures.
@@ -34,7 +41,7 @@ pub struct Checked {
     pub dynamic_exports: BTreeSet<String>,
     pub schemas: BTreeMap<String, Type>,
     pub result_types: BTreeMap<(usize, usize), Type>,
-    pub expression_contexts: BTreeMap<(usize, usize), Type>,
+    pub(crate) expression_contexts: BTreeMap<(usize, usize), ExpressionContext>,
     pub native_methods: BTreeMap<(usize, usize), NativeMethod>,
     pub call_types: BTreeMap<(usize, usize), BTreeMap<String, Type>>,
     pub reflected: BTreeMap<usize, std::sync::Arc<ebi_core::reflection::Declaration>>,
@@ -465,7 +472,7 @@ struct Checker<'a> {
     aliases: BTreeMap<String, Alias>,
     schemas: BTreeMap<String, Type>,
     result_types: BTreeMap<(usize, usize), Type>,
-    expression_contexts: BTreeMap<(usize, usize), Type>,
+    expression_contexts: BTreeMap<(usize, usize), ExpressionContext>,
     native_methods: BTreeMap<(usize, usize), NativeMethod>,
     call_types: BTreeMap<(usize, usize), BTreeMap<String, Type>>,
     reflected: BTreeMap<usize, std::sync::Arc<ebi_core::reflection::Declaration>>,
@@ -933,14 +940,32 @@ impl Checker<'_> {
             Err(self.error("S106",format!("type mismatch: expected {expected}, found {actual}. Units and record fields must match; no lossy conversion is applied."),span))
         }
     }
-    fn coerce_seconds(&mut self, expected: &Type, actual: Type, span: Span) -> Type {
-        use ebi_core::math::cast;
-        if !cast::seconds_fallback(expected, &actual) {
-            return actual;
+    fn coerce_argument(
+        &mut self,
+        expected: &Type,
+        actual: Type,
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        self.coerce_scalar(expected, actual, span, CastContext::Argument)
+    }
+    fn coerce_scalar(
+        &mut self,
+        expected: &Type,
+        actual: Type,
+        span: Span,
+        context: CastContext,
+    ) -> Result<Type, Diagnostic> {
+        if !expected.accepts(&actual)
+            && let Some((coerced, Some(_))) = coerce_type(expected, &actual, context)
+        {
+            let expected = self.copy_type(expected, span)?;
+            self.expression_contexts.insert(
+                (span.start, span.end),
+                ExpressionContext::Coerce(expected, context),
+            );
+            return Ok(coerced);
         }
-        self.expression_contexts
-            .insert((span.start, span.end), Type::Numeric(Unit::Number));
-        cast::seconds_type(&actual)
+        Ok(actual)
     }
     fn narrow_branch(
         &self,
@@ -1057,7 +1082,8 @@ impl Checker<'_> {
                         if let Type::Signal(inner) = expected {
                             self.expect(inner, &ty, value.span)?;
                         } else {
-                            ty = self.coerce_seconds(expected, ty, value.span);
+                            ty =
+                                self.coerce_scalar(expected, ty, value.span, CastContext::Units)?;
                             self.expect(expected, &ty, value.span)?;
                         }
                     }
@@ -1111,7 +1137,8 @@ impl Checker<'_> {
                 StatementKind::Assign { name, value } => {
                     let expected = self.writable(name, env, statement.span)?;
                     let actual = self.expression(value, env, Some(&expected), variables)?;
-                    let actual = self.coerce_seconds(&expected, actual, value.span);
+                    let actual =
+                        self.coerce_scalar(&expected, actual, value.span, CastContext::Units)?;
                     self.expect(&expected, &actual, value.span)?;
                     if !self.root && self.function.is_none() {
                         return Err(self.error("S115", "imported modules may initialize mutable cells but cannot reassign them while importing; perform the edit in a helper called from the root script", statement.span));
@@ -1151,7 +1178,12 @@ impl Checker<'_> {
                     };
                     if let Some(expr) = expr {
                         let ty = self.expression(expr, env, Some(expected), variables)?;
-                        let ty = self.coerce_seconds(expected, ty, expr.span);
+                        let context = if self.interface.is_some() && self.function.is_none() {
+                            CastContext::Argument
+                        } else {
+                            CastContext::Units
+                        };
+                        let ty = self.coerce_scalar(expected, ty, expr.span, context)?;
                         self.expect(expected, &ty, expr.span)?;
                     } else {
                         self.expect(expected, &Type::Unit, statement.span)?;
@@ -1301,8 +1333,10 @@ impl Checker<'_> {
             actual = *inner;
         }
         if expected == Some(&Type::String) && actual == Type::Template {
-            self.expression_contexts
-                .insert((expr.span.start, expr.span.end), Type::String);
+            self.expression_contexts.insert(
+                (expr.span.start, expr.span.end),
+                ExpressionContext::RenderTemplate,
+            );
             Ok(Type::String)
         } else {
             Ok(actual)
@@ -1367,7 +1401,7 @@ impl Checker<'_> {
                 }
                 let actual = self.expression(value, env, expected, variables)?;
                 let actual = if let Some(expected) = expected {
-                    self.coerce_seconds(expected, actual, value.span)
+                    self.coerce_scalar(expected, actual, value.span, CastContext::Units)?
                 } else {
                     actual
                 };
@@ -1404,8 +1438,10 @@ impl Checker<'_> {
                 if expected.is_some_and(|ty| !ty.string_literal_choices().is_empty()) {
                     Ok(Type::StringLiteral(value.clone().into()))
                 } else if crate::templates::expected(expected) {
-                    self.expression_contexts
-                        .insert((expr.span.start, expr.span.end), Type::Template);
+                    self.expression_contexts.insert(
+                        (expr.span.start, expr.span.end),
+                        ExpressionContext::Template,
+                    );
                     Ok(Type::Template)
                 } else {
                     Ok(Type::String)
@@ -1541,6 +1577,7 @@ impl Checker<'_> {
                 }
                 if matches!(ty, Type::Dict | Type::Data) {
                     if ty == Type::Dict {
+                        let idx = self.coerce_argument(&Type::String, idx, index.span)?;
                         self.expect(&Type::String, &idx, index.span)?;
                     } else if !Type::String.accepts(&idx) && idx != Type::Numeric(Unit::Number) {
                         return Err(self.error(
@@ -1750,7 +1787,7 @@ impl Checker<'_> {
                     actual.clone()
                 } else {
                     let actual = self.expression(value, env, Some(&wanted), variables)?;
-                    self.coerce_seconds(&wanted, actual, value.span)
+                    self.coerce_argument(&wanted, actual, value.span)?
                 };
             if let Type::Variable(generic) | Type::BoundedVariable(generic, _) = parameter
                 && let Some(origins) = self
@@ -1771,7 +1808,7 @@ impl Checker<'_> {
             if !(overloaded
                 && (expected.overlaps(&actual)
                     || declaration.kind != BindingKind::Sig
-                        && ebi_core::math::cast::seconds_overlap(&expected, &actual)))
+                        && ebi_core::math::cast::Cast::cheapest(&expected, &actual).is_some()))
             {
                 self.expect(&expected, &actual, value.span)?;
             }

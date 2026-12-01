@@ -1,6 +1,8 @@
 //! Named and anonymous callables share invocation, validation and persistent captures.
 use super::*;
 
+type ArgumentConversions = Vec<(String, Value)>;
+
 impl Function {
     pub(super) fn from_statement(module: String, statement: &Statement, clause: usize) -> Self {
         let StatementKind::Function {
@@ -227,7 +229,7 @@ impl Runtime<'_, '_> {
         evaluated: &Values,
         substitutions: &BTreeMap<String, Type>,
         span: Span,
-    ) -> Result<(Arc<Function>, Vec<String>), Diagnostic> {
+    ) -> Result<(Arc<Function>, ArgumentConversions), Diagnostic> {
         let first = group
             .clauses
             .first()
@@ -239,12 +241,17 @@ impl Runtime<'_, '_> {
         for (name, value) in evaluated {
             arguments.insert(name.clone(), self.sample_signal(value.clone(), span)?);
         }
-        let finite_duration = |value: &Value| matches!(value, Value::Number(number) if number.unit == Unit::Duration && math::finite(&number.value));
-        for convert_seconds in [false, true] {
-            if convert_seconds && !arguments.values().any(finite_duration) {
+        let mut conversion_error = None;
+        for allow_conversion in [false, true] {
+            if allow_conversion
+                && !arguments
+                    .values()
+                    .any(|value| math::cast::scalar_type(value).is_some())
+            {
                 break;
             }
-            let mut selected: Option<(Arc<Function>, Vec<String>)> = None;
+            let mut selected = None;
+            let mut best = (usize::MAX, usize::MAX);
             let mut ambiguous = false;
             'clause: for function in &group.clauses {
                 let signature = self.function_signature(function).ok_or_else(|| {
@@ -266,6 +273,7 @@ impl Runtime<'_, '_> {
                     })
                     .collect::<Vec<_>>();
                 let mut conversions = Vec::new();
+                let mut cost = (0, 0);
                 for (name, ty, kind) in parameters {
                     let Some(value) = arguments.get(&name) else {
                         continue;
@@ -301,35 +309,43 @@ impl Runtime<'_, '_> {
                         return Err(self.error("S303", "function clause validation exceeded the operation budget; narrow the input schema to avoid repeated data scans", span));
                     }
                     if result.is_err() {
-                        if convert_seconds
-                            && kind != BindingKind::Sig
-                            && finite_duration(value)
-                            && math::cast::seconds_overlap(&ty, &Type::Numeric(Unit::Duration))
-                        {
-                            conversions.push(name);
-                        } else {
+                        if !allow_conversion || kind == BindingKind::Sig {
                             continue 'clause;
                         }
+                        let (converted, conversion) = match math::cast::fallback_value(
+                            &ty,
+                            value,
+                            math::cast::CastContext::Argument,
+                        ) {
+                            Ok(Some(converted)) => converted,
+                            Ok(None) => continue 'clause,
+                            Err(message) => {
+                                conversion_error.get_or_insert(message);
+                                continue 'clause;
+                            }
+                        };
+                        conversions.push((name, converted));
+                        let (casts, text) = conversion.cost();
+                        cost.0 += casts;
+                        cost.1 += text;
                     }
                 }
-                match selected
-                    .as_ref()
-                    .map(|(_, prior)| conversions.len().cmp(&prior.len()))
-                {
-                    None | Some(std::cmp::Ordering::Less) => {
+                match cost.cmp(&best) {
+                    std::cmp::Ordering::Less => {
                         selected = Some((function.clone(), conversions));
+                        best = cost;
                         ambiguous = false;
                     }
-                    Some(std::cmp::Ordering::Equal) => ambiguous = true,
-                    Some(std::cmp::Ordering::Greater) => {}
+                    std::cmp::Ordering::Equal => ambiguous = true,
+                    std::cmp::Ordering::Greater => {}
                 }
             }
             if let Some(selected) = selected {
                 if ambiguous {
-                    let message = if convert_seconds {
-                        "matches multiple clauses after converting durations to seconds; use float(...) to choose the Number arguments"
-                    } else {
+                    let message = if best.0 == 0 {
                         "matches multiple clauses for these arguments; supply an explicit argument to distinguish defaulted clauses"
+                    } else {
+                        "matches multiple clauses after implicit conversion; use float(...) or str(...) to select the intended clause"
                     };
                     return Err(self.error(
                         "S140",
@@ -339,6 +355,9 @@ impl Runtime<'_, '_> {
                 }
                 return Ok(selected);
             }
+        }
+        if let Some(message) = conversion_error {
+            return Err(self.error("S305", format!("{}: {message}", first.name), span));
         }
         Err(self.error("S140",format!("function '{}' has no clause matching the supplied values; checked alternatives: {}",first.name,group.clauses.iter().filter_map(|function|self.function_signature(function)).map(|signature|signature.parameters.iter().map(|parameter|format!("{}: {}",parameter.name,parameter.ty)).collect::<Vec<_>>().join(", ")).collect::<Vec<_>>().join(" | ")),span))
     }

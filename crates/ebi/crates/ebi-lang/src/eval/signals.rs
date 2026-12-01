@@ -174,7 +174,10 @@ impl Runtime<'_, '_> {
         ty: &Type,
     ) -> Result<Value, Diagnostic> {
         self.work(expr.span)?;
-        let convert = self.expression_context(expr.span) == Some(&Type::Numeric(Unit::Number));
+        let convert = matches!(
+            self.expression_context(expr.span),
+            Some(crate::checker::ExpressionContext::Coerce(..))
+        );
         if !convert && let ExprKind::Name(name) = &expr.kind {
             let id = match env.get(name) {
                 Some(Binding::Reactive(id)) => Some(*id),

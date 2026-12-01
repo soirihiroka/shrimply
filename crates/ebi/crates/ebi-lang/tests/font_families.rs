@@ -48,8 +48,8 @@ fn font_defaults_fallback_types_and_diagnostics_are_explicit() {
         );
     }
     for expression in [
-        "Font(12)",
-        "Font(\"sans-serif\",false)",
+        "Font([])",
+        "Font(\"sans-serif\",[])",
         "Font(\"\")",
         "Font(\"Arial,\")",
     ] {

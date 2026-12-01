@@ -353,7 +353,7 @@ fn gutter_style_calls_use_the_shared_default_duration_and_reject_invalid_flags()
     assert_eq!(prepared.animation.duration, Fraction::new(3u64, 10u64));
     for flag in ["line_numbers", "scope_indicators"] {
         let error = prepare(&format!(
-            "let view=CodeView(code=r\"x=1\",lang=\"python\",{flag}=1)"
+            "let view=CodeView(code=r\"x=1\",lang=\"python\",{flag}=1pt)"
         ))
         .unwrap_err();
         assert!(error.message.contains("Bool"), "{error}");
