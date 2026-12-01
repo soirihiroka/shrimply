@@ -1,5 +1,7 @@
 //! Shared live video preview registry keyed per timeline item (plus legacy slot bridge).
+use glam::Vec2;
 use shrimply_math_core::Time;
+use shrimply_math_geometry::Rect;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::sync::{
@@ -81,6 +83,28 @@ pub struct LivePreviewFrame {
     pub display_height: u32,
     pub rotation_degrees: i32,
     pub pixels: LivePreviewPixels,
+}
+
+impl LivePreviewFrame {
+    pub fn oriented_size(&self, size: Vec2) -> Vec2 {
+        if matches!(self.rotation_degrees.rem_euclid(360), 90 | 270) {
+            Vec2::new(size.y, size.x)
+        } else {
+            size
+        }
+    }
+
+    pub fn fitted_bounds(&self, width: u32, height: u32) -> Rect {
+        let display = self.oriented_size(
+            Vec2::new(self.display_width as f32, self.display_height as f32).max(Vec2::ONE),
+        );
+        let clip = if width > 0 && height > 0 {
+            Vec2::new(width as f32, height as f32)
+        } else {
+            display
+        };
+        Rect::from_center_size(clip * 0.5, display * (clip / display).min_element())
+    }
 }
 
 #[derive(Clone)]
@@ -295,16 +319,21 @@ pub fn set_recording_items(owner: Uuid, items: HashSet<Uuid>) {
     notify(wakers);
 }
 
-pub fn has_recording_frame(item_id: Uuid) -> bool {
+pub fn recording_frame(item_id: Uuid, needs_recording: bool) -> Option<Arc<LivePreviewFrame>> {
     if !is_enabled() {
-        return false;
+        return None;
     }
     let guard = state().lock().expect("live recording preview poisoned");
-    guard.items.contains_key(&item_id)
-        && guard
+    if needs_recording
+        || guard
             .recording_items
             .values()
             .any(|items| items.contains(&item_id))
+    {
+        guard.items.get(&item_id).cloned()
+    } else {
+        None
+    }
 }
 
 pub fn clear_item(item_id: Uuid) {

@@ -19,8 +19,8 @@ service ProjectService {
   rpc CloseLive(LiveId) returns (Empty);
   rpc WatchLiveControl(LiveId) returns (stream Control);
   rpc PickScreen(LiveId) returns (Empty);
-  rpc StartRecording(ProjectValue) returns (Value);
-  rpc StopRecording(Node) returns (Value);
+  rpc StartClipRecording(ProjectValue) returns (Value);
+  rpc StopClipRecording(RecordingId) returns (Value);
   rpc PublishLive(stream LiveUpload) returns (Empty);
   rpc SubscribeLive(LiveId) returns (stream LiveFrame);
   rpc StatBlob(BlobId) returns (Blob);
@@ -70,6 +70,10 @@ message Revision { uint64 revision = 1; }
 message Node {
   string project = 1;
   string host = 2;
+}
+message RecordingId {
+  string project = 1;
+  string recording_id = 2;
 }
 message LiveId {
   string project = 1;

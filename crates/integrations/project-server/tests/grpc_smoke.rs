@@ -6,8 +6,8 @@ use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use shrimply_project_protocol::{
-    LiveSessionSummary, LiveStreamKind, ProjectVersion, ServerVersion, SyncResponse,
-    UPLOAD_CHUNK_BYTES,
+    LiveRecordingClip, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
+    MeshHostDevices, ProjectVersion, ServerVersion, SyncResponse, UPLOAD_CHUNK_BYTES,
     grpc::{MAX_RPC_BYTES, REVISION_METADATA, TRANSFER_CHUNK_BYTES},
 };
 use shrimply_resource_pipeline::fingerprint;
@@ -153,6 +153,67 @@ async fn exercise() {
     assert!(seen.version.is_none());
     let version: ServerVersion = seen.server_version.unwrap();
     assert_eq!(version.protocol, 4);
+
+    let source = MeshHostDevices {
+        host_id: "bob".into(),
+        host_name: "Bob".into(),
+        devices: Vec::new(),
+    };
+    bob.register_node(authorized(
+        &b,
+        rpc::ProjectValue {
+            project: project.clone(),
+            msgpack: encode(&source).unwrap(),
+        },
+    ))
+    .await
+    .unwrap();
+    let recording = LiveRecordingSessionState {
+        active: true,
+        recording_id: Uuid::new_v4(),
+        initiator_host_id: "alice".into(),
+        start_frame: 9,
+        end_frame: 31,
+        clip: Some(LiveRecordingClip {
+            item_id: Uuid::new_v4(),
+            sequence_path: vec![Uuid::new_v4()],
+            source_host_id: source.host_id,
+            source_device_id: Some("camera".into()),
+        }),
+    };
+    alice
+        .start_clip_recording(authorized(
+            &a,
+            rpc::ProjectValue {
+                project: project.clone(),
+                msgpack: encode(&recording).unwrap(),
+            },
+        ))
+        .await
+        .unwrap();
+    let seen = bob
+        .sync(authorized(&b, sync(0, &presence[1])))
+        .await
+        .unwrap()
+        .into_inner();
+    let seen: SyncResponse<Value, Value> = decode(&seen.msgpack).unwrap();
+    assert_eq!(seen.live_recording.as_ref(), Some(&recording));
+    for (id, expected_active) in [(Uuid::new_v4(), true), (recording.recording_id, false)] {
+        let reply = bob
+            .stop_clip_recording(authorized(
+                &b,
+                rpc::RecordingId {
+                    project: project.clone(),
+                    recording_id: id.to_string(),
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        let state: LiveRecordingSessionState = decode(&reply.msgpack).unwrap();
+        assert_eq!(state.active, expected_active);
+        assert_eq!(state.recording_id, recording.recording_id);
+    }
 
     let data: Vec<u8> = (0..UPLOAD_CHUNK_BYTES + TRANSFER_CHUNK_BYTES + 27)
         .map(|index| (index % 251) as u8)

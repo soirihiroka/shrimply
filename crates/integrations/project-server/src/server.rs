@@ -456,19 +456,24 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         Ok(Response::new(rpc::Empty {}))
     }
 
-    async fn start_recording(&self, request: Request<rpc::ProjectValue>) -> Reply<rpc::Value> {
+    async fn start_clip_recording(&self, request: Request<rpc::ProjectValue>) -> Reply<rpc::Value> {
         let request = request.into_inner();
         let project = uuid(&request.project)?;
         let recording: LiveRecordingSessionState = decode_value(&request.msgpack)?;
         self.project_exists(project).await?;
-        value_reply(&self.0.live.start_recording(project, recording))
+        value_reply(&self.0.live.start_recording(project, recording)?)
     }
 
-    async fn stop_recording(&self, request: Request<rpc::Node>) -> Reply<rpc::Value> {
+    async fn stop_clip_recording(&self, request: Request<rpc::RecordingId>) -> Reply<rpc::Value> {
         let request = request.into_inner();
         let project = uuid(&request.project)?;
         self.project_exists(project).await?;
-        value_reply(&self.0.live.stop_recording(project, request.host))
+        value_reply(
+            &self
+                .0
+                .live
+                .stop_recording(project, uuid(&request.recording_id)?)?,
+        )
     }
 
     async fn publish_live(

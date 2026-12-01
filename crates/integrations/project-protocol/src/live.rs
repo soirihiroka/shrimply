@@ -44,10 +44,20 @@ impl LiveSessionSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveRecordingClip {
+    pub item_id: Uuid,
+    pub sequence_path: Vec<Uuid>,
+    pub source_host_id: String,
+    pub source_device_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveRecordingSessionState {
     pub active: bool,
-    pub epoch: u64,
+    pub recording_id: Uuid,
     pub initiator_host_id: String,
     pub start_frame: i64,
     pub end_frame: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<LiveRecordingClip>,
 }

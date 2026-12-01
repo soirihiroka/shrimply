@@ -215,9 +215,12 @@ pub fn basic(snapshot: InspectorSnapshot) -> InspectorDocument {
         InspectorTarget::Item(ItemAddress::Caption { .. }) => {
             caption::categories(&snapshot.value, &snapshot.details)
         }
-        InspectorTarget::Item(ItemAddress::Audio { .. }) => {
-            audio::categories(&snapshot.value, &snapshot.details, snapshot.runtime)
-        }
+        InspectorTarget::Item(address @ ItemAddress::Audio { .. }) => audio::categories(
+            address,
+            &snapshot.value,
+            &snapshot.details,
+            snapshot.runtime,
+        ),
         InspectorTarget::Item(ItemAddress::Video { .. }) => video::categories(
             snapshot
                 .video

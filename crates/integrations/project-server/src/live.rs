@@ -15,6 +15,7 @@ use shrimply_project_types::LiveVideoCodec;
 use shrimply_rpc::project::LiveFrame;
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
+use tonic::Status;
 use uuid::Uuid;
 
 use crate::store::Failure;
@@ -266,7 +267,16 @@ impl LiveHub {
             .collect();
         sessions.sort_by_key(|s| s.item_id);
 
-        let recording = inner.recordings.get(&project).cloned();
+        let recording = inner.recordings.get_mut(&project).map(|recording| {
+            if recording.active
+                && recording.clip.as_ref().is_some_and(|clip| {
+                    !nodes.iter().any(|host| host.host_id == clip.source_host_id)
+                })
+            {
+                recording.active = false;
+            }
+            recording.clone()
+        });
         (nodes, sessions, recording)
     }
 
@@ -318,37 +328,49 @@ impl LiveHub {
         &self,
         project: Uuid,
         mut state: LiveRecordingSessionState,
-    ) -> LiveRecordingSessionState {
+    ) -> Result<LiveRecordingSessionState, Status> {
+        let clip = state
+            .clip
+            .as_ref()
+            .filter(|_| state.start_frame < state.end_frame)
+            .ok_or_else(|| {
+                Status::invalid_argument("a live clip and recording range are required")
+            })?;
         let mut inner = self.inner.lock().expect("live hub poisoned");
-        let next_epoch = inner
-            .recordings
-            .get(&project)
-            .map_or(1, |prev| prev.epoch.saturating_add(1));
+        if let Some(prior) = inner.recordings.get(&project) {
+            if prior.recording_id == state.recording_id {
+                return Ok(prior.clone());
+            }
+            if prior.active {
+                return Err(Status::failed_precondition("a clip is already recording"));
+            }
+        }
+        if !inner
+            .nodes
+            .get(&(project, clip.source_host_id.clone()))
+            .is_some_and(|(_, seen)| seen.elapsed() <= NODE_TTL)
+        {
+            return Err(Status::failed_precondition("the source device is offline"));
+        }
         state.active = true;
-        state.epoch = next_epoch;
         inner.recordings.insert(project, state.clone());
-        state
+        Ok(state)
     }
 
     pub(super) fn stop_recording(
         &self,
         project: Uuid,
-        initiator_host_id: String,
-    ) -> LiveRecordingSessionState {
+        recording_id: Uuid,
+    ) -> Result<LiveRecordingSessionState, Status> {
         let mut inner = self.inner.lock().expect("live hub poisoned");
-        let next_epoch = inner
+        let state = inner
             .recordings
-            .get(&project)
-            .map_or(1, |prev| prev.epoch.saturating_add(1));
-        let state = LiveRecordingSessionState {
-            active: false,
-            epoch: next_epoch,
-            initiator_host_id,
-            start_frame: 0,
-            end_frame: 0,
-        };
-        inner.recordings.insert(project, state.clone());
-        state
+            .get_mut(&project)
+            .ok_or_else(|| Status::not_found("no recording session exists"))?;
+        if state.recording_id == recording_id {
+            state.active = false;
+        }
+        Ok(state.clone())
     }
 
     pub(super) fn channel(

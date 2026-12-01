@@ -102,7 +102,11 @@ pub struct SyncResponse<T, P> {
     pub mesh_devices: Vec<MeshHostDevices>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_live_sessions: Vec<LiveSessionSummary>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "live_clip_recording",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub live_recording: Option<LiveRecordingSessionState>,
 }
 

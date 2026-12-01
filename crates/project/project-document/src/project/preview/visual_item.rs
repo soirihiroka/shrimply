@@ -29,12 +29,13 @@ const SNAP_RESIDUAL_TOLERANCE: f32 = 0.001;
 
 pub fn geometry(item: &VisualItem, builder: &impl PreviewBuilder) -> Option<PreviewItemGeometry> {
     let rotation_degrees = builder.resolve(&item.transform.rotation_degrees);
+    let source_bounds = builder.source_bounds(item.id);
     let source_size = match &item.content {
         VisualSource::Shape(shape) => builder.resolve(&shape.size).max(Vec2::ONE),
-        VisualSource::Text(text) => builder
-            .source_size(item.id)
+        VisualSource::Text(text) => source_bounds
+            .map(Rect::size)
             .unwrap_or_else(|| super::text::size(text, builder)),
-        _ => builder.source_size(item.id)?.max(Vec2::ONE),
+        _ => source_bounds?.size(),
     };
     let (bounds, decoration_size, anchor_offset) = match &item.content {
         VisualSource::Text(text) => {
@@ -56,11 +57,7 @@ pub fn geometry(item: &VisualItem, builder: &impl PreviewBuilder) -> Option<Prev
             );
             (bounds, bounds.size() - content.size(), Vec2::ZERO)
         }
-        _ => (
-            Rect::from_min_size(Vec2::ZERO, source_size),
-            Vec2::ZERO,
-            Vec2::ZERO,
-        ),
+        _ => (source_bounds?, Vec2::ZERO, Vec2::ZERO),
     };
     let transform = ResolvedTransform {
         position: builder.resolve(&item.transform.position),

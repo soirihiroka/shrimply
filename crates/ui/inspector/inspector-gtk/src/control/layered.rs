@@ -154,7 +154,10 @@ pub(crate) fn wrap(
     state.set_expression(control.layered.expression);
     let editor = if let Some(automatic) = control.automatic {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        let auto = gtk::ToggleButton::with_label(tr!("Auto").as_ref());
+        let auto = gtk::ToggleButton::new();
+        auto.set_icon_name("view-refresh-symbolic");
+        auto.set_tooltip_text(Some(tr!("Auto").as_ref()));
+        auto.update_property(&[gtk::accessible::Property::Label(tr!("Auto").as_ref())]);
         auto.set_active(automatic);
         auto.set_sensitive(control.editable && control.sensitive);
         let controller = context.inspector_core.clone();

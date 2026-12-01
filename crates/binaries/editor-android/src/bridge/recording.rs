@@ -13,6 +13,8 @@ use shrimply_video_recording::live_preview;
 use shrimply_visual_frame::android::AndroidLiveSurface;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 thread_local! {
@@ -22,6 +24,7 @@ thread_local! {
 struct LiveSurface {
     _surface: Option<AndroidLiveSurface>,
     capture: live_preview::ItemCapture,
+    rotation: Arc<AtomicI32>,
 }
 
 impl Drop for LiveSurface {
@@ -152,12 +155,14 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
             let format = ImageFormat::from(format);
             let mut live = LiveSurface {
                 _surface: None,
+                rotation: Arc::new(AtomicI32::new(rotation_degrees)),
                 capture: item_id.map_or_else(
                     || live_preview::ItemCapture::start_quick(uuid::Uuid::new_v4()),
                     live_preview::ItemCapture::start,
                 ),
             };
             let capture = live.capture;
+            let rotation = live.rotation.clone();
             let (reader, window) = AndroidLiveSurface::new(
                 width,
                 height,
@@ -171,7 +176,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
                         height,
                         display_width,
                         display_height,
-                        rotation_degrees,
+                        rotation.load(Ordering::Relaxed),
                         image,
                     );
                 },
@@ -190,6 +195,27 @@ pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_openSur
         checked(env, result)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeVideoRecordingPreview_setRotation<'local>(
+    mut raw: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    id: JString<'local>,
+    rotation: jint,
+) {
+    raw.with_env(|env| -> jni::errors::Result<()> {
+        let id = id.try_to_string(env)?;
+        if let Some(surface) = live_surfaces()
+            .lock()
+            .expect("live preview surfaces poisoned")
+            .get(&id)
+        {
+            surface.rotation.store(rotation, Ordering::Relaxed);
+        }
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
 }
 
 #[unsafe(no_mangle)]

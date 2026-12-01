@@ -1319,6 +1319,10 @@ Item {
                                     checkable: true
                                     checked: propertyGraph.automatic === 1
                                     text: ComponentTranslations.text("Auto")
+                                    display: AbstractButton.IconOnly
+                                    icon.source: root.iconUrl("view-refresh-symbolic")
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: text
                                     onClicked: backend.setControlAuto(controlLoader.categoryIndex,
                                         controlLoader.itemIndex, controlLoader.index, checked)
                                 }

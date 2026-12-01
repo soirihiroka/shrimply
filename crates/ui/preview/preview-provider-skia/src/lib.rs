@@ -610,7 +610,7 @@ pub trait PreviewContext {
     fn local_time(&self) -> Time;
     fn viewport(&self) -> PreviewViewport;
     fn target_geometry(&self, target: PreviewTarget) -> Option<PreviewItemGeometry>;
-    fn source_size(&self, item_id: Uuid) -> Option<Vec2>;
+    fn source_bounds(&self, item_id: Uuid) -> Option<Rect>;
     fn item_geometry(&self, item_id: Uuid) -> Option<PreviewItemGeometry>;
 
     fn snapping(&self) -> Option<&SnapScene> {

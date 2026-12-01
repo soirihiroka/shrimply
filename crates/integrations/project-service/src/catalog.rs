@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
 };
 
@@ -111,29 +111,31 @@ pub fn register(
 }
 
 pub fn local_projects() -> Result<Vec<ProjectEntry>, String> {
+    recent_workspaces(None)
+}
+
+fn recent_workspaces(
+    mut remote_paths: Option<&mut HashMap<ProjectLink, PathBuf>>,
+) -> Result<Vec<ProjectEntry>, String> {
     let mut projects = Vec::new();
-    let mut seen = HashSet::new();
     for local in shrimply_recent_projects::load()? {
-        let remote = SharedWorkspace::open(&local.path)
-            .inspect_err(|error| tracing::warn!(%error, path = %local.path.display(), "Could not read project location"))
-            .ok()
-            .flatten()
-            .map(|workspace| workspace.link().clone());
-        let entry = ProjectEntry {
-            name: local.name,
-            tags: local.tags,
-            path: Some(local.path),
-            remote,
-            opened_at: i64::try_from(local.opened_at).ok(),
-        };
-        if entry
-            .remote
-            .as_ref()
-            .is_some_and(|link| !seen.insert(link.clone()))
-        {
-            continue;
+        match SharedWorkspace::open(&local.path) {
+            Ok(None) => projects.push(ProjectEntry {
+                name: local.name,
+                tags: local.tags,
+                path: Some(local.path),
+                remote: None,
+                opened_at: i64::try_from(local.opened_at).ok(),
+            }),
+            Ok(Some(workspace)) => {
+                if let Some(paths) = remote_paths.as_deref_mut() {
+                    paths.entry(workspace.link().clone()).or_insert(local.path);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, path = %local.path.display(), "Could not read project location");
+            }
         }
-        projects.push(entry);
     }
 
     Ok(projects)
@@ -170,27 +172,16 @@ pub struct ProjectCatalog {
 }
 
 pub fn local_catalog() -> Result<ProjectCatalog, String> {
-    let servers = project_sources();
-    let mut projects = local_projects()?;
-    projects.retain(|entry| {
-        entry
-            .remote
-            .as_ref()
-            .is_none_or(|link| servers.iter().any(|source| source.url == link.server))
-    });
-    Ok(ProjectCatalog { projects, servers })
+    Ok(ProjectCatalog {
+        projects: local_projects()?,
+        servers: project_sources(),
+    })
 }
 
 pub fn list() -> Result<ProjectCatalog, String> {
-    let ProjectCatalog {
-        mut projects,
-        servers,
-    } = local_catalog()?;
-    let cached: HashMap<_, _> = projects
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| entry.remote.clone().map(|link| (link, index)))
-        .collect();
+    let mut remote_paths = HashMap::new();
+    let mut projects = recent_workspaces(Some(&mut remote_paths))?;
+    let servers = project_sources();
     let remote = std::thread::scope(|scope| {
         servers.into_iter().map(|mut source| {
                 scope.spawn(move || {
@@ -213,8 +204,6 @@ pub fn list() -> Result<ProjectCatalog, String> {
             .map(|task| task.join().expect("project listing worker panicked"))
             .collect::<Vec<_>>()
     });
-    let mut available = HashSet::new();
-    let mut listed = HashSet::new();
     let mut servers = Vec::with_capacity(remote.len());
     for (source, entries) in remote {
         let server = source.url.clone();
@@ -225,28 +214,15 @@ pub fn list() -> Result<ProjectCatalog, String> {
                 server: server.clone(),
                 project_id: entry.id,
             };
-            listed.insert(link.clone());
-            if let Some(&index) = cached.get(&link) {
-                projects[index].name = entry.name;
-                projects[index].opened_at = projects[index].opened_at.max(entry.opened_at);
-            } else {
-                projects.push(ProjectEntry {
-                    name: entry.name,
-                    tags: Vec::new(),
-                    path: None,
-                    remote: Some(link),
-                    opened_at: entry.opened_at,
-                });
-            }
+            projects.push(ProjectEntry {
+                name: entry.name,
+                tags: Vec::new(),
+                path: remote_paths.remove(&link),
+                remote: Some(link),
+                opened_at: entry.opened_at,
+            });
         }
-        available.insert(server);
     }
-    projects.retain(|entry| {
-        entry
-            .remote
-            .as_ref()
-            .is_none_or(|link| !available.contains(&link.server) || listed.contains(link))
-    });
     projects.sort_by_cached_key(|entry| {
         (
             std::cmp::Reverse(entry.opened_at),

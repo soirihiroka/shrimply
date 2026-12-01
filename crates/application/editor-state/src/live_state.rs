@@ -1,18 +1,19 @@
+use shrimply_project_document::project::ItemAddress;
 use shrimply_project_types::LiveTelemetryMap;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LiveCommand {
-    ToggleRecord,
+    ToggleRecord(ItemAddress),
     PickScreen(Uuid),
     VideoSourceChanged(Uuid),
 }
 
 #[derive(Default)]
 struct LiveRuntimeState {
-    recording: bool,
+    recording: Option<(Uuid, Vec<Uuid>)>,
     progress: HashMap<Uuid, f64>,
     telemetry: HashMap<Uuid, LiveTelemetryMap>,
     monitored_mics: HashSet<Uuid>,
@@ -27,15 +28,22 @@ fn state() -> &'static Mutex<LiveRuntimeState> {
 }
 
 pub fn is_recording() -> bool {
-    state().lock().map(|guard| guard.recording).unwrap_or(false)
+    state().lock().is_ok_and(|guard| guard.recording.is_some())
 }
 
-pub fn set_recording(recording: bool) {
+pub fn recording_item() -> Option<(Uuid, Vec<Uuid>)> {
+    state()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.recording.clone())
+}
+
+pub fn set_recording(recording: Option<(Uuid, Vec<Uuid>)>) {
     if let Ok(mut guard) = state().lock() {
-        guard.recording = recording;
-        if !recording {
+        if recording.is_none() {
             guard.progress.clear();
         }
+        guard.recording = recording;
     }
 }
 

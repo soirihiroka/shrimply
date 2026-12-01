@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use shrimply_project_document::project::{AudioItem, AudioSource, Time};
+use shrimply_project_document::project::{AudioItem, AudioSource, ItemAddress, Time};
 
 use shrimply_inspector_core::{
     ControlKind, InspectorControl, InspectorDetail, InspectorRuntime, InspectorSection,
@@ -12,6 +12,7 @@ use super::{
 };
 
 pub(super) fn categories(
+    address: &ItemAddress,
     value: &Value,
     details: &[InspectorDetail],
     runtime: InspectorRuntime,
@@ -37,7 +38,9 @@ pub(super) fn categories(
         icon: CategoryIcon::Audio,
         items: vec![output],
     }];
-    if let Some(live_section) = shrimply_inspector_core::live::audio_section(&audio, runtime) {
+    if let Some(live_section) =
+        shrimply_inspector_core::live::audio_section(address, &audio, runtime)
+    {
         categories[0].items.insert(
             0,
             InspectorItem::new("live-input", "Live Input", live_section).boxed(),

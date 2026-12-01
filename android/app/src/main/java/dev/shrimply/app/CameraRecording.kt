@@ -10,7 +10,9 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
@@ -34,19 +36,22 @@ internal object NativeVideoRecordingPreview {
     ): Surface
 
     external fun isCapturing(itemId: String?): Boolean
+    external fun setRotation(id: String, rotationDegrees: Int)
     external fun closeSurface(id: String)
 }
 
 internal class CameraRecording(
     private val context: Context,
     private val config: JSONObject,
-    private val deviceRotation: Int,
+    initialRotation: Int,
     private val deliver: (JSONObject) -> Unit,
 ) {
     val id: String = config.getString("id")
     private val previewOnly = config.optBoolean("preview_only")
     private val thread = HandlerThread("camera-recording").apply { start() }
     private val handler = Handler(thread.looper)
+    private var deviceRotation = initialRotation
+    private var previewSize: Size? = null
     private var overrides = config.optJSONObject("features")
     private var request: CaptureRequest.Builder? = null
     private var characteristics: CameraCharacteristics? = null
@@ -57,6 +62,9 @@ internal class CameraRecording(
     private var previewSurface: Surface? = null
     private var camera: CameraDevice? = null
     private var whiteBalance: CameraWhiteBalance? = null
+    private var whiteBalanceOffsets = false
+    private var waitingForWhiteBalance = false
+    private var automaticColors: Pair<RggbChannelVector, ColorSpaceTransform>? = null
     private var session: CameraCaptureSession? = null
     private var opening = false
     private var started = false
@@ -67,6 +75,36 @@ internal class CameraRecording(
     init { handler.post { attempt(::open) } }
 
     fun stop() { handler.post { finish(null) } }
+
+    fun updateRotation(rotation: Int) {
+        handler.post {
+            if (finished || rotation == deviceRotation) return@post
+            deviceRotation = rotation
+            if (previewSurface != null) {
+                val orientation = cameraOrientation()
+                NativeVideoRecordingPreview.setRotation(id, orientation)
+                if (started && !config.isNull("item_id")) publishReady(orientation)
+            }
+        }
+    }
+
+    private fun cameraOrientation(): Int {
+        val sensor = characteristics?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        val facing = characteristics?.get(CameraCharacteristics.LENS_FACING)
+        val rotation = when (facing) {
+            CameraCharacteristics.LENS_FACING_BACK -> -deviceRotation
+            CameraCharacteristics.LENS_FACING_FRONT -> deviceRotation
+            else -> 0
+        }
+        return (sensor + rotation + 360) % 360
+    }
+
+    private fun publishReady(orientation: Int) {
+        val source = if (previewOnly) previewSize ?: size else size
+        val transpose = orientation % 180 != 0 && !config.isNull("item_id")
+        deliver(event("ready").put("width", if (transpose) source.height else source.width)
+            .put("height", if (transpose) source.width else source.height))
+    }
 
     fun applyFeatures(values: JSONObject?) {
         handler.post {
@@ -80,6 +118,14 @@ internal class CameraRecording(
     private val captureResults = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
             lastResult = result
+            if (whiteBalanceOffsets && request.get(CaptureRequest.CONTROL_AWB_MODE) == CaptureRequest.CONTROL_AWB_MODE_AUTO) {
+                val gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS)
+                val transform = result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)
+                if (gains != null && transform != null) {
+                    automaticColors = gains to transform
+                    if (waitingForWhiteBalance) attempt(::submitRequest)
+                }
+            }
             val now = System.nanoTime()
             if (!started || config.isNull("item_id") || now - lastTelemetry < 100_000_000L) return
             lastTelemetry = now
@@ -98,7 +144,7 @@ internal class CameraRecording(
                 }
             if (Build.VERSION.SDK_INT >= 36 && whiteBalance != null) {
                 put("white_balance_temperature", "int", result.get(CaptureResult.COLOR_CORRECTION_COLOR_TEMPERATURE))
-                put("white_balance_tint", "int", result.get(CaptureResult.COLOR_CORRECTION_COLOR_TINT))
+                put(WHITE_BALANCE_TINT, "int", result.get(CaptureResult.COLOR_CORRECTION_COLOR_TINT))
             }
             if (values.length() > 0) deliver(event("telemetry").put("values", values)
                 .put("elapsed_us", (now - recordedAt) / 1000))
@@ -149,7 +195,7 @@ internal class CameraRecording(
             }
             if (Build.VERSION.SDK_INT >= 36) whiteBalance?.let { whiteBalance ->
                 val temperature = value("white_balance_temperature")?.getInt("value")
-                val tint = value("white_balance_tint")?.getInt("value")
+                val tint = value(WHITE_BALANCE_TINT)?.getInt("value")
                 val manual = temperature != null || tint != null
                 builder.set(CaptureRequest.CONTROL_AWB_MODE,
                     if (manual) CaptureRequest.CONTROL_AWB_MODE_OFF else CaptureRequest.CONTROL_AWB_MODE_AUTO)
@@ -157,16 +203,34 @@ internal class CameraRecording(
                     if (manual) CaptureRequest.COLOR_CORRECTION_MODE_CCT else CaptureRequest.COLOR_CORRECTION_MODE_FAST)
                 val measuredTemperature = lastResult?.get(CaptureResult.COLOR_CORRECTION_COLOR_TEMPERATURE)
                 builder.set(CaptureRequest.COLOR_CORRECTION_COLOR_TEMPERATURE,
-                    (temperature ?: measuredTemperature).takeIf { manual }?.let(whiteBalance.temperature::clamp))
+                    (temperature ?: measuredTemperature ?: 5000).takeIf { manual }?.let(whiteBalance.temperature::clamp))
                 if (whiteBalance.supportsTint)
                     builder.set(CaptureRequest.COLOR_CORRECTION_COLOR_TINT,
                         (tint ?: lastResult?.get(CaptureResult.COLOR_CORRECTION_COLOR_TINT))
                             .takeIf { manual }?.let(cameraTintRange::clamp))
             }
-            if (whiteBalance == null && info.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true)
-                builder.set(CaptureRequest.CONTROL_AWB_LOCK, value("white_balance_lock")?.getBoolean("value") == true)
+            if (whiteBalanceOffsets) applyWhiteBalanceOffsets(builder,
+                value(WHITE_BALANCE_OFFSET)?.getInt("value"), value(WHITE_BALANCE_TINT)?.getInt("value"))
         }
         capture.setRepeatingRequest(builder.build(), captureResults, handler)
+    }
+
+    private fun applyWhiteBalanceOffsets(builder: CaptureRequest.Builder, temperature: Int?, tint: Int?) {
+        val manual = temperature != null || tint != null
+        val colors = automaticColors.takeIf { manual }
+        waitingForWhiteBalance = manual && colors == null
+        builder.set(CaptureRequest.CONTROL_AWB_MODE,
+            if (colors == null) CaptureRequest.CONTROL_AWB_MODE_AUTO else CaptureRequest.CONTROL_AWB_MODE_OFF)
+        builder.set(CaptureRequest.COLOR_CORRECTION_MODE,
+            if (colors == null) CaptureRequest.COLOR_CORRECTION_MODE_FAST else CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
+        builder.set(CaptureRequest.COLOR_CORRECTION_GAINS, colors?.first?.let { gains ->
+            val warmth = cameraTintRange.clamp(temperature ?: 0) / 100f
+            val green = cameraTintRange.clamp(tint ?: 0) / 100f
+            fun adjust(gain: Float, offset: Float) = (gain * (1f + offset)).coerceIn(1f, maxOf(3f, gain))
+            RggbChannelVector(adjust(gains.red, warmth), adjust(gains.greenEven, green),
+                adjust(gains.greenOdd, green), adjust(gains.blue, -warmth))
+        })
+        builder.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, colors?.second)
     }
 
     @SuppressLint("MissingPermission")
@@ -176,6 +240,7 @@ internal class CameraRecording(
         val characteristics = manager.getCameraCharacteristics(cameraId)
         this.characteristics = characteristics
         whiteBalance = cameraWhiteBalance(characteristics)
+        whiteBalanceOffsets = whiteBalance == null && supportsWhiteBalanceOffsets(characteristics)
         val sizes = cameraRecordingSizes(characteristics)
         val byArea: (Size) -> Long = { it.width.toLong() * it.height.toLong() }
         val resolution = config.optJSONArray("resolution")
@@ -189,13 +254,6 @@ internal class CameraRecording(
             .toInt().coerceAtLeast(1)
         val ranges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
         val range = ranges.minWithOrNull(compareBy({ kotlin.math.abs(it.upper - requestedRate) }, { it.upper - it.lower }))
-        val sensorRotation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-        val relativeRotation = when (characteristics.get(CameraCharacteristics.LENS_FACING)) {
-            CameraCharacteristics.LENS_FACING_BACK -> -deviceRotation
-            CameraCharacteristics.LENS_FACING_FRONT -> deviceRotation
-            else -> 0
-        }
-        val orientationHint = (sensorRotation + relativeRotation + 360) % 360
         val video = if (previewOnly) null else MediaRecorder(context).also { video ->
             recorder = video
             video.setOnErrorListener { _, what, extra ->
@@ -207,7 +265,7 @@ internal class CameraRecording(
             video.setVideoSize(size.width, size.height)
             video.setVideoFrameRate(range?.upper ?: requestedRate)
             video.setVideoEncodingBitRate(config.getInt("bitrate"))
-            video.setOrientationHint(orientationHint)
+            video.setOrientationHint(cameraOrientation())
             video.setOutputFile(config.getString("path"))
             video.prepare()
         }
@@ -226,9 +284,10 @@ internal class CameraRecording(
                             { kotlin.math.abs(it.width.toDouble() / it.height - size.width.toDouble() / size.height) },
                             { kotlin.math.abs(byArea(it) - byArea(size)) },
                         )) ?: previewSizes.minByOrNull(byArea) ?: size
+                    this@CameraRecording.previewSize = previewSize
                     val liveSurface = NativeVideoRecordingPreview.openSurface(
                         id, previewSize.width, previewSize.height, size.width, size.height,
-                        orientationHint, itemId, ImageFormat.PRIVATE,
+                        cameraOrientation(), itemId, ImageFormat.PRIVATE,
                     )
                     previewSurface = liveSurface
                     request = device.createCaptureRequest(if (previewOnly) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD).apply {
@@ -248,9 +307,7 @@ internal class CameraRecording(
                                     video?.start()
                                     recordedAt = System.nanoTime()
                                     started = true
-                                    deliver(event("ready").apply {
-                                        if (previewOnly) put("width", previewSize.width).put("height", previewSize.height)
-                                    })
+                                    publishReady(cameraOrientation())
                                 }
                             }
                             override fun onConfigureFailed(capture: CameraCaptureSession) {

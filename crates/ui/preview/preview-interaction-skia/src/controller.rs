@@ -1,12 +1,11 @@
 use crate::provider::{
-    BuildContext, GeometryPreparation, SnapPreparation, prepare_geometry, prepare_snap_scene,
-    update_text_source_size,
+    BuildContext, GeometryPreparation, SnapPreparation, item_source_bounds, prepare_geometry,
+    prepare_snap_scene, update_text_source_bounds,
 };
-use glam::Vec2 as GlamVec2;
 use shrimply_preview_provider_skia::{
     KeyboardEvent, PointerEvent, PointerInput, PointerTool, PreviewEditSink, PreviewExtensionKey,
     PreviewItemGeometry, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget,
-    PreviewViewport, SnapScene,
+    PreviewViewport, Rect, SnapScene,
 };
 use shrimply_project_document::project::{ItemAddress, PreviewGuides, Project, Time};
 use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache, VisualEvaluation};
@@ -29,7 +28,7 @@ pub struct PreparedContext {
     pub keyframe_time: Time,
     pub viewport: PreviewViewport,
     pub geometry: PreviewItemGeometry,
-    pub source_sizes: HashMap<uuid::Uuid, GlamVec2>,
+    pub source_bounds: HashMap<uuid::Uuid, Rect>,
     pub snap_scene: Option<SnapScene>,
     pub tracked_camera: Option<shrimply_project_document::project::TrackedCameraPreview>,
     pub item_id: uuid::Uuid,
@@ -46,7 +45,7 @@ impl PreparedContext {
             self.timeline_position,
             expression_cache,
             self.viewport,
-            &self.source_sizes,
+            &self.source_bounds,
             self.item_id,
         )
         .geometry(self.geometry)
@@ -77,14 +76,14 @@ impl PreviewEditSink for Edits<'_> {
 
     fn updated_geometry(&self, _target: PreviewTarget) -> Option<PreviewItemGeometry> {
         let item = self.project.video_item(self.item)?;
-        let mut source_sizes = self.context.source_sizes().clone();
-        update_text_source_size(
-            &mut source_sizes,
+        let mut source_bounds = self.context.source_bounds().clone();
+        update_text_source_bounds(
+            &mut source_bounds,
             item,
             self.context.evaluation(),
             self.context.expression_cache(),
         );
-        item.preview_geometry(&self.context.with_source_sizes(&source_sizes))
+        item.preview_geometry(&self.context.with_source_bounds(&source_bounds))
     }
 
     fn extension_mut(
@@ -153,7 +152,7 @@ pub fn prepare_target(
             keyframe_time: prepared.keyframe_time,
             viewport,
             geometry: prepared.geometry,
-            source_sizes: prepared.source_sizes,
+            source_bounds: prepared.source_bounds,
             snap_scene: None,
             tracked_camera: prepared.tracked_camera,
             item_id: prepared.item_id,
@@ -188,7 +187,7 @@ impl PreparedProvider {
                 &self.item,
                 self.context.timeline_position,
                 self.context.viewport,
-                &mut self.context.source_sizes,
+                &mut self.context.source_bounds,
                 SnapPreparation {
                     audio_analysis: &self.audio_analysis,
                     expression_cache,
@@ -442,6 +441,11 @@ impl Controller {
                     || prepared.project_revision != preparation.project_revision
                     || prepared.context.timeline_position != position
                     || prepared.context.viewport != preparation.viewport
+                    || project.video_item(&prepared.item).is_some_and(|item| {
+                        item.is_live()
+                            && prepared.context.source_bounds.get(&item.id)
+                                != Some(&item_source_bounds(project, item))
+                    })
             });
         if stale {
             if let Some(provider) = self.provider.take()

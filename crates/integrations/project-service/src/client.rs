@@ -494,19 +494,19 @@ impl ProjectClient {
         state: &LiveRecordingSessionState,
     ) -> Result<LiveRecordingSessionState, RequestError> {
         let request = self.request(project_value(id, state)?)?;
-        decode_payload(&call(self.rpc(false).start_recording(request))?.msgpack)
+        decode_payload(&call(self.rpc(false).start_clip_recording(request))?.msgpack)
     }
 
     pub fn stop_coordinated_recording(
         &self,
         id: Uuid,
-        initiator_host_id: &str,
+        recording_id: Uuid,
     ) -> Result<LiveRecordingSessionState, RequestError> {
-        let request = self.request(rpc::Node {
+        let request = self.request(rpc::RecordingId {
             project: id.to_string(),
-            host: initiator_host_id.into(),
+            recording_id: recording_id.to_string(),
         })?;
-        decode_payload(&call(self.rpc(false).stop_recording(request))?.msgpack)
+        decode_payload(&call(self.rpc(false).stop_clip_recording(request))?.msgpack)
     }
 
     pub fn open_live_stream(

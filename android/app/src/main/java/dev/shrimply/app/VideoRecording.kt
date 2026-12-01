@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -19,6 +20,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
@@ -63,14 +65,28 @@ internal fun VideoRecordingAction(timeline: TimelineSession, onError: (String) -
             }
         }
     } } }
-    fun startCamera(config: JSONObject) {
-        val rotation = when (activity.display?.rotation) {
+    fun displayRotation() = when (activity.display?.rotation) {
             Surface.ROTATION_90 -> 90
             Surface.ROTATION_180 -> 180
             Surface.ROTATION_270 -> 270
             else -> 0
+    }
+    fun startCamera(config: JSONObject) {
+        camera = CameraRecording(context.applicationContext, config, displayRotation(), receive)
+    }
+    DisposableEffect(activity, camera) {
+        val activeCamera = camera ?: return@DisposableEffect onDispose {}
+        val manager = activity.getSystemService(DisplayManager::class.java)
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) {}
+            override fun onDisplayRemoved(displayId: Int) {}
+            override fun onDisplayChanged(displayId: Int) {
+                if (activity.display?.displayId == displayId) activeCamera.updateRotation(displayRotation())
+            }
         }
-        camera = CameraRecording(context.applicationContext, config, rotation, receive)
+        manager.registerDisplayListener(listener, main)
+        activeCamera.updateRotation(displayRotation())
+        onDispose { manager.unregisterDisplayListener(listener) }
     }
     DisposableEffect(cameraManager, audioManager, timeline.identity) {
         val availability = object : CameraManager.AvailabilityCallback() {
@@ -153,6 +169,12 @@ internal fun VideoRecordingAction(timeline: TimelineSession, onError: (String) -
         }
     }
     val id = recording?.optString("id")
+    val view = LocalView.current
+    DisposableEffect(view, id != null) {
+        val previous = view.keepScreenOn
+        if (id != null) view.keepScreenOn = true
+        onDispose { if (id != null) view.keepScreenOn = previous }
+    }
     DisposableEffect(timeline.identity, id) {
         if (id != null) ScreenRecordingService.observe(timeline.identity, id, receive)
         onDispose {}

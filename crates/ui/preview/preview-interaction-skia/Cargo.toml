@@ -18,3 +18,4 @@ shrimply-project-document = { workspace = true, default-features = true }
 shrimply-math-color = { workspace = true, features = ["skia"] }
 shrimply-components-skia = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
+shrimply-video-recording = { workspace = true, default-features = false }

@@ -11,7 +11,7 @@ use shrimply_paint_edit_skia::{
 use shrimply_preview_provider_skia::drawing::CanvasOperation;
 use shrimply_preview_provider_skia::{
     PreviewBuilder, PreviewContext, PreviewExtensionKey, PreviewItemGeometry, PreviewProvider,
-    PreviewTarget, PreviewViewport, SnapProvider2d, SnapScene, SnapTarget2d,
+    PreviewTarget, PreviewViewport, Rect, SnapProvider2d, SnapScene, SnapTarget2d,
 };
 use shrimply_property_model::timeline_value::{
     TimelineBase, TimelineExpressionValue, TimelineKeyframe, TimelineValue,
@@ -61,8 +61,8 @@ impl<B: PreviewBuilder> PreviewContext for LocalTimeBuilder<'_, B> {
         self.base.target_geometry(target)
     }
 
-    fn source_size(&self, item_id: Uuid) -> Option<Vec2> {
-        self.base.source_size(item_id)
+    fn source_bounds(&self, item_id: Uuid) -> Option<Rect> {
+        self.base.source_bounds(item_id)
     }
 
     fn item_geometry(&self, item_id: Uuid) -> Option<PreviewItemGeometry> {

@@ -3,7 +3,7 @@ use std::{any::Any, cell::RefCell, collections::HashMap};
 use glam::Vec2;
 use shrimply_preview_provider_skia::{
     PreviewBuilder, PreviewContext, PreviewExtensionKey, PreviewItemGeometry, PreviewTarget,
-    PreviewViewport, SnapScene,
+    PreviewViewport, Rect, SnapScene,
 };
 use shrimply_project_document::project::{
     ItemAddress, PreviewGuides, Project, Time, TrackedCameraPreview, VideoItemContent,
@@ -32,7 +32,7 @@ pub struct PreparedGeometry {
     pub evaluation: VisualEvaluation,
     pub keyframe_time: Time,
     pub geometry: PreviewItemGeometry,
-    pub source_sizes: HashMap<uuid::Uuid, Vec2>,
+    pub source_bounds: HashMap<uuid::Uuid, Rect>,
     pub tracked_camera: Option<TrackedCameraPreview>,
     pub item_id: uuid::Uuid,
 }
@@ -49,7 +49,7 @@ impl PreparedGeometry {
             position,
             expression_cache,
             viewport,
-            &self.source_sizes,
+            &self.source_bounds,
             self.item_id,
         )
         .geometry(self.geometry)
@@ -74,8 +74,8 @@ pub fn prepare_geometry(
     let keyframe_time = project.keyframe_time(address, position)?;
     let evaluation =
         VisualEvaluation::for_item_with_audio(project, item, sequence_position, audio_analysis);
-    let mut source_sizes = HashMap::from([(item.id, source_size(project, item))]);
-    update_text_source_size(&mut source_sizes, item, &evaluation, expression_cache);
+    let mut source_bounds = HashMap::from([(item.id, item_source_bounds(project, item))]);
+    update_text_source_bounds(&mut source_bounds, item, &evaluation, expression_cache);
     let tracked_camera = item
         .tracking_camera_source()
         .filter(|source| {
@@ -92,7 +92,7 @@ pub fn prepare_geometry(
         position,
         expression_cache,
         viewport,
-        &source_sizes,
+        &source_bounds,
         item.id,
     )
     .tracked_camera(tracked_camera.as_ref())
@@ -102,7 +102,7 @@ pub fn prepare_geometry(
         evaluation,
         keyframe_time,
         geometry,
-        source_sizes,
+        source_bounds,
         tracked_camera,
         item_id: item.id,
     })
@@ -113,7 +113,7 @@ pub fn prepare_snap_scene(
     selected: &ItemAddress,
     position: Time,
     viewport: PreviewViewport,
-    source_sizes: &mut HashMap<uuid::Uuid, Vec2>,
+    source_bounds: &mut HashMap<uuid::Uuid, Rect>,
     preparation: SnapPreparation<'_>,
 ) -> SnapScene {
     let mut scene = SnapScene::new(viewport, preparation.radius_px);
@@ -157,11 +157,11 @@ pub fn prepare_snap_scene(
             ) {
                 continue;
             }
-            source_sizes
+            source_bounds
                 .entry(item.id)
-                .or_insert_with(|| source_size(project, item));
-            update_text_source_size(
-                source_sizes,
+                .or_insert_with(|| item_source_bounds(project, item));
+            update_text_source_bounds(
+                source_bounds,
                 item,
                 &evaluation,
                 preparation.expression_cache,
@@ -171,7 +171,7 @@ pub fn prepare_snap_scene(
                 position,
                 preparation.expression_cache,
                 viewport,
-                source_sizes,
+                source_bounds,
                 item.id,
             )
             .extensions(Some(preparation.extensions));
@@ -188,7 +188,7 @@ pub struct BuildContext<'a> {
     expression_cache: &'a RefCell<TransformExpressionCache>,
     viewport: PreviewViewport,
     geometry: Option<PreviewItemGeometry>,
-    source_sizes: &'a HashMap<uuid::Uuid, Vec2>,
+    source_bounds: &'a HashMap<uuid::Uuid, Rect>,
     snap_scene: Option<&'a SnapScene>,
     tracked_camera: Option<&'a TrackedCameraPreview>,
     extensions: Option<&'a HashMap<PreviewExtensionKey, Box<dyn Any>>>,
@@ -201,7 +201,7 @@ impl<'a> BuildContext<'a> {
         timeline_position: Time,
         expression_cache: &'a RefCell<TransformExpressionCache>,
         viewport: PreviewViewport,
-        source_sizes: &'a HashMap<uuid::Uuid, Vec2>,
+        source_bounds: &'a HashMap<uuid::Uuid, Rect>,
         item_id: uuid::Uuid,
     ) -> Self {
         Self {
@@ -210,7 +210,7 @@ impl<'a> BuildContext<'a> {
             expression_cache,
             viewport,
             geometry: None,
-            source_sizes,
+            source_bounds,
             snap_scene: None,
             tracked_camera: None,
             extensions: None,
@@ -249,13 +249,13 @@ impl<'a> BuildContext<'a> {
         self.expression_cache
     }
 
-    pub fn source_sizes(&self) -> &'a HashMap<uuid::Uuid, Vec2> {
-        self.source_sizes
+    pub fn source_bounds(&self) -> &'a HashMap<uuid::Uuid, Rect> {
+        self.source_bounds
     }
 
-    pub fn with_source_sizes<'b>(
+    pub fn with_source_bounds<'b>(
         self,
-        source_sizes: &'b HashMap<uuid::Uuid, Vec2>,
+        source_bounds: &'b HashMap<uuid::Uuid, Rect>,
     ) -> BuildContext<'b>
     where
         'a: 'b,
@@ -266,7 +266,7 @@ impl<'a> BuildContext<'a> {
             expression_cache: self.expression_cache,
             viewport: self.viewport,
             geometry: self.geometry,
-            source_sizes,
+            source_bounds,
             snap_scene: self.snap_scene,
             tracked_camera: self.tracked_camera,
             extensions: self.extensions,
@@ -292,8 +292,8 @@ impl PreviewContext for BuildContext<'_> {
         self.geometry
     }
 
-    fn source_size(&self, item_id: uuid::Uuid) -> Option<Vec2> {
-        self.source_sizes.get(&item_id).copied()
+    fn source_bounds(&self, item_id: uuid::Uuid) -> Option<Rect> {
+        self.source_bounds.get(&item_id).copied()
     }
 
     fn item_geometry(&self, item_id: uuid::Uuid) -> Option<PreviewItemGeometry> {
@@ -330,20 +330,39 @@ impl PreviewBuilder for BuildContext<'_> {
     }
 }
 
-fn source_size(project: &Project, item: &shrimply_project_document::project::VideoItem) -> Vec2 {
-    let size = Vec2::new(item.source_width as f32, item.source_height as f32);
-    if size.min_element() > 0.0 {
-        size
+pub(crate) fn item_source_bounds(
+    project: &Project,
+    item: &shrimply_project_document::project::VideoItem,
+) -> Rect {
+    use shrimply_video_recording::live_preview;
+
+    if item.is_live() && live_preview::is_enabled() {
+        let frame = if item.has_recorded_live_media() {
+            live_preview::recording_frame(
+                item.id,
+                item.live_state()
+                    .is_some_and(|state| state.needs_recording()),
+            )
+        } else {
+            live_preview::item_frame(item.id)
+        };
+        if let Some(frame) = frame {
+            return frame.fitted_bounds(item.source_width, item.source_height);
+        }
+    }
+    let size = if item.source_width > 0 && item.source_height > 0 {
+        Vec2::new(item.source_width as f32, item.source_height as f32)
     } else {
         Vec2::new(
-            project.canvas_size.width.max(1) as f32,
-            project.canvas_size.height.max(1) as f32,
+            project.canvas_size.width as f32,
+            project.canvas_size.height as f32,
         )
-    }
+    };
+    Rect::from_min_size(Vec2::ZERO, size.max(Vec2::ONE))
 }
 
-pub fn update_text_source_size(
-    source_sizes: &mut HashMap<uuid::Uuid, Vec2>,
+pub fn update_text_source_bounds(
+    source_bounds: &mut HashMap<uuid::Uuid, Rect>,
     item: &shrimply_project_document::project::VideoItem,
     evaluation: &VisualEvaluation,
     expression_cache: &RefCell<TransformExpressionCache>,
@@ -370,19 +389,19 @@ pub fn update_text_source_size(
         &mut expressions,
     )
     .max(f32::EPSILON);
-    source_sizes.insert(
+    let size = shrimply_visual_core::text_layout::layout(
+        text,
+        &content,
+        font_size,
+        font_weight,
+        tracking,
+        line_height,
+        evaluation.local_time(),
+    )
+    .size;
+    source_bounds.insert(
         item.id,
-        shrimply_visual_core::text_layout::layout(
-            text,
-            &content,
-            font_size,
-            font_weight,
-            tracking,
-            line_height,
-            evaluation.local_time(),
-        )
-        .size
-        .max(Vec2::ONE),
+        Rect::from_min_size(Vec2::ZERO, size.max(Vec2::ONE)),
     );
 }
 

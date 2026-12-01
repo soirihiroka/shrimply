@@ -7,7 +7,8 @@ use std::{
 use shrimply_editing_api::protocol::SessionMesh;
 use shrimply_project_protocol::{LiveRecordingSessionState, MeshHostDevices};
 use shrimply_project_service::{
-    MediaCache, Presence, ProjectClient, ServerVersion, SharedWorkspace, WorkspaceUpdate,
+    MediaCache, Presence, ProjectClient, RequestError, ServerVersion, SharedWorkspace,
+    WorkspaceUpdate,
 };
 
 use super::*;
@@ -111,15 +112,16 @@ impl SyncWorker {
             }) = incoming.recv_blocking()
             {
                 if let Some(recording) = recording_request {
-                    if recording.active {
-                        pending_recording =
-                            Some((Instant::now() + RECORDING_REQUEST_TIMEOUT, recording));
-                    } else {
-                        pending_recording = None;
-                        if let Err(error) = client
-                            .stop_coordinated_recording(project_id, &recording.initiator_host_id)
-                        {
-                            tracing::warn!(%error, "could not stop coordinated recording");
+                    pending_recording =
+                        Some((Instant::now() + RECORDING_REQUEST_TIMEOUT, recording));
+                }
+                if let Some((_, recording)) = &pending_recording
+                    && !recording.active
+                {
+                    match client.stop_coordinated_recording(project_id, recording.recording_id) {
+                        Ok(_) | Err(RequestError::Rejected { .. }) => pending_recording = None,
+                        Err(error) => {
+                            tracing::debug!(%error, "could not stop coordinated recording yet")
                         }
                     }
                 }
@@ -146,16 +148,25 @@ impl SyncWorker {
                         });
                     }
                 }
-                if result.as_ref().is_ok_and(|update| update.rejected_edits) {
+                if pending_recording
+                    .as_ref()
+                    .is_some_and(|(_, request)| request.active)
+                    && result.as_ref().is_ok_and(|update| update.rejected_edits)
+                {
                     pending_recording = None;
                 }
                 // Publish the device assignment before another editor can act on Record.
-                if pending_recording.is_some()
+                if pending_recording
+                    .as_ref()
+                    .is_some_and(|(_, request)| request.active)
                     && result.is_ok()
                     && matches!(workspace.has_pending_edits(), Ok(false))
                     && let Some((_, recording)) = pending_recording.take()
                     && let Err(error) = client.start_coordinated_recording(project_id, &recording)
                 {
+                    if let Ok(update) = &mut result {
+                        update.conflict.get_or_insert_with(|| error.to_string());
+                    }
                     tracing::warn!(%error, "could not start coordinated recording");
                 }
                 let mut version = result

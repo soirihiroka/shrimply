@@ -816,7 +816,7 @@ pub fn presentation(
     let mut visual_items = Vec::new();
     let mut playback_items = Vec::new();
 
-    if let Some(live_card) = crate::live::video_card(item, runtime) {
+    if let Some(live_card) = crate::live::video_card(address, item, runtime) {
         visual_items.push(live_card);
     }
 

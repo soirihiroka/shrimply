@@ -3,6 +3,7 @@ package dev.shrimply.app
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
 import android.media.MediaRecorder
 import android.os.Build
 import android.util.Range
@@ -45,6 +46,21 @@ internal fun cameraRecordingSizes(info: CameraCharacteristics): List<Size> =
 internal data class CameraWhiteBalance(val temperature: Range<Int>, val supportsTint: Boolean)
 
 internal val cameraTintRange = Range(-50, 50)
+internal const val WHITE_BALANCE_OFFSET = "white_balance_temperature_offset"
+internal const val WHITE_BALANCE_TINT = "white_balance_tint"
+
+internal fun supportsWhiteBalanceOffsets(info: CameraCharacteristics): Boolean {
+    val requests = info.availableCaptureRequestKeys.orEmpty()
+    val results = info.availableCaptureResultKeys.orEmpty()
+    return info.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+        ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING) == true &&
+        info.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)
+            ?.contains(CaptureRequest.CONTROL_AWB_MODE_OFF) == true &&
+        CaptureRequest.COLOR_CORRECTION_GAINS in requests &&
+        CaptureRequest.COLOR_CORRECTION_TRANSFORM in requests &&
+        CaptureResult.COLOR_CORRECTION_GAINS in results &&
+        CaptureResult.COLOR_CORRECTION_TRANSFORM in results
+}
 
 internal fun cameraWhiteBalance(info: CameraCharacteristics): CameraWhiteBalance? {
     if (Build.VERSION.SDK_INT < 36 ||
@@ -123,11 +139,15 @@ internal fun recordingVideoSources(camera: CameraManager, screen: Size): JSONArr
                     temperature.lower, temperature.upper, temperature.clamp(5000),
                     "K", automatic = "auto_white_balance"))
                 if (whiteBalance.supportsTint) {
-                    add(integer("white_balance_tint", "White Balance Tint",
+                    add(integer(WHITE_BALANCE_TINT, "White Balance Tint",
                         cameraTintRange.lower, cameraTintRange.upper, 0, automatic = "auto_white_balance"))
                 }
-            } else if (info.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true) {
-                add(boolean("white_balance_lock", "Lock White Balance", false))
+            } else if (supportsWhiteBalanceOffsets(info)) {
+                add(boolean("auto_white_balance", "Automatic White Balance", true))
+                add(integer(WHITE_BALANCE_OFFSET, "White Balance Temperature Offset",
+                    cameraTintRange.lower, cameraTintRange.upper, 0, "%", automatic = "auto_white_balance"))
+                add(integer(WHITE_BALANCE_TINT, "White Balance Tint",
+                    cameraTintRange.lower, cameraTintRange.upper, 0, "%", automatic = "auto_white_balance"))
             }
         }
         sources.put(videoSource(id, if (names.getValue(name) == 1) name else "$name ($id)", "android_camera2", features))
