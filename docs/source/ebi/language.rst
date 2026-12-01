@@ -100,6 +100,18 @@ Built-in types include ``Number``, ``Bool``, ``String``, ``Color``, numeric
 units, ``Fraction``, ``Element``, ``Font``, ``List<T, N>``, ``Option<T>``,
 ``Array<T>``, ``Dict``, ``Data``, records, and enums.
 
+A ``Duration`` passed to a ``Number`` parameter becomes its exact value
+in seconds. When a function has matching ``Duration`` and ``Number``
+clauses, the ``Duration`` clause wins. For example, ``sin(500ms)``
+uses 0.5 radians.
+
+Use ``float(value)`` to produce a ``Number`` explicitly. It parses
+decimal strings and converts durations to seconds. ``int(value)`` parses
+integer strings and truncates numeric inputs toward zero. Both convert
+booleans to 0 or 1. ``bool(value)`` accepts numeric zero and nonzero values
+as false and true, and parses strings such as ``"false"`` and ``"true"``.
+Use ``str(value)`` to convert these values to text.
+
 Record types are structural and compose with ``&`` and ``-``:
 
 .. code-block:: ebi

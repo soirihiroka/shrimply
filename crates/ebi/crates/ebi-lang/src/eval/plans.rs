@@ -13,9 +13,24 @@ impl Runtime<'_, '_> {
             return Ok(plan);
         }
         let fingerprint = if cacheable(expr) {
-            Some(digest(&serde_json::to_vec(&expr.kind).map_err(
-                |error| self.error("S301", error.to_string(), expr.span),
-            )?))
+            let contexts = self
+                .loaded
+                .iter()
+                .find(|module| module.id == self.module)
+                .into_iter()
+                .flat_map(|module| {
+                    module
+                        .checked
+                        .expression_contexts
+                        .range((expr.span.start, 0)..=(expr.span.end, expr.span.end))
+                })
+                .filter(|((_, end), _)| *end <= expr.span.end)
+                .map(|(&(start, end), ty)| ((start - expr.span.start, end - expr.span.start), ty))
+                .collect::<Vec<_>>();
+            Some(digest(
+                &serde_json::to_vec(&(&expr.kind, contexts))
+                    .map_err(|error| self.error("S301", error.to_string(), expr.span))?,
+            ))
         } else {
             None
         };

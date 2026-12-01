@@ -11,7 +11,7 @@ impl Checker<'_> {
     ) -> Result<Type, Diagnostic> {
         let structured = crate::templates::expected(expected);
         if structured {
-            self.template_expressions
+            self.expression_contexts
                 .insert((expr.span.start, expr.span.end), Type::Template);
         }
         for part in parts {

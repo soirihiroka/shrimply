@@ -145,7 +145,7 @@ impl Checker<'_> {
                 .collect::<Vec<_>>(),
             span,
         )?;
-        let actual = ordered
+        let mut actual = ordered
             .iter()
             .enumerate()
             .map(|(index, value)| {
@@ -170,7 +170,91 @@ impl Checker<'_> {
                     .transpose()
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let candidates = candidates(signatures, &actual);
+        let mut matching = candidates(signatures, &actual);
+        if matching.is_empty() && first.parameters.iter().any(|p| p.kind == BindingKind::Sig) {
+            use ebi_core::math::cast::seconds_fallback;
+            let mut fallback = signatures.iter().filter_map(|signature| {
+                signature
+                    .parameters
+                    .iter()
+                    .zip(&actual)
+                    .map(|(parameter, actual)| match actual {
+                        None => Some(false),
+                        Some(actual) if parameter.ty.overlaps(actual) => Some(false),
+                        Some(actual) if seconds_fallback(&parameter.ty, actual) => Some(true),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .map(|conversions| (signature, conversions))
+            });
+            if let Some((signature, conversions)) = fallback.next() {
+                if fallback.any(|(_, other)| other != conversions) {
+                    return Err(self.error("S127", "ambiguous Number fallback across function clauses; use float(...) on the argument you want to convert", span));
+                }
+                for (index, (value, convert)) in ordered.iter().zip(conversions).enumerate() {
+                    if let (Some(value), true) = (value, convert) {
+                        let ty = actual[index].take().expect("checked argument");
+                        actual[index] = Some(self.coerce_seconds(
+                            &signature.parameters[index].ty,
+                            ty,
+                            value.span,
+                        ));
+                    }
+                }
+                matching = candidates(signatures, &actual);
+            }
+        }
+        // Several direct clauses can cover the whole domain of a single argument.
+        let covered = if let [Some(actual)] = actual.as_slice() {
+            Type::union(
+                matching
+                    .iter()
+                    .map(|signature| signature.parameters[0].ty.clone()),
+            )
+            .is_ok_and(|domain| domain.accepts(actual))
+        } else {
+            false
+        };
+        if !covered {
+            use ebi_core::math::cast::{seconds_fallback, seconds_overlap};
+            let possible = signatures
+                .iter()
+                .filter_map(|signature| {
+                    let mut cost = 0;
+                    let mut guaranteed = true;
+                    for (parameter, actual) in signature.parameters.iter().zip(&actual) {
+                        let Some(actual) = actual else {
+                            continue;
+                        };
+                        let expected = &parameter.ty;
+                        if expected.accepts(actual) {
+                            continue;
+                        }
+                        if expected.overlaps(actual) {
+                            guaranteed = false;
+                        } else if parameter.kind != BindingKind::Sig
+                            && seconds_overlap(expected, actual)
+                        {
+                            cost += 1;
+                            guaranteed &= seconds_fallback(expected, actual);
+                        } else {
+                            return None;
+                        }
+                    }
+                    Some((signature, cost, guaranteed))
+                })
+                .collect::<Vec<_>>();
+            let best_guaranteed = possible
+                .iter()
+                .filter_map(|&(_, cost, guaranteed)| guaranteed.then_some(cost))
+                .min()
+                .unwrap_or(usize::MAX);
+            matching = possible
+                .into_iter()
+                .filter_map(|(signature, cost, _)| (cost <= best_guaranteed).then_some(signature))
+                .collect();
+        }
+        let candidates = matching;
         let Some(first) = candidates.first() else {
             return Err(self.error(
                 "S127",

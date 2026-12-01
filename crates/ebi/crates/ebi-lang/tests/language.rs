@@ -379,7 +379,7 @@ fn powers_are_right_associative_and_integral_powers_exact() {
 #[test]
 fn common_math_functions_have_clear_units_and_constants() {
     let p = prepare(
-        "let a=log(8,base=2)\nlet b=sin(90deg)\nlet c=cos(PI)\nlet d=sqrt(9)\nlet e=floor(1.9pt)\nlet f=hypot(3pt,4pt)\nlet g=abs(sin(PI)) < 0.000001\nlet h=TAU > PI and E > 2\n",
+        "let a=log(8s,base=2)\nlet b=sin(90deg)\nlet c=cos(PI)\nlet d=sqrt(9)\nlet e=floor(1.9pt)\nlet f=hypot(3pt,4pt)\nlet g=abs(sin(PI)) < 0.000001\nlet h=TAU > PI and E > 2\n",
     );
     for (name, value) in [("a", 3), ("b", 1), ("c", -1), ("d", 3), ("e", 1), ("f", 5)] {
         assert_eq!(number(&p, name), Fraction::from(value));
@@ -400,7 +400,7 @@ fn math_errors_do_not_publish_nan_or_implicitly_drop_units() {
         "let x=0**-1",
         "let x=(-2)**0.5",
         "let x=2pt**2",
-        "let x=log(2s)",
+        "let x=log(2pt)",
         "let PI=3",
     ] {
         let mut files = MemorySources::default();

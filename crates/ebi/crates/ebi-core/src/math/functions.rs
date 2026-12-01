@@ -1,7 +1,7 @@
 //! Common math operations. Transcendental results are explicit finite approximations;
 //! integral powers and rounding retain exact scalar arithmetic.
 use super::{finite, from_f64, to_f64};
-use crate::{Fraction, Number, Unit};
+use crate::{Fraction, Number, Type, Unit};
 use fraction::Sign;
 use num_traits::{CheckedDiv, CheckedMul, Zero};
 
@@ -33,6 +33,79 @@ pub struct Function {
     pub name: &'static str,
     pub parameters: &'static [(&'static str, bool)],
     pub domain: Domain,
+}
+impl Function {
+    pub fn result_type(&self, args: &[Type]) -> Result<Type, String> {
+        self.result_unit(args.iter().map(|ty| {
+            let unit = super::operations::scalar_unit;
+            unit(ty)
+                .or_else(|| {
+                    if self.domain != Domain::Numeric
+                        && let Type::Union(types) = ty
+                        && types.iter().all(|ty| match unit(ty) {
+                            Some(Unit::Number | Unit::Duration) => true,
+                            Some(Unit::Angle) => self.domain == Domain::Trig,
+                            _ => false,
+                        })
+                    {
+                        Some(Unit::Number)
+                    } else {
+                        None
+                    }
+                })
+                .ok_or_else(|| format!("expected a numeric argument, found {ty}"))
+        }))
+        .map(Type::Numeric)
+    }
+
+    fn result_unit(
+        &self,
+        mut units: impl ExactSizeIterator<Item = Result<Unit, String>>,
+    ) -> Result<Unit, String> {
+        let required = self
+            .parameters
+            .iter()
+            .filter(|(_, required)| *required)
+            .count();
+        if !(required..=self.parameters.len()).contains(&units.len()) {
+            return Err(format!(
+                "{} expects {required}..={} arguments",
+                self.name,
+                self.parameters.len()
+            ));
+        }
+        let first = units
+            .next()
+            .expect("registered math function requires an argument")?;
+        let mut result = first;
+        for unit in std::iter::once(Ok(first)).chain(units) {
+            let unit = unit?;
+            let scalar = matches!(unit, Unit::Number | Unit::Duration);
+            match self.domain {
+                Domain::Scalar if !scalar => return Err("expected Number or Duration".into()),
+                Domain::Trig if !scalar && unit != Unit::Angle => {
+                    return Err("expected Number (radians), Duration (seconds), or Angle".into());
+                }
+                Domain::Numeric if unit != result => {
+                    if scalar && matches!(result, Unit::Number | Unit::Duration) {
+                        result = Unit::Number;
+                    } else {
+                        return Err("math arguments must have matching numeric units".into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(if self.preserves_unit() {
+            result
+        } else {
+            Unit::Number
+        })
+    }
+
+    pub fn preserves_unit(&self) -> bool {
+        self.domain == Domain::Numeric && self.name != "sign"
+    }
 }
 macro_rules! unary {
     ($($name:literal => $domain:ident),* $(,)?) => { &[$(Function { name:$name, parameters:&[("value",true)], domain:Domain::$domain }),*] };
@@ -162,7 +235,9 @@ pub fn power(base: Fraction, exponent: Fraction) -> Result<Fraction, String> {
     approximate(a.powf(b))
 }
 pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
-    let first = values.first().ok_or("math function needs an argument")?;
+    let function = function(name).ok_or_else(|| format!("unknown math function '{name}'"))?;
+    let unit = function.result_unit(values.iter().map(|number| Ok(number.unit)))?;
+    let first = values[0];
     if name == "pow" {
         return Ok(Number {
             value: power(first.value, values[1].value)?,
@@ -208,18 +283,10 @@ pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
                 1
             }),
         };
-        return Ok(Number {
-            value,
-            unit: if name == "sign" {
-                Unit::Number
-            } else {
-                first.unit
-            },
-        });
+        return Ok(Number { value, unit });
     }
     let raw = to_f64(first.value)?;
-    let x = if first.unit == Unit::Angle && function(name).is_some_and(|f| f.domain == Domain::Trig)
-    {
+    let x = if first.unit == Unit::Angle && function.domain == Domain::Trig {
         raw.to_radians()
     } else {
         raw
@@ -256,13 +323,6 @@ pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
         _ => return Err(format!("unknown math function '{name}'")),
     };
     approximate(value)
-        .map(|value| Number {
-            value,
-            unit: if name == "hypot" {
-                first.unit
-            } else {
-                Unit::Number
-            },
-        })
+        .map(|value| Number { value, unit })
         .map_err(|e| format!("{name}({x}): {e}"))
 }

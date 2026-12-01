@@ -137,6 +137,7 @@ impl Checker<'_> {
                     saw_default = true;
                     let expected = self.resolve(ty, &variables, 0, default.span)?;
                     let actual = self.expression(default, env, Some(&expected), &variables)?;
+                    let actual = self.coerce_seconds(&expected, actual, default.span);
                     self.expect(&expected, &actual, default.span)?;
                 } else if saw_default {
                     return Err(self.error(

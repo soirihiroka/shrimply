@@ -100,7 +100,7 @@ impl Runtime<'_, '_> {
             self.expression_raw(expr, env)?
         };
         let value = self.sample_signal(value, expr.span)?;
-        self.contextual_template(value, expr.span)
+        self.contextual_value(value, expr.span)
     }
     pub(super) fn parameter_type(
         &self,
@@ -174,7 +174,8 @@ impl Runtime<'_, '_> {
         ty: &Type,
     ) -> Result<Value, Diagnostic> {
         self.work(expr.span)?;
-        if let ExprKind::Name(name) = &expr.kind {
+        let convert = self.expression_context(expr.span) == Some(&Type::Numeric(Unit::Number));
+        if !convert && let ExprKind::Name(name) = &expr.kind {
             let id = match env.get(name) {
                 Some(Binding::Reactive(id)) => Some(*id),
                 Some(Binding::Value(Value::Signal(signal))) => Some(signal.id),
@@ -205,7 +206,7 @@ impl Runtime<'_, '_> {
                 }));
             }
         }
-        if let ExprKind::Call { callee, .. } = &expr.kind {
+        if !convert && let ExprKind::Call { callee, .. } = &expr.kind {
             let declared = self
                 .loaded
                 .iter()

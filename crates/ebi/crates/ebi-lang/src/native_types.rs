@@ -1,9 +1,6 @@
 //! Builtin type rules registered alongside their signatures and execution handlers.
 use crate::prelude::Builtin;
-use ebi_core::{
-    Type, Unit,
-    math::{functions::Domain, operations::scalar_unit},
-};
+use ebi_core::{Type, Unit};
 fn expect(expected: &Type, actual: &Type) -> Result<(), String> {
     if expected.accepts(actual) {
         Ok(())
@@ -42,12 +39,7 @@ pub(crate) fn get(_builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> 
             expect(&Type::String, &actuals[1])?;
             Type::Data
         }
-        Type::Data => {
-            if !matches!(actuals[1], Type::String | Type::Numeric(Unit::Number)) {
-                return Err("get Data index requires String or Number".into());
-            }
-            Type::Data
-        }
+        Type::Data => Type::Data,
         Type::List(t, _) | Type::Array(t) => {
             expect(&Type::Numeric(Unit::Number), &actuals[1])?;
             *t.clone()
@@ -90,38 +82,22 @@ pub(crate) fn assertion(builtin: &Builtin, actuals: &[Type]) -> Result<Type, Str
 pub(crate) fn math(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
     let function =
         ebi_core::math::functions::function(builtin.name).expect("registered math function");
-    let unit = scalar_unit(&actuals[0]);
-    let valid = match function.domain {
-        Domain::Scalar => unit == Some(Unit::Number),
-        Domain::Trig => matches!(unit, Some(Unit::Number | Unit::Angle)),
-        Domain::Numeric => unit.is_some(),
-    };
-    if !valid {
-        return Err(format!(
-            "{} requires {}; found {}",
-            builtin.name,
-            if function.domain == Domain::Trig {
-                "Number (radians) or Angle"
-            } else if function.domain == Domain::Numeric {
-                "numeric arguments"
-            } else {
-                "dimensionless Number"
-            },
-            actuals[0]
-        ));
-    }
-    for other in actuals[1..].iter().filter(|t| **t != Type::Unit) {
-        if scalar_unit(other) != unit {
-            return Err("math arguments must have matching numeric units".into());
+    let actuals = actuals.strip_suffix(&[Type::Unit]).unwrap_or(actuals);
+    let result = function.result_type(actuals)?;
+    if function.preserves_unit() {
+        if actuals[0] == Type::Fraction {
+            return Ok(Type::Fraction);
+        }
+        if result == Type::Numeric(Unit::Number)
+            && function.name != "hypot"
+            && actuals
+                .iter()
+                .all(|ty| ty.numeric_domain().is_some_and(|domain| domain.integer))
+        {
+            return Ok(ebi_core::math::cast::Cast::Int.result_type());
         }
     }
-    Ok(
-        if function.domain == Domain::Numeric && builtin.name != "sign" {
-            actuals[0].clone()
-        } else {
-            Type::Numeric(Unit::Number)
-        },
-    )
+    Ok(result)
 }
 
 pub(crate) fn lerp(_builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {

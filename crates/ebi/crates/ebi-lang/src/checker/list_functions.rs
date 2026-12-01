@@ -25,6 +25,7 @@ impl Checker<'_> {
         for (parameter, value) in builtin.parameters.iter().zip(&ordered_args) {
             actuals.push(if let Some(value)=value {
                 let ty=self.expression(value,env,None,variables)?;
+                let ty=self.coerce_seconds(&parameter.ty,ty,value.span);
                 if definition.callback.is_none_or(|callback|callback.name!=parameter.name) {
                     if ty.contains_function() { return Err(self.error("S111","only the declared callback parameter accepts a function; other List arguments must be values",value.span)); }
                     self.expect(&parameter.ty,&ty,value.span)?;

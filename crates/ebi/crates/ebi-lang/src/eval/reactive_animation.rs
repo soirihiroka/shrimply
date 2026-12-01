@@ -400,6 +400,19 @@ impl Runtime<'_, '_> {
         locals: &BTreeMap<String, NodeId>,
         depth: usize,
     ) -> Result<NodeId, Diagnostic> {
+        let node = self.lower_expression_inner(expr, env, locals, depth)?;
+        if self.expression_context(expr.span) == Some(&Type::Numeric(Unit::Number)) {
+            return self.graph_node(Node::Seconds(node), expr.span);
+        }
+        Ok(node)
+    }
+    fn lower_expression_inner(
+        &mut self,
+        expr: &Expr,
+        env: &Env,
+        locals: &BTreeMap<String, NodeId>,
+        depth: usize,
+    ) -> Result<NodeId, Diagnostic> {
         if depth > self.limits.max_call_depth {
             return Err(self.error(
                 "S303",
@@ -476,9 +489,16 @@ impl Runtime<'_, '_> {
                     let arguments=expressions.into_iter().map(|(name,value)|self.lower_expression(&value,env,locals,depth+1).map(|node|(name,node))).collect::<Result<BTreeMap<_,_>,_>>()?;
                     return self.graph_node(Node::NativeConfig{operation,arguments},expr.span);
                 }
-                let args = args.iter();
+                let mut args = args.iter();
                 if let ExprKind::Name(name)=&callee.kind && prelude::builtin(name).is_some(){
-                    if math::functions::function(name).is_none() && math::linear::list_function(name).is_none(){
+                    if name == "str" && args.len() == 1 {
+                        let (_, value) = args.next().expect("checked str value");
+                        let value = self.lower_expression(value, env, locals, depth + 1)?;
+                        return self.graph_node(Node::Template { parts: vec![
+                            ebi_core::TemplatePart::Hole { value, format: None, conversion: None },
+                        ].into() }, expr.span);
+                    }
+                    if math::functions::function(name).is_none() && math::linear::list_function(name).is_none() && math::cast::Cast::named(name).is_none(){
                         let mut names=BTreeSet::new();dependencies(expr,&mut names);
                         if !self.has_live_observation(expr) && names.iter().all(|name|!locals.contains_key(name)&&!env.get(name).is_some_and(Binding::is_dynamic)) {let value=self.expression(expr,env)?;return self.graph_node(Node::Constant(value),expr.span);}
                     }

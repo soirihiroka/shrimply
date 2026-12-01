@@ -299,6 +299,17 @@ pub(crate) fn str(
         .map(|text| Value::String(text.into()))
 }
 
+pub(crate) fn cast(
+    name: &str,
+    args: &imbl::OrdMap<String, Value>,
+    _context: Context<'_>,
+) -> Result<Value, String> {
+    math::cast::Cast::named(name)
+        .expect("registered cast")
+        .evaluate(args.get("value").ok_or("cast requires a value")?)
+        .map_err(|message| format!("{name}: {message}"))
+}
+
 pub(crate) fn bg(
     _name: &str,
     args: &imbl::OrdMap<String, Value>,
@@ -341,8 +352,7 @@ pub(crate) fn math_function(
         .collect::<Result<Vec<_>, _>>()?;
     let result = math::functions::evaluate(name, &values)?;
     Ok(
-        if function.domain == math::functions::Domain::Numeric
-            && name != "sign"
+        if function.preserves_unit()
             && matches!(args.get(function.parameters[0].0), Some(Value::Fraction(_)))
         {
             Value::Fraction(result.value)

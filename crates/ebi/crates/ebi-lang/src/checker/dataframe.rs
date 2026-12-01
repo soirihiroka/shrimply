@@ -110,6 +110,7 @@ impl Checker<'_> {
         for (parameter, arg) in builtin.parameters.iter().zip(ordered) {
             if let Some(arg) = arg {
                 let ty = self.expression(arg, env, None, variables)?;
+                let ty = self.coerce_seconds(&parameter.ty, ty, arg.span);
                 self.expect(&parameter.ty, &ty, arg.span)?;
                 actual.insert(parameter.name, ty);
                 syntax.insert(parameter.name, arg);

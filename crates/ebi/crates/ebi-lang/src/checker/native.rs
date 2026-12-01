@@ -71,6 +71,7 @@ impl Checker<'_> {
             }
             if let Some(value) = to {
                 let actual = self.expression(value, env, Some(&ty), variables)?;
+                let actual = self.coerce_seconds(&ty, actual, value.span);
                 self.expect(&ty, &actual, value.span)?;
             }
             for (parameter, argument) in builtin.parameters.iter().zip(ordered).skip(2) {
@@ -270,10 +271,15 @@ impl Checker<'_> {
         for (parameter, value) in builtin.parameters.iter().zip(ordered.iter().copied()) {
             if let Some(value) = value {
                 let ty = self.expression(value, env, Some(&parameter.ty), variables)?;
+                let ty = self.coerce_seconds(&parameter.ty, ty, value.span);
                 if ty.contains_function() {
                     return Err(self.error("S111","function values cannot be passed as arguments or stored in containers; call the function directly",value.span));
                 }
-                self.expect(&parameter.ty, &ty, value.span)?;
+                if ebi_core::math::cast::Cast::named(name).is_none()
+                    || !TypeBound::Numeric.accepts(&ty)
+                {
+                    self.expect(&parameter.ty, &ty, value.span)?;
+                }
                 actuals.push(ty);
             } else {
                 actuals.push(Type::Unit);

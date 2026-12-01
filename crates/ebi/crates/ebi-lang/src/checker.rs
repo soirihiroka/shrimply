@@ -34,7 +34,7 @@ pub struct Checked {
     pub dynamic_exports: BTreeSet<String>,
     pub schemas: BTreeMap<String, Type>,
     pub result_types: BTreeMap<(usize, usize), Type>,
-    pub template_expressions: BTreeMap<(usize, usize), Type>,
+    pub expression_contexts: BTreeMap<(usize, usize), Type>,
     pub native_methods: BTreeMap<(usize, usize), NativeMethod>,
     pub call_types: BTreeMap<(usize, usize), BTreeMap<String, Type>>,
     pub reflected: BTreeMap<usize, std::sync::Arc<ebi_core::reflection::Declaration>>,
@@ -88,7 +88,7 @@ fn check_module(
         aliases: BTreeMap::new(),
         schemas: BTreeMap::new(),
         result_types: BTreeMap::new(),
-        template_expressions: BTreeMap::new(),
+        expression_contexts: BTreeMap::new(),
         native_methods: BTreeMap::new(),
         call_types: BTreeMap::new(),
         reflected: BTreeMap::new(),
@@ -444,7 +444,7 @@ fn check_module(
             .collect(),
         schemas: checker.schemas,
         result_types: checker.result_types,
-        template_expressions: checker.template_expressions,
+        expression_contexts: checker.expression_contexts,
         native_methods: checker.native_methods,
         call_types: checker.call_types,
         reflected: checker.reflected,
@@ -465,7 +465,7 @@ struct Checker<'a> {
     aliases: BTreeMap<String, Alias>,
     schemas: BTreeMap<String, Type>,
     result_types: BTreeMap<(usize, usize), Type>,
-    template_expressions: BTreeMap<(usize, usize), Type>,
+    expression_contexts: BTreeMap<(usize, usize), Type>,
     native_methods: BTreeMap<(usize, usize), NativeMethod>,
     call_types: BTreeMap<(usize, usize), BTreeMap<String, Type>>,
     reflected: BTreeMap<usize, std::sync::Arc<ebi_core::reflection::Declaration>>,
@@ -933,6 +933,15 @@ impl Checker<'_> {
             Err(self.error("S106",format!("type mismatch: expected {expected}, found {actual}. Units and record fields must match; no lossy conversion is applied."),span))
         }
     }
+    fn coerce_seconds(&mut self, expected: &Type, actual: Type, span: Span) -> Type {
+        use ebi_core::math::cast;
+        if !cast::seconds_fallback(expected, &actual) {
+            return actual;
+        }
+        self.expression_contexts
+            .insert((span.start, span.end), Type::Numeric(Unit::Number));
+        cast::seconds_type(&actual)
+    }
     fn narrow_branch(
         &self,
         condition: &Expr,
@@ -1048,6 +1057,7 @@ impl Checker<'_> {
                         if let Type::Signal(inner) = expected {
                             self.expect(inner, &ty, value.span)?;
                         } else {
+                            ty = self.coerce_seconds(expected, ty, value.span);
                             self.expect(expected, &ty, value.span)?;
                         }
                     }
@@ -1101,6 +1111,7 @@ impl Checker<'_> {
                 StatementKind::Assign { name, value } => {
                     let expected = self.writable(name, env, statement.span)?;
                     let actual = self.expression(value, env, Some(&expected), variables)?;
+                    let actual = self.coerce_seconds(&expected, actual, value.span);
                     self.expect(&expected, &actual, value.span)?;
                     if !self.root && self.function.is_none() {
                         return Err(self.error("S115", "imported modules may initialize mutable cells but cannot reassign them while importing; perform the edit in a helper called from the root script", statement.span));
@@ -1140,6 +1151,7 @@ impl Checker<'_> {
                     };
                     if let Some(expr) = expr {
                         let ty = self.expression(expr, env, Some(expected), variables)?;
+                        let ty = self.coerce_seconds(expected, ty, expr.span);
                         self.expect(expected, &ty, expr.span)?;
                     } else {
                         self.expect(expected, &Type::Unit, statement.span)?;
@@ -1289,7 +1301,7 @@ impl Checker<'_> {
             actual = *inner;
         }
         if expected == Some(&Type::String) && actual == Type::Template {
-            self.template_expressions
+            self.expression_contexts
                 .insert((expr.span.start, expr.span.end), Type::String);
             Ok(Type::String)
         } else {
@@ -1354,6 +1366,11 @@ impl Checker<'_> {
                     ));
                 }
                 let actual = self.expression(value, env, expected, variables)?;
+                let actual = if let Some(expected) = expected {
+                    self.coerce_seconds(expected, actual, value.span)
+                } else {
+                    actual
+                };
                 let ty = expected
                     .filter(|ty| {
                         crate::reflection::concrete_schema(ty)
@@ -1387,7 +1404,7 @@ impl Checker<'_> {
                 if expected.is_some_and(|ty| !ty.string_literal_choices().is_empty()) {
                     Ok(Type::StringLiteral(value.clone().into()))
                 } else if crate::templates::expected(expected) {
-                    self.template_expressions
+                    self.expression_contexts
                         .insert((expr.span.start, expr.span.end), Type::Template);
                     Ok(Type::Template)
                 } else {
@@ -1732,7 +1749,8 @@ impl Checker<'_> {
                 if let Some(actual) = pretyped.as_ref().and_then(|types| types[index].as_ref()) {
                     actual.clone()
                 } else {
-                    self.expression(value, env, Some(&wanted), variables)?
+                    let actual = self.expression(value, env, Some(&wanted), variables)?;
+                    self.coerce_seconds(&wanted, actual, value.span)
                 };
             if let Type::Variable(generic) | Type::BoundedVariable(generic, _) = parameter
                 && let Some(origins) = self
@@ -1750,7 +1768,11 @@ impl Checker<'_> {
             infer(parameter, &actual, &mut substitutions, self.type_budget)
                 .map_err(|e| self.error("S106", e, value.span))?;
             let expected = self.substitute(parameter, &substitutions, value.span)?;
-            if !(overloaded && expected.overlaps(&actual)) {
+            if !(overloaded
+                && (expected.overlaps(&actual)
+                    || declaration.kind != BindingKind::Sig
+                        && ebi_core::math::cast::seconds_overlap(&expected, &actual)))
+            {
                 self.expect(&expected, &actual, value.span)?;
             }
         }

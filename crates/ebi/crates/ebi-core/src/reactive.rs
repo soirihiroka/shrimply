@@ -1,6 +1,6 @@
 //! Bounded, typed expressions and exact cell tracks retained by scene properties.
 //! Playback evaluates this DAG, never source-language syntax or user functions.
-use crate::{Easing, Fraction, Number, Property, Track, Type, Unit, Value, math};
+use crate::{Easing, Fraction, Property, Track, Type, Unit, Value, math};
 use imbl::{OrdMap, Vector};
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +50,7 @@ pub enum Node {
         operation: crate::code::values::Native,
         arguments: std::collections::BTreeMap<String, NodeId>,
     },
+    Seconds(NodeId),
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Expression {
@@ -187,7 +188,7 @@ impl ReactiveGraph {
                     cells.insert(*id);
                 }
                 Node::Constant(_) => {}
-                Node::Unary { value, .. } => pending.push(*value),
+                Node::Unary { value, .. } | Node::Seconds(value) => pending.push(*value),
                 Node::Binary { left, right, .. } => {
                     pending.push(*left);
                     pending.push(*right);
@@ -658,6 +659,10 @@ impl ReactiveGraph {
                 Ok((operation.check(&actuals)?, depth + 1))
             }
             Node::Constant(value) => Ok((leaf_type(value)?, 1)),
+            Node::Seconds(value) => {
+                let child = child(*value)?;
+                Ok((math::cast::seconds_type(&child.ty), child.depth + 1))
+            }
             Node::List { values } => {
                 let mut depth = 0;
                 let mut types = Vec::with_capacity(values.len());
@@ -767,68 +772,29 @@ impl ReactiveGraph {
                 Ok((Type::String, depth + 1))
             }
             Node::Math { name, args } => {
-                if let Some(function) = math::linear::list_function(name) {
-                    let mut depth = 0;
-                    let actuals = args
-                        .iter()
-                        .map(|id| {
-                            let node = child(*id)?;
-                            depth = depth.max(node.depth);
-                            Ok(node.ty.clone())
-                        })
-                        .collect::<Result<Vec<_>, String>>()?;
-                    return Ok((function.result_type(&actuals)?, depth + 1));
-                }
-                let function = math::functions::function(name)
-                    .ok_or_else(|| format!("'{name}' is not a retained math function"))?;
-                let required = function
-                    .parameters
-                    .iter()
-                    .filter(|(_, required)| *required)
-                    .count();
-                if args.len() < required || args.len() > function.parameters.len() {
-                    return Err(format!(
-                        "retained {name} expects {required}..={} arguments",
-                        function.parameters.len()
-                    ));
-                }
                 let mut depth = 0;
-                let mut first = None;
-                for &id in args {
-                    let node = child(id)?;
-                    depth = depth.max(node.depth);
-                    let unit = math::operations::scalar_unit(&node.ty)
-                        .ok_or("retained math requires numeric arguments")?;
-                    if let Some(first) = first {
-                        if function.domain == math::functions::Domain::Numeric && first != unit {
-                            return Err(
-                                "retained numeric function arguments require matching units".into(),
-                            );
-                        }
-                    } else {
-                        first = Some(unit);
+                let actuals = args
+                    .iter()
+                    .map(|id| {
+                        let node = child(*id)?;
+                        depth = depth.max(node.depth);
+                        Ok(node.ty.clone())
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let ty = if let Some(function) = math::linear::list_function(name) {
+                    function.result_type(&actuals)?
+                } else if let Some(cast) = math::cast::Cast::named(name) {
+                    if !matches!(actuals.as_slice(), [value] if math::cast::Cast::input_type().accepts(value))
+                    {
+                        return Err(format!("invalid retained {name} argument"));
                     }
-                    match function.domain {
-                        math::functions::Domain::Scalar if unit != Unit::Number => {
-                            return Err(
-                                "retained scalar math requires dimensionless arguments".into()
-                            );
-                        }
-                        math::functions::Domain::Trig
-                            if !matches!(unit, Unit::Number | Unit::Angle) =>
-                        {
-                            return Err("retained trigonometry requires Number or Angle".into());
-                        }
-                        _ => {}
-                    }
-                }
-                let unit = if function.domain == math::functions::Domain::Numeric && name != "sign"
-                {
-                    first.expect("required math argument")
+                    cast.result_type()
                 } else {
-                    Unit::Number
+                    math::functions::function(name)
+                        .ok_or_else(|| format!("'{name}' is not a retained math function"))?
+                        .result_type(&actuals)?
                 };
-                Ok((Type::Numeric(unit), depth + 1))
+                Ok((ty, depth + 1))
             }
         }
     }
@@ -1120,6 +1086,7 @@ impl ReactiveGraph {
                 {
                     children(*a, *b)
                 }
+                (Node::Seconds(a), Node::Seconds(b)) => children(*a, *b),
                 (Node::Math { name: a, args: x }, Node::Math { name: b, args: y })
                     if a == b && x.len() == y.len() =>
                 {
@@ -1318,21 +1285,19 @@ impl Sampler<'_> {
                 .into(),
             ),
             Node::Math { name, args } => {
+                let mut values = args.iter().map(|id| self.value(*id));
                 if let Some(function) = math::linear::list_function(name) {
-                    function.evaluate(
-                        &args
-                            .iter()
-                            .map(|id| self.value(*id))
-                            .collect::<Result<Vec<_>, _>>()?,
-                    )?
+                    function.evaluate(&values.collect::<Result<Vec<_>, _>>()?)?
+                } else if let Some(cast) = math::cast::Cast::named(name) {
+                    cast.evaluate(&values.next().expect("checked cast argument")?)?
                 } else {
-                    let numbers = args
-                        .iter()
-                        .map(|id| self.value(*id)?.number())
-                        .collect::<Result<Vec<Number>, String>>()?;
+                    let numbers = values
+                        .map(|value| value?.number())
+                        .collect::<Result<Vec<_>, _>>()?;
                     Value::Number(math::functions::evaluate(name, &numbers)?)
                 }
             }
+            Node::Seconds(value) => math::cast::seconds(self.value(*value)?),
             Node::Index { list, index } => self
                 .value(*list)?
                 .list()?

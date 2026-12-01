@@ -227,82 +227,119 @@ impl Runtime<'_, '_> {
         evaluated: &Values,
         substitutions: &BTreeMap<String, Type>,
         span: Span,
-    ) -> Result<Arc<Function>, Diagnostic> {
+    ) -> Result<(Arc<Function>, Vec<String>), Diagnostic> {
         let first = group
             .clauses
             .first()
             .ok_or_else(|| self.error("S140", "function has no checked clauses", span))?;
         if group.clauses.len() == 1 {
-            return Ok(first.clone());
+            return Ok((first.clone(), Vec::new()));
         }
         let mut arguments = Values::new();
         for (name, value) in evaluated {
             arguments.insert(name.clone(), self.sample_signal(value.clone(), span)?);
         }
-        let mut selected = None;
-        for function in &group.clauses {
-            let signature = self.function_signature(function).ok_or_else(|| {
-                self.error(
-                    "S140",
-                    "function clause is missing its checked signature",
-                    span,
-                )
-            })?;
-            let parameters = signature
-                .parameters
-                .iter()
-                .map(|parameter| {
-                    (
-                        parameter.name.clone(),
-                        parameter.ty.substitute(substitutions),
+        let finite_duration = |value: &Value| matches!(value, Value::Number(number) if number.unit == Unit::Duration && math::finite(&number.value));
+        for convert_seconds in [false, true] {
+            if convert_seconds && !arguments.values().any(finite_duration) {
+                break;
+            }
+            let mut selected: Option<(Arc<Function>, Vec<String>)> = None;
+            let mut ambiguous = false;
+            'clause: for function in &group.clauses {
+                let signature = self.function_signature(function).ok_or_else(|| {
+                    self.error(
+                        "S140",
+                        "function clause is missing its checked signature",
+                        span,
                     )
-                })
-                .collect::<Vec<_>>();
-            let mut matches = true;
-            for (name, ty) in parameters {
-                let Some(value) = arguments.get(&name) else {
-                    continue;
-                };
-                let available = self
-                    .limits
-                    .max_operations
-                    .saturating_sub(self.logical_operations);
-                let mut remaining = available;
-                let mut exhausted = false;
-                let result = ebi_core::validation::validate_typed_value(&ty, value, &mut |value| {
-                    let work = match value {
-                        Value::String(text) => text.len().max(1) as u64,
-                        _ => 1,
+                })?;
+                let parameters = signature
+                    .parameters
+                    .iter()
+                    .map(|parameter| {
+                        (
+                            parameter.name.clone(),
+                            parameter.ty.substitute(substitutions),
+                            parameter.kind,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let mut conversions = Vec::new();
+                for (name, ty, kind) in parameters {
+                    let Some(value) = arguments.get(&name) else {
+                        continue;
                     };
-                    remaining = remaining.checked_sub(work).ok_or_else(|| {
-                        exhausted = true;
-                        "function clause validation exceeded the operation budget".to_string()
-                    })?;
-                    Ok(())
-                });
-                self.charge_work(
+                    let available = self
+                        .limits
+                        .max_operations
+                        .saturating_sub(self.logical_operations);
+                    let mut remaining = available;
+                    let mut exhausted = false;
+                    let result =
+                        ebi_core::validation::validate_typed_value(&ty, value, &mut |value| {
+                            let work = match value {
+                                Value::String(text) => text.len().max(1) as u64,
+                                _ => 1,
+                            };
+                            remaining = remaining.checked_sub(work).ok_or_else(|| {
+                                exhausted = true;
+                                "function clause validation exceeded the operation budget"
+                                    .to_string()
+                            })?;
+                            Ok(())
+                        });
+                    self.charge_work(
+                        if exhausted {
+                            available
+                        } else {
+                            available - remaining
+                        },
+                        span,
+                    )?;
                     if exhausted {
-                        available
-                    } else {
-                        available - remaining
-                    },
-                    span,
-                )?;
-                if exhausted {
-                    return Err(self.error("S303", "function clause validation exceeded the operation budget; narrow the input schema to avoid repeated data scans", span));
+                        return Err(self.error("S303", "function clause validation exceeded the operation budget; narrow the input schema to avoid repeated data scans", span));
+                    }
+                    if result.is_err() {
+                        if convert_seconds
+                            && kind != BindingKind::Sig
+                            && finite_duration(value)
+                            && math::cast::seconds_overlap(&ty, &Type::Numeric(Unit::Duration))
+                        {
+                            conversions.push(name);
+                        } else {
+                            continue 'clause;
+                        }
+                    }
                 }
-                if result.is_err() {
-                    matches = false;
-                    break;
+                match selected
+                    .as_ref()
+                    .map(|(_, prior)| conversions.len().cmp(&prior.len()))
+                {
+                    None | Some(std::cmp::Ordering::Less) => {
+                        selected = Some((function.clone(), conversions));
+                        ambiguous = false;
+                    }
+                    Some(std::cmp::Ordering::Equal) => ambiguous = true,
+                    Some(std::cmp::Ordering::Greater) => {}
                 }
             }
-            if matches {
-                if selected.is_some() {
-                    return Err(self.error("S140",format!("function '{}' matches multiple clauses for these arguments; supply an explicit argument to distinguish defaulted clauses",first.name),span));
+            if let Some(selected) = selected {
+                if ambiguous {
+                    let message = if convert_seconds {
+                        "matches multiple clauses after converting durations to seconds; use float(...) to choose the Number arguments"
+                    } else {
+                        "matches multiple clauses for these arguments; supply an explicit argument to distinguish defaulted clauses"
+                    };
+                    return Err(self.error(
+                        "S140",
+                        format!("function '{}' {message}", first.name),
+                        span,
+                    ));
                 }
-                selected = Some(function.clone());
+                return Ok(selected);
             }
         }
-        selected.ok_or_else(||self.error("S140",format!("function '{}' has no clause matching the supplied values; checked alternatives: {}",first.name,group.clauses.iter().filter_map(|function|self.function_signature(function)).map(|signature|signature.parameters.iter().map(|parameter|format!("{}: {}",parameter.name,parameter.ty)).collect::<Vec<_>>().join(", ")).collect::<Vec<_>>().join(" | ")),span))
+        Err(self.error("S140",format!("function '{}' has no clause matching the supplied values; checked alternatives: {}",first.name,group.clauses.iter().filter_map(|function|self.function_signature(function)).map(|signature|signature.parameters.iter().map(|parameter|format!("{}: {}",parameter.name,parameter.ty)).collect::<Vec<_>>().join(", ")).collect::<Vec<_>>().join(" | ")),span))
     }
 }

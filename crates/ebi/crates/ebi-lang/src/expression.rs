@@ -192,6 +192,7 @@ pub fn allows_builtin(builtin: &prelude::Builtin) -> bool {
     use prelude::Execution;
     let name = builtin.name;
     matches!(builtin.execute, Execution::Host | Execution::List)
+        || ebi_core::math::cast::Cast::named(name).is_some()
         || ebi_core::math::functions::function(name).is_some()
         || ebi_core::math::linear::LIST_FUNCTIONS
             .iter()

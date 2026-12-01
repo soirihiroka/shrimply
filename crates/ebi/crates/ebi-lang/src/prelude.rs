@@ -412,7 +412,10 @@ fn build_builtins() -> Vec<Builtin> {
     );
     add(
         "get",
-        vec![p("items", Unknown, true), p("index", Unknown, true)],
+        vec![
+            p("items", Unknown, true),
+            p("index", Type::Union(vec![String, num.clone()]), true),
+        ],
         Unknown,
         false,
         Execution::Access(native::get),
@@ -446,6 +449,16 @@ fn build_builtins() -> Vec<Builtin> {
         Execution::Native(native::str),
         native_types::fixed,
     );
+    for cast in ebi_core::math::cast::Cast::ALL {
+        add(
+            cast.name(),
+            vec![p("value", ebi_core::math::cast::Cast::input_type(), true)],
+            cast.result_type(),
+            false,
+            Execution::Native(native::cast),
+            native_types::fixed,
+        );
+    }
     add(
         "assert",
         vec![
@@ -667,13 +680,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDefiniti
         let mut out = std::collections::BTreeMap::new();
         for (name, ty) in [
             ("Number", Type::Numeric(Dimension::Number)),
-            (
-                "Int",
-                Type::RefinedNumeric(ebi_core::math::domain::NumericDomain::all(
-                    Dimension::Number,
-                    true,
-                )),
-            ),
+            ("Int", ebi_core::math::cast::Cast::Int.result_type()),
             ("Length", Type::Numeric(Dimension::Length)),
             ("Duration", Type::Numeric(Dimension::Duration)),
             ("Angle", Type::Numeric(Dimension::Angle)),

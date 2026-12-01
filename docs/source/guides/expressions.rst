@@ -13,7 +13,7 @@ at the current clip time. The final expression supplies the new value.
 
 .. code-block:: ebi
 
-   value * (0.75 + 0.25 * sin(time / 1s * 6))
+   value + sin(t)
 
 Use ``return`` when a script branches. Parentheses around conditions are optional.
 
@@ -46,14 +46,15 @@ Add a vector directly to an animated position:
 
 .. code-block:: ebi
 
-   value + [0, sin(time / 1s * 4) * 20]
+   value + [0, sin(time * 4) * 20]
 
 Project values and time
 -----------------------
 
 * ``time``, ``t``, and ``local_t`` represent the clip's expression time.
   These aliases and ``duration`` use Ebi's exact ``Duration`` type.
-  Divide by ``1s`` for a dimensionless number of seconds.
+  APIs that take a ``Number`` accept these values in seconds.
+  Use ``float(t)`` when you need to choose the numeric form explicitly.
 * ``fps`` is the effective frame rate and uses the exact ``Rate`` type.
   Multiplying a duration by this rate gives a frame count.
 * ``canvas_width`` and ``canvas_height`` describe the project canvas.
@@ -83,7 +84,7 @@ control its rate and separate seeds for independent motion:
 
 .. code-block:: ebi
 
-   let phase = time / 1s * 8
+   let phase = time * 8
    value + [shake(phase, 0), shake(phase, 1)] * 12
 
 ``vol()`` returns the current peak amplitude of the full audio mix, from

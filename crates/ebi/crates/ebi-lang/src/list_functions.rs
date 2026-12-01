@@ -242,12 +242,10 @@ pub(crate) fn constant_count(
     let Some(expression) = expression else {
         return default;
     };
-    let number = crate::analysis::constant(expression, &std::collections::BTreeMap::new())?
+    let value = crate::analysis::constant(expression, &std::collections::BTreeMap::new())?;
+    ebi_core::math::cast::seconds(value)
         .number()
-        .ok()?;
-    if number.unit == Unit::Number {
-        number.usize().ok()
-    } else {
-        None
-    }
+        .ok()?
+        .usize()
+        .ok()
 }

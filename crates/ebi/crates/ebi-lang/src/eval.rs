@@ -940,8 +940,7 @@ impl<'a, 's> Runtime<'a, 's> {
         self.work(expr.span)?;
         if matches!(expr.kind, ExprKind::Name(_)) {
             self.statistics.evaluated_expressions += 1;
-            let value = self.expression_inner(expr, env)?;
-            return self.contextual_template(value, expr.span);
+            return self.expression_inner(expr, env);
         }
         let key = if self.limits.max_cache_entries > 0
             && self.limits.max_cache_bytes > 0
@@ -982,7 +981,6 @@ impl<'a, 's> Runtime<'a, 's> {
                     &serde_json::to_vec(&(
                         SEMANTICS_VERSION,
                         self.measure_only,
-                        self.template_context(expr.span),
                         &self.type_bindings,
                         limits,
                         self.limits.data,
@@ -1032,7 +1030,7 @@ impl<'a, 's> Runtime<'a, 's> {
         }
         let result = self.expression_inner(expr, env);
         self.depth -= 1;
-        let value = self.contextual_template(result?, expr.span)?;
+        let value = result?;
         if let Value::Signal(signal) = &value
             && let Some((true, observed)) = self.signal_observations.last_mut()
         {
@@ -1622,7 +1620,8 @@ impl<'a, 's> Runtime<'a, 's> {
                 .collect::<Vec<_>>(),
         );
         let bindings = self.call_type_bindings(span, &group.types);
-        let function = self.select_function(&group, &ordered, &bindings, span)?;
+        let (function, seconds_arguments) =
+            self.select_function(&group, &ordered, &bindings, span)?;
         self.record_function(key, &group);
         let call_site = self.instance_site(span);
         let previous_types = std::mem::replace(&mut self.type_bindings, bindings);
@@ -1682,6 +1681,11 @@ impl<'a, 's> Runtime<'a, 's> {
                 continue;
             }
             let value = self.sample_signal(value, span)?;
+            let value = if seconds_arguments.contains(name) {
+                math::cast::seconds(value)
+            } else {
+                value
+            };
             let value = if let Some(ty) = &parameter_type {
                 self.typed_value(&value, ty, span)?
             } else {
