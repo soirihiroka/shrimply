@@ -209,22 +209,30 @@ impl Editor {
                 alert.setMessageText(ns_string!("Service Version Mismatch"));
                 alert.setInformativeText(&NSString::from_str(&prompt.to_string()));
                 alert.addButtonWithTitle(ns_string!("Close"));
-                alert.addButtonWithTitle(ns_string!("Open Anyway"));
+                let can_open_anyway = prompt.can_open_anyway();
+                if can_open_anyway {
+                    alert.addButtonWithTitle(ns_string!("Open Anyway"));
+                }
                 if let Some(action) = &prompt.action {
                     alert.addButtonWithTitle(&NSString::from_str(action.label()));
                 }
+                let action_response = if can_open_anyway {
+                    NSAlertThirdButtonReturn
+                } else {
+                    NSAlertSecondButtonReturn
+                };
                 let editor = Weak::new(self);
                 let completion = RcBlock::new(move |response| {
                     let Some(editor) = editor.load() else {
                         return;
                     };
                     match response {
-                        response if response == NSAlertSecondButtonReturn => {
+                        response if response == NSAlertSecondButtonReturn && can_open_anyway => {
                             let mut forced = forced.clone();
                             forced.push(prompt.mismatch.clone());
                             editor.prepare_project(forced, None);
                         }
-                        response if response == NSAlertThirdButtonReturn => {
+                        response if response == action_response => {
                             editor.prepare_project(forced.clone(), prompt.action.clone());
                         }
                         _ => editor.stop_loading(Ok(false)),

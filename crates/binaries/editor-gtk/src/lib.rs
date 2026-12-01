@@ -576,7 +576,10 @@ fn handle_load_event(
                 .heading(tr!("Service Version Mismatch").as_ref())
                 .body(prompt.to_string())
                 .build();
-            dialog.add_responses_i18n(&[("close", "Close"), ("force", "Open Anyway")]);
+            dialog.add_responses_i18n(&[("close", "Close")]);
+            if prompt.can_open_anyway() {
+                dialog.add_responses_i18n(&[("force", "Open Anyway")]);
+            }
             if let Some(action) = &prompt.action {
                 dialog.add_responses_i18n(&[("match", action.label())]);
             }

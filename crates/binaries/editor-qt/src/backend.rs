@@ -240,7 +240,12 @@ pub mod qobject {
         fn request_warnings(self: Pin<&mut EditorBackend>, body: QString);
         #[qsignal]
         #[cxx_name = "requestVersion"]
-        fn request_version(self: Pin<&mut EditorBackend>, body: QString, match_label: QString);
+        fn request_version(
+            self: Pin<&mut EditorBackend>,
+            body: QString,
+            match_label: QString,
+            can_open_anyway: bool,
+        );
         #[qsignal]
         #[cxx_name = "showError"]
         fn show_error(self: Pin<&mut EditorBackend>, heading: QString, body: QString);
@@ -807,8 +812,11 @@ impl qobject::EditorBackend {
                     .map_or_else(QString::default, |action| {
                         shrimply_i18n_qt::text(action.label())
                     });
-                self.as_mut()
-                    .request_version(QString::from(prompt.to_string()), label);
+                self.as_mut().request_version(
+                    QString::from(prompt.to_string()),
+                    label,
+                    prompt.can_open_anyway(),
+                );
             }
             LoadEvent::ConfirmTrust(review) => self.as_mut().show_trust(&review),
             LoadEvent::ConfirmKdenlive => self.as_mut().request_kdenlive(),

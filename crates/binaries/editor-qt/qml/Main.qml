@@ -81,9 +81,10 @@ ApplicationWindow {
         function onRequestKdenlive() { kdenliveDialog.open() }
         function onRequestOtio() { otioDialog.open() }
         function onRequestRepair() { repairDialog.open() }
-        function onRequestVersion(body, matchLabel) {
+        function onRequestVersion(body, matchLabel, canOpenAnyway) {
             versionDialog.body = body
             versionDialog.matchLabel = matchLabel
+            versionDialog.canOpenAnyway = canOpenAnyway
             versionDialog.open()
         }
         function onRequestDestination(title, suggestedName) {
@@ -1141,6 +1142,7 @@ ApplicationWindow {
         modal: true
         property string body: ""
         property string matchLabel: ""
+        property bool canOpenAnyway: false
         property int choice: 0
         onOpened: choice = 0
         onClosed: backend.confirmVersion(choice)
@@ -1154,6 +1156,7 @@ ApplicationWindow {
                 onClicked: versionDialog.close()
             }
             Button {
+                visible: versionDialog.canOpenAnyway
                 text: backend.translate("Open Anyway")
                 onClicked: { versionDialog.choice = 1; versionDialog.close() }
             }

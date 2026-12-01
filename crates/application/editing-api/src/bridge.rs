@@ -26,7 +26,7 @@ const FLATPAK_INSTANCE_HASH_LENGTH: usize = 16;
 pub enum BridgeError {
     Transport(String),
     Rejected(String),
-    IncompatibleService,
+    IncompatibleService(ProjectLockOwner),
 }
 
 #[cfg(target_os = "linux")]
@@ -87,9 +87,9 @@ impl std::fmt::Display for BridgeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Transport(error) | Self::Rejected(error) => formatter.write_str(error),
-            Self::IncompatibleService => formatter.write_str(
-                "The project is open in an older editing service. Save and close it with that Shrimply build, then reopen it.",
-            ),
+            Self::IncompatibleService(_) => {
+                formatter.write_str("The project is open in an older local editing service.")
+            }
         }
     }
 }
@@ -146,7 +146,7 @@ impl Bridge {
             if endpoint_path(&owner, "editing")
                 .is_ok_and(|old| shrimply_local_ipc::Stream::connect(&old).is_ok())
             {
-                BridgeError::IncompatibleService
+                BridgeError::IncompatibleService(owner.clone())
             } else {
                 BridgeError::Transport(format!(
                     "project session at {}: {error}; inspect state before retrying",
@@ -177,9 +177,7 @@ impl Bridge {
         loop {
             let error = match Self::connect(path) {
                 Ok(bridge) => return Ok(bridge),
-                Err(BridgeError::IncompatibleService) => {
-                    return Err(BridgeError::IncompatibleService);
-                }
+                Err(error @ BridgeError::IncompatibleService(_)) => return Err(error),
                 Err(error) => error,
             };
             // A working socket is sufficient for editing. Inspect the owner before
@@ -319,23 +317,106 @@ impl Bridge {
         let path = PathBuf::from(&self.project_path);
         let owner = self.owner.clone();
         let socket = self.socket_path.clone();
-        let mut result = self.request(BridgeCommand::Execute(crate::protocol::ApiCall {
+        let result = self.request(Self::close_command(if_revision))?;
+        Self::finish_close(&path, &owner, Some(&socket), result)
+    }
+
+    /// Ask the observed project owner to save and shut down, including before gRPC.
+    #[cfg(not(target_os = "android"))]
+    pub fn close_owned(path: &Path, expected: &ProjectLockOwner) -> Result<(), BridgeError> {
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        use shrimply_project_document::project::{normalized_project_path, project_lock_record};
+
+        let path = normalized_project_path(path);
+        let owner_changed = || {
+            BridgeError::Rejected(
+                "The local service changed. Reopen the project to check its version.".into(),
+            )
+        };
+        match Self::connect(&path) {
+            Ok(bridge) if &bridge.owner == expected => return bridge.close(None).map(|_| ()),
+            Err(BridgeError::IncompatibleService(owner)) if &owner == expected => (),
+            Ok(_) | Err(BridgeError::IncompatibleService(_)) => {
+                return Err(owner_changed());
+            }
+            Err(error) => return Err(error),
+        }
+
+        let socket = endpoint_path(expected, "editing").map_err(BridgeError::Transport)?;
+        let transport = |error| BridgeError::Transport(format!("project session: {error}"));
+        let mut stream = shrimply_local_ipc::Stream::connect(&socket).map_err(transport)?;
+        stream
+            .set_write_timeout(Some(WRITE_TIMEOUT))
+            .map_err(transport)?;
+        stream
+            .set_read_timeout(Some(START_TIMEOUT))
+            .map_err(transport)?;
+        if project_lock_record(&path)
+            .map_err(BridgeError::Transport)?
+            .as_ref()
+            != Some(expected)
+        {
+            return Err(owner_changed());
+        }
+        let project_path = path
+            .to_str()
+            .ok_or_else(|| BridgeError::Transport("project path must be UTF-8".into()))?;
+        let request = serde_json::json!({
+            "project_path": project_path,
+            "command": Self::close_command(None),
+        });
+        serde_json::to_writer(&mut stream, &request)
+            .map_err(|error| BridgeError::Transport(error.to_string()))?;
+        stream.write_all(b"\n").map_err(transport)?;
+        let mut line = String::new();
+        BufReader::new(stream)
+            .take(64 * 1024)
+            .read_line(&mut line)
+            .map_err(transport)?;
+        let mut response: serde_json::Value = serde_json::from_str(&line)
+            .map_err(|error| BridgeError::Transport(error.to_string()))?;
+        if let Some(error) = response["error"].as_str() {
+            return Err(BridgeError::Rejected(error.into()));
+        }
+        if response["project_path"] != project_path {
+            return Err(BridgeError::Rejected(
+                "The local service owns a different project.".into(),
+            ));
+        }
+        Self::finish_close(&path, expected, None, response["result"].take()).map(|_| ())
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn close_command(if_revision: Option<String>) -> BridgeCommand {
+        BridgeCommand::Execute(crate::protocol::ApiCall {
             name: "project_close".into(),
             arguments: serde_json::json!({}),
             dry_run: false,
             if_revision,
-        }))?;
+        })
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn finish_close(
+        path: &Path,
+        owner: &ProjectLockOwner,
+        socket: Option<&Path>,
+        mut result: serde_json::Value,
+    ) -> Result<serde_json::Value, BridgeError> {
         if result["closing"] != true {
             return Err(BridgeError::Rejected(
                 "The local service did not confirm it saved and shut down.".into(),
             ));
         }
-        disconnect(&socket);
+        if let Some(socket) = socket {
+            disconnect(socket);
+        }
         let deadline = Instant::now() + START_TIMEOUT;
-        while shrimply_project_document::project::project_lock_owner(&path)
+        while shrimply_project_document::project::project_lock_owner(path)
             .map_err(BridgeError::Transport)?
             .as_ref()
-            == Some(&owner)
+            == Some(owner)
         {
             if Instant::now() >= deadline {
                 return Err(BridgeError::Transport(

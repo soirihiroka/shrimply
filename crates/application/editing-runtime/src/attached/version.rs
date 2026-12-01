@@ -10,6 +10,7 @@ use shrimply_project_service::{ProjectClient, SERVER_PROTOCOL, ServerVersion};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VersionMismatch {
+    LegacyLocal,
     Local {
         owner: ProjectLockOwner,
         service: BuildVersion,
@@ -22,6 +23,7 @@ pub enum VersionMismatch {
 
 #[derive(Clone, Debug)]
 pub enum MatchVersion {
+    RestartLegacyService(ProjectLockOwner),
     RestartService(ProjectLockOwner),
     RestartEditor(PathBuf),
 }
@@ -29,6 +31,7 @@ pub enum MatchVersion {
 impl MatchVersion {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::RestartLegacyService(_) => "Restart Local Service Anyway",
             Self::RestartService(_) => "Restart Local Service",
             Self::RestartEditor(_) => "Restart Shrimply",
         }
@@ -38,15 +41,8 @@ impl MatchVersion {
     #[cfg(not(target_os = "android"))]
     pub fn apply(self, path: &Path) -> Result<bool, String> {
         match self {
-            Self::RestartService(owner) => {
-                let bridge = Bridge::connect(path).map_err(|error| error.to_string())?;
-                if bridge.owner != owner {
-                    return Err(
-                        "The local service changed. Reopen the project to check its version."
-                            .into(),
-                    );
-                }
-                bridge.close(None).map_err(|error| error.to_string())?;
+            Self::RestartService(owner) | Self::RestartLegacyService(owner) => {
+                Bridge::close_owned(path, &owner).map_err(|error| error.to_string())?;
                 Ok(true)
             }
             Self::RestartEditor(executable) => {
@@ -67,6 +63,10 @@ pub struct VersionPrompt {
 }
 
 impl VersionPrompt {
+    pub fn can_open_anyway(&self) -> bool {
+        !matches!(self.mismatch, VersionMismatch::LegacyLocal)
+    }
+
     pub fn remote(server: &str) -> Option<Self> {
         let service = ProjectClient::new(server).ok()?.version().ok()?;
         Self::for_remote(server, service)
@@ -87,6 +87,9 @@ impl fmt::Display for VersionPrompt {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         let app = BuildVersion::current();
         match &self.mismatch {
+            VersionMismatch::LegacyLocal => output.write_str(
+                "An older local service has this project open. Restart the service to save its changes and reopen the project with this build of Shrimply.",
+            ),
             VersionMismatch::Local { service, .. } => {
                 let guidance = match compare_builds(&app, service) {
                     Ordering::Less => "Update Shrimply or restart it with the matching build.",

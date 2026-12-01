@@ -638,7 +638,11 @@ pub(crate) fn open_bridge(path: &Path, force: bool) -> Result<Bridge, String> {
 }
 
 fn version_error(prompt: &VersionPrompt) -> String {
-    format!("{prompt}\nUse --force-version to try this operation anyway.")
+    if prompt.can_open_anyway() {
+        format!("{prompt}\nUse --force-version to try this operation anyway.")
+    } else {
+        prompt.to_string()
+    }
 }
 
 fn write_image(project: &Path, output: &Path, bytes: &[u8]) -> Result<(), String> {

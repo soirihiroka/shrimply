@@ -55,7 +55,13 @@ impl From<String> for OpenError {
 
 impl From<BridgeError> for OpenError {
     fn from(error: BridgeError) -> Self {
-        Self::Failed(error.to_string())
+        match error {
+            BridgeError::IncompatibleService(owner) => Self::Version(Box::new(VersionPrompt {
+                mismatch: VersionMismatch::LegacyLocal,
+                action: Some(MatchVersion::RestartLegacyService(owner)),
+            })),
+            error => Self::Failed(error.to_string()),
+        }
     }
 }
 
@@ -143,7 +149,7 @@ pub fn load(path: &Path) -> Result<Project, String> {
 #[cfg(not(target_os = "android"))]
 pub fn stop_local_service(path: &Path) -> Result<(), String> {
     if let Some(owner) = project::project_lock_owner(path)? {
-        MatchVersion::RestartService(owner).apply(path)?;
+        Bridge::close_owned(path, &owner).map_err(|error| error.to_string())?;
     }
     Ok(())
 }

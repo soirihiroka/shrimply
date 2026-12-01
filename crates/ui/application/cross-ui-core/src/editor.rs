@@ -691,10 +691,11 @@ impl ProjectLoader {
         };
         let action = match choice {
             VersionChoice::Close => return LoadEvent::Canceled,
-            VersionChoice::Force => {
+            VersionChoice::Force if prompt.can_open_anyway() => {
                 self.forced_versions.push(prompt.mismatch);
                 None
             }
+            VersionChoice::Force => return LoadEvent::Canceled,
             VersionChoice::Match => Some(prompt.action.expect("version match action is available")),
         };
         self.start_native_load(action);
