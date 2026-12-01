@@ -95,6 +95,10 @@
         config.allowUnfree = true;
       };
       rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+      devShell = pkgs.callPackage ./pkgs/dev-shell.nix {
+        inherit rustToolchain;
+        ffmpeg = pkgs.shrimply-ffmpeg;
+      };
     in
     {
       overlays.default = overlay;
@@ -102,9 +106,9 @@
         shrimply = pkgs.shrimply;
         default = pkgs.shrimply;
       };
-      devShells.${system}.default = pkgs.callPackage ./pkgs/dev-shell.nix {
-        inherit rustToolchain;
-        ffmpeg = pkgs.shrimply-ffmpeg;
+      devShells.${system} = {
+        default = devShell;
+        gtk = devShell.override { withQt = false; };
       };
     };
 }

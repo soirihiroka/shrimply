@@ -27,7 +27,7 @@ jobs:
           - platform: linux
             runner: ubuntu-24.04
             timeout: 240
-            command: nix develop --accept-flake-config --command make check
+            command: nix develop .#gtk --accept-flake-config --command make check
           - platform: macos
             runner: macos-26
             command: make check
@@ -60,6 +60,13 @@ jobs:
         uses: ./.github/actions/cache-cargo
         with:
           scope: linux
+      - name: Identify Linux native inputs
+        if: matrix.platform == 'linux'
+        id: linux
+        run: |
+          echo "CARGO_UNSTABLE_CHECKSUM_FRESHNESS=true" >> "${GITHUB_ENV}"
+          echo "CARGO_TARGET_DIR=${GITHUB_WORKSPACE}/target" >> "${GITHUB_ENV}"
+          echo "ffmpeg=$(git rev-parse :external/ffmpeg)" >> "${GITHUB_OUTPUT}"
       - name: Restore Linux Skia binaries
         if: matrix.platform == 'linux'
         id: linux-skia
@@ -67,7 +74,7 @@ jobs:
         with:
           scope: linux-skia-${{ runner.arch }}
           paths: target/linux-skia.tar.gz
-          key: linux-skia-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'flake.nix', 'flake.lock', 'pkgs/**/*.nix', '.cargo/config.toml', 'Makefile', 'rust-toolchain.toml', 'packaging/cache-skia.py') }}
+          key: linux-skia-${{ runner.arch }}-${{ steps.linux.outputs.ffmpeg }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'flake.nix', 'flake.lock', 'pkgs/**/*.nix', '.cargo/config.toml', 'Makefile', 'rust-toolchain.toml', 'packaging/cache-skia.py') }}
       - name: Use cached Linux Skia binaries
         if: steps.linux-skia.outputs.cache-hit == 'true'
         run: echo "EDITOR_SKIA_BINARIES_URL=file://${GITHUB_WORKSPACE}/target/linux-skia.tar.gz" >> "${GITHUB_ENV}"
@@ -86,8 +93,25 @@ jobs:
           profile: debug
       - if: matrix.platform == 'windows'
         uses: ./.github/actions/setup-windows
+        id: windows
       - if: matrix.platform == 'android'
         uses: ./.github/actions/setup-android
+        id: android
+
+      - name: Cache compiled check artifacts
+        if: matrix.platform != 'macos'
+        uses: ./.github/actions/release-cache
+        env:
+          CHECK_ABI: ${{ steps.windows.outputs.native-cache-key && format('{0}-{1}', steps.windows.outputs.native-cache-key, steps.windows.outputs.skia-key) || steps.android.outputs.skia-key || format('{0}-{1}', steps.linux.outputs.ffmpeg, hashFiles('flake.nix', 'flake.lock', 'pkgs/**/*.nix')) }}
+          CHECK_TOOLCHAIN: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Makefile') }}
+        with:
+          scope: ${{ matrix.platform }}-check-target-${{ runner.arch }}
+          root: ${{ env.CARGO_TARGET_DIR || 'target' }}
+          paths: |
+            ${{ matrix.platform == 'android' && 'release' || 'debug' }}
+            ${{ matrix.platform == 'android' && 'aarch64-linux-android/release' || '' }}
+          key: ${{ env.CHECK_ABI }}-${{ env.CHECK_TOOLCHAIN }}-${{ github.sha }}
+          restore-prefix: ${{ env.CHECK_ABI }}-${{ env.CHECK_TOOLCHAIN }}-
 
       - name: Check
         run: ${{ matrix.command }}

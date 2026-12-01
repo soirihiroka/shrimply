@@ -35,6 +35,7 @@
   vte-gtk4,
   vulkan-headers,
   vulkan-loader,
+  withQt ? true,
   zlib,
 }:
 let
@@ -45,6 +46,7 @@ let
     qt6.qtdeclarative
     qt6.qtwayland
   ];
+  qtPackages = lib.optional withQt qtEnv;
 in
 mkShell {
   packages = [
@@ -72,7 +74,6 @@ mkShell {
     pipewire
     poppler_gi
     python3
-    qtEnv
     ripgrep
     shrimply-slang
     spirv-tools
@@ -80,7 +81,7 @@ mkShell {
     vte-gtk4
     vulkan-headers
     vulkan-loader
-  ];
+  ] ++ qtPackages;
 
   CARGO = "cargo";
   RUSTC = "rustc";
@@ -92,7 +93,7 @@ mkShell {
   NIX_CC_USE_RESPONSE_FILE = "1";
   NIX_LDFLAGS = "-L${cudaStubs}/lib/stubs -L${shrimply-slang}/lib";
   PKG_CONFIG = "pkg-config";
-  QT_QMAKE = "${qtEnv}/bin/qmake";
+  QT_QMAKE = lib.optionalString withQt "${qtEnv}/bin/qmake";
   SLANG_INCLUDE_DIR = "${shrimply-slang}/include";
   SLANG_LIBRARY_DIR = "${shrimply-slang}/lib";
   SKIA_GN_COMMAND = "${gn}/bin/gn";
@@ -101,15 +102,14 @@ mkShell {
     export NIX_CFLAGS_COMPILE=
     export NIX_LDFLAGS="-L${cudaStubs}/lib/stubs -L${shrimply-slang}/lib"
     export LD_LIBRARY_PATH="${
-      lib.makeLibraryPath [
+      lib.makeLibraryPath ([
         gcc.cc.lib
         zlib
         shrimply-slang
         shrimply-oidn
-        qtEnv
         libglvnd
         vulkan-loader
-      ]
+      ] ++ qtPackages)
     }:/run/opengl-driver/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   '';
 }
