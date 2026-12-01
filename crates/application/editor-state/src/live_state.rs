@@ -7,6 +7,7 @@ use uuid::Uuid;
 pub enum LiveCommand {
     ToggleRecord,
     PickScreen(Uuid),
+    VideoSourceChanged(Uuid),
 }
 
 #[derive(Default)]

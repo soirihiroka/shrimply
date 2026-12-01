@@ -312,6 +312,15 @@ impl LiveRecordingCoordinator {
                     let project = project_cell.borrow();
                     self.handle_pick_screen(&project, &mesh, item_id);
                 }
+                LiveCommand::VideoSourceChanged(item_id) => {
+                    self.reset_local_video_session(item_id);
+                    self.pending_video_publishers.remove(&item_id);
+                    self.remote_streams.remove(&item_id);
+                    self.capture_retry.remove(&item_id);
+                    self.screen_pick_pending.remove(&item_id);
+                    #[cfg(target_os = "android")]
+                    self.denied_previews.remove(&item_id);
+                }
             }
         }
 

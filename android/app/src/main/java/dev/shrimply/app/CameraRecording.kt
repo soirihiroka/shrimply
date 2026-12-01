@@ -155,9 +155,13 @@ internal class CameraRecording(
                     if (manual) CaptureRequest.CONTROL_AWB_MODE_OFF else CaptureRequest.CONTROL_AWB_MODE_AUTO)
                 builder.set(CaptureRequest.COLOR_CORRECTION_MODE,
                     if (manual) CaptureRequest.COLOR_CORRECTION_MODE_CCT else CaptureRequest.COLOR_CORRECTION_MODE_FAST)
-                builder.set(CaptureRequest.COLOR_CORRECTION_COLOR_TEMPERATURE, temperature?.let(whiteBalance.temperature::clamp))
+                val measuredTemperature = lastResult?.get(CaptureResult.COLOR_CORRECTION_COLOR_TEMPERATURE)
+                builder.set(CaptureRequest.COLOR_CORRECTION_COLOR_TEMPERATURE,
+                    (temperature ?: measuredTemperature).takeIf { manual }?.let(whiteBalance.temperature::clamp))
                 if (whiteBalance.supportsTint)
-                    builder.set(CaptureRequest.COLOR_CORRECTION_COLOR_TINT, tint?.let(cameraTintRange::clamp))
+                    builder.set(CaptureRequest.COLOR_CORRECTION_COLOR_TINT,
+                        (tint ?: lastResult?.get(CaptureResult.COLOR_CORRECTION_COLOR_TINT))
+                            .takeIf { manual }?.let(cameraTintRange::clamp))
             }
             if (whiteBalance == null && info.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true)
                 builder.set(CaptureRequest.CONTROL_AWB_LOCK, value("white_balance_lock")?.getBoolean("value") == true)

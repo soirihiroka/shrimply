@@ -409,6 +409,9 @@ impl InspectorController {
                     return Err("The selected source is unavailable".into());
                 }
                 live.source = shrimply_project_document::LiveInput::new(device);
+                if media == LiveMediaKind::Video {
+                    live_state::push_command(LiveCommand::VideoSourceChanged(address.item_id()));
+                }
             } else {
                 let id = path
                     .strip_prefix(SETTING_PREFIX)

@@ -130,8 +130,10 @@ impl LiveInput {
                     && feature.supports_automation()
                 {
                     evaluate(curve, &feature.kind)
-                } else {
+                } else if !feature.keyframeable || matches!(feature.kind, DeviceFeatureKind::Bool { .. }) {
                     self.settings.get(&feature.id)?.validated_for(&feature.kind)
+                } else {
+                    None
                 }?;
                 Some((feature.id.clone(), value))
             })
