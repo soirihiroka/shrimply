@@ -308,7 +308,14 @@ impl ItemCapture {
         store_item_frame(
             self.item_id,
             self.serial,
-            build_frame(width, height, width, height, 0, LivePreviewPixels::Rgba(rgba)),
+            build_frame(
+                width,
+                height,
+                width,
+                height,
+                0,
+                LivePreviewPixels::Rgba(rgba),
+            ),
         );
     }
 

@@ -82,8 +82,12 @@ pub enum LiveAutomation {
 impl LiveAutomation {
     pub fn value_at(&self, kind: &DeviceFeatureKind, time: Time) -> Option<DeviceFeatureValue> {
         match self {
-            Self::Number(curve) => DeviceFeatureValue::from_f32_for_kind(kind, curve.value_at(time)),
-            Self::Boolean(curve) => DeviceFeatureValue::Bool(curve.value_at(time).get()).validated_for(kind),
+            Self::Number(curve) => {
+                DeviceFeatureValue::from_f32_for_kind(kind, curve.value_at(time))
+            }
+            Self::Boolean(curve) => {
+                DeviceFeatureValue::Bool(curve.value_at(time).get()).validated_for(kind)
+            }
         }
     }
 }
@@ -130,7 +134,9 @@ impl LiveInput {
                     && feature.supports_automation()
                 {
                     evaluate(curve, &feature.kind)
-                } else if !feature.keyframeable || matches!(feature.kind, DeviceFeatureKind::Bool { .. }) {
+                } else if !feature.keyframeable
+                    || matches!(feature.kind, DeviceFeatureKind::Bool { .. })
+                {
                     self.settings.get(&feature.id)?.validated_for(&feature.kind)
                 } else {
                     None

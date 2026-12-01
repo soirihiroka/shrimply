@@ -267,9 +267,11 @@ fn feature_control(
                     Some(LiveAutomation::Boolean(curve)) => Some(curve),
                     _ => None,
                 };
-                control = control.layered(path, timeline.map(LayeredState::from).unwrap_or_default());
+                control =
+                    control.layered(path, timeline.map(LayeredState::from).unwrap_or_default());
                 if let Some(timeline) = timeline {
-                    control = control.timeline(timeline.id, selector::step_graph(timeline, runtime));
+                    control =
+                        control.timeline(timeline.id, selector::step_graph(timeline, runtime));
                 }
             }
             control
@@ -316,7 +318,8 @@ fn feature_control(
                     Some(LiveAutomation::Number(curve)) => Some(curve),
                     _ => None,
                 };
-                control = control.layered(path, timeline.map(LayeredState::from).unwrap_or_default());
+                control =
+                    control.layered(path, timeline.map(LayeredState::from).unwrap_or_default());
                 control.automatic = Some(timeline.is_none());
                 if let Some(curve) = timeline {
                     control = control.timeline(
@@ -496,17 +499,25 @@ impl InspectorController {
                     return Ok(());
                 }
                 if !live.source.automation.contains_key(id) {
-                    let current = live.source.settings.get(id).cloned().or_else(|| {
-                        live_state::telemetry(address.item_id())
+                    let current = live
+                        .source
+                        .settings
                         .get(id)
-                        .and_then(|value| value.validated_for(&feature.kind))
-                    }).unwrap_or_else(|| feature.default_value());
+                        .cloned()
+                        .or_else(|| {
+                            live_state::telemetry(address.item_id())
+                                .get(id)
+                                .and_then(|value| value.validated_for(&feature.kind))
+                        })
+                        .unwrap_or_else(|| feature.default_value());
                     let curve = match current {
                         DeviceFeatureValue::Bool(value) => LiveAutomation::Boolean(
                             TimelineValue::new_const(TimelineBool::from(value)),
                         ),
                         _ => LiveAutomation::Number(TimelineValue::new_const(
-                            current.as_f32().ok_or("Device control value is unavailable")?,
+                            current
+                                .as_f32()
+                                .ok_or("Device control value is unavailable")?,
                         )),
                     };
                     live.source.automation.insert(id.to_owned(), curve);
@@ -523,7 +534,12 @@ impl InspectorController {
                         crate::keyframe_model::set_scalar_value(curve, time, value)
                     }
                     (LiveAutomation::Boolean(curve), AutomationEdit::Boolean(value)) => {
-                        crate::keyframe_model::set_discrete_value(curve, time, value.into(), frame_step)
+                        crate::keyframe_model::set_discrete_value(
+                            curve,
+                            time,
+                            value.into(),
+                            frame_step,
+                        )
                     }
                     (LiveAutomation::Number(curve), mode) => {
                         edit_curve_mode(curve, time, mode, default_expression)

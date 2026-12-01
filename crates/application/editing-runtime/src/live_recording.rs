@@ -532,7 +532,10 @@ impl LiveRecordingCoordinator {
                         LiveAutomation::Number(curve) => &curve.expression,
                         LiveAutomation::Boolean(curve) => &curve.expression,
                     };
-                    if !expression.as_ref().is_some_and(|expression| expression.enabled) {
+                    if !expression
+                        .as_ref()
+                        .is_some_and(|expression| expression.enabled)
+                    {
                         return curve.value_at(kind, time);
                     }
                     let evaluation =
@@ -618,7 +621,11 @@ impl LiveRecordingCoordinator {
                 && device.host_id.is_some()
                 && (visible || recording_target)
                 && mesh
-                    .device(media, device.host_id.as_deref(), device.device_id.as_deref())
+                    .device(
+                        media,
+                        device.host_id.as_deref(),
+                        device.device_id.as_deref(),
+                    )
                     .is_some()
             {
                 desired_remote_streams.insert(item_id, (device.clone(), media));
@@ -1704,7 +1711,8 @@ fn spawn_remote_subscriber(
 ) -> RemoteStreamHandle {
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = stop.clone();
-    let preview = (kind == LiveStreamKind::Video).then(|| live_preview::ItemCapture::start(item_id));
+    let preview =
+        (kind == LiveStreamKind::Video).then(|| live_preview::ItemCapture::start(item_id));
 
     thread::spawn(move || {
         while !worker_stop.load(Ordering::Acquire) {

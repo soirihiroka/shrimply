@@ -227,7 +227,9 @@ pub fn live_preview_item(
     if enabled
         && (has_recording_frame(item.id)
             || (item_frame(item.id).is_some()
-                && item.live_state().is_some_and(|state| state.needs_recording())))
+                && item
+                    .live_state()
+                    .is_some_and(|state| state.needs_recording())))
     {
         let mut live = item.into_owned();
         live.file = Default::default();
@@ -245,8 +247,7 @@ pub fn live_clip_frame_transform(
     use glam::{Mat3, Vec2};
 
     let pixels = Vec2::new(frame.width as f32, frame.height as f32).max(Vec2::ONE);
-    let display =
-        Vec2::new(frame.display_width as f32, frame.display_height as f32).max(Vec2::ONE);
+    let display = Vec2::new(frame.display_width as f32, frame.display_height as f32).max(Vec2::ONE);
     let transposed = matches!(frame.rotation_degrees.rem_euclid(360), 90 | 270);
     let oriented = |size: Vec2| {
         if transposed {

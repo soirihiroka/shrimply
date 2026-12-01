@@ -71,7 +71,10 @@ impl LiveVideoConfig {
 }
 
 pub enum LiveSessionEvent {
-    Ready { width: u32, height: u32 },
+    Ready {
+        width: u32,
+        height: u32,
+    },
     Telemetry(LiveTelemetryMap),
     Cancelled,
     #[cfg(target_os = "android")]
