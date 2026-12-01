@@ -248,7 +248,7 @@ impl FrameGraphComponents {
         }
     }
 
-    fn input_cancel_pointer(&mut self) -> FrameGraphInputResult {
+    pub fn input_cancel_pointer(&mut self) -> FrameGraphInputResult {
         self.input_end_pointer();
         FrameGraphInputResult {
             actions: self

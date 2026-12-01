@@ -16,6 +16,7 @@ pub use controller::{
     FrameGraphPointerButton, FrameGraphPointerPosition, FrameGraphScrollInput, FrameGraphState,
     FrameGraphStatus, GRAPH_SLIDER_HEIGHT,
 };
+pub use math::value_y;
 
 pub const GRAPH_PAD: f64 = 12.0;
 pub const STEP_GRAPH_RANGE: (f64, f64) = (-0.15, 1.15);
@@ -150,70 +151,6 @@ pub fn draw_keyframes(draw: KeyframeGraphDraw<'_>) {
         shrimply_cross_ui_theme::current().view_bg,
     );
 
-    let graph_painter = painter.with_clip_rect(rect(
-        0.0,
-        CURSOR_LANE_HEIGHT,
-        width,
-        (content_height - CURSOR_LANE_HEIGHT).max(0.0),
-    ));
-    if !matches!(graph, KeyframeGraph::Step { .. }) {
-        draw_grid(&graph_painter, width, content_height, domain, frame_step);
-    }
-    let frame = GraphFrame {
-        painter: &graph_painter,
-        width,
-        height: content_height,
-        domain,
-        playhead: keyframe_playhead,
-        frame_step,
-        selected_keys,
-        focused_key,
-        accent_color,
-    };
-    let range = math::graph_range(graph);
-    match graph {
-        // Discrete cells and markers are drawn after the cursor lane below.
-        KeyframeGraph::Step { .. } => {}
-        KeyframeGraph::RawValue {
-            points,
-            segments,
-            static_value,
-        } => {
-            if points.is_empty() {
-                draw_static_value(
-                    &graph_painter,
-                    width,
-                    content_height,
-                    *static_value,
-                    accent_color,
-                );
-            } else {
-                draw_raw_values(frame, points, segments, range);
-            }
-        }
-        KeyframeGraph::Speed {
-            segments,
-            keys,
-            static_value,
-        } => {
-            if segments.is_empty() {
-                draw_static_line(
-                    &graph_painter,
-                    width,
-                    value_y(*static_value, content_height, range),
-                    accent_color,
-                );
-            } else {
-                draw_speed_segments(frame, segments, keys, range);
-            }
-        }
-    }
-    painter.rect_stroke(
-        rect(0.5, 0.5, width - 1.0, content_height - 1.0),
-        0,
-        Stroke::new(1.0, shrimply_cross_ui_theme::current().sidebar_border),
-        StrokeKind::Inside,
-    );
     draw_cursor_lane(painter, width, domain, frame_step, accent_color);
     if matches!(graph, KeyframeGraph::Step { .. }) {
         shrimply_discrete_keyframe_graph_skia::draw(shrimply_discrete_keyframe_graph_skia::Draw {
@@ -228,7 +165,72 @@ pub fn draw_keyframes(draw: KeyframeGraphDraw<'_>) {
             shade_color: shrimply_cross_ui_theme::current().sidebar_shade,
         });
     }
-    draw_graph_markers(frame, graph);
+    {
+        let graph_painter = painter.with_clip_rect(rect(
+            0.0,
+            CURSOR_LANE_HEIGHT,
+            width,
+            (content_height - CURSOR_LANE_HEIGHT).max(0.0),
+        ));
+        if !matches!(graph, KeyframeGraph::Step { .. }) {
+            draw_grid(&graph_painter, width, content_height, domain, frame_step);
+        }
+        let frame = GraphFrame {
+            painter: &graph_painter,
+            width,
+            height: content_height,
+            domain,
+            playhead: keyframe_playhead,
+            frame_step,
+            selected_keys,
+            focused_key,
+            accent_color,
+        };
+        let range = math::graph_range(graph);
+        match graph {
+            KeyframeGraph::Step { .. } => {}
+            KeyframeGraph::RawValue {
+                points,
+                segments,
+                static_value,
+            } => {
+                if points.is_empty() {
+                    draw_static_value(
+                        &graph_painter,
+                        width,
+                        content_height,
+                        *static_value,
+                        accent_color,
+                    );
+                } else {
+                    draw_raw_values(frame, points, segments, range);
+                }
+            }
+            KeyframeGraph::Speed {
+                segments,
+                keys,
+                static_value,
+            } => {
+                if segments.is_empty() {
+                    draw_static_line(
+                        &graph_painter,
+                        width,
+                        value_y(*static_value, content_height, range),
+                        accent_color,
+                    );
+                } else {
+                    draw_speed_segments(frame, segments, keys, range);
+                }
+            }
+        }
+        draw_graph_markers(frame, graph);
+    }
+    painter.rect_stroke(
+        rect(0.5, 0.5, width - 1.0, content_height - 1.0),
+        0,
+        Stroke::new(1.0, shrimply_cross_ui_theme::current().sidebar_border),
+        StrokeKind::Inside,
+    );
     if let Some(virtual_playhead) = virtual_playhead {
         draw_virtual_playhead(
             painter,
@@ -761,11 +763,6 @@ pub fn time_x(time: Time, width: f64, domain: GraphDomain) -> f64 {
         .as_secs_f64()
         .max(f64::EPSILON);
     GRAPH_PAD + (time.as_secs_f64() - domain.0.as_secs_f64()) / duration * (width - GRAPH_PAD * 2.0)
-}
-
-pub fn value_y(value: f64, height: f64, (min_value, max_value): (f64, f64)) -> f64 {
-    let span = (max_value - min_value).max(1.0);
-    height - GRAPH_PAD - (value - min_value) / span * (height - GRAPH_PAD * 2.0)
 }
 
 pub fn raw_range(points: &[KeyframePoint], segments: &[RawSegment]) -> (f64, f64) {

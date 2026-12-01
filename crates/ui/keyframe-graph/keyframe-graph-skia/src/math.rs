@@ -5,6 +5,21 @@ use crate::{
     raw_point, raw_range, segment_speed_at, speed_range,
 };
 
+fn value_axis(height: f64) -> (f64, f64) {
+    let bottom = (height - GRAPH_PAD).max(CURSOR_LANE_HEIGHT);
+    (bottom, (bottom - CURSOR_LANE_HEIGHT - GRAPH_PAD).max(1.0))
+}
+
+pub fn value_y(value: f64, height: f64, (minimum, maximum): (f64, f64)) -> f64 {
+    let (bottom, plot_height) = value_axis(height);
+    bottom - (value - minimum) / (maximum - minimum).max(1.0) * plot_height
+}
+
+pub(crate) fn value_at_y(y: f64, height: f64, (minimum, maximum): (f64, f64)) -> f64 {
+    let (bottom, plot_height) = value_axis(height);
+    minimum + (bottom - y) / plot_height * (maximum - minimum).max(1.0)
+}
+
 pub(crate) fn graph_range(graph: &KeyframeGraph) -> (f64, f64) {
     match graph {
         KeyframeGraph::Step { .. } => STEP_GRAPH_RANGE,

@@ -258,16 +258,18 @@ fn queue_rebuild(
     if state.rebuild_pending.replace(true) {
         return;
     }
-    // Retire the old tree's listeners before the current event continues dispatching.
-    *state.listener_scope.borrow_mut() = Rc::new(());
     let content = content.clone();
     let category_bar = category_bar.clone();
     let scrolled = scrolled.clone();
     let project = project.clone();
     let player_state = player_state.clone();
     let state = state.clone();
-    glib::idle_add_local_once(move || {
+    let refresh = move || {
         if content.root().is_some() {
+            if state.core.control_edit_active() {
+                return glib::ControlFlow::Continue;
+            }
+            *state.listener_scope.borrow_mut() = Rc::new(());
             rebuild(
                 &content,
                 &category_bar,
@@ -278,6 +280,12 @@ fn queue_rebuild(
             );
         }
         state.rebuild_pending.set(false);
+        glib::ControlFlow::Break
+    };
+    glib::idle_add_local_once(move || {
+        if refresh() == glib::ControlFlow::Continue {
+            glib::timeout_add_local(shrimply_inspector_ffi::POLL_INTERVAL, refresh);
+        }
     });
 }
 

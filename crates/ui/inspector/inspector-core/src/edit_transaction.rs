@@ -1,5 +1,6 @@
 //! A live control gesture previews mutations and advances history exactly once.
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use shrimply_editor_state::player_state;
 use shrimply_project_document::project::{self, Project};
@@ -151,13 +152,17 @@ pub struct InspectorEditTransaction {
     baseline: Project,
     target: InspectorTarget,
     path: PathBuf,
-    revision: u64,
+    owner: Rc<()>,
     position: shrimply_math_core::Time,
     history_revision: u64,
     changed: bool,
 }
 
 impl InspectorController {
+    pub fn control_edit_active(&self) -> bool {
+        self.control_edit.borrow().strong_count() != 0
+    }
+
     pub fn begin_control_edit(
         &self,
         target: &InspectorTarget,
@@ -165,16 +170,20 @@ impl InspectorController {
         if self.target() != *target {
             return Err("Inspector selection changed".into());
         }
+        if self.control_edit_active() {
+            return Err("Finish the current control gesture before editing another control".into());
+        }
         crate::model::target_value(&self.project.borrow(), target)
             .ok_or("Inspector target is unavailable")?;
         self.finish_live_edit();
-        let snapshot = player_state::snapshot(&self.player_state);
+        let owner = Rc::new(());
+        *self.control_edit.borrow_mut() = Rc::downgrade(&owner);
         Ok(InspectorEditTransaction {
             baseline: self.project.borrow().clone(),
             target: target.clone(),
             path: project::active_project_path(),
-            revision: snapshot.revision,
-            position: snapshot.position,
+            owner,
+            position: player_state::current_time(&self.player_state),
             history_revision: project::history_revision(),
             changed: false,
         })
@@ -185,7 +194,10 @@ impl InspectorEditTransaction {
     fn validate(&self, controller: &InspectorController) -> Result<(), String> {
         if project::active_project_path() != self.path
             || project::history_revision() != self.history_revision
-            || player_state::snapshot(&controller.player_state).revision != self.revision
+            || !controller
+                .control_edit
+                .borrow()
+                .ptr_eq(&Rc::downgrade(&self.owner))
         {
             return Err("The project changed during the control gesture".into());
         }
@@ -228,13 +240,13 @@ impl InspectorEditTransaction {
         if crate::model::target_value(&controller.project.borrow(), &self.target).is_none() {
             return Err("Inspector target is unavailable".into());
         }
+        let before = player_state::snapshot(&controller.player_state);
         if selected {
-            self.position = player_state::snapshot(&controller.player_state).position;
+            self.position = before.position;
         }
         let result = project::with_provisional_edit(|| edit(controller));
-        let revision = player_state::snapshot(&controller.player_state).revision;
-        self.changed |= revision != self.revision;
-        self.revision = revision;
+        self.changed |=
+            player_state::snapshot(&controller.player_state).revision != before.revision;
         if let Err(error) = &result {
             self.changed = true;
             self.restore(controller)
@@ -254,23 +266,9 @@ impl InspectorEditTransaction {
         if self.changed {
             // Comparing the canonical model also avoids an undo entry for a drag
             // that returned to its starting value.
-            let mut before =
-                serde_json::to_value(&self.baseline).map_err(|error| error.to_string())?;
-            let mut after = serde_json::to_value(&*project).map_err(|error| error.to_string())?;
-            for field in [
-                "cursor_position",
-                "timeline_zoom",
-                "expanded_sequence_paths",
-            ] {
-                before
-                    .as_object_mut()
-                    .expect("project is an object")
-                    .remove(field);
-                after
-                    .as_object_mut()
-                    .expect("project is an object")
-                    .remove(field);
-            }
+            self.baseline.copy_view_state_from(&project);
+            let before = serde_json::to_value(&self.baseline).map_err(|error| error.to_string())?;
+            let after = serde_json::to_value(&*project).map_err(|error| error.to_string())?;
             if before != after
                 && let Err(error) = project::commit_edit_checked(&project, "inspector-control-drag")
             {
@@ -292,13 +290,8 @@ impl InspectorEditTransaction {
         self.validate(controller)?;
         if self.changed {
             let mut project = controller.project.borrow_mut();
-            let cursor_position = project.cursor_position;
-            let timeline_zoom = project.timeline_zoom;
-            let expanded_sequence_paths = project.expanded_sequence_paths.clone();
+            self.baseline.copy_view_state_from(&project);
             *project = self.baseline.clone();
-            project.cursor_position = cursor_position;
-            project.timeline_zoom = timeline_zoom;
-            project.expanded_sequence_paths = expanded_sequence_paths;
             drop(project);
             player_state::refresh_project(
                 &controller.player_state,
@@ -314,7 +307,6 @@ impl InspectorEditTransaction {
                     ..Default::default()
                 },
             );
-            self.revision = player_state::snapshot(&controller.player_state).revision;
             self.changed = false;
         }
         Ok(())

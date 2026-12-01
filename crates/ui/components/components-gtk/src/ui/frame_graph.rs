@@ -634,6 +634,15 @@ fn add_drag(
             finish_input(&area, &state, &handler, &sync, state.end_pointer());
         }
     });
+    drag.connect_cancel({
+        let area = area.clone();
+        let state = state.clone();
+        let handler = handler.clone();
+        let sync = sync.clone();
+        move |_, _| {
+            finish_input(&area, &state, &handler, &sync, state.cancel_pointer());
+        }
+    });
     area.add_controller(drag);
 }
 

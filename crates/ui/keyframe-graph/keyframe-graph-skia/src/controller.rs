@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::{
     CURSOR_LANE_HEIGHT, GRAPH_PAD, GraphDomain, KeyframeGraph, KeyframeGraphDraw, KeyframePoint,
     RawSegment, draw_keyframes, graph_value_at,
-    math::{graph_points, graph_range, keyframe_positions},
+    math::{graph_points, graph_range, keyframe_positions, value_at_y},
     raw_range, segment_speed_at, speed_range, time_x, value_y,
 };
 
@@ -1536,11 +1536,6 @@ fn time_at_x(x: f64, width: f64, domain: GraphDomain) -> Time {
     Time::from_seconds_f64(
         domain.0.as_secs_f64() + (domain.1.as_secs_f64() - domain.0.as_secs_f64()) * progress,
     )
-}
-
-fn value_at_y(y: f64, height: f64, (minimum, maximum): (f64, f64)) -> f64 {
-    let span = (maximum - minimum).max(1.0);
-    minimum + (height - GRAPH_PAD - y) / (height - GRAPH_PAD * 2.0) * span
 }
 
 fn graph_edit_value(graph: &KeyframeGraph, value: f64) -> f64 {

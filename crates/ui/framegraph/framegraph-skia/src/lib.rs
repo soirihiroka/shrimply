@@ -161,6 +161,9 @@ impl FrameGraphCore {
     pub fn end_pointer(&self) -> FrameGraphInputResult {
         self.components.borrow_mut().input_end_pointer()
     }
+    pub fn cancel_pointer(&self) -> FrameGraphInputResult {
+        self.components.borrow_mut().input_cancel_pointer()
+    }
     pub fn scroll(
         &self,
         dx: f64,
