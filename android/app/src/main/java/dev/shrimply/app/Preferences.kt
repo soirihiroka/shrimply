@@ -405,11 +405,9 @@ internal fun SettingsList(control: JSONObject, enabled: Boolean, send: (JSONObje
             }
         }
         val addButton: @Composable (() -> Unit) -> Unit = { open ->
-            TextButton(enabled = enabled, modifier = settingsRowSurface(false), onClick = open) {
-                Icon(iconVector("list-add-symbolic"), null, Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(add.getString("label"))
-            }
+            SettingsRow(add.getString("label"), enabled = enabled,
+                modifier = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = open),
+                leading = { Icon(iconVector("list-add-symbolic"), null, Modifier.size(20.dp)) })
         }
         val choices = add.optJSONArray("choices")
         if (choices == null) addButton { activate(add) }
