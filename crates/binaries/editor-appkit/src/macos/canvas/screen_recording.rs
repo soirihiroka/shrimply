@@ -1,3 +1,4 @@
+use objc2::DefinedClass;
 use shrimply_video_recording::{VideoRecording, VideoRecordingEvent as Event};
 use std::sync::mpsc;
 

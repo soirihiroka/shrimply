@@ -283,7 +283,6 @@ impl VideoWriter {
         stride: i32,
         timestamp: Option<i64>,
     ) -> Result<(), String> {
-        let signed_stride = stride;
         let bottom_up = stride < 0;
         let stride = stride.unsigned_abs() as usize;
         let width = self.input.width as usize;
