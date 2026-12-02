@@ -277,20 +277,15 @@ wait(1s)
 
 #[test]
 fn documented_procedural_world_is_runnable() {
-    let docs = include_str!("../../../../../docs/source/ebi/voxels.rst");
+    let docs = include_str!("../../../../../docs/source/ebi/voxels.md");
     let (_, section) = docs
-        .split_once("Procedural fields and reusable assets\n")
+        .split_once("## Procedural fields and reusable assets\n")
         .expect("missing procedural fields section");
     let (_, code) = section
-        .split_once(".. code-block:: ebi\n\n")
+        .split_once("```ebi\n")
         .expect("missing procedural world example");
-    let source = code
-        .lines()
-        .take_while(|line| line.is_empty() || line.starts_with("   "))
-        .map(|line| line.strip_prefix("   ").unwrap_or(line))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let prepared = prepare(&source).unwrap();
+    let (source, _) = code.split_once("\n```\n").expect("unclosed Ebi example");
+    let prepared = prepare(source).unwrap();
     assert!(matches!(&prepared.bindings["heights"], Value::Density(_)));
     assert!(matches!(&prepared.bindings["trees"], Value::VoxelLayout(_)));
 }

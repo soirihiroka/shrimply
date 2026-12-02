@@ -1,4 +1,4 @@
-use super::{ExportContainer, check_cancelled, mux::StagedTrack, packets, progress::Count};
+use super::{ExportContainer, check_cancelled, mux::StagedTrack, packets, progress::Work};
 use ffmpeg_next as ffmpeg;
 use shrimply_dependency_queue::TaskContext;
 use shrimply_math_core::time_ticks;
@@ -40,7 +40,7 @@ pub(super) fn stage(
     container: ExportContainer,
     directory: &Path,
     cancelled: &AtomicBool,
-    context: &TaskContext<'_, Count>,
+    context: &TaskContext<'_, Work>,
 ) -> Result<Vec<Track>, String> {
     use ffmpeg::codec::Id;
 
@@ -55,10 +55,9 @@ pub(super) fn stage(
     let mut tracks = Vec::new();
     for (index, track) in enabled.enumerate() {
         check_cancelled(cancelled)?;
-        context.progress(Count {
+        context.progress(Work::Items {
             current: index as u64,
             total,
-            fps_milli: None,
         })?;
         let mut writer = None;
         let mut previous_end = 0;

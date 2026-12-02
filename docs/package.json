@@ -1,0 +1,15 @@
+{
+  "name": "shrimply-docs",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.4",
+  "scripts": {
+    "build": "bun run build.ts"
+  },
+  "devDependencies": {
+    "@solidjs/web": "2.0.4",
+    "solid-js": "2.0.4",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.3.2"
+  }
+}

@@ -29,11 +29,16 @@ impl Request {
         match values["kind"].as_str().unwrap_or("video") {
             "video" => settings::parse_configuration(project, PathBuf::new(), values, encoders)
                 .map(Self::Video),
-            "audio" => audio::Format::ALL
-                .into_iter()
-                .find(|format| values["audio_format"] == format.extension())
-                .map(Self::Audio)
-                .ok_or_else(|| "Unknown audio format".into()),
+            "audio" => {
+                let Some(extension) = values.get("audio_format") else {
+                    return Ok(Self::Audio(audio::Format::DEFAULT));
+                };
+                audio::Format::ALL
+                    .into_iter()
+                    .find(|format| extension == format.extension())
+                    .map(Self::Audio)
+                    .ok_or_else(|| "Unknown audio format".into())
+            }
             "captions" => {
                 let format = CaptionFormat::ALL
                     .into_iter()

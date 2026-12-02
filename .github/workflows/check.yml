@@ -113,6 +113,11 @@ jobs:
           key: ${{ env.CHECK_ABI }}-${{ env.CHECK_TOOLCHAIN }}-${{ github.sha }}
           restore-prefix: ${{ env.CHECK_ABI }}-${{ env.CHECK_TOOLCHAIN }}-
 
+      - if: matrix.platform == 'linux'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: docs/package.json
+
       - name: Check
         run: ${{ matrix.command }}
 

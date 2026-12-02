@@ -28,50 +28,48 @@ internal fun MediaExportSettings(timeline: TimelineSession, projectPath: String,
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message; loading = false }
     }
-    val fields = schema?.getJSONObject("values")
     fun set(id: String, value: Any) {
         loading = true
-        values = JSONObject(checkNotNull(fields).toString()).put(id, value).toString()
+        values = JSONObject(checkNotNull(schema).getJSONObject("values").toString()).put(id, value).toString()
         error = null
     }
     AdaptiveMenu(expanded = true, bottomSheet = bottomSheet, dismiss = dismiss) {
         Column(Modifier.fillMaxWidth().padding(24.dp).imePadding().heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             schema?.let { description ->
                 Text(description.getString("title"), style = MaterialTheme.typography.headlineSmall)
-                fields?.let { fields -> description.getJSONArray("groups").objects().filter { it.getBoolean("visible") }.forEach { group ->
+                description.getJSONArray("groups").objects().filter { it.getBoolean("visible") }.forEach { group ->
                     Text(group.getString("label"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     description.getJSONArray("fields").objects().filter { it.getString("group") == group.getString("label") && it.getBoolean("visible") }.forEach { field -> key(field.getString("id")) {
                         val id = field.getString("id")
-                        val fieldEnabled = enabled && !loading && field.getBoolean("enabled")
+                        val fieldEnabled = enabled && !loading
                         val label = field.getString("label")
                         when (field.getString("widget")) {
                             "choice" -> {
                                 val choices = field.getJSONArray("choices").objects()
-                                val selected = choices.firstOrNull { it.getString("value") == fields.get(id).toString() }
-                                    ?: choices.first { it.getString("value") == field.get("value").toString() }
+                                val selected = choices.first { it.getString("value") == field.get("value").toString() }
                                 ChoiceInput(label, selected.getString("label"), choices.map { it.getString("label") }, fieldEnabled) { set(id, choices[it].getString("value")) }
                             }
                             "number" -> {
                                 val range = field.getJSONArray("range")
-                                NumberInput(label, fields.getInt(id), range.getInt(0), range.getInt(1), range.getInt(2), fieldEnabled) { set(id, it) }
+                                NumberInput(label, field.getInt("value"), range.getInt(0), range.getInt(1), range.getInt(2), fieldEnabled) { set(id, it) }
                             }
                             "toggle" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(label)
-                                Switch(checked = fields.getBoolean(id), enabled = fieldEnabled, onCheckedChange = { set(id, it) })
+                                Switch(checked = field.getBoolean("value"), enabled = fieldEnabled, onCheckedChange = { set(id, it) })
                             }
                             else -> error("Unknown export widget")
                         }
                         if (field.optString("subtitle").isNotEmpty()) Text(field.getString("subtitle"), style = MaterialTheme.typography.bodySmall)
                     } }
-                } }
+                }
             }
             if (schema == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             schema?.let { description -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(enabled = enabled, onClick = dismiss) { Text(description.getString("cancel_label")) }
-                Button(enabled = enabled && !loading && fields != null,
+                Button(enabled = enabled && !loading,
                     onClick = {
-                        val selection = checkNotNull(fields)
+                        val selection = description.getJSONObject("values")
                         export(selection.getString("kind"), arrayOf("values" to selection))
                     }) { Text(description.getString("submit_label")) }
             } }

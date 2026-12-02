@@ -73,6 +73,7 @@ pub enum Status {
 pub struct Progress<P> {
     pub label: &'static str,
     pub status: Status,
+    pub waiting_for: Arc<[&'static str]>,
     pub value: Option<P>,
 }
 
@@ -234,6 +235,7 @@ impl<P> State<P> {
         self.progress.push(Progress {
             label,
             status: Status::Waiting,
+            waiting_for: Arc::default(),
             value: None,
         });
         self.artifacts.push(vec![false; T::ARTIFACTS]);
@@ -248,6 +250,21 @@ impl<P> State<P> {
     fn enqueue_ready(&mut self) {
         while let Some((job, lane, _)) = self.graph.dequeue() {
             self.ready[lane as usize].push_back(job);
+        }
+        for job in 0..self.progress.len() {
+            if self.progress[job].status == Status::Waiting {
+                let mut producers: Vec<_> = self
+                    .graph
+                    .pending_dependencies(&job)
+                    .map(|(producer, _)| *producer)
+                    .collect();
+                producers.sort_unstable();
+                producers.dedup();
+                self.progress[job].waiting_for = producers
+                    .into_iter()
+                    .map(|producer| self.progress[producer].label)
+                    .collect();
+            }
         }
     }
 }
@@ -304,6 +321,7 @@ impl<P> Runtime<'_, P> {
                             *published = true;
                             state.graph.finish(&job, &Some(index));
                             state.enqueue_ready();
+                            notify(&state.progress);
                             self.wake.notify_all();
                         }
                     }

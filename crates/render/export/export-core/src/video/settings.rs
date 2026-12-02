@@ -273,20 +273,64 @@ pub fn rate_controls(encoder: VideoEncoder) -> &'static [(ExportRateControl, &'s
     if encoder == VideoEncoder::Vp9 {
         const VP9_MODES: &[(ExportRateControl, &str)] = &[MODES[0], MODES[2]];
         VP9_MODES
-    } else if encoder.is_nvenc() || encoder.is_software() {
+    } else if encoder.is_nvenc() {
         MODES
+    } else if matches!(encoder, VideoEncoder::X264 | VideoEncoder::X265) {
+        const SOFTWARE_MODES: &[(ExportRateControl, &str)] = &[
+            MODES[0],
+            MODES[1],
+            MODES[2],
+            (
+                ExportRateControl::VariableBitrateTargetQuality,
+                "Constant Quality (CRF)",
+            ),
+            MODES[4],
+        ];
+        SOFTWARE_MODES
     } else {
         &MODES[..3]
     }
 }
 
+fn bitrate_fields(encoder: VideoEncoder, mode: ExportRateControl) -> (bool, bool) {
+    use ExportRateControl::*;
+    let target = matches!(mode, ConstantBitrate | VariableBitrate);
+    let peak = matches!(mode, VariableBitrate | VariableBitrateTargetQuality)
+        && !encoder.is_mediacodec()
+        && !matches!(encoder, VideoEncoder::Vp9 | VideoEncoder::Gif);
+    (target, peak)
+}
+
 pub fn validate_rate_control(settings: &ExportSettings) -> Result<(), String> {
-    if settings.video_encoder != VideoEncoder::Gif
-        && !rate_controls(settings.video_encoder)
-            .iter()
-            .any(|(mode, _)| *mode == settings.rate_control)
+    let encoder = settings.video_encoder;
+    let mode = settings.rate_control;
+    if encoder == VideoEncoder::Gif {
+        return Ok(());
+    }
+    if !rate_controls(encoder)
+        .iter()
+        .any(|(value, _)| *value == mode)
     {
         return Err("The selected rate control is not supported by this encoder".into());
+    }
+    if mode == ExportRateControl::ConstantQp && settings.constant_qp > MAX_CONSTANT_QP {
+        return Err("Constant QP must be between 0 and 51".into());
+    }
+    if mode == ExportRateControl::VariableBitrateTargetQuality
+        && !(1..=MAX_CONSTANT_QP).contains(&settings.target_quality)
+    {
+        return Err("Target quality must be between 1 and 51".into());
+    }
+    let (target, peak) = bitrate_fields(encoder, mode);
+    if target && settings.bitrate_kbps == 0 {
+        return Err("Video bitrate must be larger than zero".into());
+    }
+    if target
+        && peak
+        && settings.max_bitrate_kbps != 0
+        && settings.max_bitrate_kbps < settings.bitrate_kbps
+    {
+        return Err("Maximum video bitrate must not be below the target bitrate".into());
     }
     Ok(())
 }
@@ -327,8 +371,6 @@ pub enum ExportProfile {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct EncoderOptions {
-    pub max_bitrate_kbps: u32,
-    pub target_quality: u32,
     pub preset: ExportPreset,
     pub tuning: ExportTuning,
     pub multipass: ExportMultipass,
@@ -352,8 +394,6 @@ pub struct EncoderOptions {
 impl Default for EncoderOptions {
     fn default() -> Self {
         Self {
-            max_bitrate_kbps: DEFAULT_VIDEO_BITRATE_KBPS,
-            target_quality: DEFAULT_CONSTANT_QP,
             preset: ExportPreset::P6,
             tuning: ExportTuning::HighQuality,
             multipass: ExportMultipass::QuarterResolution,
@@ -389,6 +429,8 @@ struct Input {
     rate_control: Option<ExportRateControl>,
     constant_qp: Option<u32>,
     bitrate_kbps: Option<u32>,
+    max_bitrate_kbps: Option<u32>,
+    target_quality: Option<u32>,
     keyframe_interval_seconds: Option<u32>,
     b_frames: Option<u32>,
     include_audio: Option<bool>,
@@ -410,6 +452,8 @@ pub fn parse_configuration(
     let encoder: EncoderOptions = serde_json::from_value(values)
         .map_err(|error| format!("Invalid encoder settings: {error}"))?;
     let codec = video_encoder.codec();
+    let rate_control = input.rate_control.unwrap_or(ExportRateControl::ConstantQp);
+    let (_, has_peak) = bitrate_fields(video_encoder, rate_control);
     let settings = ExportSettings {
         path,
         overwrite: false,
@@ -427,15 +471,15 @@ pub fn parse_configuration(
         } else {
             u8::MAX
         },
-        rate_control: input.rate_control.unwrap_or(ExportRateControl::ConstantQp),
+        rate_control,
         constant_qp: input.constant_qp.unwrap_or(DEFAULT_CONSTANT_QP),
         bitrate_kbps: input.bitrate_kbps.unwrap_or(DEFAULT_VIDEO_BITRATE_KBPS),
-        max_bitrate_kbps: if video_encoder.is_mediacodec() || video_encoder == VideoEncoder::Vp9 {
-            0
+        max_bitrate_kbps: if has_peak {
+            input.max_bitrate_kbps.unwrap_or_default()
         } else {
-            encoder.max_bitrate_kbps
+            0
         },
-        target_quality: encoder.target_quality,
+        target_quality: input.target_quality.unwrap_or(DEFAULT_CONSTANT_QP),
         keyframe_interval_seconds: input.keyframe_interval_seconds.unwrap_or(0),
         b_frames: input.b_frames.unwrap_or(0),
         include_audio: codec != ExportVideoCodec::Gif && input.include_audio.unwrap_or(true),
@@ -448,15 +492,6 @@ pub fn parse_configuration(
             .unwrap_or(DEFAULT_AUDIO_BITRATE_KBPS),
     };
     super::validate_settings(project, &settings)?;
-    if matches!(
-        settings.rate_control,
-        ExportRateControl::VariableBitrate | ExportRateControl::VariableBitrateTargetQuality
-    ) && !video_encoder.is_mediacodec()
-        && video_encoder != VideoEncoder::Vp9
-        && encoder.max_bitrate_kbps < settings.bitrate_kbps
-    {
-        return Err("Maximum video bitrate must not be below the target bitrate".into());
-    }
     if settings.video_encoder.format().hardware
         && settings.video_encoder.codec() == ExportVideoCodec::H264
         && encoder.profile == ExportProfile::Main10

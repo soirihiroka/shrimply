@@ -966,6 +966,7 @@ fn viterbi_channel<'a>(
     let mut best_term_cost = sc.suffix_zero[0];
     let mut best_term_slot: Option<(usize, usize, Codebook)> = None;
     let sf_delta_max = i32::from(SF_DELTA_MAX);
+    let mut cheapest_previous = [f32::INFINITY; CODEBOOK_COUNT];
 
     for slot in 0..total {
         let band_data = band_at(slot);
@@ -999,6 +1000,7 @@ fn viterbi_channel<'a>(
         for v in &mut sc.cur_by_cb {
             v.clear();
         }
+        let mut cheapest_current = [f32::INFINITY; CODEBOOK_COUNT];
 
         for (k, cand) in cands.iter().enumerate() {
             let sf = cand.sf;
@@ -1007,11 +1009,13 @@ fn viterbi_channel<'a>(
             let mut best_sw_cost = zero_none + sec_hdr;
             let mut best_sw_src = (FROM_NONE, Codebook::Zero);
             for &ps in &sc.switch_sfs {
+                let previous = sc.switch_cost[usize::from(ps)];
+                if previous >= best_sw_cost {
+                    continue;
+                }
                 let delta = i32::from(sf) - i32::from(ps);
                 if delta.abs() <= sf_delta_max {
-                    let c = sc.switch_cost[usize::from(ps)]
-                        + sf_bits_lut[(delta + sf_delta_max) as usize]
-                        + sec_hdr;
+                    let c = previous + sf_bits_lut[(delta + sf_delta_max) as usize] + sec_hdr;
                     if c < best_sw_cost {
                         best_sw_cost = c;
                         best_sw_src = sc.switch_src[usize::from(ps)];
@@ -1036,7 +1040,9 @@ fn viterbi_channel<'a>(
                 let mut best_in = best_sw_cost;
                 let mut best_src = best_sw_src;
 
-                if !new_group {
+                // A scalefactor transition only adds cost. Skip this codebook if
+                // even its cheapest predecessor cannot beat the switch.
+                if !new_group && cheapest_previous[ci] < best_in {
                     for &(pk, ps, prev_same) in &sc.prev_by_cb[ci] {
                         if prev_same < best_in {
                             let delta = i32::from(sf) - i32::from(ps);
@@ -1052,6 +1058,7 @@ fn viterbi_channel<'a>(
                 }
 
                 let total_c = best_in + emit;
+                cheapest_current[ci] = cheapest_current[ci].min(total_c);
                 cur_back[k][ci] = best_src;
                 sc.cur_by_cb[ci].push((k as u16, sf, total_c));
                 if total_c < k_best_cost {
@@ -1105,6 +1112,7 @@ fn viterbi_channel<'a>(
         std::mem::swap(&mut sc.zero_dp, &mut sc.next_zero_dp);
         std::mem::swap(&mut sc.zero_sfs, &mut sc.next_zero_sfs);
         std::mem::swap(&mut sc.prev_by_cb, &mut sc.cur_by_cb);
+        cheapest_previous = cheapest_current;
         std::mem::swap(&mut sc.prev_sf, &mut sc.cur_sf);
         std::mem::swap(&mut sc.prev_best, &mut sc.cur_best);
     }

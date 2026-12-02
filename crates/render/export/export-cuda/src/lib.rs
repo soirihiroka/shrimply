@@ -85,8 +85,8 @@ pub fn configure(
         rate_control: common.rate_control,
         constant_qp: common.constant_qp,
         bitrate_kbps: common.bitrate_kbps,
-        max_bitrate_kbps: encoder.max_bitrate_kbps,
-        target_quality: encoder.target_quality,
+        max_bitrate_kbps: common.max_bitrate_kbps,
+        target_quality: common.target_quality,
         keyframe_interval_seconds: common.keyframe_interval_seconds,
         preset: encoder.preset,
         tuning: encoder.tuning,
@@ -279,7 +279,12 @@ impl VideoBackend for CudaBackend {
             .video()
             .map_err(|error| error.to_string())?;
         core::configure_video_encoder(&mut encoder, project, settings, Pixel::CUDA, global_header)?;
-        encoder.set_max_bit_rate(self.settings.max_bitrate_kbps as usize * 1_000);
+        let peak_kbps = if settings.rate_control == ExportRateControl::ConstantBitrate {
+            settings.bitrate_kbps
+        } else {
+            settings.max_bitrate_kbps
+        };
+        encoder.set_max_bit_rate(peak_kbps as usize * 1_000);
         unsafe {
             let context = encoder.as_mut_ptr();
             (*context).sw_pix_fmt = hardware_frames.pixel_format().sw_format();
@@ -364,23 +369,31 @@ fn video_options(settings: &ExportSettings) -> ffmpeg::Dictionary<'static> {
     let mut options = ffmpeg::Dictionary::new();
     options.set("preset", preset_name(settings.preset));
     options.set("tune", tuning_name(settings));
-    options.set("multipass", multipass_name(settings.multipass));
+    if matches!(
+        settings.rate_control,
+        ExportRateControl::ConstantBitrate
+            | ExportRateControl::VariableBitrate
+            | ExportRateControl::VariableBitrateTargetQuality
+    ) {
+        options.set("multipass", multipass_name(settings.multipass));
+    }
     options.set("profile", profile_name(settings));
     options.set("rc", rate_control_name(settings.rate_control));
     options.set("bf", &settings.b_frames.to_string());
     options.set(
         "b_ref_mode",
-        if settings.b_frame_as_reference {
+        if settings.b_frame_as_reference && settings.b_frames > 0 {
             "middle"
         } else {
             "disabled"
         },
     );
-    let adaptive_quantization = if settings.adaptive_quantization {
-        "1"
-    } else {
-        "0"
-    };
+    let adaptive_quantization =
+        if settings.adaptive_quantization && settings.rate_control != ExportRateControl::Lossless {
+            "1"
+        } else {
+            "0"
+        };
     options.set("spatial-aq", adaptive_quantization);
     options.set("temporal-aq", adaptive_quantization);
     options.set("rc-lookahead", if settings.look_ahead { "8" } else { "0" });

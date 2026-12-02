@@ -274,10 +274,10 @@ dev-compute-server:
 	uv run --project compute-server --locked compute-server/src/main.py
 
 docs:
-	uv run --project docs --locked sphinx-build docs/source docs/build
+	bun install --cwd docs --frozen-lockfile
+	bun run --cwd docs build
 
-docs-check:
-	uv run --project docs --locked sphinx-build -W --keep-going docs/source docs/build
+docs-check: docs
 
 ifeq ($(HOST_OS),Linux)
 build release: native-deps cuda-target-check

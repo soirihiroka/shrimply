@@ -102,7 +102,6 @@ Item {
                                         readonly property var field: exportSettingsWindow.form.fields[index]
                                         visible: field.visible && field.group === groupBox.group.label
                                         active: visible
-                                        enabled: field.enabled
                                         Layout.fillWidth: true
                                         sourceComponent: field.widget === "choice" ? choiceField
                                             : field.widget === "toggle" ? toggleField : numberField

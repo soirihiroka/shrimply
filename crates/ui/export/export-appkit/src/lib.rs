@@ -5,7 +5,7 @@ use objc2_app_kit::{
     NSControlStateValueOff, NSControlStateValueOn, NSPopUpButton, NSSwitch, NSTextField, NSView,
     NSWindow,
 };
-use objc2_foundation::{NSObject, NSObjectProtocol, NSSize, NSString};
+use objc2_foundation::{NSNumber, NSNumberFormatter, NSObject, NSObjectProtocol, NSSize, NSString};
 use serde_json::{Value, json};
 use shrimply_components_appkit::export_dialog::{
     self, ROW_HEIGHT, WIDTH, add_choices, popup_row, switch_row, text_row,
@@ -16,7 +16,7 @@ use std::cell::{OnceCell, RefCell};
 
 enum Control {
     Choice(Retained<NSPopUpButton>),
-    Text(Retained<NSTextField>),
+    Number(Retained<NSTextField>, Retained<NSNumberFormatter>),
     Toggle(Retained<NSSwitch>),
 }
 
@@ -58,6 +58,9 @@ impl Dialog {
             .iter()
             .zip(schema["fields"].as_array().expect("export fields"))
         {
+            if field["visible"] != true {
+                continue;
+            }
             let id = field["id"].as_str().expect("field id");
             match control {
                 Control::Choice(control) => {
@@ -69,7 +72,9 @@ impl Dialog {
                         values[id] = choice["value"].clone();
                     }
                 }
-                Control::Text(control) => values[id] = json!(control.stringValue().to_string()),
+                Control::Number(control, _) => {
+                    values[id] = json!(control.integerValue());
+                }
                 Control::Toggle(control) => {
                     values[id] = json!(control.state() == NSControlStateValueOn)
                 }
@@ -90,7 +95,6 @@ impl Dialog {
             .rev()
         {
             let visible = field["visible"] == true;
-            let enabled = field["enabled"] == true;
             row.setHidden(!visible);
             if !visible {
                 continue;
@@ -101,7 +105,6 @@ impl Dialog {
             row_index += 1;
             match control {
                 Control::Choice(control) => {
-                    control.setEnabled(enabled);
                     let choices = field["choices"].as_array().expect("choices");
                     control.removeAllItems();
                     let labels: Vec<_> = choices
@@ -117,9 +120,24 @@ impl Dialog {
                         control.selectItemAtIndex(index as isize);
                     }
                 }
-                Control::Text(control) => control.setEnabled(enabled),
+                Control::Number(control, formatter) => {
+                    let range = field["range"].as_array().expect("export range");
+                    formatter.setMinimum(Some(&NSNumber::numberWithUnsignedLongLong(
+                        range[0].as_u64().expect("minimum"),
+                    )));
+                    formatter.setMaximum(Some(&NSNumber::numberWithUnsignedLongLong(
+                        range[1].as_u64().expect("maximum"),
+                    )));
+                    control
+                        .setIntegerValue(field["value"].as_i64().expect("export number") as isize);
+                    row.setToolTip(
+                        field["subtitle"]
+                            .as_str()
+                            .map(NSString::from_str)
+                            .as_deref(),
+                    );
+                }
                 Control::Toggle(control) => {
-                    control.setEnabled(enabled);
                     control.setState(if field["value"] == true {
                         NSControlStateValueOn
                     } else {
@@ -144,7 +162,12 @@ pub fn choose_settings(
     let encoders = shrimply_export_metal::settings_backend();
     let initial = selected_audio.then(|| json!({"kind":"audio"}));
     let schema = settings::schema_for(project, encoders, initial.as_ref());
-    let sheet = export_dialog::new("Export", 555.0, mtm);
+    let sheet = export_dialog::new(
+        schema["title"].as_str().expect("export title"),
+        schema["cancel_label"].as_str().expect("cancel label"),
+        schema["submit_label"].as_str().expect("submit label"),
+        mtm,
+    );
     let dialog = Dialog::alloc(mtm).set_ivars(DialogIvars {
         sheet: sheet.clone(),
         project: project.clone(),
@@ -166,8 +189,18 @@ pub fn choose_settings(
                 (row, Control::Choice(popup))
             }
             "number" => {
-                let (row, field) = text_row(label, &field["value"].to_string(), 0, mtm);
-                (row, Control::Text(field))
+                let (row, field) = text_row(label, "", 0, mtm);
+                let formatter = NSNumberFormatter::new();
+                formatter.setAllowsFloats(false);
+                field.setFormatter(Some(&formatter));
+                unsafe {
+                    field.setTarget(Some(&*dialog));
+                    field.setAction(Some(sel!(exportFieldChanged:)));
+                }
+                if let Some(cell) = field.cell() {
+                    cell.setSendsActionOnEndEditing(true);
+                }
+                (row, Control::Number(field, formatter))
             }
             "toggle" => {
                 let (row, toggle) = switch_row(label, 0, mtm);

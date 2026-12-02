@@ -2,5 +2,7 @@ dependency_queue.rs is vendored from Rust Cargo, revision
 58bab51ca444e109a21ae9e0f17c27e38173a660.
 https://github.com/rust-lang/cargo/blob/58bab51ca444e109a21ae9e0f17c27e38173a660/src/cargo/util/dependency_queue.rs
 
+Shrimply adds a read-only accessor for pending dependency edges.
+
 Cargo is available under either the Apache License, Version 2.0 or the MIT
 license. Copies of both licenses accompany this file.

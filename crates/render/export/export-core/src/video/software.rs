@@ -51,6 +51,7 @@ pub(super) fn open(
         }
         ExportRateControl::VariableBitrate => settings.max_bitrate_kbps,
         ExportRateControl::VariableBitrateTargetQuality => {
+            encoder.set_bit_rate(0);
             options.set("crf", &settings.target_quality.to_string());
             settings.max_bitrate_kbps
         }

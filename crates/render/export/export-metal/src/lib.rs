@@ -299,6 +299,8 @@ impl VideoBackend for VideoToolboxBackend {
         );
         if self.settings.rate_control == VideoToolboxRateControl::ConstantBitrate {
             options.set("constant_bit_rate", "1");
+        } else if settings.max_bitrate_kbps != 0 {
+            encoder.set_max_bit_rate(settings.max_bitrate_kbps as usize * 1_000);
         }
         encoder
             .open_as_with(codec, options)

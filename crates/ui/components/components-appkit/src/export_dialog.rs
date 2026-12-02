@@ -17,8 +17,8 @@ const BUTTON_BOTTOM: f64 = 16.0;
 const BUTTON_RIGHT: f64 = 30.0;
 const BUTTON_GAP: f64 = 10.0;
 
-pub fn new(title: &str, height: f64, mtm: MainThreadMarker) -> Retained<NSWindow> {
-    let frame = NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH, height));
+pub fn new(title: &str, cancel: &str, submit: &str, mtm: MainThreadMarker) -> Retained<NSWindow> {
+    let frame = NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH, 2.0 * ROW_HEIGHT));
     let sheet = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
@@ -34,12 +34,12 @@ pub fn new(title: &str, height: f64, mtm: MainThreadMarker) -> Retained<NSWindow
     let confirm_x = WIDTH - BUTTON_RIGHT - BUTTON_WIDTH;
     for (title, response, key, x) in [
         (
-            "Cancel",
+            cancel,
             NSModalResponseCancel,
             "\u{1b}",
             confirm_x - BUTTON_GAP - BUTTON_WIDTH,
         ),
-        ("Choose File", NSModalResponseOK, "\r", confirm_x),
+        (submit, NSModalResponseOK, "\r", confirm_x),
     ] {
         let button = ActionButton::new(
             title,

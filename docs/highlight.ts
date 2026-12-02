@@ -1,0 +1,26 @@
+import { createOnigScanner, createOnigString, loadWASM } from "vscode-oniguruma";
+import { INITIAL, Registry } from "vscode-textmate";
+
+const definition = await Bun.file(
+  import.meta.dir + "/../crates/ebi/editors/vscode/syntaxes/ebi.tmLanguage.json",
+).json();
+await loadWASM(await Bun.file(new URL(import.meta.resolve("vscode-oniguruma/release/onig.wasm"))).arrayBuffer());
+const registry = new Registry({
+  onigLib: Promise.resolve({ createOnigScanner, createOnigString }),
+  loadGrammar: async (scope) => scope === definition.scopeName ? definition : null,
+});
+const grammar = await registry.loadGrammar(definition.scopeName);
+if (!grammar) throw new Error("Could not load the Ebi syntax grammar");
+
+export function highlightEbi(code: string) {
+  let state = INITIAL;
+  return code.split("\n").map((line) => {
+    const { tokens, ruleStack } = grammar!.tokenizeLine(line, state);
+    state = ruleStack;
+    return tokens.map(({ startIndex, endIndex, scopes }) => {
+      const text = Bun.escapeHTML(line.slice(startIndex, endIndex));
+      const scope = scopes.findLast((scope) => /^(comment|constant|entity|keyword|storage|string|support)\./.test(scope));
+      return scope && text ? `<span class="syntax-${scope.split(".")[0]}">${text}</span>` : text;
+    }).join("");
+  }).join("\n");
+}

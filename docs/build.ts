@@ -1,0 +1,164 @@
+import { cp, rm } from "node:fs/promises";
+import { basename, posix, resolve, sep } from "node:path";
+import { highlightEbi } from "./highlight";
+import { children, sections } from "./navigation";
+import { renderPage, type Heading } from "./page";
+
+const source = import.meta.dir + "/source";
+const output = import.meta.dir + "/build";
+const site = "https://docs.invalid";
+const headingOptions = { headings: { ids: true, autolink: false } };
+const files = new Set(Array.from(new Bun.Glob("**/*").scanSync(source), (file) => file.replaceAll(sep, "/")));
+const assets = new Set([...files].filter((file) => /^(?:_static|img)\//.test(file)));
+const adwaita = resolve(import.meta.dir, "../external/adwaita-icon-theme/Adwaita/symbolic");
+const iconRoots = [resolve(import.meta.dir, "../assets/icons") + sep, adwaita + sep];
+const icons = new Map<string, string>();
+const errors: string[] = [];
+
+const pages = new Map(await Promise.all(
+  [...files].filter((file) => file.endsWith(".md")).sort().map(async (file) => {
+    const id = file.slice(0, -3);
+    const markdown = await Bun.file(source + "/" + file).text();
+    const headings: Heading[] = [];
+    const ebiBlocks: string[] = [];
+    const searchText = Bun.markdown.render(markdown, {
+      heading(title, { id, level }) {
+        if (id) headings.push({ id, title, level });
+        return title + "\n";
+      },
+      paragraph: (text) => text + "\n",
+      listItem: (text) => text + "\n",
+      tr: (text) => text + "\n",
+      td: (text) => text + " ",
+      th: (text) => text + " ",
+      code(text, info) {
+        if (info?.language === "ebi") ebiBlocks.push(text);
+        return text + "\n";
+      },
+      html: () => "",
+    }, headingOptions).replace(/\s+/g, " ").trim();
+
+    const title = headings.shift();
+    if (title?.level !== 1 || headings.some(({ level }) => level === 1)) {
+      throw new Error(file + " must have exactly one level-one heading");
+    }
+
+    const ids = new Set<string>();
+    const links: URL[] = [];
+    const base = new URL(file, site);
+    let ebiIndex = 0;
+    const html = new HTMLRewriter()
+      .on("pre > code.language-ebi", {
+        element(element) {
+          const code = ebiBlocks[ebiIndex++];
+          if (code === undefined) throw new Error(file + " contains an Ebi block outside a Markdown fence");
+          element.setInnerContent(highlightEbi(code), { html: true });
+        },
+      })
+      .on("table", {
+        element(element) {
+          element.before('<div class="table-scroll" tabindex="0">', { html: true });
+          element.after("</div>", { html: true });
+        },
+      })
+      .on("[id]", {
+        element(element) {
+          const id = element.getAttribute("id")!;
+          if (ids.has(id)) errors.push(file + " has duplicate anchor #" + id);
+          ids.add(id);
+        },
+      })
+      .on("a[href]", {
+        element(element) {
+          const href = element.getAttribute("href")!;
+          const url = new URL(href, base);
+          if (url.origin !== site) return;
+          links.push(url);
+          const path = href.split(/[?#]/, 1)[0];
+          if (path.endsWith(".md")) element.setAttribute("href", path.slice(0, -3) + ".html" + href.slice(path.length));
+        },
+      })
+      .on("img[src]", {
+        async element(element) {
+          const src = element.getAttribute("src")!;
+          const url = new URL(src, base);
+          if (url.origin !== site) return;
+          const path = resolve(source, posix.dirname(file), decodeURIComponent(src.split(/[?#]/)[0]));
+          if (!iconRoots.some((root) => path.startsWith(root))) {
+            links.push(url);
+            return;
+          }
+
+          const name = basename(path);
+          if (!await Bun.file(path).exists()) {
+            errors.push(file + " references missing icon " + src);
+          } else if (icons.has(name) && icons.get(name) !== path) {
+            errors.push(file + " references an icon with a duplicate filename " + name);
+          } else {
+            icons.set(name, path);
+            element.setAttribute("src", posix.relative(posix.dirname(file), "_images/" + name));
+          }
+        },
+      })
+      .transform(new Response(Bun.markdown.html(markdown, headingOptions)));
+
+    return [id, { id, title: title.title, headings, searchText, ids, links, html: await html.text() }] as const;
+  }),
+));
+
+for (const page of pages.values()) {
+  for (const url of page.links) {
+    const path = decodeURIComponent(url.pathname.slice(1)) || "index.md";
+    const file = path.replace(/\.html$/, ".md");
+    if (file.endsWith(".md") ? !files.has(file) : !assets.has(file)) {
+      errors.push(page.id + ".md links to missing file " + path);
+    } else if (url.hash && file.endsWith(".md")) {
+      const id = decodeURIComponent(url.hash.slice(1));
+      if (!pages.get(file.slice(0, -3))?.ids.has(id)) {
+        errors.push(page.id + ".md links to missing anchor " + path + url.hash);
+      }
+    }
+  }
+}
+
+const order = ["index", ...sections.flatMap((section) =>
+  section.pages.flatMap((id) => [id, ...(children[id] ?? [])]),
+)];
+const ordered = new Set(order);
+if (ordered.size !== order.length) errors.push("Navigation lists a page more than once");
+for (const id of order) {
+  if (!pages.has(id)) errors.push("Navigation lists missing page " + id);
+}
+for (const id of pages.keys()) {
+  if (!ordered.has(id)) errors.push("Navigation omits " + id);
+}
+if (errors.length) throw new Error(errors.join("\n"));
+
+await rm(output, { recursive: true, force: true });
+const scripts = await Bun.build({
+  entrypoints: [import.meta.dir + "/browser.ts"],
+  outdir: output + "/_static",
+  target: "browser",
+  format: "iife",
+  minify: true,
+});
+if (!scripts.success) throw new AggregateError(scripts.logs, "Could not build the documentation script");
+
+const searchIndex = JSON.stringify(order.map((id) => {
+  const { title, searchText } = pages.get(id)!;
+  return { id, title, text: searchText };
+})).replaceAll("<", "\\u003c");
+const search = renderPage({ id: "search", title: "Search", pages, headings: [], searchIndex });
+await Promise.all([
+  cp(source + "/_static", output + "/_static", { recursive: true }),
+  cp(source + "/img", output + "/img", { recursive: true }),
+  ...[...icons].map(([name, path]) => Bun.write(output + "/_images/" + name, Bun.file(path))),
+  ...order.map((id, index) => {
+    const page = pages.get(id)!;
+    const html = renderPage({ ...page, pages, previous: order[index - 1], next: order[index + 1] });
+    return Bun.write(output + "/" + id + ".html", html);
+  }),
+  Bun.write(output + "/search.html", search),
+]);
+
+console.log("Prerendered " + pages.size + " documentation pages and search into docs/build");

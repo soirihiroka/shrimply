@@ -366,7 +366,7 @@ pub struct Theme {
 }
 impl Default for Theme {
     fn default() -> Self {
-        // GtkSourceView's Adwaita-dark semantic colors. See docs/source/ebi/code-view.rst.
+        // GtkSourceView's Adwaita-dark semantic colors. See docs/source/ebi/code-view.md.
         let style = |hex: &str, bold| Style {
             fill: Some(Color::parse(hex).expect("Adwaita source color")),
             bold: Some(bold),

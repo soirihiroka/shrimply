@@ -170,6 +170,14 @@ impl<N: Hash + Eq + Clone, E: Eq + Hash + Clone, V> DependencyQueue<N, E, V> {
         self.dep_map.len()
     }
 
+    /// Edges that still block this node from being scheduled.
+    pub(crate) fn pending_dependencies(&self, node: &N) -> impl Iterator<Item = &(N, E)> {
+        self.dep_map
+            .get(node)
+            .into_iter()
+            .flat_map(|(edges, _)| edges)
+    }
+
     /// Indicate that something has finished.
     ///
     /// Calling this function indicates that the `node` has produced `edge`. All

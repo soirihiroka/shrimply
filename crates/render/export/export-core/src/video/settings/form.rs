@@ -1,6 +1,7 @@
 use super::{
     DEFAULT_AUDIO_BITRATE_KBPS, DEFAULT_AUDIO_SAMPLE_RATE, DEFAULT_CONSTANT_QP,
-    DEFAULT_VIDEO_BITRATE_KBPS, Encoders, ExportContainer, VideoEncoder, frame_rates,
+    DEFAULT_VIDEO_BITRATE_KBPS, Encoders, ExportContainer, ExportRateControl, MAX_CONSTANT_QP,
+    VideoEncoder, frame_rates,
 };
 use serde_json::{Value, json};
 use shrimply_i18n::text;
@@ -12,25 +13,16 @@ fn field(id: &str, label: &str, group: &str, widget: Value, value: Value) -> Val
     field["label"] = json!(text(label));
     field["group"] = json!(text(group));
     field["value"] = value;
-    field["enabled"] = json!(true);
-    field["visible"] = json!(true);
     field
 }
 
-pub(super) fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
+fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
     let backend = encoders.default_encoder();
     let nvenc = encoders.formats().iter().any(|encoder| encoder.is_nvenc());
     let media = backend.is_mediacodec();
     let rates: Vec<_> = frame_rates(project.fps)
         .into_iter()
         .map(|(value, label)| json!({"value":value.to_string(),"label":label}))
-        .collect();
-    let rate_controls: Vec<_> = super::rate_controls(backend)
-        .iter()
-        .map(|(value, label)| json!({"value":value,"label":text(label)}))
-        .collect();
-    let audio: Vec<_> = crate::video::available_audio_encoders()
-        .map(|(value, label)| json!({"value":value,"label":text(label)}))
         .collect();
     let mut fields = vec![
         field(
@@ -50,7 +42,7 @@ pub(super) fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
             "Audio",
             json!({"widget":"choice","type":"string","choices":crate::audio::Format::ALL
                 .map(|format| json!({"value":format.extension(),"label":text(format.label())}))}),
-            json!("flac"),
+            json!(crate::audio::Format::DEFAULT.extension()),
         ),
         field(
             "subtitle_format",
@@ -103,7 +95,7 @@ pub(super) fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
             "rate_control",
             "Rate Control",
             "Encoder settings",
-            json!({"widget":"choice","type":"string","choices":rate_controls}),
+            json!({"widget":"choice","type":"string"}),
             json!(if media {
                 "variable_bitrate"
             } else {
@@ -114,14 +106,14 @@ pub(super) fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
             "bitrate_kbps",
             "Video Bitrate",
             "Encoder settings",
-            json!({"widget":"number","type":"integer","range":[50,250000,50],"subtitle":text("Kbps for CBR/VBR")}),
+            json!({"widget":"number","type":"integer","range":[50,250000,50],"subtitle":text("Target bitrate in kbps")}),
             json!(DEFAULT_VIDEO_BITRATE_KBPS),
         ),
         field(
             "constant_qp",
             "Constant QP",
             "Encoder settings",
-            json!({"widget":"number","type":"integer","range":[0,51,1],"subtitle":text("Lower values are higher quality")}),
+            json!({"widget":"number","type":"integer","range":[0,MAX_CONSTANT_QP,1],"subtitle":text("Lower values are higher quality")}),
             json!(DEFAULT_CONSTANT_QP),
         ),
         field(
@@ -135,7 +127,7 @@ pub(super) fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
             "b_frames",
             "B Frames",
             "Encoder settings",
-            json!({"widget":"number","type":"integer","range":[0,if backend.is_vaapi() {2} else {16},1]}),
+            json!({"widget":"number","type":"integer","range":[0,16,1]}),
             json!(if media { 0 } else { 2 }),
         ),
         field(
@@ -156,7 +148,7 @@ pub(super) fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
             "audio_encoder",
             "Audio Encoder",
             "Audio",
-            json!({"widget":"choice","type":"string","choices":audio}),
+            json!({"widget":"choice","type":"string"}),
             json!(super::ExportAudioEncoder::default()),
         ),
         field(
@@ -174,7 +166,7 @@ pub(super) fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
             json!(DEFAULT_AUDIO_BITRATE_KBPS),
         ),
     ];
-    fields.push(field("max_bitrate_kbps", "Max Video Bitrate", "Encoder settings", json!({"widget":"number","type":"integer","range":[50,250000,50],"subtitle":text("Kbps for VBR")}), json!(DEFAULT_VIDEO_BITRATE_KBPS)));
+    fields.push(field("max_bitrate_kbps", "Max Video Bitrate", "Encoder settings", json!({"widget":"number","type":"integer","range":[50,250000,50],"subtitle":text("Maximum bitrate in kbps")}), json!(0)));
     if encoders
         .formats()
         .iter()
@@ -182,7 +174,7 @@ pub(super) fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
     {
         fields.push(field("profile", "Profile", "Encoder settings", json!({"widget":"choice","type":"string","choices":[{"value":"main","label":"Main"},{"value":"main10","label":"Main10"}]}), json!("main")));
     }
-    fields.push(field("target_quality", "Target Quality", "Encoder settings", json!({"widget":"number","type":"integer","range":[1,51,1],"subtitle":text("Lower values are higher quality")}), json!(20)));
+    fields.push(field("target_quality", "Target Quality", "Encoder settings", json!({"widget":"number","type":"integer","range":[1,MAX_CONSTANT_QP,1],"subtitle":text("Lower values are higher quality")}), json!(DEFAULT_CONSTANT_QP)));
     if nvenc {
         fields.extend([
             field("preset", "Preset", "Encoder settings", json!({"widget":"choice","type":"string","choices":[
@@ -320,13 +312,21 @@ pub fn schema(project: &Project, encoders: &Encoders, input: Option<&Value>) -> 
     values["container"] = json!(container);
     values["video_codec"] = json!(format.value);
     let gif = container == ExportContainer::Gif;
-    let video = values["kind"] == "video";
     let rate_controls = super::rate_controls(selected);
-    if !rate_controls
+    let rate = rate_controls
         .iter()
-        .any(|(value, _)| values["rate_control"] == json!(value))
-    {
-        values["rate_control"] = json!(super::ExportRateControl::VariableBitrate);
+        .find(|(value, _)| values["rate_control"] == json!(value))
+        .map_or(ExportRateControl::VariableBitrate, |(value, _)| *value);
+    values["rate_control"] = json!(rate);
+    let (target_bitrate, peak_bitrate) = super::bitrate_fields(selected, rate);
+    let optional_peak = matches!(selected, VideoEncoder::X264 | VideoEncoder::X265)
+        || (selected.is_nvenc() && rate == ExportRateControl::VariableBitrateTargetQuality);
+    if peak_bitrate && !optional_peak && values["max_bitrate_kbps"] == 0 {
+        values["max_bitrate_kbps"] = json!(
+            values["bitrate_kbps"]
+                .as_u64()
+                .unwrap_or(u64::from(DEFAULT_VIDEO_BITRATE_KBPS))
+        );
     }
     let audio: Vec<_> = crate::video::available_audio_encoders()
         .filter(|(encoder, _)| {
@@ -352,23 +352,43 @@ pub fn schema(project: &Project, encoders: &Encoders, input: Option<&Value>) -> 
     if format.codec == super::ExportVideoCodec::H264 && values.get("profile").is_some() {
         values["profile"] = json!("main");
     }
-    if container == ExportContainer::Webm || selected.is_mediacodec() {
+    if selected == VideoEncoder::Vp9 || selected.is_mediacodec() {
         values["b_frames"] = json!(0);
+    } else if selected.is_vaapi() && values["b_frames"].as_u64().is_some_and(|value| value > 2) {
+        values["b_frames"] = json!(2);
     }
-    let rate = values["rate_control"].as_str().unwrap_or_default();
-    let include_audio = values["include_audio"] == true;
-    let subtitles_available = project.caption_tracks.iter().any(|track| {
-        track.enabled
-            && track.items.iter().any(|item| {
-                !shrimply_project_document::caption::markup::plain_text(&item.text)
-                    .trim()
-                    .is_empty()
-            })
-    });
+    let subtitle_tracks = project
+        .caption_tracks
+        .iter()
+        .filter(|track| {
+            track.enabled
+                && track.items.iter().any(|item| {
+                    !shrimply_project_document::caption::markup::plain_text(&item.text)
+                        .trim()
+                        .is_empty()
+                })
+        })
+        .take(2)
+        .count();
+    if subtitle_tracks == 0 {
+        values["include_subtitles"] = json!(false);
+        if values["kind"] == "captions" {
+            values["kind"] = json!("video");
+        }
+    }
+    if subtitle_tracks < 2 {
+        values["subtitle_tracks"] = json!("merge");
+    }
+    let video = values["kind"] == "video";
+    let include_audio = video && !gif && values["include_audio"] == true;
     for field in &mut fields {
         let id = field["id"].as_str().expect("field id").to_owned();
         field["value"] = values[&id].clone();
         match id.as_str() {
+            "kind" if subtitle_tracks == 0 => field["choices"]
+                .as_array_mut()
+                .expect("export types")
+                .retain(|choice| choice["value"] != "captions"),
             "video_codec" => field["choices"]
                 .as_array_mut()
                 .expect("codec choices")
@@ -386,43 +406,39 @@ pub fn schema(project: &Project, encoders: &Encoders, input: Option<&Value>) -> 
                 )
             }
             "audio_encoder" => field["choices"] = json!(audio),
-            "audio_sample_rate" if opus => {
-                field["choices"] = json!([{"value":"48000","label":"48000"}])
+            "b_frames" if selected.is_vaapi() => field["range"][1] = json!(2),
+            "max_bitrate_kbps" if optional_peak => {
+                field["range"][0] = json!(0);
+                field["subtitle"] = json!(text("Kbps (0 for no maximum)"));
             }
-            "include_audio" => field["enabled"] = json!(!audio.is_empty()),
-            "include_subtitles" => field["enabled"] = json!(subtitles_available),
             _ => {}
         }
         field["visible"] = json!(match id.as_str() {
             "kind" => true,
             "audio_format" => values["kind"] == "audio",
-            "subtitle_format" | "subtitle_tracks" => values["kind"] == "captions",
-            "container" | "video_codec" | "fps" => video,
+            "subtitle_format" => values["kind"] == "captions",
+            "subtitle_tracks" => values["kind"] == "captions" && subtitle_tracks > 1,
+            "container" | "fps" => video,
+            "video_codec" => video && field["choices"].as_array().expect("codec choices").len() > 1,
             "background_alpha" => video && gif,
-            "include_audio" | "include_subtitles" => video && !gif,
-            "audio_encoder" | "audio_bitrate_kbps" | "audio_sample_rate" =>
-                video && !gif && include_audio,
-            "bitrate_kbps" =>
+            "include_audio" => video && !gif && !audio.is_empty(),
+            "include_subtitles" => video && !gif && subtitle_tracks != 0,
+            "audio_encoder" => include_audio && audio.len() > 1,
+            "audio_sample_rate" => include_audio && !opus,
+            "audio_bitrate_kbps" => include_audio,
+            "bitrate_kbps" => video && !gif && target_bitrate,
+            "max_bitrate_kbps" => video && !gif && peak_bitrate,
+            "target_quality" =>
+                video && !gif && rate == ExportRateControl::VariableBitrateTargetQuality,
+            "constant_qp" => video && !gif && rate == ExportRateControl::ConstantQp,
+            "tuning" | "adaptive_quantization" =>
+                video && selected.is_nvenc() && rate != ExportRateControl::Lossless,
+            "multipass" => video && selected.is_nvenc() && (target_bitrate || peak_bitrate),
+            "b_frame_as_reference" =>
                 video
-                    && !gif
-                    && matches!(
-                        rate,
-                        "constant_bitrate" | "variable_bitrate" | "variable_bitrate_target_quality"
-                    ),
-            "max_bitrate_kbps" =>
-                video
-                    && !gif
-                    && !selected.is_mediacodec()
-                    && selected != VideoEncoder::Vp9
-                    && matches!(rate, "variable_bitrate" | "variable_bitrate_target_quality"),
-            "target_quality" => video && !gif && rate == "variable_bitrate_target_quality",
-            "constant_qp" => video && !gif && rate == "constant_qp",
-            "tuning" => video && selected.is_nvenc() && rate != "lossless",
-            "preset"
-            | "multipass"
-            | "look_ahead"
-            | "adaptive_quantization"
-            | "b_frame_as_reference" => video && selected.is_nvenc(),
+                    && selected.is_nvenc()
+                    && values["b_frames"].as_u64().is_some_and(|value| value > 0),
+            "preset" | "look_ahead" => video && selected.is_nvenc(),
             "profile" =>
                 video
                     && format.hardware
@@ -442,7 +458,9 @@ pub fn schema(project: &Project, encoders: &Encoders, input: Option<&Value>) -> 
         json!({"label":label,"visible":fields.iter().any(|field|field["group"] == label.as_ref() && field["visible"] == true)})
     }).collect();
     let extension = match values["kind"].as_str() {
-        Some("audio") => values["audio_format"].as_str().unwrap_or("flac"),
+        Some("audio") => values["audio_format"]
+            .as_str()
+            .unwrap_or(crate::audio::Format::DEFAULT.extension()),
         Some("captions") => values["subtitle_format"].as_str().unwrap_or("srt"),
         _ => crate::video::extension_for_container(container),
     };
@@ -530,15 +548,6 @@ pub(super) fn normalize(
             }
         }
         values.insert(id.clone(), value);
-    }
-    // Disabled controls may carry old preferences, but cannot create tracks.
-    if schema["fields"]
-        .as_array()
-        .expect("export fields")
-        .iter()
-        .any(|field| field["id"] == "include_subtitles" && field["enabled"] == false)
-    {
-        values.insert("include_subtitles".into(), json!(false));
     }
     Ok((video_encoder, Value::Object(values)))
 }

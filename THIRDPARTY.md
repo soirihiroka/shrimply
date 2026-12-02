@@ -68,14 +68,6 @@ AUTHORS: Jehan Pages; David Tschumperle; Quentin Fourey; David Revoy; GIMP contr
 
 ---
 
-COMPONENT: GNOME Developer Documentation Sphinx theme
-SOURCE: https://gitlab.gnome.org/Teams/Websites/developer.gnome.org
-VERSION: 315a4ba8eb4990f25e0c1cb39934f9e9b420fa32
-LICENSE: MIT (templates); Creative Commons Attribution-ShareAlike 3.0 (static assets)
-AUTHORS: Pradyun Gedam; Jakub Steiner; GNOME contributors
-
----
-
 COMPONENT: Rhubarb Lip Sync Rust port
 SOURCE: https://github.com/DanielSWolf/rhubarb-lip-sync
 VERSION: Based on 9b9573cd21b253c9ba58739bbd1aa0b50b991bff

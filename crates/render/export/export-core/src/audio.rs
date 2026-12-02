@@ -20,6 +20,7 @@ pub enum Format {
 }
 
 impl Format {
+    pub(crate) const DEFAULT: Self = Self::Opus;
     pub const ALL: [Self; 5] = [Self::Wav, Self::Flac, Self::Mp3, Self::Ogg, Self::Opus];
 
     pub fn label(self) -> &'static str {
@@ -150,10 +151,11 @@ fn export_inner(
             "The {encoder_name} encoder does not support the {sample_format:?} sample format required for {format:?} export"
         ));
     }
-    let mut report = |current_frame, total_frames| {
+    let mut rate = crate::video::progress::Rate::new();
+    let mut report = |current, total| {
         progress(ExportProgress::EncodingAudio {
-            current_frame,
-            total_frames,
+            samples: rate.count(current, total),
+            sample_rate: SAMPLE_RATE,
         })
     };
     if !report(0, total_frames) {
@@ -163,7 +165,10 @@ fn export_inner(
         codec,
         SAMPLE_RATE,
         sample_format,
-        matches!(format, Format::Mp3 | Format::Ogg | Format::Opus).then_some(192_000),
+        match format {
+            Format::Mp3 | Format::Ogg | Format::Opus => Some(192_000),
+            Format::Wav | Format::Flac => None,
+        },
         crate::output::needs_global_header(format.container())?,
     )?;
     let mut packets = AudioPackets::new(Encoder::Ffmpeg(encoder), project, assets);

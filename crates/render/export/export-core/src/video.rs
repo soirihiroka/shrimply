@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -115,24 +114,26 @@ pub struct ExportSettings {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "phase", content = "details", rename_all = "snake_case")]
 pub enum ExportProgress {
-    MixingAudio {
-        current_frame: u64,
-        total_frames: u64,
-    },
     SettingUp(&'static str),
     EncodingAudio {
-        current_frame: u64,
-        total_frames: u64,
+        samples: progress::Count,
+        sample_rate: u32,
     },
-    Jobs(Vec<Progress<progress::Count>>),
+    Jobs(Vec<Progress<progress::Work>>),
     Finalizing,
 }
 
 impl ExportProgress {
     pub fn video_frames(&self) -> Option<(u64, u64, u64)> {
         let Self::Jobs(jobs) = self else { return None };
-        let count = jobs.iter().find(|job| job.label == "Video")?.value?;
-        Some((count.current, count.total, count.fps_milli?))
+        let progress::Work::Video { rendered, .. } = jobs
+            .iter()
+            .find(|job| job.label == progress::VIDEO)?
+            .value?
+        else {
+            return None;
+        };
+        Some((rendered.current, rendered.total, rendered.rate_milli))
     }
 }
 
@@ -375,9 +376,9 @@ where
     let mut jobs = Scheduler::default();
     let render_backend = &mut *backend;
     let video = jobs.on_caller(
-        "Video",
+        progress::VIDEO,
         [],
-        move |context: &TaskContext<'_, progress::Count>| {
+        move |context: &TaskContext<'_, progress::Work>| {
             let setup_started = Instant::now();
             check_cancelled(cancelled)?;
             render_backend.prepare(project, settings, cancelled)?;
@@ -463,18 +464,18 @@ where
         jobs.on_worker(
             "Audio",
             [],
-            move |context: &TaskContext<'_, progress::Count>| {
+            move |context: &TaskContext<'_, progress::Work>| {
                 check_cancelled(cancelled)?;
                 let encoder = open_audio_encoder(settings, global_header)?;
                 let mut audio = crate::audio::AudioPackets::new(encoder, project, assets);
                 let mut writer = packets::PacketWriter::new(staging_directory)?;
+                let mut rate = progress::Rate::new();
                 while let Some(packet) = audio.next(|current, total| {
                     !cancelled.load(Ordering::Relaxed)
                         && context
-                            .progress(progress::Count {
-                                current,
-                                total,
-                                fps_milli: None,
+                            .progress(progress::Work::Audio {
+                                samples: rate.count(current, total),
+                                sample_rate: settings.audio_sample_rate,
                             })
                             .is_ok()
                 })? {
@@ -494,7 +495,7 @@ where
         jobs.on_worker(
             "Subtitles",
             [],
-            move |context: &TaskContext<'_, progress::Count>| {
+            move |context: &TaskContext<'_, progress::Work>| {
                 subtitles::stage(
                     project,
                     settings.container,
@@ -512,7 +513,7 @@ where
         jobs.on_caller(
             "Remux",
             dependencies.collect::<Vec<_>>(),
-            move |context: &TaskContext<'_, progress::Count>| {
+            move |context: &TaskContext<'_, progress::Work>| {
                 let started = Instant::now();
                 check_cancelled(cancelled)?;
                 crate::verify_assets_current(assets)?;
@@ -547,11 +548,7 @@ where
                     }
                 }
                 mux::remux(output, tracks, cancelled, |current, total| {
-                    context.progress(progress::Count {
-                        current,
-                        total,
-                        fps_milli: None,
-                    })
+                    context.progress(progress::Work::Items { current, total })
                 })?;
                 commit(temporary)?;
                 stages.finalize_ns = started.elapsed().as_nanos();
@@ -692,22 +689,6 @@ pub fn export_duration(project: &Project) -> Time {
 
 fn validate_settings(project: &Project, settings: &ExportSettings) -> Result<(), String> {
     settings::validate_rate_control(settings)?;
-    if settings.video_encoder != VideoEncoder::Gif {
-        if settings.rate_control == ExportRateControl::ConstantQp
-            && settings.constant_qp > settings::MAX_CONSTANT_QP
-        {
-            return Err("Constant QP must be between 0 and 51".into());
-        }
-        if matches!(
-            settings.rate_control,
-            ExportRateControl::ConstantBitrate
-                | ExportRateControl::VariableBitrate
-                | ExportRateControl::VariableBitrateTargetQuality
-        ) && settings.bitrate_kbps == 0
-        {
-            return Err("Video bitrate must be larger than zero".into());
-        }
-    }
     if project.canvas_size.width == 0 || project.canvas_size.height == 0 {
         return Err("Project canvas size must be larger than zero".to_string());
     }
@@ -861,16 +842,20 @@ fn encode_video_packets<B: VideoBackend>(
     total: u64,
     cancelled: &AtomicBool,
     assets: &[project::AssetSnapshot],
-    mut progress: impl FnMut(progress::Count) -> Result<(), String>,
+    mut progress: impl FnMut(progress::Work) -> Result<(), String>,
 ) -> Result<Vec<ExportFrameBenchmark>, String> {
-    progress(progress::Count {
-        current: 0,
-        total,
-        fps_milli: Some(0),
-    })?;
+    let mut render_rate = progress::Rate::new();
+    let mut encode_rate = progress::Rate::new();
+    let mut report = |rendered, encoded| {
+        progress(progress::Work::Video {
+            rendered: render_rate.count(rendered, total),
+            encoded: encode_rate.count(encoded, total),
+        })
+    };
+    let mut encoded = 0;
+    report(0, encoded)?;
     let mut benchmarks = Vec::new();
     let mut scaler = None;
-    let mut fps_window = VecDeque::from([(0, Instant::now())]);
     for frame_index in 0..total {
         check_cancelled(cancelled)?;
         crate::ensure_assets_current(assets)?;
@@ -908,7 +893,7 @@ fn encode_video_packets<B: VideoBackend>(
                 (
                     encoder_send_ns,
                     packet_started,
-                    drained + receive_video_packets(encoder, output, cancelled, false)?,
+                    drained + receive_video_packets(encoder, output, cancelled, false, |_| Ok(()))?,
                 )
             }
             VideoSession::Vp9(encoder) => {
@@ -920,22 +905,8 @@ fn encode_video_packets<B: VideoBackend>(
             }
         };
         let current_frame = frame_index + 1;
-        let completed_at = Instant::now();
-        fps_window.push_back((current_frame, completed_at));
-        while fps_window.len() > 2
-            && completed_at.duration_since(fps_window[1].1) >= Duration::from_secs(1)
-        {
-            fps_window.pop_front();
-        }
-        let (window_frame, window_started) = fps_window.front().copied().expect("FPS sample");
-        progress(progress::Count {
-            current: current_frame,
-            total,
-            fps_milli: Some(crate::math::frames_per_second_milli(
-                current_frame - window_frame,
-                completed_at.duration_since(window_started),
-            )),
-        })?;
+        encoded += packets_received as u64;
+        report(current_frame, encoded.min(current_frame))?;
         if should_log_export_frame(frame_index, total) {
             tracing::debug!(
                 frame = current_frame,
@@ -960,8 +931,10 @@ fn encode_video_packets<B: VideoBackend>(
     crate::ensure_assets_current(assets)?;
     match encoder {
         VideoSession::Native(encoder) => {
-            send_video_frame(encoder, output, None, cancelled)?;
-            receive_video_packets(encoder, output, cancelled, true)?;
+            encoded += send_video_frame(encoder, output, None, cancelled)? as u64;
+            receive_video_packets(encoder, output, cancelled, true, |drained| {
+                report(total, (encoded + drained as u64).min(total))
+            })?;
         }
         VideoSession::Vp9(encoder) => encoder.finish()?,
     }
@@ -1044,7 +1017,7 @@ fn send_video_frame(
             Ok(()) => return Ok(written),
             Err(ffmpeg::Error::Eof) if frame.is_none() => return Ok(written),
             Err(ffmpeg::Error::Other { errno }) if errno == EAGAIN => {
-                let drained = receive_video_packets(encoder, output, cancelled, false)?;
+                let drained = receive_video_packets(encoder, output, cancelled, false, |_| Ok(()))?;
                 written += drained;
                 if drained != 0 {
                     last_progress = Instant::now();
@@ -1064,6 +1037,7 @@ fn receive_video_packets(
     output: &mut mux::Muxer,
     cancelled: &AtomicBool,
     draining: bool,
+    mut progress: impl FnMut(usize) -> Result<(), String>,
 ) -> Result<usize, String> {
     let mut written = 0;
     let mut last_packet = Instant::now();
@@ -1075,6 +1049,7 @@ fn receive_video_packets(
                 output.write_video(packet, encoder.as_ref())?;
                 written += 1;
                 last_packet = Instant::now();
+                progress(written)?;
             }
             Err(ffmpeg::Error::Other { errno }) if errno == EAGAIN => {
                 if !draining {

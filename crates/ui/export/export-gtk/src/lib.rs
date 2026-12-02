@@ -75,7 +75,6 @@ pub fn open_export_page(
                     .and_then(|(_, row)| row.upgrade())
                 {
                     row.set_visible(field["visible"].as_bool().expect("field visibility"));
-                    row.set_sensitive(field["enabled"].as_bool().expect("field sensitivity"));
                     if let Some(combo) = row.downcast_ref::<adw::ComboRow>() {
                         let next = field["choices"].as_array().expect("combo choices");
                         let id = field["id"].as_str().expect("field id");
@@ -96,6 +95,20 @@ pub fn open_export_page(
                                 .position(|choice| choice["value"] == value)
                                 .map_or(gtk::INVALID_LIST_POSITION, |index| index as u32),
                         );
+                    } else if let Some(spin) = row.downcast_ref::<adw::SpinRow>() {
+                        let range = field["range"].as_array().expect("export range");
+                        let step = range[2].as_f64().expect("step");
+                        spin.adjustment().configure(
+                            field["value"].as_f64().expect("export number"),
+                            range[0].as_f64().expect("minimum"),
+                            range[1].as_f64().expect("maximum"),
+                            step,
+                            step,
+                            0.0,
+                        );
+                        spin.set_subtitle(field["subtitle"].as_str().unwrap_or_default());
+                    } else if let Some(toggle) = row.downcast_ref::<adw::SwitchRow>() {
+                        toggle.set_active(field["value"].as_bool().expect("export toggle"));
                     }
                 }
             }
@@ -170,16 +183,7 @@ pub fn open_export_page(
                 row.upcast()
             }
             "number" => {
-                let range = field["range"].as_array().expect("export range");
-                let row = adw::SpinRow::with_range(
-                    range[0].as_f64().expect("minimum"),
-                    range[1].as_f64().expect("maximum"),
-                    range[2].as_f64().expect("step"),
-                );
-                row.set_title(label);
-                row.set_subtitle(subtitle);
-                row.set_digits(0);
-                row.set_value(field["value"].as_f64().expect("export default number"));
+                let row = adw::SpinRow::builder().title(label).digits(0).build();
                 row.connect_value_notify(move |row| update(serde_json::json!(row.value() as u64)));
                 row.upcast()
             }
@@ -187,7 +191,6 @@ pub fn open_export_page(
                 let row = adw::SwitchRow::builder()
                     .title(label)
                     .subtitle(subtitle)
-                    .active(field["value"].as_bool().expect("export toggle"))
                     .build();
                 row.connect_active_notify(move |row| update(serde_json::json!(row.is_active())));
                 row.upcast()
