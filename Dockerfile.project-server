@@ -1,19 +1,10 @@
-FROM alpine:3.24.4 AS base
-
-FROM base AS ffmpeg
-RUN apk add --no-cache build-base linux-headers nasm
-WORKDIR /src/ffmpeg
-COPY external/ffmpeg .
-RUN ./configure --prefix=/opt/ffmpeg --enable-shared --disable-static \
-    --disable-autodetect --disable-network --disable-devices --disable-encoders \
-    --disable-muxers --disable-filters --disable-programs --disable-doc --disable-debug \
-    && make -j"$(nproc)" install
+FROM alpine:edge AS base
 
 FROM base AS builder
 WORKDIR /src
 
 RUN apk add --no-cache alsa-lib-dev build-base ca-certificates clang-dev cmake curl \
-    linux-headers nasm pipewire-dev pkgconf python3
+    ffmpeg-dev linux-headers nasm pipewire-dev pkgconf python3
 
 ENV PATH="/root/.cargo/bin:${PATH}"
 COPY rust-toolchain.toml ./
@@ -25,24 +16,28 @@ RUN curl -fsSL https://sh.rustup.rs -o /tmp/rustup.sh \
 COPY Cargo.toml Cargo.lock Makefile ./
 COPY crates crates
 COPY vendor vendor
-COPY --from=ffmpeg /opt/ffmpeg /opt/ffmpeg
 # Keep workspace dependency versions while limiting Cargo to the server.
-RUN <<'SH'
+RUN --mount=type=cache,target=/root/.cargo/registry --mount=type=cache,target=/src/target,sharing=locked <<'SH'
 set -eu
 cp Cargo.lock /tmp/shrimply-workspace.lock
 python3 - <<'PY'
 from pathlib import Path
+import json
+import tomllib
 
 manifest = Path("Cargo.toml")
-package_settings = manifest.read_text().split("[workspace.package]", 1)[1]
+source = manifest.read_text()
+package_settings = source.split("[workspace.package]", 1)[1]
+excluded = json.dumps(tomllib.loads(source)["workspace"]["exclude"])
 manifest.write_text(
     '[workspace]\n'
     'resolver = "3"\n'
-    'members = ["crates/integrations/project-server"]\n\n'
+    'members = ["crates/integrations/project-server"]\n'
+    f'exclude = {excluded}\n\n'
     '[workspace.package]' + package_settings
 )
 PY
-export SHRIMPLY_FFMPEG_PREFIX=/opt/ffmpeg RUSTFLAGS="-C target-feature=-crt-static"
+export SHRIMPLY_FFMPEG_PREFIX=/usr RUSTFLAGS="-C target-feature=-crt-static"
 make project-server-release PROJECT_SERVER_LOCK=
 make project-server-smoke ARGS="--release --no-run --message-format=json" > /tmp/smoke-build.jsonl
 python3 - <<'PY'
@@ -75,15 +70,12 @@ install -s target/release/shrimply-project-server /usr/local/bin/shrimply-projec
 SH
 
 FROM base AS runtime
-RUN apk add --no-cache alsa-lib libgcc libstdc++ pipewire-libs \
+RUN apk add --no-cache alsa-lib ffmpeg-libs libgcc libstdc++ pipewire-libs \
     && install -d -o 10001 -g 10001 /data
-COPY --from=ffmpeg /opt/ffmpeg/lib/*.so* /opt/ffmpeg/lib/
-COPY --from=ffmpeg /src/ffmpeg/COPYING.LGPLv2.1 /src/ffmpeg/LICENSE.md /usr/share/licenses/ffmpeg/
 COPY --from=builder /usr/local/bin/shrimply-project-server /usr/local/bin/shrimply-project-server
 USER 10001:10001
 WORKDIR /data
 EXPOSE 27486
-ENV LD_LIBRARY_PATH=/opt/ffmpeg/lib
 RUN --mount=type=bind,from=builder,source=/tmp/grpc_smoke,target=/tmp/grpc_smoke <<'SH'
 set -eu
 export SHRIMPLY_PROJECT_SERVER_NAME=project-server-smoke

@@ -7,7 +7,6 @@ on:
       - ".github/workflows/project-server.yml"
       - ".dockerignore"
       - "crates/**"
-      - "external/ffmpeg"
       - "vendor/**"
       - "Cargo.lock"
       - "Cargo.toml"
@@ -39,9 +38,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-
-      - name: Check out the pinned FFmpeg source
-        run: git submodule update --init --depth=1 external/ffmpeg
 
       - uses: docker/setup-buildx-action@v4
 
