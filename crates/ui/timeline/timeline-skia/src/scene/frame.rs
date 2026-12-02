@@ -182,7 +182,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
             height,
         );
     }
-    let waveform_chunks_per_second = waveform::chunks_per_second(project.borrow().fps);
+    let waveform_chunks_per_second = waveform::chunks_per_second(project.fps);
     let active_audio_recording_key = frame.active_audio_recording_key;
     let active_video_recording_key = frame.active_video_recording_key;
     let live_recording = frame.live_recording;

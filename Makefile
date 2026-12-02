@@ -343,9 +343,9 @@ ebi-check:
 
 ifeq ($(HOST_OS),Linux)
 ifeq ($(SHRIMPLY_FFMPEG_PREFIX),)
-project-server project-server-release project-server-check: linux-ffmpeg
+project-server project-server-release project-server-check project-server-smoke: linux-ffmpeg
 endif
-PROJECT_SERVER_ENV = $(BUILD_ENV)
+PROJECT_SERVER_ENV = $(HOST_MEDIA_ENV) RUSTFLAGS="$(FFMPEG_LINK_FLAG) -C link-arg=-Wl,-rpath,$(FFMPEG_PREFIX)/lib $(RUSTFLAGS)"
 else
 PROJECT_SERVER_ENV = $(HOST_MEDIA_ENV)
 endif
@@ -359,6 +359,9 @@ project-server-release:
 
 project-server-check:
 	$(PROJECT_SERVER_ENV) $(CARGO) clippy --locked -p shrimply-project-server --all-targets -- -D warnings
+
+project-server-smoke:
+	$(PROJECT_SERVER_ENV) $(CARGO) test $(PROJECT_SERVER_LOCK) -p shrimply-project-server --test grpc_smoke $(ARGS)
 
 compute-server-check:
 	uv run --directory compute-server --locked pyrefly check
@@ -518,4 +521,4 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 .PHONY: windows-native-deps windows-build windows-dev windows-check windows-package
 .PHONY: android-deps android-native android-build android-check android-install android-device-check android-benchmark android-dependency-check
 .PHONY: check lint test fmt fmt-check docs docs-check dev-compute-server compute-server-check manim manim-python-check
-.PHONY: gtk-components-showcase qt-components-showcase ebi-check project-server project-server-release project-server-check
+.PHONY: gtk-components-showcase qt-components-showcase ebi-check project-server project-server-release project-server-check project-server-smoke

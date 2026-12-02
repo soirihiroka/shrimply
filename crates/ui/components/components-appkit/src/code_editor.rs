@@ -12,7 +12,7 @@ use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSObjectProtocol,
     NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString,
 };
-use shrimply_components_skia::code_editor::{Command, Editor};
+use shrimply_code_editor_ffi::{Command, Editor};
 use shrimply_surface_metal_skia::Renderer;
 use std::{cell::RefCell, ops::Range};
 
@@ -170,7 +170,7 @@ define_class!(
 
         #[unsafe(method(unmarkText))]
         #[allow(non_snake_case)]
-        fn unmarkText(&self) { self.update(Editor::commit_composition); }
+        fn unmarkText(&self) { self.update(|editor| editor.commit_composition()); }
 
         #[unsafe(method(hasMarkedText))]
         #[allow(non_snake_case)]

@@ -432,8 +432,7 @@ impl Scene {
         self.update_media();
         self.track_controls_animating = false;
         let before_seek = frame.before_seek.take();
-        let chunks =
-            waveform::chunks_per_second(self.project.borrow().fps);
+        let chunks = waveform::chunks_per_second(self.project.borrow().fps);
         let live_recording = self
             .active_audio_recording
             .as_ref()
@@ -500,15 +499,16 @@ impl Scene {
         changed |= self.poll_caption_speech();
         changed |= self.poll_transcription();
         changed |= self.performance.updated();
-        if self
-            .media_refresh
-            .waveforms
-            .get()
-            .is_some_and(|requested| requested.elapsed() >= WAVEFORM_RELOAD_DELAY)
-        {
-            self.media_refresh.waveforms.set(None);
-            self.reload_waveforms();
-            changed = true;
+        if let Some(requested) = self.media_refresh.waveforms.get() {
+            if std::mem::take(&mut self.waveform_loading) {
+                self.waveform_cancel.cancel();
+                self.waveform_updates = mpsc::channel().1;
+            }
+            if requested.elapsed() >= WAVEFORM_RELOAD_DELAY {
+                self.media_refresh.waveforms.set(None);
+                self.reload_waveforms();
+                changed = true;
+            }
         }
         if self.media_refresh.beats.replace(false) {
             self.reload_beats();

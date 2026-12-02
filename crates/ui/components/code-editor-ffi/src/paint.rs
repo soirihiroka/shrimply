@@ -18,10 +18,6 @@ fn paint(color: shrimply_math_color::Color) -> Paint {
     Paint::new(skia_safe::Color4f::from(color), None)
 }
 
-pub(super) struct Layout {
-    pub paragraph: Paragraph,
-}
-
 thread_local! {
     static FONTS: FontCollection = {
         let mut fonts = FontCollection::new();
@@ -46,36 +42,34 @@ fn paragraph_style(color: Color) -> ParagraphStyle {
     paragraph
 }
 
-impl Layout {
-    fn new(source: &str, highlights: &[Highlight], width: f32, palette: Theme) -> Self {
-        let style = paragraph_style(palette.view_fg.into());
-        let mut builder = FONTS.with(|fonts| ParagraphBuilder::new(&style, fonts.clone()));
-        let mut offset = 0;
-        for span in highlights {
-            let color = match span.kind.as_ref() {
-                "keyword" => palette.accent_purple_standalone,
-                "function" | "tag" => palette.accent_blue_standalone,
-                "variable" | "property" => palette.accent_teal_standalone,
-                "type" => palette.accent_pink_standalone,
-                "number" => palette.accent_orange_standalone,
-                "string" => palette.accent_green_standalone,
-                "comment" => palette.accent_slate_standalone,
-                _ => continue,
-            };
-            builder.add_text(&source[offset..span.start]);
-            let mut syntax = style.text_style().clone();
-            syntax.set_color(skia_safe::Color::from(color));
-            builder.push_style(&syntax);
-            builder.add_text(&source[span.start..span.end]);
-            builder.pop();
-            offset = span.end;
-        }
-        builder.add_text(&source[offset..]);
-        builder.add_text("\u{200b}");
-        let mut paragraph = builder.build();
-        paragraph.layout(width.max(1.0));
-        Self { paragraph }
+fn code_paragraph(source: &str, highlights: &[Highlight], width: f32, palette: Theme) -> Paragraph {
+    let style = paragraph_style(palette.view_fg.into());
+    let mut builder = FONTS.with(|fonts| ParagraphBuilder::new(&style, fonts.clone()));
+    let mut offset = 0;
+    for span in highlights {
+        let color = match span.kind.as_ref() {
+            "keyword" => palette.accent_purple_standalone,
+            "function" | "tag" => palette.accent_blue_standalone,
+            "variable" | "property" => palette.accent_teal_standalone,
+            "type" => palette.accent_pink_standalone,
+            "number" => palette.accent_orange_standalone,
+            "string" => palette.accent_green_standalone,
+            "comment" => palette.accent_slate_standalone,
+            _ => continue,
+        };
+        builder.add_text(&source[offset..span.start]);
+        let mut syntax = style.text_style().clone();
+        syntax.set_color(skia_safe::Color::from(color));
+        builder.push_style(&syntax);
+        builder.add_text(&source[span.start..span.end]);
+        builder.pop();
+        offset = span.end;
     }
+    builder.add_text(&source[offset..]);
+    builder.add_text("\u{200b}");
+    let mut paragraph = builder.build();
+    paragraph.layout(width.max(1.0));
+    paragraph
 }
 
 impl Editor {
@@ -118,23 +112,19 @@ impl Editor {
         let composition = self.composition_utf16();
         let scroll = self.scroll;
         let layout = self.layout();
-        for item in layout.paragraph.get_rects_for_range(
-            selection,
-            RectHeightStyle::Max,
-            RectWidthStyle::Tight,
-        ) {
+        for item in
+            layout.get_rects_for_range(selection, RectHeightStyle::Max, RectWidthStyle::Tight)
+        {
             canvas.draw_rect(
                 item.rect.with_offset((INSET, INSET - scroll)),
                 &paint(theme.accent_bg.alpha_multiply(0.32)),
             );
         }
-        layout.paragraph.paint(canvas, (INSET, INSET - scroll));
+        layout.paint(canvas, (INSET, INSET - scroll));
         if let Some(range) = composition {
-            for item in layout.paragraph.get_rects_for_range(
-                range,
-                RectHeightStyle::Tight,
-                RectWidthStyle::Tight,
-            ) {
+            for item in
+                layout.get_rects_for_range(range, RectHeightStyle::Tight, RectWidthStyle::Tight)
+            {
                 let rect = item.rect.with_offset((INSET, INSET - scroll));
                 canvas.draw_line(
                     (rect.left, rect.bottom),
@@ -154,8 +144,6 @@ impl Editor {
                 let mut stroke = paint(theme.sidebar_border);
                 stroke.set_style(skia_safe::paint::Style::Stroke);
                 canvas.draw_rrect(shape, &stroke);
-                let font =
-                    crate::skia_font::font_with_families(&["monospace".into()], 400.0, FONT_SIZE);
                 canvas.save();
                 canvas.clip_rrect(shape, None, true);
                 for (row, name) in candidates[first..first + count].iter().enumerate() {
@@ -169,11 +157,18 @@ impl Editor {
                     } else {
                         theme.popover_fg
                     };
-                    canvas.draw_str(
-                        name,
-                        (popup.left + INSET, top + 16.0),
-                        &font,
-                        &paint(foreground),
+                    let style = paragraph_style(foreground.into());
+                    let mut builder =
+                        FONTS.with(|fonts| ParagraphBuilder::new(&style, fonts.clone()));
+                    builder.add_text(name);
+                    let mut label = builder.build();
+                    label.layout(f32::INFINITY);
+                    label.paint(
+                        canvas,
+                        (
+                            popup.left + INSET,
+                            top + (SUGGESTION_HEIGHT - label.height()) / 2.0,
+                        ),
                     );
                 }
                 canvas.restore();
@@ -187,7 +182,6 @@ impl Editor {
         let scroll = self.scroll;
         let layout = self.layout();
         let box_rect = layout
-            .paragraph
             .get_rects_for_range(
                 index..index + len,
                 RectHeightStyle::Max,
@@ -207,20 +201,17 @@ impl Editor {
 
     pub fn offset_at_utf16(&mut self, x: f32, y: f32) -> usize {
         let point = Point::new((x - INSET).max(0.0), (y + self.scroll - INSET).max(0.0));
-        let result = self
-            .layout()
-            .paragraph
-            .get_glyph_position_at_coordinate(point);
+        let result = self.layout().get_glyph_position_at_coordinate(point);
         self.buffer
             .clamp_utf16(usize::try_from(result.position).unwrap_or_default())
     }
 
-    pub(super) fn layout(&mut self) -> &Layout {
+    pub(super) fn layout(&mut self) -> &Paragraph {
         let revision = self.buffer.revision();
         if self.layout.is_none() || self.layout_revision != revision {
             let palette = self.palette();
             let (source, highlights) = self.buffer.highlighted_source();
-            self.layout = Some(Layout::new(
+            self.layout = Some(code_paragraph(
                 source,
                 highlights,
                 self.width - INSET * 2.0,

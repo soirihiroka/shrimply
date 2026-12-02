@@ -567,10 +567,18 @@ pub struct OfflineAudioRenderer {
 
 impl OfflineAudioRenderer {
     pub fn new(item: &AudioItem, sample_rate: u32) -> Result<Self, String> {
+        Self::new_with_interrupt(item, sample_rate, || false)
+    }
+
+    pub(crate) fn new_with_interrupt(
+        item: &AudioItem,
+        sample_rate: u32,
+        cancelled: impl FnMut() -> bool + Send + 'static,
+    ) -> Result<Self, String> {
         let cached_item = super::modifier_cache::effective_item(item)?;
         let render_item = cached_item.as_ref().unwrap_or(item);
         Ok(Self {
-            session: AudioRenderSession::new(render_item, sample_rate)?,
+            session: AudioRenderSession::new_with_interrupt(render_item, sample_rate, cancelled)?,
             sample_rate,
             cached_item,
         })
@@ -639,6 +647,14 @@ fn generator_hash(generator: &AudioGenerator) -> u64 {
 
 impl AudioRenderSession {
     fn new(item: &AudioItem, sample_rate: u32) -> Result<Self, String> {
+        Self::new_with_interrupt(item, sample_rate, || false)
+    }
+
+    fn new_with_interrupt(
+        item: &AudioItem,
+        sample_rate: u32,
+        cancelled: impl FnMut() -> bool + Send + 'static,
+    ) -> Result<Self, String> {
         let kind = match &item.source {
             AudioSource::Generator(generator) => AudioRenderSessionKind::Generator(
                 GeneratedAudioSession::new(item, generator, sample_rate)?,
@@ -647,6 +663,7 @@ impl AudioRenderSession {
                 AudioRenderSessionKind::Decoder(Box::new(AudioDecoderSession::new(
                     item,
                     sample_rate,
+                    cancelled,
                 )?))
             }
             AudioSource::FoldedSequence(_) => {
@@ -824,15 +841,18 @@ impl GeneratedAudioSession {
 }
 
 impl AudioDecoderSession {
-    fn new(item: &AudioItem, sample_rate: u32) -> Result<Self, String> {
+    fn new(
+        item: &AudioItem,
+        sample_rate: u32,
+        cancelled: impl FnMut() -> bool + Send + 'static,
+    ) -> Result<Self, String> {
         ffmpeg::init().map_err(|error| error.to_string())?;
         let source = item.file.snapshot()?;
         let pneuma_source = super::pneuma::source(item, &source)?;
         let input = match &pneuma_source {
-            Some(path) => {
-                shrimply_media_info::demux::open(path).map_err(|error| error.to_string())?
-            }
-            None => shrimply_media_info::demux::open_asset_with_interrupt(&source, || false)?,
+            Some(path) => shrimply_media_info::demux::open_with_interrupt(path, cancelled)
+                .map_err(|error| error.to_string())?,
+            None => shrimply_media_info::demux::open_asset_with_interrupt(&source, cancelled)?,
         };
         let track_id = if pneuma_source.is_some() {
             0

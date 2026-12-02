@@ -221,7 +221,10 @@ Shared workspaces keep a durable local draft and upload queue. Edits made
 while disconnected sync on reconnect. Independent edits merge, while
 competing changes are preserved in a recovery checkpoint and synchronization
 continues. Imports upload automatically. Remote video and audio are read
-by range and cached as needed. Use Save As to create a local project
+by range and cached as needed. The shared server generates and caches timeline
+waveforms for published audio, then streams peak data to the editor. The local
+editing service handles drafts, offline work and audio effects that use local
+cache or voice conversion. Use Save As to create a local project
 checkpoint with its media. Export Blender, Manim, or Ebi projects to
 media before importing them into a shared project.
 

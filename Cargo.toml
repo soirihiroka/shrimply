@@ -117,6 +117,7 @@ members = [
     "crates/ui/inspector/inspector-gtk",
     "crates/ui/inspector/inspector-qt",
     "crates/ui/components/components-core",
+    "crates/ui/components/code-editor-ffi",
     "crates/ui/components/font-picker-ffi",
     "crates/ui/framegraph/framegraph-skia",
     "crates/ui/framegraph/framegraph-appkit",
@@ -224,6 +225,7 @@ shrimply-audio-engine = { path = "crates/media/audio/audio-engine" }
 shrimply-audio-modifiers = { path = "crates/media/audio/audio-modifiers" }
 shrimply-background = { path = "crates/media/visual/background" }
 shrimply-blender-core = { path = "crates/media/visual/blender/blender-core" }
+shrimply-code-editor-ffi = { path = "crates/ui/components/code-editor-ffi" }
 shrimply-components-appkit = { path = "crates/ui/components/components-appkit" }
 shrimply-components-core = { path = "crates/ui/components/components-core" }
 shrimply-components-demo-core = { path = "crates/ui/components/components-demo-core" }

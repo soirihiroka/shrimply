@@ -96,6 +96,8 @@ texture bakes, then `draw_async(milliseconds)` to present a frame. Embedders
 can use synchronous `load` and `draw` for prepared resources, and can call
 `Player.create(canvas, false)` to skip default font downloads when supplying
 their own font files.
+The optional third argument selects the viewport frame rate. The playground
+estimates it from browser repaint timing, with 60 FPS as the fallback.
 
 Desktop and browser share Turso queries and DataFrame operations, Tree-sitter
 syntax trees, and CodeView wrapping, scrolling, and transitions. CodeView uses

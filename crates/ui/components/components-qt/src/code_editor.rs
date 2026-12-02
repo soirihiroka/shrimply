@@ -1,4 +1,4 @@
-use shrimply_components_skia::code_editor::{ColorType, Command, Editor};
+use shrimply_code_editor_ffi::{ColorType, Command, Editor};
 
 #[cxx::bridge(namespace = "shrimply")]
 mod ffi {

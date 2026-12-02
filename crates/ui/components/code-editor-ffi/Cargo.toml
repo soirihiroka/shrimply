@@ -1,0 +1,11 @@
+[package]
+name = "shrimply-code-editor-ffi"
+version.workspace = true
+edition = "2024"
+
+[dependencies]
+ebi-core.workspace = true
+ebi-editor.workspace = true
+shrimply-cross-ui-theme.workspace = true
+shrimply-math-color = { workspace = true, features = ["skia"] }
+skia-safe = { workspace = true, features = ["textlayout"] }

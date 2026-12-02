@@ -15,7 +15,7 @@ use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use http_body_util::Full;
 use ring::hmac;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use shrimply_audio_engine::waveform;
 use shrimply_project_document::project::{Project, ProjectEncoding};
@@ -348,44 +348,44 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
 
     type WaveformsStream = Outgoing<waveform::Update>;
 
-    async fn waveforms(&self, request: Request<rpc::WaveformRequest>) -> Reply<Self::WaveformsStream> {
+    async fn waveforms(
+        &self,
+        request: Request<rpc::WaveformRequest>,
+    ) -> Reply<Self::WaveformsStream> {
         let request = request.into_inner();
         let id = uuid(&request.project)?;
         let version = self.store(move |store| store.document(id)).await?;
         let blobs = self.0.blobs.clone();
-        let project = blocking(move || {
-            let mut project = waveform_project(&version.project)?;
-            if request.inputs.is_some_and(|inputs| inputs != waveform::input_signature(&project)) {
-                return Ok(None);
-            }
-            if !waveform::supports_shared_generation(&project) {
-                return Ok(None);
-            }
-            for item in project.audio_tracks.iter_mut()
-                .chain(project.folded_sequences.iter_mut().flat_map(|sequence| &mut sequence.audio_tracks))
-                .flat_map(|track| &mut track.items)
+        let inputs = blocking(move || {
+            let mut inputs = waveform::Inputs::new(&waveform_project(&version.project)?);
+            if request
+                .inputs
+                .is_some_and(|expected| expected != inputs.signature())
             {
-                use shrimply_project_document::project::AudioSource;
-                if !matches!(item.source, AudioSource::Media | AudioSource::Tts(_))
-                    || item.file.as_os_str().is_empty()
-                {
-                    continue;
-                }
+                return Ok(None);
+            }
+            if !inputs.supports_shared_generation() {
+                return Ok(None);
+            }
+            for item in inputs
+                .items
+                .iter_mut()
+                .filter(|item| item.uses_file_asset())
+            {
                 let digest = blob_digest(item.file.path()).ok_or_else(|| {
                     Failure::BadRequest("invalid shared waveform media reference".into())
                 })?;
                 let path = blobs.blob(id, digest)?;
                 let length = blobs.length(id, digest)?;
-                item.file.bind_reader(length, move || {
-                    Ok(Box::new(std::fs::File::open(&path)?))
-                });
+                item.file
+                    .bind_reader(length, move || Ok(Box::new(std::fs::File::open(&path)?)));
             }
-            Ok(Some(project))
+            Ok(Some(inputs))
         })
         .await?
         .ok_or_else(|| Status::failed_precondition("shared waveform inputs are unavailable"))?;
         Ok(Response::new(Box::pin(waveform::stream(
-            project,
+            inputs,
             self.0.waveform_cache.clone(),
         ))))
     }
@@ -729,14 +729,19 @@ fn uuid(value: &str) -> Result<Uuid, Status> {
 }
 
 fn waveform_project(value: &Value) -> Result<Project, Failure> {
-    let bad_request = |error: String| Failure::BadRequest(error);
     let project: Project = if let Some(legacy) = value.get(LEGACY_CHECKPOINT_FIELD) {
         let bytes = STANDARD
-            .decode(legacy.as_str().ok_or_else(|| bad_request("invalid legacy checkpoint".into()))?)
-            .map_err(|error| bad_request(error.to_string()))?;
-        ProjectEncoding::Shrimp.decode(&bytes).map_err(bad_request)?
+            .decode(
+                legacy
+                    .as_str()
+                    .ok_or_else(|| Failure::BadRequest("invalid legacy checkpoint".into()))?,
+            )
+            .map_err(|error| Failure::BadRequest(error.to_string()))?;
+        ProjectEncoding::Shrimp
+            .decode(&bytes)
+            .map_err(Failure::BadRequest)?
     } else {
-        Project::deserialize(value).map_err(|error| bad_request(error.to_string()))?
+        Project::deserialize(value).map_err(|error| Failure::BadRequest(error.to_string()))?
     };
     Ok(project.upgrade_recorded_controls())
 }

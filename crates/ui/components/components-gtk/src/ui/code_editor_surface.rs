@@ -1,9 +1,7 @@
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use shrimply_components_skia::{
-    canvas::UVec2,
-    code_editor::{Command, Editor},
-};
+use shrimply_code_editor_ffi::{Command, Editor};
+use shrimply_components_skia::canvas::UVec2;
 use shrimply_surface_gl_skia::TimelineRenderer;
 use std::{
     cell::{Cell, RefCell},

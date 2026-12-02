@@ -86,7 +86,15 @@ const local = join(pkg, "local-runtime.entry.js");
 const gzip = Buffer.from(await Bun.file(join(pkg, "ebi_web_bg.wasm.gz")).bytes()).toString("base64");
 await Bun.write(local, `import init, { CodeEditor, Player } from "./ebi_web.js";
 window.ebiLocal = { default: init, CodeEditor, Player, gzip: ${JSON.stringify(gzip)} };`);
-const localBuild = await Bun.build({ entrypoints: [local], outdir: pkg, naming: "ebi_web_local.js", target: "browser", format: "iife", minify: true });
+const localBuild = await Bun.build({
+  entrypoints: [local],
+  outdir: pkg,
+  naming: "ebi_web_local.js",
+  target: "browser",
+  format: "iife",
+  minify: true,
+  define: { "import.meta.url": "document.currentScript.src" },
+});
 if (!localBuild.success) throw new AggregateError(localBuild.logs, "Could not bundle Ebi for local docs");
 
 const api = await import(pathToFileURL(join(output, "pkg", "ebi_web.js")).href) as {

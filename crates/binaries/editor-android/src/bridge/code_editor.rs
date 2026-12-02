@@ -5,7 +5,7 @@ use jni::{
     sys::{jboolean, jfloat, jint, jlong},
 };
 use serde_json::json;
-use shrimply_components_skia::code_editor::{ColorType, Command, Editor};
+use shrimply_code_editor_ffi::{ColorType, Command, Editor};
 use std::cell::RefCell;
 use std::collections::HashMap;
 

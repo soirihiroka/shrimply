@@ -1,10 +1,12 @@
 //! Run against the disposable project-server container in hosted CI.
-use std::{env, time::Duration};
+use std::{env, path::PathBuf, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
+use shrimply_audio_engine::waveform;
+use shrimply_project_document::project::{AudioItem, AudioTrack, Project, Time};
 use shrimply_project_protocol::{
     LiveRecordingClip, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
     MeshHostDevices, ProjectVersion, ServerVersion, SyncResponse, UPLOAD_CHUNK_BYTES,
@@ -493,6 +495,42 @@ async fn exercise() {
     assert_eq!(decode::<Value>(&latest.document).unwrap(), merged);
 
     live(&mut alice, &a, &mut bob, &b, &project).await;
+    let wav = wav_fixture();
+    let audio = rpc::BlobId {
+        project: project.clone(),
+        digest: fingerprint::digest(&wav),
+    };
+    let upload = stream::iter([upload_header(audio.clone(), 0, wav.len())])
+        .chain(stream::iter(chunks(&wav)));
+    assert!(
+        alice
+            .upload_blob(authorized(&a, upload))
+            .await
+            .unwrap()
+            .into_inner()
+            .complete
+    );
+    let item = AudioItem::builder(Time::ZERO, Time::from_seconds(1))
+        .source_duration(Time::from_seconds(1))
+        .file(PathBuf::from(format!("blobs/{}.wav", audio.digest)))
+        .build();
+    let item_id = item.id.to_string();
+    let document = Project {
+        audio_tracks: vec![AudioTrack {
+            items: vec![item],
+            ..Default::default()
+        }],
+        ..Project::default()
+    };
+    let publication = publish(
+        Uuid::new_v4().to_string(),
+        2,
+        serde_json::to_value(&document).unwrap(),
+        vec![audio.digest],
+    );
+    alice.publish(authorized(&a, publication)).await.unwrap();
+    verify_waveforms(&mut bob, &b, &project, &document, &item_id).await;
+
     alice
         .delete(authorized(&a, project_id.clone()))
         .await
@@ -504,6 +542,80 @@ async fn exercise() {
             .code(),
         Code::NotFound
     );
+}
+
+fn wav_fixture() -> Vec<u8> {
+    const RATE: u32 = 8_000;
+    let data_len = 2 * RATE;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + data_len).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend(1_u16.to_le_bytes()); // PCM
+    wav.extend(1_u16.to_le_bytes()); // Mono
+    wav.extend(RATE.to_le_bytes());
+    wav.extend((RATE * 2).to_le_bytes());
+    wav.extend(2_u16.to_le_bytes());
+    wav.extend(16_u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(data_len.to_le_bytes());
+    wav.extend((0..RATE).flat_map(|frame| {
+        let sample: i16 = if frame % 16 < 8 { 12_000 } else { -12_000 };
+        sample.to_le_bytes()
+    }));
+    wav
+}
+
+async fn verify_waveforms(
+    client: &mut Client,
+    token: &str,
+    project: &str,
+    document: &Project,
+    item_id: &str,
+) {
+    use shrimply_rpc::waveform::update::Event;
+
+    let mut request = rpc::WaveformRequest {
+        project: project.into(),
+        inputs: Some("stale".into()),
+    };
+    assert_eq!(
+        client.waveforms(request.clone()).await.unwrap_err().code(),
+        Code::Unauthenticated,
+    );
+    assert_eq!(
+        client
+            .waveforms(authorized(token, request.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition,
+    );
+    request.inputs = Some(waveform::input_signature(document));
+    for _ in 0..2 {
+        let mut updates = client
+            .waveforms(authorized(token, request.clone()))
+            .await
+            .unwrap()
+            .into_inner();
+        let update = updates.message().await.unwrap().unwrap();
+        assert_eq!(update.item, item_id);
+        let count = waveform::chunks_per_second(document.fps);
+        assert_eq!(update.event, Some(Event::Prepare(count)));
+        let mut peaks = Vec::new();
+        loop {
+            let update = updates.message().await.unwrap().unwrap();
+            assert_eq!(update.item, item_id);
+            match update.event {
+                Some(Event::Bins(bins)) => peaks.extend(bins.peaks),
+                Some(Event::Finish(true)) => break,
+                other => panic!("unexpected waveform update {other:?}"),
+            }
+        }
+        assert_eq!(peaks.len(), count as usize);
+        assert!(peaks.iter().all(|&peak| peak > 0));
+        assert!(updates.message().await.unwrap().is_none());
+    }
 }
 
 async fn live(alice: &mut Client, a: &str, bob: &mut Client, b: &str, project: &str) {

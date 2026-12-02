@@ -466,18 +466,20 @@ impl Bridge {
 
     pub fn waveforms(
         &self,
+        inputs: String,
         cancel: &CancellationToken,
         mut on_update: impl FnMut(shrimply_rpc::waveform::Update),
     ) -> Result<(), BridgeError> {
-        const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
+        const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
         let runtime = shrimply_rpc::client_runtime()
             .map_err(|error| BridgeError::Transport(error.to_string()))?;
         runtime.block_on(async {
             let load = async {
                 let mut updates = tokio::time::timeout(
                     OPEN_TIMEOUT,
-                    self.client().waveforms(rpc::Project {
+                    self.client().waveforms(rpc::WaveformRequest {
                         path: self.project_path.clone(),
+                        inputs,
                     }),
                 )
                 .await

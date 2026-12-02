@@ -10,6 +10,7 @@ objc2-app-kit.workspace = true
 objc2-core-graphics.workspace = true
 objc2-foundation.workspace = true
 objc2-quartz-core.workspace = true
+shrimply-code-editor-ffi.workspace = true
 shrimply-components-core = { workspace = true }
 shrimply-i18n.workspace = true
 shrimply-surface-metal-skia.workspace = true

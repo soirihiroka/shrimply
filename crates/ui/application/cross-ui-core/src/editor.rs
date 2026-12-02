@@ -361,6 +361,7 @@ impl EditorSession {
             &self.player_state,
             player_state::ProjectChange {
                 inspector: true,
+                audio_waveforms: true,
                 ..Default::default()
             },
         );

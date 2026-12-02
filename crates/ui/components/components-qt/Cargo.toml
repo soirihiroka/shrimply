@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-code-editor-ffi.workspace = true
 shrimply-surface-gl-skia = { workspace = true }
 cxx.workspace = true
 cxx-qt.workspace = true

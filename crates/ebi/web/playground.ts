@@ -11,7 +11,7 @@ type Preview = {
 type EbiWeb = {
   default(options: { module_or_path: Response }): Promise<unknown>;
   CodeEditor: new (source: string) => EditorModel;
-  Player: { create(canvas: HTMLCanvasElement): Promise<Preview> };
+  Player: { create(canvas: HTMLCanvasElement, loadDefaultFonts?: boolean, frameRate?: number): Promise<Preview> };
 };
 
 const template = document.createElement("template");
@@ -31,6 +31,7 @@ template.innerHTML = `
 `;
 
 const modulePath = "main.ebi";
+const defaultFrameRate = 60;
 const encoder = new TextEncoder();
 const base = new URL((document.currentScript as HTMLScriptElement).src);
 
@@ -77,13 +78,50 @@ function describe(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+async function displayFrameRate(signal: AbortSignal) {
+  if (document.hidden || signal.aborted) return defaultFrameRate;
+  return new Promise<number>((resolve) => {
+    const sampleCount = 7;
+    const intervals: number[] = [];
+    let previous: number | undefined;
+    let frame = requestAnimationFrame(sample);
+    const timeout = setTimeout(useFallback, 400);
+    signal.addEventListener("abort", useFallback, { once: true });
+
+    function useFallback() {
+      finish(defaultFrameRate);
+    }
+
+    function finish(rate: number) {
+      cancelAnimationFrame(frame);
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", useFallback);
+      resolve(rate);
+    }
+
+    function sample(now: number) {
+      if (previous !== undefined) intervals.push(now - previous);
+      previous = now;
+      if (intervals.length < sampleCount) {
+        frame = requestAnimationFrame(sample);
+        return;
+      }
+      intervals.sort((a, b) => a - b);
+      const interval = intervals[Math.floor(sampleCount / 2)];
+      const rate = Math.round(1000 / interval);
+      const stable = intervals.slice(1, -1).every((sample) => Math.abs(sample - interval) <= interval * 0.2);
+      finish(stable && rate >= 24 && rate <= 1000 ? rate : defaultFrameRate);
+    }
+  });
+}
+
 async function mount({ root, original, draft, signal, save, ready }: {
   root: HTMLElement;
   original: string;
   draft: string;
   signal: AbortSignal;
   save(source: string): void;
-  ready?(): void;
+  ready?(editor: HTMLCanvasElement): void;
 }) {
   root.append(template.content.cloneNode(true));
   const editor = root.querySelector<HTMLCanvasElement>(".ebi-editor canvas")!;
@@ -106,9 +144,9 @@ async function mount({ root, original, draft, signal, save, ready }: {
 
   const model = new ebi.CodeEditor(draft);
   const redraw = connectEditor(editor, menu, model, signal);
-  ready?.();
-  if (root.closest("details")) editor.focus({ preventScroll: true });
+  ready?.(editor);
   let player: Preview | undefined;
+  let frameRate = defaultFrameRate;
   let frame = 0;
   let generation = 0;
   let playing: Promise<void> | undefined;
@@ -130,7 +168,11 @@ async function mount({ root, original, draft, signal, save, ready }: {
     try {
       if (drawing) await drawing.catch(() => {});
       if (signal.aborted) return;
-      player ??= await ebi.Player.create(canvas);
+      if (!player) {
+        frameRate = await displayFrameRate(signal);
+        if (signal.aborted) return;
+        player = await ebi.Player.create(canvas, undefined, frameRate);
+      }
       const preview = player;
       if (signal.aborted) return;
       preview.set_source(modulePath, encoder.encode(input));
@@ -138,9 +180,11 @@ async function mount({ root, original, draft, signal, save, ready }: {
       const indefinite = preview.indefinite;
       if (signal.aborted) return;
       let startTime: number | undefined;
+      // Sample frame centers so repaint timestamp jitter doesn't bounce across frame boundaries.
+      const halfFrame = 500 / frameRate;
       async function draw(now: number) {
         startTime ??= now;
-        const elapsed = now - startTime;
+        const elapsed = now - startTime + halfFrame;
         try {
           drawing = preview.draw_async(indefinite ? elapsed : duration ? elapsed % duration : 0);
           await drawing;
@@ -213,7 +257,10 @@ for (const code of document.querySelectorAll<HTMLElement>("pre > code[data-ebi-d
         draft,
         signal: session.signal,
         save(value) { draft = value; },
-        ready() { pre.hidden = true; },
+        ready(editor) {
+          pre.hidden = true;
+          if (document.activeElement === summary) editor.focus({ preventScroll: true });
+        },
       });
     } else if (!details.open && session) {
       pre.hidden = false;

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-code-editor-ffi.workspace = true
 hashbrown.workspace = true
 adw.workspace = true
 glam.workspace = true

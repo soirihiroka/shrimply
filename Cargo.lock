@@ -7099,6 +7099,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "shrimply-code-editor-ffi"
+version = "0.2.0"
+dependencies = [
+ "ebi-core",
+ "ebi-editor",
+ "shrimply-cross-ui-theme",
+ "shrimply-math-color",
+ "skia-safe",
+]
+
+[[package]]
 name = "shrimply-components-appkit"
 version = "0.1.0"
 dependencies = [
@@ -7108,6 +7119,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-quartz-core",
+ "shrimply-code-editor-ffi",
  "shrimply-components-core",
  "shrimply-components-skia",
  "shrimply-cross-ui-theme",
@@ -7177,6 +7189,7 @@ version = "0.1.0"
 dependencies = [
  "gtk4",
  "libadwaita",
+ "shrimply-code-editor-ffi",
  "shrimply-components-core",
  "shrimply-components-demo-core",
  "shrimply-components-gtk",
@@ -7215,6 +7228,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "libadwaita",
  "num-traits",
+ "shrimply-code-editor-ffi",
  "shrimply-components-core",
  "shrimply-components-skia",
  "shrimply-cross-ui-core",
@@ -7247,6 +7261,7 @@ dependencies = [
  "cxx-qt-build",
  "cxx-qt-lib",
  "shrimply-application-qt",
+ "shrimply-code-editor-ffi",
  "shrimply-components-core",
  "shrimply-components-skia",
  "shrimply-cross-ui-core",
@@ -7269,8 +7284,6 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "cached",
- "ebi-core",
- "ebi-editor",
  "hashbrown 0.17.1",
  "shrimply-components-core",
  "shrimply-cross-ui-theme",
@@ -7496,6 +7509,7 @@ dependencies = [
  "shrimply-asset",
  "shrimply-audio-engine",
  "shrimply-caption-export-core",
+ "shrimply-code-editor-ffi",
  "shrimply-components-core",
  "shrimply-components-skia",
  "shrimply-cross-ui-theme",
@@ -8026,6 +8040,7 @@ dependencies = [
  "libadwaita",
  "pango",
  "serde_json",
+ "shrimply-code-editor-ffi",
  "shrimply-components-core",
  "shrimply-components-gtk",
  "shrimply-components-skia",

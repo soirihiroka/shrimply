@@ -4,7 +4,6 @@ use crate::timeline_operation::SequenceTimeline;
 use project::FontFamily;
 use selection_state::SharedSelectionState;
 use shrimply_player_core::{self as player_state, ProjectChange, SharedPlayerState};
-use tokio_util::sync::CancellationToken;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -14,6 +13,7 @@ use std::{
         mpsc,
     },
 };
+use tokio_util::sync::CancellationToken;
 const ANIMATION_FRAME_INTERVAL: std::time::Duration =
     std::time::Duration::from_nanos(1_000_000_000 / 60);
 
@@ -506,24 +506,33 @@ impl Scene {
         self.waveform_cancel.cancel();
         self.waveform_cancel = CancellationToken::new();
         let cancel = self.waveform_cancel.clone();
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::sync_channel(8);
         self.waveform_updates = receiver;
         self.waveform_loading = true;
         self.waveforms.clear();
         let path = project::active_project_path();
+        let inputs = waveform::input_signature(&self.project.borrow());
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             use shrimply_editing_api::bridge::Bridge;
 
-            if let Err(error) = Bridge::connect(&path).and_then(|bridge| {
-                bridge.waveforms(&cancel, |update| {
-                    let _ = sender.send(update);
-                    if let Some(wake) = &wake {
-                        wake();
-                    }
+            let load = || {
+                Bridge::connect(&path).and_then(|bridge| {
+                    bridge.waveforms(inputs.clone(), &cancel, |update| {
+                        let _ = sender.send(update);
+                        if let Some(wake) = &wake {
+                            wake();
+                        }
+                    })
                 })
-            }) {
-                tracing::warn!(%error, "Could not load project waveforms");
+            };
+            if !cancel.is_cancelled() && load().is_err() {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if !cancel.is_cancelled()
+                    && let Err(error) = load()
+                {
+                    tracing::warn!(%error, "Could not load project waveforms");
+                }
             }
             drop(sender);
             if let Some(wake) = &wake {

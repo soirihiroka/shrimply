@@ -51,6 +51,7 @@ ash.workspace = true
 skia-safe = { workspace = true, features = ["vulkan", "ganesh"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
+shrimply-code-editor-ffi.workspace = true
 shrimply-editing-runtime.workspace = true
 shrimply-editor-state.workspace = true
 shrimply-export-core.workspace = true

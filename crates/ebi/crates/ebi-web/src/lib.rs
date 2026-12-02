@@ -1,7 +1,7 @@
 #![cfg(target_arch = "wasm32")]
 
 use ebi_core::code::{Document, Highlight, Language, normalize_highlights};
-use ebi_core::{Animation, Geometry, Viewport, math::to_f64};
+use ebi_core::{Animation, Fraction, Geometry, Viewport, math::to_f64};
 use ebi_lang::editing::parse_source;
 use ebi_render::{GpuRenderer, Options, Renderer, Scene, TextureBake, wgpu};
 use ebi_runtime::SourceRuntime;
@@ -86,10 +86,11 @@ pub struct Player {
 
 #[wasm_bindgen]
 impl Player {
-    /// Pass false to use explicit font assets without contacting Google Fonts.
+    /// Pass false to skip default fonts, or supply a custom frame rate for the viewport.
     pub async fn create(
         canvas: web_sys::HtmlCanvasElement,
         load_default_fonts: Option<bool>,
+        frame_rate: Option<u32>,
     ) -> Result<Player, JsError> {
         if load_default_fonts.unwrap_or(true) {
             fonts::load_defaults().await?;
@@ -101,6 +102,15 @@ impl Player {
         if width == 0 || height == 0 {
             return Err(JsError::new("Ebi canvas dimensions must be positive"));
         }
+        let mut viewport = Viewport {
+            width,
+            height,
+            ..Default::default()
+        };
+        if let Some(rate) = frame_rate {
+            viewport.rate = Fraction::from(rate);
+        }
+        viewport.validate().map_err(|error| JsError::new(&error))?;
         let surface = instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
             .map_err(|error| JsError::new(&format!("Create Ebi WebGPU canvas: {error}")))?;
@@ -145,11 +155,7 @@ impl Player {
             gpu,
             texture_gpu: None,
             sources: fonts::WebSources::default(),
-            engine: SourceRuntime::new(Viewport {
-                width,
-                height,
-                ..Default::default()
-            }),
+            engine: SourceRuntime::new(viewport),
             renderer: Renderer::default(),
             scene: None,
             voxels: None,

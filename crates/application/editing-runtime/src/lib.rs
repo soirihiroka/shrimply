@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use futures_util::{Stream, StreamExt};
+use futures_util::{Stream, StreamExt, stream};
 use serde_json::{Value, json};
-use shrimply_audio_engine::waveform;
 use shrimply_asset::Asset;
+use shrimply_audio_engine::waveform;
 use shrimply_editing_api::preview::revision as content_revision;
 use shrimply_editing_api::protocol::{
     ActiveScopeSnapshot, AnalyzeTransparentFillRequest, AnalyzeTransparentFillResponse,
@@ -38,6 +38,7 @@ use shrimply_project_document::project::{
     SequenceScopeId, TrackRef, VideoItemContent, caption_languages, fraction_denominator,
     fraction_numerator,
 };
+use shrimply_project_service::ProjectClient;
 use shrimply_rpc::editing::{
     self as editing_rpc,
     editing_service_server::{EditingService, EditingServiceServer},
@@ -221,7 +222,8 @@ fn start_session(
         .to_owned();
     let (presence_sender, presence_receiver) = async_channel::bounded::<Work>(WORK_QUEUE_CAPACITY);
     let (sender, receiver) = async_channel::bounded::<Work>(WORK_QUEUE_CAPACITY);
-    let (waveform_sender, waveform_receiver) = async_channel::bounded::<WaveformSnapshot>(1);
+    let (waveform_sender, waveform_receiver) =
+        async_channel::bounded::<oneshot::Sender<waveform::Inputs>>(1);
     let stop = Arc::new(AtomicBool::new(false));
     let shutdown = CancellationToken::new();
     let service = EditingRpc {
@@ -229,6 +231,9 @@ fn start_session(
         sender,
         presence_sender,
         waveform_sender,
+        waveform_source: remote
+            .as_ref()
+            .map(|remote| remote.borrow().waveform_source()),
         waveform_cache: shrimply_path_core::project_cache_directory(),
         shutdown: shutdown.clone(),
     };
@@ -256,11 +261,10 @@ fn start_session(
     let presence_project = project.clone();
     let presence_remote = remote.clone();
     let waveform_project = project.clone();
-    let waveform_source = remote.as_ref().map(|remote| remote.borrow().waveform_source());
     let waveform_task = context.spawn_local(async move {
         while let Ok(request) = waveform_receiver.recv().await {
             if !request.is_closed() {
-                let _ = request.send((waveform_project.borrow().clone(), waveform_source.clone()));
+                let _ = request.send(waveform::Inputs::new(&waveform_project.borrow()));
             }
         }
     });
@@ -445,12 +449,11 @@ struct EditingRpc {
     project_path: Arc<str>,
     sender: async_channel::Sender<Work>,
     presence_sender: async_channel::Sender<Work>,
-    waveform_sender: async_channel::Sender<WaveformSnapshot>,
+    waveform_sender: async_channel::Sender<oneshot::Sender<waveform::Inputs>>,
+    waveform_source: Option<(ProjectClient, Uuid)>,
     waveform_cache: PathBuf,
     shutdown: CancellationToken,
 }
-
-type WaveformSnapshot = oneshot::Sender<(Project, Option<(shrimply_project_service::ProjectClient, Uuid)>)>;
 
 impl EditingRpc {
     fn verify_path(&self, path: &str) -> Result<(), Status> {
@@ -563,33 +566,66 @@ impl EditingService for EditingRpc {
         self.dispatch(request.into_inner(), true).await
     }
 
-    type WaveformsStream = std::pin::Pin<Box<dyn Stream<Item = Result<waveform::Update, Status>> + Send>>;
+    type WaveformsStream =
+        std::pin::Pin<Box<dyn Stream<Item = Result<waveform::Update, Status>> + Send>>;
 
     async fn waveforms(
         &self,
-        request: Request<editing_rpc::Project>,
+        request: Request<editing_rpc::WaveformRequest>,
     ) -> Result<Response<Self::WaveformsStream>, Status> {
-        self.verify_path(&request.into_inner().path)?;
-        let (send, receive) = oneshot::channel();
-        self.waveform_sender.send(send).await
-            .map_err(|_| Status::unavailable("editing service is closing"))?;
-        let (project, remote) = receive.await
-            .map_err(|_| Status::unavailable("editing service is closing"))?;
-        let shutdown = self.shutdown.clone();
-        if let Some((client, id)) = remote
-            && waveform::items(&project).next().is_some()
-            && waveform::supports_shared_generation(&project)
-        {
-            let inputs = waveform::input_signature(&project);
-            if let Ok(Ok(updates)) = tokio::time::timeout(
-                Duration::from_secs(3),
-                client.waveforms(id, inputs),
-            ).await {
-                return Ok(Response::new(Box::pin(updates.take_until(shutdown.cancelled_owned()))));
+        let request = request.into_inner();
+        self.verify_path(&request.path)?;
+        // Attached editors can request peaks while their edit is still being published.
+        let inputs = tokio::time::timeout(Duration::from_secs(25), async {
+            loop {
+                let (send, receive) = oneshot::channel();
+                self.waveform_sender
+                    .send(send)
+                    .await
+                    .map_err(|_| Status::unavailable("editing service is closing"))?;
+                let inputs = receive
+                    .await
+                    .map_err(|_| Status::unavailable("editing service is closing"))?;
+                if inputs.signature() == request.inputs {
+                    break Ok::<_, Status>(inputs);
+                }
+                tokio::time::sleep(CANCELLATION_POLL_INTERVAL).await;
             }
-        }
+        })
+        .await
+        .map_err(|_| Status::aborted("waveform inputs changed before the edit was published"))??;
+        let shared = match &self.waveform_source {
+            Some((client, id))
+                if !inputs.items.is_empty() && inputs.supports_shared_generation() =>
+            {
+                tokio::time::timeout(
+                    Duration::from_secs(3),
+                    client.waveforms(*id, request.inputs),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+            }
+            _ => None,
+        };
+        let cache = self.waveform_cache.clone();
+        let local = stream::once(async move { waveform::stream(inputs, cache) }).flatten();
+        let updates = stream::unfold((shared, Box::pin(local)), |mut state| async {
+            if let Some(shared) = &mut state.0 {
+                match tokio::time::timeout(Duration::from_secs(30), shared.message()).await {
+                    Ok(Ok(Some(update))) => return Some((Ok(update), state)),
+                    Ok(Ok(None)) => return None,
+                    Ok(Err(error)) => {
+                        tracing::debug!(%error, "Shared waveform stream disconnected")
+                    }
+                    Err(_) => tracing::debug!("Shared waveform stream timed out"),
+                }
+                state.0 = None;
+            }
+            state.1.next().await.map(|update| (update, state))
+        });
         Ok(Response::new(Box::pin(
-            waveform::stream(project, self.waveform_cache.clone()).take_until(shutdown.cancelled_owned()),
+            updates.take_until(self.shutdown.clone().cancelled_owned()),
         )))
     }
 }

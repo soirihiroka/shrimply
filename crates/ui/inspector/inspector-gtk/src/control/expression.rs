@@ -2,7 +2,7 @@ use crate::{InspectorContext, player_state};
 use adw::prelude::*;
 use gtk::{glib, pango};
 use shrimply_components_gtk::{tr, ui::code_editor_surface};
-use shrimply_components_skia::code_editor::Editor;
+use shrimply_code_editor_ffi::Editor;
 use shrimply_inspector_core::{
     InspectorControl, InspectorTarget,
     expression_editor::{EDITOR_HEIGHT, completion_words, syntax_diagnostic},

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-code-editor-ffi.workspace = true
 shrimply-trust-core.workspace = true
 shrimply-surface-gl-skia = { workspace = true }
 async-channel.workspace = true
