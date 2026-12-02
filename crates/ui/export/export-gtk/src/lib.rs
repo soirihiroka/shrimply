@@ -1,7 +1,7 @@
 use shrimply_components_gtk::tr;
 use shrimply_components_gtk::ui::I18nMenuExt;
 pub use shrimply_export_core::audio;
-use shrimply_export_core::job::{Event, Job, Outcome};
+use shrimply_export_core::job::{Job, Outcome, Update};
 use shrimply_export_core::output;
 pub use shrimply_export_cuda as video;
 
@@ -288,7 +288,6 @@ fn start_video_export(
     present_export_job(
         parent,
         "Exporting Video",
-        "Preparing",
         job,
         move |outcome| match outcome {
             Outcome::Complete(()) => {
@@ -313,7 +312,6 @@ fn start_video_export(
 pub fn present_export_job(
     parent: &impl IsA<gtk::Widget>,
     title: &str,
-    label: &str,
     job: Result<Job, String>,
     on_outcome: impl Fn(Outcome<()>) + 'static,
 ) {
@@ -338,46 +336,44 @@ pub fn present_export_job(
     toolbar.set_content(Some(&content));
     dialog.set_child(Some(&toolbar));
 
-    let bar = gtk::ProgressBar::new();
-    bar.set_show_text(true);
-    bar.set_text(Some(tr!(label).as_ref()));
-    content.append(&bar);
-    let mut bars = vec![bar];
-    let mut pulse = true;
+    let mut bars: Vec<gtk::ProgressBar> = Vec::new();
+    let mut progress = Vec::new();
     dialog.connect_closed({
         let job = job.clone();
         move |_| job.borrow().cancel()
     });
     dialog.present(Some(parent));
     glib::timeout_add_local(Duration::from_millis(100), move || {
-        let outcome = job.borrow_mut().poll().find_map(|event| match event {
-            Event::Progress(event) => {
-                let rows = shrimply_export_core::video::progress::rows(event);
-                while bars.len() < rows.len() {
-                    let bar = gtk::ProgressBar::new();
-                    bar.set_show_text(true);
-                    content.append(&bar);
-                    bars.push(bar);
+        let update = job.borrow_mut().poll();
+        match update {
+            Some(Update::Finished(outcome)) => {
+                dialog.close();
+                on_outcome(outcome);
+                return glib::ControlFlow::Break;
+            }
+            Some(Update::Progress { rows, .. }) => {
+                for bar in bars.drain(rows.len().min(bars.len())..) {
+                    content.remove(&bar);
                 }
-                pulse = rows.len() == 1 && rows[0].fraction.is_none();
-                for (bar, row) in bars.iter().zip(rows) {
+                bars.resize_with(rows.len(), || {
+                    let bar = gtk::ProgressBar::builder().show_text(true).build();
+                    content.append(&bar);
+                    bar
+                });
+                for (bar, row) in bars.iter().zip(&rows) {
                     bar.set_text(Some(&row.text));
                     if let Some(fraction) = row.fraction {
                         bar.set_fraction(fraction);
                     }
                 }
-                None
+                progress = rows;
             }
-            Event::Finished(outcome) => Some(outcome),
-            Event::Started | Event::Cancelling => None,
-        });
-        if let Some(outcome) = outcome {
-            dialog.close();
-            on_outcome(outcome);
-            return glib::ControlFlow::Break;
+            None => {}
         }
-        if pulse {
-            bars[0].pulse();
+        for (bar, row) in bars.iter().zip(&progress) {
+            if row.fraction.is_none() {
+                bar.pulse();
+            }
         }
         glib::ControlFlow::Continue
     });

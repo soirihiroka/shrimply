@@ -1,6 +1,6 @@
 use core::pin::Pin;
 use cxx_qt::CxxQtType;
-use cxx_qt_lib::{QString, QUrl};
+use cxx_qt_lib::{QList, QMap, QMapPair_QString_QVariant, QString, QUrl, QVariant};
 use serde_json::Value;
 use shrimply_caption_export_core::{
     CaptionFormat, ExportMode, ExportSettings, prepare_export, write_export,
@@ -8,8 +8,8 @@ use shrimply_caption_export_core::{
 use shrimply_cross_ui_core::editor::EditorSession;
 use shrimply_editor_state::preferences::{self, SharedPreferences};
 use shrimply_export_core::{
-    job::{Event, Job, Outcome},
-    video::{progress, settings},
+    job::{Job, Outcome, Update},
+    video::settings,
 };
 use shrimply_export_core::{json, output, project, time_format};
 use shrimply_export_cuda as video;
@@ -59,6 +59,8 @@ pub mod qobject {
         type QString = cxx_qt_lib::QString;
         include!("cxx-qt-lib/qurl.h");
         type QUrl = cxx_qt_lib::QUrl;
+        include!("cxx-qt-lib/qvariant.h");
+        type QVariant = cxx_qt_lib::QVariant;
     }
 
     extern "RustQt" {
@@ -66,7 +68,7 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(bool, busy)]
         #[qproperty(QString, status)]
-        #[qproperty(QString, progress_rows, cxx_name = "progressRows")]
+        #[qproperty(QVariant, progress_rows, cxx_name = "progressRows")]
         #[qproperty(QString, video_form, cxx_name = "videoForm")]
         type ExportBackend = super::ExportBackendRust;
 
@@ -112,7 +114,7 @@ pub mod qobject {
 pub struct ExportBackendRust {
     busy: bool,
     status: QString,
-    progress_rows: QString,
+    progress_rows: QVariant,
     video_form: QString,
     video_values: Value,
     job: Option<Job<Completion>>,
@@ -124,7 +126,7 @@ impl Default for ExportBackendRust {
         Self {
             busy: false,
             status: shrimply_i18n_qt::text("Preparing"),
-            progress_rows: QString::from("[]"),
+            progress_rows: QVariant::default(),
             video_form: QString::default(),
             video_values: Value::Null,
             job: None,
@@ -281,20 +283,38 @@ impl qobject::ExportBackend {
     }
 
     pub fn poll(mut self: Pin<&mut Self>) {
-        let (events, cancelling) = match self.as_mut().rust_mut().get_mut().job.as_mut() {
-            Some(job) => (job.poll(), job.is_cancelling()),
-            None => return,
-        };
-        for event in events {
-            match event {
-                Event::Started => {}
-                Event::Progress(progress) if !cancelling => self.as_mut().show_progress(progress),
-                Event::Progress(_) => {}
-                Event::Cancelling => self
-                    .as_mut()
-                    .set_status(shrimply_i18n_qt::text("Canceling")),
-                Event::Finished(outcome) => self.as_mut().finish(outcome),
+        match self
+            .as_mut()
+            .rust_mut()
+            .get_mut()
+            .job
+            .as_mut()
+            .and_then(Job::poll)
+        {
+            Some(Update::Finished(outcome)) => self.finish(outcome),
+            Some(Update::Progress { rows, .. }) => {
+                let rows: QList<QVariant> = rows
+                    .into_iter()
+                    .map(|row| {
+                        let fields: QMap<QMapPair_QString_QVariant> = [
+                            (
+                                QString::from("text"),
+                                QVariant::from(&QString::from(row.text)),
+                            ),
+                            (
+                                QString::from("fraction"),
+                                row.fraction
+                                    .map_or_else(QVariant::default, |value| QVariant::from(&value)),
+                            ),
+                        ]
+                        .into_iter()
+                        .collect();
+                        QVariant::from(&fields)
+                    })
+                    .collect();
+                self.set_progress_rows(QVariant::from(&rows));
             }
+            None => {}
         }
     }
 
@@ -337,14 +357,9 @@ impl qobject::ExportBackend {
         };
         self.as_mut().rust_mut().get_mut().job = Some(job);
         self.as_mut().set_status(shrimply_i18n_qt::text(status));
-        self.as_mut()
-            .show_progress(video::ExportProgress::SettingUp("Preparing"));
+        self.as_mut().set_progress_rows(QVariant::default());
         self.as_mut().set_busy(true);
         true
-    }
-
-    fn show_progress(self: Pin<&mut Self>, event: video::ExportProgress) {
-        self.set_progress_rows(QString::from(progress::localized(event).to_string()));
     }
 
     fn finish(mut self: Pin<&mut Self>, result: Outcome<Completion>) {

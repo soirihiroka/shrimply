@@ -18,10 +18,6 @@ pub struct Row {
     pub fraction: Option<f64>,
 }
 
-pub fn localized(event: ExportProgress) -> serde_json::Value {
-    serde_json::json!(rows(event))
-}
-
 pub fn rows(event: ExportProgress) -> Vec<Row> {
     let (message, fraction) = match event {
         ExportProgress::Jobs(jobs) => return jobs.into_iter().map(job_row).collect(),

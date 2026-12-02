@@ -47,10 +47,8 @@ impl CanvasView {
         // `nil` is explicitly supported and suppresses the application icon.
         unsafe { alert.setIcon(None) };
         alert.setMessageText(ns_string!("Exporting Video"));
-        alert.setInformativeText(ns_string!("Preparing Metal renderer"));
         let source_scopes = self.ivars().imports.borrow().retain_scopes();
         let destination_scope = ScopedUrl::new(url);
-        let tracks = settings.container != shrimply_export_core::video::ExportContainer::Gif;
         let job = Job::spawn(
             move |cancelled, progress| {
                 let _source_scopes = source_scopes;
@@ -59,7 +57,7 @@ impl CanvasView {
             },
             || {},
         )?;
-        self.show_export_progress(&self.ivars().video_export, alert, destination, job, tracks);
+        self.show_export_progress(&self.ivars().video_export, alert, destination, job);
         Ok(())
     }
 

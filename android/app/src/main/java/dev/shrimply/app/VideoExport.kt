@@ -88,7 +88,6 @@ internal fun ExportProgress(export: JSONObject, enabled: Boolean, showInFiles: (
     AlertDialog(onDismissRequest = { command(model.getString("dismiss")) }, title = { Text(model.getString("title")) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (model.getBoolean("running")) {
-                if (!model.isNull("cancelling")) Text(model.getString("cancelling"))
                 if (progress == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else for (row in progress.objects()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use shrimply_caption_export_core::{self as captions, CaptionFormat, ExportMode};
 use shrimply_export_core::{
     audio,
-    job::{Event, Job, Outcome, ProgressCallback},
+    job::{Job, Outcome, ProgressCallback, Update},
     output::default_filename,
     video::{self, settings},
 };
@@ -167,30 +167,26 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), String> {
 
 impl Export {
     pub fn poll(&mut self) -> bool {
-        let mut changed = false;
-        for event in self.job.poll() {
-            changed = true;
-            match event {
-                Event::Started => {}
-                Event::Progress(progress) => {
-                    self.state["progress"] = video::progress::localized(progress)
-                }
-                Event::Cancelling => self.state["cancelling"] = json!(true),
-                Event::Finished(Outcome::Complete(names)) => {
+        match self.job.poll() {
+            Some(Update::Progress { rows, cancelling }) => {
+                self.state["progress"] = json!(rows);
+                self.state["cancelling"] = json!(cancelling);
+            }
+            Some(Update::Finished(outcome)) => match outcome {
+                Outcome::Complete(names) => {
                     self.state["files"] = json!(names);
                     self.state["status"] = json!("complete");
                 }
-                Event::Finished(Outcome::Cancelled) => self.state["status"] = json!("cancelled"),
-                Event::Finished(Outcome::Failed(error)) => {
+                Outcome::Cancelled => self.state["status"] = json!("cancelled"),
+                Outcome::Failed(error) => {
                     self.state["status"] = json!("failed");
                     self.state["error"] = json!(error);
                 }
-            }
+            },
+            None => return false,
         }
-        if changed {
-            self.state["presentation"] = job_view(&self.state);
-        }
-        changed
+        self.state["presentation"] = job_view(&self.state);
+        true
     }
 }
 
@@ -360,7 +356,7 @@ fn job_view(state: &Value) -> Value {
         "export_dismiss"
     };
     json!({"title":text(title),"running":running,"complete":complete,"failed":state["status"] == "failed",
-        "dismiss":dismiss,"cancelling":if cancelling {Some(text("Cancelling…"))} else {None},
+        "dismiss":dismiss,
         "confirm":{"label":text(if running {"Cancel"} else {"Close"}),
             "action":dismiss,"enabled":!running || !cancelling}})
 }

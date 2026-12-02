@@ -3,7 +3,7 @@ use crate::{RenderedVideoFrame, video_recording};
 use shrimply_components_gtk::tr;
 use shrimply_components_gtk::ui::I18nAlertDialogExt;
 use shrimply_components_gtk::ui::I18nFileFilterExt;
-use shrimply_export_core::job::{Event, Job, Outcome};
+use shrimply_export_core::job::{Job, Outcome, Update};
 use shrimply_timeline_skia::{ContextMenuControl, ContextMenuRequest, VideoFrameSelection};
 use std::sync::atomic::Ordering;
 
@@ -373,15 +373,13 @@ fn render_selected_video_frame(
     };
     let mut done = Some(done);
     glib::timeout_add_local(Duration::from_millis(50), move || {
-        let outcome = job.poll().find_map(|event| match event {
-            Event::Finished(outcome) => Some(outcome),
-            _ => None,
-        });
+        let Some(Update::Finished(outcome)) = job.poll() else {
+            return glib::ControlFlow::Continue;
+        };
         let result = match outcome {
-            Some(Outcome::Complete(frame)) => Ok(frame),
-            Some(Outcome::Failed(error)) => Err(error),
-            Some(Outcome::Cancelled) => Err("Frame capture cancelled".into()),
-            None => return glib::ControlFlow::Continue,
+            Outcome::Complete(frame) => Ok(frame),
+            Outcome::Failed(error) => Err(error),
+            Outcome::Cancelled => Err("Frame capture cancelled".into()),
         };
         done.take().expect("frame callback must run once")(result);
         glib::ControlFlow::Break
@@ -488,12 +486,8 @@ fn show_export_audio_dialog(
                         || {},
                     );
                     let dialog_parent = area.clone();
-                    export::present_export_job(
-                        &area,
-                        "Exporting Audio",
-                        "Preparing audio",
-                        job,
-                        move |outcome| match outcome {
+                    export::present_export_job(&area, "Exporting Audio", job, move |outcome| {
+                        match outcome {
                             Outcome::Complete(()) => export::show_export_finished_for_widget(
                                 &dialog_parent,
                                 "Audio exported",
@@ -503,8 +497,8 @@ fn show_export_audio_dialog(
                                 show_error_dialog(&dialog_parent, "Could not export audio", &error)
                             }
                             Outcome::Cancelled => {}
-                        },
-                    );
+                        }
+                    });
                 },
             );
         },

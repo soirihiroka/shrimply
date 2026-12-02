@@ -1,15 +1,16 @@
-//! Bounded lifecycle events for native export jobs.
-use crate::video::ExportProgress;
+//! Coalesced progress and outcomes for export dialogs.
+use crate::video::{
+    ExportProgress,
+    progress::{self, Row},
+};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::thread::JoinHandle;
 
-pub enum Event<T> {
-    Started,
-    Progress(ExportProgress),
-    Cancelling,
+pub enum Update<T> {
+    Progress { rows: Vec<Row>, cancelling: bool },
     Finished(Outcome<T>),
 }
 
@@ -21,45 +22,14 @@ pub enum Outcome<T> {
 
 pub type ProgressCallback<'a> = dyn FnMut(ExportProgress) + Send + 'a;
 
-struct Update<T> {
-    started: bool,
+struct Pending<T> {
     progress: Option<ExportProgress>,
-    finished: Option<Outcome<T>>,
-}
-
-impl<T> Default for Update<T> {
-    fn default() -> Self {
-        Self {
-            started: false,
-            progress: None,
-            finished: None,
-        }
-    }
-}
-
-pub fn run<T>(
-    cancelled: Arc<AtomicBool>,
-    operation: impl FnOnce(Arc<AtomicBool>, &mut dyn FnMut(ExportProgress)) -> Result<T, String>,
-    mut emit: impl FnMut(Event<T>),
-) {
-    emit(Event::Started);
-    let result = operation(cancelled.clone(), &mut |progress| {
-        emit(Event::Progress(progress))
-    });
-    emit(Event::Finished(outcome(result, &cancelled)));
-}
-
-fn outcome<T>(result: Result<T, String>, cancelled: &AtomicBool) -> Outcome<T> {
-    match result {
-        Ok(value) => Outcome::Complete(value),
-        Err(_) if cancelled.load(Ordering::Acquire) => Outcome::Cancelled,
-        Err(error) => Outcome::Failed(error),
-    }
+    outcome: Option<Outcome<T>>,
 }
 
 pub struct Job<T = ()> {
     cancelled: Arc<AtomicBool>,
-    latest: Arc<Mutex<Update<T>>>,
+    latest: Arc<Mutex<Pending<T>>>,
     worker: Option<JoinHandle<()>>,
     cancellation_reported: bool,
     finished_reported: bool,
@@ -74,9 +44,9 @@ impl<T: Send + 'static> Job<T> {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let cancelled = Arc::new(AtomicBool::new(false));
-        let latest = Arc::new(Mutex::new(Update {
-            started: true,
-            ..Update::default()
+        let latest = Arc::new(Mutex::new(Pending {
+            progress: Some(ExportProgress::SettingUp("Preparing")),
+            outcome: None,
         }));
         let pending = latest.clone();
         let worker_cancelled = cancelled.clone();
@@ -87,8 +57,11 @@ impl<T: Send + 'static> Job<T> {
                     pending.lock().expect("export progress poisoned").progress = Some(progress);
                     wake();
                 });
-                pending.lock().expect("export progress poisoned").finished =
-                    Some(outcome(result, &worker_cancelled));
+                pending.lock().expect("export progress poisoned").outcome = Some(match result {
+                    Ok(value) => Outcome::Complete(value),
+                    Err(_) if worker_cancelled.load(Ordering::Acquire) => Outcome::Cancelled,
+                    Err(error) => Outcome::Failed(error),
+                });
                 wake();
             })
             .map_err(|error| format!("Start export worker: {error}"))?;
@@ -109,38 +82,42 @@ impl<T: Send + 'static> Job<T> {
         self.cancelled.clone()
     }
 
-    pub fn is_cancelling(&self) -> bool {
-        !self.finished_reported && self.cancelled.load(Ordering::Acquire)
-    }
-
-    pub fn poll(&mut self) -> impl Iterator<Item = Event<T>> + use<T> {
-        let mut update =
-            std::mem::take(&mut *self.latest.lock().expect("export progress poisoned"));
-        if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
+    pub fn poll(&mut self) -> Option<Update<T>> {
+        if self.finished_reported {
+            return None;
+        }
+        let panicked = self.worker.as_ref().is_some_and(JoinHandle::is_finished)
             && self
                 .worker
                 .take()
                 .expect("finished export worker")
                 .join()
-                .is_err()
-            && !self.finished_reported
-            && update.finished.is_none()
-        {
-            update.finished = Some(Outcome::Failed(
-                "The export worker stopped unexpectedly.".into(),
-            ));
+                .is_err();
+        let mut pending = self.latest.lock().expect("export progress poisoned");
+        let outcome = pending.outcome.take();
+        let progress = pending.progress.take();
+        drop(pending);
+        if let Some(outcome) = outcome.or_else(|| {
+            panicked.then(|| Outcome::Failed("The export worker stopped unexpectedly.".into()))
+        }) {
+            self.finished_reported = true;
+            return Some(Update::Finished(outcome));
         }
-        let cancelling = !self.cancellation_reported && self.is_cancelling();
-        self.cancellation_reported |= cancelling;
-        self.finished_reported |= update.finished.is_some();
-        [
-            update.started.then_some(Event::Started),
-            update.progress.map(Event::Progress),
-            cancelling.then_some(Event::Cancelling),
-            update.finished.map(Event::Finished),
-        ]
-        .into_iter()
-        .flatten()
+
+        let cancelling = self.cancelled.load(Ordering::Acquire);
+        let progress = if cancelling {
+            if self.cancellation_reported {
+                return None;
+            }
+            self.cancellation_reported = true;
+            ExportProgress::SettingUp("Cancelling…")
+        } else {
+            progress?
+        };
+        Some(Update::Progress {
+            rows: progress::rows(progress),
+            cancelling,
+        })
     }
 }
 

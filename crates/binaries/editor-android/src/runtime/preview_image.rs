@@ -2,7 +2,7 @@
 use super::Runtime;
 use crate::bridge::export::write_document;
 use serde_json::{Value, json};
-use shrimply_export_core::job::{Event, Job, Outcome};
+use shrimply_export_core::job::{Job, Outcome, Update};
 use shrimply_export_core::video::ExportProgress;
 use shrimply_preview_render_core::playback::toolbar::ContextRequest;
 use std::{
@@ -179,10 +179,7 @@ impl Runtime {
         let Some(job) = &mut image.job else {
             return false;
         };
-        let Some(result) = job.poll().find_map(|event| match event {
-            Event::Finished(outcome) => Some(outcome),
-            _ => None,
-        }) else {
+        let Some(Update::Finished(result)) = job.poll() else {
             return false;
         };
         match result {

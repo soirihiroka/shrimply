@@ -49,7 +49,6 @@ impl CanvasView {
             .ok_or("Audio must be saved to a local file.")?;
         let alert = NSAlert::new(self.mtm());
         alert.setMessageText(ns_string!("Exporting Audio"));
-        alert.setInformativeText(ns_string!("Preparing audio"));
         let source_scopes = self.ivars().imports.borrow().retain_scopes();
         let destination_scope = ScopedUrl::new(url);
         let path = destination.clone();
@@ -80,7 +79,7 @@ impl CanvasView {
             },
             || {},
         )?;
-        self.show_export_progress(&self.ivars().audio_export, alert, destination, job, false);
+        self.show_export_progress(&self.ivars().audio_export, alert, destination, job);
         Ok(())
     }
 

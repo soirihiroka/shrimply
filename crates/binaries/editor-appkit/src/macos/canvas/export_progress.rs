@@ -1,21 +1,13 @@
 use super::*;
 use block2::RcBlock;
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSModalResponseStop, NSProgressIndicator, NSTextField,
-    NSView,
+    NSAlert, NSAlertFirstButtonReturn, NSModalResponseStop, NSProgressIndicator,
+    NSProgressIndicatorStyle, NSTextField,
 };
-use objc2_foundation::{NSPoint, ns_string};
-use shrimply_export_core::{
-    job::{Event, Job, Outcome},
-    video::progress,
-};
+use objc2_foundation::ns_string;
+use shrimply_components_appkit::{column_append, column_stack};
+use shrimply_export_core::job::{Job, Outcome, Update};
 use std::{path::PathBuf, sync::atomic::Ordering, time::Instant};
-
-const ACCESSORY_WIDTH: f64 = 400.0;
-const PROGRESS_HEIGHT: f64 = 20.0;
-const LABEL_HEIGHT: f64 = 18.0;
-const ROW_SPACING: f64 = 8.0;
-const ROW_HEIGHT: f64 = LABEL_HEIGHT + PROGRESS_HEIGHT + ROW_SPACING;
 
 pub(super) struct MediaExport {
     job: Job,
@@ -32,41 +24,8 @@ impl CanvasView {
         alert: Retained<NSAlert>,
         destination: PathBuf,
         job: Job,
-        tracks: bool,
     ) {
         alert.addButtonWithTitle(ns_string!("Cancel"));
-        let count = if tracks { 3 } else { 1 };
-        let accessory = NSView::initWithFrame(
-            NSView::alloc(self.mtm()),
-            NSRect::new(
-                NSPoint::ZERO,
-                NSSize::new(ACCESSORY_WIDTH, ROW_HEIGHT * count as f64),
-            ),
-        );
-        let progress = (0..count)
-            .map(|index| {
-                let y = (count - index - 1) as f64 * ROW_HEIGHT;
-                let bar = NSProgressIndicator::initWithFrame(
-                    NSProgressIndicator::alloc(self.mtm()),
-                    NSRect::new(
-                        NSPoint::new(0.0, y),
-                        NSSize::new(ACCESSORY_WIDTH, PROGRESS_HEIGHT),
-                    ),
-                );
-                bar.setIndeterminate(false);
-                bar.setMinValue(0.0);
-                bar.setMaxValue(1.0);
-                let label = NSTextField::labelWithString(ns_string!(""), self.mtm());
-                label.setFrame(NSRect::new(
-                    NSPoint::new(0.0, y + PROGRESS_HEIGHT),
-                    NSSize::new(ACCESSORY_WIDTH, LABEL_HEIGHT),
-                ));
-                accessory.addSubview(&label);
-                accessory.addSubview(&bar);
-                (label, bar)
-            })
-            .collect();
-        alert.setAccessoryView(Some(&accessory));
         let cancelled = job.cancellation_flag();
         let completion = RcBlock::new(move |response| {
             if response == NSAlertFirstButtonReturn {
@@ -76,7 +35,7 @@ impl CanvasView {
         slot.replace(Some(MediaExport {
             job,
             alert: alert.clone(),
-            progress,
+            progress: Vec::new(),
             destination,
             started: Instant::now(),
         }));
@@ -95,29 +54,59 @@ pub(super) fn poll_export(
         let Some(task) = active.as_mut() else {
             return Ok(None);
         };
-        task.job.poll().find_map(|event| match event {
-            Event::Progress(event) => {
-                let rows = progress::rows(event);
-                if rows.len() == task.progress.len() {
-                    task.alert.setInformativeText(ns_string!(""));
-                    for ((label, bar), row) in task.progress.iter().zip(rows) {
-                        label.setStringValue(&NSString::from_str(&row.text));
-                        if let Some(fraction) = row.fraction {
-                            bar.setDoubleValue(fraction);
+        match task.job.poll() {
+            Some(Update::Finished(outcome)) => outcome,
+            Some(Update::Progress { rows, .. }) => {
+                let stack = if task.progress.len() != rows.len() {
+                    let mtm = task.alert.mtm();
+                    let stack = column_stack(6.0, mtm);
+                    stack
+                        .widthAnchor()
+                        .constraintEqualToConstant(400.0)
+                        .setActive(true);
+                    task.progress = rows
+                        .iter()
+                        .map(|_| {
+                            let label = NSTextField::labelWithString(ns_string!(""), mtm);
+                            let bar = NSProgressIndicator::new(mtm);
+                            bar.setStyle(NSProgressIndicatorStyle::Bar);
+                            bar.setIndeterminate(false);
+                            bar.setMaxValue(1.0);
+                            column_append(&stack, &label);
+                            column_append(&stack, &bar);
+                            (label, bar)
+                        })
+                        .collect();
+                    Some(stack)
+                } else {
+                    None
+                };
+                for ((label, bar), row) in task.progress.iter().zip(rows) {
+                    label.setStringValue(&NSString::from_str(&row.text));
+                    let indeterminate = row.fraction.is_none();
+                    if bar.isIndeterminate() != indeterminate {
+                        bar.setIndeterminate(indeterminate);
+                        unsafe {
+                            if indeterminate {
+                                bar.startAnimation(None);
+                            } else {
+                                bar.stopAnimation(None);
+                            }
                         }
                     }
-                } else {
-                    task.alert
-                        .setInformativeText(&NSString::from_str(&rows[0].text));
+                    if let Some(fraction) = row.fraction {
+                        bar.setDoubleValue(fraction);
+                    }
                 }
-                None
+                if let Some(stack) = stack {
+                    stack.setFrameSize(stack.fittingSize());
+                    task.alert.setAccessoryView(Some(&stack));
+                    task.alert.layout();
+                }
+                return Ok(None);
             }
-            Event::Finished(outcome) => Some(outcome),
-            Event::Started | Event::Cancelling => None,
-        })
-    };
-    let Some(outcome) = outcome else {
-        return Ok(None);
+            None => return Ok(None),
+        }
     };
     let task = slot.borrow_mut().take().expect("export is active");
     if let Some(parent) = task.alert.window().sheetParent() {

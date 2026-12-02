@@ -10,7 +10,7 @@ use objc2_foundation::{
     ns_string,
 };
 use objc2_uniform_type_identifiers::UTTypePNG;
-use shrimply_export_core::job::{Event, Job, Outcome};
+use shrimply_export_core::job::{Job, Outcome, Update};
 use shrimply_timeline_skia::{VideoFrameSelection, video_selection};
 use std::{io::Write, path::PathBuf, sync::atomic::Ordering};
 
@@ -234,12 +234,9 @@ impl CanvasView {
             let Some(task) = state.as_mut() else {
                 return Ok(());
             };
-            task.job.poll().find_map(|event| match event {
-                Event::Finished(outcome) => Some(outcome),
-                _ => None,
-            })
+            task.job.poll()
         };
-        let Some(outcome) = outcome else {
+        let Some(Update::Finished(outcome)) = outcome else {
             return Ok(());
         };
         let task = self

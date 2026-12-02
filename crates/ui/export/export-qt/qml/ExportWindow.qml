@@ -229,8 +229,8 @@ Item {
 
     Dialog {
         id: progressWindow
-        readonly property var rows: JSON.parse(exportBackend.progressRows)
-        title: exportBackend.translate("Exporting")
+        readonly property var rows: exportBackend.progressRows ?? []
+        title: exportBackend.status
         parent: Overlay.overlay
         modal: true
         width: Math.min(520, root.owner.width - 48)
@@ -244,12 +244,6 @@ Item {
         contentItem: ColumnLayout {
             spacing: 16
 
-            Label {
-                Layout.fillWidth: true
-                text: exportBackend.status
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-            }
             Repeater {
                 model: progressWindow.rows.length
                 delegate: ColumnLayout {
@@ -265,10 +259,8 @@ Item {
                     }
                     ProgressBar {
                         Layout.fillWidth: true
-                        from: 0
-                        to: 1
-                        value: row && row.fraction !== null ? row.fraction : 0
-                        indeterminate: row && row.fraction === null
+                        value: row?.fraction ?? 0
+                        indeterminate: row?.fraction == null
                     }
                 }
             }
