@@ -2,7 +2,7 @@
 
 Text and Label default to HTML's `white-space: normal`. CodeView defaults to `pre`, like `<pre><code>`: source newlines, spaces and tabs are preserved and long lines overflow. Width comes from the element or its parent's content box, after padding and flex sizing. A width signal causes immediate reflow at the sampled width; it does not add a code transition or crossfade.
 
-```ebi
+```ebi-demo
 mut width = 400pt
 mut policy: "normal" | "pre-wrap" | "nowrap" = "normal"
 let text = <Label font_size={18pt}>A paragraph with enough words to wrap.</Label>
@@ -10,6 +10,7 @@ let panel = <Box width={width} white_space={policy}>{text}</Box>
 let code = <CodeView lang="python" w-full whitespace-pre-wrap wrap-anywhere>
     print("A long string can wrap without changing its source line number")
 </CodeView>
+<Animation>{code}</Animation>
 ```
 
 `white_space` and `overflow_wrap` are typed string choices, accept signals, and inherit through Box children. Utility attributes lower to those same properties; the language server completes and checks them using the same registry.

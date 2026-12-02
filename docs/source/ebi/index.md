@@ -3,6 +3,9 @@
 Build visuals with XML, animate them with methods, and drop the `.ebi` file
 onto a Shrimply video track. Saved changes hot-reload automatically.
 
+Choose **Edit and run** below a runnable example to change it and see the
+result in place. Previews require a browser with WebGPU.
+
 ## Start here
 
 * [Quickstart](quickstart.md)

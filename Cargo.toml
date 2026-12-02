@@ -197,6 +197,7 @@ ebi-lsp = { path = "crates/ebi/crates/ebi-lsp" }
 shrimply-fonts = { path = "crates/media/fonts" }
 ebi-core = { path = "crates/ebi/crates/ebi-core" }
 ebi-data = { path = "crates/ebi/crates/ebi-data", default-features = false }
+ebi-editor = { path = "crates/ebi/crates/ebi-editor" }
 ebi-lang = { path = "crates/ebi/crates/ebi-lang", default-features = false }
 ebi-runtime = { path = "crates/ebi/crates/ebi-runtime" }
 shrimply-editing-runtime = { path = "crates/application/editing-runtime" }

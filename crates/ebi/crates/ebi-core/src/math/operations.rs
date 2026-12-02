@@ -42,18 +42,20 @@ pub fn binary_type(op: &str, a: &Type, b: &Type) -> Result<Type, String> {
     if matches!(op, "and" | "or") && *a == Type::Bool && *b == Type::Bool {
         return Ok(Type::Bool);
     }
+    let same_scale = scalar_unit(a)
+        .zip(scalar_unit(b))
+        .is_some_and(|(a, b)| a == b || a.mixes_seconds(b));
     if matches!(op, "==" | "!=")
         && (a.accepts(b)
             || b.accepts(a)
             || matches!((a,b),(Type::List(x,_),Type::List(y,_)) if **x==Type::Unknown || **y==Type::Unknown || x.accepts(y) || y.accepts(x))
             || Type::String.accepts(a) && Type::String.accepts(b)
-            || scalar_unit(a).is_some() && scalar_unit(a) == scalar_unit(b))
+            || same_scale)
     {
         return Ok(Type::Bool);
     }
     if matches!(op, "<" | ">" | "<=" | ">=")
-        && ((Type::String.accepts(a) && Type::String.accepts(b))
-            || scalar_unit(a).is_some() && scalar_unit(a) == scalar_unit(b))
+        && ((Type::String.accepts(a) && Type::String.accepts(b)) || same_scale)
     {
         return Ok(Type::Bool);
     }

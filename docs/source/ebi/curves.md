@@ -4,7 +4,7 @@
 
 A `Curve<T>` maps time to a numeric scalar or fixed-size numeric List.
 
-```text
+```ebi-signature
 curve.sample(time: Duration): T
 curve.at(progress: Number): T
 curve.duration(): Duration
@@ -13,13 +13,16 @@ curve.duration(): Duration
 `sample` uses an exact timestamp; `at` uses normalized progress 0..1.
 Values outside the key interval hold the nearest endpoint. Negative times fail.
 
-```ebi
+```ebi-demo
 let movement = Curve(keys=[
     Keyframe(time=0s, value=0pt),
     Keyframe(time=1s, value=120pt)
 ])
 mut distance = 0pt
-animate(distance, curve=movement)
+<Animation>
+    {Box(width=40pt, height=40pt, fill=Color("blue3"), radius="full", position=[distance, 0pt])}
+    {animate(distance, curve=movement)}
+</Animation>
 ```
 
 `animate` takes either `to=` with a duration or `curve=`. With a curve,

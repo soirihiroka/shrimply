@@ -280,7 +280,7 @@
       "patterns": [
         {
           "name": "keyword.operator.ebi",
-          "match": "\\*\\*|->|[+*/%=!<>|&-]+"
+          "match": "\\*\\*|->|[+*/%=!<>|&?-]+"
         },
         {
           "name": "punctuation.separator.ebi",

@@ -272,3 +272,169 @@ fn an_incomplete_tag_after_an_expression_is_available_to_editor_recovery() {
         Some("Bo")
     );
 }
+
+#[test]
+fn property_expressions_use_seconds_implicitly() {
+    let duration = Type::Numeric(Unit::Duration);
+    let time = Value::Number(Number::parse("750ms").unwrap());
+    let input = || Bindings::from(vec![("time".to_owned(), time.clone())]);
+    for (source, expected) in [
+        ("time * 40", scalar(30)),
+        ("time * 4 + 2", scalar(5)),
+        ("3 / time", scalar(4)),
+        ("if time < 1 { return 1 }\n0", scalar(1)),
+        ("if time == 0.75 { return 1 }\n0", scalar(1)),
+        ("6 / time", scalar(8)),
+        ("shake(time * 8)", scalar(6)),
+        ("time + 0.25", scalar(1)),
+        ("1 - time", Value::Number(Number::parse("0.25").unwrap())),
+    ] {
+        let interface = Interface::new(NUMBER)
+            .input("time", duration.clone())
+            .function(
+                "shake",
+                NUMBER,
+                [ebi_lang::prelude::Parameter {
+                    name: "phase",
+                    ty: NUMBER,
+                    required: true,
+                }],
+            );
+        let program = CheckedExpression::check("test", source, interface, Limits::default())
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert_eq!(
+            program
+                .evaluate(input(), &|_, args| Ok(args["phase"].clone()))
+                .unwrap(),
+            expected,
+            "{source}",
+        );
+    }
+    let program = CheckedExpression::check(
+        "test",
+        "[shake(time), shake(time * 2)]",
+        Interface::new(Type::List(Box::new(NUMBER), ListLength::Exact(2)))
+            .input("time", duration)
+            .function(
+                "shake",
+                NUMBER,
+                [ebi_lang::prelude::Parameter {
+                    name: "phase",
+                    ty: NUMBER,
+                    required: true,
+                }],
+            ),
+        Limits::default(),
+    )
+    .unwrap();
+    let result = program
+        .evaluate(input(), &|_, args| Ok(args["phase"].clone()))
+        .unwrap();
+    let values = result.list().unwrap();
+    assert_eq!(values[0], Value::Number(Number::parse("0.75").unwrap()));
+    assert_eq!(values[1], Value::Number(Number::parse("1.5").unwrap()));
+}
+
+#[test]
+fn string_match_selects_one_case_and_requires_exhaustiveness() {
+    let source = r#"
+match mouth() {
+    case "A" { return 0 }
+    case "B" { return 1 }
+    case _ { return 2 }
+}
+"#;
+    let interface = Interface::new(NUMBER).function("mouth", Type::String, []);
+    let program =
+        CheckedExpression::check("test", source, interface.clone(), Limits::default()).unwrap();
+    for (shape, expected) in [("A", 0), ("B", 1), ("X", 2)] {
+        let calls = std::cell::Cell::new(0);
+        let result = program
+            .evaluate(Bindings::new(), &|name, _| {
+                assert_eq!(name, "mouth");
+                calls.set(calls.get() + 1);
+                Ok(Value::String(shape.into()))
+            })
+            .unwrap();
+        assert_eq!(result, scalar(expected));
+        assert_eq!(calls.get(), 1);
+    }
+    assert_eq!(
+        run(
+            r#"
+fn exact(shape: "A"): Number { return 1 }
+fn classify(shape: "A" | "B"): Number {
+    match shape {
+        case "A" { return exact(shape) }
+        case "B" { return 2 }
+    }
+}
+classify("A")
+"#,
+            NUMBER
+        ),
+        scalar(1)
+    );
+    for (source, expected) in [
+        (
+            r#"match mouth() { case "A" { return 0 } }"#,
+            "non-exhaustive",
+        ),
+        (
+            r#"match mouth() { case _ { return 0 } case "A" { return 1 } }"#,
+            "unreachable",
+        ),
+        (
+            r#"match mouth() { case "A" { return 0 } case "A" { return 1 } case _ { return 2 } }"#,
+            "duplicate",
+        ),
+    ] {
+        let error = CheckedExpression::check("test", source, interface.clone(), Limits::default())
+            .err()
+            .unwrap();
+        assert!(error.message.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn ternary_expressions_group_like_other_operators_and_evaluate_lazily() {
+    let source = "t < 1 ? 0 : 100";
+    let program = CheckedExpression::check(
+        "test",
+        source,
+        Interface::new(NUMBER).input("t", Type::Numeric(Unit::Duration)),
+        Limits::default(),
+    )
+    .unwrap();
+    for (time, expected) in [("999ms", 0), ("1s", 100)] {
+        let t = Value::Number(Number::parse(time).unwrap());
+        let inputs = Bindings::from(vec![("t".to_owned(), t)]);
+        assert_eq!(
+            program.evaluate(inputs, &|_, _| unreachable!()).unwrap(),
+            scalar(expected)
+        );
+    }
+    assert_eq!(run("true or false ? 1 + 2 : 1 / 0", NUMBER), scalar(3));
+    assert_eq!(run("false ? 0 : true ? 7 : 1 / 0", NUMBER), scalar(7));
+    assert_eq!(run("true ? false ? 1 / 0 : 3 : 1 / 0", NUMBER), scalar(3));
+    assert_eq!(
+        run(r#""{true ? 12 : 0:04d}""#, Type::String),
+        Value::String("0012".into())
+    );
+    for source in ["1 ? 2 : 3", "true ? 1", "true ? 1 :"] {
+        assert!(
+            CheckedExpression::check("test", source, Interface::new(NUMBER), Limits::default())
+                .is_err(),
+            "{source}"
+        );
+    }
+
+    let formatted = ebi_lang::formatter::format_source(
+        "test",
+        "t<1?0:100",
+        Default::default(),
+        Limits::default().max_parse_steps,
+    )
+    .unwrap();
+    assert_eq!(formatted.trim(), source);
+}

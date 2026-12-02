@@ -282,7 +282,7 @@ fn documented_procedural_world_is_runnable() {
         .split_once("## Procedural fields and reusable assets\n")
         .expect("missing procedural fields section");
     let (_, code) = section
-        .split_once("```ebi\n")
+        .split_once("```ebi-demo\n")
         .expect("missing procedural world example");
     let (source, _) = code.split_once("\n```\n").expect("unclosed Ebi example");
     let prepared = prepare(source).unwrap();

@@ -84,11 +84,20 @@ pub enum StatementKind {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Case {
-    pub qualifier: Option<String>,
-    pub variant: String,
+    pub pattern: Pattern,
     pub bindings: Vec<String>,
     pub body: Vec<Statement>,
     pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Pattern {
+    Variant {
+        qualifier: Option<String>,
+        tag: String,
+    },
+    String(String),
+    Wildcard,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +145,11 @@ pub enum ExprKind {
     Dict(Vec<(Expr, Expr)>),
     Unary(String, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
+    Conditional {
+        condition: Box<Expr>,
+        yes: Box<Expr>,
+        no: Box<Expr>,
+    },
     Member(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
     Call {
@@ -180,6 +194,11 @@ impl Expr {
             ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
                 a.visit_while_mode(visitor, _jobs);
                 b.visit_while_mode(visitor, _jobs);
+            }
+            ExprKind::Conditional { condition, yes, no } => {
+                for value in [condition, yes, no] {
+                    value.visit_while_mode(visitor, _jobs);
+                }
             }
             ExprKind::Call { callee, args, .. } => {
                 callee.visit_while_mode(visitor, _jobs);

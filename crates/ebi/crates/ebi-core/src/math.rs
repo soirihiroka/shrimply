@@ -39,6 +39,15 @@ pub enum Unit {
     Percent,
 }
 
+impl Unit {
+    fn mixes_seconds(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Duration, Self::Number) | (Self::Number, Self::Duration)
+        )
+    }
+}
+
 // Parsing aliases and canonical display spellings share one unit definition.
 const UNIT_SPELLINGS: &[(&str, Unit, u64, u64, bool)] = &[
     ("", Unit::Number, 1, 1, true),
@@ -154,6 +163,7 @@ impl Number {
             "*" if rhs.unit == Unit::Number => self.unit,
             "/" if rhs.unit == Unit::Number => self.unit,
             "/" if self.unit == rhs.unit => Unit::Number,
+            "+" | "-" | "%" | "**" | "/" if self.unit.mixes_seconds(rhs.unit) => Unit::Number,
             "*" if matches!(
                 (self.unit, rhs.unit),
                 (Unit::Duration, Unit::Rate) | (Unit::Rate, Unit::Duration)

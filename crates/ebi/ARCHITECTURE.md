@@ -55,20 +55,21 @@ Voxel profiling environment overrides: `EBI_VOXEL_PROFILE_SOURCE`,
 ## Browser build
 
 Install the `wasm32-unknown-unknown` Rust target and the `wasm-bindgen` CLI
-version pinned in [Cargo.lock](Cargo.lock). Install Clang for the bundled
-Tree-sitter grammars, Bash for their compiler wrapper, and Python 3 for the
-build and local static server.
+version pinned in [Cargo.lock](Cargo.lock). Install Clang and Bash for the
+bundled Tree-sitter grammars and Bun to package the browser player.
 
 ```sh
 rustup target add wasm32-unknown-unknown
 make -C crates/ebi web
-python3 -m http.server --directory crates/ebi/target/web 8080
+bun -e 'Bun.serve({port:8080,fetch(req){const path=new URL(req.url).pathname;return new Response(Bun.file("crates/ebi/target/web"+(path==="/"?"/index.html":path)))}})'
 ```
 
 Open `http://localhost:8080` in a browser with WebGPU. For a deployment, serve
 the generated files over HTTPS. The player runs the Rust interpreter and sends
-2D and voxel frames directly to the canvas. HTML handles the source editor and
-playback controls.
+2D and voxel frames directly to the canvas. `ebi-editor` owns the shared
+expression editor’s buffer, undo history, completion, and editing commands.
+Shrimply’s Skia component draws that buffer natively. The browser’s canvas
+editor uses the same buffer through WebAssembly.
 
 Taffy lays out boxes on desktop and in WebAssembly. Parley uses HarfRust to
 shape text and Skrifa supplies the glyph outlines. Ebi tessellates outlines with

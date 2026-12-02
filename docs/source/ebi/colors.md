@@ -4,7 +4,7 @@
 
 In signatures, `Gamut` abbreviates `"chroma" | "clip" | "error"`.
 
-```text
+```ebi-signature
 Color(value: String = "red3"): Color
 Rgb(red: Number, green: Number, blue: Number, alpha: Number = 1): Color
 Hsl(hue: Angle, saturation: Number, lightness: Number, alpha: Number = 1): Color
@@ -22,7 +22,7 @@ units such as `210deg`.
 
 Call on a `Color` value:
 
-```text
+```ebi-signature
 color.mix(
     other: Color,
     amount: Number,
@@ -44,8 +44,9 @@ color.mix(
 | `"linear-rgb"` | Blend RGB channels in linear light. |
 | `"srgb"` | Blend encoded display RGB channels directly. |
 
-```ebi
+```ebi-demo
 let midpoint = Color("orange3").mix(other=Color("blue3"), amount=0.5)
+<Animation>{Box(width=160pt, height=100pt, fill=midpoint, radius=12pt, x_align=Align.Center, y_align=Align.Center)}</Animation>
 ```
 
 For colors outside display sRGB, `gamut="chroma"` reduces chroma while
@@ -54,7 +55,7 @@ fails. The same option applies to OKLab/OKLCH constructors and adjustments.
 
 ## Adjust and measure
 
-```text
+```ebi-signature
 color.with_alpha(alpha: Number): Color
 color.with_lightness(lightness: Number, gamut: Gamut = "chroma"): Color
 color.with_chroma(chroma: Number, gamut: Gamut = "chroma"): Color
@@ -75,7 +76,7 @@ requires opaque colors.
 
 Each method returns a record with the listed fields:
 
-```text
+```ebi-signature
 color.to_rgb(): {red: Number, green: Number, blue: Number, alpha: Number}
 color.to_hsl(): {hue: Angle, saturation: Number, lightness: Number, alpha: Number}
 color.to_hsv(): {hue: Angle, saturation: Number, value: Number, alpha: Number}

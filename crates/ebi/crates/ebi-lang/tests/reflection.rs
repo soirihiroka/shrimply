@@ -835,3 +835,18 @@ fn read_color_defaults_infer_reflection_schema_without_annotations() {
         Value::Color(Color::parse("red3").unwrap())
     );
 }
+
+#[test]
+fn ternary_reflection_is_allowed_in_the_condition_only() {
+    let prepared = run("let result = true == reflect(true) ? 1 : 0");
+    assert_eq!(prepared.reflected.len(), 1);
+    let mut sources = MemorySources::default();
+    sources.insert(
+        "main.ebi",
+        "let result = false ? reflect(1) : 0\nAnimation()",
+    );
+    let error = Engine::default()
+        .prepare("main.ebi", &sources, &Default::default())
+        .unwrap_err();
+    assert_eq!(error.code, "S113");
+}

@@ -5,10 +5,11 @@
 Use XML for visuals and animation composition. Attributes accept strings,
 `{expressions}`, or bare utilities:
 
-```ebi
+```ebi-demo
 let card = <Box w-240 h-100 rounded-lg fill="blue3" flex items-center justify-center>
     <Label>Hello</Label>
 </Box>
+<Animation>{card}</Animation>
 ```
 
 `Box` is an unstyled container: transparent, full available width, automatic
@@ -20,7 +21,7 @@ flex layout. Explicit attributes override utilities.
 Unassigned top-level animations run in order. Assigned animations are stored
 for later; functions return animations without playing them.
 
-```ebi
+```ebi-demo
 let title = <Label>Hello</Label>
 title.fade_in()
 title.move_to([120pt, 0pt], duration=1s)
@@ -33,7 +34,7 @@ title.fade_out()
 `<Animation>` runs its children in parallel. Set `flow="sequence"` to run
 them in order. Include a visual child to display it immediately.
 
-```ebi
+```ebi-demo
 let title = <Label>Hello</Label>
 <Animation>
     {title.fade_in(duration=1s)}
@@ -48,7 +49,7 @@ Methods below are called on an `Element` or `List<Element>` and return
 The default ease is `"spring"` for motion/size, `"smootherstep"` for
 fade/fill/reveal.
 
-```text
+```ebi-signature
 element.fade_in(duration: Duration = 300ms, ease: String = "smootherstep"): Animation
 element.fade_out(duration: Duration = 300ms, ease: String = "smootherstep"): Animation
 element.move_to(to: List<Length, 2> | List<Percent, 2>, duration: Duration = 300ms, ease: String = "spring"): Animation
@@ -67,7 +68,7 @@ Other methods take the same timing options:
 | `expand_x(origin: Percent = 50%, offset: Length = 0pt)` | Reveal horizontal extent from an origin. |
 | `stretch_x_to(to: Number, origin: Percent = 50%, offset: Length = 0pt)` | Set horizontal scale around an origin. |
 
-```text
+```ebi-signature
 wait(duration: Duration | Forever): Animation
 animate<T>(target: mut T, to: T, duration: Duration, ease: String = "spring"): Animation
 animation.repeat(count: Number | Forever): Animation
@@ -104,7 +105,7 @@ that mutable list with `animate`. See [Functions, Signals, and Lists](functions.
 
 ## Visual checks
 
-```text
+```ebi-signature
 assert(condition: Bool | Predicate, message?: String, at?: Duration): Unit
 check(condition: Bool | Predicate, message?: String, at?: Duration): Unit
 always(condition: Predicate): Predicate

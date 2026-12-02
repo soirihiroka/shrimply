@@ -1,3 +1,5 @@
+@import url("../_ebi/syntax.css");
+
 :root {
   color-scheme: light dark;
   --page: light-dark(#fff, #131416);
@@ -232,11 +234,6 @@ pre {
   tab-size: 4;
 }
 code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
-.syntax-comment { color: var(--muted); font-style: italic; }
-.syntax-keyword, .syntax-storage { color: light-dark(#813d9c, #dc8add); }
-.syntax-entity, .syntax-support { color: var(--link); }
-.syntax-string { color: light-dark(#187247, #8ff0a4); }
-.syntax-constant { color: light-dark(#984900, #ffbe6f); }
 :not(pre) > code, kbd, .guilabel {
   border-radius: 6px;
   padding: .1em .35em;
@@ -247,30 +244,31 @@ kbd, .guilabel { display: inline-block; font-family: inherit; font-weight: 650; 
 .guilabel { border-radius: 8px; padding-inline: .48em; }
 
 .table-scroll { overflow: auto; margin: 1rem 0; }
-table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+table { width: 100%; border-collapse: collapse; font-size: .88rem; overflow-wrap: normal; }
 th, td { padding: .35rem .45rem; text-align: start; vertical-align: top; border-bottom: 1px solid var(--border); }
 th { border-bottom-width: 2px; }
 td img:not(.action-icon) { max-width: none; }
+[data-page="guides/kdenlive-import"] table:has(th:nth-child(3)) :is(th, td):nth-child(2) { white-space: nowrap; }
 
-.code-tabs summary {
-  padding: .25rem .6rem;
-  cursor: pointer;
+.code-comparison {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 1rem;
+  margin-block: 1rem;
+}
+.code-comparison figure {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-inline-size: 0;
+  margin: 0;
+}
+.code-comparison figcaption {
+  margin-block-end: .35rem;
+  color: var(--muted);
+  font-size: .85rem;
   font-weight: 650;
 }
-.code-tabs details[open] > summary { background: var(--selection); border-radius: 8px; }
-
-@supports selector(details::details-content) {
-  .code-tabs {
-    display: grid;
-    grid-template-columns: max-content max-content 1fr;
-    gap: .3rem;
-    margin-block: 1rem;
-  }
-  .code-tabs details, .code-tabs details[open]::details-content { display: contents; }
-  .code-tabs details:not([open])::details-content { display: none; }
-  .code-tabs summary { grid-row: 1; display: block; }
-  .code-tabs pre { grid-row: 2; grid-column: 1 / -1; margin: 0; }
-}
+.code-comparison pre { min-inline-size: 0; margin: 0; }
 
 .related { display: flex; gap: .75rem; margin-top: 2.5rem; }
 .related a {
@@ -291,7 +289,7 @@ td img:not(.action-icon) { max-width: none; }
 .related a[rel="next"] { flex-direction: row-reverse; margin-inline-start: auto; text-align: end; }
 .related small { display: block; color: var(--muted); font-weight: 550; }
 
-@media (min-width: 48rem) {
+@media (min-width: 63rem) {
   .site {
     grid-template-columns: max(var(--sidebar-width), calc(50% - 18.5rem)) minmax(0, 1fr);
     grid-template-areas: "sidebar toolbar" "sidebar toc" "sidebar main";

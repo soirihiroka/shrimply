@@ -16,7 +16,7 @@ assets use the shared cache; SVG external resources are not fetched.
 
 `?` marks an optional argument in these signatures.
 
-```text
+```ebi-signature
 read<Texture>(path: String): Texture
 Texture(
     size: List<Number, 2>, pixels?: List<Color>, fill?: Color,
@@ -31,11 +31,19 @@ Texture(
 indexes the palette. `mask > 0` keeps a pixel; `alpha` multiplies opacity
 by a value clamped to 0..1. See [Colors](colors.md) for interpolation spaces.
 
+```ebi-demo
+let field = Noise(seed=42, axes="xy", scale=4, octaves=3).remap(-1, 1, 0, 1)
+let texture = Texture(size=[64, 64], field=field, colors=[Color("blue5"), Color("orange3")])
+let image = <Image src={texture} width={180pt} x_align={Align.Center} y_align={Align.Center}/>
+image.fade_in()
+wait(1s)
+```
+
 ## Geometry and filters
 
 Call these methods on a `Texture`:
 
-```text
+```ebi-signature
 texture.size(): List<Number, 2>
 texture.pixel(at: List<Number, 2>): Color
 texture.crop(min: List<Number, 2>, size: List<Number, 2>): Texture
@@ -54,7 +62,7 @@ linear light.
 
 ## Color and composition
 
-```text
+```ebi-signature
 texture.grayscale(): Texture
 texture.invert(): Texture
 texture.brightness(factor: Number = 1): Texture

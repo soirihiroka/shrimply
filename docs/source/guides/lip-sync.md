@@ -25,16 +25,15 @@ The result is one of these shapes:
 `A` through `F` are the basic shapes. `G`, `H`, and `X` are extended
 shapes that can improve animation when the character artwork supports them.
 
-Expressions can branch on the result:
+Use `match` to map the mouth shape to a property value. The `_` case
+covers the remaining shapes.
 
 ```ebi
-let shape = mouth()
-if shape == "A" {
-    return 0
-} else if shape == "B" {
-    return 1
+match mouth() {
+    case "A" { return 0 }
+    case "B" { return 1 }
+    case _ { return 2 }
 }
-2
 ```
 
 While a preview is still analyzing, `mouth()` reports that it is loading.

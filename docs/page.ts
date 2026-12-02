@@ -8,6 +8,7 @@ type Page = {
   id: string;
   title: string;
   html?: string;
+  demos?: boolean;
   searchIndex?: string;
   headings: Heading[];
   pages: ReadonlyMap<string, { title: string }>;
@@ -32,7 +33,7 @@ const [chevron, magnifier, pencil] = await Promise.all([
   icon("../assets/icons/pencil-symbolic.svg"),
 ]);
 
-function Layout({ id, title, html, headings, pages, searchIndex, previous, next }: Page) {
+function Layout({ id, title, html, demos, headings, pages, searchIndex, previous, next }: Page) {
   const home = id === "index";
   const search = id === "search";
   const url = (path: string) => posix.relative(posix.dirname(id), path);
@@ -68,6 +69,8 @@ function Layout({ id, title, html, headings, pages, searchIndex, previous, next 
   <meta property="og:image" content="https://shrimply.pages.dev/_static/shrimply.svg">
   <link rel="icon" href="${favicon}" type="image/svg+xml">
   <link rel="stylesheet" href="${attr(url("_static/docs.css"))}">
+  ${demos ? template`<link rel="stylesheet" href="${attr(url("_ebi/playground.css"))}">
+  <script defer src="${attr(url("_ebi/playground.js"))}"></script>` : ""}
   <script defer src="${attr(url("_static/browser.js"))}"></script>
 </head>
 <body>
@@ -99,7 +102,7 @@ function Layout({ id, title, html, headings, pages, searchIndex, previous, next 
         </nav>
       </details>
     </aside>` : ""}
-    <main id="main" class="${home ? "home" : ""}">
+    <main id="main" data-page="${attr(id)}" class="${home ? "home" : ""}">
       ${search ? template`<h1>Search</h1>
         <form class="search-form" action="${pageUrl("search")}" role="search">
           <input type="search" name="q" aria-label="Search documentation" placeholder="Search documentation" required>

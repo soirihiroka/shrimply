@@ -3,7 +3,7 @@
 Give a `Box` fixed dimensions and `overflow="auto"`. Display it with XML,
 then animate its scroll position:
 
-```ebi
+```ebi-demo
 let viewport = <Box overflow="auto" width={300pt} height={120pt}>
     <Box width={300pt} height={600pt} fill="light1"/>
 </Box>
@@ -13,7 +13,7 @@ viewport.scroll_to(y=200pt, duration=1s)
 
 ## Scroll API
 
-```text
+```ebi-signature
 view.scroll_to(
     to?: List<Length, 2> | List<Percent, 2>,
     x?: Length | Percent, y?: Length | Percent,
@@ -35,7 +35,7 @@ defaults to `auto`.
 
 ## Shared reactive offset
 
-```ebi
+```ebi-demo
 mut offset: List<Length, 2> = [0pt, 0pt]
 let viewport = <Box overflow="auto" width={300pt} height={120pt} scroll={offset}>
     <Box width={300pt} height={600pt} fill="light1"/>

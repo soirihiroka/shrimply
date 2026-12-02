@@ -622,17 +622,20 @@ WEB_PROFILE_DIR = $(if $(filter dev,$(WEB_PROFILE)),debug,$(WEB_PROFILE))
 
 # The grammar crates need the same freestanding headers as Tree-sitter.
 define web_cargo
-	@headers=$$($(CARGO) metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown | python3 -c 'import json, pathlib, sys; print(next(pathlib.Path(p["manifest_path"]).parent / "wasm/include" for p in json.load(sys.stdin)["packages"] if p["name"] == "tree-sitter-language"))') && \
+	@headers=$$($(CARGO) metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown | bun -e 'import { dirname } from "node:path"; const { packages } = await Bun.stdin.json(); console.log(dirname(packages.find((pkg) => pkg.name === "tree-sitter-language").manifest_path) + "/wasm/include");') && \
 	EBI_TREE_SITTER_HEADERS="$$headers" EBI_WEB_CC="$${CC_wasm32_unknown_unknown:-clang}" \
 	CC_wasm32_unknown_unknown="$(CURDIR)/web/wasm-cc" $(CARGO) $(1) --target wasm32-unknown-unknown -p ebi-web
 endef
 
-.PHONY: web web-check
-web:
+.PHONY: web web-bindings web-check
+web: web-bindings
+	bun build web/playground.ts --target browser --format iife --outdir "$(WEB_OUTPUT)"
+	cp web/index.html web/playground.css web/syntax.css examples/hello.ebi "$(WEB_OUTPUT)/"
+web-bindings:
 	$(call web_cargo,build --locked --profile "$(WEB_PROFILE)" --target-dir "$(WEB_TARGET_DIR)")
 	mkdir -p "$(WEB_OUTPUT)"
-	$(WASM_BINDGEN) --target web --out-dir "$(WEB_OUTPUT)/pkg" "$(WEB_TARGET_DIR)/wasm32-unknown-unknown/$(WEB_PROFILE_DIR)/ebi_web.wasm"
-	cp web/index.html examples/hello.ebi "$(WEB_OUTPUT)/"
+	"$(WASM_BINDGEN)" --target web --remove-name-section --out-dir "$(WEB_OUTPUT)/pkg" "$(WEB_TARGET_DIR)/wasm32-unknown-unknown/$(WEB_PROFILE_DIR)/ebi_web.wasm"
+	bun -e 'const wasm = Bun.file(Bun.argv[1]); await Bun.write(wasm.name + ".gz", Bun.gzipSync(await wasm.bytes()));' "$(WEB_OUTPUT)/pkg/ebi_web_bg.wasm"
 web-check:
 	@dependencies=$$($(CARGO) tree --locked --target wasm32-unknown-unknown -p ebi-web \
 		--edges normal,build --prefix none --format '{p}') && \

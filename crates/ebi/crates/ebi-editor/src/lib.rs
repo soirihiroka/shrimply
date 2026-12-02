@@ -1,4 +1,4 @@
-//! One editable expression buffer, renderer, and completion interaction for every host.
+//! The expression editor’s buffer, history, and completion state shared by native and web hosts.
 use std::ops::Range;
 
 use ebi_lang::{
@@ -7,11 +7,6 @@ use ebi_lang::{
     parser::Recovery,
 };
 use unicode_segmentation::UnicodeSegmentation;
-
-pub use skia_safe::ColorType;
-
-mod paint;
-use paint::Layout;
 
 const INDENT: &str = "  ";
 const MAX_UNDO: usize = 64;
@@ -78,7 +73,7 @@ struct Composition {
     range: Range<usize>,
 }
 
-pub struct Editor {
+pub struct EditorBuffer {
     text: Text,
     names: Vec<String>,
     completion: Option<Completion>,
@@ -87,17 +82,13 @@ pub struct Editor {
     redo: Vec<Text>,
     composition: Option<Composition>,
     focused: bool,
-    scroll: f32,
-    layout: Option<Layout>,
+    revision: u64,
     parsed: Option<(Recovery, Vec<Highlight>)>,
-    width: f32,
-    height: f32,
-    dark: bool,
     dirty: bool,
     pending_source: Option<String>,
 }
 
-impl Editor {
+impl EditorBuffer {
     pub fn new(source: String, names: Vec<String>) -> Self {
         Self {
             text: Text {
@@ -112,12 +103,8 @@ impl Editor {
             redo: Vec::new(),
             composition: None,
             focused: false,
-            scroll: 0.0,
-            layout: None,
+            revision: 0,
             parsed: None,
-            width: 0.0,
-            height: 0.0,
-            dark: false,
             dirty: false,
             pending_source: None,
         }
@@ -148,8 +135,7 @@ impl Editor {
             };
             self.undo.clear();
             self.redo.clear();
-            self.invalidate_layout();
-            self.scroll = 0.0;
+            self.invalidate_syntax();
         }
     }
 
@@ -173,6 +159,17 @@ impl Editor {
     }
     pub fn caret_utf16(&self) -> usize {
         utf16_at_byte(self.source(), self.text.caret)
+    }
+
+    pub fn clamp_utf16(&self, offset: usize) -> usize {
+        utf16_at_byte(self.source(), byte_at_utf16(self.source(), offset))
+    }
+
+    pub fn caret_grapheme_utf16_len(&self) -> usize {
+        self.source()[self.text.caret..]
+            .graphemes(true)
+            .next()
+            .map_or(1, |value| value.encode_utf16().count())
     }
 
     pub fn selection_utf16(&self) -> Range<usize> {
@@ -298,7 +295,6 @@ impl Editor {
         self.text.anchor = start + byte_at_utf16(value, selection.start);
         self.text.caret = start + byte_at_utf16(value, selection.end);
         self.completion = None;
-        self.reveal_caret();
     }
 
     pub fn begin_composition(&mut self, range: Range<usize>) {
@@ -319,11 +315,17 @@ impl Editor {
     pub fn cancel_composition(&mut self) {
         if let Some(state) = self.composition.take() {
             self.text = state.before;
-            self.invalidate_layout();
+            self.invalidate_syntax();
         }
     }
 
-    pub fn command(&mut self, command: Command, extend: bool, by_word: bool) -> bool {
+    pub fn command(
+        &mut self,
+        command: Command,
+        extend: bool,
+        by_word: bool,
+        vertical: Option<usize>,
+    ) -> bool {
         use Command::*;
         if self.completion.is_some() {
             match command {
@@ -372,8 +374,7 @@ impl Editor {
                     to.push(std::mem::replace(&mut self.text, text));
                     self.dirty = true;
                     self.pending_source = None;
-                    self.invalidate_layout();
-                    self.reveal_caret();
+                    self.invalidate_syntax();
                 }
                 self.completion = None;
             }
@@ -392,14 +393,9 @@ impl Editor {
                 self.set_caret(caret, extend);
             }
             Up | Down => {
-                let rect = self.caret_rect();
-                let step = if matches!(command, Up) {
-                    -rect.height()
-                } else {
-                    rect.height()
-                };
-                let caret = self.offset_at(rect.left, rect.center_y() + step);
-                self.set_caret(caret, extend);
+                if let Some(offset) = vertical {
+                    self.move_utf16(offset, extend);
+                }
             }
             Home | End => {
                 let line = self.line();
@@ -467,13 +463,12 @@ impl Editor {
         true
     }
 
-    pub fn offset_at_utf16(&mut self, x: f32, y: f32) -> usize {
-        let byte = self.offset_at(x, y);
-        utf16_at_byte(self.source(), byte)
+    pub fn move_utf16(&mut self, offset: usize, extend: bool) {
+        self.set_caret(byte_at_utf16(self.source(), offset), extend);
     }
 
-    pub fn select_word_at(&mut self, x: f32, y: f32) {
-        let offset = self.offset_at(x, y);
+    pub fn select_word_utf16(&mut self, offset: usize) {
+        let offset = byte_at_utf16(self.source(), offset);
         let word = self
             .source()
             .unicode_word_indices()
@@ -486,21 +481,22 @@ impl Editor {
         self.set_caret(word.end, true);
     }
 
-    pub fn pointer(&mut self, x: f32, y: f32, extend: bool) {
-        if !extend && let Some(index) = self.completion_at(x, y) {
-            self.accept_completion(index);
-        } else {
-            let caret = self.offset_at(x, y);
-            self.set_caret(caret, extend);
-        }
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
-    pub fn scroll(&mut self, delta: f32) -> bool {
-        let height = self.layout().paragraph.height();
-        let previous = self.scroll;
-        self.scroll =
-            (self.scroll + delta).clamp(0.0, (height + paint::INSET * 2.0 - self.height).max(0.0));
-        previous != self.scroll
+    pub fn highlighted_source(&mut self) -> (&str, &[Highlight]) {
+        self.parse_if_needed();
+        (
+            &self.text.source,
+            &self.parsed.as_ref().expect("editor syntax").1,
+        )
+    }
+
+    pub fn completion(&self) -> Option<(&[String], usize)> {
+        self.completion
+            .as_ref()
+            .map(|choice| (choice.candidates.as_slice(), self.selected))
     }
 
     fn byte_range(&self, range: Range<usize>) -> Range<usize> {
@@ -526,12 +522,11 @@ impl Editor {
         self.text.caret = range.start + value.len();
         self.text.anchor = self.text.caret;
         self.text.source.replace_range(range, value);
-        self.invalidate_layout();
-        self.reveal_caret();
+        self.invalidate_syntax();
     }
 
-    fn invalidate_layout(&mut self) {
-        self.layout = None;
+    fn invalidate_syntax(&mut self) {
+        self.revision += 1;
         self.parsed = None;
     }
 
@@ -547,7 +542,6 @@ impl Editor {
             self.text.anchor = caret;
         }
         self.completion = None;
-        self.reveal_caret();
     }
 
     fn line(&self) -> Range<usize> {
@@ -611,7 +605,7 @@ impl Editor {
         };
     }
 
-    fn accept_completion(&mut self, index: usize) {
+    pub fn accept_completion(&mut self, index: usize) {
         let Some(completion) = self.completion.take() else {
             return;
         };
@@ -700,10 +694,10 @@ mod tests {
 
     #[test]
     fn completion_and_ime_edits_share_the_buffer_and_undo_history() {
-        let mut editor = Editor::new("duratno".into(), vec!["duration".into()]);
+        let mut editor = EditorBuffer::new("duratno".into(), vec!["duration".into()]);
         editor.select_utf16(5, 5);
-        editor.command(Command::Complete, false, false);
-        editor.command(Command::Tab, false, false);
+        editor.command(Command::Complete, false, false, None);
+        editor.command(Command::Tab, false, false, None);
         assert_eq!(editor.source(), "duration");
         assert!(editor.changed());
         editor.select_utf16(0, 8);
@@ -713,24 +707,24 @@ mod tests {
         editor.replace_utf16(None, "猫");
         assert!(editor.changed());
         assert_eq!(editor.source(), "猫");
-        editor.command(Command::Undo, false, false);
+        editor.command(Command::Undo, false, false, None);
         assert_eq!(editor.source(), "duration");
     }
 
     #[test]
     fn typing_pairs_and_indents_a_ebi_block() {
-        let mut editor = Editor::new("if true ".into(), Vec::new());
+        let mut editor = EditorBuffer::new("if true ".into(), Vec::new());
         editor.select_utf16(8, 8);
         editor.type_text("{");
         assert_eq!(editor.source(), "if true {}");
-        editor.command(Command::Newline, false, false);
+        editor.command(Command::Newline, false, false, None);
         assert_eq!(editor.source(), "if true {\n  \n}");
         assert_eq!(editor.selection_utf16(), 12..12);
     }
 
     #[test]
     fn remote_source_waits_until_focus_leaves_unless_local_typing_wins() {
-        let mut editor = Editor::new("time".into(), Vec::new());
+        let mut editor = EditorBuffer::new("time".into(), Vec::new());
         editor.focus(true);
         editor.synchronize("duration".into());
         assert_eq!(editor.source(), "time");
@@ -746,7 +740,7 @@ mod tests {
 
     #[test]
     fn cancelling_composition_preserves_selected_text() {
-        let mut editor = Editor::new("offset".into(), Vec::new());
+        let mut editor = EditorBuffer::new("offset".into(), Vec::new());
         editor.select_utf16(1, 5);
         editor.compose_utf16(None, "x", 1..1);
         editor.cancel_composition();

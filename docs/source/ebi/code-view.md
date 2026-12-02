@@ -12,10 +12,11 @@ Choose one source: `src="file.py"`, `code={string_or_signal}`, or a literal
 body. `lang` defaults to filename detection; inline source needs an explicit
 language. Outer indentation is removed; braces inside the body stay literal.
 
-```ebi
+```ebi-demo
 let code = <CodeView lang="python">
     print(f"Hello {name}!")
 </CodeView>
+<Animation>{code}</Animation>
 ```
 
 Files and patches are watched. Text, font, styles and presentation attributes
@@ -28,7 +29,7 @@ accept signals. Fixed dimensions create a scrollable viewport; see
 same-named constructors. `?` marks an optional argument. Timed methods return `Animation` and also
 accept `duration: Duration = 300ms` and `ease: String = "spring"`.
 
-```text
+```ebi-signature
 code.patch(src: String, animation: String = "morph", file?: String, range?: CodeRange): Animation
 selection.edit(code?: String, src?: String, animation: String = "morph", file?: String): Animation
 ```
@@ -72,7 +73,7 @@ highlight. Compose multiple calls to time a highlight and an edit separately.
 
 ## Select a range
 
-```text
+```ebi-signature
 code.range(name?: String, level?: Number, line?: Number, end_line?: Number,
            column?: Number, character?: Number, length?: Number,
            regex?: String, occurrence?: Number, within?: CodeRange): CodeRange
@@ -101,7 +102,7 @@ chains resolve when their animation is placed.
 
 ## Fold and style
 
-```text
+```ebi-signature
 selection.fold(): Animation
 selection.unfold(): Animation
 selection.select(): Animation

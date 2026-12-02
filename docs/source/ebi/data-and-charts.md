@@ -111,7 +111,7 @@ Available chart elements:
   KDE with Silverman automatic bandwidth or explicit `bandwidth`),
   `NormalCurve(mean, std_dev, ...)`, `ECDFPlot`.
 
-```ebi
+```ebi-demo
 let xs = LinearScale(domain=[-4, 4], range=[-240pt, 240pt])
 let ys = LinearScale(domain=[0, 0.7], range=[100pt, -100pt])
 let measured = [-2, -1.5, -1, -0.4, 0, 0.2, 0.7, 1, 1.7, 2]

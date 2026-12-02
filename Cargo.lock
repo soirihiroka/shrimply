@@ -1692,6 +1692,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ebi-editor"
+version = "0.1.0"
+dependencies = [
+ "ebi-lang",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "ebi-lang"
 version = "0.1.0"
 dependencies = [
@@ -7261,7 +7269,8 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "cached",
- "ebi-lang",
+ "ebi-core",
+ "ebi-editor",
  "hashbrown 0.17.1",
  "shrimply-components-core",
  "shrimply-cross-ui-theme",
@@ -7269,7 +7278,6 @@ dependencies = [
  "shrimply-math-color",
  "shrimply-math-geometry",
  "skia-safe",
- "unicode-segmentation",
 ]
 
 [[package]]

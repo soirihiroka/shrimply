@@ -179,6 +179,12 @@ fn descend(
                 descend(source, value, &path, positions, identities, anonymous)?;
             }
         }
+        ExprKind::Conditional { condition, yes, no } => {
+            for arm in [yes, no] {
+                reject(source, arm, PLACEMENT)?;
+            }
+            descend(source, condition, name, positions, identities, anonymous)?;
+        }
         ExprKind::Index(base, index) => {
             let base_name = if count > 1 {
                 format!("{name}.value")

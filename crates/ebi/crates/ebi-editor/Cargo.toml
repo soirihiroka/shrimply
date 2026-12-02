@@ -1,0 +1,9 @@
+[package]
+name = "ebi-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ebi-lang.workspace = true
+unicode-segmentation = "1"

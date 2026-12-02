@@ -741,6 +741,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ebi-editor"
+version = "0.1.0"
+dependencies = [
+ "ebi-lang",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "ebi-lang"
 version = "0.1.0"
 dependencies = [
@@ -853,6 +861,8 @@ version = "0.1.0"
 dependencies = [
  "ebi-core",
  "ebi-data",
+ "ebi-editor",
+ "ebi-lang",
  "ebi-render",
  "ebi-runtime",
  "ebi-voxel",

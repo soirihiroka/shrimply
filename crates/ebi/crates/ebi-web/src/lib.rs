@@ -1,14 +1,58 @@
 #![cfg(target_arch = "wasm32")]
 
+use ebi_core::code::{Document, Highlight, Language, normalize_highlights};
 use ebi_core::{Animation, Geometry, Viewport, math::to_f64};
+use ebi_lang::editing::parse_source;
 use ebi_render::{GpuRenderer, Options, Renderer, Scene, TextureBake, wgpu};
 use ebi_runtime::SourceRuntime;
 use shrimply_math_core::{Time, nonnegative_frame_index};
 use std::time::Duration;
 use wasm_bindgen::prelude::*;
+mod editor;
 mod fonts;
 mod voxels;
 use voxels::Voxels;
+
+/// Highlight with the native expression editor or CodeView parser, returning UTF-8-safe runs.
+#[wasm_bindgen]
+pub fn highlight_source(source: &str, language: Option<String>) -> Result<js_sys::Array, JsError> {
+    let language = language
+        .as_deref()
+        .map(Language::parse)
+        .transpose()
+        .map_err(|error| JsError::new(&error))?
+        .unwrap_or(Language::Ebi);
+    let highlights = if language == Language::Ebi {
+        parse_source(source).1
+    } else {
+        let document = Document::source_shared("example", source.into(), language)
+            .and_then(ebi_data::code::parse)
+            .map_err(|error| JsError::new(&error))?;
+        normalize_highlights(&document.highlights, source)
+    };
+    Ok(highlight_runs(source, &highlights))
+}
+
+fn highlight_runs(source: &str, highlights: &[Highlight]) -> js_sys::Array {
+    let tokens = js_sys::Array::new();
+    let push = |kind: &str, text: &str| {
+        if !text.is_empty() {
+            tokens.push(&js_sys::Array::of2(
+                &JsValue::from_str(kind),
+                &JsValue::from_str(text),
+            ));
+        }
+    };
+    let mut offset = 0;
+    for span in highlights {
+        push("", &source[offset..span.start]);
+        let kind = span.kind.split('.').next().unwrap_or_default();
+        push(kind, &source[span.start..span.end]);
+        offset = span.end;
+    }
+    push("", &source[offset..]);
+    tokens
+}
 
 enum SceneKind {
     Flat(Scene),

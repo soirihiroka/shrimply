@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ebi-core", "crates/ebi-data", "crates/ebi-lang", "crates/ebi-render", "crates/ebi-runtime", "crates/ebi-cli", "crates/ebi-lsp", "crates/ebi-voxel", "crates/ebi-voxel-render", "crates/ebi-presenter", "crates/ebi-web"]
+members = ["crates/ebi-core", "crates/ebi-data", "crates/ebi-lang", "crates/ebi-render", "crates/ebi-runtime", "crates/ebi-cli", "crates/ebi-lsp", "crates/ebi-voxel", "crates/ebi-voxel-render", "crates/ebi-presenter", "crates/ebi-web", "crates/ebi-editor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,6 +16,7 @@ shrimply-math-core = { path = "../math/core" }
 glam = "0.34"
 ebi-core = { path = "crates/ebi-core" }
 ebi-data = { path = "crates/ebi-data", default-features = false }
+ebi-editor = { path = "crates/ebi-editor" }
 ebi-lang = { path = "crates/ebi-lang", default-features = false }
 ebi-render = { path = "crates/ebi-render" }
 ebi-runtime = { path = "crates/ebi-runtime" }

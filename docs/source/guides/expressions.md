@@ -11,12 +11,18 @@ value + sin(t)
 Use `return` when a script branches. Parentheses around conditions are optional.
 
 ```ebi
-if time < 1s {
+if t < 1s {
     return value
-} else if time < 2s {
+} else if t < 2s {
     return value * 2
 }
 value * 3
+```
+
+Use `condition ? yes : no` to choose a value. Only the selected branch runs.
+
+```ebi
+t < 1 ? 0 : 100
 ```
 
 Property expressions support math, lists, typed functions and local variables.
@@ -37,15 +43,15 @@ are available when writing [Ebi scenes](../ebi/index.md).
 Add a vector directly to an animated position:
 
 ```ebi
-value + [0, sin(time * 4) * 20]
+value + [0, sin(t * 4) * 20]
 ```
 
 ## Project values and time
 
-* `time`, `t`, and `local_t` represent the clip's expression time.
-  These aliases and `duration` use Ebi's exact `Duration` type.
-  APIs that take a `Number` accept these values in seconds.
-  Use `float(t)` when you need to choose the numeric form explicitly.
+* `t` is the clip's expression time. `time` and `local_t` are aliases.
+  These values and `duration` use Ebi's exact `Duration` type.
+  Number properties and arguments use their value in seconds. You can also
+  add a duration to a number or compare it with a number of seconds.
 * `fps` is the effective frame rate and uses the exact `Rate` type.
   Multiplying a duration by this rate gives a frame count.
 * `canvas_width` and `canvas_height` describe the project canvas.
@@ -53,13 +59,13 @@ value + [0, sin(time * 4) * 20]
   canvas dimensions. `source_width` and `source_height` are aliases.
 * `seed` is a deterministic integer for the current item and time.
 
-`frame_index(time, fps)` returns the index of the containing frame.
+`frame_index(t, fps)` returns the index of the containing frame.
 `timecode(frame, fps, drop_frame=false)` formats a nonnegative frame as
 SMPTE timecode. `timecode_parts` takes the same arguments and returns
 `hours`, `minutes`, `seconds`, and `frames`.
 
 ```ebi
-timecode(frame_index(time, fps), fps, drop_frame=true)
+timecode(frame_index(t, fps), fps, drop_frame=true)
 ```
 
 ## Math and audio
@@ -73,7 +79,7 @@ gives smooth noise at the current time. Pass a dimensionless phase to
 control its rate and separate seeds for independent motion:
 
 ```ebi
-let phase = time * 8
+let phase = t * 8
 value + [shake(phase, 0), shake(phase, 1)] * 12
 ```
 

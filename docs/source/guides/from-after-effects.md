@@ -3,44 +3,49 @@
 After Effects expressions use JavaScript or ExtendScript. Shrimply expressions
 use [Ebi](../ebi/language.md). The examples below translate common patterns.
 
-`value` is the property before the expression. `time`, `t`, and `local_t`
-are exact durations. Divide by `1s` for a number in seconds. See
+`value` is the property before the expression. `t` is the exact clip time.
+When an expression needs a plain number, Ebi uses its value in seconds. See
 [Property Expressions](expressions.md) for the available inputs and functions.
 
 ## Continuous motion
 
 This rotates by 40 degrees per second:
 
-<div class="code-tabs">
+<div class="code-comparison">
 
-<details name="comparison-1" open>
-<summary>After Effects</summary>
+<figure>
+<figcaption>After Effects</figcaption>
 
 ```javascript
 time * 40
 ```
 
-</details>
+</figure>
 
-<details name="comparison-1">
-<summary>Shrimply</summary>
+<figure>
+<figcaption>Shrimply</figcaption>
 
 ```ebi
-time / 1s * 40
+t * 40
 ```
 
-</details>
+</figure>
 
 </div>
 
 ## Variables
 
-Use `mut` for a variable you intend to reassign.
+- `let` takes a snapshot when the binding runs. Use it for values you want to keep.
+- `mut` creates a variable you can reassign.
+- `sig` creates a live formula in an Ebi scene. When a value it depends on
+  changes, the signal uses the new value. Property expressions already run
+  at each sample, so use `let` and `mut` in those expressions. See
+  [Bindings and reactivity](../ebi/language.md#bindings-and-reactivity).
 
-<div class="code-tabs">
+<div class="code-comparison">
 
-<details name="comparison-2" open>
-<summary>After Effects</summary>
+<figure>
+<figcaption>After Effects</figcaption>
 
 ```javascript
 speed = 40;
@@ -48,46 +53,47 @@ speed = 20;
 time * speed
 ```
 
-</details>
+</figure>
 
-<details name="comparison-2">
-<summary>Shrimply</summary>
+<figure>
+<figcaption>Shrimply</figcaption>
 
 ```ebi
-mut speed = 40
+let initial_speed = 40
+mut speed = initial_speed
 speed = 20
-time / 1s * speed
+t * speed
 ```
 
-</details>
+</figure>
 
 </div>
 
 ## Wiggle and shake
 
 `wiggle(frequency, amount)` varies around the current value. Multiply
-`time` by the frequency, multiply `shake` by the amount, and add it to
-the value:
+the time in seconds by the frequency. Scale the `shake` result by the
+amount and add it to the current value.
 
-<div class="code-tabs">
+<div class="code-comparison">
 
-<details name="comparison-3" open>
-<summary>After Effects</summary>
+<figure>
+<figcaption>After Effects</figcaption>
 
 ```javascript
 wiggle(5, 20)
 ```
 
-</details>
+</figure>
 
-<details name="comparison-3">
-<summary>Shrimply</summary>
+<figure>
+<figcaption>Shrimply</figcaption>
 
 ```ebi
-value + shake(time / 1s * 5) * 20
+value + shake(t * 5) * 20
 ```
 
-</details>
+</figure>
 
 </div>
 
@@ -95,32 +101,32 @@ For a 2D property, give each axis its own seed:
 
 ```ebi
 [
-  x + shake(time / 1s * 5, 0) * 20,
-  y + shake(time / 1s * 5, 1) * 20
+  x + shake(t * 5, 0) * 20,
+  y + shake(t * 5, 1) * 20
 ]
 ```
 
 ## Oscillation
 
-<div class="code-tabs">
+<div class="code-comparison">
 
-<details name="comparison-4" open>
-<summary>After Effects</summary>
+<figure>
+<figcaption>After Effects</figcaption>
 
 ```javascript
 value + Math.sin(time * 4) * 20
 ```
 
-</details>
+</figure>
 
-<details name="comparison-4">
-<summary>Shrimply</summary>
+<figure>
+<figcaption>Shrimply</figcaption>
 
 ```ebi
-value + sin(time / 1s * 4) * 20
+value + sin(t * 4) * 20
 ```
 
-</details>
+</figure>
 
 </div>
 
@@ -129,52 +135,49 @@ value + sin(time / 1s * 4) * 20
 `lerp` with a clamped progress value replaces `linear`. This moves from
 0 to 100 over two seconds:
 
-<div class="code-tabs">
+<div class="code-comparison">
 
-<details name="comparison-5" open>
-<summary>After Effects</summary>
+<figure>
+<figcaption>After Effects</figcaption>
 
 ```javascript
 linear(time, 0, 2, 0, 100)
 ```
 
-</details>
+</figure>
 
-<details name="comparison-5">
-<summary>Shrimply</summary>
+<figure>
+<figcaption>Shrimply</figcaption>
 
 ```ebi
-lerp(0, 100, clamp(time / 2s, 0, 1))
+lerp(0, 100, clamp(t / 2s, 0, 1))
 ```
 
-</details>
+</figure>
 
 </div>
 
 ## Conditions
 
-<div class="code-tabs">
+<div class="code-comparison">
 
-<details name="comparison-6" open>
-<summary>After Effects</summary>
+<figure>
+<figcaption>After Effects</figcaption>
 
 ```javascript
 time < 1 ? 0 : 100
 ```
 
-</details>
+</figure>
 
-<details name="comparison-6">
-<summary>Shrimply</summary>
+<figure>
+<figcaption>Shrimply</figcaption>
 
 ```ebi
-if time < 1s {
-    return 0
-}
-100
+t < 1 ? 0 : 100
 ```
 
-</details>
+</figure>
 
 </div>
 

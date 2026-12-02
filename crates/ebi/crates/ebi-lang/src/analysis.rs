@@ -43,6 +43,10 @@ pub(crate) fn constant(expr: &Expr, values: &BTreeMap<String, Value>) -> Option<
             }
             math::operations::binary(op, left, constant(b, values)?).ok()
         }
+        ExprKind::Conditional { condition, yes, no } => {
+            let condition = constant(condition, values)?.boolean().ok()?;
+            constant(if condition { yes } else { no }, values)
+        }
         _ => None,
     }
 }

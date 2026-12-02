@@ -211,3 +211,41 @@ fn text_constructor_getter_and_setter_share_language_string_allocations() {
         "COW mutation must leave the authored source intact"
     );
 }
+
+#[test]
+fn conditional_signals_switch_branches_without_sampling_the_inactive_branch() {
+    let mut files = MemorySources::default();
+    files.insert(
+        "main.ebi",
+        r#"
+mut divisor = 0
+sig size = divisor == 0 ? 12pt : 24pt / divisor
+let title = Label("Conditional", font_size=size)
+let panel = Box(width=divisor == 0 ? 80pt : 50%)
+Animation(children=[title, panel])
+wait(1s)
+animate(divisor, to=1, duration=0s)
+wait(1s)
+"#,
+    );
+    let prepared = Engine::default()
+        .prepare("main.ebi", &files, &Default::default())
+        .unwrap();
+    let title = prepared.animation.find("title").unwrap();
+    let panel = prepared.animation.find("panel").unwrap();
+    for (time, size, width) in [(0, 12, "80pt"), (1, 24, "50%"), (0, 12, "80pt")] {
+        let sampled = prepared
+            .animation
+            .sample_property(title, Property::FontSize, time.into())
+            .unwrap();
+        assert_eq!(sampled.number().unwrap().value, Fraction::from(size));
+        let sampled_width = prepared
+            .animation
+            .sample_property(panel, Property::Width, time.into())
+            .unwrap();
+        assert_eq!(
+            sampled_width.number().unwrap(),
+            ebi_core::Number::parse(width).unwrap()
+        );
+    }
+}

@@ -11,7 +11,7 @@ animation plans, source watches, and exact timeline sampler.
 allocation. Uniform bricks use one material value. Editing a grid returns a new
 grid sharing unchanged storage; previous snapshots remain valid.
 
-```ebi
+```ebi-demo
 let grass = VoxelMaterial(color=Color("green3"))
 let ground = VoxelGrid(size=[32,8,32]).fill(
     min=[0,0,0], max=[100%,25%,100%], material=grass
@@ -35,7 +35,13 @@ support intrinsic sizing, definite cell sizes, parent-relative percentages,
 gaps, symmetric per-axis padding, cross-axis alignment, and space distribution.
 This layout is independent of camera orientation and output pixel dimensions.
 
-```ebi
+```ebi-demo
+fn solid(size: List<Number, 3>, color: Color): VoxelGrid {
+    return VoxelGrid(size=size).fill(min=[0,0,0], max=[100%,100%,100%], material=color)
+}
+let house = solid([14,8,12], Color("orange3"))
+let farm = solid([16,2,16], Color("green3"))
+let tower = solid([8,20,8], Color("blue3"))
 let layout = <VoxelBox
     size={[80,40,60]} flow="x" gap={4} padding={[2,1,2]}
     justify="between" align={["start","start","center"]}
@@ -196,7 +202,7 @@ not generate a world or execute a Ebi callback for every cell. Native bulk
 operations evaluate one shared, bounded field program and publish an immutable
 grid. Reusing a subexpression evaluates it once per sample.
 
-```ebi
+```ebi-demo
 let hills = (Noise(seed=42, kind="fbm", scale=24, octaves=4, axes="xz")
     .multiply(3).add(12))
 let basin = (Distance(center=[32,0,32], axes="xz")

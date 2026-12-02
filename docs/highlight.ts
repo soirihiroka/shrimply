@@ -12,7 +12,7 @@ const registry = new Registry({
 const grammar = await registry.loadGrammar(definition.scopeName);
 if (!grammar) throw new Error("Could not load the Ebi syntax grammar");
 
-export function highlightEbi(code: string) {
+export function highlightSignature(code: string) {
   let state = INITIAL;
   return code.split("\n").map((line) => {
     const { tokens, ruleStack } = grammar!.tokenizeLine(line, state);

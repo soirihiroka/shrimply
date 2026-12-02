@@ -461,7 +461,7 @@ impl Parser<'_> {
             "keyword"
         } else if text
             .chars()
-            .any(|character| "=+-*/%!&|".contains(character))
+            .any(|character| "=+-*/%!&|?".contains(character))
         {
             "operator"
         } else {
@@ -1152,29 +1152,44 @@ impl Parser<'_> {
                 }
                 let case_span = self.span();
                 self.expect(Keyword::Case.text())?;
-                let mut path = self.name()?;
-                while self.eat(".") {
-                    path.push('.');
-                    path.push_str(&self.name()?);
-                }
-                let (qualifier, variant) = if let Some((prefix, tag)) = path.rsplit_once('.') {
-                    (Some(prefix.to_string()), tag.to_string())
-                } else {
-                    (None, path)
-                };
                 let mut bindings = vec![];
-                if self.eat("(") && !self.eat(")") {
-                    loop {
-                        bindings.push(self.name()?);
-                        if !self.eat(",") {
-                            break;
-                        }
+                let pattern = if self.eat("_") {
+                    Pattern::Wildcard
+                } else if self.quoted() {
+                    let literal = self.string_expression()?;
+                    let ExprKind::String(value) = literal.kind else {
+                        return Err(Diagnostic::new(
+                            "S002",
+                            "a case pattern must be a literal string",
+                            self.source,
+                            literal.span,
+                        ));
+                    };
+                    Pattern::String(value)
+                } else {
+                    let mut path = self.name()?;
+                    while self.eat(".") {
+                        path.push('.');
+                        path.push_str(&self.name()?);
                     }
-                    self.expect(")")?;
-                }
+                    let (qualifier, tag) = if let Some((prefix, tag)) = path.rsplit_once('.') {
+                        (Some(prefix.to_string()), tag.to_string())
+                    } else {
+                        (None, path)
+                    };
+                    if self.eat("(") && !self.eat(")") {
+                        loop {
+                            bindings.push(self.name()?);
+                            if !self.eat(",") {
+                                break;
+                            }
+                        }
+                        self.expect(")")?;
+                    }
+                    Pattern::Variant { qualifier, tag }
+                };
                 cases.push(Case {
-                    qualifier,
-                    variant,
+                    pattern,
                     bindings,
                     body: self.block()?,
                     span: case_span,
@@ -1437,7 +1452,10 @@ impl Parser<'_> {
             Expr {
                 cache_id: crate::ast::next_expr_identity(),
                 kind: ExprKind::Unary(op, Box::new(self.expr(7)?)),
-                span,
+                span: Span {
+                    end: self.offset,
+                    ..span
+                },
             }
         } else {
             self.atom()?
@@ -1516,6 +1534,7 @@ impl Parser<'_> {
                     || !(self.is(".")
                         || self.is("[")
                         || self.is("(")
+                        || self.is("?")
                         || self.binary_operator().1 > 0)
                 {
                     self.restore(saved);
@@ -1594,6 +1613,27 @@ impl Parser<'_> {
                 };
                 continue;
             }
+            if min == 0 && self.is("?") {
+                if let Some(sink) = &mut self.formatting {
+                    sink.role(crate::formatter::Role::Binary);
+                }
+                self.expect("?")?;
+                let yes = self.expr(0)?;
+                if let Some(sink) = &mut self.formatting {
+                    sink.role(crate::formatter::Role::Binary);
+                }
+                self.expect(":")?;
+                let no = self.expr(0)?;
+                left = Expr::new(
+                    ExprKind::Conditional {
+                        condition: Box::new(left),
+                        yes: Box::new(yes),
+                        no: Box::new(no),
+                    },
+                    span,
+                );
+                break;
+            }
             let (op, precedence) = self.binary_operator();
             if precedence == 0 || precedence < min {
                 break;
@@ -1611,7 +1651,10 @@ impl Parser<'_> {
             left = Expr {
                 cache_id: crate::ast::next_expr_identity(),
                 kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
-                span,
+                span: Span {
+                    end: self.offset,
+                    ..span
+                },
             };
         }
         // A plain string already records its closing quote. Consuming trivia

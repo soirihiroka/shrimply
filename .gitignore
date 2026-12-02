@@ -37,6 +37,7 @@ __pycache__/
 !/crates/media/visual/manim/manim-bridge/python/uv.lock
 /docs/build/
 /docs/node_modules/
+/.cloudflare/cache/
 *.options
 *.target
 blobs/

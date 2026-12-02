@@ -2,7 +2,7 @@
 
 Save as `hello.ebi`:
 
-```ebi
+```ebi-demo
 let title = <Label font_size={48pt}>Hello, Ebi</Label>
 title.fade_in()
 wait(1s)

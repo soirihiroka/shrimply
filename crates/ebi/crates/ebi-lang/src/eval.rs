@@ -902,15 +902,25 @@ impl<'a, 's> Runtime<'a, 's> {
                     }
                 }
                 StatementKind::Match { value, cases } => {
-                    let Value::Variant { tag, fields, .. } = self.expression(value, env)? else {
-                        return Err(self.error("S301", "expected enum variant", value.span));
-                    };
-                    let case = cases
+                    let matched = self.expression(value, env)?;
+                    let (case, fields) = cases
                         .iter()
-                        .find(|v| v.variant == tag)
-                        .ok_or_else(|| self.error("S301", "missing enum case", value.span))?;
+                        .find_map(|case| match (&case.pattern, &matched) {
+                            (
+                                Pattern::Variant { tag: expected, .. },
+                                Value::Variant { tag, fields, .. },
+                            ) if expected == tag => Some((case, fields.as_ref())),
+                            (Pattern::String(expected), Value::String(text))
+                                if expected == text.as_ref() =>
+                            {
+                                Some((case, &[][..]))
+                            }
+                            (Pattern::Wildcard, _) => Some((case, &[][..])),
+                            _ => None,
+                        })
+                        .ok_or_else(|| self.error("S301", "missing match case", value.span))?;
                     let mut scope = env.clone();
-                    for (name, value) in case.bindings.iter().zip(fields.iter()) {
+                    for (name, value) in case.bindings.iter().zip(fields) {
                         scope.insert(name.clone(), value.clone().into());
                     }
                     if let Some(value) = self.scoped_block(&case.body, &mut scope)? {
@@ -1234,6 +1244,13 @@ impl<'a, 's> Runtime<'a, 's> {
                 )?;
                 math::operations::binary(op, left, right)
                     .map_err(|e| self.error("S305", e, expr.span))
+            }
+            ExprKind::Conditional { condition, yes, no } => {
+                let condition_value = self
+                    .expression(condition, env)?
+                    .boolean()
+                    .map_err(|error| self.error("S301", error, condition.span))?;
+                self.expression(if condition_value { yes } else { no }, env)
             }
             ExprKind::Member(base, name) => {
                 if let ExprKind::Name(alias) = &base.kind
@@ -1819,6 +1836,9 @@ fn cacheable(expr: &Expr) -> bool {
         | ExprKind::Index(_, _) => false,
         ExprKind::Unary(_, a) => cacheable(a),
         ExprKind::Binary(_, a, b) => cacheable(a) && cacheable(b),
+        ExprKind::Conditional { condition, yes, no } => {
+            cacheable(condition) && cacheable(yes) && cacheable(no)
+        }
         ExprKind::Template(parts) => parts.iter().all(|part| match part {
             ebi_core::TemplatePart::Text(_) => true,
             ebi_core::TemplatePart::Hole { value, format, .. } => {

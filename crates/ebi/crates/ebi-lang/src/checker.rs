@@ -986,6 +986,16 @@ impl Checker<'_> {
             (ExprKind::String(value), _) => (right, value),
             _ => return Ok(()),
         };
+        self.narrow_string_binding(target, literal, truth == (operator == "=="), env, span)
+    }
+    fn narrow_string_binding(
+        &self,
+        target: &Expr,
+        literal: &str,
+        equal: bool,
+        env: &mut Environment,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
         let Some(qualified) = target.qualified_name() else {
             return Ok(());
         };
@@ -1002,12 +1012,9 @@ impl Checker<'_> {
         let Some(ty) = env.get(name) else {
             return Ok(());
         };
-        if let Some(narrowed) = crate::type_algebra::narrow_string(
-            ty,
-            &names.collect::<Vec<_>>(),
-            literal,
-            truth == (operator == "=="),
-        ) {
+        if let Some(narrowed) =
+            crate::type_algebra::narrow_string(ty, &names.collect::<Vec<_>>(), literal, equal)
+        {
             let mut remaining = self.type_budget.get();
             ebi_core::type_budget::charge(&narrowed, &mut remaining)
                 .map_err(|message| self.error("S105", message, span))?;
@@ -1235,48 +1242,98 @@ impl Checker<'_> {
                 }
                 StatementKind::Match { value, cases } => {
                     let ty = self.expression(value, env, None, variables)?;
-                    let expected_enum = ty.clone();
-                    let Type::Enum { variants, .. } = ty else {
-                        return Err(self.error("S117", "match requires an enum value", value.span));
+                    let variants = match &ty {
+                        Type::Enum { variants, .. } => Some(variants),
+                        _ if Type::String.accepts(&ty) => None,
+                        _ => {
+                            return Err(self.error(
+                                "S117",
+                                "match requires an enum or string value",
+                                value.span,
+                            ));
+                        }
                     };
+                    let literals = ty.string_literals();
                     let mut covered = BTreeSet::new();
+                    let mut wildcard = false;
                     let mut all = true;
                     for case in cases {
-                        if let Some(qualifier) = &case.qualifier {
-                            let resolved = self.resolve(
-                                &TypeExpr::Named(qualifier.clone(), vec![]),
-                                variables,
-                                0,
-                                case.span,
-                            )?;
-                            self.expect(&expected_enum, &resolved, case.span)?;
-                        }
-                        let fields = variants.get(&case.variant).ok_or_else(|| {
-                            self.error(
-                                "S117",
-                                format!("unknown variant '{}'", case.variant),
-                                case.span,
-                            )
-                        })?;
-                        if !covered.insert(case.variant.clone()) {
+                        if wildcard {
                             return Err(self.error(
                                 "S117",
-                                format!("duplicate case '{}'", case.variant),
+                                "case after wildcard is unreachable",
                                 case.span,
                             ));
                         }
-                        if fields.len() != case.bindings.len() {
-                            return Err(self.error(
-                                "S117",
-                                format!(
-                                    "case '{}' requires {} bindings",
-                                    case.variant,
-                                    fields.len()
-                                ),
-                                case.span,
-                            ));
+                        let (name, fields): (Option<&str>, &[Type]) = match &case.pattern {
+                            Pattern::Wildcard => {
+                                wildcard = true;
+                                (None, &[])
+                            }
+                            Pattern::String(literal) if variants.is_none() => {
+                                if literals
+                                    .as_ref()
+                                    .is_some_and(|choices| !choices.contains(&literal.as_str()))
+                                {
+                                    return Err(self.error(
+                                        "S117",
+                                        format!("case {literal:?} cannot match {ty}"),
+                                        case.span,
+                                    ));
+                                }
+                                (Some(literal), &[])
+                            }
+                            Pattern::Variant { qualifier, tag }
+                                if let Some(variants) = variants =>
+                            {
+                                if let Some(qualifier) = qualifier {
+                                    let resolved = self.resolve(
+                                        &TypeExpr::Named(qualifier.clone(), vec![]),
+                                        variables,
+                                        0,
+                                        case.span,
+                                    )?;
+                                    self.expect(&ty, &resolved, case.span)?;
+                                }
+                                let fields = variants.get(tag).ok_or_else(|| {
+                                    self.error(
+                                        "S117",
+                                        format!("unknown variant '{tag}'"),
+                                        case.span,
+                                    )
+                                })?;
+                                (Some(tag), fields)
+                            }
+                            _ => {
+                                return Err(self.error(
+                                    "S117",
+                                    format!("case pattern does not match {ty}"),
+                                    case.span,
+                                ));
+                            }
+                        };
+                        if let Some(name) = name {
+                            if !covered.insert(name) {
+                                return Err(self.error(
+                                    "S117",
+                                    format!("duplicate case '{name}'"),
+                                    case.span,
+                                ));
+                            }
+                            if fields.len() != case.bindings.len() {
+                                return Err(self.error(
+                                    "S117",
+                                    format!("case '{name}' requires {} bindings", fields.len()),
+                                    case.span,
+                                ));
+                            }
                         }
                         let mut scope = self.fork_environment(env, statement.span)?;
+                        if let Pattern::String(literal) = &case.pattern {
+                            self.narrow_string_binding(
+                                value, literal, true, &mut scope, case.span,
+                            )?;
+                        }
                         for (name, ty) in case.bindings.iter().zip(fields) {
                             self.fresh(name, &scope, case.span)?;
                             self.insert_environment(
@@ -1288,17 +1345,36 @@ impl Checker<'_> {
                         }
                         all &= self.scoped_block(&case.body, &mut scope, result, variables)?;
                     }
-                    let missing = variants
-                        .keys()
-                        .filter(|v| !covered.contains(*v))
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    if !missing.is_empty() {
-                        return Err(self.error(
-                            "S117",
-                            format!("non-exhaustive match; add cases for {}", missing.join(", ")),
-                            value.span,
-                        ));
+                    if !wildcard {
+                        let domain = variants
+                            .map(|variants| variants.keys().map(String::as_str).collect())
+                            .or(literals)
+                            .ok_or_else(|| {
+                                self.error(
+                                    "S117",
+                                    "non-exhaustive string match; add a case _ fallback",
+                                    value.span,
+                                )
+                            })?;
+                        let missing = domain
+                            .into_iter()
+                            .filter(|name| !covered.contains(name))
+                            .map(|name| {
+                                if variants.is_some() {
+                                    name.to_owned()
+                                } else {
+                                    format!("{name:?}")
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        if !missing.is_empty() {
+                            return Err(self.error(
+                                "S117",
+                                format!("non-exhaustive match; add cases for {missing}"),
+                                value.span,
+                            ));
+                        }
                     }
                     returned = all;
                 }
@@ -1558,6 +1634,17 @@ impl Checker<'_> {
                 let right = self.expression(b, env, expected_right, variables)?;
                 ebi_core::math::operations::binary_type(op, &left, &right)
                     .map_err(|e| self.error("S106", e, expr.span))
+            }
+            ExprKind::Conditional { condition, yes, no } => {
+                let ty = self.expression(condition, env, Some(&Type::Bool), variables)?;
+                self.expect(&Type::Bool, &ty, condition.span)?;
+                let mut types = Vec::with_capacity(2);
+                for (arm, truth) in [(yes, true), (no, false)] {
+                    let mut scope = self.fork_environment(env, arm.span)?;
+                    self.narrow_branch(condition, truth, &mut scope, arm.span)?;
+                    types.push(self.expression(arm, &scope, expected, variables)?);
+                }
+                Type::union(types).map_err(|error| self.error("S106", error, expr.span))
             }
             ExprKind::Member(base, name) => {
                 if expr

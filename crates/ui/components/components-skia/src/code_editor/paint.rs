@@ -1,5 +1,5 @@
-use super::{Editor, byte_at_utf16, utf16_at_byte};
-use ebi_lang::core::code::Highlight;
+use super::Editor;
+use ebi_core::code::Highlight;
 use shrimply_cross_ui_theme::{DARK, LIGHT, Theme};
 use skia_safe::{
     Canvas, Color, Contains, FontMgr, Paint, Point, RRect, Rect,
@@ -8,7 +8,6 @@ use skia_safe::{
         RectWidthStyle, TextStyle,
     },
 };
-use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) const INSET: f32 = 8.0;
 const FONT_SIZE: f32 = 13.0;
@@ -144,11 +143,11 @@ impl Editor {
                 );
             }
         }
-        if self.focused {
+        if self.focused() {
             let caret = self.caret_rect();
             canvas.draw_rect(caret, &paint(theme.view_fg));
             if let Some((popup, first, count)) = self.completion_layout()
-                && let Some(completion) = &self.completion
+                && let Some((candidates, selected)) = self.buffer.completion()
             {
                 let shape = RRect::new_rect_xy(popup, 6.0, 6.0);
                 canvas.draw_rrect(shape, &paint(theme.popover_bg));
@@ -159,12 +158,9 @@ impl Editor {
                     crate::skia_font::font_with_families(&["monospace".into()], 400.0, FONT_SIZE);
                 canvas.save();
                 canvas.clip_rrect(shape, None, true);
-                for (row, name) in completion.candidates[first..first + count]
-                    .iter()
-                    .enumerate()
-                {
+                for (row, name) in candidates[first..first + count].iter().enumerate() {
                     let top = popup.top + row as f32 * SUGGESTION_HEIGHT;
-                    let foreground = if first + row == self.selected {
+                    let foreground = if first + row == selected {
                         canvas.draw_rect(
                             Rect::from_xywh(popup.left, top, popup.width(), SUGGESTION_HEIGHT),
                             &paint(theme.accent_bg),
@@ -186,11 +182,8 @@ impl Editor {
     }
 
     pub fn caret_rect(&mut self) -> Rect {
-        let index = utf16_at_byte(self.source(), self.text.caret);
-        let len = self.source()[self.text.caret..]
-            .graphemes(true)
-            .next()
-            .map_or(1, |value| value.encode_utf16().count());
+        let index = self.buffer.caret_utf16();
+        let len = self.buffer.caret_grapheme_utf16_len();
         let scroll = self.scroll;
         let layout = self.layout();
         let box_rect = layout
@@ -212,27 +205,28 @@ impl Editor {
         )
     }
 
-    pub(super) fn offset_at(&mut self, x: f32, y: f32) -> usize {
+    pub fn offset_at_utf16(&mut self, x: f32, y: f32) -> usize {
         let point = Point::new((x - INSET).max(0.0), (y + self.scroll - INSET).max(0.0));
         let result = self
             .layout()
             .paragraph
             .get_glyph_position_at_coordinate(point);
-        byte_at_utf16(
-            self.source(),
-            usize::try_from(result.position).unwrap_or_default(),
-        )
+        self.buffer
+            .clamp_utf16(usize::try_from(result.position).unwrap_or_default())
     }
 
     pub(super) fn layout(&mut self) -> &Layout {
-        if self.layout.is_none() {
-            self.parse_if_needed();
+        let revision = self.buffer.revision();
+        if self.layout.is_none() || self.layout_revision != revision {
+            let palette = self.palette();
+            let (source, highlights) = self.buffer.highlighted_source();
             self.layout = Some(Layout::new(
-                self.source(),
-                &self.parsed.as_ref().expect("editor syntax").1,
+                source,
+                highlights,
                 self.width - INSET * 2.0,
-                self.palette(),
+                palette,
             ));
+            self.layout_revision = revision;
         }
         self.layout.as_ref().expect("editor layout")
     }
@@ -258,14 +252,15 @@ impl Editor {
     }
 
     fn completion_layout(&mut self) -> Option<(Rect, usize, usize)> {
-        let len = self.completion.as_ref()?.candidates.len();
+        let (items, selected) = self.buffer.completion()?;
+        let len = items.len();
         let caret = self.caret_rect();
         let above = caret.top.max(0.0);
         let below = (self.height - caret.bottom).max(0.0);
         let rows = ((above.max(below) / SUGGESTION_HEIGHT) as usize)
             .clamp(1, MAX_VISIBLE_SUGGESTIONS)
             .min(len);
-        let first = self.selected.saturating_sub(rows - 1).min(len - rows);
+        let first = selected.saturating_sub(rows - 1).min(len - rows);
         let height = (rows as f32 * SUGGESTION_HEIGHT).min(self.height);
         let width = self.width.clamp(1.0, 240.0);
         let left = caret.left.min((self.width - width).max(0.0));

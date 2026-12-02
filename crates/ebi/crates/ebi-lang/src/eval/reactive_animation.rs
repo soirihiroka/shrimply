@@ -465,6 +465,12 @@ impl Runtime<'_, '_> {
             }
             ExprKind::Unary(op,value)=>{let value=self.lower_expression(value,env,locals,depth+1)?;self.graph_node(Node::Unary{op:op.clone(),value},expr.span)},
             ExprKind::Binary(op,left,right)=>{let left=self.lower_expression(left,env,locals,depth+1)?;let right=self.lower_expression(right,env,locals,depth+1)?;self.graph_node(Node::Binary{op:op.clone(),left,right},expr.span)},
+            ExprKind::Conditional { condition, yes, no } => {
+                let condition = self.lower_expression(condition, env, locals, depth + 1)?;
+                let yes = self.lower_expression(yes, env, locals, depth + 1)?;
+                let no = self.lower_expression(no, env, locals, depth + 1)?;
+                self.graph_node(Node::Conditional { condition, yes, no }, expr.span)
+            }
             ExprKind::Index(base,index)=>{
                 let index=crate::list_functions::constant_count(Some(index),None).ok_or_else(||self.error("S140","retained List indexing requires a constant nonnegative index",index.span))?;
                 let list=self.lower_expression(base,env,locals,depth+1)?;

@@ -96,7 +96,7 @@
       };
       rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
       devShell = pkgs.callPackage ./pkgs/dev-shell.nix {
-        inherit rustToolchain;
+        rustToolchain = rustToolchain.override { targets = [ "wasm32-unknown-unknown" ]; };
         ffmpeg = pkgs.shrimply-ffmpeg;
       };
     in

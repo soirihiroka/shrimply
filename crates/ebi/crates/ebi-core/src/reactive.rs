@@ -25,6 +25,11 @@ pub enum Node {
         left: NodeId,
         right: NodeId,
     },
+    Conditional {
+        condition: NodeId,
+        yes: NodeId,
+        no: NodeId,
+    },
     Math {
         name: String,
         args: Vec<NodeId>,
@@ -200,6 +205,7 @@ impl ReactiveGraph {
                     pending.push(*left);
                     pending.push(*right);
                 }
+                Node::Conditional { condition, yes, no } => pending.extend([*condition, *yes, *no]),
                 Node::Math { args, .. } => pending.extend(args),
                 Node::Template { parts } => {
                     for part in parts.iter() {
@@ -752,6 +758,18 @@ impl ReactiveGraph {
                     left.depth.max(right.depth) + 1,
                 ))
             }
+            Node::Conditional { condition, yes, no } => {
+                let condition = child(*condition)?;
+                if !Type::Bool.accepts(&condition.ty) {
+                    return Err("retained conditional requires a Bool condition".into());
+                }
+                let yes = child(*yes)?;
+                let no = child(*no)?;
+                Ok((
+                    Type::union([yes.ty.clone(), no.ty.clone()])?,
+                    condition.depth.max(yes.depth).max(no.depth) + 1,
+                ))
+            }
             Node::Index { list, index } => {
                 let list = child(*list)?;
                 let inner = list
@@ -1092,6 +1110,21 @@ impl ReactiveGraph {
                         right: v,
                     },
                 ) if a == b => earlier(children(*x, *u), children(*y, *v)),
+                (
+                    Node::Conditional {
+                        condition: a,
+                        yes: x,
+                        no: y,
+                    },
+                    Node::Conditional {
+                        condition: b,
+                        yes: u,
+                        no: v,
+                    },
+                ) => earlier(
+                    children(*a, *b),
+                    earlier(children(*x, *u), children(*y, *v)),
+                ),
                 (Node::Index { list: a, index: x }, Node::Index { list: b, index: y })
                     if x == y =>
                 {
@@ -1305,6 +1338,14 @@ impl Sampler<'_> {
                     math::operations::binary(op, left, self.value(*right)?)?
                 }
             }
+            Node::Conditional { condition, yes, no } => {
+                let selected = if self.value(*condition)?.boolean()? {
+                    yes
+                } else {
+                    no
+                };
+                self.value(*selected)?
+            }
             Node::Template { parts } => Value::String(
                 crate::template::render_with(
                     parts,
@@ -1456,6 +1497,11 @@ fn constant_schema(value: &Value) -> Type {
 }
 
 fn property_type(property: Property, ty: &Type) -> Result<(), String> {
+    if let Type::Union(alternatives) = ty {
+        return alternatives
+            .iter()
+            .try_for_each(|ty| property_type(property, ty));
+    }
     if let Some(expected) =
         crate::code::view::input_type(property).or_else(|| crate::voxel::input_type(property))
     {

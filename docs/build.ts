@@ -1,6 +1,7 @@
 import { cp, rm } from "node:fs/promises";
 import { basename, posix, resolve, sep } from "node:path";
-import { highlightEbi } from "./highlight";
+import { highlightSource, playground } from "./ebi-web";
+import { highlightSignature } from "./highlight";
 import { children, sections } from "./navigation";
 import { renderPage, type Heading } from "./page";
 
@@ -14,13 +15,15 @@ const adwaita = resolve(import.meta.dir, "../external/adwaita-icon-theme/Adwaita
 const iconRoots = [resolve(import.meta.dir, "../assets/icons") + sep, adwaita + sep];
 const icons = new Map<string, string>();
 const errors: string[] = [];
+const highlighted = new Set(["ebi", "ebi-demo", "ebi-signature", "javascript", "json", "python"]);
+const codeSelector = [...highlighted].map((language) => "pre > code.language-" + language).join(", ");
 
 const pages = new Map(await Promise.all(
   [...files].filter((file) => file.endsWith(".md")).sort().map(async (file) => {
     const id = file.slice(0, -3);
     const markdown = await Bun.file(source + "/" + file).text();
     const headings: Heading[] = [];
-    const ebiBlocks: string[] = [];
+    const codeBlocks: { code: string; language: string }[] = [];
     const searchText = Bun.markdown.render(markdown, {
       heading(title, { id, level }) {
         if (id) headings.push({ id, title, level });
@@ -32,7 +35,9 @@ const pages = new Map(await Promise.all(
       td: (text) => text + " ",
       th: (text) => text + " ",
       code(text, info) {
-        if (info?.language === "ebi") ebiBlocks.push(text);
+        if (info?.language && highlighted.has(info.language)) {
+          codeBlocks.push({ code: text, language: info.language });
+        }
         return text + "\n";
       },
       html: () => "",
@@ -46,13 +51,23 @@ const pages = new Map(await Promise.all(
     const ids = new Set<string>();
     const links: URL[] = [];
     const base = new URL(file, site);
-    let ebiIndex = 0;
+    let codeIndex = 0;
+    let openFirstDemo = id === "ebi/quickstart";
     const html = new HTMLRewriter()
-      .on("pre > code.language-ebi", {
+      .on(codeSelector, {
         element(element) {
-          const code = ebiBlocks[ebiIndex++];
-          if (code === undefined) throw new Error(file + " contains an Ebi block outside a Markdown fence");
-          element.setInnerContent(highlightEbi(code), { html: true });
+          const block = codeBlocks[codeIndex++];
+          if (!block) throw new Error(file + " contains code outside a Markdown fence");
+          const demo = block.language === "ebi-demo";
+          if (demo) {
+            element.setAttribute("data-ebi-demo", openFirstDemo ? "open" : "");
+            openFirstDemo = false;
+          }
+          const html = block.language === "ebi-signature" ? highlightSignature(block.code) : highlightSource(block.code, demo ? "ebi" : block.language).map(([kind, text]) => {
+            const safe = Bun.escapeHTML(text);
+            return kind ? `<span class="syntax-${kind}">${safe}</span>` : safe;
+          }).join("");
+          element.setInnerContent(html, { html: true });
         },
       })
       .on("table", {
@@ -102,7 +117,10 @@ const pages = new Map(await Promise.all(
       })
       .transform(new Response(Bun.markdown.html(markdown, headingOptions)));
 
-    return [id, { id, title: title.title, headings, searchText, ids, links, html: await html.text() }] as const;
+    const rendered = await html.text();
+    if (codeIndex !== codeBlocks.length) throw new Error(file + " contains an unprocessed code fence");
+    const demos = codeBlocks.some(({ language }) => language === "ebi-demo");
+    return [id, { id, title: title.title, headings, searchText, ids, links, html: rendered, demos }] as const;
   }),
 ));
 
@@ -152,6 +170,8 @@ const search = renderPage({ id: "search", title: "Search", pages, headings: [], 
 await Promise.all([
   cp(source + "/_static", output + "/_static", { recursive: true }),
   cp(source + "/img", output + "/img", { recursive: true }),
+  ...["playground.css", "playground.js", "syntax.css", "pkg/ebi_web.js", "pkg/ebi_web_bg.wasm.gz", "pkg/ebi_web_local.js"]
+    .map((file) => Bun.write(output + "/_ebi/" + file, Bun.file(playground + "/" + file))),
   ...[...icons].map(([name, path]) => Bun.write(output + "/_images/" + name, Bun.file(path))),
   ...order.map((id, index) => {
     const page = pages.get(id)!;

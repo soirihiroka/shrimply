@@ -27,7 +27,9 @@ The Qt launcher is `make dev-qt`. The dev log is `target/shrimply-dev.log`.
   Always run Python environments with
   `uv run --locked` so repository lockfiles and overrides are respected.
 * **Bun**: required to build the documentation. The pinned version is in
-  `docs/package.json`.
+  `docs/package.json`. The Ebi playground uses Rust with the WebAssembly target
+  and Clang. The docs build resolves the `wasm-bindgen` version from Ebi’s
+  lockfile.
 
 macOS uses the same Makefile targets. `make check` there skips the Python
 and documentation checks.

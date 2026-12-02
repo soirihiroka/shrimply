@@ -9,7 +9,9 @@
 * Keep a return value on the same line as `return`, or open a parenthesis
   on that line for a multiline value. A bare return produces `Unit`.
 * Conditions can use `if ready { ... }` or `if (ready) { ... }`.
-  Chain branches with `else if`.
+  Chain branches with `else if`. Use `ready ? 1 : 0` to choose a value.
+  Only the selected branch runs. A nested conditional such as
+  `a ? 1 : b ? 2 : 3` groups as `a ? 1 : (b ? 2 : 3)`.
 * Comments begin with `#` outside strings and run to the end of the line.
   (Hex colors must be quoted: `Color("#3584e4")`.)
 * Named arguments and record values use `=` (`wait(duration=1s)`,
@@ -37,7 +39,7 @@ Element attributes retain expressions that depend on `mut` cells or
 `sig` values, so animating a cell with `animate(cell, to=..., duration=...)`
 updates every dependent property smoothly:
 
-```ebi
+```ebi-demo
 mut phase = 0deg
 sig size = 100pt + sin(phase) * 25pt
 let square = <Box width={size} height={size} radius={size / 6} fill="light1"
@@ -53,7 +55,7 @@ let square = <Box width={size} height={size} radius={size / 6} fill="light1"
 alignment, and transforms (animate `scale` rather than continuously changing
 `font_size` when layout can stay fixed):
 
-```ebi
+```ebi-demo
 mut count = 0
 mut typeface = Font(["sans-serif"])
 let title = <Label font={typeface} font_size={24pt}>Count = {count:.0f}</Label>
@@ -121,9 +123,12 @@ one supported scalar cast. For example, a `Number` parameter can parse
 `"1.5"` using the same conversion as `float("1.5")`. An invalid
 string reports a conversion error.
 
-A `Duration` passed to a `Number` parameter becomes its exact value
-in seconds. A `Number` passed to a `Duration` parameter is interpreted
-as seconds, so `wait(0.5)` waits 500 milliseconds. A `Number` or
+A `Duration` becomes its exact value in seconds when passed to a `Number`
+parameter or returned from a `Number` expression.
+Mixed arithmetic such as `2 + 500ms` and comparisons such as `500ms < 1`
+also use seconds. Multiplication by a number scales a duration, and dividing
+two durations gives a unitless ratio. A `Number` passed to a `Duration`
+parameter is interpreted as seconds, so `wait(0.5)` waits 500 milliseconds. A `Number` or
 `Duration` passed to a `String` parameter uses the same formatting
 as `str(value)`, so `500ms` becomes `"500ms"`. If two clauses need
 the same number of casts, Ebi prefers the one that needs fewer string conversions.
@@ -164,6 +169,22 @@ String literal unions define closed choices:
 type Variant = "before" | "after"
 fn select_variant(variant: Variant): Variant { return variant }
 let selected = select_variant("before")
+```
+
+## Match statements
+
+Use `match` to branch on a string or enum value. Each `case` has a block,
+and only the matching block runs. Use a final `case _` for any remaining
+values. For a string without a fixed set of values, a fallback is required.
+
+```ebi
+fn priority(status: String): Number {
+    match status {
+        case "urgent" { return 0 }
+        case "normal" { return 1 }
+        case _ { return 2 }
+    }
+}
 ```
 
 ## Units, exact math, and matrices
