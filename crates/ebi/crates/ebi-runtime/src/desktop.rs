@@ -1,15 +1,15 @@
 //! Background preparation and dependency watching, independent of any editor.
-#![recursion_limit = "256"]
 
+#[path = "watcher.rs"]
 mod watcher;
 use watcher::WatchedSources;
+#[path = "notifications.rs"]
 mod notifications;
+#[path = "pending.rs"]
 mod pending;
+use super::{Progress, Reload, Session, State};
 use ebi_core::{Diagnostic, Viewport};
-pub use ebi_lang;
-pub use ebi_lang::progress::{Phase, Progress, State};
-use ebi_lang::{Limits, Prepared, Reload, Session};
-pub use ebi_render;
+use ebi_lang::{Limits, Prepared};
 use pending::Pending;
 use std::{
     collections::BTreeMap,

@@ -290,7 +290,6 @@ fn run_project(
                                 | "performance_copy"
                                 | "export_schema"
                                 | "export_destination"
-                                | "caption_export_schema"
                         )
                     );
                     let _ = response.send(result);

@@ -724,8 +724,8 @@ impl Type {
             | Self::Numeric(_)
             | Self::RefinedNumeric(_)
             | Self::Fraction
-            | Self::Color
-            | Self::Font => true,
+            | Self::Color => true,
+            Self::Font => false,
             Self::Texture => true,
             Self::BoundedVariable(_, bound) => match bound.as_ref() {
                 TypeBound::Readable | TypeBound::Reflectable | TypeBound::Numeric => true,

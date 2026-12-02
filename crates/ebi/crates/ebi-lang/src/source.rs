@@ -1,5 +1,8 @@
 use ebi_core::digest;
-pub use shrimply_asset::remote::{invalidate as invalidate_remote, is_url as is_remote};
+#[cfg(not(target_arch = "wasm32"))]
+pub use shrimply_asset::remote::{
+    canonical_url, invalidate as invalidate_remote, is_url as is_remote,
+};
 use std::{
     collections::BTreeMap,
     path::{Component, Path, PathBuf},
@@ -7,6 +10,52 @@ use std::{
 };
 
 pub use ebi_core::SourceLocation;
+
+#[cfg(target_arch = "wasm32")]
+pub fn is_remote(path: &str) -> bool {
+    path.starts_with("https://") || path.starts_with("http://")
+}
+#[cfg(target_arch = "wasm32")]
+pub fn canonical_url(path: &str) -> Result<String, String> {
+    let mut url = url::Url::parse(path).map_err(|error| format!("invalid image URL: {error}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("remote images require http:// or https:// URLs".into());
+    }
+    url.set_fragment(None);
+    Ok(url.into())
+}
+/// Internal Google Fonts catalog and face requests recognized by browser hosts.
+pub fn is_google_font_resource(path: &str) -> bool {
+    let Ok(url) = url::Url::parse(path) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.host_str() == Some("raw.githubusercontent.com")
+        && url.path().starts_with("/google/fonts/main/")
+        && (url.path().ends_with("/METADATA.pb")
+            || url.path().ends_with(".ttf")
+            || url.path().ends_with(".otf"))
+}
+
+#[cfg(any(feature = "native-text", target_arch = "wasm32"))]
+pub(crate) fn generic_font(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "serif"
+            | "sans-serif"
+            | "monospace"
+            | "system-ui"
+            | "cursive"
+            | "fantasy"
+            | "math"
+            | "emoji"
+            | "fangsong"
+            | "ui-serif"
+            | "ui-sans-serif"
+            | "ui-monospace"
+            | "ui-rounded"
+    )
+}
 
 pub const SOURCE_EXTENSION: &str = "ebi";
 const LEGACY_SOURCE_EXTENSION: &str = "sanim";
@@ -85,16 +134,19 @@ impl Sources for MemorySources {
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         self.files
             .get(path)
+            .or_else(|| path.strip_prefix('/').and_then(|path| self.files.get(path)))
             .cloned()
             .ok_or_else(|| format!("resource '{path}' does not exist"))
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct FileSources {
     root: PathBuf,
     pub max_bytes: usize,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl FileSources {
     /// Immutable canonical boundary shared with dependency watchers.
     pub fn root(&self) -> &Path {
@@ -107,6 +159,7 @@ impl FileSources {
         })
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Sources for FileSources {
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         use std::io::Read;
@@ -137,12 +190,11 @@ impl Sources for FileSources {
     fn read_snapshot(&self, path: &str) -> Result<(Arc<Vec<u8>>, String), String> {
         if is_remote(path) {
             let download = shrimply_asset::remote::load(path, self.max_bytes)?;
-            Ok((download.bytes.clone(), download.fingerprint.clone()))
-        } else {
-            let bytes = Arc::new(self.read(path)?);
-            let fingerprint = digest(&bytes);
-            Ok((bytes, fingerprint))
+            return Ok((download.bytes.clone(), download.fingerprint.clone()));
         }
+        let bytes = Arc::new(self.read(path)?);
+        let fingerprint = digest(&bytes);
+        Ok((bytes, fingerprint))
     }
 }
 

@@ -8,11 +8,12 @@ and benchmark commands for Ebi contributors.
 | Crate | Responsibility |
 | --- | --- |
 | `ebi-core` | Shared type/value model, checked rational arithmetic, scene tracks, relative layout, geometric verification |
-| `ebi-data` | Bounded schema-driven CSV, JSON, TOML, YAML, NPY and NPZ decoding; syntax grammars; no filesystem access |
+| `ebi-data` | Bounded data decoding, Turso SQL, Tree-sitter grammars, and Rust text shaping |
 | `ebi-lang` | Direct-source handwritten AST parser (no lexer/token stream), type checking, preparation, reflection, caching and hot-reload sessions |
-| `ebi-render` | Skia vector recordings, bounded geometry/frame caches, explicit CPU PNG/video output |
+| `ebi-render` | Tessellated scene recordings, bounded caches, and WebGPU passes for paths, clips, layers, and images |
+| `ebi-web` | WebAssembly interpreter and direct WebGPU canvas presentation |
 | `ebi-cli` | Headless commands and event-driven watch sessions |
-| `ebi-runtime` | Background preparation, filesystem dependency watches and immutable published revisions |
+| `ebi-runtime` | Source-driven preparation and retained sessions on desktop and Wasm, with a desktop filesystem watcher |
 | `ebi-lsp` | Standalone Language Server Protocol binary over stdio |
 | `ebi-presenter` | Native 2D deck presenter |
 | `ebi-voxel` | Experimental sparse voxel data model, layout, procedural fields, and assertions |
@@ -25,7 +26,8 @@ Run builds and checks outside the repository sandbox using `make`:
 ```sh
 make -C crates/ebi check
 make -C crates/ebi bench
-make -C crates/ebi headless-check      # verifies default-features = false boundary (no Pango/Cairo/Skia)
+make -C crates/ebi headless-check      # verifies the native compiler without text and media features
+make -C crates/ebi web-check           # checks wasm32-unknown-unknown
 make -C crates/ebi headless-bench      # repeated duration edits over 10k-row data source
 make -C crates/ebi lsp-build
 make -C crates/ebi lsp-check
@@ -49,6 +51,59 @@ From the repository root, additional Ebi performance checks include
 Voxel profiling environment overrides: `EBI_VOXEL_PROFILE_SOURCE`,
 `EBI_VOXEL_PROFILE_SMALL=1` (64×36 sweep), and
 `EBI_VOXEL_PROFILE_PREVIEW=1` (flat preview at 1280×720).
+
+## Browser build
+
+Install the `wasm32-unknown-unknown` Rust target and the `wasm-bindgen` CLI
+version pinned in [Cargo.lock](Cargo.lock). Install Clang for the bundled
+Tree-sitter grammars, Bash for their compiler wrapper, and Python 3 for the
+build and local static server.
+
+```sh
+rustup target add wasm32-unknown-unknown
+make -C crates/ebi web
+python3 -m http.server --directory crates/ebi/target/web 8080
+```
+
+Open `http://localhost:8080` in a browser with WebGPU. For a deployment, serve
+the generated files over HTTPS. The player runs the Rust interpreter and sends
+2D and voxel frames directly to the canvas. HTML handles the source editor and
+playback controls.
+
+Taffy lays out boxes on desktop and in WebAssembly. Parley uses HarfRust to
+shape text and Skrifa supplies the glyph outlines. Ebi tessellates outlines with
+Lyon and draws them with WebGPU. The HTML player downloads JetBrains Mono for
+default labels, CodeView, and the source editor. The bundle contains zero font
+files.
+
+```ebi
+let font = Font(["JetBrains Mono", "monospace"])
+let label = Label("JetBrains Mono", font=font)
+Animation(children=[label])
+```
+
+Use `Font("assets/typeface.ttf")` to load a TrueType or OpenType file from the
+project. Use an ordered family list to select an installed or Google Fonts
+family and give it a fallback. Native file-backed hosts use the shared HTTP
+asset cache. Browser downloads are bounded and subject to the server's CORS
+policy.
+
+The Wasm `ebi-runtime::SourceRuntime` accepts a host-provided `Sources` reader.
+The HTML `Player` supplies files through `set_source(path, bytes)`.
+Call `load_with_fonts(entry)` to prepare the project and resolve downloads and
+texture bakes, then `draw_async(milliseconds)` to present a frame. Embedders
+can use synchronous `load` and `draw` for prepared resources, and can call
+`Player.create(canvas, false)` to skip default font downloads when supplying
+their own font files.
+
+Desktop and browser share Turso queries and DataFrame operations, Tree-sitter
+syntax trees, and CodeView wrapping, scrolling, and transitions. CodeView uses
+the shared paragraph layout and composes ordinary Text, Box, and Line elements
+from source ranges and styles. Both render
+static PNG, JPEG, SVG paths, linear gradients, and 2D texture bakes on the
+shared WebGPU renderer. Browser playback presents directly to the canvas.
+When a texture bake needs pixels for subsequent Ebi code, the browser awaits
+WebGPU readback. Desktop PNG and video export also use readback.
 
 ## Headless Rust API
 
@@ -75,10 +130,10 @@ match session.poll(&sources) {
 
 ## Preparation, caching, and runtime internals
 
-- **Feature boundaries**: `ebi-lang` and `ebi-data` build with `default-features = false`, excluding Pango, Cairo, and Skia while retaining parsing, type checking, data decoders, SQLite, syntax trees, checkpoints, and duration evaluation. Default builds enable `native-text` and `media`.
+- **Feature boundaries**: `ebi-lang` and `ebi-data` build with `default-features = false`, retaining parsing, type checking, data decoders, SQLite, syntax trees, checkpoints, and duration evaluation. Desktop runtime builds enable `native-text` and `media`. The Wasm runtime enables portable shaping, layout, and media without GTK, Pango, or Cairo.
 - **Preparation modes**: `Engine::preparation` selects `Preparation::Full` (headless default; evaluates all bindings) or `Preparation::Demand` (interactive runtime; defers zero-time immutable `read`/`decode`/`query` expressions and unread signals until needed).
 - **Checkpoints & persistent collections**: Parsed modules, pure expression results, decoded assets, and root-statement execution checkpoints are cached with independent entry and byte budgets. `imbl` maps/vectors share tree nodes; restoring a checkpoint does not copy large tables or geometry. Reference-counted payloads release ownership when dropped (no tracing GC).
-- **Time map & diffing**: `Prepared::time_map` maps source spans to timeline ranges using compact winner runs and indexed periodic clocks bounded by `Limits::max_time_map_bytes`. `TimelineDiff` computes conservative visual invalidation intervals so layout, Skia command recording, and raster LRU caches preserve unchanged intervals across edits.
+- **Time map & diffing**: `Prepared::time_map` maps source spans to timeline ranges using compact winner runs and indexed periodic clocks bounded by `Limits::max_time_map_bytes`. `TimelineDiff` computes conservative visual invalidation intervals so layout, WebGPU scene recording, and pixel LRU caches preserve unchanged intervals across edits.
 - **Background runtime**: `ebi-runtime::Runtime::open(path)` prepares on a worker and uses native filesystem notifications (debounced, no polling). `Runtime::snapshot()` never blocks on I/O on the caller thread. `set_waker` notifies the host outside state locks.
 - **Grammar registry**: `ebi-data` exposes `Grammar::new`, `parse_with`, and native parser registration while keeping native Tree-sitter trees directly.
 - **Performance diagnostics**: `P001` (per-statement interpreted operation budget), `P002` (preparation latency), `P003` (expensive SQLite query), `P004` (slow native bulk operation). Hard limits and thresholds are configured through `Limits` (including `Limits.max_native_work`).

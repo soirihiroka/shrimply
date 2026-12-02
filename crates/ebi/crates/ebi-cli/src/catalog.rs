@@ -53,7 +53,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "render",
-        summary: "Render a requested Ebi frame to PNG with native Skia",
+        summary: "Render a requested Ebi frame to PNG with WebGPU",
     },
     Command {
         name: "video",

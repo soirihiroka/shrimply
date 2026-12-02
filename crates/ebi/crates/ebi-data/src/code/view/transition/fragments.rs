@@ -76,8 +76,8 @@ pub(super) fn prepare(from: &Vector<Token>, to: &Vector<Token>) -> Result<Prepar
         if a.chars().next() != b.chars().next() && a.chars().next_back() != b.chars().next_back() {
             continue;
         }
-        let a_ends = boundaries(a)?;
-        let b_ends = boundaries(b)?;
+        let a_ends = boundaries(a);
+        let b_ends = boundaries(b);
         let a_starts: Vec<_> = std::iter::once(0).chain(a_ends.iter().copied()).collect();
         let b_starts: Vec<_> = std::iter::once(0).chain(b_ends.iter().copied()).collect();
         let mut head = 0;
@@ -191,7 +191,7 @@ fn parts(token: &Token, cuts: &[usize], work: &mut usize) -> Result<Vec<Token>, 
         .filter(|pair| pair[0] != pair[1])
         .try_fold(0usize, |total, pair| total.checked_add(pair[1]))
         .ok_or("code fragment preparation work overflow")?;
-    *work=work.checked_sub(cost).ok_or("code transition fragment preparation exceeds its native shaping work budget; reduce the displayed source or the number of changed wrap boundaries")?;
+    *work=work.checked_sub(cost).ok_or("code transition fragment preparation exceeds its shaping work budget; reduce the displayed source or the number of changed wrap boundaries")?;
     let mut output = Vec::new();
     for range in cuts.windows(2) {
         let (start, end) = (range[0], range[1]);

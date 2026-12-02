@@ -800,6 +800,8 @@ fn validate(
         adaptive_quantization: false,
         b_frames: 2,
         b_frame_as_reference: false,
+        include_audio: true,
+        include_subtitles: false,
         audio_encoder: ExportAudioEncoder::Aac,
         audio_sample_rate: 48_000,
         audio_bitrate_kbps: 192,

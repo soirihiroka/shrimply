@@ -12,6 +12,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
 };
+use tokio_util::sync::CancellationToken;
 use tonic::{Code, Request, Response, Status, transport::Channel};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -460,6 +461,43 @@ impl Bridge {
                 Status::internal(format!("invalid project session response: {error}")),
                 timeout,
             )
+        })
+    }
+
+    pub fn waveforms(
+        &self,
+        cancel: &CancellationToken,
+        mut on_update: impl FnMut(shrimply_rpc::waveform::Update),
+    ) -> Result<(), BridgeError> {
+        const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
+        let runtime = shrimply_rpc::client_runtime()
+            .map_err(|error| BridgeError::Transport(error.to_string()))?;
+        runtime.block_on(async {
+            let load = async {
+                let mut updates = tokio::time::timeout(
+                    OPEN_TIMEOUT,
+                    self.client().waveforms(rpc::Project {
+                        path: self.project_path.clone(),
+                    }),
+                )
+                .await
+                .map_err(|_| timed_out(OPEN_TIMEOUT))?
+                .map_err(|error| self.error(error, OPEN_TIMEOUT))?
+                .into_inner();
+                while let Some(update) = updates
+                    .message()
+                    .await
+                    .map_err(|error| self.error(error, OPEN_TIMEOUT))?
+                {
+                    on_update(update);
+                }
+                Ok(())
+            };
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Ok(()),
+                result = load => result,
+            }
         })
     }
 

@@ -1,29 +1,34 @@
-//! Font descriptors and immutable results stay portable; shaping is an explicit capability.
-#[cfg(feature = "native-text")]
-mod native;
-use ebi_core::{Font, Fraction, TextSegment, Unit, Vec2, verify::Bounds};
-#[cfg(feature = "native-text")]
-pub use native::layout_options;
+//! Font assets, shaping, and immutable glyph outlines.
+#[cfg(any(feature = "native-text", target_arch = "wasm32"))]
+pub(crate) mod portable;
+use ebi_core::{Font, Fraction, Geometry, TextSegment, Unit, Vec2, verify::Bounds};
+#[cfg(target_arch = "wasm32")]
+pub use portable::configure_web_fonts;
+#[cfg(any(feature = "native-text", target_arch = "wasm32"))]
+pub use portable::{family_available, register_font_faces};
 pub use shrimply_fonts::{FontChange, FontEpoch, ShapedText, subscribe};
 use std::sync::Arc;
 
-#[cfg(not(feature = "native-text"))]
-const UNAVAILABLE: &str = "native text layout is unavailable in this build; enable Ebi's native-text feature to shape or validate font assets";
+#[cfg(all(not(feature = "native-text"), not(target_arch = "wasm32")))]
+const UNAVAILABLE: &str = "text layout is unavailable in this build; enable Ebi's native-text feature to shape or validate font assets";
 
 pub fn system_font_epoch() -> Option<FontEpoch> {
-    #[cfg(feature = "native-text")]
+    #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
     {
-        shrimply_fonts::native::system_font_epoch()
+        Some(portable::epoch())
     }
-    #[cfg(not(feature = "native-text"))]
+    #[cfg(all(not(feature = "native-text"), not(target_arch = "wasm32")))]
     {
         None
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 pub fn register_application_font(path: impl AsRef<std::path::Path>) -> Result<(), String> {
     #[cfg(feature = "native-text")]
     {
-        shrimply_fonts::native::register_application_font(path)
+        portable::register_font_faces(&[Arc::new(
+            std::fs::read(path).map_err(|error| error.to_string())?,
+        )])
     }
     #[cfg(not(feature = "native-text"))]
     {
@@ -32,11 +37,11 @@ pub fn register_application_font(path: impl AsRef<std::path::Path>) -> Result<()
     }
 }
 pub fn validate(bytes: &[u8]) -> Result<(), String> {
-    #[cfg(feature = "native-text")]
+    #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
     {
-        shrimply_fonts::native::validate_asset(bytes)
+        portable::validate(bytes)
     }
-    #[cfg(not(feature = "native-text"))]
+    #[cfg(all(not(feature = "native-text"), not(target_arch = "wasm32")))]
     {
         let _ = bytes;
         Err(UNAVAILABLE.into())
@@ -49,11 +54,11 @@ pub fn cached_shape(
     bold: bool,
     italic: bool,
 ) -> Result<Arc<ShapedText>, String> {
-    #[cfg(feature = "native-text")]
+    #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
     {
-        native::cached_shape(font, text, size, bold, italic)
+        portable::shape(font, text, size, bold, italic, None)
     }
-    #[cfg(not(feature = "native-text"))]
+    #[cfg(all(not(feature = "native-text"), not(target_arch = "wasm32")))]
     {
         let _ = (font, text, size, bold, italic);
         Err(UNAVAILABLE.into())
@@ -79,17 +84,23 @@ pub fn shape(
     let shaped = cached_shape(font, text, size, false, false)?;
     Ok((bounds(&shaped), shaped.outline.as_ref().clone()))
 }
-pub fn shape_styled(
+pub fn geometry(
     font: &Font,
-    text: &str,
+    text: Arc<str>,
     size: Fraction,
     bold: bool,
     italic: bool,
-) -> Result<(Bounds, Vec<TextSegment>, f64), String> {
-    let shaped = cached_shape(font, text, size, bold, italic)?;
+) -> Result<(Geometry, f64), String> {
+    let shaped = cached_shape(font, &text, size, bold, italic)?;
     Ok((
-        bounds(&shaped),
-        shaped.outline.as_ref().clone(),
+        Geometry::Text {
+            text,
+            font: font.clone(),
+            size,
+            outline: shaped.outline.clone(),
+            bounds: bounds(&shaped),
+            pending: false,
+        },
         shaped.advance,
     ))
 }
@@ -99,11 +110,11 @@ pub fn resolve_pending(element: &mut ebi_core::Element) -> Result<(), String> {
     {
         return Ok(());
     }
-    #[cfg(feature = "native-text")]
+    #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
     {
-        native::resolve_pending(element)
+        portable::resolve_pending(element)
     }
-    #[cfg(not(feature = "native-text"))]
+    #[cfg(all(not(feature = "native-text"), not(target_arch = "wasm32")))]
     {
         Err(UNAVAILABLE.into())
     }

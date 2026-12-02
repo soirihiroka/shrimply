@@ -78,12 +78,12 @@ pub(super) fn open(
         .map_err(|error| format!("Open software encoder {name}: {error}"))
 }
 
-pub fn rgba_to_bt709(
+pub fn rgba_to_yuv(
     scaler: &mut Option<Context>,
     rgba: &ffmpeg::frame::Video,
     pixel: Pixel,
+    color: ffmpeg::color::Space,
 ) -> Result<ffmpeg::frame::Video, String> {
-    const SWS_COLORSPACE_BT709: i32 = 1;
     const SWS_FIXED_POINT_ONE: i32 = 1 << 16;
     let width = rgba.width();
     let height = rgba.height();
@@ -98,7 +98,12 @@ pub fn rgba_to_bt709(
             Flags::BILINEAR,
         )
         .map_err(|error| error.to_string())?;
-        let coefficients = unsafe { ffmpeg::sys::sws_getCoefficients(SWS_COLORSPACE_BT709) };
+        let matrix = match color {
+            ffmpeg::color::Space::BT709 => ffmpeg::sys::SWS_CS_ITU709,
+            ffmpeg::color::Space::BT470BG => ffmpeg::sys::SWS_CS_ITU601,
+            _ => return Err("Unsupported export color matrix".into()),
+        };
+        let coefficients = unsafe { ffmpeg::sys::sws_getCoefficients(matrix as i32) };
         super::ffmpeg_check(
             unsafe {
                 ffmpeg::sys::sws_setColorspaceDetails(
@@ -123,5 +128,6 @@ pub fn rgba_to_bt709(
         .run(rgba, &mut frame)
         .map_err(|error| error.to_string())?;
     super::set_bt709_frame_metadata(&mut frame);
+    frame.set_color_space(color);
     Ok(frame)
 }

@@ -55,7 +55,7 @@ impl Font {
         if let Self::Family(families) = self {
             if families.is_empty() {
                 return Err(
-                    "Font requires a family name, such as Font(\"Google Sans\", \"sans-serif\")"
+                    "Font requires a family name, such as Font([\"Google Sans\", \"sans-serif\"])"
                         .into(),
                 );
             }
@@ -72,7 +72,7 @@ pub(crate) fn validate_family(family: &str) -> Result<(), String> {
         return Err("font family names must be nonempty without surrounding whitespace".into());
     }
     if family.chars().any(|c| c.is_control() || c == ',') {
-        return Err("font family names cannot contain control characters or commas; separate fallback names with commas".into());
+        return Err("font family names cannot contain control characters or commas; pass fallback names as separate list items".into());
     }
     Ok(())
 }

@@ -379,6 +379,22 @@ impl ProjectClient {
         decode_document(call(self.rpc(false).get(request))?)
     }
 
+    pub async fn waveforms(
+        &self,
+        id: Uuid,
+        inputs: String,
+    ) -> Result<Streaming<shrimply_rpc::waveform::Update>, RequestError> {
+        let request = self.request(rpc::WaveformRequest {
+            project: id.to_string(),
+            inputs: Some(inputs),
+        })?;
+        self.rpc(true)
+            .waveforms(request)
+            .await
+            .map(Response::into_inner)
+            .map_err(Into::into)
+    }
+
     pub fn delete(&self, id: Uuid) -> Result<(), RequestError> {
         let request = self.request(rpc::ProjectId {
             project: id.to_string(),

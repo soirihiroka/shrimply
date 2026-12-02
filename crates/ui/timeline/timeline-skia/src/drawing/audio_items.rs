@@ -36,7 +36,7 @@ pub(in crate::drawing) fn draw_audio_item_into(
     detailed: bool,
     waveform_columns: &mut [f32],
 ) {
-    let key = waveform::audio_key(item);
+    let key = item.id;
     let waveform = if item.is_live() && !item.has_recorded_live_media() {
         WaveformState::Loaded(None)
     } else {

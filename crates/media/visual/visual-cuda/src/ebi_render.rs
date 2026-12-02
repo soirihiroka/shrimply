@@ -95,7 +95,7 @@ impl VisualData for DeferredEbi {
             .render_generated_visual(
                 self.canvas,
                 self.canvas,
-                &shrimply_visual_core::ebi::RecordedVisual(self.recording.clone()),
+                &shrimply_visual_core::ebi::RecordedVisual::new(self.recording.clone()),
                 &self.evaluation,
                 operations,
                 strategy,

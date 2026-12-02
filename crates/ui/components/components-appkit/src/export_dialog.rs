@@ -2,7 +2,7 @@ use crate::ActionButton;
 use objc2::{MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSControlSize, NSModalResponseCancel, NSModalResponseOK,
-    NSPopUpButton, NSTextAlignment, NSTextField, NSView, NSWindow, NSWindowStyleMask,
+    NSPopUpButton, NSSwitch, NSTextAlignment, NSTextField, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString};
 
@@ -104,6 +104,20 @@ pub fn text_row(
         ),
     );
     control.setStringValue(&NSString::from_str(value));
+    row_view.addSubview(&control);
+    (row_view, control)
+}
+
+pub fn switch_row(
+    title: &str,
+    row: usize,
+    mtm: MainThreadMarker,
+) -> (Retained<NSView>, Retained<NSSwitch>) {
+    let row_view = row_view(row, mtm);
+    row_view.addSubview(&label(title, mtm));
+    let control = NSSwitch::new(mtm);
+    control.sizeToFit();
+    control.setFrameOrigin(NSPoint::new(CONTROL_X, 4.0));
     row_view.addSubview(&control);
     (row_view, control)
 }

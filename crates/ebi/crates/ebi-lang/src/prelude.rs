@@ -29,6 +29,7 @@ pub(crate) enum Execution {
     List,
     CellAnimation,
     Read,
+    Font,
     Decode,
     Query,
     Assertion {
@@ -87,7 +88,7 @@ impl Builtin {
         if self.state_effect {
             capabilities.insert(ebi_core::FnCapability::Mut);
         }
-        if matches!(self.execute, Execution::Read)
+        if matches!(self.execute, Execution::Read | Execution::Font)
             || source_read && matches!(self.execute, Execution::Source(_))
         {
             capabilities.insert(ebi_core::FnCapability::Ref);
@@ -218,24 +219,37 @@ fn build_builtins() -> Vec<Builtin> {
             check,
         })
     };
-    for operation in [
-        ebi_core::code::values::Native::Color,
-        ebi_core::code::values::Native::Font,
-    ] {
-        let (parameters, result) = operation.signature();
-        add(
-            operation.name(),
-            operation.documentation(),
-            parameters
-                .into_iter()
-                .map(|(name, ty, required)| p(name, ty, required))
-                .collect(),
-            result,
-            false,
-            Execution::Native(native::configuration),
-            native_types::fixed,
-        );
-    }
+    let color = ebi_core::code::values::Native::Color;
+    let (parameters, result) = color.signature();
+    add(
+        color.name(),
+        color.documentation(),
+        parameters
+            .into_iter()
+            .map(|(name, ty, required)| p(name, ty, required))
+            .collect(),
+        result,
+        false,
+        Execution::Native(native::configuration),
+        native_types::fixed,
+    );
+    add(
+        "Font",
+        "Load a font file or an ordered list of Google/system font families.",
+        vec![p(
+            "source",
+            Type::union([
+                String,
+                Type::List(Box::new(String), ebi_core::ListLength::Unknown),
+            ])
+            .expect("font input union"),
+            true,
+        )],
+        Font,
+        false,
+        Execution::Font,
+        native_types::fixed,
+    );
     add(
         "Fraction",
         "Construct an exact rational number from an integer numerator and a nonzero integer denominator.",

@@ -11,6 +11,7 @@ cpal.workspace = true
 deep_filter.workspace = true
 easyfft.workspace = true
 ffmpeg-next.workspace = true
+futures-util.workspace = true
 glam.workspace = true
 fundsp = { workspace = true, features = ["std"] }
 libc.workspace = true
@@ -31,9 +32,12 @@ shrimply-path-core.workspace = true
 shrimply-project-document = { workspace = true, features = ["editor"] }
 shrimply-project-types = { workspace = true }
 shrimply-resource-pipeline = { workspace = true }
+shrimply-rpc.workspace = true
 shrimply-rubberband.workspace = true
 shrimply-compute-client = { workspace = true }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tonic.workspace = true
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }
 

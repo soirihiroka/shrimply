@@ -60,6 +60,10 @@ impl Layout {
         }
     }
 }
+pub fn tab_columns(tab_size: usize, column: usize) -> usize {
+    tab_size - column % tab_size
+}
+
 /// CSS collapsible space excludes nonbreaking and other Unicode spaces.
 pub fn collapsible(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{000c}')

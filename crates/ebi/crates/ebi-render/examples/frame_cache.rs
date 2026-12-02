@@ -1,4 +1,4 @@
-//! Measure calculated states and native Skia command recording without rasterization or encoding.
+//! Measure calculated states and WebGPU scene recording without rasterization or encoding.
 use ebi_core::{Fraction, Viewport};
 use ebi_lang::{Engine, FileSources, Preparation};
 use ebi_render::{Options, Renderer};

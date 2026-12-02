@@ -79,6 +79,7 @@ impl Runtime<'_, '_> {
                     || matches!(
                         builtin.execute,
                         prelude::Execution::Read
+                            | prelude::Execution::Font
                             | prelude::Execution::Decode
                             | prelude::Execution::Query
                     );

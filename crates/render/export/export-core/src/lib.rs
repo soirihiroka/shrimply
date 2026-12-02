@@ -3,6 +3,7 @@ pub mod android;
 pub mod audio;
 pub mod job;
 pub mod json;
+pub mod media;
 pub mod output;
 pub mod video;
 

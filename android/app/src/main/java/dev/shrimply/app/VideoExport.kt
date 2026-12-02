@@ -1,19 +1,21 @@
 package dev.shrimply.app
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import org.json.JSONArray
 import org.json.JSONObject
 
 @Composable
-internal fun VideoExportSettings(timeline: TimelineSession, projectPath: String, enabled: Boolean, dismiss: () -> Unit, export: (Array<out Pair<String, Any>>) -> Unit) {
+internal fun MediaExportSettings(timeline: TimelineSession, projectPath: String, enabled: Boolean, dismiss: () -> Unit, export: (String, Array<out Pair<String, Any>>) -> Unit) {
     var schema by remember { mutableStateOf<JSONObject?>(null) }
     var values by rememberSaveable(projectPath) { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     val input = LocalMenuInputSource.current
     val bottomSheet = remember { NativeLayout.menuUsesBottomSheet(input.value) }
@@ -22,24 +24,25 @@ internal fun VideoExportSettings(timeline: TimelineSession, projectPath: String,
         try {
             val result = timeline.request("export_schema", "project_path" to projectPath, "values" to (requested?.let(::JSONObject) ?: JSONObject()))
             schema = result
-            if (requested == null) values = result.getJSONObject("values").toString()
+            loading = false
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = failure.message }
+        catch (failure: Exception) { error = failure.message; loading = false }
     }
-    val fields = values?.let(::JSONObject)
+    val fields = schema?.getJSONObject("values")
     fun set(id: String, value: Any) {
-        values = JSONObject(checkNotNull(values)).put(id, value).toString()
+        loading = true
+        values = JSONObject(checkNotNull(fields).toString()).put(id, value).toString()
         error = null
     }
     AdaptiveMenu(expanded = true, bottomSheet = bottomSheet, dismiss = dismiss) {
-        Column(Modifier.fillMaxWidth().padding(24.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().padding(24.dp).imePadding().heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             schema?.let { description ->
                 Text(description.getString("title"), style = MaterialTheme.typography.headlineSmall)
                 fields?.let { fields -> description.getJSONArray("groups").objects().filter { it.getBoolean("visible") }.forEach { group ->
                     Text(group.getString("label"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     description.getJSONArray("fields").objects().filter { it.getString("group") == group.getString("label") && it.getBoolean("visible") }.forEach { field -> key(field.getString("id")) {
                         val id = field.getString("id")
-                        val fieldEnabled = enabled && field.getBoolean("enabled")
+                        val fieldEnabled = enabled && !loading && field.getBoolean("enabled")
                         val label = field.getString("label")
                         when (field.getString("widget")) {
                             "choice" -> {
@@ -66,18 +69,14 @@ internal fun VideoExportSettings(timeline: TimelineSession, projectPath: String,
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             schema?.let { description -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(enabled = enabled, onClick = dismiss) { Text(description.getString("cancel_label")) }
-                Button(enabled = enabled && fields != null,
-                    onClick = { export(arrayOf("values" to checkNotNull(fields))) }) { Text(description.getString("submit_label")) }
+                Button(enabled = enabled && !loading && fields != null,
+                    onClick = {
+                        val selection = checkNotNull(fields)
+                        export(selection.getString("kind"), arrayOf("values" to selection))
+                    }) { Text(description.getString("submit_label")) }
             } }
         }
     }
-}
-
-@Composable
-internal fun ExportChoice(label: String, value: String, choices: JSONArray, enabled: Boolean, select: (String) -> Unit) {
-    val options = choices.objects()
-    val selected = options.firstOrNull { it.getString("value") == value } ?: error("Unknown export choice: $value")
-    ChoiceInput(tr(label), tr(selected.getString("label")), options.map { tr(it.getString("label")) }, enabled) { select(options[it].getString("value")) }
 }
 
 @Composable

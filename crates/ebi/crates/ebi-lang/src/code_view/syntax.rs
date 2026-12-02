@@ -1,4 +1,4 @@
-//! Ebi keeps its own direct parser; foreign Code languages use the native grammar registry.
+//! Ebi keeps its own direct parser; foreign Code languages use the Tree-sitter grammar registry.
 use crate::ast::{Statement, StatementKind};
 use ebi_core::code::{Content, Document, Language, Scope, SyntaxIssue};
 use std::{collections::BTreeMap, sync::Arc};

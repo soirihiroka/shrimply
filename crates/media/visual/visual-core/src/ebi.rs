@@ -271,8 +271,7 @@ impl Source {
             .as_ref()
             .filter(|_| !state.preparing)
             .map(ToString::to_string);
-        let recording =
-            feedback::record(canvas, &state.progress, error.as_deref(), base.as_deref())?;
+        let recording = feedback::record(canvas, &state.progress, error.as_deref(), base.clone())?;
         self.feedback = Some(feedback::Feedback {
             generation: state.generation,
             canvas,
@@ -283,11 +282,27 @@ impl Source {
     }
 }
 
-pub struct RecordedVisual(pub Arc<Recording>);
+pub struct RecordedVisual {
+    recording: Arc<Recording>,
+    error: std::cell::RefCell<Option<String>>,
+}
+
+impl RecordedVisual {
+    pub fn new(recording: Arc<Recording>) -> Self {
+        Self {
+            recording,
+            error: Default::default(),
+        }
+    }
+}
 impl crate::generated::GeneratedVisual for RecordedVisual {
     fn cache_key(&self) -> Option<(std::any::TypeId, u64)> {
-        Some((std::any::TypeId::of::<Self>(), self.0.id()))
+        Some((std::any::TypeId::of::<Self>(), self.recording.id()))
     }
+    fn take_error(&self) -> Option<String> {
+        self.error.take()
+    }
+
     fn draw(
         &self,
         canvas: &skia_safe::Canvas,
@@ -295,7 +310,26 @@ impl crate::generated::GeneratedVisual for RecordedVisual {
         _expressions: &mut shrimply_project_evaluation::TransformExpressionCache,
         _path_effect: Option<&skia_safe::PathEffect>,
     ) {
-        self.0.draw(canvas);
+        let draw = || -> Result<(), String> {
+            let frame = self.recording.rasterize(false)?;
+            let info = skia_safe::ImageInfo::new(
+                (frame.width as i32, frame.height as i32),
+                skia_safe::ColorType::RGBA8888,
+                skia_safe::AlphaType::Unpremul,
+                None,
+            );
+            let image = skia_safe::images::raster_from_data(
+                &info,
+                skia_safe::Data::new_copy(&frame.rgba),
+                frame.width as usize * 4,
+            )
+            .ok_or("cannot import the Ebi frame into the editor compositor")?;
+            canvas.draw_image(&image, (0., 0.), None);
+            Ok(())
+        };
+        if let Err(error) = draw() {
+            self.error.replace(Some(error));
+        }
     }
 }
 

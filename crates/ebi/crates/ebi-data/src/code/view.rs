@@ -1,4 +1,8 @@
+#[cfg(all(test, feature = "native-text"))]
+#[path = "../../../../../media/fonts/tests/support/fixture.rs"]
+mod font_fixture;
 mod gutter;
+mod layout;
 mod resolver;
 mod transition;
 use ebi_core::code::view::Token;
@@ -9,36 +13,29 @@ use ebi_core::{
     },
     *,
 };
-pub(crate) use resolver::normalized_text;
 pub use resolver::{range_bounds, resolve_pending};
 use std::collections::BTreeSet;
 use std::{collections::BTreeMap, sync::Arc};
 pub use transition::transition_tokens;
+use unicode_segmentation::UnicodeSegmentation;
 const MAX_CODE_TOKENS: usize = 65_536;
 const MAX_CODE_SPANS: usize = 1024;
 struct Run {
     geometry: Arc<Geometry>,
     advance: f64,
 }
-fn run(font: &Font, size: Fraction, text: &str, style: &Style) -> Result<Arc<Run>, String> {
-    let shaped = crate::font::cached_shape(
+fn run(font: &Font, size: Fraction, text: &str, style: &Style) -> Result<Run, String> {
+    let (geometry, advance) = crate::font::geometry(
         font,
-        text,
+        text.into(),
         size,
         style.bold.unwrap_or(false),
         style.italic.unwrap_or(false),
     )?;
-    Ok(Arc::new(Run {
-        geometry: Arc::new(Geometry::Text {
-            text: text.into(),
-            font: font.clone(),
-            size,
-            outline: shaped.outline.clone(),
-            bounds: crate::font::bounds(&shaped),
-            pending: false,
-        }),
-        advance: shaped.advance,
-    }))
+    Ok(Run {
+        geometry: Arc::new(geometry),
+        advance,
+    })
 }
 
 pub struct Prepared {
@@ -104,6 +101,12 @@ fn local_position(geometry: &Geometry, position: [f64; 2]) -> Result<[f64; 2], S
     ])
 }
 
+#[derive(Clone, Copy)]
+struct Placement {
+    origin: [f64; 2],
+    advance: Option<f64>,
+}
+
 struct Command {
     word: String,
     line: usize,
@@ -146,23 +149,8 @@ pub(super) fn prepare_layout(
         ));
     }
     let text = document.source()?;
-    let flow_key = if recipe.white_space == ebi_core::text::WhiteSpace::Pre {
-        None
-    } else {
-        Some(source_flow_key(
-            id,
-            document,
-            options,
-            folded,
-            selection,
-            recipe.white_space,
-        )?)
-    };
-    let cached_flow = flow_key
-        .as_deref()
-        .map(|key| resolver::flow(key, None))
-        .transpose()?
-        .flatten();
+    let flow_key = source_flow_key(id, document, options, folded, selection, recipe.white_space)?;
+    let cached_flow = resolver::flow(&flow_key, None)?;
     let revision = cached_flow
         .as_ref()
         .map_or_else(|| digest_bytes(text.as_bytes()), |flow| flow.revision);
@@ -206,45 +194,19 @@ pub(super) fn prepare_layout(
     let mut active_selection = BTreeSet::new();
     let mut event_at = 0;
     let space = run(&options.font, options.font_size, " ", &Style::default())?.advance;
-    let line_height = math::to_f64(options.line_height)?;
     let font_size = math::to_f64(options.font_size)?;
     let gutter = gutter::Gutter::new(options, logical_lines, space)?;
-    let number_width = gutter.number_width;
-    let left = gutter.left;
-    let mut indicators = if cached_flow.is_none() {
-        gutter.indicators(id, document, options, folded, revision)?
-    } else {
-        BTreeMap::new()
-    };
-    let mut tokens = imbl::Vector::new();
-    let mut token_count = 0;
-    let mut widest = left + space;
-    let mut visible_row = 0usize;
-    let mut source_rows = Vec::new();
-    let mut hidden_until = 0usize;
-    let mut collapses = BTreeMap::new();
-    if cached_flow.is_none() {
-        for scope in document
-            .scopes
-            .iter()
-            .filter(|scope| folded.contains(&scope.id))
-        {
-            let end = scope.hidden_end_line(text)?;
-            collapses
-                .entry(scope.start_line)
-                .and_modify(|last: &mut usize| *last = (*last).max(end))
-                .or_insert(end);
-        }
-    }
     let default_fill = Color::parse("#c0bfbc")?;
     let mut glyph = |word: &str,
                      line: usize,
                      column: usize,
-                     position: [f64; 2],
+                     placement: Placement,
                      style: &Style,
                      tag: &str|
      -> Result<(Token, f64), String> {
         let shaped = run(&options.font, options.font_size, word, style)?;
+        let position = placement.origin;
+        let advance = placement.advance.unwrap_or(shaped.advance);
         let key: Arc<str> = format!(
             "{tag}:{}",
             digest(&serde_json::to_vec(&(word, style)).map_err(|error| error.to_string())?)
@@ -266,7 +228,7 @@ pub(super) fn prepare_layout(
             } else {
                 let mut children = imbl::Vector::new();
                 if let Some(background) = &style.background {
-                    let width = math::from_f64(shaped.advance.max(space / 4.))?;
+                    let width = math::from_f64(advance.max(space / 4.))?;
                     let height = options.line_height;
                     let geometry = Arc::new(Geometry::Box {
                         radius: Fraction::from(0).into(),
@@ -307,7 +269,7 @@ pub(super) fn prepare_layout(
                     if enabled {
                         let geometry = Arc::new(Geometry::Line {
                             end: Vec2 {
-                                values: [shaped.advance, 0.],
+                                values: [advance, 0.],
                                 unit: Unit::Length,
                             },
                             width: math::from_f64((font_size / 14.).max(0.5))?,
@@ -333,7 +295,7 @@ pub(super) fn prepare_layout(
                     style.opacity.unwrap_or(1.into()),
                 );
                 token.layout.width = Some(ebi_core::Number {
-                    value: math::from_f64(shaped.advance)?,
+                    value: math::from_f64(advance)?,
                     unit: Unit::Length,
                 });
                 token.layout.height = Some(ebi_core::Number {
@@ -360,41 +322,26 @@ pub(super) fn prepare_layout(
             line,
             column,
         };
-        Ok((token, shaped.advance))
+        Ok((token, advance))
     };
     if let Some(flow) = cached_flow {
-        return draw_flow(&flow, options, recipe, left, space, &mut glyph);
+        return draw_flow(&flow, options, recipe, gutter.left, space, &mut glyph);
+    }
+    let mut hidden_until = 0usize;
+    let mut collapses = BTreeMap::new();
+    for scope in document
+        .scopes
+        .iter()
+        .filter(|scope| folded.contains(&scope.id))
+    {
+        let end = scope.hidden_end_line(text)?;
+        collapses
+            .entry(scope.start_line)
+            .and_modify(|last: &mut usize| *last = (*last).max(end))
+            .or_insert(end);
     }
     let mut commands = Vec::new();
-    let mut add = |word: &str,
-                   line: usize,
-                   column: usize,
-                   position: [f64; 2],
-                   style: &Style,
-                   tag: &'static str|
-     -> Result<f64, String> {
-        if recipe.white_space == ebi_core::text::WhiteSpace::Pre {
-            return match tag {
-                "newline" => Ok(0.),
-                "space" => Ok(run(&options.font, options.font_size, word, style)?.advance),
-                _ => {
-                    let (token, advance) = glyph(word, line, column, position, style, tag)?;
-                    tokens.push_back(token);
-                    token_count += 1;
-                    if token_count > MAX_CODE_TOKENS {
-                        return Err(format!(
-                            "CodeView exceeds {MAX_CODE_TOKENS} displayed tokens; fold scopes or show a shorter file"
-                        ));
-                    }
-                    Ok(advance)
-                }
-            };
-        }
-        let advance = if tag == "newline" {
-            0.
-        } else {
-            run(&options.font, options.font_size, word, style)?.advance
-        };
+    let mut add = |word: &str, line, column, style: &Style, tag| -> Result<(), String> {
         if commands.len() >= MAX_CODE_TOKENS {
             return Err(format!(
                 "CodeView exceeds {MAX_CODE_TOKENS} source layout runs; fold scopes or show a shorter file"
@@ -407,9 +354,8 @@ pub(super) fn prepare_layout(
             style: style.clone(),
             tag,
         });
-        Ok(advance)
+        Ok(())
     };
-    let mut indicator_rows = Vec::new();
     for (index, &start) in line_offsets.iter().enumerate() {
         let line = index + 1;
         let end = line_offsets.get(index + 1).copied().unwrap_or(text.len());
@@ -419,48 +365,12 @@ pub(super) fn prepare_layout(
         if line <= hidden_until {
             continue;
         }
-        let baseline = visible_row as f64 * line_height + font_size;
-        if recipe.white_space == ebi_core::text::WhiteSpace::Pre {
-            if source_rows.len() >= MAX_CODE_TOKENS {
-                return Err(format!(
-                    "CodeView exceeds {MAX_CODE_TOKENS} visual rows; fold scopes or show a shorter file"
-                ));
-            }
-            source_rows.push(SourceRow {
-                start: (line, 1),
-                end: (line + 1, 1),
-                top: visible_row as f64 * line_height,
-                bottom: (visible_row + 1) as f64 * line_height,
-            });
-        }
-        if recipe.white_space == ebi_core::text::WhiteSpace::Pre && indicators.contains_key(&line) {
-            indicator_rows.push((line, baseline));
-        }
-        visible_row += 1;
-        if options.line_numbers {
-            let style = Style {
-                fill: Some(options.theme.line_number.clone()),
-                ..Default::default()
-            };
-            let label = line.to_string();
-            let advance = run(&options.font, options.font_size, &label, &style)?.advance;
-            add(
-                &label,
-                line,
-                1,
-                [number_width - advance, baseline],
-                &style,
-                "line-number",
-            )?;
-        }
         let content = text[start..end].trim_end_matches(['\r', '\n']);
         let mut at = start;
-        let mut x = left;
         let mut column = 1;
-        let mut visual_column = 1;
         let content_end = start + content.len();
         while at < content_end {
-            while let Some(&(offset, enter, kind, index)) =
+            while let Some(&(_, enter, kind, index)) =
                 events.get(event_at).filter(|event| event.0 <= at)
             {
                 match kind {
@@ -493,7 +403,6 @@ pub(super) fn prepare_layout(
                     }
                 }
                 event_at += 1;
-                let _ = offset;
             }
             let next_event = events
                 .get(event_at)
@@ -549,87 +458,50 @@ pub(super) fn prepare_layout(
                     .sum()
             };
             let word = &fragment[..count];
-            if category == 0 {
-                if recipe.white_space != ebi_core::text::WhiteSpace::Pre {
-                    add("\t", line, column, [x, baseline], &style, "space")?;
-                }
-                let remaining = options.tab_size - (visual_column - 1) % options.tab_size;
-                x += remaining as f64 * space;
-                column += 1;
-                visual_column += remaining;
-            } else {
-                if category == 1 && style.background.is_none() {
-                    x += add(word, line, column, [x, baseline], &style, "space")?;
+            add(
+                word,
+                line,
+                column,
+                &style,
+                if category <= 1 && style.background.is_none() {
+                    "space"
                 } else {
-                    x += add(word, line, column, [x, baseline], &style, "token")?;
-                }
-                column += word.chars().count();
-                visual_column += word.chars().count();
-            }
+                    "token"
+                },
+            )?;
+            column += word.chars().count();
             at += count;
         }
         if let Some(&last) = collapses.get(&line) {
             hidden_until = last;
             let style = options.theme.style("comment");
-            x += add("  …", line, column, [x, baseline], &style, "fold")?;
+            add("  …", line, column, &style, "fold")?;
         }
-        add(
-            "\n",
-            line,
-            column,
-            [x, baseline],
-            &Style::default(),
-            "newline",
-        )?;
-        widest = widest.max(x);
+        add("\n", line, column, &Style::default(), "newline")?;
     }
-    if recipe.white_space != ebi_core::text::WhiteSpace::Pre {
-        let flow = prepare_flow(
-            &commands,
-            document,
-            recipe.white_space,
-            logical_lines,
-            revision,
-            options,
-            &mut glyph,
-        )?;
-        let mut flow = flow;
-        flow.indicators = std::mem::take(&mut indicators);
+    let mut flow = prepare_flow(
+        &commands,
+        document,
+        recipe.white_space,
+        &gutter,
+        revision,
+        options,
+        &mut glyph,
+    )?;
+    if options.scope_indicators {
         let visible: BTreeSet<_> = commands
             .iter()
             .filter(|command| command.tag == "newline")
             .map(|command| command.line)
             .collect();
+        flow.indicators = gutter.indicators(id, document, options, folded, revision)?;
         flow.indicators.retain(|line, _| visible.contains(line));
-        let flow = resolver::flow(
-            flow_key.as_deref().expect("wrapped source flow key"),
-            Some(flow),
-        )?
-        .expect("stored source flow");
-        return draw_flow(&flow, options, recipe, left, space, &mut glyph);
     }
-    for (line, baseline) in indicator_rows {
-        let mut marker = indicators.remove(&line).expect("visible scope control");
-        marker.position.values[1] += baseline;
-        tokens.push_back(marker);
-    }
-    if tokens.len() > MAX_CODE_TOKENS {
-        return Err(format!(
-            "CodeView exceeds {MAX_CODE_TOKENS} displayed tokens; fold scopes or hide gutter controls"
-        ));
-    }
-    Ok(Prepared {
-        tokens,
-        rows: source_rows,
-        size: [
-            widest.max(space),
-            ((visible_row.max(1)) as f64 * line_height).max(font_size),
-        ],
-    })
+    let flow = resolver::flow(&flow_key, Some(flow))?.expect("stored source flow");
+    draw_flow(&flow, options, recipe, gutter.left, space, &mut glyph)
 }
 
-/// Shape the visible source as one paragraph, then split only at Pango's visual
-/// row boundaries. Source coordinates remain logical coordinates throughout.
+/// Measure code with the shared paragraph layout while retaining logical source coordinates.
 fn source_flow_key(
     id: &str,
     document: &Document,
@@ -664,7 +536,8 @@ struct Piece {
 }
 pub(super) struct Flow {
     document: Arc<Document>,
-    source: shrimply_fonts::native::shaping::Source,
+    source: layout::Source,
+    columns: Vec<(usize, usize)>,
     pieces: Vec<Piece>,
     numbers: BTreeMap<usize, Token>,
     indicators: BTreeMap<usize, Token>,
@@ -722,6 +595,7 @@ impl Flow {
             + self.indicators.len() * std::mem::size_of::<(usize, Token)>()
             + std::mem::size_of::<Self>()
             + self.source.retained_bytes()
+            + self.columns.capacity() * std::mem::size_of::<(usize, usize)>()
             + self.pieces.capacity() * std::mem::size_of::<Piece>()
             + self.pieces.len() * std::mem::size_of::<Style>())
     }
@@ -730,17 +604,14 @@ fn prepare_flow(
     commands: &[Command],
     document: &Document,
     mode: ebi_core::text::WhiteSpace,
-    lines: usize,
+    gutter: &gutter::Gutter,
     revision: [u8; 32],
     options: &Options,
-    glyph: &mut impl FnMut(&str, usize, usize, [f64; 2], &Style, &str) -> Result<(Token, f64), String>,
+    glyph: &mut impl FnMut(&str, usize, usize, Placement, &Style, &str) -> Result<(Token, f64), String>,
 ) -> Result<Flow, String> {
     let mut raw = String::new();
-    let mut sources = Vec::new();
-    for command in commands
-        .iter()
-        .filter(|command| command.tag != "line-number")
-    {
+    let mut sources = Vec::with_capacity(commands.len());
+    for command in commands {
         sources.push((raw.len(), command));
         raw.push_str(&command.word);
     }
@@ -749,72 +620,90 @@ fn prepare_flow(
     }
     let (text, mapping) = ebi_core::text::normalize(&raw, mode);
     let mut pieces: Vec<Piece> = Vec::new();
+    let mut columns = Vec::with_capacity(mapping.len());
     let mut source_index = 0;
-    let mut previous = None;
-    for ((offset, ch), source) in text.char_indices().zip(mapping.iter().copied()) {
+    let mut source_offset = 0;
+    let mut source_column = 1;
+    let mut paint_source = None;
+    let mut graphemes = text.graphemes(true);
+    let mut grapheme_end = 0;
+    for ((offset, ch), source) in text.char_indices().zip(mapping) {
+        let previous_source = source_index;
         while sources
             .get(source_index + 1)
             .is_some_and(|(start, _)| *start <= source)
         {
             source_index += 1;
         }
-        let Some(&(start, command)) = sources.get(source_index) else {
-            continue;
-        };
-        if previous == Some(source_index) {
-            pieces.last_mut().expect("existing source piece").end = offset + ch.len_utf8();
-        } else {
-            pieces.push(Piece {
-                start: offset,
-                end: offset + ch.len_utf8(),
-                line: command.line,
-                column: command.column + command.word[..source - start].chars().count(),
-                style: Arc::new(command.style.clone()),
-                tag: command.tag,
-                template: None,
-            });
+        let &(start, command) = &sources[source_index];
+        if previous_source != source_index {
+            source_column = command.column;
+            source_offset = 0;
         }
-        previous = Some(source_index);
+        let relative = source - start;
+        source_column += command.word[source_offset..relative].chars().count();
+        source_offset = relative;
+        columns.push((offset, source_column));
+
+        if offset == grapheme_end {
+            grapheme_end += graphemes.next().expect("source grapheme").len();
+            if paint_source != Some(source_index) {
+                pieces.push(Piece {
+                    start: offset,
+                    end: offset,
+                    line: command.line,
+                    column: source_column,
+                    style: Arc::new(command.style.clone()),
+                    tag: command.tag,
+                    template: None,
+                });
+                paint_source = Some(source_index);
+            }
+        }
+        pieces.last_mut().expect("source grapheme piece").end = offset + ch.len_utf8();
     }
-    let mut spans: Vec<shrimply_fonts::native::shaping::StyleSpan> = Vec::new();
+    let boundaries = pieces
+        .windows(2)
+        .filter_map(|pair| {
+            let [before, after] = [&pair[0], &pair[1]];
+            (!text[before.start..before.end].ends_with(char::is_whitespace)
+                && !text[after.start..after.end].starts_with(char::is_whitespace))
+            .then_some(after.start)
+        })
+        .collect();
+    let mut spans: Vec<layout::Span> = Vec::new();
     for piece in &pieces {
-        let weight = if piece.style.bold.unwrap_or(false) {
-            700
-        } else {
-            400
-        };
-        let style = if piece.style.italic.unwrap_or(false) {
-            pango::Style::Italic
-        } else {
-            pango::Style::Normal
-        };
-        // Default font attributes need no Pango range at all. Merge adjacent
-        // nondefault ranges so token colors do not force extra font itemization.
-        if weight == 400 && style == pango::Style::Normal {
+        let bold = piece.style.bold.unwrap_or(false);
+        let italic = piece.style.italic.unwrap_or(false);
+        if !bold && !italic {
             continue;
         }
-        if let Some(last) = spans.last_mut().filter(|last| {
-            last.end as usize == piece.start && last.weight == weight && last.style == style
-        }) {
-            last.end = piece.end as u32;
+        if let Some(last) = spans
+            .last_mut()
+            .filter(|last| last.end == piece.start && last.bold == bold && last.italic == italic)
+        {
+            last.end = piece.end;
         } else {
-            spans.push(shrimply_fonts::native::shaping::StyleSpan {
-                start: piece.start as u32,
-                end: piece.end as u32,
-                weight,
-                style,
+            spans.push(layout::Span {
+                start: piece.start,
+                end: piece.end,
+                bold,
+                italic,
             });
         }
     }
     for piece in &mut pieces {
         let word = &text[piece.start..piece.end];
-        if !word.trim().is_empty() || piece.style.background.is_some() {
+        if !word.trim().is_empty() || piece.style.background.is_some() && !word.contains('\t') {
             piece.template = Some(
                 glyph(
                     word,
                     piece.line,
                     piece.column,
-                    [0.; 2],
+                    Placement {
+                        origin: [0.; 2],
+                        advance: None,
+                    },
                     &piece.style,
                     piece.tag,
                 )?
@@ -824,8 +713,6 @@ fn prepare_flow(
     }
     let mut numbers = BTreeMap::new();
     if options.line_numbers {
-        let digits = "0".repeat(lines.to_string().len());
-        let width = run(&options.font, options.font_size, &digits, &Style::default())?.advance;
         let style = Style {
             fill: Some(options.theme.line_number.clone()),
             ..Default::default()
@@ -836,20 +723,30 @@ fn prepare_flow(
             .map(|command| command.line)
             .collect();
         for line in visible {
-            let (mut token, advance) =
-                glyph(&line.to_string(), line, 1, [0.; 2], &style, "line-number")?;
-            token.position.values[0] += width - advance;
+            let (mut token, advance) = glyph(
+                &line.to_string(),
+                line,
+                1,
+                Placement {
+                    origin: [0.; 2],
+                    advance: None,
+                },
+                &style,
+                "line-number",
+            )?;
+            token.position.values[0] += gutter.number_width - advance;
             numbers.insert(line, token);
         }
     }
     Ok(Flow {
         document: Arc::new(document.clone()),
-        source: shrimply_fonts::native::shaping::Source::styled(text.into(), spans.into())?,
+        source: layout::Source::new(text.into(), spans, boundaries),
+        columns,
         pieces,
         numbers,
         indicators: BTreeMap::new(),
         font: options.font.clone(),
-        lines,
+        lines: gutter.lines,
         last_line: commands
             .iter()
             .rev()
@@ -866,47 +763,26 @@ fn draw_flow(
     recipe: ebi_core::text::Recipe,
     left: f64,
     space: f64,
-    glyph: &mut impl FnMut(&str, usize, usize, [f64; 2], &Style, &str) -> Result<(Token, f64), String>,
+    glyph: &mut impl FnMut(&str, usize, usize, Placement, &Style, &str) -> Result<(Token, f64), String>,
 ) -> Result<Prepared, String> {
     let mut tokens = imbl::Vector::new();
     let text = flow.source.text();
     let pieces = &flow.pieces;
-    let mut native = crate::font::layout_options(options.font_size, recipe)?;
-    native.width = native.width.map(|width| (width - left).max(0.));
-    native.tab_width = Some(space * options.tab_size as f64);
-    let native =
-        shrimply_fonts::native::shaping::layout_shared(&options.font, &flow.source, &native)?;
-    if native.metrics.missing_glyphs != 0 || native.metrics.color_glyphs {
-        return Err("CodeView contains unsupported glyphs; choose an outline font/fallback covering the requested text".into());
-    }
-    // Pango's index_to_x/index_to_pos rescan UTF-8 from the whole source start.
-    // Its incremental character iterator avoids that quadratic prefix work and
-    // gives visual rectangles directly, including RTL and ligature clusters.
-    let mut characters = Vec::new();
-    let mut cursor = native.layout().iter();
-    loop {
-        let index = cursor.index() as usize;
-        if index < text.len() {
-            let rect = cursor.char_extents();
-            characters.push((index, rect.x().min(rect.x() + rect.width())));
-        }
-        if !cursor.next_char() {
-            break;
-        }
-    }
-    characters.sort_unstable_by_key(|(index, _)| *index);
-    // Pango's character iterator visits Unicode scalars, including spaces and
-    // combining characters. Reuse that sorted index for every source column;
-    // rescanning a long token prefix for each wrapped row is quadratic.
+    let layout::Flow {
+        characters,
+        rows,
+        advance,
+    } = flow.source.layout(options, recipe, left, space)?;
     let source_column = |piece: &Piece, at: usize| {
-        piece.column + characters.partition_point(|(index, _)| *index < at)
-            - characters.partition_point(|(index, _)| *index < piece.start)
+        let index = flow.columns.partition_point(|(offset, _)| *offset < at);
+        if at < piece.end {
+            flow.columns
+                .get(index)
+                .map_or(piece.column, |(_, column)| *column)
+        } else {
+            flow.columns[index - 1].1 + 1
+        }
     };
-    let native_rows = native.layout().lines_readonly();
-    let rows: Vec<usize> = native_rows
-        .iter()
-        .map(|line| line.start_index() as usize)
-        .collect();
     if rows.len() > MAX_CODE_TOKENS {
         return Err(format!(
             "CodeView exceeds {MAX_CODE_TOKENS} visual rows; fold scopes or show a shorter file"
@@ -972,34 +848,46 @@ fn draw_flow(
                 continue;
             }
             let column = source_column(piece, at);
-            let first_char = characters.partition_point(|(index, _)| *index < at);
-            let last_char = characters.partition_point(|(index, _)| *index < at + word.len());
-            let x = characters[first_char..last_char]
+            let first_char = characters.partition_point(|(index, _, _)| *index < at);
+            let last_char = characters.partition_point(|(index, _, _)| *index < at + word.len());
+            let span = &characters[first_char..last_char];
+            let x = span
                 .iter()
-                .map(|(_, x)| *x)
-                .min()
-                .ok_or("CodeView native layout omitted a source character")?;
-            let position = [
-                left + f64::from(x) / f64::from(pango::SCALE),
-                row as f64 * line_height + size,
-            ];
+                .map(|(_, x, _)| *x)
+                .min_by(f64::total_cmp)
+                .ok_or("CodeView layout omitted a source character")?;
+            let position = [left + x, row as f64 * line_height + size];
             let token = if at == piece.start
                 && at + word.len() == piece.end
                 && let Some(template) = &piece.template
             {
                 positioned(template, position)
             } else {
-                glyph(word, piece.line, column, position, &piece.style, piece.tag)?.0
+                let advance = word
+                    .contains('\t')
+                    .then(|| span.iter().map(|(_, _, end)| *end).fold(x, f64::max) - x);
+                glyph(
+                    word,
+                    piece.line,
+                    column,
+                    Placement {
+                        origin: position,
+                        advance,
+                    },
+                    &piece.style,
+                    piece.tag,
+                )?
+                .0
             };
             tokens.push_back(token);
-            if tokens.len() > MAX_CODE_TOKENS {
-                return Err(format!(
-                    "CodeView exceeds {MAX_CODE_TOKENS} displayed tokens; fold scopes or show a shorter file"
-                ));
-            }
+        }
+        if tokens.len() > MAX_CODE_TOKENS {
+            return Err(format!(
+                "CodeView exceeds {MAX_CODE_TOKENS} displayed tokens; fold scopes or show a shorter file"
+            ));
         }
     }
-    // Collapsed whitespace between native rows belongs to the preceding row;
+    // Collapsed whitespace between visual rows belongs to the preceding row;
     // retain that source mapping even when it contributes no painted glyph.
     if let Some(first) = source_rows.first_mut() {
         first.start = (1, 1);
@@ -1017,7 +905,7 @@ fn draw_flow(
         tokens,
         rows: source_rows,
         size: [
-            (left + native.metrics.advance).max(space),
+            (left + advance).max(space),
             (rows.len().max(1) as f64 * line_height).max(size),
         ],
     })
@@ -1101,8 +989,6 @@ mod wrapping_tests {
             );
             let current = resolver::flow(&key, None).unwrap().unwrap();
             assert!(Arc::ptr_eq(&original, &current));
-            assert!(Arc::ptr_eq(original.source.text(), current.source.text()));
-            assert!(Arc::ptr_eq(original.source.spans(), current.source.spans()));
             assert!(
                 original
                     .document
@@ -1311,8 +1197,8 @@ mod wrapping_tests {
         assert!(error.contains("source layout runs"), "{error}");
     }
     #[test]
+    #[cfg(feature = "native-text")]
     fn family_font_epoch_invalidates_glyph_templates() {
-        use pango::prelude::FontMapExt;
         let document =
             Document::source_shared("", "a sample".into(), ebi_core::code::Language::Plain)
                 .unwrap();
@@ -1326,7 +1212,7 @@ mod wrapping_tests {
             WhiteSpace::PreWrap,
         )
         .unwrap();
-        shrimply_fonts::native::system_map().unwrap().changed();
+        crate::font::register_font_faces(&[std::sync::Arc::new(font_fixture::bytes())]).unwrap();
         let after = source_flow_key(
             "code",
             &document,

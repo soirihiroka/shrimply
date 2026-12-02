@@ -361,13 +361,8 @@ impl Runtime {
             "performance" | "performance_clear" | "performance_copy" => Ok(
                 shrimply_inspector_ffi::remote::performance_request(operation),
             ),
-            "export_schema"
-            | "export_destination"
-            | "export_start"
-            | "preview_image_save"
-            | "caption_export_schema"
-            | "export_cancel"
-            | "export_dismiss" => {
+            "export_schema" | "export_destination" | "export_start" | "preview_image_save"
+            | "export_cancel" | "export_dismiss" => {
                 #[cfg(target_os = "android")]
                 {
                     self.export_request(request)

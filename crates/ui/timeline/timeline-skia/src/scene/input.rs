@@ -433,7 +433,7 @@ impl Scene {
         self.track_controls_animating = false;
         let before_seek = frame.before_seek.take();
         let chunks =
-            waveform_chunks_per_second_from_frame_step(frame_step_seconds(&self.project.borrow()));
+            waveform::chunks_per_second(self.project.borrow().fps);
         let live_recording = self
             .active_audio_recording
             .as_ref()
@@ -516,13 +516,21 @@ impl Scene {
         }
         loop {
             match self.waveform_updates.try_recv() {
-                Ok((key, update)) => {
-                    waveform::apply_update(&mut self.waveforms, key, update);
+                Ok(update) => {
+                    waveform::apply_update(&mut self.waveforms, update);
                     changed = true;
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.waveform_loading = false;
+                    if std::mem::take(&mut self.waveform_loading) {
+                        for item in waveform::items(&self.project.borrow()) {
+                            let entry = self.waveforms.entry(item.id).or_default();
+                            if entry.as_ref().is_some_and(waveform::Waveform::has_pending) {
+                                *entry = None;
+                            }
+                        }
+                        changed = true;
+                    }
                     break;
                 }
             }
@@ -577,7 +585,8 @@ impl Scene {
         self.suspended = true;
         self.clear_drop_preview();
         self.text_drop_preview = None;
-        self.waveform_cancel.store(true, Ordering::Relaxed);
+        self.waveform_cancel.cancel();
+        self.waveform_loading = false;
         self.beat_cancel.store(true, Ordering::Relaxed);
         self.waveform_updates = mpsc::channel().1;
         self.beat_updates = mpsc::channel().1;

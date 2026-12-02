@@ -6,11 +6,15 @@ license.workspace = true
 
 [dependencies]
 ebi-core.workspace = true
-ebi-lang = { workspace = true, features = ["native-text", "media"] }
+ebi-lang = { workspace = true, features = ["media"] }
 ebi-data.workspace = true
 ebi-render.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ebi-lang = { workspace = true, features = ["native-text"] }
 serde_json.workspace = true
 notify.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 png.workspace = true

@@ -1,3 +1,5 @@
+#[path = "../../../../media/fonts/tests/support/fixture.rs"]
+mod font_fixture;
 use ebi_core::Fraction;
 use ebi_lang::{Engine, MemorySources};
 use ebi_render::{Options, Renderer, Scene};
@@ -172,35 +174,36 @@ fn later_motion_frame_changes_pixels() {
 }
 
 #[test]
-fn skia_recording_clips_overflow_when_replayed_after_a_host_transform() {
+fn recording_clips_overflow_to_the_webgpu_attachment() {
     let scene = scene_in(
         "Animation(children=[Box(width=100pt, height=100pt, fill=Color(\"red\"), x_align=Align.Center, y_align=Align.Center)])",
         16,
         16,
     );
-    let recording = Renderer::default()
-        .record(
+    let frame = Renderer::default()
+        .render(
             &scene,
             Fraction::from(0),
             &Options::for_animation(scene.animation()),
         )
         .unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((48, 48)).unwrap();
-    surface.canvas().clear(skia_safe::Color::TRANSPARENT);
-    surface.canvas().translate((16., 16.));
-    recording.draw(surface.canvas());
-    let pixels = surface.peek_pixels().unwrap();
-    assert_eq!(pixels.get_color((4, 4)), skia_safe::Color::TRANSPARENT);
-    assert_eq!(pixels.get_color((20, 20)), skia_safe::Color::RED);
-}
-#[test]
-fn pango_shaped_outlines_render_without_retaining_font_objects() {
-    let mut files = MemorySources::default();
-    files.insert(
-        "font.ttf",
-        include_bytes!("../../../examples/assets/DejaVuSansCondensed-subset.ttf").as_slice(),
+    assert_eq!((frame.width, frame.height), (16, 16));
+    assert_eq!(frame.rgba.len(), 16 * 16 * 4);
+    assert!(
+        frame
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [255, 0, 0, 255])
     );
-    files.insert("main.ebi","bg(Color(\"transparent\"))\nlet font=read<Font>(\"font.ttf\")\nlet label=Text(\"AV ffi السلام\",font=font,font_size=24pt,fill=Color(\"white\"))\nlabel.write(duration=1s, ease=\"linear\")\nAnimation()");
+}
+
+#[test]
+fn portable_shaped_outlines_render_without_retaining_font_objects() {
+    let mut files = MemorySources::default();
+    files.insert("font.ttf", font_fixture::bytes());
+    files.insert("main.ebi","bg(Color(\"transparent\"))\nlet font=Font(\"font.ttf\")\nlet label=Text(\"AV ffi السلام\",font=font,font_size=24pt,fill=Color(\"white\"))\nlabel.write(duration=1s, ease=\"linear\")\nAnimation()");
     let prepared = Engine::new(ebi_core::Viewport {
         width: 240,
         height: 96,
@@ -481,26 +484,6 @@ fn overlapping_trace_and_fill_preserve_element_opacity() {
         );
         assert!(max > 0);
     }
-}
-
-#[test]
-fn cached_multicontour_reveals_preserve_gaps_and_reverse_order() {
-    let mut path = skia_safe::PathBuilder::new();
-    path.move_to((0., 0.))
-        .line_to((10., 0.))
-        .move_to((100., 0.))
-        .line_to((130., 0.));
-    let path = shrimply_drawing_skia::path::PreparedPath::new(path.detach()).unwrap();
-    let forward = path.partial(0.5, false);
-    assert_eq!(forward.bounds().right, 110.0);
-    let reverse = path.partial(0.5, true);
-    assert_eq!(reverse.bounds().left, 110.0);
-    assert_eq!(reverse.bounds().right, 130.0);
-    let mut measure = skia_safe::PathMeasure::new(&forward, false, None);
-    assert_eq!(measure.length(), 10.0);
-    assert!(measure.next_contour());
-    assert_eq!(measure.length(), 10.0);
-    assert!(!measure.next_contour());
 }
 
 #[test]

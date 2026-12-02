@@ -1089,9 +1089,9 @@ use std::collections::BTreeMap;
 pub struct RenderProjectRequest {
     /// Destination file. Existing files require overwrite=true.
     pub output: String,
-    /// h264 or h265 (prefer hardware), h264-cpu or h265-cpu, gif, or a platform encoder ID.
+    /// h264 or h265 (prefer hardware), h264-cpu, h265-cpu, vp9, gif, or a platform encoder ID.
     pub codec: Option<String>,
-    /// mp4, mkv, or gif; defaults to the output extension.
+    /// mp4, mkv, webm, or gif; defaults to the output extension.
     pub container: Option<String>,
     /// Positive exact rate; defaults to the project frame rate. Named flags also accept decimals or ratios such as 30000/1001.
     pub fps: Option<ExactFraction>,
@@ -1099,6 +1099,10 @@ pub struct RenderProjectRequest {
     pub video_bitrate: Option<u32>,
     /// shrimply-aac, aac, or opus; macOS also supports audiotoolbox-aac.
     pub audio_encoder: Option<String>,
+    /// Include the mixed soundtrack when supported by the container. Defaults to true.
+    pub include_audio: Option<bool>,
+    /// Include enabled subtitle tracks. Defaults to false.
+    pub include_subtitles: Option<bool>,
     /// Audio bitrate in Kbps; defaults to 192.
     pub audio_bitrate: Option<u32>,
     /// Audio sample rate in Hz; defaults to 48000.

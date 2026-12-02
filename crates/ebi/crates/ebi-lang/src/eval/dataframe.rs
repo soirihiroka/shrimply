@@ -103,7 +103,7 @@ impl Runtime<'_, '_> {
         let resource = format!("{}:{}", self.module, span.line);
         self.progress
             .emit(Phase::Querying, None, None, Some(&resource));
-        let started = std::time::Instant::now();
+        let started = web_time::Instant::now();
         let execution = self
             .databases
             .query(input_key, request)

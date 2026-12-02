@@ -645,7 +645,8 @@ impl CudaVideoCompositor {
     ) -> Result<VisualFrame, String> {
         let context = self.context.clone();
         let stream = self.stream.clone();
-        render_with_generated_gpu(
+        visual.take_error();
+        let result = render_with_generated_gpu(
             &mut self.generated_renderer,
             &mut self.generated_renderer_generation,
             &context,
@@ -662,7 +663,11 @@ impl CudaVideoCompositor {
                     drawing_strategy,
                 )
             },
-        )
+        );
+        if let Some(error) = visual.take_error() {
+            return Err(error);
+        }
+        result
     }
 
     pub(crate) fn render_scene_3d(

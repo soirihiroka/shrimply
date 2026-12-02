@@ -239,15 +239,15 @@ fn signals_drive_code_and_all_presentation_arguments() {
 mut tint=Color("blue3")
 mut size=12pt
 mut numbers=true
-mut family="monospace"
+mut typeface=Font(["monospace"])
 sig contents="value = {count:02d}"
-let view=CodeView(code=contents,lang="python",font=Font(family,"monospace"),font_size=size,line_numbers=numbers,theme=CodeTheme(rules=[CodeRule("number",CodeStyle(fill=tint))]),spans=[CodeSpan(CodeLines(1),CodeStyle(underline=true))])
+let view=CodeView(code=contents,lang="python",font=typeface,font_size=size,line_numbers=numbers,theme=CodeTheme(rules=[CodeRule("number",CodeStyle(fill=tint))]),spans=[CodeSpan(CodeLines(1),CodeStyle(underline=true))])
 Animation(children=[view])
 wait(1s)
 animate(count,to=2,duration=0s)
 animate(tint,to=Color("orange3"),duration=0s)
 animate(size,to=24pt,duration=0s)
-animate(family,to="sans-serif",duration=0s)
+animate(typeface,to=Font(["sans-serif","monospace"]),duration=0s)
 animate(numbers,to=false,duration=0s)
 wait(1s)"#).unwrap();
     let view = prepared.animation.find("view").unwrap();

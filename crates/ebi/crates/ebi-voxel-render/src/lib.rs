@@ -1,4 +1,5 @@
 //! Independent GPU voxel renderer. Logical snapshots never own GPU allocations.
+#[cfg(not(target_arch = "wasm32"))]
 mod export;
 mod lights;
 mod math;
@@ -16,7 +17,9 @@ use ebi_voxel::{Environment, InstanceScene, Light, Volume};
 use fraction::Fraction;
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, collections::VecDeque, sync::Arc};
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::VecDeque;
+use std::{borrow::Cow, sync::Arc};
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const UNIFORM_BYTES: u64 = size_of::<Uniforms>() as u64;
@@ -28,6 +31,7 @@ pub const MAX_PATH_SEGMENTS: u64 = 512 * 1024 * 1024;
 pub const MAX_TRACE_QUERIES: u64 = MAX_PATH_SEGMENTS * 2;
 pub const MAX_EXPOSURE_EV: f32 = 16.0;
 const MAX_TRAVERSAL_STEPS: u32 = 65_536;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_IN_FLIGHT: usize = 2;
 // DDA boundary alignment relies on a positive power-of-two model brick.
 const _: () =
@@ -326,12 +330,15 @@ pub struct Renderer {
     uniform: wgpu::Buffer,
     lights: lights::Lights,
     resident: Option<resident::Resident>,
+    #[cfg(not(target_arch = "wasm32"))]
     export: Option<export::Target>,
     reconstruction: reconstruction::Reconstructor,
+    #[cfg(not(target_arch = "wasm32"))]
     in_flight: VecDeque<wgpu::SubmissionIndex>,
 }
 
 impl Renderer {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn headless(limits: Limits) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -358,6 +365,7 @@ impl Renderer {
                     .into(),
             );
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut entries = Vec::new();
         for binding in 0..4 {
@@ -449,6 +457,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(error) = pollster::block_on(errors.pop()) {
             return Err(format!("initialize voxel rendering pipeline: {error}"));
         }
@@ -466,8 +475,10 @@ impl Renderer {
             uniform,
             lights,
             resident: None,
+            #[cfg(not(target_arch = "wasm32"))]
             export: None,
             reconstruction: reconstruction::Reconstructor::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             in_flight: VecDeque::new(),
         })
     }
@@ -511,13 +522,17 @@ impl Renderer {
         {
             return Err("voxel render target must be a single-sampled RGBA8 render attachment matching the output dimensions".into());
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let reserved = self.export.as_ref().map_or(0, export::Target::bytes);
+        #[cfg(target_arch = "wasm32")]
+        let reserved = 0;
         let stats = self.prepare(input, camera, settings, reserved)?;
         self.draw(target);
         Ok(stats)
     }
 
     /// Export only: reuse one target and staging buffer, then read tightly packed RGBA.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn render_rgba(
         &mut self,
         volume: &Volume,
@@ -527,6 +542,7 @@ impl Renderer {
         self.render_rgba_input(Input::Volume(volume), camera, settings)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn render_instances_rgba(
         &mut self,
         scene: &InstanceScene,
@@ -536,6 +552,7 @@ impl Renderer {
         self.render_rgba_input(Input::Instances(scene), camera, settings)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn render_rgba_input(
         &mut self,
         input: Input<'_>,
@@ -580,6 +597,7 @@ impl Renderer {
         self.reconstruction.reset_history();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn release_volume(&mut self) -> Result<(), String> {
         self.wait_idle()?;
         self.resident = None;
@@ -590,6 +608,7 @@ impl Renderer {
     }
 
     /// Drain this renderer's submissions on its rendering thread, not the UI thread.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn wait_idle(&mut self) -> Result<(), String> {
         if let Some(submission) = self.in_flight.pop_back() {
             self.in_flight.clear();
@@ -598,6 +617,7 @@ impl Renderer {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn wait(&self, submission: wgpu::SubmissionIndex) -> Result<(), String> {
         self.device
             .poll(wgpu::PollType::Wait {
@@ -617,12 +637,14 @@ impl Renderer {
     ) -> Result<RenderStats, String> {
         let mut uniform = self.uniforms(input.dimensions(), camera, settings)?;
         if !self.reconstruction.matches(settings) {
+            #[cfg(not(target_arch = "wasm32"))]
             self.wait_idle()?;
             self.reconstruction.release();
         }
         let reserved = reserved
             .checked_add(reconstruction::Reconstructor::required_bytes(settings))
             .ok_or("voxel reconstruction targets exceed the GPU byte budget")?;
+        #[cfg(not(target_arch = "wasm32"))]
         if self
             .resident
             .as_ref()
@@ -680,9 +702,11 @@ impl Renderer {
             | (usize::from(reconstruction::Reconstructor::enabled(settings)) << 3)
             | (usize::from(settings.mode == RenderMode::PathTraced) << 4);
         if features != 0 && self.variant_pipelines[features - 1].is_none() {
+            #[cfg(not(target_arch = "wasm32"))]
             let errors = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let pipeline =
                 create_pipeline(&self.device, &self.pipeline_layout, &self.shader, features);
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(error) = pollster::block_on(errors.pop()) {
                 return Err(format!("initialize voxel material pipeline: {error}"));
             }
@@ -754,8 +778,11 @@ impl Renderer {
         }
         self.reconstruction
             .encode(&self.device, &self.queue, &mut encoder, target);
-        self.in_flight
-            .push_back(self.queue.submit([encoder.finish()]));
+        let submission = self.queue.submit([encoder.finish()]);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.in_flight.push_back(submission);
+        #[cfg(target_arch = "wasm32")]
+        let _ = submission;
     }
 
     fn validate_settings(&self, settings: &RenderSettings) -> Result<(), String> {

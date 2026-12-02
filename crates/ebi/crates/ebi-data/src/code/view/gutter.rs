@@ -1,7 +1,8 @@
-//! Shared gutter metrics and native scope controls for hard and soft code rows.
+//! Shared gutter metrics and scope controls for CodeView rows.
 use super::*;
 
 pub(super) struct Gutter {
+    pub lines: usize,
     pub number_width: f64,
     pub left: f64,
     scope_x: f64,
@@ -26,6 +27,7 @@ impl Gutter {
             0.
         };
         Ok(Self {
+            lines,
             number_width,
             left: number_column
                 + if options.scope_indicators { space } else { 0. }

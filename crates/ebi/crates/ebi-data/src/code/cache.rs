@@ -7,8 +7,11 @@ use ebi_core::{
 use std::sync::{Arc, Mutex, OnceLock};
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Identity {
-    Native {
+    TreeSitter {
+        #[cfg(not(target_arch = "wasm32"))]
         language: tree_sitter::Language,
+        #[cfg(target_arch = "wasm32")]
+        language: usize,
         queries: [u8; 32],
     },
     Provider(usize),

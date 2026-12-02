@@ -1,6 +1,6 @@
 use super::*;
 use crate::CacheLimits;
-use ebi_core::{Geometry, Viewport};
+use ebi_core::{Fraction, Geometry, Viewport};
 use ebi_lang::{Engine, MemorySources};
 
 fn scene(renderer: &mut Renderer, source: &str) -> Scene {
@@ -120,7 +120,10 @@ fn cached_pictures_preserve_work_limits_and_nested_memory_accounting() {
     let mut options = Options::for_animation(scene.animation());
     let first = renderer.record(&scene, 0.into(), &options).unwrap();
     assert!(
-        first.nested_bytes > 0,
+        first
+            .commands
+            .iter()
+            .any(|command| matches!(command, draw::Command::Replay(_))),
         "parent pictures must charge retained child commands"
     );
     for frame in 1..80u64 {
@@ -146,7 +149,7 @@ fn cached_pictures_preserve_work_limits_and_nested_memory_accounting() {
 fn exceeding_path_capacity_keeps_the_admitted_working_set_hot() {
     let source = format!(
         "let items=[{}]\nfor item in items {{ Animation(children=[item]) }}\nwait(1s)",
-        (1..=draw::MAX_GEOMETRY_CACHE_ENTRIES + 1)
+        (1..=crate::geometry::MAX_GEOMETRY_CACHE_ENTRIES + 1)
             .map(|size| format!("Box(width={size}pt,height=1pt)"))
             .collect::<Vec<_>>()
             .join(",")
@@ -156,11 +159,11 @@ fn exceeding_path_capacity_keeps_the_admitted_working_set_hot() {
     let mut elements = scene.animation.sample(0.into()).unwrap();
     for element in &mut elements {
         assert!(matches!(element.geometry.as_ref(), Geometry::Box { .. }));
-        draw::prepared_path(element, &mut renderer).unwrap();
+        crate::geometry::prepared_path(element, &mut renderer).unwrap();
     }
     let built = renderer.geometries_prepared;
     for element in &elements {
-        draw::prepared_path(element, &mut renderer).unwrap();
+        crate::geometry::prepared_path(element, &mut renderer).unwrap();
     }
     assert_eq!(renderer.geometries_prepared - built, 1);
 }

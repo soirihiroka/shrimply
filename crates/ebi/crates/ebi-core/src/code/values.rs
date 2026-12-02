@@ -17,7 +17,6 @@ pub struct NativeCost {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Native {
     Color,
-    Font,
     CodeStyle,
     CodeRule,
     CodeSpan,
@@ -59,7 +58,6 @@ impl Native {
         }
         [
             Self::Color,
-            Self::Font,
             Self::VoxelBox,
             Self::VoxelPart,
             Self::SunLight,
@@ -92,10 +90,6 @@ impl Native {
                 "Count items in a collection or Unicode scalar values in a String. Use `len(value)` or `value.len()` for the same result.\n\
                  @param items - The text or collection to measure.\n\
                  @returns The count as a Number.",
-            ),
-            Self::Font => (
-                "Font",
-                "Select a font family and an optional fallback family.",
             ),
             Self::VoxelBox => (
                 "VoxelBox",
@@ -153,13 +147,6 @@ impl Native {
             }
             Self::Color => (vec![("value", Type::String, false)], Type::Color),
             Self::Len => (vec![("items", Type::Unknown, true)], num),
-            Self::Font => (
-                vec![
-                    ("family", Type::String, false),
-                    ("fallback", Type::String, false),
-                ],
-                Type::Font,
-            ),
             Self::CodeStyle => (
                 vec![
                     ("fill", Type::Color, false),
@@ -294,16 +281,6 @@ impl Native {
                     .map(Value::string)
                     .transpose()?
                     .unwrap_or("red3"),
-            )?)),
-            "Font" => Ok(Value::Font(crate::Font::family(
-                args.get("family")
-                    .map(Value::string)
-                    .transpose()?
-                    .unwrap_or(crate::Font::DEFAULT_FAMILY),
-                args.get("fallback")
-                    .map(Value::string)
-                    .transpose()?
-                    .unwrap_or(crate::Font::DEFAULT_FAMILY),
             )?)),
             "len" => {
                 let size = match required("items")? {

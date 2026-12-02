@@ -54,6 +54,7 @@ impl Lights {
             key: None,
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn reset(&mut self) {
         self.key = None;
     }

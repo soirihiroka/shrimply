@@ -1,36 +1,27 @@
+#[path = "../../../../media/fonts/tests/support/fixture.rs"]
+mod font_fixture;
 use ebi_core::{Font, Fraction};
 use std::sync::Arc;
-const FONT: &[u8] = include_bytes!("../../../examples/assets/DejaVuSansCondensed-subset.ttf");
 #[test]
-fn ebi_uses_the_applications_exact_shaped_font_cache_entry() {
-    let font = Font::Asset(Arc::new(FONT.to_vec()));
-    let cached =
+fn shaped_font_bounds_round_outward() {
+    let font = Font::Asset(Arc::new(font_fixture::bytes()));
+    let shaped =
         ebi_data::font::cached_shape(&font, "One shared font pipeline", 24.into(), false, false)
             .unwrap();
-    let native = shrimply_fonts::native::shaping::layout(
-        &font,
-        "One shared font pipeline",
-        &shrimply_fonts::native::shaping::Options::new(24.),
-    )
-    .unwrap();
-    assert!(Arc::ptr_eq(&cached, native.shaped().unwrap()));
-    assert!(Arc::ptr_eq(
-        &cached.outline,
-        &native.shaped().unwrap().outline
-    ));
-    let bounds = ebi_data::font::bounds(&cached);
+    let bounds = ebi_data::font::bounds(&shaped);
     assert_eq!(
         bounds.min.values,
-        [cached.bounds[0].floor(), cached.bounds[1].floor()]
+        [shaped.bounds[0].floor(), shaped.bounds[1].floor()]
     );
     assert_eq!(
         bounds.max.values,
-        [cached.bounds[2].ceil(), cached.bounds[3].ceil()]
+        [shaped.bounds[2].ceil(), shaped.bounds[3].ceil()]
     );
 }
+
 #[test]
 fn cached_outlines_share_immutable_runs_for_identical_inputs_and_separate_style_changes() {
-    let font = Font::Asset(Arc::new(FONT.to_vec()));
+    let font = Font::Asset(Arc::new(font_fixture::bytes()));
     let first =
         ebi_data::font::cached_shape(&font, "cached label", 18.into(), false, false).unwrap();
     let same =
@@ -41,7 +32,7 @@ fn cached_outlines_share_immutable_runs_for_identical_inputs_and_separate_style_
         ebi_data::font::cached_shape(&font, "cached label", 24.into(), false, false).unwrap();
     assert!(!Arc::ptr_eq(&first, &larger));
     assert!(larger.bounds[2] > first.bounds[2]);
-    let renamed = Font::Asset(Arc::new(FONT.to_vec()));
+    let renamed = Font::Asset(Arc::new(font_fixture::bytes()));
     let separate_asset =
         ebi_data::font::cached_shape(&renamed, "cached label", 18.into(), false, false).unwrap();
     assert_eq!(first.outline, separate_asset.outline);
@@ -62,9 +53,9 @@ fn cached_outlines_share_immutable_runs_for_identical_inputs_and_separate_style_
     }
 }
 #[test]
-fn pango_shaping_bounds_cover_outlines_and_missing_glyphs_fail() {
+fn shaping_bounds_cover_outlines_and_missing_glyphs_fail() {
     let (bounds, path) = ebi_data::font::shape(
-        &Font::Asset(Arc::new(FONT.to_vec())),
+        &Font::Asset(Arc::new(font_fixture::bytes())),
         "AV ffi السلام",
         Fraction::from(24),
     )
@@ -72,55 +63,26 @@ fn pango_shaping_bounds_cover_outlines_and_missing_glyphs_fail() {
     assert!(!path.is_empty());
     assert!(bounds.max.values[0] > bounds.min.values[0]);
     let error = ebi_data::font::shape(
-        &Font::Asset(Arc::new(FONT.to_vec())),
+        &Font::Asset(Arc::new(font_fixture::bytes())),
         "中",
         Fraction::from(24),
     )
     .unwrap_err();
     assert!(error.contains("missing glyph"), "{error}");
-    // This subset omits Ω, even if the full DejaVu family is installed locally.
-    // Selecting an ambient font by the same family name must not make it appear.
+    // The explicit font deliberately omits Ω even when the system can draw it.
     let error = ebi_data::font::shape(
-        &Font::Asset(Arc::new(FONT.to_vec())),
+        &Font::Asset(Arc::new(font_fixture::bytes())),
         "Ω",
         Fraction::from(24),
     )
     .unwrap_err();
     assert!(error.contains("missing glyph"), "{error}");
-    assert!(ebi_data::font::validate(b"broken font").is_err());
-}
-
-#[test]
-fn explicit_font_assets_ignore_ambient_coretext_backend_selection() {
-    const CHILD: &str = "EBI_EXPLICIT_FONT_BACKEND_TEST";
-    if std::env::var_os(CHILD).is_some() {
-        let (bounds, path) = ebi_data::font::shape(
-            &Font::Asset(Arc::new(FONT.to_vec())),
-            "AV ffi السلام",
-            Fraction::from(24),
-        )
-        .unwrap();
-        assert!(!path.is_empty());
-        assert!(bounds.max.values[0] > bounds.min.values[0]);
-        return;
-    }
-    // Isolate the environment from other parallel tests. On a macOS build with
-    // both backends this reproduces the default that used to reject add_font_file.
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "explicit_font_assets_ignore_ambient_coretext_backend_selection",
-        ])
-        .env(CHILD, "1")
-        .env("PANGOCAIRO_BACKEND", "coretext")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    let font = Font::Asset(Arc::new(font_fixture::bytes()));
+    assert_eq!(
+        ebi_data::font::shape(&font, "a\tb", Fraction::from(24)).unwrap(),
+        ebi_data::font::shape(&font, "a       b", Fraction::from(24)).unwrap()
     );
+    assert!(ebi_data::font::validate(b"broken font").is_err());
 }
 
 #[test]

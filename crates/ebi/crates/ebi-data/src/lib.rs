@@ -14,11 +14,14 @@ mod yaml;
 use ebi_core::{Color, Number, Type, Unit, Value};
 use serde_json::Value as Json;
 
-/// Width/policy changes need the same bounded native work as a pending source.
+/// Width/policy changes need the same bounded shaping work as a pending source.
 pub fn requires_resolution(element: &ebi_core::Element) -> bool {
     match element.geometry.as_ref() {
         ebi_core::Geometry::Code { pending, .. } => {
-            *pending || element.layout.text.resolved != Some(element.layout.text.recipe(true))
+            *pending
+                || element.layout.width.is_none()
+                || element.layout.height.is_none()
+                || element.layout.text.resolved != Some(element.layout.text.recipe(true))
         }
         ebi_core::Geometry::Text { pending, .. } => {
             *pending || element.layout.text.resolved != Some(element.layout.text.recipe(false))
@@ -27,14 +30,14 @@ pub fn requires_resolution(element: &ebi_core::Element) -> bool {
     }
 }
 
-/// Native geometry resolution shared by rendering, layout, picking, and frame verification.
+/// Deferred geometry resolution shared by rendering, layout, picking, and frame verification.
 pub fn resolve_pending(
     element: &mut ebi_core::Element,
     time: ebi_core::Fraction,
 ) -> Result<(), String> {
-    #[cfg(feature = "native-text")]
+    #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
     code::view::resolve_pending(element, time)?;
-    #[cfg(not(feature = "native-text"))]
+    #[cfg(all(not(feature = "native-text"), not(target_arch = "wasm32")))]
     {
         let _ = time;
         if matches!(element.geometry.as_ref(), ebi_core::Geometry::Code { .. })
@@ -73,12 +76,6 @@ pub fn decode(path: &str, bytes: &[u8], ty: &Type, limits: Limits) -> Result<Val
     }
     if !ty.readable() {
         return Err(format!("type {ty:?} is not readable"));
-    }
-    if *ty == Type::Font {
-        font::validate(bytes)?;
-        return Ok(Value::Font(ebi_core::Font::Asset(std::sync::Arc::new(
-            bytes.to_vec(),
-        ))));
     }
     if *ty == Type::Texture {
         return texture::decode(bytes, limits).map(Value::Texture);

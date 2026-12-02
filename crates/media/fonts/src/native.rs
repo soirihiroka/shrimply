@@ -4,18 +4,11 @@ pub mod fontconfig;
 pub mod shaping;
 use crate::{Font, descriptor::validate_family};
 use pango::prelude::*;
-use std::{
-    cell::RefCell,
-    path::{Path, PathBuf},
-    sync::{
-        OnceLock, RwLock,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use std::{cell::RefCell, path::Path, sync::atomic::Ordering};
 
-static REVISION: AtomicU64 = AtomicU64::new(0);
-static FILES: OnceLock<RwLock<Vec<PathBuf>>> = OnceLock::new();
-use crate::changes::notify_subscribers;
+use crate::changes::{
+    APPLICATION_FILES as FILES, APPLICATION_REVISION as REVISION, notify_subscribers,
+};
 pub use crate::{FontChange, FontEpoch, subscribe};
 
 struct ThreadMap {
@@ -61,8 +54,8 @@ fn with_map<T>(f: impl FnOnce(&ThreadMap) -> T) -> Result<T, String> {
         let state = slot.as_mut().expect("initialized native font map");
         let revision = REVISION.load(Ordering::Acquire);
         if state.revision != revision {
-            if let Some(files) = FILES.get() {
-                let files = files.read().expect("application font registry lock died");
+            {
+                let files = FILES.read().expect("application font registry lock died");
                 for path in &files[state.registered..] {
                     state.map.add_font_file(path).map_err(|error| {
                         format!("could not register font {}: {error}", path.display())
@@ -105,9 +98,8 @@ pub fn register_application_fonts<P: AsRef<Path>>(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let files = FILES.get_or_init(|| RwLock::new(Vec::new()));
     {
-        let mut files = files.write().expect("application font registry lock died");
+        let mut files = FILES.write().expect("application font registry lock died");
         paths.sort();
         paths.dedup();
         paths.retain(|path| !files.contains(path));
@@ -169,10 +161,8 @@ pub fn validate_asset(bytes: &[u8]) -> Result<(), String> {
     typeface(bytes).map(|_| ())
 }
 
-fn typeface(bytes: &[u8]) -> Result<skia_safe::Typeface, String> {
-    skia_safe::FontMgr::new()
-        .new_from_data(skia_safe::Data::new_copy(bytes), None)
-        .ok_or_else(|| "invalid font resource: Skia could not parse this font".into())
+fn typeface(bytes: &[u8]) -> Result<ttf_parser::Face<'_>, String> {
+    ttf_parser::Face::parse(bytes, 0).map_err(|error| format!("invalid font resource: {error}"))
 }
 
 /// A private asset map keeps bundled files isolated from installed faces with
@@ -207,14 +197,29 @@ pub fn prepare(font: &Font, size: f64) -> Result<PreparedFont, String> {
             let map = file_map()?;
             map.add_font_file(file.path())
                 .map_err(|error| format!("Pango could not load font asset: {error}"))?;
-            description.set_family(&face.family_name());
-            let style = face.font_style();
-            description.set_stretch(pango::Stretch::__Unknown((*style.width() - 1).clamp(0, 8)));
-            description.set_weight(pango::Weight::__Unknown(*style.weight()));
-            description.set_style(match style.slant() {
-                skia_safe::font_style::Slant::Upright => pango::Style::Normal,
-                skia_safe::font_style::Slant::Italic => pango::Style::Italic,
-                skia_safe::font_style::Slant::Oblique => pango::Style::Oblique,
+            let family = [
+                ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+                ttf_parser::name_id::FAMILY,
+            ]
+            .into_iter()
+            .find_map(|id| {
+                face.names()
+                    .into_iter()
+                    .filter(|name| name.name_id == id)
+                    .find_map(|name| name.to_string())
+            })
+            .ok_or("font asset has no Unicode family name")?;
+            description.set_family(&family);
+            description.set_stretch(pango::Stretch::__Unknown(
+                i32::from(face.width().to_number()) - 1,
+            ));
+            description.set_weight(pango::Weight::__Unknown(i32::from(
+                face.weight().to_number(),
+            )));
+            description.set_style(match face.style() {
+                ttf_parser::Style::Normal => pango::Style::Normal,
+                ttf_parser::Style::Italic => pango::Style::Italic,
+                ttf_parser::Style::Oblique => pango::Style::Oblique,
             });
             let layout = layout_for(&map, &description, false);
             asset = Some(file);

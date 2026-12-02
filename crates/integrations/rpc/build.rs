@@ -7,6 +7,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-env-changed=PROTOC");
     println!("cargo:rerun-if-changed=proto/project.proto");
     println!("cargo:rerun-if-changed=proto/editing.proto");
+    println!("cargo:rerun-if-changed=proto/waveform.proto");
     config.protoc_executable(protoc);
     config.bytes([
         ".shrimply.project.v4.Chunk.data",
@@ -14,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ]);
     tonic_prost_build::configure().compile_with_config(
         config,
-        &["proto/project.proto", "proto/editing.proto"],
+        &["proto/project.proto", "proto/editing.proto", "proto/waveform.proto"],
         &["proto"],
     )?;
     Ok(())

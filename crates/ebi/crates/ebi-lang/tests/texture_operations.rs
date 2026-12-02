@@ -19,17 +19,14 @@ const PATTERN: &str = r##"let source=Texture(size=[2,2],pixels=[Color("#ff0000")
 
 #[cfg(not(feature = "media"))]
 #[test]
-fn native_drawing_without_a_renderer_fails_with_an_actionable_feature_message() {
+fn drawing_without_a_renderer_fails_with_an_actionable_feature_message() {
     let mut files = MemorySources::default();
     files.insert("main.ebi","let source=Texture(size=[4,4])\nlet painted=source.draw(<Box width={1pt} height={1pt}/>)\nAnimation()");
     let error = Engine::default()
         .prepare("main.ebi", &files, &Default::default())
         .unwrap_err();
-    assert!(
-        error.message.contains("native 2D rendering feature"),
-        "{error}"
-    );
-    assert!(error.message.contains("CLI/editor"), "{error}");
+    assert!(error.message.contains("host WebGPU renderer"), "{error}");
+    assert!(error.message.contains("media feature"), "{error}");
 }
 
 #[test]

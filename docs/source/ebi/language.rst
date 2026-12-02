@@ -59,13 +59,13 @@ alignment, and transforms (animate ``scale`` rather than continuously changing
 .. code-block:: ebi
 
    mut count = 0
-   mut typeface = Font("sans-serif")
+   mut typeface = Font(["sans-serif"])
    let title = <Label font={typeface} font_size={24pt}>Count = {count:.0f}</Label>
    <Animation>
        {title}
        {animate(count, to=10, duration=1s, ease="linear")}
    </Animation>
-   typeface = Font("monospace")
+   typeface = Font(["monospace"])
    wait(1s)
 
 Signal expressions must be pure. Dependency cycles and overlapping writers to

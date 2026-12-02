@@ -424,7 +424,7 @@ impl Scene {
                         )]
                     };
                     let generated = shrimply_visual_core::generated::GeneratedFrame {
-                        visual: Box::new(shrimply_visual_core::ebi::RecordedVisual(frame)),
+                        visual: Box::new(shrimply_visual_core::ebi::RecordedVisual::new(frame)),
                         evaluation: evaluation.clone(),
                         operations,
                         render_size: render_canvas,

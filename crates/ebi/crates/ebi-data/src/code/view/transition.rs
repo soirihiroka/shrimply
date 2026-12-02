@@ -1,4 +1,4 @@
-//! One transition engine for every native code view, including signal-controlled styles.
+//! One transition engine for every code view, including signal-controlled styles.
 mod correspondence;
 mod fragments;
 use ebi_core::{
@@ -8,16 +8,13 @@ use ebi_core::{
     math,
 };
 use imbl::Vector;
-use pango::glib::translate::ToGlibPtr;
 use std::sync::{Arc, Mutex, OnceLock};
+use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_TRANSITION_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TRANSITION_ENTRIES: usize = 128;
 const MAX_TRANSITION_ITEMS: usize = 1_000_000;
 const MAX_TRANSITION_DEPTH: usize = 256;
-// PangoLogAttr::is_cursor_position is the fifth guint bitfield in pango-break.h.
-const CURSOR_POSITION: u32 = 1 << 4;
-
 struct Incoming {
     previous: Option<usize>,
     boundaries: Arc<[usize]>,
@@ -46,42 +43,10 @@ fn text(element: &Element) -> Option<&str> {
     element.geometry.children()?.iter().find_map(text)
 }
 
-fn boundaries(text: &str) -> Result<Arc<[usize]>, String> {
-    let length =
-        i32::try_from(text.len()).map_err(|_| "typewriter text exceeds Pango's byte range")?;
-    let offsets: Vec<_> = text
-        .char_indices()
-        .map(|(offset, _)| offset)
-        .chain(std::iter::once(text.len()))
-        .collect();
-    let count = i32::try_from(offsets.len())
-        .map_err(|_| "typewriter text exceeds Pango's character range")?;
-    // The C struct is one guint of bitfields. pango-sys intentionally exposes a
-    // truncated struct, whose Rust stride must not be used for the native array.
-    let mut attrs = vec![0u32; offsets.len()];
-    let language = pango::Language::default();
-    // SAFETY: text is valid UTF-8, both lengths fit the C API, and attrs has the
-    // documented n_chars + 1 guint records. Pango initializes the complete array.
-    unsafe {
-        pango::ffi::pango_get_log_attrs(
-            text.as_ptr().cast(),
-            length,
-            0,
-            language.to_glib_none().0,
-            attrs.as_mut_ptr().cast(),
-            count,
-        );
-    }
-    let ends: Vec<_> = offsets
-        .into_iter()
-        .zip(attrs)
-        .skip(1)
-        .filter_map(|(offset, attrs)| (attrs & CURSOR_POSITION != 0).then_some(offset))
-        .collect();
-    if ends.last().copied() != Some(text.len()) && !text.is_empty() {
-        return Err("Pango did not provide a final typewriter cursor boundary".into());
-    }
-    Ok(ends.into())
+fn boundaries(text: &str) -> Arc<[usize]> {
+    text.grapheme_indices(true)
+        .map(|(offset, grapheme)| offset + grapheme.len())
+        .collect()
 }
 
 fn plan(
@@ -140,7 +105,7 @@ fn plan(
                         .checked_add(gap)
                         .ok_or("typewriter character count overflow")?;
                 }
-                ends = boundaries(word)?;
+                ends = boundaries(word);
                 last_typed = Some((token.line, token.column + word.chars().count()));
             }
         }
@@ -161,7 +126,6 @@ fn plan(
         let ends = if typing && !token.is_gutter() {
             text(&token.element)
                 .map(boundaries)
-                .transpose()?
                 .unwrap_or_else(|| Arc::from([]))
         } else {
             Arc::from([])
@@ -261,35 +225,21 @@ fn prefix(element: &mut Element, value: &str, style: &Style) -> Result<f64, Stri
         font, size, bounds, ..
     } = element.geometry.as_ref()
     {
-        let shaped = crate::font::cached_shape(
+        let (geometry, advance) = crate::font::geometry(
             font,
-            value,
+            value.into(),
             *size,
             style.bold.unwrap_or(false),
             style.italic.unwrap_or(false),
         )?;
-        let difference = [
-            crate::font::bounds(&shaped).min.values[0] - bounds.min.values[0],
-            crate::font::bounds(&shaped).min.values[1] - bounds.min.values[1],
-        ];
-        for (axis, delta) in difference.into_iter().enumerate() {
-            element.position.values[axis] += delta;
-        }
-        let Geometry::Text {
-            text,
-            bounds,
-            outline,
-            pending,
-            ..
-        } = Arc::make_mut(&mut element.geometry)
-        else {
-            unreachable!("typed glyph")
+        let Geometry::Text { bounds: next, .. } = &geometry else {
+            unreachable!("shaped text")
         };
-        *text = value.into();
-        *bounds = crate::font::bounds(&shaped);
-        *outline = shaped.outline.clone();
-        *pending = false;
-        return Ok(shaped.advance);
+        for (axis, coordinate) in element.position.values.iter_mut().enumerate() {
+            *coordinate += next.min.values[axis] - bounds.min.values[axis];
+        }
+        element.geometry = Arc::new(geometry);
+        return Ok(advance);
     }
     let children = Arc::make_mut(&mut element.geometry)
         .children_mut()
@@ -510,9 +460,9 @@ mod tests {
     fn cursor_boundaries_keep_zwj_flags_and_combining_sequences_whole() {
         let text = "👩‍💻🇺🇳e\u{301}";
         assert_eq!(
-            boundaries(text).unwrap().as_ref(),
+            boundaries(text).as_ref(),
             &["👩‍💻".len(), "👩‍💻🇺🇳".len(), text.len()]
         );
-        assert!(boundaries("").unwrap().is_empty());
+        assert!(boundaries("").is_empty());
     }
 }

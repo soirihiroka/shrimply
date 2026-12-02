@@ -74,7 +74,7 @@ fn offscreen_code_glyphs_do_not_prepare_native_paths() {
     renderer.record(&scene, 0.into(), &options).unwrap();
     assert!(
         renderer.geometries_prepared < 30,
-        "only the visible code rows should build Skia paths; got {}",
+        "only the visible code rows should prepare drawing paths; got {}",
         renderer.geometries_prepared
     );
     let first = renderer.geometries_prepared;

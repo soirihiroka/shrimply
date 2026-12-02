@@ -11,7 +11,7 @@ fn data_dependent_duration_does_not_require_font_assets_or_text_layout() {
         r#"
 type Row = {delay: Number}
 let rows = read<List<Row>>("delays.csv")
-let typeface = Font("sans-serif")
+let typeface = Font(["sans-serif"])
 let title = <Label font={typeface}>Native text is deferred</Label>
 title.fade_in(duration=250ms)
 for row in rows { wait(row.delay * 1ms) }
@@ -36,7 +36,7 @@ fn duration_projection_preserves_nested_layout_and_does_not_pollute_real_prepara
     let mut sources = MemorySources::default();
     sources.insert("main.ebi",r#"
 fn<ref> intro():Animation {
-    let typeface=read<Font>("unavailable.ttf")
+    let typeface=Font("unavailable.ttf")
     let title=<Label font={typeface}>Deferred visual target</Label>
     return Animation(children=[title.fade_in(duration=250ms),title,wait(100ms)],flow="sequence",duration=1s)
 }

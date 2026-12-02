@@ -65,7 +65,7 @@ impl Muxer {
     pub fn write_video(
         &mut self,
         mut packet: ffmpeg::Packet,
-        encoder: &ffmpeg::codec::encoder::video::Encoder,
+        encoder: &ffmpeg::codec::Context,
     ) -> Result<(), String> {
         if let Some(clock) = &mut self.decode_order {
             let pts = packet
@@ -151,42 +151,42 @@ pub(super) fn set_video_header(
 
 pub(super) fn remux(
     mut output: ffmpeg::format::context::Output,
-    mut video: StagedTrack,
-    mut audio: StagedTrack,
+    tracks: Vec<StagedTrack>,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(u64, u64) -> Result<(), String>,
 ) -> Result<(), String> {
     check_cancelled(cancelled)?;
-    let total = video
-        .packets
-        .remaining
-        .saturating_add(audio.packets.remaining);
+    let total = tracks.iter().map(|track| track.packets.remaining).sum();
     progress(0, total)?;
     write_header(&mut output)?;
-    let video_time_base = stream_time_base(&output, video.index)?;
-    let audio_time_base = stream_time_base(&output, audio.index)?;
-    let mut next_video = video.packets.next()?;
-    let mut next_audio = audio.packets.next()?;
+    let mut tracks = tracks
+        .into_iter()
+        .map(|mut track| {
+            let time_base = stream_time_base(&output, track.index)?;
+            let packet = track.packets.next()?;
+            Ok::<_, String>((track, packet, time_base))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut written = 0_u64;
-    while next_video.is_some() || next_audio.is_some() {
+    while let Some(index) = tracks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (track, packet, _))| {
+            packet
+                .as_ref()
+                .map(|packet| (index, track.timestamp(packet)))
+        })
+        .min_by(|(_, left), (_, right)| crate::math::compare_timestamps(*left, *right))
+        .map(|(index, _)| index)
+    {
         check_cancelled(cancelled)?;
-        let write_audio = next_audio.as_ref().is_some_and(|packet| {
-            next_video.as_ref().is_none_or(|picture| {
-                !crate::math::compare_timestamps(audio.timestamp(packet), video.timestamp(picture))
-                    .is_gt()
-            })
-        });
-        let (track, next, time_base) = if write_audio {
-            (&mut audio, &mut next_audio, audio_time_base)
-        } else {
-            (&mut video, &mut next_video, video_time_base)
-        };
+        let (track, next, time_base) = &mut tracks[index];
         crate::write_packet(
             &mut output,
             next.take().expect("selected staged packet"),
             track.index,
             track.time_base,
-            time_base,
+            *time_base,
         )
         .map_err(|error| format!("Remux encoded packet: {error}"))?;
         *next = track.packets.next()?;
@@ -232,7 +232,7 @@ impl Drop for Filter {
 /// Surface encoders can deliver SPS/PPS/VPS with the first compressed packet,
 /// after the encoder was opened. Let FFmpeg parse those bytes for all backends.
 fn extract_header(
-    encoder: &ffmpeg::codec::encoder::video::Encoder,
+    encoder: &ffmpeg::codec::Context,
     packet: &ffmpeg::Packet,
 ) -> Result<Vec<u8>, String> {
     let mut filter = Filter(ptr::null_mut());

@@ -19,7 +19,7 @@ pub(super) const MAX_LAYOUT_DEPTH: usize = 256;
 const MAX_LAYOUT_HINT_BYTES: usize = 256 * 1024;
 
 struct Endpoint {
-    // Retains every Arc payload used by the native identity, including pre-parse annotations.
+    // Retains every Arc payload used by the layout cache identity, including pre-parse annotations.
     _source: Arc<Document>,
     document: Arc<Document>,
     options: Arc<Options>,
@@ -46,10 +46,6 @@ struct Layouts {
 enum Artifact {
     Endpoint(Arc<Endpoint>),
     Flow(Arc<super::Flow>),
-    Text {
-        _source: Arc<str>,
-        text: shrimply_fonts::native::shaping::Source,
-    },
 }
 fn layouts() -> &'static Mutex<Layouts> {
     static CACHE: OnceLock<Mutex<Layouts>> = OnceLock::new();
@@ -87,49 +83,6 @@ pub(super) fn flow(
         bytes,
     );
     Ok(Some(flow))
-}
-
-pub(crate) fn normalized_text(
-    source: Arc<str>,
-    mode: ebi_core::text::WhiteSpace,
-) -> Result<shrimply_fonts::native::shaping::Source, String> {
-    let key = format!(
-        "text:{}:{}",
-        Arc::as_ptr(&source) as *const () as usize,
-        mode.name()
-    );
-    if let Some(artifact) = layouts()
-        .lock()
-        .expect("native content cache poisoned")
-        .content
-        .get(&key)
-        && let Artifact::Text { text, .. } = artifact.as_ref()
-    {
-        return Ok(text.clone());
-    }
-    let normalized = shrimply_fonts::native::shaping::Source::new(
-        ebi_core::text::normalize_plain(&source, mode).into(),
-    )?;
-    let bytes = std::mem::size_of::<Artifact>()
-        + 2 * key.len()
-        + source.len()
-        + normalized.retained_bytes();
-    if bytes > MAX_LAYOUT_BYTES {
-        return Err("normalized text exceeds its retained byte budget".into());
-    }
-    layouts()
-        .lock()
-        .expect("native content cache poisoned")
-        .content
-        .insert(
-            key,
-            Arc::new(Artifact::Text {
-                _source: source,
-                text: normalized.clone(),
-            }),
-            bytes,
-        );
-    Ok(normalized)
 }
 
 // Native-only identity: each cached artifact retains these immutable payloads,
@@ -511,25 +464,4 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
     *source_changed = false;
     element.layout.text.resolved = Some(recipe);
     Ok(())
-}
-
-#[cfg(test)]
-mod normalization_tests {
-    use super::*;
-    #[test]
-    fn label_width_changes_share_normalization_without_allocating_source_maps() {
-        let source: Arc<str> = "  A   paragraph\nwith source spaces  ".into();
-        let first = normalized_text(source.clone(), ebi_core::text::WhiteSpace::Normal).unwrap();
-        assert_eq!(first.text().as_ref(), "A paragraph with source spaces");
-        for _ in 0..20 {
-            assert!(Arc::ptr_eq(
-                first.text(),
-                normalized_text(source.clone(), ebi_core::text::WhiteSpace::Normal)
-                    .unwrap()
-                    .text()
-            ));
-        }
-        let preserved = normalized_text(source, ebi_core::text::WhiteSpace::PreWrap).unwrap();
-        assert_ne!(first.text().as_ref(), preserved.text().as_ref());
-    }
 }

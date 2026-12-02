@@ -1,19 +1,10 @@
-//! Reuse held element snapshots and Skia pictures independently of moving siblings.
+//! Reuse held element snapshots and drawing commands independently of moving siblings.
 use crate::{
     FrameState, Options, RecordKey, Recording, Renderer, Scene, StateKey, draw, state_bytes,
 };
-use ebi_core::{Element, Fraction, Reveal, Value, math::to_f64};
-use skia_safe::{Canvas, Rect};
+use ebi_core::{Element, Reveal, Value, math::to_f64};
 use std::sync::Arc;
-
-impl Recording {
-    pub(super) fn bytes(&self) -> usize {
-        self.vector_bytes() + self.resources.retained_bytes()
-    }
-    fn vector_bytes(&self) -> usize {
-        self.picture.approximate_bytes_used() + std::mem::size_of::<Self>() + self.nested_bytes
-    }
-}
+use web_time::Instant;
 
 impl Renderer {
     fn layer_key(scene: &Scene, key: &StateKey, root: usize) -> Result<Option<StateKey>, String> {
@@ -104,95 +95,75 @@ impl Renderer {
         element: &Element,
         key: RecordKey,
         options: &Options,
+        context: &draw::Context,
     ) -> Result<Arc<Recording>, String> {
         if let Some(recording) = self.recordings.get(&key) {
             self.layer_recording_hits += 1;
             return Ok(recording);
         }
-        let mut resources = draw::RecordingOutput::default();
-        let mut work = 0;
-        let mut recording = Recording::capture(options.width, options.height, |canvas| {
-            scale(canvas, options)?;
-            let mut drawing = draw::Drawing {
-                renderer: self,
-                pixels: options.width as usize * options.height as usize,
-                work: options.max_work,
-                output: draw::RecordingOutput::default(),
-            };
-            draw::element_draw(canvas, element, Reveal::default(), &mut drawing)?;
-            work = options.max_work - drawing.work;
-            resources = drawing.output;
-            Ok(())
-        })?;
-        recording.work = work;
-        recording.resources = resources;
-        let bytes = recording.bytes();
-        let recording = Arc::new(recording);
-        self.recordings.insert(key, recording.clone(), bytes);
+        let started = Instant::now();
+        let mut drawing = draw::Drawing {
+            renderer: self,
+            work: options.max_work,
+            commands: Vec::new(),
+        };
+        drawing.element(context, element, Reveal::default())?;
+        let recording = Arc::new(Recording::new(
+            options.width,
+            options.height,
+            started,
+            options.max_work - drawing.work,
+            drawing.commands,
+        ));
+        self.recordings
+            .insert(key, recording.clone(), recording.bytes());
         self.layers_recorded += 1;
         Ok(recording)
     }
 
     pub(super) fn draw_history(
         &mut self,
-        canvas: &Canvas,
         scene: &Scene,
         state: &FrameState,
         key: &RecordKey,
         options: &Options,
-    ) -> Result<(usize, draw::RecordingOutput, usize), String> {
-        let save = canvas.save();
-        scale(canvas, options)?;
-        let background = draw::paint(&scene.animation.background, Fraction::from(1))?;
-        canvas.draw_rect(
-            Rect::from_wh(
-                to_f64(options.logical_width)? as f32,
-                to_f64(options.logical_height)? as f32,
-            ),
-            &background,
-        );
-        canvas.restore_to_count(save);
-        let mut remaining = options.max_work;
-        let mut nested_bytes = 0usize;
-        let mut resources = draw::RecordingOutput::default();
+    ) -> Result<(usize, Vec<draw::Command>), String> {
+        let context = draw::Context::new(
+            options.width,
+            options.height,
+            options.logical_width,
+            options.logical_height,
+        )?;
+        let mut drawing = draw::Drawing {
+            renderer: self,
+            work: options.max_work,
+            commands: Vec::new(),
+        };
+        let bounds = crate::geometry::rect([
+            0.,
+            0.,
+            to_f64(options.logical_width)? as f32,
+            to_f64(options.logical_height)? as f32,
+        ]);
+        drawing.background(&context, bounds, &scene.animation.background)?;
         for (&root, element) in state.roots.iter().zip(&state.elements) {
             if let Some(layer_key) = Self::layer_key(scene, &key.state, root)? {
                 let mut record_key = key.clone();
                 record_key.state = layer_key;
-                let recording = self.record_element(element, record_key, options)?;
-                remaining = remaining
+                let recording = drawing
+                    .renderer
+                    .record_element(element, record_key, options, &context)?;
+                drawing.work = drawing
+                    .work
                     .checked_sub(recording.work)
                     .ok_or("render work budget exceeded")?;
-                resources.merge(&recording.resources)?;
-                nested_bytes = nested_bytes
-                    .checked_add(recording.vector_bytes())
-                    .ok_or("nested picture byte budget overflow")?;
-                recording.draw(canvas);
+                drawing.commands.push(draw::Command::Replay(recording));
             } else {
-                let save = canvas.save();
-                scale(canvas, options)?;
-                let mut drawing = draw::Drawing {
-                    renderer: self,
-                    pixels: options.width as usize * options.height as usize,
-                    work: remaining,
-                    output: resources,
-                };
-                draw::element_draw(canvas, element, Reveal::default(), &mut drawing)?;
-                remaining = drawing.work;
-                resources = drawing.output;
-                canvas.restore_to_count(save);
+                drawing.element(&context, element, Reveal::default())?;
             }
         }
-        Ok((options.max_work - remaining, resources, nested_bytes))
+        Ok((options.max_work - drawing.work, drawing.commands))
     }
-}
-
-fn scale(canvas: &Canvas, options: &Options) -> Result<(), String> {
-    canvas.scale((
-        options.width as f32 / to_f64(options.logical_width)? as f32,
-        options.height as f32 / to_f64(options.logical_height)? as f32,
-    ));
-    Ok(())
 }
 
 #[cfg(test)]

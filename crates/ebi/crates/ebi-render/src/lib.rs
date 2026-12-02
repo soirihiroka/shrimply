@@ -1,16 +1,22 @@
-//! Skia command recording, native bitmap/SVG assets and explicit headless raster output.
+//! Retained 2D scene commands, WebGPU rendering, and explicit native readback.
 #![recursion_limit = "256"]
 
 use ebi_core::*;
-use skia_safe::{Canvas, Picture, PictureRecorder, Rect};
 use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 mod draw;
+mod geometry;
+mod gpu;
 mod history;
+pub use gpu::{GpuRenderer, wgpu};
 mod pick;
+mod svg;
 mod texture;
 use ebi_core::cache::Cache;
 pub use pick::Hit;
+#[cfg(target_arch = "wasm32")]
+pub use texture::TextureBake;
 pub use texture::install_texture_drawing;
+use web_time::Instant;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -61,113 +67,74 @@ pub struct Frame {
     pub render_micros: u64,
 }
 
-/// Immutable Skia drawing commands. Replayed directly on the host's GPU canvas.
-/// Recording allocates no raster surface and never reads pixels from a GPU.
+/// Immutable scene commands shared by picking and WebGPU presentation.
 pub struct Recording {
     pub width: u32,
     pub height: u32,
     pub record_micros: u64,
     id: u64,
-    picture: Picture,
     work: usize,
-    nested_bytes: usize,
-    resources: draw::RecordingOutput,
+    bytes: usize,
+    pub(crate) commands: Vec<draw::Command>,
 }
 impl Recording {
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-    /// Record native vector commands, including host loading/diagnostic overlays.
-    pub fn capture(
+    fn new(
         width: u32,
         height: u32,
-        draw: impl FnOnce(&Canvas) -> Result<(), String>,
-    ) -> Result<Self, String> {
-        if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
-            return Err("recording requires positive dimensions within Skia's range".into());
-        }
-        let started = std::time::Instant::now();
-        let mut recorder = PictureRecorder::new();
-        let canvas = recorder.begin_recording(Rect::from_wh(width as f32, height as f32), true);
-        canvas.clip_rect(Rect::from_wh(width as f32, height as f32), None, false);
-        draw(canvas)?;
-        Ok(Self {
+        started: Instant,
+        work: usize,
+        commands: Vec<draw::Command>,
+    ) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .expect("recording identity overflow");
+        let bytes =
+            std::mem::size_of::<Self>() + commands.iter().map(draw::Command::bytes).sum::<usize>();
+        Self {
             width,
             height,
             record_micros: started.elapsed().as_micros().try_into().unwrap_or(u64::MAX),
-            id: {
-                use std::sync::atomic::{AtomicU64, Ordering};
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-                    .expect("recording identity overflow")
-            },
-            work: 0,
-            nested_bytes: 0,
-            resources: draw::RecordingOutput::default(),
-            picture: recorder
-                .finish_recording_as_picture(None)
-                .ok_or("Skia recording failed")?,
-        })
-    }
-    pub fn draw(&self, canvas: &Canvas) {
-        canvas.draw_picture(&self.picture, None, None);
-    }
-    /// Explicit CPU-only output for headless PNG export/tests. Editor paths use draw().
-    pub fn rasterize(&self, encode_png: bool) -> Result<Frame, String> {
-        self.rasterize_background(encode_png, skia_safe::Color::TRANSPARENT)
-    }
-    /// Opaque black compositing for formats without alpha, such as H.264 video.
-    pub fn rasterize_opaque(&self) -> Result<Frame, String> {
-        self.rasterize_background(false, skia_safe::Color::BLACK)
-    }
-    fn rasterize_background(
-        &self,
-        encode_png: bool,
-        background: skia_safe::Color,
-    ) -> Result<Frame, String> {
-        use skia_safe::{AlphaType, ColorType, ImageInfo};
-        let started = std::time::Instant::now();
-        let width = i32::try_from(self.width).map_err(|_| "width exceeds Skia range")?;
-        let height = i32::try_from(self.height).map_err(|_| "height exceeds Skia range")?;
-        let info = ImageInfo::new(
-            (width, height),
-            ColorType::RGBA8888,
-            AlphaType::Premul,
-            skia_safe::ColorSpace::new_srgb(),
-        );
-        let mut surface = skia_safe::surfaces::raster(&info, None, None)
-            .ok_or("cannot allocate Skia raster surface")?;
-        surface.canvas().clear(background);
-        self.draw(surface.canvas());
-        let png = if encode_png {
-            let pixels = surface
-                .peek_pixels()
-                .ok_or("cannot access Skia raster pixels")?;
-            skia_safe::png_encoder::encode_pixmap(&pixels, &Default::default())
-                .ok_or("Skia PNG encoding failed")?
-                .as_bytes()
-                .to_vec()
-        } else {
-            Vec::new()
-        };
-        let row_bytes = (self.width as usize)
-            .checked_mul(4)
-            .ok_or("row size overflow")?;
-        let bytes = row_bytes
-            .checked_mul(self.height as usize)
-            .ok_or("frame size overflow")?;
-        let mut rgba = vec![0; bytes];
-        let info = info.with_alpha_type(AlphaType::Unpremul);
-        if !surface.read_pixels(&info, &mut rgba, row_bytes, (0, 0)) {
-            return Err("Skia raster read failed".into());
+            id,
+            work,
+            bytes,
+            commands,
         }
-        Ok(Frame {
-            width: self.width,
-            height: self.height,
-            rgba,
-            png,
-            render_micros: started.elapsed().as_micros().try_into().unwrap_or(u64::MAX),
-        })
+    }
+    /// Composite an independently recorded overlay over this canvas.
+    pub fn overlay(base: Arc<Self>, overlay: Arc<Self>) -> Result<Self, String> {
+        if base.width != overlay.width || base.height != overlay.height {
+            return Err("Ebi overlay dimensions differ from the base frame".into());
+        }
+        let work = base
+            .work
+            .checked_add(overlay.work)
+            .ok_or("Ebi overlay work overflow")?;
+        Ok(Self::new(
+            base.width,
+            base.height,
+            Instant::now(),
+            work,
+            vec![draw::Command::Replay(base), draw::Command::Replay(overlay)],
+        ))
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn rasterize(&self, encode_png: bool) -> Result<Frame, String> {
+        gpu::read_frame(self, encode_png, false)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn rasterize_opaque(&self) -> Result<Frame, String> {
+        gpu::read_frame(self, false, true)
     }
 }
 
@@ -222,6 +189,7 @@ struct RecordKey {
     max_work: usize,
     max_pixels: usize,
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum RasterKind {
     Rgba,
@@ -231,8 +199,8 @@ enum RasterKind {
 
 pub struct Renderer {
     states: Cache<StateKey, FrameState>,
-    picks: Cache<RecordKey, std::sync::Mutex<pick::Frame>>,
     recordings: Cache<RecordKey, Recording>,
+    #[cfg(not(target_arch = "wasm32"))]
     frames: Cache<(RecordKey, RasterKind), Frame>,
     previous: Option<(String, Arc<Animation>)>,
     pub cache_hits: u64,
@@ -247,12 +215,8 @@ pub struct Renderer {
     pub geometries_prepared: u64,
     /// Stable shared geometry avoids serialization and hashing on repeated draws.
     pub geometry_key_hits: u64,
-    geometry_cache: Cache<
-        String,
-        shrimply_drawing_skia::path::PreparedPath,
-        Rc<shrimply_drawing_skia::path::PreparedPath>,
-    >,
-    geometry_hints: BTreeMap<draw::GeometryIdentity, draw::GeometryHint>,
+    geometry_cache: Cache<String, geometry::PreparedPath, Rc<geometry::PreparedPath>>,
+    geometry_hints: BTreeMap<geometry::GeometryIdentity, geometry::GeometryHint>,
 }
 impl Default for Renderer {
     fn default() -> Self {
@@ -263,8 +227,8 @@ impl Renderer {
     pub fn with_cache_limits(limits: CacheLimits) -> Self {
         Self {
             states: Cache::new(limits.state_bytes, limits.entries),
-            picks: Cache::new(limits.recording_bytes, limits.entries),
             recordings: Cache::new(limits.recording_bytes, limits.entries),
+            #[cfg(not(target_arch = "wasm32"))]
             frames: Cache::new(limits.raster_bytes, limits.entries),
             previous: None,
             cache_hits: 0,
@@ -278,14 +242,15 @@ impl Renderer {
             geometries_prepared: 0,
             geometry_key_hits: 0,
             geometry_cache: Cache::new(
-                draw::MAX_GEOMETRY_CACHE_BYTES,
-                draw::MAX_GEOMETRY_CACHE_ENTRIES,
+                geometry::MAX_GEOMETRY_CACHE_BYTES,
+                geometry::MAX_GEOMETRY_CACHE_ENTRIES,
             ),
             geometry_hints: BTreeMap::new(),
         }
     }
     /// Preserve immutable path geometry across source, style, timing and viewport edits.
     pub fn prepare(&mut self, animation: Animation) -> Result<Scene, String> {
+        #[cfg(not(target_arch = "wasm32"))]
         install_texture_drawing();
         self.geometry_hints.retain(|_, hint| hint.alive());
         let live_paths: std::collections::BTreeSet<_> = self
@@ -322,10 +287,7 @@ impl Renderer {
                 record.state = update(record.state)?;
                 Some(record)
             });
-            self.picks.rekey(|mut record| {
-                record.state = update(record.state)?;
-                Some(record)
-            });
+            #[cfg(not(target_arch = "wasm32"))]
             self.frames.rekey(|(mut record, png)| {
                 record.state = update(record.state)?;
                 Some((record, png))
@@ -349,11 +311,15 @@ impl Renderer {
                 Geometry::Box { .. } => [element.layout.width, element.layout.height]
                     .into_iter()
                     .all(|dimension| dimension.is_some_and(|number| number.unit == Unit::Length)),
-                Geometry::Code { .. } | Geometry::Media { .. } => false,
+                Geometry::Media { asset, .. } => {
+                    ebi_data::media::prepare(asset, ebi_data::Limits::default())?;
+                    false
+                }
+                Geometry::Code { .. } => false,
                 _ => true,
             };
             if path {
-                draw::prepared_path(element, renderer)?;
+                geometry::prepared_path(element, renderer)?;
             }
             if let Some(children) = element.geometry.children() {
                 for child in children {
@@ -373,7 +339,7 @@ impl Renderer {
     pub fn clear_cache(&mut self) {
         self.recordings.clear();
         self.states.clear();
-        self.picks.clear();
+        #[cfg(not(target_arch = "wasm32"))]
         self.frames.clear();
         self.geometry_cache.clear();
         self.geometry_hints.clear();
@@ -390,7 +356,7 @@ impl Renderer {
             self.state_cache_hits += 1;
             return Ok(state);
         }
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let (elements, roots) = self.layout_history(scene, &key, options)?;
         let bytes = state_bytes(&elements, ebi_data::Limits::default().max_depth)?;
         let state = Arc::new(FrameState {
@@ -408,7 +374,7 @@ impl Renderer {
         time: Fraction,
         options: &Options,
     ) -> Result<Arc<Recording>, String> {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let pixels = (options.width as usize)
             .checked_mul(options.height as usize)
             .ok_or("output dimensions overflow")?;
@@ -418,32 +384,25 @@ impl Renderer {
                 options.max_pixels
             ));
         }
-        if options.width > i32::MAX as u32 || options.height > i32::MAX as u32 {
-            return Err("output exceeds Skia dimensions".into());
-        }
         let key = record_key(scene, time, options)?;
         if let Some(recording) = self.recordings.get(&key) {
             self.cache_hits += 1;
             return Ok(recording);
         }
         let state = self.frame_state(scene, time, options)?;
-        let mut resources = draw::RecordingOutput::default();
-        let mut work = 0;
-        let mut nested_bytes = 0;
-        let mut recording = Recording::capture(options.width, options.height, |canvas| {
-            (work, resources, nested_bytes) =
-                self.draw_history(canvas, scene, &state, &key, options)?;
-            Ok(())
-        })?;
-        recording.work = work;
-        recording.resources = resources;
-        recording.nested_bytes = nested_bytes;
-        recording.record_micros = started.elapsed().as_micros().try_into().unwrap_or(u64::MAX);
-        let recording = Arc::new(recording);
+        let (work, commands) = self.draw_history(scene, &state, &key, options)?;
+        let recording = Arc::new(Recording::new(
+            options.width,
+            options.height,
+            started,
+            work,
+            commands,
+        ));
         let bytes = recording.bytes();
         self.recordings.insert(key, recording.clone(), bytes);
         Ok(recording)
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn render(
         &mut self,
         scene: &Scene,
@@ -461,6 +420,7 @@ impl Renderer {
             },
         )
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn render_opaque(
         &mut self,
         scene: &Scene,
@@ -469,6 +429,7 @@ impl Renderer {
     ) -> Result<Arc<Frame>, String> {
         self.render_kind(scene, time, options, RasterKind::Opaque)
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn render_kind(
         &mut self,
         scene: &Scene,
@@ -476,7 +437,7 @@ impl Renderer {
         options: &Options,
         kind: RasterKind,
     ) -> Result<Arc<Frame>, String> {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         // Limits are part of the key: a cached raster already passed these exact checks.
         let key = (record_key(scene, time, options)?, kind);
         if let Some(frame) = self.frames.get(&key) {

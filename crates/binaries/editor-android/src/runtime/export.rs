@@ -5,6 +5,7 @@ use shrimply_caption_export_core::{self as captions, CaptionFormat, ExportMode};
 use shrimply_export_core::{
     audio,
     job::{Job, Outcome, ProgressCallback, Update},
+    media::Request,
     output::default_filename,
     video::{self, settings},
 };
@@ -30,6 +31,19 @@ enum Operation {
 
 impl Operation {
     fn from_request(project: &Project, request: &Value) -> Result<Self, String> {
+        if let Some(values) = request.get("values") {
+            return Ok(
+                match Request::parse(
+                    project,
+                    values,
+                    shrimply_export_core::android::settings_backend(),
+                )? {
+                    Request::Video(configuration) => Self::Video(configuration.common),
+                    Request::Audio(format) => Self::Audio(format),
+                    Request::Subtitles(settings) => Self::Captions(settings),
+                },
+            );
+        }
         match request["kind"].as_str() {
             Some("video") => Ok(Self::Video(
                 settings::parse_configuration(
@@ -212,10 +226,6 @@ impl Runtime {
                 let (_, mime, folder) = operation.document_type();
                 Ok(json!({"filename":operation.filename(&project)?,"mime":mime,"folder":folder}))
             }
-            "caption_export_schema" => Ok(json!({
-                "formats":CaptionFormat::ALL.map(|format| json!({"value":format.extension(),"label":format.label()})),
-                "modes":[{"value":"merge","label":"Merge into one file"},{"value":"separate","label":"Export each track separately"}]
-            })),
             "export_start" | "preview_image_save" => {
                 if self
                     .export
@@ -256,7 +266,7 @@ impl Runtime {
     fn start_export(&mut self, request: &Value) -> Result<Value, String> {
         let uri = destination(request)?;
         let kind = request["kind"].as_str().ok_or("Missing export kind")?;
-        let (project, operation) = if kind == "audio" {
+        let (project, operation) = if kind == "audio" && request.get("values").is_none() {
             let (project, format) = self
                 .timeline_service
                 .as_ref()
@@ -281,7 +291,7 @@ impl Runtime {
         self.begin_export(kind, uri, move |uri, cancelled, progress| {
             operation.run(project, uri, limit, cancelled, progress)
         })?;
-        if kind == "audio" {
+        if kind == "audio" && request.get("values").is_none() {
             self.timeline_service = None;
         }
         Ok(json!({}))
@@ -321,15 +331,11 @@ fn job_view(state: &Value) -> Value {
     let cancelling = state["cancelling"] == true;
     let (running_title, complete_title, failed_title) = match state["kind"].as_str() {
         Some("captions") => (
-            "Export Captions",
-            "Captions exported",
+            "Export Subtitles",
+            "Subtitles exported",
             "Could not export captions",
         ),
-        Some("audio") => (
-            "Export Selected Audio",
-            "Audio exported",
-            "Could not export audio",
-        ),
+        Some("audio") => ("Export Audio", "Audio exported", "Could not export audio"),
         Some("preview_image") => (
             "Save Preview Image",
             "Image saved",

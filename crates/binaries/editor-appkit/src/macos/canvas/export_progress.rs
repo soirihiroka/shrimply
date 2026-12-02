@@ -10,7 +10,7 @@ use shrimply_export_core::job::{Job, Outcome, Update};
 use std::{path::PathBuf, sync::atomic::Ordering, time::Instant};
 
 pub(super) struct MediaExport {
-    job: Job,
+    job: Job<Vec<PathBuf>>,
     alert: Retained<NSAlert>,
     progress: Vec<(Retained<NSTextField>, Retained<NSProgressIndicator>)>,
     pub destination: PathBuf,
@@ -23,7 +23,7 @@ impl CanvasView {
         slot: &RefCell<Option<MediaExport>>,
         alert: Retained<NSAlert>,
         destination: PathBuf,
-        job: Job,
+        job: Job<Vec<PathBuf>>,
     ) {
         alert.addButtonWithTitle(ns_string!("Cancel"));
         let cancelled = job.cancellation_flag();
@@ -108,12 +108,18 @@ pub(super) fn poll_export(
             None => return Ok(None),
         }
     };
-    let task = slot.borrow_mut().take().expect("export is active");
+    let mut task = slot.borrow_mut().take().expect("export is active");
     if let Some(parent) = task.alert.window().sheetParent() {
         parent.endSheet_returnCode(&task.alert.window(), NSModalResponseStop);
     }
     match outcome {
-        Outcome::Complete(()) => Ok(Some(task)),
+        Outcome::Complete(paths) => {
+            task.destination = paths
+                .into_iter()
+                .next()
+                .ok_or("The export produced no files.")?;
+            Ok(Some(task))
+        }
         Outcome::Cancelled => Ok(None),
         Outcome::Failed(error) => Err(error),
     }

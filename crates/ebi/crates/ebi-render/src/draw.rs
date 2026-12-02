@@ -1,924 +1,722 @@
+use crate::{
+    Recording, Renderer,
+    geometry::{self, Mesh, Rect, corners, rect},
+};
 use ebi_core::{math::to_f64, *};
-use shrimply_drawing_skia::{
-    path::PreparedPath,
-    shape::{self, ShapeRoundingStrategy},
-};
-use skia_safe::{Canvas, Paint, PathBuilder, QuickReject, Rect};
-use std::{
-    rc::{Rc, Weak as PathWeak},
-    sync::{Arc, Weak},
-};
+use ebi_data::media::Prepared;
+use glam::{Affine2, Vec2 as Point};
+use std::sync::Arc;
 
-pub(super) const MAX_GEOMETRY_CACHE_BYTES: usize = 64 * 1024 * 1024;
-// Many elements share a small number of paths (for example chart dots).
-// Weak identity hints therefore have a separate, still bounded entry budget.
-pub(super) const MAX_GEOMETRY_CACHE_ENTRIES: usize = 1024;
-const MAX_GEOMETRY_HINT_ENTRIES: usize = 8192;
-const LAYER_ANTIALIAS_PADDING: f32 = 1.;
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum GeometryIdentity {
-    Geometry(usize),
-    TextOutline(usize),
+#[derive(Clone)]
+pub(crate) struct Clip {
+    pub inverse: Affine2,
+    pub bounds: Rect,
 }
 
-enum GeometrySource {
-    Geometry(Weak<Geometry>),
-    TextOutline(Weak<Vec<TextSegment>>),
-}
-impl GeometrySource {
-    fn identity(&self) -> GeometryIdentity {
-        match self {
-            Self::Geometry(source) => GeometryIdentity::Geometry(source.as_ptr() as usize),
-            Self::TextOutline(source) => GeometryIdentity::TextOutline(source.as_ptr() as usize),
-        }
-    }
-    fn alive(&self) -> bool {
-        match self {
-            Self::Geometry(source) => source.strong_count() > 0,
-            Self::TextOutline(source) => source.strong_count() > 0,
-        }
-    }
+pub(crate) struct Brush {
+    pub stops: Vec<[f32; 5]>,
+    pub axis: [f32; 3],
 }
 
-pub(crate) struct GeometryHint {
-    // The weak source keeps pointer identities safe without retaining scene payloads.
-    source: GeometrySource,
-    pub(super) key: String,
-    pub(super) path: PathWeak<PreparedPath>,
-    box_dimensions: Option<[Option<Number>; 2]>,
-}
-impl GeometryHint {
-    pub(super) fn alive(&self) -> bool {
-        self.source.alive() && self.path.strong_count() > 0
-    }
-}
-
-/// Prepare a leaf only when it survives drawing's visibility/reveal gates.
-/// The bounded weak hint avoids rehashing immutable text outlines each frame.
-pub(crate) fn prepared_path(
-    element: &Element,
-    renderer: &mut crate::Renderer,
-) -> Result<Rc<PreparedPath>, String> {
-    if matches!(element.geometry.as_ref(), Geometry::Voxel(_)) {
-        return Err("VoxelScene uses the independent voxel renderer; use ebi voxel render, inspect, or video".into());
-    }
-    if matches!(
-        element.geometry.as_ref(),
-        Geometry::Text { pending: true, .. }
-    ) {
-        return Err(
-            "text shaping is unresolved; sample native layout before preparing drawing paths"
-                .into(),
-        );
-    }
-    let box_dimensions = matches!(element.geometry.as_ref(), Geometry::Box { .. })
-        .then_some([element.layout.width, element.layout.height]);
-    // Layout can rebuild Text's presentation while preserving its immutable outline.
-    let source = match element.geometry.as_ref() {
-        Geometry::Text { outline, .. } => GeometrySource::TextOutline(Arc::downgrade(outline)),
-        _ => GeometrySource::Geometry(Arc::downgrade(&element.geometry)),
-    };
-    let identity = source.identity();
-    if let Some(path) = renderer
-        .geometry_hints
-        .get(&identity)
-        .filter(|hint| hint.box_dimensions == box_dimensions)
-        .and_then(|hint| hint.path.upgrade())
-    {
-        renderer.geometry_key_hits += 1;
-        renderer.geometry_cache_hits += 1;
-        return Ok(path);
-    }
-    // Child state does not change a Box surface; resolved layout dimensions do.
-    let key = if let Geometry::Text { outline, .. } = element.geometry.as_ref() {
-        digest(&serde_json::to_vec(outline.as_ref()).map_err(|error| error.to_string())?)
-    } else if let Geometry::Box { radius, .. } = element.geometry.as_ref() {
-        digest(
-            &serde_json::to_vec(&("Box", box_dimensions, radius))
-                .map_err(|error| error.to_string())?,
-        )
-    } else {
-        digest(&serde_json::to_vec(element.geometry.as_ref()).map_err(|error| error.to_string())?)
-    };
-    let prepared = if let Some(path) = renderer.geometry_cache.get(&key) {
-        renderer.geometry_cache_hits += 1;
-        path
-    } else {
-        let path = match element.geometry.as_ref() {
-            Geometry::Circle { radius } => {
-                let radius = to_f64(*radius)? as f32;
-                shape::ellipse_path(
-                    glam::Vec2::splat(radius * 2.),
-                    0.,
-                    360.,
-                    0.,
-                    ShapeRoundingStrategy::Circular,
-                )
-                .with_transform(&skia_safe::Matrix::translate((-radius, -radius)))
-            }
-            Geometry::Box { radius, .. } => {
-                let edges = ebi_core::scrolling::viewport(element)?;
-                let width = element.layout.width.expect("validated Box width").value;
-                let height = element.layout.height.expect("validated Box height").value;
-                shape::rect_path(
-                    Rect::new(
-                        edges[0] as f32,
-                        edges[1] as f32,
-                        edges[2] as f32,
-                        edges[3] as f32,
-                    ),
-                    to_f64(radius.resolve(width, height))? as f32,
-                    ShapeRoundingStrategy::Circular,
-                )
-            }
-            Geometry::Line { end, .. } => {
-                let mut path = PathBuilder::new();
-                path.move_to((0., 0.));
-                path.line_to((end.values[0] as f32, end.values[1] as f32));
-                path.detach()
-            }
-            Geometry::Polyline { points, .. } => {
-                let mut path = PathBuilder::new();
-                let first = points
-                    .first()
-                    .ok_or("Polyline requires at least two points")?;
-                path.move_to((first.values[0] as f32, first.values[1] as f32));
-                for point in points.iter().skip(1) {
-                    path.line_to((point.values[0] as f32, point.values[1] as f32));
-                }
-                path.detach()
-            }
-            Geometry::Polygon { points } => shape::polygon_path(
-                points
+impl Brush {
+    pub fn new(paint: &Paint, bounds: Rect) -> Result<Self, String> {
+        let mut axis = [0.; 3];
+        let stops = match paint {
+            Paint::Solid(color) => vec![Self::stop(0.into(), color)?],
+            Paint::LinearGradient { angle, stops } => {
+                let endpoints = math::paint::gradient_endpoints(
+                    [
+                        bounds.min.x.into(),
+                        bounds.min.y.into(),
+                        bounds.max.x.into(),
+                        bounds.max.y.into(),
+                    ],
+                    *angle,
+                )?;
+                let [start, end] = endpoints.map(|p| Point::new(p[0] as f32, p[1] as f32));
+                axis = Self::linear_axis(start, end, Affine2::IDENTITY);
+                stops
                     .iter()
-                    .map(|p| glam::Vec2::new(p.values[0] as f32, p.values[1] as f32))
-                    .collect(),
-                0.,
-                ShapeRoundingStrategy::Circular,
-            ),
-            Geometry::Text { outline, .. } => {
-                let mut path = PathBuilder::new();
-                let point = |p: [f64; 2]| (p[0] as f32, p[1] as f32);
-                for segment in outline.iter() {
-                    match segment {
-                        TextSegment::Move(p) => {
-                            path.move_to(point(*p));
-                        }
-                        TextSegment::Line(p) => {
-                            path.line_to(point(*p));
-                        }
-                        TextSegment::Curve(a, b, c) => {
-                            path.cubic_to(point(*a), point(*b), point(*c));
-                        }
-                        TextSegment::Close => {
-                            path.close();
-                        }
-                    }
-                }
-                path.detach()
-            }
-            Geometry::Code { .. } | Geometry::Media { .. } | Geometry::Voxel(_) => {
-                unreachable!("groups handled before geometry preparation")
+                    .map(|stop| Self::stop(stop.offset, &stop.color))
+                    .collect::<Result<_, _>>()?
             }
         };
-        if !path.is_finite() {
-            return Err(format!(
-                "geometry '{}' exceeds Skia numeric range",
-                element.id
-            ));
-        }
-        let prepared = PreparedPath::new(path)
-            .map_err(|error| format!("geometry '{}': {error}", element.id))?;
-        renderer.geometries_prepared += 1;
-        let prepared = Rc::new(prepared);
-        let bytes = prepared.approximate_bytes_used();
-        let (used_bytes, entries) = renderer.geometry_cache.usage();
-        // Keep the admitted hot working set when one frame exceeds capacity.
-        // Evicting or clearing on each new path makes cyclic scans miss everything.
-        let bytes = bytes.saturating_add(key.len());
-        if entries < MAX_GEOMETRY_CACHE_ENTRIES
-            && bytes <= MAX_GEOMETRY_CACHE_BYTES.saturating_sub(used_bytes)
-        {
-            renderer
-                .geometry_cache
-                .insert(key.clone(), prepared.clone(), bytes);
-        }
-        prepared
-    };
-    // Keep admitted hot identities when a larger scene exceeds the hint budget.
-    // Clearing everything here makes every subsequent frame rehash every leaf.
-    if renderer.geometry_hints.len() < MAX_GEOMETRY_HINT_ENTRIES
-        || renderer.geometry_hints.contains_key(&identity)
-    {
-        renderer.geometry_hints.insert(
-            identity,
-            GeometryHint {
-                source,
-                key,
-                path: Rc::downgrade(&prepared),
-                box_dimensions,
-            },
-        );
+        Ok(Self { stops, axis })
     }
-    Ok(prepared)
-}
 
-pub(crate) trait Output {
-    fn enter(&mut self, _element: &Element) {}
-    fn leave(&mut self) {}
-    fn clip(&mut self, _canvas: &Canvas, _bounds: &Rect) {}
-    fn media(
-        &mut self,
-        canvas: &Canvas,
-        prepared: &Arc<shrimply_drawing_skia::media::Prepared>,
-        bounds: &Rect,
-        opacity: f32,
-    ) -> Result<(), String> {
-        prepared.draw(canvas, bounds, opacity)
+    pub(crate) fn linear_axis(start: Point, end: Point, inverse: Affine2) -> [f32; 3] {
+        let direction = end - start;
+        let direction = direction
+            .try_normalize()
+            .map_or(Point::ZERO, |unit| unit / direction.length());
+        [
+            inverse.matrix2.x_axis.dot(direction),
+            inverse.matrix2.y_axis.dot(direction),
+            (inverse.translation - start).dot(direction),
+        ]
     }
-    fn path(
-        &mut self,
-        canvas: &Canvas,
-        path: &skia_safe::Path,
-        paint: &Paint,
-        fill: &ebi_core::Paint,
-        bounds: &Rect,
-    ) -> Result<(), String>;
-}
-#[derive(Default)]
-pub(crate) struct RecordingOutput {
-    media: std::collections::BTreeMap<usize, Arc<shrimply_drawing_skia::media::Prepared>>,
-    pub media_bytes: usize,
-}
-impl RecordingOutput {
-    fn retain(
-        &mut self,
-        prepared: &Arc<shrimply_drawing_skia::media::Prepared>,
-    ) -> Result<(), String> {
-        let identity = Arc::as_ptr(prepared) as usize;
-        if let std::collections::btree_map::Entry::Vacant(entry) = self.media.entry(identity) {
-            self.media_bytes = self
-                .media_bytes
-                .checked_add(prepared.retained_bytes())
-                .ok_or("media frame byte budget overflow")?;
-            if self.media_bytes > ebi_data::Limits::default().max_bytes {
-                return Err("native media frame exceeds its retained byte budget".into());
-            }
-            entry.insert(prepared.clone());
-        }
-        Ok(())
-    }
-    pub(super) fn merge(&mut self, other: &Self) -> Result<(), String> {
-        for prepared in other.media.values() {
-            self.retain(prepared)?;
-        }
-        Ok(())
-    }
-    pub(super) fn retained_bytes(&self) -> usize {
-        self.media_bytes
-            + self.media.len()
-                * (std::mem::size_of::<(usize, Arc<shrimply_drawing_skia::media::Prepared>)>()
-                    + 3 * std::mem::size_of::<usize>())
-    }
-}
-impl Output for RecordingOutput {
-    fn media(
-        &mut self,
-        canvas: &Canvas,
-        prepared: &Arc<shrimply_drawing_skia::media::Prepared>,
-        bounds: &Rect,
-        opacity: f32,
-    ) -> Result<(), String> {
-        self.retain(prepared)?;
-        prepared.draw(canvas, bounds, opacity)
-    }
-    fn path(
-        &mut self,
-        canvas: &Canvas,
-        path: &skia_safe::Path,
-        paint: &Paint,
-        _fill: &ebi_core::Paint,
-        _bounds: &Rect,
-    ) -> Result<(), String> {
-        canvas.draw_path(path, paint);
-        Ok(())
-    }
-}
-pub(crate) struct Drawing<'a, O> {
-    pub renderer: &'a mut crate::Renderer,
-    pub pixels: usize,
-    pub work: usize,
-    pub output: O,
-}
 
-fn clip_children<O: Output>(
-    canvas: &Canvas,
-    element: &Element,
-    drawing: &mut Drawing<'_, O>,
-) -> Result<(), String> {
-    if element.layout.clips() {
-        let [left, top, right, bottom] = ebi_core::scrolling::viewport(element)?;
-        let Some(mut bounds) = canvas.local_clip_bounds() else {
-            return Ok(());
-        };
-        if element.layout.overflow_x.clips() {
-            bounds.left = left as f32;
-            bounds.right = right as f32;
-        }
-        if element.layout.overflow_y.clips() {
-            bounds.top = top as f32;
-            bounds.bottom = bottom as f32;
-        }
-        canvas.clip_rect(bounds, None, true);
-        drawing.output.clip(canvas, &bounds);
+    fn stop(offset: Fraction, color: &Color) -> Result<[f32; 5], String> {
+        let [r, g, b, a] = color.srgba()?;
+        Ok([r, g, b, a, to_f64(offset)? as f32])
     }
-    Ok(())
-}
 
-fn scroll_children(canvas: &Canvas, element: &Element) {
-    if let Some(offset) = element.layout.scroll {
-        canvas.translate((-offset.values[0] as f32, -offset.values[1] as f32));
-    }
-}
-
-fn draw_scrollbars<O: Output>(
-    canvas: &Canvas,
-    element: &Element,
-    drawing: &mut Drawing<'_, O>,
-) -> Result<(), String> {
-    if !element.layout.clips() {
-        return Ok(());
-    }
-    let viewport = ebi_core::scrolling::viewport(element)?;
-    let bars = math::scroll::bars(
-        viewport,
-        element.layout.scroll_range,
-        element
-            .layout
-            .scroll
-            .map_or([0.; 2], |offset| offset.values),
-        [element.layout.overflow_x, element.layout.overflow_y],
-    );
-    let full = Rect::new(
-        viewport[0] as f32,
-        viewport[1] as f32,
-        viewport[2] as f32,
-        viewport[3] as f32,
-    );
-    let fill = Color::parse("light1")?;
-    let outline = Color::parse("black")?;
-    for bar in bars {
-        let bounds = bar.thumb;
-        let rect = Rect::new(
-            bounds[0] as f32,
-            bounds[1] as f32,
-            bounds[2] as f32,
-            bounds[3] as f32,
-        );
-        let mut builder = PathBuilder::new();
-        builder.add_rrect(
-            skia_safe::RRect::new_rect_xy(
-                rect,
-                math::scroll::THICKNESS as f32 / 2.,
-                math::scroll::THICKNESS as f32 / 2.,
-            ),
-            None,
-            None,
-        );
-        let path = builder.detach();
-        // The idle overlay has no painted trough. Its subtle outline remains
-        // legible over code without painting a permanent rail across the view.
-        let mut border = paint(&outline, Fraction::new(35u64, 100u64))?;
-        border
-            .set_style(skia_safe::paint::Style::Stroke)
-            .set_stroke_width(math::scroll::OUTLINE as f32);
-        for (color, paint) in [
-            (&outline, border),
-            (&fill, paint(&fill, Fraction::new(1u64, 5u64))?),
-        ] {
-            drawing.work = drawing
-                .work
-                .checked_sub(path.count_points())
-                .ok_or("scrollbar rendering exceeds render work budget")?;
-            drawing
-                .output
-                .path(canvas, &path, &paint, &color.clone().into(), &full)?;
-        }
-    }
-    Ok(())
-}
-
-fn draw_box<O: Output>(
-    canvas: &Canvas,
-    element: &Element,
-    reveal: Reveal,
-    drawing: &mut Drawing<'_, O>,
-) -> Result<(), String> {
-    if matches!(&element.fill, ebi_core::Paint::Solid(color) if color.0[3] == Fraction::from(0))
-        && element.stroke.is_none()
-    {
-        return Ok(());
-    }
-    let save = canvas.save();
-    let result = draw_shape(canvas, element, reveal, Fraction::from(1), drawing);
-    canvas.restore_to_count(save);
-    result
-}
-
-fn draw_shape<O: Output>(
-    canvas: &Canvas,
-    element: &Element,
-    reveal: Reveal,
-    own_opacity: Fraction,
-    drawing: &mut Drawing<'_, O>,
-) -> Result<(), String> {
-    let prepared = prepared_path(element, drawing.renderer)?;
-    drawing.work = drawing
-        .work
-        .checked_sub(prepared.path.count_points())
-        .ok_or("path rendering exceeds render work budget")?;
-    let mut paint = fill_paint(&element.fill, own_opacity, prepared.path.bounds())?;
-    let progress = to_f64(reveal.progress)? as f32;
-    if paint.alpha_f() > 0.0 {
-        if let Geometry::Line { width, .. } | Geometry::Polyline { width, .. } =
-            element.geometry.as_ref()
-        {
-            paint
-                .set_style(skia_safe::paint::Style::Stroke)
-                .set_stroke_width(to_f64(*width)? as f32)
-                .set_stroke_join(skia_safe::PaintJoin::Round);
-            drawing.output.path(
-                canvas,
-                &prepared.partial(progress, false),
-                &paint,
-                &element.fill,
-                prepared.path.bounds(),
-            )?;
-        } else if progress >= 1.0 {
-            drawing.output.path(
-                canvas,
-                &prepared.path,
-                &paint,
-                &element.fill,
-                prepared.path.bounds(),
-            )?;
+    pub fn alpha(&self, point: Point) -> f32 {
+        let t = point.x * self.axis[0] + point.y * self.axis[1] + self.axis[2];
+        let upper = self.stops.partition_point(|stop| stop[4] <= t);
+        let a = self.stops[upper.saturating_sub(1)];
+        let b = self.stops[upper.min(self.stops.len() - 1)];
+        if a[4] < b[4] {
+            a[3] + (b[3] - a[3]) * ((t - a[4]) / (b[4] - a[4])).clamp(0., 1.)
         } else {
-            // Traces must stay inside the original bounds used by visual verification.
-            canvas.clip_rect(prepared.path.bounds(), None, true);
-            drawing.output.clip(canvas, prepared.path.bounds());
-            let fill_layer = if paint.alpha_f() < 1.0 {
-                drawing.work = drawing
-                    .work
-                    .checked_sub(drawing.pixels)
-                    .ok_or("reveal compositing exceeds render work budget")?;
-                let save = canvas.save_layer_alpha_f(None, paint.alpha_f());
-                paint.set_alpha_f(1.0);
-                Some(save)
-            } else {
-                None
-            };
-            let (trace_path, trace_opacity) = match reveal.kind {
-                RevealKind::Create => {
-                    let partial = prepared.partial(progress, false);
-                    drawing.work = drawing
-                        .work
-                        .checked_sub(partial.count_points())
-                        .ok_or("path rendering exceeds render work budget")?;
-                    drawing.output.path(
-                        canvas,
-                        &partial,
-                        &paint,
-                        &element.fill,
-                        prepared.path.bounds(),
-                    )?;
-                    (partial, 1.0)
-                }
-                RevealKind::Write => {
-                    let fill_progress = (progress * 2.0 - 1.0).clamp(0.0, 1.0);
-                    if fill_progress > 0.0 {
-                        drawing.work = drawing
-                            .work
-                            .checked_sub(prepared.path.count_points())
-                            .ok_or("path rendering exceeds render work budget")?;
-                        let mut fill = paint.clone();
-                        fill.set_alpha_f(fill.alpha_f() * fill_progress);
-                        drawing.output.path(
-                            canvas,
-                            &prepared.path,
-                            &fill,
-                            &element.fill,
-                            prepared.path.bounds(),
-                        )?;
-                    }
-                    (
-                        prepared.partial((progress * 2.0).min(1.0), false),
-                        1.0 - fill_progress,
-                    )
-                }
-            };
-            const TRACE_WIDTH_PT: f32 = 1.0;
-            paint
-                .set_style(skia_safe::paint::Style::Stroke)
-                .set_stroke_width(TRACE_WIDTH_PT);
-            paint.set_alpha_f(paint.alpha_f() * trace_opacity);
-            drawing.output.path(
-                canvas,
-                &trace_path,
-                &paint,
-                &element.fill,
-                prepared.path.bounds(),
-            )?;
-            if let Some(save) = fill_layer {
-                canvas.restore_to_count(save);
-            }
+            a[3]
         }
     }
-    if let Some(stroke) = &element.stroke {
-        let mut border = fill_paint(&stroke.paint, own_opacity, prepared.path.bounds())?;
-        border
-            .set_style(skia_safe::paint::Style::Stroke)
-            .set_stroke_width(to_f64(stroke.width)? as f32);
-        let border_path = prepared.partial(progress, false);
-        drawing.work = drawing
-            .work
-            .checked_sub(border_path.count_points())
-            .ok_or("border rendering exceeds render work budget")?;
-        drawing.output.path(
-            canvas,
-            &border_path,
-            &border,
-            &stroke.paint,
-            prepared.path.bounds(),
-        )?;
-    }
-    Ok(())
 }
 
-pub(crate) fn element_draw<O: Output>(
-    canvas: &Canvas,
-    element: &Element,
-    inherited: Reveal,
-    drawing: &mut Drawing<'_, O>,
-) -> Result<(), String> {
-    drawing.work = drawing
-        .work
-        .checked_sub(1)
-        .ok_or("render work budget exceeded")?;
-    let reveal = if inherited.progress < element.reveal.progress {
-        inherited
-    } else {
-        element.reveal
-    };
-    if element.opacity == Fraction::from(0)
-        || element.scale == Fraction::from(0)
-        || element.horizontal.scale == Fraction::from(0)
-        || reveal.progress == Fraction::from(0)
-    {
-        return Ok(());
-    }
-    drawing.output.enter(element);
-    let save = canvas.save();
-    let result = (|| {
-        canvas.translate((
-            element.position.values[0] as f32,
-            element.position.values[1] as f32,
-        ));
-        canvas.rotate(to_f64(element.rotation)? as f32, None);
-        let scale = to_f64(element.scale)? as f32;
-        canvas.scale((scale, scale));
-        if element.horizontal.scale != Fraction::from(1) {
-            let origin = to_f64(element.horizontal.origin.value)? as f32;
-            canvas.translate((origin, 0.));
-            canvas.scale((to_f64(element.horizontal.scale)? as f32, 1.));
-            canvas.translate((-origin, 0.));
-        }
-        if !canvas.local_to_device().is_finite() {
-            return Err("composed transform exceeds Skia numeric range".into());
-        }
-        if let Geometry::Text {
-            bounds,
-            pending: false,
-            ..
-        } = element.geometry.as_ref()
-        {
-            let border = element
-                .stroke
-                .as_ref()
-                .map(|stroke| to_f64(stroke.width))
-                .transpose()?
-                .unwrap_or(0.) as f32
-                / 2.;
-            let bounds = Rect::new(
-                bounds.min.values[0] as f32,
-                bounds.min.values[1] as f32,
-                bounds.max.values[0] as f32,
-                bounds.max.values[1] as f32,
-            )
-            .with_outset((
-                border + LAYER_ANTIALIAS_PADDING,
-                border + LAYER_ANTIALIAS_PADDING,
-            ));
-            if canvas.quick_reject(&bounds) {
-                return Ok(());
-            }
-        }
-        if let Geometry::Media {
-            asset,
-            width,
-            height,
-        } = element.geometry.as_ref()
-        {
-            let width = to_f64(*width)? as f32;
-            let height = to_f64(*height)? as f32;
-            let bounds = Rect::from_xywh(-width / 2., -height / 2., width, height);
-            if canvas.quick_reject(&bounds) {
-                return Ok(());
-            }
-            let prepared = match asset.source() {
-                ebi_core::media::Source::Encoded(bytes) => {
-                    shrimply_drawing_skia::media::prepare_hashed(bytes, asset.fingerprint())?
-                }
-                ebi_core::media::Source::Texture(texture) => {
-                    shrimply_drawing_skia::media::prepare_rgba(
-                        texture.pixels(),
-                        [texture.width(), texture.height()],
-                    )?
-                }
-            };
-            if reveal.progress < Fraction::from(1) {
-                let mut visible = bounds;
-                visible.right = visible.left + visible.width() * to_f64(reveal.progress)? as f32;
-                canvas.clip_rect(visible, None, true);
-                drawing.output.clip(canvas, &visible);
-            }
-            drawing
-                .output
-                .media(canvas, &prepared, &bounds, to_f64(element.opacity)? as f32)?;
-            return Ok(());
-        }
-        if let Geometry::Box { children, .. } | Geometry::Code { children, .. } =
-            element.geometry.as_ref()
-        {
-            if element.opacity != Fraction::from(1) {
-                let mut local = element.clone();
-                local.position = Vec2::zero(Unit::Length);
-                local.rotation = Fraction::from(0);
-                local.scale = Fraction::from(1);
-                local.horizontal = HorizontalTransform::default();
-                let bounds = ebi_core::verify::bounds(&local).ok().map(|bounds| {
-                    Rect::new(
-                        bounds.min.values[0] as f32,
-                        bounds.min.values[1] as f32,
-                        bounds.max.values[0] as f32,
-                        bounds.max.values[1] as f32,
-                    )
-                    .with_outset((LAYER_ANTIALIAS_PADDING, LAYER_ANTIALIAS_PADDING))
-                });
-                let pixels = if let Some(bounds) = &bounds {
-                    let (mut device, _) = canvas.local_to_device_as_3x3().map_rect(bounds);
-                    let clipped = canvas
-                        .device_clip_bounds()
-                        .and_then(|clip| device.intersect(Rect::from(clip)).then_some(device));
-                    clipped
-                        .map_or(0, |rect| {
-                            (rect.width().ceil().max(0.) as usize)
-                                .saturating_mul(rect.height().ceil().max(0.) as usize)
-                        })
-                        .min(drawing.pixels)
-                } else {
-                    drawing.pixels
-                };
-                drawing.work = drawing
-                    .work
-                    .checked_sub(pixels)
-                    .ok_or("group compositing exceeds render work budget")?;
-                canvas.save_layer_alpha_f(bounds, to_f64(element.opacity)? as f32);
-            }
-            if matches!(element.geometry.as_ref(), Geometry::Box { .. }) {
-                draw_box(canvas, element, reveal, drawing)?;
-            }
-            clip_children(canvas, element, drawing)?;
-            let content = canvas.save();
-            scroll_children(canvas, element);
-            // A group reveals its children in parallel, retaining each child's own reveal limit.
-            for child in children {
-                element_draw(canvas, child, reveal, drawing)?;
-            }
-            canvas.restore_to_count(content);
-            draw_scrollbars(canvas, element, drawing)?;
-            return Ok(());
-        }
-        draw_shape(canvas, element, reveal, element.opacity, drawing)?;
-        Ok(())
-    })();
-    canvas.restore_to_count(save);
-    drawing.output.leave();
-    result
-}
-pub(crate) fn paint(color: &Color, opacity: Fraction) -> Result<Paint, String> {
-    let mut channels = [0.; 4];
-    for (i, value) in color.0.iter().enumerate() {
-        let value = to_f64(*value)?;
-        if !(0.0..=1.0).contains(&value) {
-            return Err("color channel outside [0,1]".into());
-        }
-        channels[i] = value as f32;
-    }
-    channels[3] *= to_f64(opacity)? as f32;
-    Ok(shape::paint(
-        skia_safe::Color4f::new(channels[0], channels[1], channels[2], channels[3]),
-        1.,
-    ))
+pub(crate) struct Primitive {
+    pub mesh: Mesh,
+    pub transform: Affine2,
+    pub clips: Arc<Vec<Clip>>,
+    pub brush: Brush,
+    pub opacity: f32,
+    pub image: Option<Arc<ebi_voxel::Texture>>,
+    pub stroke_hit: bool,
+    pub bounds: Rect,
+    pub hit: Option<Arc<crate::Hit>>,
 }
 
-fn fill_paint(fill: &ebi_core::Paint, opacity: Fraction, bounds: &Rect) -> Result<Paint, String> {
-    match fill {
-        ebi_core::Paint::Solid(color) => paint(color, opacity),
-        ebi_core::Paint::LinearGradient { angle, stops } => {
-            let points = math::paint::gradient_endpoints(
-                [
-                    bounds.left as f64,
-                    bounds.top as f64,
-                    bounds.right as f64,
-                    bounds.bottom as f64,
-                ],
-                *angle,
-            )?;
-            let colors = stops
-                .iter()
-                .map(|stop| {
-                    let values = stop
-                        .color
-                        .0
-                        .map(|channel| to_f64(channel).map(|channel| channel as f32));
-                    Ok(skia_safe::Color4f::new(
-                        values[0].clone()?,
-                        values[1].clone()?,
-                        values[2].clone()?,
-                        values[3].clone()?,
-                    ))
+#[derive(Clone, Copy)]
+pub(crate) struct Region {
+    pub origin: [u32; 2],
+    pub size: [u32; 2],
+}
+
+pub(crate) enum Command {
+    Draw(Box<Primitive>),
+    Layer {
+        commands: Vec<Command>,
+        opacity: f32,
+        region: Region,
+    },
+    Replay(Arc<Recording>),
+}
+
+impl Command {
+    fn pixel_bounds(&self) -> Rect {
+        let (min, max) = match self {
+            Self::Draw(draw) => {
+                let mut vertices = draw
+                    .mesh
+                    .vertices
+                    .iter()
+                    .map(|&point| draw.transform.transform_point2(Point::from_array(point)));
+                let first = vertices.next().expect("nonempty triangle mesh");
+                vertices.fold((first, first), |(min, max), vertex| {
+                    (min.min(vertex), max.max(vertex))
                 })
-                .collect::<Result<Vec<_>, String>>()?;
-            let offsets = stops
-                .iter()
-                .map(|stop| to_f64(stop.offset).map(|offset| offset as f32))
-                .collect::<Result<Vec<_>, _>>()?;
-            let gradient_colors = skia_safe::gradient::Colors::new(
-                &colors,
-                Some(&offsets),
-                skia_safe::TileMode::Clamp,
-                None,
-            );
-            let gradient = skia_safe::gradient::Gradient::new(
-                gradient_colors,
-                skia_safe::gradient::Interpolation::default(),
-            );
-            let shader = skia_safe::gradient::shaders::linear_gradient(
+            }
+            Self::Layer { region, .. } => {
+                let min = Point::new(region.origin[0] as f32, region.origin[1] as f32);
                 (
-                    (points[0][0] as f32, points[0][1] as f32),
-                    (points[1][0] as f32, points[1][1] as f32),
-                ),
-                &gradient,
-                None,
-            )
-            .ok_or("Skia could not create the linear gradient shader")?;
-            let mut paint = paint(&Color::parse("white")?, opacity)?;
-            paint.set_shader(shader);
-            Ok(paint)
+                    min,
+                    min + Point::new(region.size[0] as f32, region.size[1] as f32),
+                )
+            }
+            Self::Replay(recording) => (
+                Point::ZERO,
+                Point::new(recording.width as f32, recording.height as f32),
+            ),
+        };
+        rect([min.x, min.y, max.x, max.y])
+    }
+
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + match self {
+                Self::Draw(draw) => {
+                    std::mem::size_of::<Primitive>()
+                        + draw.mesh.vertices.capacity() * std::mem::size_of::<[f32; 2]>()
+                        + draw.mesh.indices.capacity() * std::mem::size_of::<u32>()
+                        + draw.brush.stops.capacity() * std::mem::size_of::<[f32; 5]>()
+                        + draw.clips.capacity() * std::mem::size_of::<Clip>()
+                        + draw.image.as_ref().map_or(0, |image| image.pixels().len())
+                        + draw.hit.as_ref().map_or(0, |hit| {
+                            hit.id.len() + hit.ancestors.iter().map(String::len).sum::<usize>()
+                        })
+                }
+                Self::Layer { commands, .. } => commands.iter().map(Self::bytes).sum(),
+                Self::Replay(recording) => recording.bytes(),
+            }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Context {
+    pub(crate) transform: Affine2,
+    clips: Arc<Vec<Clip>>,
+    ancestors: Vec<String>,
+    viewport: Rect,
+}
+
+impl Context {
+    pub(crate) fn new(
+        width: u32,
+        height: u32,
+        logical_width: Fraction,
+        logical_height: Fraction,
+    ) -> Result<Self, String> {
+        let logical_width = to_f64(logical_width)? as f32;
+        let logical_height = to_f64(logical_height)? as f32;
+        let transform = Affine2::from_scale(Point::new(
+            width as f32 / logical_width,
+            height as f32 / logical_height,
+        ));
+        if !transform.is_finite() || logical_width <= 0. || logical_height <= 0. {
+            return Err("logical viewport must have positive finite dimensions".into());
+        }
+        Ok(Self {
+            transform,
+            clips: Arc::default(),
+            ancestors: Vec::new(),
+            viewport: rect([0., 0., width as f32, height as f32]),
+        })
+    }
+
+    pub(crate) fn clipped(&self, bounds: Rect) -> Self {
+        let mut context = self.clone();
+        Arc::make_mut(&mut context.clips).push(Clip {
+            inverse: self.transform.inverse(),
+            bounds,
+        });
+        context
+    }
+
+    pub(crate) fn visible(&self, bounds: Rect) -> bool {
+        let visible = |transform: Affine2, clip: Rect| {
+            let points = corners(bounds)
+                .map(|p| transform.transform_point2(Point::from_array(p.to_array())));
+            let min = points.iter().copied().reduce(Point::min).unwrap();
+            let max = points.iter().copied().reduce(Point::max).unwrap();
+            max.x >= clip.min.x && max.y >= clip.min.y && min.x <= clip.max.x && min.y <= clip.max.y
+        };
+        visible(self.transform, self.viewport)
+            && self
+                .clips
+                .iter()
+                .all(|clip| visible(clip.inverse * self.transform, clip.bounds))
+    }
+
+    fn tolerance(&self) -> f32 {
+        // A quarter pixel at the current scale, with a floor to bound curve subdivision.
+        let scale = self
+            .transform
+            .matrix2
+            .x_axis
+            .length()
+            .max(self.transform.matrix2.y_axis.length());
+        (0.25 / scale).clamp(0.001, 0.25)
+    }
+
+    fn hit(&self, element: &Element, bounds: Rect) -> Arc<crate::Hit> {
+        let kind = match element.geometry.as_ref() {
+            Geometry::Voxel(_) => "VoxelScene",
+            Geometry::Circle { .. } => "Circle",
+            Geometry::Line { .. } => "Line",
+            Geometry::Polyline { .. } => "Polyline",
+            Geometry::Polygon { .. } => "Polygon",
+            Geometry::Text { .. } => "Text",
+            Geometry::Box { .. } => "Box",
+            Geometry::Media { asset, .. } => match asset.kind {
+                ebi_core::media::Kind::Bitmap => "Image",
+                ebi_core::media::Kind::Svg => "SVG",
+            },
+            Geometry::Code { .. } => "Code",
+        };
+        Arc::new(crate::Hit {
+            id: element.id.clone(),
+            kind,
+            ancestors: self.ancestors.clone(),
+            quad: corners(bounds).map(|p| {
+                self.transform
+                    .transform_point2(Point::from_array(p.to_array()))
+                    .to_array()
+            }),
+        })
+    }
+}
+
+pub(crate) struct Drawing<'a> {
+    pub renderer: &'a mut Renderer,
+    pub work: usize,
+    pub commands: Vec<Command>,
+}
+
+struct Shape<'a> {
+    path: &'a lyon_path::Path,
+    bounds: Rect,
+    paint: &'a Paint,
+    stroke: Option<f32>,
+    opacity: f32,
+}
+
+impl<'a> Shape<'a> {
+    const fn new(
+        bounds: Rect,
+        path: &'a lyon_path::Path,
+        paint: &'a Paint,
+        stroke: Option<f32>,
+        opacity: f32,
+    ) -> Self {
+        Self {
+            bounds,
+            path,
+            paint,
+            stroke,
+            opacity,
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl Drawing<'_> {
+    fn charge(&mut self, work: usize) -> Result<(), String> {
+        self.work = self
+            .work
+            .checked_sub(work)
+            .ok_or("render work budget exceeded")?;
+        Ok(())
+    }
 
-    fn painted_box(width: i64, height: i64) -> Element {
-        Element {
-            id: "box".into(),
-            geometry: Arc::new(Geometry::Box {
-                children: Default::default(),
-                radius: CornerRadius::Pill,
-            }),
-            position: Vec2::zero(Unit::Length),
-            rotation: 0.into(),
-            scale: 1.into(),
-            opacity: Fraction::new(1u64, 2u64),
-            fill: Color::parse("blue3").unwrap().into(),
-            stroke: None,
-            reveal: Default::default(),
-            horizontal: Default::default(),
-            layout: Layout {
-                width: Some(Number {
-                    value: width.into(),
-                    unit: Unit::Length,
-                }),
-                height: Some(Number {
-                    value: height.into(),
-                    unit: Unit::Length,
-                }),
-                x_align: Align::Start,
-                y_align: Align::Start,
-                ..Default::default()
+    fn path(
+        &mut self,
+        context: &Context,
+        shape: Shape<'_>,
+        hit: Option<Arc<crate::Hit>>,
+    ) -> Result<(), String> {
+        let brush = Brush::new(shape.paint, shape.bounds)?;
+        let draw = self.path_primitive(context, shape.bounds, brush, shape.opacity, hit);
+        self.paint_path(
+            context,
+            shape.path,
+            shape.stroke,
+            lyon_path::FillRule::NonZero,
+            draw,
+        )
+    }
+
+    pub(crate) fn path_primitive(
+        &self,
+        context: &Context,
+        bounds: Rect,
+        brush: Brush,
+        opacity: f32,
+        hit: Option<Arc<crate::Hit>>,
+    ) -> Primitive {
+        Primitive {
+            mesh: Mesh::new(),
+            transform: context.transform,
+            clips: context.clips.clone(),
+            brush,
+            opacity,
+            image: None,
+            stroke_hit: false,
+            bounds,
+            hit,
+        }
+    }
+
+    pub(crate) fn paint_path(
+        &mut self,
+        context: &Context,
+        path: &lyon_path::Path,
+        stroke: Option<f32>,
+        fill: lyon_path::FillRule,
+        mut draw: Primitive,
+    ) -> Result<(), String> {
+        if draw.opacity <= 0. || draw.brush.stops.iter().all(|stop| stop[3] <= 0.) {
+            return Ok(());
+        }
+        draw.stroke_hit = stroke.is_some();
+        draw.mesh = geometry::tessellate(path, stroke, fill, context.tolerance(), &mut self.work)?;
+        if !draw.mesh.indices.is_empty() {
+            self.commands.push(Command::Draw(Box::new(draw)));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn background(
+        &mut self,
+        context: &Context,
+        bounds: Rect,
+        color: &Color,
+    ) -> Result<(), String> {
+        self.path(
+            context,
+            Shape {
+                path: &geometry::rounded_rect(bounds, 0.),
+                bounds,
+                paint: &Paint::Solid(color.clone()),
+                stroke: None,
+                opacity: 1.,
             },
-        }
+            None,
+        )
     }
 
-    #[test]
-    fn box_paths_reuse_geometry_but_rekey_on_layout_size_changes() {
-        let mut renderer = crate::Renderer::default();
-        let mut element = painted_box(40, 20);
-        let geometry = element.geometry.clone();
-        let first = prepared_path(&element, &mut renderer).unwrap();
-        assert_eq!(first.path.bounds().width(), 40.);
-        element.layout.width.as_mut().unwrap().value = 80.into();
-        let resized = prepared_path(&element, &mut renderer).unwrap();
-        assert!(Arc::ptr_eq(&geometry, &element.geometry));
-        assert_eq!(resized.path.bounds().width(), 80.);
-        assert!(!Rc::ptr_eq(&first, &resized));
-        assert!(Rc::ptr_eq(
-            &resized,
-            &prepared_path(&element, &mut renderer).unwrap()
-        ));
-        assert_eq!(renderer.geometries_prepared, 2);
+    pub(crate) fn layer(
+        &mut self,
+        context: &Context,
+        opacity: f32,
+        draw: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if opacity == 1. {
+            return draw(self);
+        }
+        let start = self.commands.len();
+        draw(self)?;
+        if let Some(bounds) = self.commands[start..]
+            .iter()
+            .map(Command::pixel_bounds)
+            .reduce(|a, b| a.union(&b))
+        {
+            let Some(bounds) = bounds.intersection(&context.viewport) else {
+                self.commands.truncate(start);
+                return Ok(());
+            };
+            let origin = bounds.min.to_array().map(|value| value.floor() as u32);
+            let end = bounds.max.to_array().map(|value| value.ceil() as u32);
+            let size = std::array::from_fn(|axis| end[axis] - origin[axis]);
+            self.charge(size[0] as usize * size[1] as usize)?;
+            let commands = self.commands.split_off(start);
+            self.commands.push(Command::Layer {
+                commands,
+                opacity,
+                region: Region { origin, size },
+            });
+        }
+        Ok(())
     }
 
-    #[test]
-    #[ignore = "microbenchmark: shared Box surface preparation against direct path rebuilding"]
-    fn box_path_benchmark() {
-        const ITERATIONS: u64 = 100_000;
-        let element = painted_box(40, 20);
-        let mut renderer = crate::Renderer::default();
-        prepared_path(&element, &mut renderer).unwrap();
-        let start = std::time::Instant::now();
-        for _ in 0..ITERATIONS {
-            std::hint::black_box(prepared_path(&element, &mut renderer).unwrap());
-        }
-        let cached = start.elapsed();
-        let start = std::time::Instant::now();
-        for _ in 0..ITERATIONS {
-            std::hint::black_box(shape::rect_path(
-                Rect::from_xywh(0., 0., 40., 20.),
-                10.,
-                ShapeRoundingStrategy::Circular,
-            ));
-        }
-        let rebuilt = start.elapsed();
-        assert_eq!(renderer.geometries_prepared, 1);
-        assert_eq!(renderer.geometry_key_hits, ITERATIONS);
-        eprintln!("Box paths ({ITERATIONS}): cached={cached:?}, rebuilt={rebuilt:?}");
-    }
-
-    fn rendered_alphas(element: &Element) -> Vec<u8> {
-        let mut surface = skia_safe::surfaces::raster_n32_premul((64, 32)).unwrap();
-        surface.canvas().clear(skia_safe::Color::TRANSPARENT);
-        let mut renderer = crate::Renderer::default();
-        let mut drawing = Drawing {
-            renderer: &mut renderer,
-            pixels: 64 * 32,
-            work: 1_000_000,
-            output: RecordingOutput::default(),
+    fn shape(
+        &mut self,
+        context: &Context,
+        element: &Element,
+        reveal: Reveal,
+        opacity: f32,
+    ) -> Result<(), String> {
+        let prepared = geometry::prepared_path(element, self.renderer)?;
+        let bounds = prepared.bounds;
+        let hit = context.hit(element, bounds);
+        let progress = to_f64(reveal.progress)? as f32;
+        let tolerance = context.tolerance();
+        let contours = if progress < 1. {
+            Some(geometry::Contours::new(
+                &prepared.path,
+                tolerance,
+                &mut self.work,
+            )?)
+        } else {
+            None
         };
-        element_draw(surface.canvas(), element, Reveal::default(), &mut drawing).unwrap();
-        let pixels = surface.peek_pixels().unwrap();
-        (0..32)
-            .flat_map(|y| (0..64).map(move |x| (x, y)))
-            .map(|point| pixels.get_color(point).a())
-            .collect()
+        let partial = contours
+            .as_ref()
+            .and_then(|contours| contours.partial(progress));
+        let path = partial.as_ref().unwrap_or(&prepared.path);
+        match element.geometry.as_ref() {
+            Geometry::Line { width, .. } | Geometry::Polyline { width, .. } => {
+                self.path(
+                    context,
+                    Shape::new(
+                        bounds,
+                        path,
+                        &element.fill,
+                        Some(to_f64(*width)? as f32),
+                        opacity,
+                    ),
+                    Some(hit.clone()),
+                )?;
+            }
+            _ if progress >= 1. => self.path(
+                context,
+                Shape::new(bounds, path, &element.fill, None, opacity),
+                Some(hit.clone()),
+            )?,
+            _ => {
+                let clipped = context.clipped(bounds);
+                let mut fill = element.fill.clone();
+                let layer_opacity = if let Paint::Solid(color) = &mut fill {
+                    let alpha = to_f64(color.0[3])? as f32;
+                    color.0[3] = 1.into();
+                    alpha * opacity
+                } else {
+                    opacity
+                };
+                if layer_opacity > 0. {
+                    self.layer(&clipped, layer_opacity, |drawing| {
+                        let (fill_path, trace_path, fill_opacity) = match reveal.kind {
+                            RevealKind::Create => (path, None, 1.),
+                            RevealKind::Write => (
+                                &prepared.path,
+                                contours
+                                    .as_ref()
+                                    .and_then(|contours| contours.partial(progress * 2.)),
+                                (progress * 2. - 1.).clamp(0., 1.),
+                            ),
+                        };
+                        drawing.path(
+                            &clipped,
+                            Shape::new(bounds, fill_path, &fill, None, fill_opacity),
+                            Some(hit.clone()),
+                        )?;
+                        let trace = trace_path.as_ref().unwrap_or(match reveal.kind {
+                            RevealKind::Create => path,
+                            RevealKind::Write => &prepared.path,
+                        });
+                        let opacity = if reveal.kind == RevealKind::Create {
+                            1.
+                        } else {
+                            1. - fill_opacity
+                        };
+                        drawing.path(
+                            &clipped,
+                            Shape::new(bounds, trace, &fill, Some(1.), opacity),
+                            Some(hit.clone()),
+                        )
+                    })?;
+                }
+            }
+        }
+        if let Some(stroke) = &element.stroke {
+            self.path(
+                context,
+                Shape::new(
+                    bounds,
+                    path,
+                    &stroke.paint,
+                    Some(to_f64(stroke.width)? as f32),
+                    opacity,
+                ),
+                Some(hit),
+            )?;
+        }
+        Ok(())
     }
 
-    #[test]
-    fn box_reveal_uses_the_shared_contour_pipeline_and_preserves_opacity() {
-        let render = |progress| {
-            let mut element = painted_box(40, 20);
-            element.reveal.progress = progress;
-            let alphas = rendered_alphas(&element);
-            assert!(alphas.iter().all(|alpha| *alpha <= 128));
-            alphas.into_iter().filter(|alpha| *alpha > 0).count()
+    fn scrollbars(
+        &mut self,
+        context: &Context,
+        element: &Element,
+        viewport: [f64; 4],
+    ) -> Result<(), String> {
+        for bar in math::scroll::bars(
+            viewport,
+            element.layout.scroll_range,
+            element
+                .layout
+                .scroll
+                .map_or([0.; 2], |offset| offset.values),
+            [element.layout.overflow_x, element.layout.overflow_y],
+        ) {
+            let bounds = rect(bar.thumb.map(|value| value as f32));
+            let path = geometry::rounded_rect(bounds, math::scroll::THICKNESS as f32 / 2.);
+            let hit = context.hit(element, rect(viewport.map(|value| value as f32)));
+            for (color, stroke, opacity) in [
+                ("black", Some(math::scroll::OUTLINE as f32), 0.35),
+                ("light1", None, 0.20),
+            ] {
+                self.path(
+                    context,
+                    Shape {
+                        path: &path,
+                        bounds,
+                        paint: &Color::parse(color)?.into(),
+                        stroke,
+                        opacity,
+                    },
+                    Some(hit.clone()),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn media(
+        &mut self,
+        context: &Context,
+        element: &Element,
+        asset: &Arc<media::Asset>,
+        bounds: Rect,
+        reveal: Reveal,
+        opacity: f32,
+    ) -> Result<(), String> {
+        if !context.visible(bounds) {
+            return Ok(());
+        }
+        let mut visible = bounds;
+        visible.max.x = visible.min.x + bounds.width() * to_f64(reveal.progress)? as f32;
+        let context = if visible != bounds {
+            context.clipped(visible)
+        } else {
+            context.clone()
         };
-        let partial = render(Fraction::new(1u64, 4u64));
-        let complete = render(1.into());
-        assert!(
-            partial > 0 && partial < complete,
-            "partial={partial}, complete={complete}"
+        let hit = context.hit(element, bounds);
+        match ebi_data::media::prepare(asset, ebi_data::Limits::default())?.as_ref() {
+            Prepared::Bitmap(image) => self.image(&context, image.clone(), bounds, opacity, hit),
+            Prepared::Svg(svg) => {
+                crate::svg::draw(self, &context.clipped(bounds), svg, bounds, opacity, hit)
+            }
+        }
+    }
+
+    pub(crate) fn image(
+        &mut self,
+        context: &Context,
+        image: Arc<ebi_voxel::Texture>,
+        bounds: Rect,
+        opacity: f32,
+        hit: Arc<crate::Hit>,
+    ) -> Result<(), String> {
+        self.charge(6)?;
+        self.commands.push(Command::Draw(Box::new(Primitive {
+            mesh: Mesh {
+                vertices: corners(bounds).map(|p| p.to_array()).to_vec(),
+                indices: vec![0, 1, 2, 2, 3, 0],
+            },
+            transform: context.transform,
+            clips: context.clips.clone(),
+            brush: Brush::new(&Color::parse("white")?.into(), bounds)?,
+            opacity,
+            image: Some(image),
+            stroke_hit: false,
+            bounds,
+            hit: Some(hit),
+        })));
+        Ok(())
+    }
+
+    pub(crate) fn element(
+        &mut self,
+        context: &Context,
+        element: &Element,
+        inherited: Reveal,
+    ) -> Result<(), String> {
+        self.charge(1)?;
+        let reveal = if inherited.progress < element.reveal.progress {
+            inherited
+        } else {
+            element.reveal
+        };
+        if element.opacity == 0.into()
+            || element.scale == 0.into()
+            || element.horizontal.scale == 0.into()
+            || reveal.progress == 0.into()
+        {
+            return Ok(());
+        }
+        let mut local = context.clone();
+        let scale = to_f64(element.scale)? as f32;
+        local.transform *= Affine2::from_scale_angle_translation(
+            Point::splat(scale),
+            (to_f64(element.rotation)? as f32).to_radians(),
+            Point::new(
+                element.position.values[0] as f32,
+                element.position.values[1] as f32,
+            ),
         );
-    }
-
-    #[test]
-    fn transparent_box_fill_does_not_hide_the_revealed_border() {
-        let mut element = painted_box(40, 20);
-        element.fill = Color::parse("transparent").unwrap().into();
-        element.stroke = Some(ebi_core::paint::Stroke {
-            paint: Color::parse("white").unwrap().into(),
-            width: 2.into(),
-        });
-        element.reveal.progress = Fraction::new(1u64, 4u64);
-        for kind in [RevealKind::Create, RevealKind::Write] {
-            element.reveal.kind = kind;
-            let alphas = rendered_alphas(&element);
-            assert!(alphas.iter().any(|alpha| *alpha > 0));
-            assert!(alphas.iter().all(|alpha| *alpha <= 128));
+        if element.horizontal.scale != 1.into() {
+            let origin = Point::new(to_f64(element.horizontal.origin.value)? as f32, 0.);
+            let scale = Point::new(to_f64(element.horizontal.scale)? as f32, 1.);
+            local.transform *=
+                Affine2::from_scale_angle_translation(scale, 0., origin - scale * origin);
         }
+        if !local.transform.is_finite() || !local.transform.inverse().is_finite() {
+            return Err("composed transform exceeds rendering range".into());
+        }
+        let opacity = to_f64(element.opacity)? as f32;
+        match element.geometry.as_ref() {
+            Geometry::Text {
+                bounds,
+                pending: false,
+                ..
+            } => {
+                let border = element
+                    .stroke
+                    .as_ref()
+                    .map(|stroke| to_f64(stroke.width))
+                    .transpose()?
+                    .unwrap_or(0.) as f32
+                    / 2.
+                    + 1.;
+                let bounds = rect([
+                    bounds.min.values[0] as f32 - border,
+                    bounds.min.values[1] as f32 - border,
+                    bounds.max.values[0] as f32 + border,
+                    bounds.max.values[1] as f32 + border,
+                ]);
+                if local.visible(bounds) {
+                    self.shape(&local, element, reveal, opacity)?;
+                }
+            }
+            Geometry::Media {
+                asset,
+                width,
+                height,
+            } => {
+                let half_width = to_f64(*width)? as f32 / 2.;
+                let half_height = to_f64(*height)? as f32 / 2.;
+                self.media(
+                    &local,
+                    element,
+                    asset,
+                    rect([-half_width, -half_height, half_width, half_height]),
+                    reveal,
+                    opacity,
+                )?;
+            }
+            Geometry::Box { children, .. } | Geometry::Code { children, .. } => {
+                self.layer(&local, opacity, |drawing| {
+                    if matches!(element.geometry.as_ref(), Geometry::Box { .. })
+                        && (!matches!(&element.fill, Paint::Solid(color) if color.0[3] == 0.into())
+                            || element.stroke.is_some())
+                    {
+                        drawing.shape(&local, element, reveal, 1.)?;
+                    }
+                    let mut content = local.clone();
+                    let viewport = if element.layout.clips() {
+                        let viewport = ebi_core::scrolling::viewport(element)?;
+                        let mut bounds = rect(viewport.map(|value| value as f32));
+                        if !element.layout.overflow_x.clips() {
+                            bounds.min.x = f32::MIN;
+                            bounds.max.x = f32::MAX;
+                        }
+                        if !element.layout.overflow_y.clips() {
+                            bounds.min.y = f32::MIN;
+                            bounds.max.y = f32::MAX;
+                        }
+                        content = content.clipped(bounds);
+                        Some(viewport)
+                    } else {
+                        None
+                    };
+                    let chrome = content.clone();
+                    if let Some(offset) = element.layout.scroll {
+                        content.transform *= Affine2::from_translation(Point::new(
+                            -offset.values[0] as f32,
+                            -offset.values[1] as f32,
+                        ));
+                    }
+                    content.ancestors.push(element.id.clone());
+                    for child in children {
+                        drawing.element(&content, child, reveal)?;
+                    }
+                    if let Some(viewport) = viewport {
+                        drawing.scrollbars(&chrome, element, viewport)?;
+                    }
+                    Ok(())
+                })?
+            }
+            _ => self.shape(&local, element, reveal, opacity)?,
+        }
+        Ok(())
     }
 }

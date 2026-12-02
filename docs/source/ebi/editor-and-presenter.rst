@@ -43,12 +43,11 @@ reflected overrides inside a ``.shrimp`` project:
 * ``shrimply ebi set`` applies typed JSON ``parameters`` and separate
   ``reset_keys`` (JSON ``null`` is a value, not a reset).
 
-Font assets on macOS
-~~~~~~~~~~~~~~~~~~~~
+Font assets
+~~~~~~~~~~~
 
-Explicit font files (``read<Font>("font.ttf")``) require a Pango build with
-Fontconfig/FreeType enabled (provided by Homebrew's Pango on macOS). CoreText's
-font map cannot load private font files.
+Open project font assets with ``Font("font.ttf")`` on desktop or in the HTML
+player. Ebi shapes these fonts in Rust.
 
 Ebi Presenter
 ---------------

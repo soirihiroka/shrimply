@@ -42,19 +42,9 @@ pub fn export_menu(editor: &Editor) -> Retained<NSMenu> {
     let mtm = editor.mtm();
     let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Export"));
     menu.setAutoenablesItems(false);
-    let video = item(&menu, "Export video", "e", Some(sel!(exportVideo:)), mtm);
+    let video = item(&menu, "Export media", "e", Some(sel!(exportVideo:)), mtm);
     unsafe {
         video.setTarget(Some(editor));
-    }
-    let captions = item(
-        &menu,
-        "Export Captions…",
-        "",
-        Some(sel!(exportCaptions:)),
-        mtm,
-    );
-    unsafe {
-        captions.setTarget(Some(editor));
     }
     menu
 }

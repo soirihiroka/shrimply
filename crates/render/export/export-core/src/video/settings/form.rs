@@ -1,6 +1,6 @@
 use super::{
     DEFAULT_AUDIO_BITRATE_KBPS, DEFAULT_AUDIO_SAMPLE_RATE, DEFAULT_CONSTANT_QP,
-    DEFAULT_VIDEO_BITRATE_KBPS, Encoders, VideoEncoder, frame_rates,
+    DEFAULT_VIDEO_BITRATE_KBPS, Encoders, ExportContainer, VideoEncoder, frame_rates,
 };
 use serde_json::{Value, json};
 use shrimply_i18n::text;
@@ -18,8 +18,8 @@ fn field(id: &str, label: &str, group: &str, widget: Value, value: Value) -> Val
 }
 
 pub(super) fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
-    let backend = encoders.form_encoder();
-    let nvenc = backend.is_nvenc();
+    let backend = encoders.default_encoder();
+    let nvenc = encoders.formats().iter().any(|encoder| encoder.is_nvenc());
     let media = backend.is_mediacodec();
     let rates: Vec<_> = frame_rates(project.fps)
         .into_iter()
@@ -34,23 +34,70 @@ pub(super) fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
         .collect();
     let mut fields = vec![
         field(
-            "video_codec",
-            "Export format",
-            "Video format",
-            json!({"widget":"choice","type":"string","choices":encoders.formats().iter().map(|encoder| { let format = encoder.format(); json!({"value":format.value,"label":text(format.label)}) }).collect::<Vec<_>>()}),
-            json!(
-                encoders
-                    .preferred(super::ExportVideoCodec::H265)
-                    .format()
-                    .value
-            ),
+            "kind",
+            "Export type",
+            "Export",
+            json!({"widget":"choice","type":"string","choices":[
+                {"value":"video","label":text("Video")},
+                {"value":"audio","label":text("Audio")},
+                {"value":"captions","label":text("Subtitles")}
+            ]}),
+            json!("video"),
+        ),
+        field(
+            "audio_format",
+            "Audio format",
+            "Audio",
+            json!({"widget":"choice","type":"string","choices":crate::audio::Format::ALL
+                .map(|format| json!({"value":format.extension(),"label":text(format.label())}))}),
+            json!("flac"),
+        ),
+        field(
+            "subtitle_format",
+            "Subtitle format",
+            "Subtitles",
+            json!({"widget":"choice","type":"string","choices":shrimply_caption_export_core::CaptionFormat::ALL
+                .map(|format| json!({"value":format.extension(),"label":text(format.label())}))}),
+            json!("srt"),
+        ),
+        field(
+            "subtitle_tracks",
+            "Tracks",
+            "Subtitles",
+            json!({"widget":"choice","type":"string","choices":[
+                {"value":"merge","label":text("Merge into one file")},
+                {"value":"separate","label":text("Export each track separately")}
+            ]}),
+            json!("merge"),
         ),
         field(
             "container",
             "Container",
             "Video format",
-            json!({"widget":"choice","type":"string","choices":[{"value":"mp4","label":"MP4"},{"value":"mkv","label":"MKV"}]}),
+            json!({"widget":"choice","type":"string","choices":ExportContainer::ALL.map(|container|
+                json!({"value":container,"label":container.label()}))}),
             json!("mp4"),
+        ),
+        field(
+            "video_codec",
+            "Video codec",
+            "Video format",
+            json!({"widget":"choice","type":"string","choices":encoders.formats().iter().map(|encoder| { let format = encoder.format(); json!({"value":format.value,"label":text(format.label)}) }).collect::<Vec<_>>()}),
+            json!(backend.format().value),
+        ),
+        field(
+            "include_audio",
+            "Include audio",
+            "Audio",
+            json!({"widget":"toggle","type":"boolean"}),
+            json!(true),
+        ),
+        field(
+            "include_subtitles",
+            "Include subtitles",
+            "Subtitles",
+            json!({"widget":"toggle","type":"boolean"}),
+            json!(false),
         ),
         field(
             "rate_control",
@@ -127,15 +174,15 @@ pub(super) fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
             json!(DEFAULT_AUDIO_BITRATE_KBPS),
         ),
     ];
-    if !media {
-        fields.push(field("max_bitrate_kbps", "Max Video Bitrate", "Encoder settings", json!({"widget":"number","type":"integer","range":[50,250000,50],"subtitle":text("Kbps for VBR")}), json!(DEFAULT_VIDEO_BITRATE_KBPS)));
-    }
-    if !media && backend.format().hardware {
+    fields.push(field("max_bitrate_kbps", "Max Video Bitrate", "Encoder settings", json!({"widget":"number","type":"integer","range":[50,250000,50],"subtitle":text("Kbps for VBR")}), json!(DEFAULT_VIDEO_BITRATE_KBPS)));
+    if encoders
+        .formats()
+        .iter()
+        .any(|encoder| encoder.format().hardware)
+    {
         fields.push(field("profile", "Profile", "Encoder settings", json!({"widget":"choice","type":"string","choices":[{"value":"main","label":"Main"},{"value":"main10","label":"Main10"}]}), json!("main")));
     }
-    if nvenc || matches!(backend, VideoEncoder::X264 | VideoEncoder::X265) {
-        fields.push(field("target_quality", "Target Quality", "Encoder settings", json!({"widget":"number","type":"integer","range":[1,51,1],"subtitle":text("Lower values are higher quality")}), json!(20)));
-    }
+    fields.push(field("target_quality", "Target Quality", "Encoder settings", json!({"widget":"number","type":"integer","range":[1,51,1],"subtitle":text("Lower values are higher quality")}), json!(20)));
     if nvenc {
         fields.extend([
             field("preset", "Preset", "Encoder settings", json!({"widget":"choice","type":"string","choices":[
@@ -148,9 +195,21 @@ pub(super) fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
             field("b_frame_as_reference", "B Frame as Reference", "Encoder settings", json!({"widget":"toggle","type":"boolean"}), json!(false)),
         ]);
     }
+    #[cfg(target_os = "macos")]
+    fields.extend([
+        field("videotoolbox_h264_profile", "Profile", "Encoder settings", json!({"widget":"choice","type":"string","choices":[
+            {"value":"baseline","label":"Baseline"},{"value":"main","label":"Main"},{"value":"high","label":"High"}
+        ]}), json!("high")),
+        field("videotoolbox_cabac", "Use CABAC", "Encoder settings", json!({"widget":"toggle","type":"boolean"}), json!(true)),
+        field("prioritize_speed", "Prioritize speed", "Encoder settings", json!({"widget":"toggle","type":"boolean"}), json!(false)),
+        field("power_efficient", "Power efficiency", "Encoder settings", json!({"widget":"toggle","type":"boolean"}), json!(false)),
+        field("spatial_aq", "Spatial AQ", "Encoder settings", json!({"widget":"toggle","type":"boolean"}), json!(false)),
+        field("max_reference_frames", "Max refs (0 = auto)", "Encoder settings", json!({"widget":"number","type":"integer","range":[0,16,1]}), json!(0)),
+    ]);
     const ORDER: &[&str] = &[
-        "video_codec",
+        "kind",
         "container",
+        "video_codec",
         "rate_control",
         "bitrate_kbps",
         "max_bitrate_kbps",
@@ -161,15 +220,26 @@ pub(super) fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
         "tuning",
         "multipass",
         "profile",
+        "videotoolbox_h264_profile",
+        "videotoolbox_cabac",
+        "prioritize_speed",
+        "power_efficient",
+        "spatial_aq",
+        "max_reference_frames",
         "look_ahead",
         "adaptive_quantization",
         "b_frames",
         "b_frame_as_reference",
         "fps",
         "background_alpha",
+        "audio_format",
+        "include_audio",
         "audio_encoder",
         "audio_sample_rate",
         "audio_bitrate_kbps",
+        "subtitle_format",
+        "subtitle_tracks",
+        "include_subtitles",
     ];
     fields.sort_by_key(|field| {
         ORDER
@@ -194,8 +264,14 @@ pub fn schema(project: &Project, encoders: &Encoders, input: Option<&Value>) -> 
     let mut values = Value::Object(defaults.clone());
     if let Some(input) = input.and_then(Value::as_object) {
         for (key, value) in input {
-            if values.get(key).is_some() {
-                values[key] = value.clone();
+            if let Some(field) = values.get_mut(key) {
+                *field = if field.is_u64()
+                    && let Some(number) = value.as_str().and_then(|value| value.parse::<u64>().ok())
+                {
+                    json!(number)
+                } else {
+                    value.clone()
+                };
             }
         }
     }
@@ -222,47 +298,156 @@ pub fn schema(project: &Project, encoders: &Encoders, input: Option<&Value>) -> 
             choices.push(json!({"value":selected,"label":label}));
         }
     }
-    let selected = values["video_codec"]
+    let requested = values["video_codec"]
         .as_str()
-        .and_then(|value| encoders.resolve(value))
-        .unwrap_or_else(|| encoders.default_encoder());
+        .and_then(|value| encoders.resolve(value));
+    let container = input
+        .and_then(|input| input.get("container"))
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_else(|| match requested.map(VideoEncoder::codec) {
+            Some(super::ExportVideoCodec::Gif) => ExportContainer::Gif,
+            Some(super::ExportVideoCodec::Vp9) => ExportContainer::Webm,
+            _ => ExportContainer::Mp4,
+        });
+    let selected = requested
+        .filter(|encoder| container.accepts(encoder.codec()))
+        .unwrap_or_else(|| match container {
+            ExportContainer::Mp4 | ExportContainer::Mkv => encoders.default_encoder(),
+            ExportContainer::Webm => VideoEncoder::Vp9,
+            ExportContainer::Gif => VideoEncoder::Gif,
+        });
     let format = selected.format();
+    values["container"] = json!(container);
     values["video_codec"] = json!(format.value);
-    let gif = selected == VideoEncoder::Gif;
-    let software = !format.hardware;
+    let gif = container == ExportContainer::Gif;
+    let video = values["kind"] == "video";
+    let rate_controls = super::rate_controls(selected);
+    if !rate_controls
+        .iter()
+        .any(|(value, _)| values["rate_control"] == json!(value))
+    {
+        values["rate_control"] = json!(super::ExportRateControl::VariableBitrate);
+    }
+    let audio: Vec<_> = crate::video::available_audio_encoders()
+        .filter(|(encoder, _)| {
+            container != ExportContainer::Webm || *encoder == super::ExportAudioEncoder::Opus
+        })
+        .map(|(value, label)| json!({"value":value,"label":text(label)}))
+        .collect();
+    if !audio
+        .iter()
+        .any(|choice| choice["value"] == values["audio_encoder"])
+    {
+        values["audio_encoder"] = audio
+            .first()
+            .map_or(Value::Null, |choice| choice["value"].clone());
+    }
+    if audio.is_empty() {
+        values["include_audio"] = json!(false);
+    }
+    let opus = values["audio_encoder"] == json!(super::ExportAudioEncoder::Opus);
+    if opus {
+        values["audio_sample_rate"] = json!(DEFAULT_AUDIO_SAMPLE_RATE);
+    }
+    if format.codec == super::ExportVideoCodec::H264 && values.get("profile").is_some() {
+        values["profile"] = json!("main");
+    }
+    if container == ExportContainer::Webm || selected.is_mediacodec() {
+        values["b_frames"] = json!(0);
+    }
     let rate = values["rate_control"].as_str().unwrap_or_default();
+    let include_audio = values["include_audio"] == true;
+    let subtitles_available = project.caption_tracks.iter().any(|track| {
+        track.enabled
+            && track.items.iter().any(|item| {
+                !shrimply_project_document::caption::markup::plain_text(&item.text)
+                    .trim()
+                    .is_empty()
+            })
+    });
     for field in &mut fields {
         let id = field["id"].as_str().expect("field id").to_owned();
         field["value"] = values[&id].clone();
+        match id.as_str() {
+            "video_codec" => field["choices"]
+                .as_array_mut()
+                .expect("codec choices")
+                .retain(|choice| {
+                    encoders
+                        .resolve(choice["value"].as_str().expect("codec"))
+                        .is_some_and(|encoder| container.accepts(encoder.codec()))
+                }),
+            "rate_control" => {
+                field["choices"] = json!(
+                    rate_controls
+                        .iter()
+                        .map(|(value, label)| json!({"value":value,"label":text(label)}))
+                        .collect::<Vec<_>>()
+                )
+            }
+            "audio_encoder" => field["choices"] = json!(audio),
+            "audio_sample_rate" if opus => {
+                field["choices"] = json!([{"value":"48000","label":"48000"}])
+            }
+            "include_audio" => field["enabled"] = json!(!audio.is_empty()),
+            "include_subtitles" => field["enabled"] = json!(subtitles_available),
+            _ => {}
+        }
         field["visible"] = json!(match id.as_str() {
-            "container" => !gif,
-            "background_alpha" => gif,
+            "kind" => true,
+            "audio_format" => values["kind"] == "audio",
+            "subtitle_format" | "subtitle_tracks" => values["kind"] == "captions",
+            "container" | "video_codec" | "fps" => video,
+            "background_alpha" => video && gif,
+            "include_audio" | "include_subtitles" => video && !gif,
+            "audio_encoder" | "audio_bitrate_kbps" | "audio_sample_rate" =>
+                video && !gif && include_audio,
             "bitrate_kbps" =>
-                !gif && matches!(
-                    rate,
-                    "constant_bitrate" | "variable_bitrate" | "variable_bitrate_target_quality"
-                ),
+                video
+                    && !gif
+                    && matches!(
+                        rate,
+                        "constant_bitrate" | "variable_bitrate" | "variable_bitrate_target_quality"
+                    ),
             "max_bitrate_kbps" =>
-                !gif && matches!(rate, "variable_bitrate" | "variable_bitrate_target_quality"),
-            "target_quality" => !gif && rate == "variable_bitrate_target_quality",
-            "constant_qp" => !gif && rate == "constant_qp",
-            "tuning" => !gif && !software && rate != "lossless",
+                video
+                    && !gif
+                    && !selected.is_mediacodec()
+                    && selected != VideoEncoder::Vp9
+                    && matches!(rate, "variable_bitrate" | "variable_bitrate_target_quality"),
+            "target_quality" => video && !gif && rate == "variable_bitrate_target_quality",
+            "constant_qp" => video && !gif && rate == "constant_qp",
+            "tuning" => video && selected.is_nvenc() && rate != "lossless",
             "preset"
             | "multipass"
-            | "profile"
             | "look_ahead"
             | "adaptive_quantization"
-            | "b_frame_as_reference" => !gif && !software,
-            "video_codec" | "fps" => true,
-            _ => !gif,
+            | "b_frame_as_reference" => video && selected.is_nvenc(),
+            "profile" =>
+                video
+                    && format.hardware
+                    && !selected.is_mediacodec()
+                    && format.codec != super::ExportVideoCodec::H264,
+            "videotoolbox_h264_profile" | "videotoolbox_cabac" =>
+                video && format.hardware && format.codec == super::ExportVideoCodec::H264,
+            "prioritize_speed" | "power_efficient" | "spatial_aq" | "max_reference_frames" =>
+                video && format.hardware,
+            "b_frames" =>
+                video && !gif && !selected.is_mediacodec() && selected != VideoEncoder::Vp9,
+            _ => video && !gif,
         });
     }
-    let groups: Vec<_> = ["Video format","Encoder settings","Output","Audio"].into_iter().map(|group| {
+    let groups: Vec<_> = ["Export","Video format","Encoder settings","Output","Audio","Subtitles"].into_iter().map(|group| {
         let label = text(group);
         json!({"label":label,"visible":fields.iter().any(|field|field["group"] == label.as_ref() && field["visible"] == true)})
     }).collect();
-    json!({"title":text("Export Video"),"submit_label":text("Export"),"cancel_label":text("Cancel"),
-        "filename":crate::output::default_filename(project,"mp4"),"defaults":defaults,"values":values,"groups":groups,"fields":fields})
+    let extension = match values["kind"].as_str() {
+        Some("audio") => values["audio_format"].as_str().unwrap_or("flac"),
+        Some("captions") => values["subtitle_format"].as_str().unwrap_or("srt"),
+        _ => crate::video::extension_for_container(container),
+    };
+    json!({"title":text("Export"),"submit_label":text("Export"),"cancel_label":text("Cancel"),
+        "filename":crate::output::default_filename(project,extension),"defaults":defaults,"values":values,"groups":groups,"fields":fields})
 }
 
 pub(super) fn normalize(
@@ -270,26 +455,26 @@ pub(super) fn normalize(
     encoders: &Encoders,
     input: &Value,
 ) -> Result<(VideoEncoder, Value), String> {
-    let fields = fields(project, encoders);
-    let mut values = serde_json::Map::new();
-    for field in &fields {
-        values.insert(
-            field["id"].as_str().expect("field id").to_owned(),
-            field["value"].clone(),
-        );
-    }
-    let input = input
-        .get("values")
-        .unwrap_or(input)
+    let request = input.get("values").unwrap_or(input);
+    let input = request
         .as_object()
         .ok_or("Export settings must be an object")?;
-    let video_encoder = match input.get("video_codec") {
-        Some(value) => value
+    let schema = schema(project, encoders, Some(request));
+    let fields = schema["fields"].as_array().expect("export fields");
+    let mut values = schema["values"].as_object().expect("export values").clone();
+    let video_encoder = values["video_codec"]
+        .as_str()
+        .and_then(|value| encoders.resolve(value))
+        .expect("selected export encoder");
+    if let Some(requested) = input.get("video_codec") {
+        let requested = requested
             .as_str()
             .and_then(|value| encoders.resolve(value))
-            .ok_or("Selected video format is unavailable")?,
-        None => encoders.default_encoder(),
-    };
+            .ok_or("Selected video codec is unavailable")?;
+        if requested != video_encoder {
+            return Err("The video codec is incompatible with this container".into());
+        }
+    }
     for (id, value) in input {
         if matches!(id.as_str(), "op" | "project_path" | "video_codec") {
             continue;
@@ -298,6 +483,12 @@ pub(super) fn normalize(
             .iter()
             .find(|field| field["id"] == id.as_str())
             .ok_or_else(|| format!("This encoder does not support export field {id}"))?;
+        if field["visible"] == false {
+            if field["type"] == "integer" && !values[id].is_u64() {
+                values.insert(id.clone(), schema["defaults"][id].clone());
+            }
+            continue;
+        }
         let label = field["label"].as_str().expect("field label");
         let value = match field["type"].as_str().expect("field type") {
             "integer" => json!(
@@ -339,6 +530,15 @@ pub(super) fn normalize(
             }
         }
         values.insert(id.clone(), value);
+    }
+    // Disabled controls may carry old preferences, but cannot create tracks.
+    if schema["fields"]
+        .as_array()
+        .expect("export fields")
+        .iter()
+        .any(|field| field["id"] == "include_subtitles" && field["enabled"] == false)
+    {
+        values.insert("include_subtitles".into(), json!(false));
     }
     Ok((video_encoder, Value::Object(values)))
 }

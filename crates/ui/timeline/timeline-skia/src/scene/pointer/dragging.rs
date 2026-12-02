@@ -76,7 +76,7 @@ fn finish_nested(runtime: &mut Scene, finish: &DragFinish<'_>) -> bool {
     }
     let kind = drag.key.kind();
     let mut project = finish.project.borrow_mut();
-    let waveform_signature = items::audio_waveform_cache_signature(&project);
+    let waveform_signature = waveform::input_signature(&project);
     let selected = crate::dragging::finish_nested(
         &mut drag,
         &mut project,
@@ -90,7 +90,7 @@ fn finish_nested(runtime: &mut Scene, finish: &DragFinish<'_>) -> bool {
     let Some(outcome) = selected else {
         return true;
     };
-    let audio_waveforms = waveform_signature != items::audio_waveform_cache_signature(&project);
+    let audio_waveforms = waveform_signature != waveform::input_signature(&project);
     let duration = project.duration();
     project.normalize_clip_transitions();
     crate::project::commit_edit(&project, outcome.commit_name);
@@ -187,13 +187,13 @@ fn finish_root(runtime: &mut Scene, finish: &DragFinish<'_>) -> bool {
         return true;
     }
     let focused_identity = item_identity(&project, group.grabbed);
-    let waveform_signature = items::audio_waveform_cache_signature(&project);
+    let waveform_signature = waveform::input_signature(&project);
     let Some(selection) = move_dragged_group(&mut project, &group) else {
         return true;
     };
     let focused_item = focused_identity.and_then(|item| item_key_for_identity(&project, item));
     let duration = project.duration();
-    let audio_waveforms = waveform_signature != items::audio_waveform_cache_signature(&project);
+    let audio_waveforms = waveform_signature != waveform::input_signature(&project);
     let change = group_change(&group, duration, audio_waveforms);
     project.normalize_clip_transitions();
     crate::project::commit_edit(&project, "move-timeline-items");
@@ -216,12 +216,12 @@ fn apply_item_drop(
     kind: TrackKind,
 ) -> bool {
     let mut project = finish.project.borrow_mut();
-    let waveform_signature = items::audio_waveform_cache_signature(&project);
+    let waveform_signature = waveform::input_signature(&project);
     let Some(moved) = item_drop.apply(&mut project) else {
         return true;
     };
     let duration = project.duration();
-    let audio_waveforms = waveform_signature != items::audio_waveform_cache_signature(&project);
+    let audio_waveforms = waveform_signature != waveform::input_signature(&project);
     project.normalize_clip_transitions();
     crate::project::commit_edit(&project, "move-timeline-item-between-tracks");
     drop(project);

@@ -175,9 +175,7 @@ impl Scene {
                 &self.waveforms,
                 &selected_timeline_items(&self.selection),
                 &selected_timeline_tracks(&self.selection),
-                crate::waveform_chunks_per_second_from_frame_step(crate::frame_step_seconds(
-                    &project,
-                )),
+                waveform::chunks_per_second(project.fps),
                 config,
             )?
         };
@@ -293,8 +291,7 @@ fn collect_selected_audio(
     let mut selected = Vec::new();
     for key in analysis_audio_items(project, selected_items, selected_tracks) {
         let item = project.audio_tracks[key.track_index].items[key.item_index].clone();
-        let waveform_key = waveform::audio_key(&item);
-        let Some(waveform) = waveforms.get(&waveform_key) else {
+        let Some(waveform) = waveforms.get(&item.id) else {
             return Err(format!(
                 "Waveform is still loading for {}",
                 item.file.display()

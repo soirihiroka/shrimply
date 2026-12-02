@@ -1,8 +1,11 @@
-//! Picking records the exact drawing paths on a null Skia canvas. No pixels or pictures.
-use crate::{Options, Renderer, Scene, draw};
-use ebi_core::{Element, Fraction, Geometry, Reveal};
-use skia_safe::{Canvas, Contains, Matrix, Paint, Path, PathBuilder, Point, Rect, paint::Style};
-use std::sync::Arc;
+//! Hit-test the same tessellated commands passed to WebGPU.
+use crate::{
+    Options, Renderer, Scene,
+    draw::{Command, Primitive},
+};
+use ebi_core::Fraction;
+use glam::Vec2;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     pub id: String,
@@ -12,276 +15,72 @@ pub struct Hit {
     /// Full geometry bounds transformed to source canvas pixels, clockwise.
     pub quad: [[f32; 2]; 4],
 }
-#[derive(Clone)]
-struct Clip {
-    inverse: Matrix,
-    bounds: Rect,
+
+fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Option<&Hit> {
+    commands.iter().rev().find_map(|command| match command {
+        Command::Replay(recording) => hit(&recording.commands, point, tolerance),
+        Command::Layer { commands, .. } => hit(commands, point, tolerance),
+        Command::Draw(draw) => pick_primitive(draw, point, tolerance),
+    })
 }
-struct Entry {
-    id: String,
-    kind: &'static str,
-    inherited_clips: Arc<Vec<Clip>>,
-    hit: Option<Arc<Hit>>,
-}
-struct PaintedPath {
-    path: Path,
-    paint: Paint,
-    fill: ebi_core::Paint,
-    bounds: Rect,
-    broad: Rect,
-    matrix: Matrix,
-    inverse: Matrix,
-    clips: Arc<Vec<Clip>>,
-    hit: Arc<Hit>,
-    media: Option<Arc<shrimply_drawing_skia::media::Prepared>>,
-}
-pub(crate) struct Frame {
-    paths: Vec<PaintedPath>,
-}
-#[derive(Default)]
-struct Collector {
-    entries: Vec<Entry>,
-    clips: Arc<Vec<Clip>>,
-    paths: Vec<PaintedPath>,
-    media_seen: std::collections::BTreeSet<usize>,
-    media_bytes: usize,
-}
-impl draw::Output for Collector {
-    fn enter(&mut self, element: &Element) {
-        let kind = match element.geometry.as_ref() {
-            Geometry::Voxel(_) => "VoxelScene",
-            Geometry::Circle { .. } => "Circle",
-            Geometry::Line { .. } => "Line",
-            Geometry::Polyline { .. } => "Polyline",
-            Geometry::Polygon { .. } => "Polygon",
-            Geometry::Text { .. } => "Text",
-            Geometry::Box { .. } => "Box",
-            Geometry::Media { asset, .. } => match asset.kind {
-                ebi_core::media::Kind::Bitmap => "Image",
-                ebi_core::media::Kind::Svg => "SVG",
-            },
-            Geometry::Code { .. } => "Code",
-        };
-        self.entries.push(Entry {
-            id: element.id.clone(),
-            kind,
-            inherited_clips: self.clips.clone(),
-            hit: None,
-        });
-    }
-    fn leave(&mut self) {
-        self.clips = self
-            .entries
-            .pop()
-            .expect("active pick element")
-            .inherited_clips;
-    }
-    fn clip(&mut self, canvas: &Canvas, bounds: &Rect) {
-        if let Some(inverse) = canvas.local_to_device_as_3x3().invert() {
-            Arc::make_mut(&mut self.clips).push(Clip {
-                inverse,
-                bounds: *bounds,
-            });
+
+fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<&Hit> {
+    let hit = draw.hit.as_deref()?;
+    for clip in draw.clips.iter() {
+        let local = clip.inverse.transform_point2(point);
+        if local.x < clip.bounds.min.x
+            || local.x > clip.bounds.max.x
+            || local.y < clip.bounds.min.y
+            || local.y > clip.bounds.max.y
+        {
+            return None;
         }
     }
-    fn media(
-        &mut self,
-        canvas: &Canvas,
-        prepared: &Arc<shrimply_drawing_skia::media::Prepared>,
-        bounds: &Rect,
-        opacity: f32,
-    ) -> Result<(), String> {
-        if self.media_seen.insert(Arc::as_ptr(prepared) as usize) {
-            self.media_bytes = self
-                .media_bytes
-                .checked_add(prepared.retained_bytes())
-                .ok_or("media pick byte budget overflow")?;
-            if self.media_bytes > ebi_data::Limits::default().max_bytes {
-                return Err("native media pick exceeds its retained byte budget".into());
-            }
-        }
-        let mut builder = PathBuilder::new();
-        builder.add_rect(bounds, None, None);
-        let path = builder.detach();
-        let mut paint = Paint::default();
-        paint.set_alpha_f(opacity);
-        self.path(
-            canvas,
-            &path,
-            &paint,
-            &ebi_core::Color::parse("white")?.into(),
-            bounds,
-        )?;
-        if let Some(record) = self.paths.last_mut() {
-            record.media = Some(prepared.clone());
-        }
-        Ok(())
+    let local = draw.transform.inverse().transform_point2(point);
+    if draw.brush.alpha(local) * draw.opacity <= 0. {
+        return None;
     }
-    fn path(
-        &mut self,
-        canvas: &Canvas,
-        path: &Path,
-        paint: &Paint,
-        fill: &ebi_core::Paint,
-        bounds: &Rect,
-    ) -> Result<(), String> {
-        if paint.alpha_f() <= 0.0 || path.is_empty() {
-            return Ok(());
+    if let Some(image) = &draw.image {
+        let x = (local.x - draw.bounds.min.x) / draw.bounds.width() * image.width() as f32;
+        let y = (local.y - draw.bounds.min.y) / draw.bounds.height() * image.height() as f32;
+        if x < 0.
+            || y < 0.
+            || x >= image.width() as f32
+            || y >= image.height() as f32
+            || image.pixels()[(y as usize * image.width() as usize + x as usize) * 4 + 3] == 0
+        {
+            return None;
         }
-        let matrix = canvas.local_to_device_as_3x3();
-        let Some(inverse) = matrix.invert() else {
-            return Ok(());
-        };
-        let ancestors = self.entries[..self.entries.len() - 1]
-            .iter()
-            .map(|entry| entry.id.clone())
-            .collect();
-        let entry = self.entries.last_mut().expect("active pick element");
-        let hit = entry
-            .hit
-            .get_or_insert_with(|| {
-                Arc::new(Hit {
-                    id: entry.id.clone(),
-                    kind: entry.kind,
-                    ancestors,
-                    quad: matrix
-                        .map_rect_to_quad(bounds)
-                        .map(|point| [point.x, point.y]),
-                })
+    }
+    let tolerance = if draw.stroke_hit { tolerance } else { 0. };
+    for triangle in draw.mesh.indices.as_chunks::<3>().0 {
+        let vertex = |i| Vec2::from_array(draw.mesh.vertices[triangle[i] as usize]);
+        let [a, b, c] = [vertex(0), vertex(1), vertex(2)];
+        if (b - a).perp_dot(c - a) == 0. {
+            continue;
+        }
+        let sides = [(a, b), (b, c), (c, a)];
+        let cross = sides.map(|(a, b)| (b - a).perp_dot(local - a));
+        if cross.iter().all(|value| *value >= 0.) || cross.iter().all(|value| *value <= 0.) {
+            return Some(hit);
+        }
+        if tolerance > 0.
+            && sides.into_iter().any(|(a, b)| {
+                let a = draw.transform.transform_point2(a);
+                let b = draw.transform.transform_point2(b);
+                let edge = b - a;
+                let t = ((point - a).dot(edge) / edge.length_squared()).clamp(0., 1.);
+                point.distance_squared(a + t * edge) <= tolerance * tolerance
             })
-            .clone();
-        let mut broad = *bounds;
-        if paint.style() != Style::Fill {
-            let reach = paint.stroke_width() * paint.stroke_miter().max(1.0) / 2.0;
-            broad.outset((reach, reach));
+        {
+            return Some(hit);
         }
-        self.paths.push(PaintedPath {
-            path: path.clone(),
-            paint: paint.clone(),
-            fill: fill.clone(),
-            bounds: *bounds,
-            broad: matrix.map_rect(broad).0,
-            matrix,
-            inverse,
-            clips: self.clips.clone(),
-            hit,
-            media: None,
-        });
-        Ok(())
     }
+    None
 }
-impl Frame {
-    fn pick(&self, point: Point, tolerance: f32) -> Result<Option<Hit>, String> {
-        for path in self.paths.iter().rev() {
-            let stroked = path.paint.style() != Style::Fill;
-            let hairline = stroked && path.paint.stroke_width() == 0.0;
-            let tolerance = tolerance.max(if hairline { 0.5 } else { 0.0 });
-            let mut broad = path.broad;
-            if stroked {
-                broad.outset((tolerance, tolerance));
-            }
-            if !broad.contains(point)
-                || path
-                    .clips
-                    .iter()
-                    .any(|clip| !clip.bounds.contains(clip.inverse.map_point(point)))
-            {
-                continue;
-            }
-            let local = path.inverse.map_point(point);
-            if let Some(media) = &path.media
-                && !media.contains([
-                    (local.x - path.bounds.left) / path.bounds.width(),
-                    (local.y - path.bounds.top) / path.bounds.height(),
-                ])
-            {
-                continue;
-            }
-            if ebi_core::math::paint::alpha_at(
-                &path.fill,
-                [
-                    path.bounds.left as f64,
-                    path.bounds.top as f64,
-                    path.bounds.right as f64,
-                    path.bounds.bottom as f64,
-                ],
-                [local.x as f64, local.y as f64],
-            )? <= 0.0
-            {
-                continue;
-            }
-            let contains = if stroked {
-                let mut outline = PathBuilder::new();
-                let filled = skia_safe::path_utils::fill_path_with_paint(
-                    &path.path,
-                    &path.paint,
-                    &mut outline,
-                    None,
-                    path.matrix,
-                );
-                let world = if filled {
-                    outline.detach().with_transform(&path.matrix)
-                } else {
-                    path.path.with_transform(&path.matrix)
-                };
-                if world.contains(point) && filled {
-                    true
-                } else if tolerance > 0.0 {
-                    let mut paint = Paint::default();
-                    paint
-                        .set_style(Style::Stroke)
-                        .set_stroke_width(tolerance * 2.0);
-                    let mut expanded = PathBuilder::new();
-                    skia_safe::path_utils::fill_path_with_paint(
-                        &world,
-                        &paint,
-                        &mut expanded,
-                        None,
-                        None,
-                    );
-                    expanded.detach().contains(point)
-                } else {
-                    false
-                }
-            } else {
-                path.path.contains(local)
-            };
-            if contains {
-                return Ok(Some(path.hit.as_ref().clone()));
-            }
-        }
-        Ok(None)
-    }
-    fn bytes(&self) -> usize {
-        let mut media_seen = std::collections::BTreeSet::new();
-        let media_bytes: usize = self
-            .paths
-            .iter()
-            .filter_map(|path| path.media.as_ref())
-            .filter(|asset| media_seen.insert(Arc::as_ptr(asset) as usize))
-            .map(|asset| asset.retained_bytes())
-            .sum();
-        media_bytes
-            + self.paths.capacity() * std::mem::size_of::<PaintedPath>()
-            + self
-                .paths
-                .iter()
-                .map(|path| {
-                    path.path.approximate_bytes_used()
-                        + path.clips.capacity() * std::mem::size_of::<Clip>()
-                        + path.hit.id.capacity()
-                        + path
-                            .hit
-                            .ancestors
-                            .iter()
-                            .map(String::capacity)
-                            .sum::<usize>()
-                })
-                .sum::<usize>()
-    }
-}
+
 impl Renderer {
-    /// Source-canvas pixels. Reuses bounded sampled-state, geometry and native pick-command caches.
+    /// Source-canvas pixels, using the same shared recording cache as render.
     pub fn pick(
         &mut self,
         scene: &Scene,
@@ -290,57 +89,21 @@ impl Renderer {
         point: [f32; 2],
         tolerance: f32,
     ) -> Result<Option<Hit>, String> {
-        if point.iter().any(|value| !value.is_finite()) || !tolerance.is_finite() || tolerance < 0.0
+        if point.iter().any(|value| !value.is_finite()) || !tolerance.is_finite() || tolerance < 0.
         {
             return Err("pick point and nonnegative tolerance must be finite".into());
         }
         if options.width == 0 || options.height == 0 {
             return Err("pick canvas dimensions must be positive".into());
         }
-        if point[0] < 0.0
-            || point[1] < 0.0
+        if point[0] < 0.
+            || point[1] < 0.
             || point[0] >= options.width as f32
             || point[1] >= options.height as f32
         {
             return Ok(None);
         }
-        let key = crate::record_key(scene, time, options)?;
-        let frame = if let Some(frame) = self.picks.get(&key) {
-            frame
-        } else {
-            let state = self.frame_state(scene, time, options)?;
-            let width = i32::try_from(options.width)
-                .map_err(|_| "pick width exceeds Skia numeric range")?;
-            let height = i32::try_from(options.height)
-                .map_err(|_| "pick height exceeds Skia numeric range")?;
-            let mut surface =
-                skia_safe::surfaces::null((width, height)).ok_or("invalid pick viewport")?;
-            let canvas = surface.canvas();
-            canvas.scale((
-                options.width as f32 / ebi_core::math::to_f64(options.logical_width)? as f32,
-                options.height as f32 / ebi_core::math::to_f64(options.logical_height)? as f32,
-            ));
-            let mut drawing = draw::Drawing {
-                renderer: self,
-                pixels: 0,
-                work: options.max_work,
-                output: Collector::default(),
-            };
-            for element in state.elements() {
-                draw::element_draw(canvas, element, Reveal::default(), &mut drawing)?;
-            }
-            let frame = Frame {
-                paths: drawing.output.paths,
-            };
-            let bytes = frame.bytes();
-            // SkPath is Send but not Sync; the shared cache guards each native snapshot.
-            let frame = Arc::new(std::sync::Mutex::new(frame));
-            self.picks.insert(key, frame.clone(), bytes);
-            frame
-        };
-        frame
-            .lock()
-            .expect("Ebi pick frame poisoned")
-            .pick(Point::new(point[0], point[1]), tolerance)
+        let recording = self.record(scene, time, options)?;
+        Ok(hit(&recording.commands, Vec2::from_array(point), tolerance).cloned())
     }
 }

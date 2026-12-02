@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 mod ass;
 mod math;
 mod text;
+pub use text::escape as escape_cue_text;
 mod ytt;
 
 pub(crate) const MILLIS_PER_SECOND: u32 = 1_000;

@@ -142,7 +142,7 @@ fn expensive(expression: &Expr, checked: &crate::CheckedModule) -> Option<&'stat
     }
 
     match builtin.execute {
-        prelude::Execution::Read => Some("resource read/decoding"),
+        prelude::Execution::Read | prelude::Execution::Font => Some("resource read/decoding"),
         prelude::Execution::Query => Some("SQLite query"),
         prelude::Execution::Decode => Some("schema decoding"),
         _ if builtin.uses_font_environment() && builtin.result != ebi_core::Type::Font => {

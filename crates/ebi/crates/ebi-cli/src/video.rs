@@ -1,4 +1,4 @@
-//! Standalone exact-time Skia frames streamed to an external FFmpeg encoder.
+//! Standalone exact-time WebGPU frames streamed to an external FFmpeg encoder.
 use crate::{Args, render_scene};
 use ebi_lang::Prepared;
 use ebi_render::Renderer;

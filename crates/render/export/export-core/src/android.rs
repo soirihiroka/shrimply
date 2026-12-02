@@ -57,7 +57,7 @@ fn encoder_name(encoder: VideoEncoder) -> Option<&'static str> {
     match format.codec {
         ExportVideoCodec::H264 => names[0].as_deref(),
         ExportVideoCodec::H265 => names[1].as_deref(),
-        ExportVideoCodec::Gif => None,
+        ExportVideoCodec::Vp9 | ExportVideoCodec::Gif => None,
     }
 }
 
@@ -276,7 +276,12 @@ impl VideoBackend for Backend {
     ) -> Result<RenderedFrame, String> {
         if let Some(pixel) = self.buffer_format {
             let mut rendered = self.render_rgba_frame(project, settings, position, cancelled)?;
-            rendered.frame = core::rgba_to_bt709(&mut self.scaler, &rendered.frame, pixel)?;
+            rendered.frame = core::rgba_to_yuv(
+                &mut self.scaler,
+                &rendered.frame,
+                pixel,
+                ffmpeg::color::Space::BT709,
+            )?;
             return Ok(rendered);
         }
         let rendered = self.render(project, settings, position, cancelled)?;

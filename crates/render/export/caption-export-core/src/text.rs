@@ -142,7 +142,7 @@ pub fn document(items: &[&CaptionItem], webvtt: bool) -> Result<String, String> 
     Ok(output)
 }
 
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     text.replace("\r\n", "\n")
         .replace('\r', "\n")
         .replace('&', "&amp;")

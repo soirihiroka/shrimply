@@ -8,14 +8,14 @@ fn label_content_font_and_font_size_follow_the_same_retained_timeline() {
         "main.ebi",
         r#"mut count=0
 sig words="value={count:.0f}"
-mut typeface=Font("sans-serif")
+mut typeface=Font(["sans-serif"])
 mut size=16pt
 let title=Label(words,font=typeface,font_size=size)
 Animation(children=[title])
 <Animation absolute flow="sequence">{animate(count,to=10,duration=1s,ease="linear") }</Animation>
 <Animation absolute flow="sequence">{animate(size,to=32pt,duration=1s,ease="linear") }</Animation>
 wait(500ms)
-animate(typeface,to=Font("monospace"),duration=0s)
+animate(typeface,to=Font(["monospace"]),duration=0s)
 wait(500ms)
 "#,
     );
@@ -61,7 +61,7 @@ wait(500ms)
     };
     assert_eq!(
         font,
-        ebi_core::Font::family("monospace", "sans-serif").unwrap()
+        ebi_core::Font::family("monospace", "monospace").unwrap()
     );
     let sampled = prepared.animation.sample(1.into()).unwrap();
     assert!(matches!(
@@ -104,13 +104,12 @@ fn formatted_strings_can_feed_markup_labels_without_explicit_sig_bindings() {
 }
 
 #[test]
-fn label_factories_preserve_signal_arguments_and_dynamic_font_constructors() {
+fn label_factories_preserve_signal_arguments_and_dynamic_fonts() {
     let mut files = MemorySources::default();
     files.insert(
         "main.ebi",
-        r#"mut family="sans-serif"
+        r#"mut typeface=Font(["sans-serif"])
 mut count=1
-sig typeface=Font(family)
 fn<sig> make_label(sig words:String,sig font:Font):Element {
     return Label(words,font=font)
 }
@@ -118,7 +117,7 @@ fn<sig> make_label(sig words:String,sig font:Font):Element {
 let title=make_label("count={count}",typeface)
 Animation(children=[title])
 wait(1s)
-animate(family,to="monospace",duration=0s)
+animate(typeface,to=Font(["monospace"]),duration=0s)
 animate(count,to=2,duration=0s)
 wait(1s)
 "#,
@@ -147,7 +146,7 @@ wait(1s)
     };
     assert_eq!(
         font,
-        ebi_core::Font::family("monospace", "sans-serif").unwrap()
+        ebi_core::Font::family("monospace", "monospace").unwrap()
     );
 }
 #[test]

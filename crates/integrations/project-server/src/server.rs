@@ -1,7 +1,7 @@
 use std::{
     convert::Infallible,
     net::SocketAddr,
-    path::Path,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
@@ -17,9 +17,11 @@ use http_body_util::Full;
 use ring::hmac;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use shrimply_audio_engine::waveform;
+use shrimply_project_document::project::{Project, ProjectEncoding};
 use shrimply_project_protocol::{
-    DNS_SD_SERVICE, LiveRecordingSessionState, LiveSessionSummary, MeshHostDevices, PublishRequest,
-    ServerVersion, SyncRequest, UPLOAD_CHUNK_BYTES,
+    DNS_SD_SERVICE, LEGACY_CHECKPOINT_FIELD, LiveRecordingSessionState, LiveSessionSummary,
+    MeshHostDevices, PublishRequest, ServerVersion, SyncRequest, UPLOAD_CHUNK_BYTES, blob_digest,
     grpc::{
         CONNECTION_WINDOW_BYTES, MAX_DOCUMENT_BYTES, MAX_RPC_BYTES, REVISION_METADATA,
         STREAM_WINDOW_BYTES, TRANSFER_CHUNK_BYTES, validate_live_frame,
@@ -54,6 +56,7 @@ struct Authority {
     blobs: Arc<BlobStore>,
     live: Arc<LiveHub>,
     media_lifecycle: Arc<RwLock<()>>,
+    waveform_cache: PathBuf,
     signing_key: hmac::Key,
     password: hmac::Tag,
     session: hmac::Tag,
@@ -84,6 +87,8 @@ pub async fn serve(
     drop(password);
     let token = URL_SAFE_NO_PAD.encode(password_tag.as_ref());
     let session = hmac::sign(&signing_key, format!("Bearer {token}").as_bytes());
+    let mut waveform_cache = database.as_os_str().to_os_string();
+    waveform_cache.push(".cache");
     let authority = Arc::new(Authority {
         version: shrimply_project_protocol::ServerVersion {
             protocol: shrimply_project_protocol::SERVER_PROTOCOL,
@@ -114,6 +119,7 @@ pub async fn serve(
         blobs,
         live: Arc::new(LiveHub::default()),
         media_lifecycle: Arc::new(RwLock::new(())),
+        waveform_cache: waveform_cache.into(),
         signing_key,
         password: password_tag,
         session,
@@ -338,6 +344,50 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     async fn get(&self, request: Request<rpc::ProjectId>) -> Reply<rpc::Document> {
         let project = uuid(&request.into_inner().project)?;
         document_reply(self.store(move |store| store.get(project)).await?)
+    }
+
+    type WaveformsStream = Outgoing<waveform::Update>;
+
+    async fn waveforms(&self, request: Request<rpc::WaveformRequest>) -> Reply<Self::WaveformsStream> {
+        let request = request.into_inner();
+        let id = uuid(&request.project)?;
+        let version = self.store(move |store| store.document(id)).await?;
+        let blobs = self.0.blobs.clone();
+        let project = blocking(move || {
+            let mut project = waveform_project(&version.project)?;
+            if request.inputs.is_some_and(|inputs| inputs != waveform::input_signature(&project)) {
+                return Ok(None);
+            }
+            if !waveform::supports_shared_generation(&project) {
+                return Ok(None);
+            }
+            for item in project.audio_tracks.iter_mut()
+                .chain(project.folded_sequences.iter_mut().flat_map(|sequence| &mut sequence.audio_tracks))
+                .flat_map(|track| &mut track.items)
+            {
+                use shrimply_project_document::project::AudioSource;
+                if !matches!(item.source, AudioSource::Media | AudioSource::Tts(_))
+                    || item.file.as_os_str().is_empty()
+                {
+                    continue;
+                }
+                let digest = blob_digest(item.file.path()).ok_or_else(|| {
+                    Failure::BadRequest("invalid shared waveform media reference".into())
+                })?;
+                let path = blobs.blob(id, digest)?;
+                let length = blobs.length(id, digest)?;
+                item.file.bind_reader(length, move || {
+                    Ok(Box::new(std::fs::File::open(&path)?))
+                });
+            }
+            Ok(Some(project))
+        })
+        .await?
+        .ok_or_else(|| Status::failed_precondition("shared waveform inputs are unavailable"))?;
+        Ok(Response::new(Box::pin(waveform::stream(
+            project,
+            self.0.waveform_cache.clone(),
+        ))))
     }
 
     async fn delete(&self, request: Request<rpc::ProjectId>) -> Reply<rpc::Empty> {
@@ -676,6 +726,19 @@ async fn next_upload<T>(stream: &mut Streaming<T>) -> Result<Option<T>, Status> 
 fn uuid(value: &str) -> Result<Uuid, Status> {
     Uuid::parse_str(value)
         .map_err(|_| Status::invalid_argument("invalid project, item, or operation ID"))
+}
+
+fn waveform_project(value: &Value) -> Result<Project, Failure> {
+    let bad_request = |error: String| Failure::BadRequest(error);
+    let project: Project = if let Some(legacy) = value.get(LEGACY_CHECKPOINT_FIELD) {
+        let bytes = STANDARD
+            .decode(legacy.as_str().ok_or_else(|| bad_request("invalid legacy checkpoint".into()))?)
+            .map_err(|error| bad_request(error.to_string()))?;
+        ProjectEncoding::Shrimp.decode(&bytes).map_err(bad_request)?
+    } else {
+        Project::deserialize(value).map_err(|error| bad_request(error.to_string()))?
+    };
+    Ok(project.upgrade_recorded_controls())
 }
 
 fn decode_value<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Status> {

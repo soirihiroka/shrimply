@@ -14,11 +14,16 @@ imbl.workspace = true
 regex.workspace = true
 ebi-core.workspace = true
 ebi-data = { workspace = true, default-features = false }
-shrimply-asset.workspace = true
+web-time.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ebi-voxel.workspace = true
 ebi-render = { workspace = true, optional = true }
+url = "2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+shrimply-asset.workspace = true
+
 
 [[bench]]
 name = "headless"

@@ -136,6 +136,9 @@ impl Runtime<'_, '_> {
         {
             return self.materialize_frame(request, span);
         }
+        if matches!(builtin.execute, prelude::Execution::Font) {
+            return self.font(&args["source"], span);
+        }
         if matches!(builtin.execute, prelude::Execution::Read) {
             let ty = self
                 .loaded

@@ -1,3 +1,5 @@
+#[path = "../../../../media/fonts/tests/support/registered.rs"]
+mod font_file;
 use ebi_lang::{MemorySources, Reload, Session};
 
 #[test]
@@ -5,7 +7,7 @@ fn font_activation_reprepares_unchanged_sources_and_invalidates_state_prefixes()
     let mut sources = MemorySources::default();
     sources.insert(
         "main.ebi",
-        "let typeface=Font()\nlet label=Text(\"Shared fonts\",font=typeface)\nAnimation(children=[label])\nwait(1s)",
+        "let typeface=Font([\"sans-serif\"])\nlet label=Text(\"Shared fonts\",font=typeface)\nAnimation(children=[label])\nwait(1s)",
     );
     let mut session = Session::new("main.ebi");
     assert!(matches!(
@@ -14,8 +16,7 @@ fn font_activation_reprepares_unchanged_sources_and_invalidates_state_prefixes()
     ));
     let first = session.current().unwrap().clone();
     assert!(matches!(session.poll(&sources), Reload::Unchanged));
-    let font = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/assets/DejaVuSansCondensed-subset.ttf");
+    let font = font_file::path();
     ebi_data::font::register_application_font(font).unwrap();
     let Reload::Updated {
         revision, prepared, ..

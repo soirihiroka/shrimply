@@ -1,0 +1,24 @@
+[package]
+name = "ebi-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+ebi-core.workspace = true
+ebi-data.workspace = true
+ebi-runtime.workspace = true
+ebi-render.workspace = true
+ebi-voxel.workspace = true
+ebi-voxel-render.workspace = true
+shrimply-math-core.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys = "0.3"
+web-sys = { workspace = true, features = [
+    "Document", "FontFace", "FontFaceSet", "HtmlCanvasElement", "ReadableStream",
+    "ReadableStreamDefaultReader", "Request", "RequestInit", "RequestRedirect", "Response", "Window",
+] }

@@ -1217,7 +1217,10 @@ impl Animation {
             .map(|tracks| Track::at(tracks, time))
             .transpose()?
             .flatten()
-            .map_or_else(|| element.property(property), |track| track.sample(time))
+            .map_or_else(
+                || element.property(property),
+                |track| track.sample_visual(time),
+            )
     }
     pub(crate) fn sample_in_place(
         &self,
@@ -1261,7 +1264,7 @@ impl Animation {
         if let Some(properties) = self.tracks.get(&out.id) {
             for (property, tracks) in properties {
                 if let Some(track) = Track::at(tracks, time)? {
-                    out.set(*property, track.sample(time)?)?;
+                    out.set(*property, track.sample_visual(time)?)?;
                     if let Some(horizontal) = track.horizontal {
                         out.horizontal.origin = horizontal.origin;
                         out.horizontal.offset = horizontal.offset;
@@ -1832,6 +1835,18 @@ impl Track {
         }
     }
     pub fn sample(&self, time: Fraction) -> Result<Value, String> {
+        self.sample_with(time, math::lerp)
+    }
+
+    fn sample_visual(&self, time: Fraction) -> Result<Value, String> {
+        self.sample_with(time, math::visual_lerp)
+    }
+
+    fn sample_with(
+        &self,
+        time: Fraction,
+        lerp: fn(Fraction, Fraction, Fraction) -> Result<Fraction, String>,
+    ) -> Result<Value, String> {
         let p = self.progress(time)?;
         if let Some(curve) = &self.curve {
             return curve.at(p);
@@ -1855,7 +1870,7 @@ impl Track {
             if matches!(self.easing, Easing::Spring | Easing::SpringBouncy) {
                 math::visual_lerp(from, to, scalar_progress)
             } else {
-                math::lerp(from, to, scalar_progress)
+                lerp(from, to, scalar_progress)
             }
         };
         match (&self.from, &self.to) {
@@ -1889,7 +1904,7 @@ impl Track {
                     let value = if overshooting {
                         math::visual_lerp(from.value, to.value, p)?
                     } else {
-                        math::lerp(from.value, to.value, p)?
+                        lerp(from.value, to.value, p)?
                     };
                     let changed = if fraction {
                         Value::Fraction(value)

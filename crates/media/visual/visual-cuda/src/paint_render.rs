@@ -3,7 +3,6 @@ use std::rc::Rc;
 
 use shrimply_project_document::project::{CanvasSize, VideoItem, VideoItemContent};
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};
-use shrimply_visual_core::generated::GeneratedVisual;
 use uuid::Uuid;
 
 use crate::gpu::CudaVideoCompositor;
@@ -82,18 +81,15 @@ impl VisualData for DeferredPaintFrame {
         drawing_strategy: shrimply_project_document::project::SkiaDrawingStrategy,
         operations: &[crate::layer::VectorOperation],
     ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
-        self.0.take_error();
-        let rendered = compositor.render_generated_visual(
-            self.0.surface_size,
-            self.0.canvas_size,
-            &self.0,
-            &self.0.evaluation,
-            operations,
-            drawing_strategy,
-        );
-        if let Some(error) = self.0.take_error() {
-            return Err(error);
-        }
-        rendered.map(Rc::new)
+        compositor
+            .render_generated_visual(
+                self.0.surface_size,
+                self.0.canvas_size,
+                &self.0,
+                &self.0.evaluation,
+                operations,
+                drawing_strategy,
+            )
+            .map(Rc::new)
     }
 }

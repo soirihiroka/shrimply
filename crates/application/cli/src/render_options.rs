@@ -1,8 +1,7 @@
 use shrimply_editing_api::protocol::RenderProjectRequest;
 use shrimply_export_core::video::settings::VideoEncoder;
 use shrimply_export_core::video::{
-    ExportAudioEncoder, ExportContainer, ExportVideoCodec, extension_for_container,
-    video_frame_rate, video_time_base,
+    ExportAudioEncoder, ExportContainer, extension_for_container, video_frame_rate, video_time_base,
 };
 use shrimply_math_core::{Fraction, fraction_new};
 use std::path::PathBuf;
@@ -19,6 +18,8 @@ pub struct Options {
     pub fps: Option<Fraction>,
     pub video_bitrate: u32,
     pub audio_encoder: ExportAudioEncoder,
+    pub include_audio: bool,
+    pub include_subtitles: bool,
     pub audio_bitrate: u32,
     pub audio_sample_rate: u32,
     pub overwrite: bool,
@@ -59,26 +60,25 @@ pub fn from_request(
             inferred
         }
         None => {
-            let container = explicit_container
-                .ok_or("use an .mp4, .mkv, or .gif output extension, or specify container")?;
+            let container = explicit_container.ok_or(
+                "use an .mp4, .mkv, .webm, or .gif output extension, or specify container",
+            )?;
             output.set_extension(extension_for_container(container));
             container
         }
     };
     let format = request.codec.unwrap_or_else(|| {
-        if container == ExportContainer::Gif {
-            "gif"
-        } else {
-            "h264"
+        match container {
+            ExportContainer::Mp4 | ExportContainer::Mkv => "h265",
+            ExportContainer::Webm => "vp9",
+            ExportContainer::Gif => "gif",
         }
         .into()
     });
     let codec =
-        VideoEncoder::request_codec(&format).ok_or("Unknown video format for this platform")?;
-    if (codec == ExportVideoCodec::Gif) != (container == ExportContainer::Gif) {
-        return Err(
-            "GIF encoding requires the GIF container; video encoding requires MP4 or MKV".into(),
-        );
+        VideoEncoder::request_codec(&format).ok_or("Unknown video codec for this platform")?;
+    if !container.accepts(codec) {
+        return Err("The video codec is incompatible with this container".into());
     }
     let fps = request
         .fps
@@ -109,6 +109,7 @@ pub fn from_request(
         }
     }
     let audio_encoder = match request.audio_encoder.as_deref() {
+        None if container == ExportContainer::Webm => ExportAudioEncoder::Opus,
         None => ExportAudioEncoder::default(),
         Some("aac") => ExportAudioEncoder::Aac,
         Some("shrimply-aac") => ExportAudioEncoder::ShrimplyAac,
@@ -125,6 +126,9 @@ pub fn from_request(
         fps,
         video_bitrate,
         audio_encoder,
+        include_audio: container != ExportContainer::Gif && request.include_audio.unwrap_or(true),
+        include_subtitles: container != ExportContainer::Gif
+            && request.include_subtitles.unwrap_or(false),
         audio_bitrate,
         audio_sample_rate,
         overwrite: request.overwrite,
@@ -136,7 +140,8 @@ fn parse_container(value: &str) -> Result<ExportContainer, String> {
     match value {
         "mp4" => Ok(ExportContainer::Mp4),
         "mkv" => Ok(ExportContainer::Mkv),
+        "webm" => Ok(ExportContainer::Webm),
         "gif" => Ok(ExportContainer::Gif),
-        _ => Err("container/output extension must be mp4, mkv, or gif".into()),
+        _ => Err("container/output extension must be mp4, mkv, webm, or gif".into()),
     }
 }

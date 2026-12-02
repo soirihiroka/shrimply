@@ -171,13 +171,9 @@ ApplicationWindow {
                         enabled: !exportWindow.busy
 
                         Action {
-                            text: backend.translate("Export video")
+                            text: backend.translate("Export media")
                             shortcut: "Ctrl+E"
-                            onTriggered: exportWindow.openVideo()
-                        }
-                        Action {
-                            text: backend.translate("Export captions (YTT)")
-                            onTriggered: exportWindow.openCaptions()
+                            onTriggered: exportWindow.openExport()
                         }
                         Action {
                             text: backend.translate("Export JSON")

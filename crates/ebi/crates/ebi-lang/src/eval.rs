@@ -1,6 +1,8 @@
 mod code_queries;
 mod dataframe;
 mod demand;
+#[cfg(any(feature = "native-text", target_arch = "wasm32"))]
+mod fonts;
 mod functions;
 mod list_functions;
 mod lists;
@@ -31,8 +33,8 @@ use ebi_core::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
-    time::Instant,
 };
+use web_time::Instant;
 
 // Arithmetic is centralized in ebi-core::math; the evaluator only dispatches operators.
 type Values = imbl::OrdMap<String, Value>;

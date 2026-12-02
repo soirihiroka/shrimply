@@ -81,7 +81,7 @@ internal fun ProjectApp(
     var busy by remember { mutableStateOf(false) }
     val operations = remember { Mutex() }
     var progress by remember { mutableStateOf("") }
-    var exportSettings by rememberSaveable { mutableStateOf<String?>(null) }
+    var exportSettings by rememberSaveable { mutableStateOf(false) }
     var pendingExport by rememberSaveable { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var serverNotice by remember(workspaceKey) { mutableStateOf<String?>(null) }
@@ -225,7 +225,7 @@ internal fun ProjectApp(
         pendingExport = null
         if (uri != null && pending != null) action {
             timeline.request(JSONObject(pending).put("destination", uri.toString()))
-            exportSettings = null
+            exportSettings = false
         }
     }
 
@@ -384,8 +384,7 @@ internal fun ProjectApp(
                     }
                 } },
                 export = { exportFolder.launch(null) },
-                exportVideo = { exportSettings = "video" },
-                exportCaptions = { exportSettings = "captions" },
+                exportMedia = { exportSettings = true },
                 viewChange = { changes, finished -> action(blocking = false) {
                     try {
                         val saved = timeline.request("editor_layout", "changes" to changes)
@@ -499,14 +498,10 @@ internal fun ProjectApp(
             text = { Text(message) },
             confirmButton = { TextButton(onClick = dismiss) { Text(tr("Close")) } })
     }
-    if (project != null) exportSettings?.let { kind ->
+    if (project != null && exportSettings) {
         val projectPath = project.getString("path")
-        val submit: (Array<out Pair<String, Any>>) -> Unit = { values -> pickExport(kind, projectPath, values) }
-        val enabled = !busy && pendingExport == null
-        when (kind) {
-            "video" -> VideoExportSettings(timeline, projectPath, enabled, { exportSettings = null }, submit)
-            "captions" -> CaptionExportSettings(timeline, projectPath, enabled, { exportSettings = null }, submit)
-            else -> error("Unknown export settings: $kind")
+        MediaExportSettings(timeline, projectPath, !busy && pendingExport == null, { exportSettings = false }) { kind, values ->
+            pickExport(kind, projectPath, values)
         }
     }
     event.optJSONObject("export")?.let { export ->
@@ -666,7 +661,7 @@ private fun ActionIcon(icon: String, description: String, enabled: Boolean = tru
 @Composable
 private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSONObject, playback: JSONObject, status: JSONObject, enabled: Boolean,
     onError: (String) -> Unit, syncError: String?, selectFile: (JSONObject) -> Unit, command: (String, Array<out Pair<String, Any>>) -> Unit,
-    activateProjectMenu: (String) -> Unit, export: () -> Unit, exportVideo: () -> Unit, exportCaptions: () -> Unit, viewChange: (JSONObject, () -> Unit) -> Unit,
+    activateProjectMenu: (String) -> Unit, export: () -> Unit, exportMedia: () -> Unit, viewChange: (JSONObject, () -> Unit) -> Unit,
     pendingOperation: String? = null, windowCaption: WindowCaption = WindowCaption(),
     onFullscreenChanged: (Boolean) -> Unit = {}) {
     var fullscreen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
@@ -741,8 +736,7 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                 } },
                 right = { modifier, targetSize -> Row(modifier) {
                     AdaptiveMenuButton(enabled, Modifier.size(targetSize), icon = { Icon(iconVector("share-symbolic"), tr("Export"), Modifier.size(16.dp)) }) { dismiss ->
-                        DropdownMenuItem(text = { Text(tr("Export Video")) }, onClick = { dismiss(); exportVideo() })
-                        DropdownMenuItem(text = { Text(tr("Export Captions")) }, onClick = { dismiss(); exportCaptions() })
+                        DropdownMenuItem(text = { Text(tr("Export media")) }, onClick = { dismiss(); exportMedia() })
                         DropdownMenuItem(text = { Text(tr("Export Project")) }, onClick = { dismiss(); export() })
                     }
                     status.optJSONObject("project_menu")?.let { menu ->

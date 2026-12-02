@@ -27,6 +27,7 @@ shrimply-local-ipc.workspace = true
 shrimply-rpc.workspace = true
 tonic.workspace = true
 tokio = { workspace = true, features = ["time"] }
+tokio-util = { workspace = true, features = ["rt"] }
 shrimply-path-core.workspace = true
 sha2.workspace = true
 regex.workspace = true

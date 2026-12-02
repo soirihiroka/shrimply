@@ -16,7 +16,6 @@ pub const ITEM_RESIZE_HANDLE_WIDTH: f64 = 6.0;
 pub const MIN_SECONDS_PER_PIXEL: f64 = 1.0 / 100_000.0;
 pub const MAX_SECONDS_PER_PIXEL: f64 = 60.0;
 pub const MAX_FRAME_PIXEL_WIDTH: f64 = 32.0;
-pub const WAVEFORM_CHUNKS_PER_FRAME: u32 = 8;
 pub const CLICK_DRAG_TOLERANCE: f64 = 2.0;
 pub const SCROLL_PIXELS_PER_STEP: f64 = 120.0;
 pub const WAVEFORM_POLL_INTERVAL: Duration = Duration::from_millis(33);

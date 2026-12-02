@@ -1,7 +1,8 @@
 //! Observed preparation work. Counts describe the current phase, never an estimated overall percentage.
 use crate::Sources;
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, sync::Arc, time::Instant};
+use std::{cell::RefCell, sync::Arc};
+use web_time::Instant;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

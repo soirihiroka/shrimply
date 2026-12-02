@@ -1,3 +1,5 @@
+#[path = "../../../../media/fonts/tests/support/fixture.rs"]
+mod font_fixture;
 use ebi_core::{Fraction, Viewport};
 use ebi_lang::{Engine, MemorySources};
 use ebi_render::{Options, Renderer};
@@ -8,13 +10,13 @@ fn scene() -> (Renderer, ebi_render::Scene, Options) {
         "main.ebi",
         r#"mut count=0
 mut size=14pt
-mut typeface=Font("sans-serif")
+mut typeface=Font(["sans-serif"])
 let title=<Label font={typeface} font_size={size}>Count = {count:.0f}</Label>
 Animation(children=[title])
 <Animation absolute flow="sequence">{animate(count,to=10,duration=1s,ease="linear")}</Animation>
 <Animation absolute flow="sequence">{animate(size,to=30pt,duration=1s,ease="linear")}</Animation>
 wait(500ms)
-animate(typeface,to=Font("serif"),duration=0s)
+animate(typeface,to=Font(["serif"]),duration=0s)
 wait(500ms)
 "#,
     );
@@ -55,11 +57,8 @@ fn reactive_label_frames_shape_only_when_needed_and_survive_reverse_scrubbing() 
 #[test]
 fn invalid_signal_content_fails_only_its_frame_and_preserves_previous_cached_text() {
     let mut files = MemorySources::default();
-    files.insert(
-        "font.ttf",
-        include_bytes!("../../../examples/assets/DejaVuSansCondensed-subset.ttf"),
-    );
-    files.insert("main.ebi", "mut words=\"safe\"\nlet title=Label(words,font=read<Font>(\"font.ttf\"))\nAnimation(children=[title])\nwait(1s)\nanimate(words,to=\"Ω\",duration=0s)\nwait(1s)\n");
+    files.insert("font.ttf", font_fixture::bytes());
+    files.insert("main.ebi", "mut words=\"safe\"\nlet title=Label(words,font=Font(\"font.ttf\"))\nAnimation(children=[title])\nwait(1s)\nanimate(words,to=\"Ω\",duration=0s)\nwait(1s)\n");
     let prepared = Engine::default()
         .prepare("main.ebi", &files, &Default::default())
         .unwrap();

@@ -1,4 +1,4 @@
-//! Optional native 2D baking; the host supplies the existing renderer, not a second painter.
+//! Optional WebGPU 2D baking; the host supplies the existing renderer, not a second painter.
 use super::*;
 use crate::{Element, Font, Geometry};
 use std::sync::{Mutex, OnceLock, Weak};
@@ -11,7 +11,7 @@ const RGBA_BYTES_PER_PIXEL: usize = 4;
 const MAX_PROOF_BYTES: usize = 1024 * 1024;
 const MAX_PROOF_ENTRIES: usize = 1024;
 
-pub type Rasterizer = fn(&Element, [u32; 2], usize) -> Result<Vec<u8>, String>;
+pub type Rasterizer = fn(&Arc<Element>, [u32; 2], usize, &str) -> Result<Vec<u8>, String>;
 pub struct Backend {
     pub rasterize: Rasterizer,
     pub font_epoch: fn() -> Option<String>,
@@ -22,7 +22,9 @@ pub fn install(backend: Backend) {
     BACKEND.get_or_init(|| backend);
 }
 fn backend() -> Result<&'static Backend, String> {
-    BACKEND.get().ok_or_else(||"Texture.draw requires the native 2D rendering feature; use a standard Ebi CLI/editor build, or install a texture drawing backend in the host".into())
+    BACKEND
+        .get()
+        .ok_or_else(|| "Texture.draw requires the host WebGPU renderer. Enable Ebi's media feature or install a texture drawing backend".into())
 }
 fn content(args: &Arguments) -> Result<&Arc<Element>, String> {
     match required(args, "content")? {
@@ -128,7 +130,7 @@ pub(super) fn cost(args: &Arguments) -> Result<Cost, String> {
         .and_then(|work| work.checked_add(summary.nodes.saturating_mul(BOX_PATH_POINTS)))
         .and_then(|work| work.checked_add(summary.media_work))
         .ok_or("Texture.draw work overflow")?,
-        // Native surface, RGBA readback, compositing output and Arc publication.
+        // Render surface, RGBA readback, compositing output and Arc publication.
         bytes: checked_product(bytes, 4usize.saturating_add(summary.layers))?
             .checked_add(summary.bytes)
             .ok_or("Texture.draw working bytes overflow")?,
@@ -137,10 +139,13 @@ pub(super) fn cost(args: &Arguments) -> Result<Cost, String> {
 }
 pub(super) fn execute(args: &Arguments, limits: Cost) -> Result<Value, String> {
     let source = texture(args, "texture")?;
+    let element = content(args)?;
+    let proof = proof(element)?;
     let pixels = (backend()?.rasterize)(
-        content(args)?,
+        element,
         [source.width(), source.height()],
         limits.work,
+        &proof.key,
     )?;
     let painted = ebi_voxel::Texture::new(source.width(), source.height(), pixels.into())?;
     let composite = image::composite(

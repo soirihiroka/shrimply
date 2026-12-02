@@ -2,16 +2,13 @@ use core::pin::Pin;
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QList, QMap, QMapPair_QString_QVariant, QString, QUrl, QVariant};
 use serde_json::Value;
-use shrimply_caption_export_core::{
-    CaptionFormat, ExportMode, ExportSettings, prepare_export, write_export,
-};
 use shrimply_cross_ui_core::editor::EditorSession;
 use shrimply_editor_state::preferences::{self, SharedPreferences};
 use shrimply_export_core::{
     job::{Job, Outcome, Update},
     video::settings,
 };
-use shrimply_export_core::{json, output, project, time_format};
+use shrimply_export_core::{json, media::Request, output, project, time_format};
 use shrimply_export_cuda as video;
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -47,8 +44,11 @@ fn context() -> Context {
 }
 
 enum Completion {
-    Video { path: PathBuf, elapsed: Duration },
-    Captions(Vec<PathBuf>),
+    Media {
+        paths: Vec<PathBuf>,
+        elapsed: Duration,
+        kind: &'static str,
+    },
     Json(PathBuf),
 }
 
@@ -69,21 +69,18 @@ pub mod qobject {
         #[qproperty(bool, busy)]
         #[qproperty(QString, status)]
         #[qproperty(QVariant, progress_rows, cxx_name = "progressRows")]
-        #[qproperty(QString, video_form, cxx_name = "videoForm")]
+        #[qproperty(QString, export_form, cxx_name = "exportForm")]
         type ExportBackend = super::ExportBackendRust;
 
         #[qinvokable]
-        #[cxx_name = "resetVideo"]
-        fn reset_video(self: Pin<&mut ExportBackend>);
+        #[cxx_name = "resetExport"]
+        fn reset_export(self: Pin<&mut ExportBackend>);
         #[qinvokable]
-        #[cxx_name = "setVideoField"]
-        fn set_video_field(self: Pin<&mut ExportBackend>, id: &QString, value: &QString);
+        #[cxx_name = "setExportField"]
+        fn set_export_field(self: Pin<&mut ExportBackend>, id: &QString, value: &QString);
         #[qinvokable]
-        #[cxx_name = "startVideo"]
-        fn start_video(self: Pin<&mut ExportBackend>) -> bool;
-        #[qinvokable]
-        #[cxx_name = "startCaptions"]
-        fn start_captions(self: Pin<&mut ExportBackend>, separate: bool) -> bool;
+        #[cxx_name = "startExport"]
+        fn start_export(self: Pin<&mut ExportBackend>) -> bool;
         #[qinvokable]
         #[cxx_name = "startJson"]
         fn start_json(self: Pin<&mut ExportBackend>) -> bool;
@@ -115,8 +112,8 @@ pub struct ExportBackendRust {
     busy: bool,
     status: QString,
     progress_rows: QVariant,
-    video_form: QString,
-    video_values: Value,
+    export_form: QString,
+    export_values: Value,
     job: Option<Job<Completion>>,
     last_output: Option<PathBuf>,
 }
@@ -127,8 +124,8 @@ impl Default for ExportBackendRust {
             busy: false,
             status: shrimply_i18n_qt::text("Preparing"),
             progress_rows: QVariant::default(),
-            video_form: QString::default(),
-            video_values: Value::Null,
+            export_form: QString::default(),
+            export_values: Value::Null,
             job: None,
             last_output: None,
         }
@@ -140,47 +137,43 @@ impl cxx_qt::Initialize for qobject::ExportBackend {
 }
 
 impl qobject::ExportBackend {
-    pub fn reset_video(mut self: Pin<&mut Self>) {
+    pub fn reset_export(mut self: Pin<&mut Self>) {
         assert!(!self.busy, "cannot reset settings during an export");
-        self.as_mut().refresh_video_form(None);
+        self.as_mut().refresh_export_form(None);
     }
 
-    pub fn set_video_field(mut self: Pin<&mut Self>, id: &QString, value: &QString) {
+    pub fn set_export_field(mut self: Pin<&mut Self>, id: &QString, value: &QString) {
         let id = id.to_string();
-        let mut values = self.as_ref().rust().video_values.clone();
+        let mut values = self.as_ref().rust().export_values.clone();
         if let Some(field) = values.get_mut(id.as_str())
             && let Ok(value) = serde_json::from_str(&value.to_string())
         {
             *field = value;
-            self.as_mut().refresh_video_form(Some(&values));
+            self.as_mut().refresh_export_form(Some(&values));
         }
     }
 
-    fn refresh_video_form(mut self: Pin<&mut Self>, values: Option<&Value>) {
+    fn refresh_export_form(mut self: Pin<&mut Self>, values: Option<&Value>) {
         let context = context();
         let schema =
             settings::schema_for(&context.project.borrow(), video::settings_backend(), values);
-        self.as_mut().rust_mut().get_mut().video_values = schema["values"].clone();
-        self.set_video_form(QString::from(schema.to_string()));
+        self.as_mut().rust_mut().get_mut().export_values = schema["values"].clone();
+        self.set_export_form(QString::from(schema.to_string()));
     }
 
-    pub fn start_video(mut self: Pin<&mut Self>) -> bool {
+    pub fn start_export(mut self: Pin<&mut Self>) -> bool {
         if self.busy {
             return false;
         }
         let context = context();
         let project = context.project.borrow().clone();
         let preferences = preferences::snapshot(&context.preferences);
-        let mut settings = match video::parse_settings(
+        let request = match Request::parse(
             &project,
-            PathBuf::new(),
-            &self.as_ref().rust().video_values,
-            video::RenderResourceConfig {
-                maximum_temporal_decoders: preferences.temporal_decoder_pool_size as usize,
-                gpu_host_memory_gib: preferences.gpu_host_memory_gib,
-            },
+            &self.as_ref().rust().export_values,
+            video::settings_backend(),
         ) {
-            Ok(settings) => settings,
+            Ok(request) => request,
             Err(error) => {
                 self.as_mut().failed(
                     shrimply_i18n_qt::text("Export failed"),
@@ -189,66 +182,49 @@ impl qobject::ExportBackend {
                 return false;
             }
         };
-        let extension = video::extension_for_container(settings.container);
+        let extension = request.extension();
+        let title = request.title();
+        let filter = format!("{} (*.{extension})", extension.to_ascii_uppercase());
         let Some(path) = choose_path(
             &output::default_filename(&project, extension),
-            "Export Video",
-            video_filter(extension),
+            title,
+            &filter,
             extension,
         ) else {
             return false;
         };
-        settings.path = output::ensure_extension(path, extension);
+        let resources = video::RenderResourceConfig {
+            maximum_temporal_decoders: preferences.temporal_decoder_pool_size as usize,
+            gpu_host_memory_gib: preferences.gpu_host_memory_gib,
+        };
         self.as_mut().begin_job(
             Job::spawn(
                 move |cancelled, progress| {
                     let started = Instant::now();
-                    let path = settings.path.clone();
-                    video::export_project(project, settings, cancelled, progress).map(|()| {
-                        Completion::Video {
-                            path,
-                            elapsed: started.elapsed(),
-                        }
+                    let kind = request.kind();
+                    let paths = request.write(
+                        project,
+                        path,
+                        cancelled,
+                        progress,
+                        |project, configuration, cancelled, progress| {
+                            video::export_project(
+                                project,
+                                video::configure(configuration, resources),
+                                cancelled,
+                                progress,
+                            )
+                        },
+                    )?;
+                    Ok(Completion::Media {
+                        paths,
+                        elapsed: started.elapsed(),
+                        kind,
                     })
                 },
                 || {},
             ),
-            "Preparing",
-        )
-    }
-
-    pub fn start_captions(mut self: Pin<&mut Self>, separate: bool) -> bool {
-        if self.busy {
-            return false;
-        }
-        let project = context().project.borrow().clone();
-        let format = CaptionFormat::Ytt;
-        let extension = format.extension();
-        let Some(path) = choose_path(
-            &output::default_filename(&project, extension),
-            "Export YouTube Captions",
-            "YouTube captions (*.ytt)",
-            extension,
-        ) else {
-            return false;
-        };
-        let settings = ExportSettings {
-            format,
-            mode: if separate {
-                ExportMode::Separate
-            } else {
-                ExportMode::Merge
-            },
-        };
-        self.as_mut().begin_job(
-            Job::spawn(
-                move |_, _| {
-                    let outputs = prepare_export(&project, &path, settings)?;
-                    write_export(outputs).map(Completion::Captions)
-                },
-                || {},
-            ),
-            "Exporting Captions",
+            title,
         )
     }
 
@@ -366,28 +342,21 @@ impl qobject::ExportBackend {
         self.as_mut().rust_mut().get_mut().job = None;
         self.as_mut().set_busy(false);
         match result {
-            Outcome::Complete(Completion::Video { path, elapsed }) => {
-                self.as_mut().rust_mut().get_mut().last_output = Some(path);
-                self.as_mut().succeeded(shrimply_i18n_qt::text_args(
-                    "Video exported in %{duration}",
-                    &[("duration", time_format::human_duration(elapsed))],
-                ));
-            }
-            Outcome::Complete(Completion::Captions(paths)) => {
-                let path = paths
-                    .first()
-                    .expect("caption export produced no paths")
-                    .clone();
-                let title = if paths.len() == 1 {
-                    shrimply_i18n_qt::text("Captions exported")
-                } else {
-                    shrimply_i18n_qt::text_args(
-                        "%{count} caption files exported",
-                        &[("count", paths.len().to_string())],
-                    )
+            Outcome::Complete(Completion::Media {
+                paths,
+                elapsed,
+                kind,
+            }) => {
+                self.as_mut().rust_mut().get_mut().last_output = paths.into_iter().next();
+                let message = match kind {
+                    "video" => shrimply_i18n_qt::text_args(
+                        "Video exported in %{duration}",
+                        &[("duration", time_format::human_duration(elapsed))],
+                    ),
+                    "audio" => shrimply_i18n_qt::text("Audio exported"),
+                    _ => shrimply_i18n_qt::text("Subtitles exported"),
                 };
-                self.as_mut().rust_mut().get_mut().last_output = Some(path);
-                self.as_mut().succeeded(title);
+                self.as_mut().succeeded(message);
             }
             Outcome::Complete(Completion::Json(path)) => {
                 self.as_mut().rust_mut().get_mut().last_output = Some(path);
@@ -412,13 +381,4 @@ fn choose_path(name: &str, title: &str, filter: &str, suffix: &str) -> Option<Pa
     );
     (url.is_local_file() && !url.is_empty())
         .then(|| PathBuf::from(url.to_local_file_or_default().to_string()))
-}
-
-fn video_filter(extension: &str) -> &'static str {
-    match extension {
-        "mp4" => "MP4 video (*.mp4)",
-        "mkv" => "Matroska video (*.mkv)",
-        "gif" => "GIF image (*.gif)",
-        _ => unreachable!("unsupported video extension"),
-    }
 }

@@ -56,7 +56,7 @@ pub(crate) fn configuration(
     args: &imbl::OrdMap<String, Value>,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
-    #[cfg(feature = "media")]
+    #[cfg(all(feature = "media", not(target_arch = "wasm32")))]
     if name == "Texture.draw" {
         ebi_render::install_texture_drawing();
     }
@@ -497,22 +497,14 @@ pub(crate) fn make_element(
         "Text" | "Label" => {
             let Value::Font(font) = required("font")? else {
                 return Err(
-                    "Text requires Font(\"Family\", \"sans-serif\") or read<Font>(...)".into(),
+                    "Text requires Font(\"file.ttf\") or Font([\"Family\", \"sans-serif\"])".into(),
                 );
             };
             let Value::String(text) = required("text")? else {
                 return Err("expected a string".into());
             };
             let size = positive(args, "font_size", Fraction::from(24))?;
-            let shaped = ebi_data::font::cached_shape(font, text, size, false, false)?;
-            Geometry::Text {
-                text: text.clone(),
-                font: font.clone(),
-                size,
-                outline: shaped.outline.clone(),
-                bounds: ebi_data::font::bounds(&shaped),
-                pending: false,
-            }
+            ebi_data::font::geometry(font, text.clone(), size, false, false)?.0
         }
         _ => return Err(format!("native '{name}' has no implementation")),
     };

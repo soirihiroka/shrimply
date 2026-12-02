@@ -366,6 +366,7 @@ deep_filter = { path = "vendor/deepfilternet/libDF" }
 earshot = "1"
 easyfft = "0.4"
 ffmpeg-next = "9.1"
+rusty_vp9 = "0.3"
 flate2 = "1"
 fraction = "0.17"
 fundsp = { version = "0.23", default-features = false }

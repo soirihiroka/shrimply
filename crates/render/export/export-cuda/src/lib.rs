@@ -64,11 +64,20 @@ pub fn parse_settings(
 ) -> Result<ExportSettings, String> {
     let configuration =
         core::settings::parse_configuration(project, path, values, settings_backend())?;
+    let mut settings = configure(configuration, resources);
+    settings.overwrite = true;
+    Ok(settings)
+}
+
+pub fn configure(
+    configuration: core::settings::Configuration,
+    resources: RenderResourceConfig,
+) -> ExportSettings {
     let common = configuration.common;
     let encoder = configuration.encoder;
-    Ok(ExportSettings {
+    ExportSettings {
         path: common.path,
-        overwrite: true,
+        overwrite: common.overwrite,
         video_encoder: common.video_encoder,
         container: common.container,
         fps: common.fps,
@@ -87,12 +96,14 @@ pub fn parse_settings(
         adaptive_quantization: encoder.adaptive_quantization,
         b_frames: common.b_frames,
         b_frame_as_reference: encoder.b_frame_as_reference,
+        include_audio: common.include_audio,
+        include_subtitles: common.include_subtitles,
         audio_encoder: common.audio_encoder,
         audio_sample_rate: common.audio_sample_rate,
         audio_bitrate_kbps: common.audio_bitrate_kbps,
         maximum_temporal_decoders: resources.maximum_temporal_decoders,
         gpu_host_memory_gib: resources.gpu_host_memory_gib,
-    })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -117,6 +128,8 @@ pub struct ExportSettings {
     pub adaptive_quantization: bool,
     pub b_frames: u32,
     pub b_frame_as_reference: bool,
+    pub include_audio: bool,
+    pub include_subtitles: bool,
     pub audio_encoder: ExportAudioEncoder,
     pub audio_sample_rate: u32,
     pub audio_bitrate_kbps: u32,
@@ -147,6 +160,8 @@ where
         target_quality: settings.target_quality,
         keyframe_interval_seconds: settings.keyframe_interval_seconds,
         b_frames: settings.b_frames,
+        include_audio: settings.include_audio,
+        include_subtitles: settings.include_subtitles,
         audio_encoder: settings.audio_encoder,
         audio_sample_rate: settings.audio_sample_rate,
         audio_bitrate_kbps: settings.audio_bitrate_kbps,

@@ -1,18 +1,17 @@
 use shrimply_components_gtk::tr;
-use shrimply_components_gtk::ui::I18nMenuExt;
 pub use shrimply_export_core::audio;
 use shrimply_export_core::job::{Job, Outcome, Update};
-use shrimply_export_core::output;
+use shrimply_export_core::{media::Request, output};
 pub use shrimply_export_cuda as video;
 
 pub use shrimply_components_gtk::desktop_open;
 pub use shrimply_export_core::{caption, project, time_format};
 
-mod captions;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use shrimply_editor_state::preferences;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -20,56 +19,32 @@ pub fn build_export_button(
     window: &adw::ApplicationWindow,
     project: Rc<RefCell<project::Project>>,
     preferences: preferences::SharedPreferences,
-) -> gtk::MenuButton {
-    let menu = gio::Menu::new();
-    menu.append_i18n("Export video", "export.video");
-    menu.append_i18n("Export Captions…", "export.captions");
-
-    let actions = gio::SimpleActionGroup::new();
-    add_menu_action(&actions, "video", {
-        let window = window.clone();
-        let project = project.clone();
-        let preferences = preferences.clone();
-        move || open_export_page(&window, project.clone(), preferences.clone())
-    });
-    add_menu_action(&actions, "captions", {
-        let window = window.clone();
-        let project = project.clone();
-        move || captions::open_dialog(&window, project.clone())
-    });
-
-    let popover = gtk::PopoverMenu::from_model(Some(&menu));
-    popover.insert_action_group("export", Some(&actions));
-
-    let button = gtk::MenuButton::builder()
+) -> gtk::Button {
+    let button = gtk::Button::builder()
         .icon_name("share-symbolic")
         .tooltip_text(tr!("Export").as_ref())
         .has_frame(false)
-        .popover(&popover)
         .build();
-    shrimply_components_gtk::ui::adaptive_menu(&button, "export", &actions);
-    button.add_css_class("flat");
+    let window = window.clone();
+    button.connect_clicked(move |_| {
+        open_export_page(&window, project.clone(), preferences.clone(), None)
+    });
     button
 }
 
-fn add_menu_action<F>(group: &gio::SimpleActionGroup, name: &str, activate: F)
-where
-    F: Fn() + 'static,
-{
-    let action = gio::SimpleAction::new(name, None);
-    action.connect_activate(move |_, _| activate());
-    group.add_action(&action);
-}
-
-fn open_export_page(
+pub fn open_export_page(
     parent: &adw::ApplicationWindow,
     project: Rc<RefCell<project::Project>>,
     preferences: preferences::SharedPreferences,
+    selected_audio: Option<project::Project>,
 ) {
     use shrimply_export_core::video::settings;
     let backend = video::settings_backend();
     let snapshot = project.borrow().clone();
-    let schema = settings::schema_for(&snapshot, backend, None);
+    let initial = selected_audio
+        .as_ref()
+        .map(|_| serde_json::json!({"kind":"audio"}));
+    let schema = settings::schema_for(&snapshot, backend, initial.as_ref());
     let values = Rc::new(RefCell::new(schema["values"].clone()));
     let rows = Rc::new(RefCell::new(
         Vec::<(String, glib::WeakRef<gtk::Widget>)>::new(),
@@ -78,12 +53,20 @@ fn open_export_page(
         String,
         glib::WeakRef<adw::PreferencesGroup>,
     )>::new()));
+    let choices = Rc::new(RefCell::new(
+        BTreeMap::<String, Vec<serde_json::Value>>::new(),
+    ));
+    let refreshing = Rc::new(Cell::new(false));
     let refresh: Rc<dyn Fn()> = Rc::new({
         let values = values.clone();
         let rows = rows.clone();
         let groups = groups.clone();
+        let choices = choices.clone();
+        let refreshing = refreshing.clone();
         move || {
             let schema = settings::schema_for(&snapshot, backend, Some(&values.borrow()));
+            *values.borrow_mut() = schema["values"].clone();
+            refreshing.set(true);
             for field in schema["fields"].as_array().expect("export fields") {
                 if let Some(row) = rows
                     .borrow()
@@ -93,6 +76,27 @@ fn open_export_page(
                 {
                     row.set_visible(field["visible"].as_bool().expect("field visibility"));
                     row.set_sensitive(field["enabled"].as_bool().expect("field sensitivity"));
+                    if let Some(combo) = row.downcast_ref::<adw::ComboRow>() {
+                        let next = field["choices"].as_array().expect("combo choices");
+                        let id = field["id"].as_str().expect("field id");
+                        let changed = choices.borrow().get(id) != Some(next);
+                        if changed {
+                            let labels: Vec<_> = next
+                                .iter()
+                                .map(|choice| choice["label"].as_str().expect("choice label"))
+                                .collect();
+                            choices.borrow_mut().insert(id.to_owned(), next.clone());
+                            combo.set_model(Some(&gtk::StringList::new(&labels)));
+                        }
+                        let value = field["value"]
+                            .as_str()
+                            .map_or_else(|| field["value"].to_string(), str::to_owned);
+                        combo.set_selected(
+                            next.iter()
+                                .position(|choice| choice["value"] == value)
+                                .map_or(gtk::INVALID_LIST_POSITION, |index| index as u32),
+                        );
+                    }
                 }
             }
             for group in schema["groups"].as_array().expect("export groups") {
@@ -105,6 +109,7 @@ fn open_export_page(
                     row.set_visible(group["visible"].as_bool().expect("group visibility"));
                 }
             }
+            refreshing.set(false);
         }
     });
     let page = adw::PreferencesPage::builder()
@@ -129,41 +134,38 @@ fn open_export_page(
             let values = values.clone();
             let refresh = refresh.clone();
             let id = id.clone();
+            let refreshing = refreshing.clone();
             move |value| {
+                if refreshing.get() {
+                    return;
+                }
                 values.borrow_mut()[&id] = value;
                 refresh();
             }
         });
         let row: gtk::Widget = match field["widget"].as_str().expect("export widget") {
             "choice" => {
-                let choices = field["choices"].as_array().expect("export choices").clone();
-                let labels: Vec<_> = choices
-                    .iter()
-                    .map(|choice| choice["label"].as_str().expect("choice label"))
-                    .collect();
                 let row = adw::ComboRow::builder()
                     .title(label)
                     .subtitle(subtitle)
-                    .model(&gtk::StringList::new(&labels))
                     .build();
-                let selected = field["value"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| field["value"].to_string());
-                row.set_selected(
-                    choices
-                        .iter()
-                        .position(|choice| choice["value"] == selected)
-                        .expect("default export choice") as u32,
-                );
                 shrimply_components_gtk::ui::adaptive_choice(&row);
-                row.connect_selected_notify(move |row| {
-                    update(
-                        choices
-                            .get(row.selected() as usize)
-                            .expect("selected export choice")["value"]
-                            .clone(),
-                    );
+                row.connect_selected_notify({
+                    let id = id.clone();
+                    let choices = choices.clone();
+                    let refreshing = refreshing.clone();
+                    move |row| {
+                        if !refreshing.get() {
+                            let selected = choices
+                                .borrow()
+                                .get(&id)
+                                .and_then(|items| items.get(row.selected() as usize))
+                                .map(|choice| choice["value"].clone());
+                            if let Some(value) = selected {
+                                update(value);
+                            }
+                        }
+                    }
                 });
                 row.upcast()
             }
@@ -217,27 +219,28 @@ fn open_export_page(
         move |_| {
             let project_snapshot = project.borrow().clone();
             let preferences = preferences::snapshot(&preferences);
-            let settings = match video::parse_settings(
-                &project_snapshot,
-                std::path::PathBuf::new(),
-                &values.borrow(),
-                video::RenderResourceConfig {
-                    maximum_temporal_decoders: preferences.temporal_decoder_pool_size as usize,
-                    gpu_host_memory_gib: preferences.gpu_host_memory_gib,
-                },
-            ) {
-                Ok(settings) => settings,
+            let request = match Request::parse(&project_snapshot, &values.borrow(), backend) {
+                Ok(request) => request,
                 Err(error) => {
-                    show_export_error(&parent, "Could not export video", &error);
+                    show_export_error(&parent, "Could not export", &error);
                     return;
                 }
             };
-            let label = "Export Video";
+            let resources = video::RenderResourceConfig {
+                maximum_temporal_decoders: preferences.temporal_decoder_pool_size as usize,
+                gpu_host_memory_gib: preferences.gpu_host_memory_gib,
+            };
+            let selected = if matches!(&request, Request::Audio(_)) {
+                selected_audio.clone()
+            } else {
+                None
+            };
+            let label = request.title();
             let picker = gtk::FileDialog::builder()
                 .title(tr!(label).as_ref())
                 .initial_name(output::default_filename(
                     &project_snapshot,
-                    video::extension_for_container(settings.container),
+                    request.extension(),
                 ))
                 .build();
             let parent_for_result = parent.clone();
@@ -252,17 +255,25 @@ fn open_export_page(
                     let Some(path) = file.path() else {
                         show_export_error(
                             &parent_for_result,
-                            "Could not export video",
+                            "Could not export",
                             "Could not resolve the selected file path.",
                         );
                         return;
                     };
-                    let mut settings = settings.clone();
-                    settings.path = output::ensure_extension(
-                        path,
-                        video::extension_for_container(settings.container),
-                    );
-                    start_video_export(&parent_for_result, project_snapshot.clone(), settings);
+                    let path = output::ensure_extension(path, request.extension());
+                    let project = if let Some(selected) = selected {
+                        if let Err(error) = shrimply_export_core::ensure_output_is_not_an_asset(
+                            &project_snapshot,
+                            &path,
+                        ) {
+                            show_export_error(&parent_for_result, "Could not export", &error);
+                            return;
+                        }
+                        selected
+                    } else {
+                        project_snapshot
+                    };
+                    start_export(&parent_for_result, project, request, path, resources);
                 },
             );
             if let Some(dialog) = dialog.upgrade() {
@@ -273,47 +284,62 @@ fn open_export_page(
     dialog.present(Some(parent.upcast_ref::<gtk::Widget>()));
 }
 
-fn start_video_export(
+fn start_export(
     parent: &adw::ApplicationWindow,
     project: project::Project,
-    settings: video::ExportSettings,
+    request: Request,
+    path: std::path::PathBuf,
+    resources: video::RenderResourceConfig,
 ) {
-    let path = settings.path.clone();
+    let title = request.title();
+    let kind = request.kind();
     let job = Job::spawn(
-        move |cancelled, progress| video::export_project(project, settings, cancelled, progress),
+        move |cancelled, progress| {
+            request.write(
+                project,
+                path,
+                cancelled,
+                progress,
+                |project, configuration, cancelled, progress| {
+                    video::export_project(
+                        project,
+                        video::configure(configuration, resources),
+                        cancelled,
+                        progress,
+                    )
+                },
+            )
+        },
         || {},
     );
     let started = Instant::now();
     let dialog_parent = parent.clone();
-    present_export_job(
-        parent,
-        "Exporting Video",
-        job,
-        move |outcome| match outcome {
-            Outcome::Complete(()) => {
-                let title = shrimply_components_gtk::i18n::text_args(
+    present_export_job(parent, title, job, move |outcome| match outcome {
+        Outcome::Complete(paths) => {
+            let title = match kind {
+                "video" => shrimply_components_gtk::i18n::text_args(
                     "Video exported in %{duration}",
                     &[("duration", time_format::human_duration(started.elapsed()))],
-                );
-                shrimply_components_gtk::export_feedback::show_export_finished(
-                    &dialog_parent,
-                    &title,
-                    &path,
-                );
-            }
-            Outcome::Failed(error) => {
-                show_export_error(&dialog_parent, "Could not export video", &error)
-            }
-            Outcome::Cancelled => {}
-        },
-    );
+                ),
+                "audio" => tr!("Audio exported").into_owned(),
+                _ => tr!("Subtitles exported").into_owned(),
+            };
+            shrimply_components_gtk::export_feedback::show_export_finished(
+                &dialog_parent,
+                &title,
+                &paths[0],
+            );
+        }
+        Outcome::Failed(error) => show_export_error(&dialog_parent, "Could not export", &error),
+        Outcome::Cancelled => {}
+    });
 }
 
-pub fn present_export_job(
+pub fn present_export_job<T: Send + 'static>(
     parent: &impl IsA<gtk::Widget>,
     title: &str,
-    job: Result<Job, String>,
-    on_outcome: impl Fn(Outcome<()>) + 'static,
+    job: Result<Job<T>, String>,
+    on_outcome: impl Fn(Outcome<T>) + 'static,
 ) {
     let job = match job {
         Ok(job) => Rc::new(RefCell::new(job)),

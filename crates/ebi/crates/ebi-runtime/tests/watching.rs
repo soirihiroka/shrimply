@@ -1,5 +1,7 @@
 #![recursion_limit = "256"]
 
+#[path = "../../../../media/fonts/tests/support/registered.rs"]
+mod font_file;
 use ebi_runtime::{Runtime, Snapshot};
 use std::{
     collections::BTreeMap,
@@ -596,8 +598,7 @@ fn editor_font_activation_reloads_text_without_source_edits_or_polling() {
     data.write("main.ebi", "wait(1s)");
     let data_runtime = data.open();
     let unchanged = until(&data_runtime, |s| !s.preparing && s.prepared.is_some());
-    let font = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/assets/DejaVuSansCondensed-subset.ttf");
+    let font = font_file::path();
     ebi_data::font::register_application_font(font).unwrap();
     let next = until(&text_runtime, |s| {
         !s.preparing && s.revision > first.revision

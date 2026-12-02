@@ -563,6 +563,7 @@ pub(crate) fn bytes(words: &[u32]) -> Cow<'_, [u8]> {
 }
 
 impl Resident {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn revision(&self) -> u64 {
         self.source.revision()
     }

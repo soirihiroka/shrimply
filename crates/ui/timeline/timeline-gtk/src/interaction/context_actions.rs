@@ -5,7 +5,6 @@ use shrimply_components_gtk::ui::I18nAlertDialogExt;
 use shrimply_components_gtk::ui::I18nFileFilterExt;
 use shrimply_export_core::job::{Job, Outcome, Update};
 use shrimply_timeline_skia::{ContextMenuControl, ContextMenuRequest, VideoFrameSelection};
-use std::sync::atomic::Ordering;
 
 pub(crate) fn show_timeline_item_context_menu(
     area: &gtk::GLArea,
@@ -169,7 +168,9 @@ pub(super) fn handle_action_result(
                 show_path_in_folder(area, path);
             }
         }
-        Ok(Some(R::ExportAudio)) => show_export_audio_dialog(area, project, selection_state),
+        Ok(Some(R::ExportAudio)) => {
+            show_export_audio_dialog(area, project, selection_state, preferences)
+        }
         Ok(Some(R::Transcribe)) => show_transcribe_dialog(area, runtime, preferences),
         Ok(Some(R::RemoveSilences)) => silence::show_dialog(area, runtime),
         Ok(Some(R::GenerateSpeech)) => {
@@ -390,119 +391,25 @@ fn show_export_audio_dialog(
     area: &gtk::GLArea,
     project: &Rc<RefCell<Project>>,
     selection_state: &SharedSelectionState,
+    preferences: &preferences_store::SharedPreferences,
 ) {
-    let selection = {
-        let project = project.borrow();
-        selected_audio_project(
-            &project,
-            &selected_timeline_items(selection_state),
-            &selected_timeline_tracks(selection_state),
-        )
-    };
+    let selection = selected_audio_project(
+        &project.borrow(),
+        &selected_timeline_items(selection_state),
+        &selected_timeline_tracks(selection_state),
+    );
     let Some(selection) = selection else {
         show_error_dialog(area, "Could not export audio", "No audio is selected.");
         return;
     };
-    let export_project = selection.at_zero();
-
-    let formats =
-        gtk::StringList::new(&export::audio::Format::ALL.map(export::audio::Format::label));
-    let format_row = adw::ComboRow::builder()
-        .title(tr!("Format").as_ref())
-        .model(&formats)
-        .selected(0)
-        .build();
-    shrimply_components_gtk::ui::adaptive_choice(&format_row);
-    let group = adw::PreferencesGroup::new();
-    group.add(&format_row);
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    content.set_margin_top(6);
-    content.set_margin_bottom(6);
-    content.set_margin_start(6);
-    content.set_margin_end(6);
-    content.append(&group);
-
-    let dialog = adw::AlertDialog::builder()
-        .heading(tr!("Export Selected Audio").as_ref())
-        .body(tr!("The selected items will be mixed into one audio file.").as_ref())
-        .extra_child(&content)
-        .build();
-    dialog.add_responses_i18n(&[("cancel", "Cancel"), ("continue", "Choose File")]);
-    dialog.set_close_response("cancel");
-    dialog.set_default_response(Some("continue"));
-    dialog.set_response_appearance("continue", adw::ResponseAppearance::Suggested);
-    let area = area.clone();
-    dialog.clone().choose(
-        Some(area.clone().upcast_ref::<gtk::Widget>()),
-        None::<&gio::Cancellable>,
-        move |response| {
-            if response.as_str() != "continue" {
-                return;
-            }
-            let format = export::audio::Format::from_index(format_row.selected());
-            let label = "Export Selected Audio";
-            let file_dialog = gtk::FileDialog::builder()
-                .title(tr!(label).as_ref())
-                .initial_name(format!("selected-audio.{}", format.extension()))
-                .build();
-            let area = area.clone();
-            let export_project = export_project.clone();
-            shrimply_components_gtk::file_picker::save(
-                label,
-                &file_dialog,
-                area.root().and_downcast::<gtk::Window>().as_ref(),
-                move |result| {
-                    let Some(file) = result.ok() else {
-                        return;
-                    };
-                    let Some(mut path) = file.path() else {
-                        show_error_dialog(
-                            &area,
-                            "Could not export audio",
-                            "Could not resolve the selected file path.",
-                        );
-                        return;
-                    };
-                    if !path
-                        .extension()
-                        .and_then(|extension| extension.to_str())
-                        .is_some_and(|extension| extension.eq_ignore_ascii_case(format.extension()))
-                    {
-                        path.set_extension(format.extension());
-                    }
-                    let exported_path = path.clone();
-                    let job = Job::spawn(
-                        move |cancelled, progress| {
-                            export::audio::export_with_progress(
-                                &export_project,
-                                &path,
-                                format,
-                                |update| {
-                                    progress(update);
-                                    !cancelled.load(Ordering::Acquire)
-                                },
-                            )
-                        },
-                        || {},
-                    );
-                    let dialog_parent = area.clone();
-                    export::present_export_job(&area, "Exporting Audio", job, move |outcome| {
-                        match outcome {
-                            Outcome::Complete(()) => export::show_export_finished_for_widget(
-                                &dialog_parent,
-                                "Audio exported",
-                                &exported_path,
-                            ),
-                            Outcome::Failed(error) => {
-                                show_error_dialog(&dialog_parent, "Could not export audio", &error)
-                            }
-                            Outcome::Cancelled => {}
-                        }
-                    });
-                },
-            );
-        },
-    );
+    if let Some(window) = area.root().and_downcast::<adw::ApplicationWindow>() {
+        shrimply_export_gtk::open_export_page(
+            &window,
+            project.clone(),
+            preferences.clone(),
+            Some(selection.at_zero()),
+        );
+    }
 }
 
 pub(super) fn add_menu_action<F>(group: &gio::SimpleActionGroup, name: &str, activate: F)

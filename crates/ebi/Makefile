@@ -613,3 +613,30 @@ color-check:
 	$(CARGO) test -p ebi-lang --no-default-features --test perceptual_colors
 color-bench:
 	$(CARGO) test --release -p ebi-core --test perceptual_colors prepared_perceptual_ramp_benchmark -- --ignored --nocapture
+
+WASM_BINDGEN ?= wasm-bindgen
+WEB_TARGET_DIR ?= $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target)
+WEB_OUTPUT ?= $(WEB_TARGET_DIR)/web
+WEB_PROFILE ?= release
+WEB_PROFILE_DIR = $(if $(filter dev,$(WEB_PROFILE)),debug,$(WEB_PROFILE))
+
+# The grammar crates need the same freestanding headers as Tree-sitter.
+define web_cargo
+	@headers=$$($(CARGO) metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown | python3 -c 'import json, pathlib, sys; print(next(pathlib.Path(p["manifest_path"]).parent / "wasm/include" for p in json.load(sys.stdin)["packages"] if p["name"] == "tree-sitter-language"))') && \
+	EBI_TREE_SITTER_HEADERS="$$headers" EBI_WEB_CC="$${CC_wasm32_unknown_unknown:-clang}" \
+	CC_wasm32_unknown_unknown="$(CURDIR)/web/wasm-cc" $(CARGO) $(1) --target wasm32-unknown-unknown -p ebi-web
+endef
+
+.PHONY: web web-check
+web:
+	$(call web_cargo,build --locked --profile "$(WEB_PROFILE)" --target-dir "$(WEB_TARGET_DIR)")
+	mkdir -p "$(WEB_OUTPUT)"
+	$(WASM_BINDGEN) --target web --out-dir "$(WEB_OUTPUT)/pkg" "$(WEB_TARGET_DIR)/wasm32-unknown-unknown/$(WEB_PROFILE_DIR)/ebi_web.wasm"
+	cp web/index.html examples/hello.ebi "$(WEB_OUTPUT)/"
+web-check:
+	@dependencies=$$($(CARGO) tree --locked --target wasm32-unknown-unknown -p ebi-web \
+		--edges normal,build --prefix none --format '{p}') && \
+	if printf '%s\n' "$$dependencies" | grep -Ei '^(gtk[0-9]*[- ]|pango[- ]|pangocairo[- ]|cairo[- ]|skia[- ])'; then \
+		echo 'Native GUI dependencies in the Ebi WebAssembly runtime' >&2; exit 1; \
+	fi
+	$(call web_cargo,check --locked)

@@ -1,6 +1,8 @@
 syntax = "proto3";
 package shrimply.project.v4;
 
+import "waveform.proto";
+
 service ProjectSignIn {
   rpc SignIn(Empty) returns (Session);
 }
@@ -28,8 +30,13 @@ service ProjectService {
   rpc UploadProgress(BlobId) returns (UploadReceipt);
   rpc UploadBlob(stream BlobUpload) returns (UploadReceipt);
   rpc ReadBlob(BlobRange) returns (stream Chunk);
+  rpc Waveforms(WaveformRequest) returns (stream shrimply.waveform.Update);
 }
 
+message WaveformRequest {
+  string project = 1;
+  optional string inputs = 2;
+}
 message Empty {}
 message Session { string token = 1; }
 message ProjectId { string project = 1; }

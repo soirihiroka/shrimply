@@ -41,16 +41,6 @@ impl Format {
         }
     }
 
-    pub fn from_index(index: u32) -> Self {
-        match index {
-            1 => Self::Flac,
-            2 => Self::Mp3,
-            3 => Self::Ogg,
-            4 => Self::Opus,
-            _ => Self::Wav,
-        }
-    }
-
     pub fn extension(self) -> &'static str {
         match self {
             Self::Wav => "wav",

@@ -1,13 +1,12 @@
+#[path = "../../../../media/fonts/tests/support/fixture.rs"]
+mod font_fixture;
 use ebi_core::{Fraction, Geometry, Unit, Value};
 use ebi_lang::{Engine, MemorySources};
 use std::collections::BTreeMap;
 
 fn files(text: &str) -> MemorySources {
     let mut files = MemorySources::default();
-    files.insert(
-        "font.ttf",
-        include_bytes!("../../../examples/assets/DejaVuSansCondensed-subset.ttf"),
-    );
+    files.insert("font.ttf", font_fixture::bytes());
     files.insert("points.csv", "x,y\n0.8,1\n1.0,2\n1.2,3\n");
     files.insert("main.ebi", format!("{}\nAnimation()", text));
     files
@@ -25,7 +24,7 @@ let ys=LinearScale(domain=[0, 4],range=[200pt, -200pt])
 fn scales_grid_axis_scatter_and_boxplot_share_the_same_coordinates() {
     let p = prepare(&format!(
         r#"{SCALES}
-let font=read<Font>("font.ttf")
+let font=Font("font.ttf")
 type Sample={{x:Number,y:Number}}
 let data=read<List<Sample>>("points.csv")
 let dots=Scatter(id="dots",data=data,x_scale=xs,y_scale=ys,keys=["a","b","c"])
@@ -103,7 +102,7 @@ fn native_charts_fail_with_actionable_messages() {
             "outside domain",
         ),
         (
-            "let font=read<Font>(\"font.ttf\");let bad=Axis(scale=xs,ticks=[0.8,0.8001],font=font)",
+            "let font=Font(\"font.ttf\");let bad=Axis(scale=xs,ticks=[0.8,0.8001],font=font)",
             "labels overlap",
         ),
     ] {

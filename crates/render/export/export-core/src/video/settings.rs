@@ -41,6 +41,7 @@ pub enum VideoEncoder {
     X265,
     #[cfg(target_os = "android")]
     H265MediaCodecSoftware,
+    Vp9,
     Gif,
 }
 
@@ -138,6 +139,7 @@ impl VideoEncoder {
                 "hevc_mediacodec",
                 false,
             ),
+            Self::Vp9 => (Vp9, "vp9", "VP9 (CPU)", "rusty_vp9", false),
             Self::Gif => (Gif, "gif", "GIF (Software)", "gif", false),
         };
         Format {
@@ -151,6 +153,10 @@ impl VideoEncoder {
 
     pub fn codec(self) -> ExportVideoCodec {
         self.format().codec
+    }
+
+    pub fn is_software(self) -> bool {
+        matches!(self, Self::X264 | Self::X265 | Self::Vp9)
     }
 
     pub fn is_nvenc(self) -> bool {
@@ -202,7 +208,10 @@ impl Encoders {
                 .filter(|encoder| {
                     matches!(
                         encoder,
-                        VideoEncoder::X264 | VideoEncoder::X265 | VideoEncoder::Gif
+                        VideoEncoder::X264
+                            | VideoEncoder::X265
+                            | VideoEncoder::Vp9
+                            | VideoEncoder::Gif
                     ) || supported(*encoder)
                 })
                 .collect(),
@@ -211,14 +220,6 @@ impl Encoders {
 
     pub fn formats(&self) -> &[VideoEncoder] {
         &self.0
-    }
-
-    fn form_encoder(&self) -> VideoEncoder {
-        self.0
-            .iter()
-            .copied()
-            .find(|encoder| encoder.format().hardware || encoder.is_mediacodec())
-            .unwrap_or(VideoEncoder::X265)
     }
 
     pub fn preferred(&self, codec: ExportVideoCodec) -> VideoEncoder {
@@ -262,7 +263,17 @@ pub fn rate_controls(encoder: VideoEncoder) -> &'static [(ExportRateControl, &'s
         ),
         (ExportRateControl::Lossless, "Lossless"),
     ];
-    if encoder.is_nvenc() || matches!(encoder, VideoEncoder::X264 | VideoEncoder::X265) {
+    #[cfg(target_os = "macos")]
+    if matches!(
+        encoder,
+        VideoEncoder::H264VideoToolbox | VideoEncoder::H265VideoToolbox
+    ) {
+        return &MODES[1..3];
+    }
+    if encoder == VideoEncoder::Vp9 {
+        const VP9_MODES: &[(ExportRateControl, &str)] = &[MODES[0], MODES[2]];
+        VP9_MODES
+    } else if encoder.is_nvenc() || encoder.is_software() {
         MODES
     } else {
         &MODES[..3]
@@ -325,6 +336,18 @@ pub struct EncoderOptions {
     pub look_ahead: bool,
     pub adaptive_quantization: bool,
     pub b_frame_as_reference: bool,
+    #[cfg(target_os = "macos")]
+    pub videotoolbox_h264_profile: String,
+    #[cfg(target_os = "macos")]
+    pub videotoolbox_cabac: bool,
+    #[cfg(target_os = "macos")]
+    pub prioritize_speed: bool,
+    #[cfg(target_os = "macos")]
+    pub power_efficient: bool,
+    #[cfg(target_os = "macos")]
+    pub spatial_aq: bool,
+    #[cfg(target_os = "macos")]
+    pub max_reference_frames: u32,
 }
 impl Default for EncoderOptions {
     fn default() -> Self {
@@ -338,6 +361,18 @@ impl Default for EncoderOptions {
             look_ahead: true,
             adaptive_quantization: true,
             b_frame_as_reference: false,
+            #[cfg(target_os = "macos")]
+            videotoolbox_h264_profile: "high".into(),
+            #[cfg(target_os = "macos")]
+            videotoolbox_cabac: true,
+            #[cfg(target_os = "macos")]
+            prioritize_speed: false,
+            #[cfg(target_os = "macos")]
+            power_efficient: false,
+            #[cfg(target_os = "macos")]
+            spatial_aq: false,
+            #[cfg(target_os = "macos")]
+            max_reference_frames: 0,
         }
     }
 }
@@ -356,6 +391,8 @@ struct Input {
     bitrate_kbps: Option<u32>,
     keyframe_interval_seconds: Option<u32>,
     b_frames: Option<u32>,
+    include_audio: Option<bool>,
+    include_subtitles: Option<bool>,
     audio_encoder: Option<ExportAudioEncoder>,
     audio_sample_rate: Option<u32>,
     audio_bitrate_kbps: Option<u32>,
@@ -393,7 +430,7 @@ pub fn parse_configuration(
         rate_control: input.rate_control.unwrap_or(ExportRateControl::ConstantQp),
         constant_qp: input.constant_qp.unwrap_or(DEFAULT_CONSTANT_QP),
         bitrate_kbps: input.bitrate_kbps.unwrap_or(DEFAULT_VIDEO_BITRATE_KBPS),
-        max_bitrate_kbps: if encoders.form_encoder().is_mediacodec() {
+        max_bitrate_kbps: if video_encoder.is_mediacodec() || video_encoder == VideoEncoder::Vp9 {
             0
         } else {
             encoder.max_bitrate_kbps
@@ -401,6 +438,9 @@ pub fn parse_configuration(
         target_quality: encoder.target_quality,
         keyframe_interval_seconds: input.keyframe_interval_seconds.unwrap_or(0),
         b_frames: input.b_frames.unwrap_or(0),
+        include_audio: codec != ExportVideoCodec::Gif && input.include_audio.unwrap_or(true),
+        include_subtitles: codec != ExportVideoCodec::Gif
+            && input.include_subtitles.unwrap_or(false),
         audio_encoder: input.audio_encoder.unwrap_or_default(),
         audio_sample_rate: input.audio_sample_rate.unwrap_or(DEFAULT_AUDIO_SAMPLE_RATE),
         audio_bitrate_kbps: input
@@ -411,7 +451,8 @@ pub fn parse_configuration(
     if matches!(
         settings.rate_control,
         ExportRateControl::VariableBitrate | ExportRateControl::VariableBitrateTargetQuality
-    ) && !encoders.form_encoder().is_mediacodec()
+    ) && !video_encoder.is_mediacodec()
+        && video_encoder != VideoEncoder::Vp9
         && encoder.max_bitrate_kbps < settings.bitrate_kbps
     {
         return Err("Maximum video bitrate must not be below the target bitrate".into());

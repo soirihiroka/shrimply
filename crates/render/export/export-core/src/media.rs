@@ -1,0 +1,127 @@
+use crate::{
+    audio,
+    job::ProgressCallback,
+    output,
+    video::{
+        self, ExportProgress,
+        settings::{self, Configuration, Encoders},
+    },
+};
+use serde_json::Value;
+use shrimply_caption_export_core::{self as captions, CaptionFormat, ExportMode};
+use shrimply_project_document::Project;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+pub enum Request {
+    Video(Configuration),
+    Audio(audio::Format),
+    Subtitles(captions::ExportSettings),
+}
+
+impl Request {
+    pub fn parse(project: &Project, values: &Value, encoders: &Encoders) -> Result<Self, String> {
+        match values["kind"].as_str().unwrap_or("video") {
+            "video" => settings::parse_configuration(project, PathBuf::new(), values, encoders)
+                .map(Self::Video),
+            "audio" => audio::Format::ALL
+                .into_iter()
+                .find(|format| values["audio_format"] == format.extension())
+                .map(Self::Audio)
+                .ok_or_else(|| "Unknown audio format".into()),
+            "captions" => {
+                let format = CaptionFormat::ALL
+                    .into_iter()
+                    .find(|format| values["subtitle_format"] == format.extension())
+                    .ok_or("Unknown subtitle format")?;
+                let mode = match values["subtitle_tracks"].as_str() {
+                    Some("merge") => ExportMode::Merge,
+                    Some("separate") => ExportMode::Separate,
+                    _ => return Err("Unknown subtitle track mode".into()),
+                };
+                Ok(Self::Subtitles(captions::ExportSettings { format, mode }))
+            }
+            _ => Err("Unknown export type".into()),
+        }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Video(_) => "video",
+            Self::Audio(_) => "audio",
+            Self::Subtitles(_) => "captions",
+        }
+    }
+
+    pub fn extension(&self) -> &'static str {
+        match self {
+            Self::Video(configuration) => {
+                video::extension_for_container(configuration.common.container)
+            }
+            Self::Audio(format) => format.extension(),
+            Self::Subtitles(settings) => settings.format.extension(),
+        }
+    }
+
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::Video(_) => "Export Video",
+            Self::Audio(_) => "Export Audio",
+            Self::Subtitles(_) => "Export Subtitles",
+        }
+    }
+
+    pub fn write(
+        self,
+        project: Project,
+        path: PathBuf,
+        cancelled: Arc<AtomicBool>,
+        progress: &mut ProgressCallback<'_>,
+        video: impl FnOnce(
+            Project,
+            Configuration,
+            Arc<AtomicBool>,
+            &mut ProgressCallback<'_>,
+        ) -> Result<(), String>,
+    ) -> Result<Vec<PathBuf>, String> {
+        let path = output::ensure_extension(path, self.extension());
+        match self {
+            Self::Video(mut configuration) => {
+                configuration.common.path = path.clone();
+                configuration.common.overwrite = true;
+                video(project, configuration, cancelled, progress)?;
+                Ok(vec![path])
+            }
+            Self::Audio(format) => {
+                audio::export_with_progress(&project, &path, format, |event| {
+                    progress(event);
+                    !cancelled.load(Ordering::Acquire)
+                })?;
+                Ok(vec![path])
+            }
+            Self::Subtitles(settings) => {
+                progress(ExportProgress::SettingUp("Preparing subtitles"));
+                let outputs = captions::prepare_export(&project, &path, settings)?;
+                if cancelled.load(Ordering::Acquire) {
+                    return Err("Export cancelled".into());
+                }
+                for output in &outputs {
+                    crate::ensure_output_is_not_an_asset(&project, &output.path)?;
+                    if output.path != path && output.path.exists() {
+                        return Err(format!(
+                            "A subtitle file already exists at {}",
+                            output.path.display()
+                        ));
+                    }
+                }
+                progress(ExportProgress::Finalizing);
+                captions::write_export(outputs)
+            }
+        }
+    }
+}

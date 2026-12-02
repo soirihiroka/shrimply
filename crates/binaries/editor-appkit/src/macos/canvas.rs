@@ -18,8 +18,6 @@ use std::{
     rc::Rc,
 };
 
-mod context_audio;
-mod context_captions;
 mod context_frame;
 mod context_menu;
 mod context_video;
@@ -49,8 +47,7 @@ pub struct CanvasState {
     secondary_preview_active: Cell<bool>,
     relative_pan_active: Cell<bool>,
     pointer_active: Cell<bool>,
-    audio_export: RefCell<Option<export_progress::MediaExport>>,
-    video_export: RefCell<Option<export_progress::MediaExport>>,
+    media_export: RefCell<Option<export_progress::MediaExport>>,
     caption_speech_probe: RefCell<Option<context_menu::CaptionSpeechProbe>>,
     caption_speech_alert: RefCell<Option<Retained<objc2_app_kit::NSAlert>>>,
     transcription_probe: RefCell<Option<context_menu::TranscriptionProbe>>,
@@ -954,8 +951,7 @@ impl CanvasView {
         );
         self.sync_tools();
         self.sync_paint_tools();
-        self.poll_audio_export()?;
-        self.poll_video_export()?;
+        self.poll_media_export()?;
         self.poll_frame_capture()?;
         self.poll_caption_speech_probe()?;
         self.poll_transcription_probe()?;
@@ -1305,8 +1301,7 @@ pub fn new(
         secondary_preview_active: Cell::new(false),
         relative_pan_active: Cell::new(false),
         pointer_active: Cell::new(true),
-        audio_export: RefCell::new(None),
-        video_export: RefCell::new(None),
+        media_export: RefCell::new(None),
         caption_speech_probe: RefCell::new(None),
         caption_speech_alert: RefCell::new(None),
         transcription_probe: RefCell::new(None),

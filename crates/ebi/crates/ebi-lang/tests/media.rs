@@ -164,7 +164,7 @@ wait(1s)
 
 #[cfg(feature = "media")]
 #[test]
-#[ignore = "manual native Skia texture drawing cold/cache benchmark"]
+#[ignore = "manual WebGPU texture drawing cold/cache benchmark"]
 fn native_texture_drawing_performance_benchmark() {
     use ebi_core::{
         Value,

@@ -1,3 +1,5 @@
+#[path = "../../../../media/fonts/tests/support/registered.rs"]
+mod font_file;
 use ebi_core::{Fraction, Viewport};
 use ebi_lang::{Engine, MemorySources};
 use ebi_render::{Options, Renderer};
@@ -17,8 +19,7 @@ fn native_font_changes_invalidate_future_states_even_with_initially_empty_text()
     let time = Fraction::new(3u64, 2u64);
     let before = renderer.record(&scene, time, &options).unwrap();
     let computed = renderer.states_computed;
-    let font = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/assets/DejaVuSansCondensed-subset.ttf");
+    let font = font_file::path();
     let epoch = ebi_data::font::system_font_epoch();
     ebi_data::font::register_application_font(font).unwrap();
     assert_ne!(epoch, ebi_data::font::system_font_epoch());
@@ -41,13 +42,12 @@ fn state_cache_byte_limits_include_folded_source_and_font_assets() {
             "x".repeat(64 * 1024)
         ),
     );
-    files.insert(
-        "font.ttf",
-        include_bytes!("../../../examples/assets/DejaVuSansCondensed-subset.ttf").as_slice(),
-    );
+    let mut font = font_file::bytes();
+    font.resize(8 * 1024, 0);
+    files.insert("font.ttf", font);
     for source in [
         "let code=CodeView(src=\"source.py\",width=200pt,height=100pt,line_numbers=false)\nAnimation(children=[code])\ncode.range(name=\"example\").fold(duration=0s)\nwait(1s)",
-        "let label=Text(\"\",font=read<Font>(\"font.ttf\"))\nAnimation(children=[label])\nwait(1s)",
+        "let label=Text(\"\",font=Font(\"font.ttf\"))\nAnimation(children=[label])\nwait(1s)",
     ] {
         files.insert("main.ebi", format!("{}\nAnimation()", source));
         let animation = Engine::default()

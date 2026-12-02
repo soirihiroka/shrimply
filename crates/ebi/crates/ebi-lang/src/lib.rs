@@ -44,11 +44,14 @@ use ebi_core::{Animation, Diagnostic, ReflectedInput, Span, Type, Value, digest}
 pub use eval::state::ExecutionState;
 pub use lint::{AnalyzedModule, LintDiagnostic, LintReport, LintSeverity};
 use serde::Serialize;
+#[cfg(not(target_arch = "wasm32"))]
+pub use source::FileSources;
 use source::Snapshot;
 pub use source::{ElementSource, SourceLocation};
-pub use source::{FileSources, MemorySources, SOURCE_EXTENSION, Sources, is_source_extension};
-use std::{collections::BTreeMap, sync::Arc, time::Instant};
+pub use source::{MemorySources, SOURCE_EXTENSION, Sources, is_source_extension};
+use std::{collections::BTreeMap, sync::Arc};
 pub use watch::{Reload, Session};
+use web_time::Instant;
 
 fn layout_diagnostic(
     error: ebi_core::plan::LayoutError,

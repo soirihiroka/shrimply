@@ -1,16 +1,36 @@
-//! Raster baking reuses the ordinary 2D renderer and shared native text/media caches.
+//! Raster baking reuses the ordinary 2D renderer and shared text and media caches.
+use crate::Recording;
 use ebi_core::{Animation, Color, Element, Fraction, Viewport};
+use std::sync::Arc;
+
+#[cfg(target_arch = "wasm32")]
+mod browser;
+#[cfg(target_arch = "wasm32")]
+pub use browser::TextureBake;
 
 pub fn install_texture_drawing() {
     ebi_core::math::texture::draw::install(ebi_core::math::texture::draw::Backend {
         rasterize,
         font_epoch: || {
-            shrimply_fonts::native::system_font_epoch()
+            ebi_data::font::system_font_epoch()
                 .map(|epoch| format!("{}:{}", epoch.revision, epoch.serial))
         },
     });
 }
-fn rasterize(content: &Element, size: [u32; 2], work: usize) -> Result<Vec<u8>, String> {
+#[cfg(not(target_arch = "wasm32"))]
+fn rasterize(
+    content: &Arc<Element>,
+    size: [u32; 2],
+    work: usize,
+    _: &str,
+) -> Result<Vec<u8>, String> {
+    Ok(record(content, size, work)?.rasterize(false)?.rgba)
+}
+
+#[cfg(target_arch = "wasm32")]
+use browser::rasterize;
+
+fn record(content: &Element, size: [u32; 2], work: usize) -> Result<Arc<Recording>, String> {
     let viewport = Viewport {
         width: size[0],
         height: size[1],
@@ -29,6 +49,5 @@ fn rasterize(content: &Element, size: [u32; 2], work: usize) -> Result<Vec<u8>, 
         .ok_or("texture drawing dimensions overflow")?;
     options.max_work = work;
     options.encode_png = false;
-    let recording = renderer.record(&scene, Fraction::from(0), &options)?;
-    Ok(recording.rasterize(false)?.rgba)
+    renderer.record(&scene, Fraction::from(0), &options)
 }

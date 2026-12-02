@@ -235,6 +235,13 @@ impl Checker<'_> {
             } else {
                 return Err(self.error("S125", "read requires one type argument", expr.span));
             };
+            if ty == Type::Font {
+                return Err(self.error(
+                    "S125",
+                    r#"use Font("file.ttf") or Font(["Family", "sans-serif"])"#,
+                    expr.span,
+                ));
+            }
             if !ty.readable() {
                 return Err(self.error(
                     "S125",

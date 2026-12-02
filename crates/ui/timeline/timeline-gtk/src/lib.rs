@@ -15,12 +15,6 @@ pub mod preferences {
     pub use shrimply_editor_state::preferences as store;
 }
 
-pub mod export {
-    pub use shrimply_components_gtk::export_feedback::show_export_finished_for_widget;
-    pub use shrimply_export_core::audio;
-    pub use shrimply_export_gtk::present_export_job;
-}
-
 use shrimply_playback_performance as playback_performance;
 use shrimply_video_recording as video_recording;
 

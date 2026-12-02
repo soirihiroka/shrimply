@@ -1,14 +1,22 @@
 use hashbrown::HashMap;
 use std::fs;
+use std::path::Path;
 use std::sync::mpsc;
 use std::sync::{LazyLock, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use cached::{Cached, stores::LruCache};
+use futures_util::{Stream, stream};
 use rusqlite::{Connection, params};
 use shrimply_asset::{Asset, AssetSnapshot};
-use shrimply_path_core::project_cache_directory;
+use shrimply_audio_modifiers::AudioModifierEffect;
+use shrimply_math_core::{Fraction, fraction_denominator, fraction_numerator};
+use shrimply_rpc::waveform::{Bins, update::Event};
+pub use shrimply_rpc::waveform::Update;
+use tokio::sync::{Semaphore, mpsc as async_mpsc};
+use tonic::Status;
+use uuid::Uuid;
 use shrimply_project_document::project::{
     AudioItem, AudioSource, Project, Time, audio_source_time_at,
 };
@@ -19,6 +27,10 @@ const CHANNELS: usize = 2;
 const CHUNK_NANOS: i128 = 3_000_000_000;
 const MEMORY_CACHE_CHUNKS: usize = 4_096;
 const MAX_WAVEFORM_WORKERS: usize = 4;
+const MAX_WAVEFORM_BINS: usize = 4 * 1024 * 1024;
+const BINS_PER_UPDATE: usize = 4096;
+const STREAM_BUFFER: usize = 8;
+static GENERATORS: Semaphore = Semaphore::const_new(2);
 
 pub type WaveformMap = HashMap<uuid::Uuid, Option<Waveform>>;
 static MEMORY_CACHE: LazyLock<Mutex<LruCache<String, Vec<u8>>>> = LazyLock::new(|| {
@@ -38,72 +50,139 @@ pub struct Waveform {
     peak_pyramid: Option<Vec<Vec<u8>>>,
 }
 
-#[derive(Clone)]
-pub enum WaveformUpdate {
-    Prepare(Waveform),
-    Replace(Option<Waveform>),
-    Bins(Vec<(usize, u8)>),
-    Finish,
-}
-
-pub fn apply_update(waveforms: &mut WaveformMap, key: uuid::Uuid, update: WaveformUpdate) {
-    match update {
-        WaveformUpdate::Prepare(mut waveform) => {
-            if let Some(Some(previous)) = waveforms.get(&key) {
-                let retained = waveform.peaks.len().min(previous.peaks.len());
-                waveform.peaks[..retained].copy_from_slice(&previous.peaks[..retained]);
-                waveform.loaded[..retained].copy_from_slice(&previous.loaded[..retained]);
-                waveform.max_peak = waveform.peaks.iter().copied().max().unwrap_or(0);
-            }
-            waveforms.insert(key, Some(waveform));
+pub fn apply_update(waveforms: &mut WaveformMap, update: Update) {
+    let (Ok(key), Some(event)) = (Uuid::parse_str(&update.item), update.event) else {
+        return;
+    };
+    match event {
+        Event::Prepare(bins) if (bins as usize) <= MAX_WAVEFORM_BINS => {
+            waveforms.insert(key, Some(Waveform::pending(bins as usize)));
         }
-        WaveformUpdate::Replace(waveform) => {
-            waveforms.insert(key, waveform);
+        Event::Failed(_) => {
+            waveforms.insert(key, None);
         }
-        WaveformUpdate::Bins(bins) => {
+        Event::Bins(bins) => {
             if let Some(Some(waveform)) = waveforms.get_mut(&key) {
-                waveform.set_bins(&bins);
+                waveform.set_bins(bins);
             }
         }
-        WaveformUpdate::Finish => {
+        Event::Finish(_) => {
             if let Some(Some(waveform)) = waveforms.get_mut(&key) {
                 waveform.finish();
             }
         }
+        Event::Prepare(_) => {}
     }
 }
 
-pub fn load_project_waveforms(
-    project: &Project,
-    waveform_chunks_per_second: u32,
-    on_waveform: impl FnMut(uuid::Uuid, WaveformUpdate),
-) {
-    load_project_waveforms_cancellable(project, waveform_chunks_per_second, || false, on_waveform);
+pub fn chunks_per_second(fps: Fraction) -> u32 {
+    const CHUNKS_PER_FRAME: i128 = 8;
+    let numerator = i128::from(fraction_numerator(fps));
+    let denominator = i128::from(fraction_denominator(fps));
+    ((numerator * CHUNKS_PER_FRAME + denominator / 2) / denominator)
+        .clamp(1, i128::from(SAMPLE_RATE)) as u32
 }
 
-pub fn load_project_waveforms_cancellable(
-    project: &Project,
-    waveform_chunks_per_second: u32,
-    is_cancelled: impl Fn() -> bool + Sync,
-    mut on_waveform: impl FnMut(uuid::Uuid, WaveformUpdate),
-) {
-    let items = project
+pub fn items(project: &Project) -> impl Iterator<Item = &AudioItem> {
+    project
         .audio_tracks
         .iter()
-        .flat_map(|track| &track.items)
         .chain(
             project
                 .folded_sequences
                 .iter()
-                .flat_map(|sequence| &sequence.audio_tracks)
-                .flat_map(|track| &track.items),
+                .flat_map(|sequence| &sequence.audio_tracks),
         )
-        .filter(|item| {
-            matches!(&item.source, AudioSource::Generator(_))
-                || (matches!(&item.source, AudioSource::Media | AudioSource::Tts(_))
-                    && !item.file.as_os_str().is_empty())
+        .flat_map(|track| &track.items)
+        .filter(|item| match &item.source {
+            AudioSource::Generator(_) => true,
+            AudioSource::Media | AudioSource::Tts(_) => !item.file.as_os_str().is_empty(),
+            _ => false,
         })
-        .collect::<Vec<_>>();
+}
+
+pub fn input_signature(project: &Project) -> String {
+    let mut items: Vec<_> = items(project).collect();
+    items.sort_unstable_by_key(|item| item.id);
+    let inputs: Vec<_> = items
+        .into_iter()
+        .map(|item| {
+            (
+                item.id,
+                item.end.saturating_sub(item.start),
+                item.time_offset,
+                item.source_duration,
+                item.playback_speed.to_string(),
+                item.repeat_strategy,
+                item.speed_method,
+                &item.source,
+                &item.file,
+                item.track_id,
+                &item.gain,
+                &item.modifiers,
+            )
+        })
+        .collect();
+    let input = serde_json::to_vec(&(chunks_per_second(project.fps), inputs))
+        .expect("waveform inputs must serialize");
+    shrimply_resource_pipeline::fingerprint::digest(&input)
+}
+
+pub fn supports_shared_generation(project: &Project) -> bool {
+    items(project).all(|item| {
+        item.modifiers.iter().all(|modifier| {
+            !modifier.enabled
+                || !matches!(
+                    modifier.effect,
+                    AudioModifierEffect::Cache(_) | AudioModifierEffect::VoiceChange(_)
+                )
+        })
+    })
+}
+
+pub fn stream(
+    project: Project,
+    cache_directory: std::path::PathBuf,
+) -> impl Stream<Item = Result<Update, Status>> {
+    let (sender, receiver) = async_mpsc::channel(STREAM_BUFFER);
+    tokio::spawn(async move {
+        let permit = tokio::select! {
+            _ = sender.closed() => return,
+            permit = GENERATORS.acquire() => permit.expect("waveform semaphore stays open"),
+        };
+        let updates = sender.clone();
+        let worker = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            load_project_waveforms(
+                &project,
+                &cache_directory,
+                || updates.is_closed(),
+                |key, event| {
+                    let _ = updates.blocking_send(Ok(Update {
+                        item: key.to_string(),
+                        event: Some(event),
+                    }));
+                },
+            );
+        });
+        if let Err(error) = worker.await {
+            tracing::error!(%error, "Waveform worker stopped");
+            let _ = sender.send(Err(Status::internal("waveform worker stopped"))).await;
+        }
+    });
+    stream::unfold(receiver, |mut receiver| async {
+        receiver.recv().await.map(|update| (update, receiver))
+    })
+}
+
+fn load_project_waveforms(
+    project: &Project,
+    cache_directory: &Path,
+    is_cancelled: impl Fn() -> bool + Sync,
+    mut on_waveform: impl FnMut(Uuid, Event),
+) {
+    let waveform_chunks_per_second = chunks_per_second(project.fps);
+    let items = items(project).collect::<Vec<_>>();
     let item_count = items.len();
     tracing::info!("Loading waveforms for {item_count} audio item(s)");
 
@@ -131,13 +210,13 @@ pub fn load_project_waveforms_cancellable(
         assignments[index % workers].push(group);
     }
 
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(STREAM_BUFFER);
     thread::scope(|scope| {
         for assignment in assignments {
             let tx = tx.clone();
             let is_cancelled = &is_cancelled;
             scope.spawn(move || {
-                let cache = WaveformCache::open().inspect_err(|error| {
+                let cache = WaveformCache::open(cache_directory).inspect_err(|error| {
                     tracing::warn!("Waveform cache disabled: {error}");
                 });
                 for group in assignment {
@@ -173,19 +252,18 @@ fn load_item_waveform(
     item: &AudioItem,
     waveform_chunks_per_second: u32,
     is_cancelled: &impl Fn() -> bool,
-    on_waveform: &mut impl FnMut(uuid::Uuid, WaveformUpdate),
+    on_waveform: &mut impl FnMut(Uuid, Event),
 ) {
     if is_cancelled() {
         return;
     }
-    let key = audio_key(item);
-    on_waveform(
-        key,
-        WaveformUpdate::Prepare(Waveform::pending(
-            item.end.saturating_sub(item.start),
-            waveform_chunks_per_second,
-        )),
-    );
+    let key = item.id;
+    let bins = waveform_bin_count(item.end.saturating_sub(item.start), waveform_chunks_per_second);
+    if bins > MAX_WAVEFORM_BINS {
+        on_waveform(key, Event::Failed(true));
+        return;
+    }
+    on_waveform(key, Event::Prepare(bins as u32));
 
     if matches!(&item.source, AudioSource::Generator(_)) {
         load_generator_waveform(
@@ -203,7 +281,7 @@ fn load_item_waveform(
         .gain(item.gain.as_ref().clone())
         .modifiers(item.modifiers.clone())
         .build();
-    let source_bins = source_bin_map(item, waveform_chunks_per_second);
+    let source_bins = source_bin_map(item, bins, waveform_chunks_per_second);
     let mut source_chunks = source_bins.keys().copied().collect::<Vec<_>>();
     source_chunks.sort_unstable();
     let mut renderer = None;
@@ -243,24 +321,27 @@ fn load_item_waveform(
                 item.file.display(),
                 item.track_id
             );
-            on_waveform(key, WaveformUpdate::Replace(None));
+            on_waveform(key, Event::Failed(true));
             return;
         };
         if is_cancelled() {
             return;
         }
-        on_waveform(
-            key,
-            WaveformUpdate::Bins(
-                source_bins[&chunk_index]
-                    .iter()
-                    .map(|&(bin, source_bin)| (bin, peaks.get(source_bin).copied().unwrap_or(0)))
-                    .collect(),
-            ),
-        );
+        for indices in source_bins[&chunk_index].chunks(BINS_PER_UPDATE) {
+            if is_cancelled() {
+                return;
+            }
+            on_waveform(
+                key,
+                Event::Bins(Bins {
+                    indices: indices.iter().map(|&(bin, _)| bin as u32).collect(),
+                    peaks: indices.iter().map(|&(_, bin)| peaks.get(bin).copied().unwrap_or(0)).collect(),
+                }),
+            );
+        }
     }
     if !is_cancelled() {
-        on_waveform(key, WaveformUpdate::Finish);
+        on_waveform(key, Event::Finish(true));
     }
 }
 
@@ -269,7 +350,7 @@ fn load_generator_waveform(
     waveform_chunks_per_second: u32,
     key: uuid::Uuid,
     is_cancelled: &impl Fn() -> bool,
-    on_waveform: &mut impl FnMut(uuid::Uuid, WaveformUpdate),
+    on_waveform: &mut impl FnMut(Uuid, Event),
 ) {
     let duration = item.end.saturating_sub(item.start);
     let mut renderer = None;
@@ -291,7 +372,7 @@ fn load_generator_waveform(
             Ok(peaks) => peaks,
             Err(error) => {
                 tracing::warn!("Could not generate audio-generator waveform: {error}");
-                on_waveform(key, WaveformUpdate::Replace(None));
+                on_waveform(key, Event::Failed(true));
                 return;
             }
         };
@@ -299,20 +380,23 @@ fn load_generator_waveform(
         if is_cancelled() {
             return;
         }
-        on_waveform(
-            key,
-            WaveformUpdate::Bins(
-                peaks
-                    .into_iter()
-                    .enumerate()
-                    .map(|(offset, peak)| (first_bin + offset, peak))
-                    .collect(),
-            ),
-        );
+        for (offset, peaks) in peaks.chunks(BINS_PER_UPDATE).enumerate() {
+            if is_cancelled() {
+                return;
+            }
+            let start = first_bin + offset * BINS_PER_UPDATE;
+            on_waveform(
+                key,
+                Event::Bins(Bins {
+                    indices: (start as u32..(start + peaks.len()) as u32).collect(),
+                    peaks: peaks.to_vec(),
+                }),
+            );
+        }
         start = start.saturating_add(chunk_duration);
     }
     if !is_cancelled() {
-        on_waveform(key, WaveformUpdate::Finish);
+        on_waveform(key, Event::Finish(true));
     }
 }
 
@@ -335,12 +419,9 @@ fn load_chunk(
 
 fn source_bin_map(
     item: &AudioItem,
+    bins: usize,
     waveform_chunks_per_second: u32,
 ) -> HashMap<usize, Vec<(usize, usize)>> {
-    let bins = waveform_bin_count(
-        item.end.saturating_sub(item.start),
-        waveform_chunks_per_second,
-    );
     let mut chunks: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
     for bin in 0..bins {
         let Some(source_time) = source_time_for_bin(item, bin, waveform_chunks_per_second) else {
@@ -396,10 +477,6 @@ fn generate_chunk(
     ))
 }
 
-pub fn audio_key(item: &AudioItem) -> uuid::Uuid {
-    item.id
-}
-
 pub fn from_stereo_samples(
     samples: &[f32],
     sample_rate: u32,
@@ -417,9 +494,8 @@ struct WaveformCache {
 }
 
 impl WaveformCache {
-    fn open() -> Result<Self, String> {
-        let directory = project_cache_directory();
-        fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    fn open(directory: &Path) -> Result<Self, String> {
+        fs::create_dir_all(directory).map_err(|error| error.to_string())?;
         let conn = Connection::open(directory.join("waveforms.sqlite"))
             .map_err(|error| error.to_string())?;
         conn.busy_timeout(Duration::from_secs(5))
@@ -585,8 +661,7 @@ fn peak_to_byte(sample: f32) -> u8 {
 }
 
 impl Waveform {
-    fn pending(duration: Time, waveform_chunks_per_second: u32) -> Self {
-        let bins = waveform_bin_count(duration, waveform_chunks_per_second);
+    fn pending(bins: usize) -> Self {
         Self {
             peaks: vec![0; bins],
             loaded: vec![false; bins],
@@ -607,9 +682,10 @@ impl Waveform {
         }
     }
 
-    fn set_bins(&mut self, bins: &[(usize, u8)]) {
+    fn set_bins(&mut self, bins: Bins) {
         self.peak_pyramid = None;
-        for &(bin, peak) in bins {
+        for (bin, peak) in bins.indices.into_iter().zip(bins.peaks) {
+            let bin = bin as usize;
             let Some(destination) = self.peaks.get_mut(bin) else {
                 continue;
             };

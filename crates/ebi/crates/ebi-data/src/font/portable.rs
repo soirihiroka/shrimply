@@ -1,0 +1,536 @@
+//! Taffy measures text using Parley layout; Skrifa supplies the renderer's outlines.
+use super::{Font, Fraction, ShapedText, TextSegment, bounds};
+use ebi_core::{Element, Geometry, math::to_f64, text::Recipe};
+use parley::{
+    FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, Layout, LayoutContext,
+    PositionedLayoutItem, StyleProperty,
+    fontique::{Blob, Collection, CollectionOptions, GenericFamily},
+    style::OverflowWrap,
+};
+use skrifa::{
+    FontRef, MetadataProvider,
+    instance::Size,
+    outline::{DrawSettings, OutlinePen},
+};
+use std::{
+    cell::RefCell,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+type Faces = Vec<(String, Arc<Vec<u8>>)>;
+static FACES: Mutex<Faces> = Mutex::new(Vec::new());
+static DEFAULT: OnceLock<String> = OnceLock::new();
+static REVISION: AtomicU64 = AtomicU64::new(0);
+
+struct Context {
+    fonts: FontContext,
+    layout: LayoutContext<()>,
+    faces: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    files: usize,
+    epoch: Option<shrimply_fonts::FontEpoch>,
+}
+
+thread_local! {
+    static CONTEXT: RefCell<Context> = RefCell::new(Context {
+        fonts: FontContext::new(),
+        layout: LayoutContext::new(),
+        faces: 0,
+        #[cfg(not(target_arch = "wasm32"))]
+        files: 0,
+        epoch: None,
+    });
+}
+
+pub(super) fn epoch() -> shrimply_fonts::FontEpoch {
+    shrimply_fonts::FontEpoch {
+        revision: REVISION.load(Ordering::Acquire) + shrimply_fonts::application_font_revision(),
+        serial: 0,
+    }
+}
+
+fn register(context: &mut FontContext, bytes: Arc<Vec<u8>>) -> Result<(), String> {
+    if context
+        .collection
+        .register_fonts(Blob::new(bytes), None)
+        .is_empty()
+    {
+        return Err("font resource has no usable family".into());
+    }
+    Ok(())
+}
+
+pub fn register_font_faces(faces: &[Arc<Vec<u8>>]) -> Result<(), String> {
+    let mut registered = FACES.lock().expect("font registry poisoned");
+    let mut isolated = isolated_fonts();
+    let mut total = registered
+        .iter()
+        .map(|(_, bytes)| bytes.len())
+        .sum::<usize>();
+    let mut new = Vec::new();
+    for bytes in faces {
+        let key = ebi_core::digest(bytes);
+        if registered
+            .iter()
+            .chain(&new)
+            .any(|(known, _)| known == &key)
+        {
+            continue;
+        }
+        total = total
+            .checked_add(bytes.len())
+            .filter(|size| *size <= crate::Limits::default().max_bytes)
+            .ok_or("registered font assets exceed the font byte budget")?;
+        register(&mut isolated, bytes.clone())?;
+        new.push((key, bytes.clone()));
+    }
+    if !new.is_empty() {
+        registered.extend(new);
+        REVISION.fetch_add(1, Ordering::Release);
+        drop(registered);
+        shrimply_fonts::notify_subscribers();
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn configure_web_fonts(
+    family: &str,
+    faces: impl IntoIterator<Item = Arc<Vec<u8>>>,
+) -> Result<(), String> {
+    register_font_faces(&faces.into_iter().collect::<Vec<_>>())?;
+    if !family_available(family)? {
+        return Err(format!("font files do not contain {family}"));
+    }
+    if DEFAULT.set(family.to_owned()).is_ok() {
+        REVISION.fetch_add(1, Ordering::Release);
+    }
+    Ok(())
+}
+
+pub fn family_available(family: &str) -> Result<bool, String> {
+    CONTEXT.with_borrow_mut(|context| {
+        context.sync()?;
+        Ok(context.fonts.collection.family_id(family).is_some())
+    })
+}
+
+fn isolated_fonts() -> FontContext {
+    FontContext {
+        collection: Collection::new(CollectionOptions {
+            system_fonts: false,
+            ..Default::default()
+        }),
+        source_cache: Default::default(),
+    }
+}
+
+impl Context {
+    fn sync(&mut self) -> Result<(), String> {
+        let epoch = epoch();
+        if self.epoch == Some(epoch) {
+            return Ok(());
+        }
+        let faces = FACES.lock().expect("font registry poisoned");
+        for (_, bytes) in &faces[self.faces..] {
+            register(&mut self.fonts, bytes.clone())?;
+            self.faces += 1;
+        }
+        drop(faces);
+        #[cfg(not(target_arch = "wasm32"))]
+        for path in shrimply_fonts::application_font_files(self.files) {
+            register(
+                &mut self.fonts,
+                Arc::new(std::fs::read(path).map_err(|error| error.to_string())?),
+            )?;
+            self.files += 1;
+        }
+        if let Some(family) = DEFAULT.get()
+            && let Some(id) = self.fonts.collection.family_id(family)
+        {
+            for generic in [
+                GenericFamily::Monospace,
+                GenericFamily::SansSerif,
+                GenericFamily::Serif,
+                GenericFamily::SystemUi,
+            ] {
+                self.fonts
+                    .collection
+                    .set_generic_families(generic, [id].into_iter());
+            }
+        }
+        self.epoch = Some(epoch);
+        Ok(())
+    }
+}
+
+pub(super) fn validate(bytes: &[u8]) -> Result<(), String> {
+    FontRef::from_index(bytes, 0)
+        .map(|_| ())
+        .map_err(|error| format!("invalid font: {error}"))
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum FontKey {
+    Asset(usize),
+    Family(Arc<[String]>, shrimply_fonts::FontEpoch),
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ShapeKey {
+    font: FontKey,
+    text: String,
+    size: Fraction,
+    bold: bool,
+    italic: bool,
+    recipe: Option<Recipe>,
+}
+
+type Shapes = ebi_core::cache::Cache<ShapeKey, (Font, Arc<ShapedText>)>;
+
+pub(super) fn shape(
+    font: &Font,
+    text: &str,
+    size: Fraction,
+    bold: bool,
+    italic: bool,
+    recipe: Option<Recipe>,
+) -> Result<Arc<ShapedText>, String> {
+    static CACHE: OnceLock<Mutex<Shapes>> = OnceLock::new();
+    let max_bytes = crate::Limits::default().max_bytes;
+    if text.len() > max_bytes {
+        return Err("text exceeds its source byte budget".into());
+    }
+    let cache =
+        CACHE.get_or_init(|| Mutex::new(ebi_core::cache::Cache::new(64 * 1024 * 1024, 2048)));
+    let key = ShapeKey {
+        font: match font {
+            Font::Asset(bytes) => FontKey::Asset(Arc::as_ptr(bytes) as usize),
+            Font::Family(names) => FontKey::Family(names.clone(), epoch()),
+        },
+        text: text.to_owned(),
+        size,
+        bold,
+        italic,
+        recipe,
+    };
+    if let Some(entry) = cache.lock().expect("font shape cache poisoned").get(&key) {
+        return Ok(entry.1.clone());
+    }
+    let width = recipe
+        .and_then(|recipe| recipe.width)
+        .map(to_f64)
+        .transpose()?;
+    // Parley shapes tabs as missing glyphs. Plain text uses eight-column tab
+    // stops. CodeView measures its own tab widths before calling the same layout.
+    const TEXT_TAB_SIZE: usize = 8;
+    let expanded;
+    let displayed = if text.contains('\t') {
+        let mut line_column = 0;
+        let mut output = String::with_capacity(text.len());
+        for character in text.chars() {
+            if character == '\t' {
+                let columns = ebi_core::text::tab_columns(TEXT_TAB_SIZE, line_column);
+                if output.len() + columns > max_bytes {
+                    return Err("tab expansion exceeds the text byte budget".into());
+                }
+                output.extend(std::iter::repeat_n(' ', columns));
+                line_column += columns;
+            } else {
+                output.push(character);
+                if matches!(character, '\n' | '\r') {
+                    line_column = 0;
+                } else {
+                    line_column += 1;
+                }
+            }
+        }
+        expanded = output;
+        &expanded
+    } else {
+        text
+    };
+    let shape = outlines(&layout(font, displayed, size, width, recipe, |builder| {
+        if bold {
+            builder.push_default(StyleProperty::FontWeight(FontWeight::BOLD));
+        }
+        if italic {
+            builder.push_default(StyleProperty::FontStyle(FontStyle::Italic));
+        }
+    })?)?;
+    let retained = text.len()
+        + std::mem::size_of_val(shape.outline.as_slice())
+        + match font {
+            Font::Asset(bytes) => bytes.len(),
+            Font::Family(names) => names.iter().map(String::len).sum(),
+        };
+    cache.lock().expect("font shape cache poisoned").insert(
+        key,
+        Arc::new((font.clone(), shape.clone())),
+        retained,
+    );
+    Ok(shape)
+}
+
+pub(crate) fn layout(
+    font: &Font,
+    text: &str,
+    size: Fraction,
+    width: Option<f64>,
+    recipe: Option<Recipe>,
+    style: impl FnOnce(&mut parley::RangedBuilder<'_, ()>),
+) -> Result<Layout<()>, String> {
+    font.validate()?;
+    let size = to_f64(size)? as f32;
+    let width = width.map(|width| width as f32);
+    if !size.is_finite()
+        || size <= 0.
+        || width.is_some_and(|width| !width.is_finite() || width < 0.)
+    {
+        return Err("text size or wrapping width is outside Parley's layout range".into());
+    }
+    if text.len() > crate::Limits::default().max_bytes {
+        return Err("text exceeds its source byte budget".into());
+    }
+    CONTEXT.with_borrow_mut(|context| {
+        let mut asset_fonts;
+        let (fonts, family) = match font {
+            Font::Asset(bytes) => {
+                asset_fonts = isolated_fonts();
+                let registered = asset_fonts
+                    .collection
+                    .register_fonts(Blob::new(bytes.clone()), None);
+                let family = registered
+                    .first()
+                    .and_then(|(id, _)| asset_fonts.collection.family_name(*id))
+                    .ok_or("font asset has no usable family")?
+                    .to_owned();
+                (&mut asset_fonts, FontFamily::named(&family).into_owned())
+            }
+            Font::Family(families) => {
+                context.sync()?;
+                let names = families
+                    .iter()
+                    .filter_map(|name| FontFamilyName::parse(name).map(FontFamilyName::into_owned))
+                    .collect::<Vec<_>>();
+                (&mut context.fonts, FontFamily::List(names.into()))
+            }
+        };
+        let mut builder = context.layout.ranged_builder(fonts, text, 1., true);
+        builder.push_default(StyleProperty::FontFamily(family));
+        builder.push_default(StyleProperty::FontSize(size));
+        style(&mut builder);
+        if let Some(recipe) = recipe {
+            let wrap = match recipe.overflow_wrap {
+                ebi_core::text::OverflowWrap::Normal => OverflowWrap::Normal,
+                ebi_core::text::OverflowWrap::BreakWord => OverflowWrap::BreakWord,
+                ebi_core::text::OverflowWrap::Anywhere => OverflowWrap::Anywhere,
+            };
+            builder.push_default(StyleProperty::OverflowWrap(wrap));
+        }
+        let mut layout = builder.build(text);
+        layout.break_all_lines(width);
+        if !text.trim().is_empty() && !layout.lines().any(|line| line.runs().next().is_some()) {
+            return Err("no font is available to shape this text".into());
+        }
+        Ok(layout)
+    })
+}
+
+fn outlines(layout: &Layout<()>) -> Result<Arc<ShapedText>, String> {
+    let baseline = layout
+        .lines()
+        .next()
+        .map_or(0., |line| line.metrics().baseline);
+    let advance = f64::from(layout.full_width());
+    let mut pen = Pen {
+        outline: Vec::new(),
+        offset: [0.; 2],
+        skew: 0.,
+        current: [0.; 2],
+        bounds: [
+            0.,
+            f64::from(-baseline),
+            advance,
+            f64::from(layout.height() - baseline),
+        ],
+    };
+    for line in layout.lines() {
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(glyphs) = item else {
+                continue;
+            };
+            let run = glyphs.run();
+            let font = run.font();
+            let synthesis = run.synthesis();
+            pen.skew = synthesis
+                .skew()
+                .map_or(0., |angle| angle.to_radians().tan());
+            let face = FontRef::from_index(font.data.as_ref(), font.index)
+                .map_err(|error| format!("text font: {error}"))?;
+            let outlines = face.outline_glyphs();
+            let coords: Vec<_> = run
+                .normalized_coords()
+                .iter()
+                .map(|coord| skrifa::instance::NormalizedCoord::from_bits(coord.to_bits()))
+                .collect();
+            let settings = || DrawSettings::unhinted(Size::new(run.font_size()), coords.as_slice());
+            for glyph in glyphs.positioned_glyphs() {
+                if glyph.id == 0 {
+                    return Err("font has a missing glyph; supply an Ebi Font asset with the necessary glyphs".into());
+                }
+                let outline = outlines
+                    .get(glyph.id.into())
+                    .ok_or("color/bitmap glyphs require an outline font for Ebi Text")?;
+                pen.offset = [f64::from(glyph.x), f64::from(glyph.y - baseline)];
+                outline
+                    .draw(settings(), &mut pen)
+                    .map_err(|error| format!("glyph outline: {error}"))?;
+                if synthesis.embolden() {
+                    // Overlapping nonzero-filled contours give single-face fonts a bolder stroke.
+                    pen.offset[0] += f64::from(run.font_size()) / 24.;
+                    outline
+                        .draw(settings(), &mut pen)
+                        .map_err(|error| format!("bold glyph outline: {error}"))?;
+                }
+                if pen.outline.len()
+                    > crate::Limits::default().max_bytes / std::mem::size_of::<TextSegment>()
+                {
+                    return Err("text exceeds its glyph outline byte budget".into());
+                }
+            }
+        }
+    }
+    Ok(Arc::new(ShapedText::from_outlines(
+        pen.bounds,
+        pen.outline,
+        advance,
+        [0., f64::from(-baseline)],
+    )))
+}
+
+struct Pen {
+    outline: Vec<TextSegment>,
+    current: [f64; 2],
+    offset: [f64; 2],
+    skew: f32,
+    bounds: [f64; 4],
+}
+
+impl Pen {
+    fn point(&mut self, x: f32, y: f32) -> [f64; 2] {
+        let point = [
+            self.offset[0] + f64::from(x + self.skew * y),
+            self.offset[1] - f64::from(y),
+        ];
+        for (axis, value) in point.into_iter().enumerate() {
+            self.bounds[axis] = self.bounds[axis].min(value);
+            self.bounds[axis + 2] = self.bounds[axis + 2].max(value);
+        }
+        point
+    }
+}
+
+impl OutlinePen for Pen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.current = self.point(x, y);
+        self.outline.push(TextSegment::Move(self.current));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.current = self.point(x, y);
+        self.outline.push(TextSegment::Line(self.current));
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        let control = self.point(cx, cy);
+        let end = self.point(x, y);
+        let cubic = |point: [f64; 2]| {
+            std::array::from_fn(|axis| point[axis] + (control[axis] - point[axis]) * (2. / 3.))
+        };
+        self.outline
+            .push(TextSegment::Curve(cubic(self.current), cubic(end), end));
+        self.current = end;
+    }
+    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        let a = self.point(ax, ay);
+        let b = self.point(bx, by);
+        self.current = self.point(x, y);
+        self.outline.push(TextSegment::Curve(a, b, self.current));
+    }
+    fn close(&mut self) {
+        self.outline.push(TextSegment::Close);
+    }
+}
+
+pub(super) fn resolve_pending(element: &mut Element) -> Result<(), String> {
+    let recipe = element.layout.text.recipe(false);
+    let Geometry::Text {
+        text,
+        font,
+        size,
+        outline,
+        bounds: current,
+        pending,
+    } = Arc::make_mut(&mut element.geometry)
+    else {
+        return Ok(());
+    };
+    let normalized = normalized_text(text, recipe.white_space)?;
+    let shaped = shape(font, &normalized, *size, false, false, Some(recipe))
+        .map_err(|error| format!("Text '{}': {error}", element.id))?;
+    element.layout.text.resolved = Some(recipe);
+    *current = bounds(&shaped);
+    *outline = shaped.outline.clone();
+    *pending = false;
+    Ok(())
+}
+
+fn normalized_text(
+    source: &Arc<str>,
+    mode: ebi_core::text::WhiteSpace,
+) -> Result<Arc<str>, String> {
+    use ebi_core::{cache::Cache, text};
+    type Normalized = Cache<(usize, text::WhiteSpace), (Arc<str>, Arc<str>)>;
+    static CACHE: OnceLock<Mutex<Normalized>> = OnceLock::new();
+    let max_bytes = crate::Limits::default().max_bytes;
+    let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(max_bytes, 256)));
+    let key = (Arc::as_ptr(source) as *const () as usize, mode);
+    if let Some(entry) = cache
+        .lock()
+        .expect("text normalization cache poisoned")
+        .get(&key)
+    {
+        return Ok(entry.1.clone());
+    }
+    let normalized: Arc<str> = text::normalize_plain(source, mode).into();
+    let bytes = std::mem::size_of_val(&key) + source.len() + normalized.len();
+    if bytes > max_bytes {
+        return Err("normalized text exceeds its retained byte budget".into());
+    }
+    cache
+        .lock()
+        .expect("text normalization cache poisoned")
+        .insert(key, Arc::new((source.clone(), normalized.clone())), bytes);
+    Ok(normalized)
+}
+
+#[cfg(all(test, feature = "native-text"))]
+mod normalization_tests {
+    use super::*;
+    #[test]
+    fn label_width_changes_share_normalization_without_allocating_source_maps() {
+        let source: Arc<str> = "  A   paragraph\nwith source spaces  ".into();
+        let first = normalized_text(&source, ebi_core::text::WhiteSpace::Normal).unwrap();
+        assert_eq!(first.as_ref(), "A paragraph with source spaces");
+        for _ in 0..20 {
+            assert!(Arc::ptr_eq(
+                &first,
+                &normalized_text(&source, ebi_core::text::WhiteSpace::Normal).unwrap()
+            ));
+        }
+        let preserved = normalized_text(&source, ebi_core::text::WhiteSpace::PreWrap).unwrap();
+        assert_ne!(first.as_ref(), preserved.as_ref());
+    }
+}

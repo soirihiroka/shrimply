@@ -101,16 +101,6 @@ pub fn frame_step(project: &Project) -> Time {
     project.frame_step()
 }
 
-pub fn waveform_chunks_per_second_from_frame_step(frame_step_seconds: f64) -> u32 {
-    if frame_step_seconds.is_finite() && frame_step_seconds > 0.0 {
-        (f64::from(WAVEFORM_CHUNKS_PER_FRAME) / frame_step_seconds)
-            .round()
-            .clamp(1.0, f64::from(u32::MAX)) as u32
-    } else {
-        0
-    }
-}
-
 pub fn min_seconds_per_pixel(frame_step_seconds: f64) -> f64 {
     (frame_step_seconds / MAX_FRAME_PIXEL_WIDTH).clamp(MIN_SECONDS_PER_PIXEL, MAX_SECONDS_PER_PIXEL)
 }

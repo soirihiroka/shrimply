@@ -22,9 +22,15 @@ files for hot reload:
   to record fields. Object/pickle arrays and Fortran order fail explicitly.
 * **Plain text**: ``read<String>("notes.txt")`` reads verbatim UTF-8 (never
   interpolated).
-* **Fonts**: ``Font("Google Sans, Arial, sans-serif")`` selects installed host
-  families; ``read<Font>("font.ttf")`` loads an exact bundled font asset
-  without silent glyph fallback.
+
+Fonts
+-----
+
+Use ``Font("assets/typeface.ttf")`` to load a TrueType or OpenType file from the
+project. Use ``Font(["Google Sans", "sans-serif"])`` to choose a named font
+family and give it a fallback. Native Ebi can resolve installed families and
+download missing Google Fonts families. The HTML player can fetch those same
+Google Fonts families and accepts project font files through its source API.
 
 Dictionaries and unstructured data
 ----------------------------------

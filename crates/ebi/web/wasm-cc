@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -eu
+
+args=()
+case "${CARGO_PKG_NAME:-}" in
+    tree-sitter-*)
+        args+=(-isystem "$EBI_TREE_SITTER_HEADERS" -include "${BASH_SOURCE[0]%/*}/grammar-builtins.h")
+        ;;
+esac
+for arg in "$@"; do
+    case "$arg" in
+        */wasm/unsupported/tree-sitter-0.26/stdlib.c|*/wasm/unsupported/tree-sitter-0.26/stdio.c|*/wasm/unsupported/tree-sitter-0.26/string.c)
+            # These legacy grammar build scripts still list the old runtime's
+            # libc shim. Tree-sitter 0.27 supplies the symbols itself.
+            args+=(-x c /dev/null)
+            ;;
+        *) args+=("$arg") ;;
+    esac
+done
+exec "${EBI_WEB_CC:-clang}" "${args[@]}"

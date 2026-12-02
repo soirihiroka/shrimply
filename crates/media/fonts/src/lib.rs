@@ -1,7 +1,10 @@
 //! Shared font descriptors, native fallback, and application font registration.
 mod changes;
 mod descriptor;
-pub use changes::{FontChange, FontEpoch, subscribe};
+pub use changes::{
+    FontChange, FontEpoch, application_font_files, application_font_revision, notify_subscribers,
+    subscribe,
+};
 pub use descriptor::Font;
 
 /// Native outline commands shared by Ebi and the editor's 2D/3D text paths.
@@ -40,10 +43,30 @@ pub struct ShapedText {
     pub bounds: [f64; 4],
     pub outline: std::sync::Arc<Vec<TextSegment>>,
     pub advance: f64,
-    /// Translation from Pango's top-left coordinate system to these outlines.
+    /// Translation from the layout's top-left coordinate system to these outlines.
     pub origin: [f64; 2],
     pub missing_glyphs: i32,
     pub color_glyphs: bool,
     #[cfg(feature = "native")]
     pub(crate) asset: Option<std::sync::Weak<Vec<u8>>>,
+}
+
+impl ShapedText {
+    pub fn from_outlines(
+        bounds: [f64; 4],
+        outline: Vec<TextSegment>,
+        advance: f64,
+        origin: [f64; 2],
+    ) -> Self {
+        Self {
+            bounds,
+            outline: std::sync::Arc::new(outline),
+            advance,
+            origin,
+            missing_glyphs: 0,
+            color_glyphs: false,
+            #[cfg(feature = "native")]
+            asset: None,
+        }
+    }
 }

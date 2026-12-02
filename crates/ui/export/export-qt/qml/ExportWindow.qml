@@ -10,22 +10,13 @@ Item {
     property var owner
     readonly property bool busy: exportBackend.busy
 
-    function openVideo() {
+    function openExport() {
         if (exportBackend.busy)
             return
-        exportBackend.resetVideo()
-        videoWindow.show()
-        videoWindow.raise()
-        videoWindow.requestActivate()
-    }
-
-    function openCaptions() {
-        if (exportBackend.busy)
-            return
-        mergeCaptions.checked = true
-        captionsWindow.show()
-        captionsWindow.raise()
-        captionsWindow.requestActivate()
+        exportBackend.resetExport()
+        exportSettingsWindow.show()
+        exportSettingsWindow.raise()
+        exportSettingsWindow.requestActivate()
     }
 
     function exportJson() {
@@ -59,8 +50,8 @@ Item {
     }
 
     ApplicationWindow {
-        id: videoWindow
-        readonly property var form: exportBackend.videoForm.length ? JSON.parse(exportBackend.videoForm) : null
+        id: exportSettingsWindow
+        readonly property var form: exportBackend.exportForm.length ? JSON.parse(exportBackend.exportForm) : null
         title: form ? form.title : ""
         transientParent: root.owner
         modality: Qt.WindowModal
@@ -88,12 +79,12 @@ Item {
                     spacing: 16
 
                     Repeater {
-                        model: videoWindow.form ? videoWindow.form.groups.length : 0
+                        model: exportSettingsWindow.form ? exportSettingsWindow.form.groups.length : 0
 
                         GroupBox {
                             id: groupBox
                             required property int index
-                            readonly property var group: videoWindow.form.groups[index]
+                            readonly property var group: exportSettingsWindow.form.groups[index]
                             title: group.label
                             visible: group.visible
                             Layout.fillWidth: true
@@ -103,12 +94,12 @@ Item {
                                 spacing: 12
 
                                 Repeater {
-                                    model: videoWindow.form.fields.length
+                                    model: exportSettingsWindow.form.fields.length
 
                                     Loader {
                                         id: fieldLoader
                                         required property int index
-                                        readonly property var field: videoWindow.form.fields[index]
+                                        readonly property var field: exportSettingsWindow.form.fields[index]
                                         visible: field.visible && field.group === groupBox.group.label
                                         active: visible
                                         enabled: field.enabled
@@ -117,7 +108,7 @@ Item {
                                             : field.widget === "toggle" ? toggleField : numberField
 
                                         function setValue(value) {
-                                            exportBackend.setVideoField(field.id, JSON.stringify(value))
+                                            exportBackend.setExportField(field.id, JSON.stringify(value))
                                         }
 
                                         Component {
@@ -170,55 +161,13 @@ Item {
                 Layout.fillWidth: true
                 Layout.margins: 12
                 Item { Layout.fillWidth: true }
-                Button { text: videoWindow.form ? videoWindow.form.cancel_label : ""; onClicked: videoWindow.close() }
+                Button { text: exportSettingsWindow.form ? exportSettingsWindow.form.cancel_label : ""; onClicked: exportSettingsWindow.close() }
                 Button {
-                    text: videoWindow.form ? videoWindow.form.submit_label : ""
+                    text: exportSettingsWindow.form ? exportSettingsWindow.form.submit_label : ""
                     highlighted: true
                     onClicked: {
-                        if (exportBackend.startVideo()) {
-                            videoWindow.close()
-                            progressWindow.open()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    ApplicationWindow {
-        id: captionsWindow
-        title: exportBackend.translate("Export Captions")
-        transientParent: root.owner
-        modality: Qt.WindowModal
-        flags: Qt.Dialog
-        palette: root.owner.palette
-        width: 440
-        height: 230
-
-        ColumnLayout {
-            anchors.fill: parent
-            anchors.margins: 18
-            spacing: 12
-
-            RadioButton {
-                id: mergeCaptions
-                text: exportBackend.translate("Merge into one file")
-                checked: true
-            }
-            RadioButton {
-                text: exportBackend.translate("Export each track separately")
-            }
-            Item { Layout.fillHeight: true }
-            RowLayout {
-                Layout.fillWidth: true
-                Item { Layout.fillWidth: true }
-                Button { text: exportBackend.translate("Cancel"); onClicked: captionsWindow.close() }
-                Button {
-                    text: exportBackend.translate("Export YTT")
-                    highlighted: true
-                    onClicked: {
-                        if (exportBackend.startCaptions(!mergeCaptions.checked)) {
-                            captionsWindow.close()
+                        if (exportBackend.startExport()) {
+                            exportSettingsWindow.close()
                             progressWindow.open()
                         }
                     }

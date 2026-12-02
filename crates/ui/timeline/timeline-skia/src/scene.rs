@@ -4,6 +4,7 @@ use crate::timeline_operation::SequenceTimeline;
 use project::FontFamily;
 use selection_state::SharedSelectionState;
 use shrimply_player_core::{self as player_state, ProjectChange, SharedPlayerState};
+use tokio_util::sync::CancellationToken;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -123,9 +124,9 @@ pub struct Scene {
     preferences: SharedPreferences,
     performance: crate::performance::State,
     beat_updates: mpsc::Receiver<(uuid::Uuid, audio::beat::BeatUpdate)>,
-    waveform_updates: mpsc::Receiver<(uuid::Uuid, waveform::WaveformUpdate)>,
+    waveform_updates: mpsc::Receiver<waveform::Update>,
     waveform_loading: bool,
-    waveform_cancel: Arc<AtomicBool>,
+    waveform_cancel: CancellationToken,
     beat_cancel: Arc<AtomicBool>,
     media_refresh: Rc<MediaRefresh>,
     viewport: Rect,
@@ -409,7 +410,7 @@ impl Scene {
             beat_updates,
             waveform_updates,
             waveform_loading: false,
-            waveform_cancel: Arc::new(AtomicBool::new(false)),
+            waveform_cancel: CancellationToken::new(),
             beat_cancel: Arc::new(AtomicBool::new(false)),
             media_refresh,
             viewport: Rect::from_min_size(Vec2::ZERO, Vec2::ZERO),
@@ -502,28 +503,28 @@ impl Scene {
         self.default_text_font_family = preferences.default_text_font_family.clone();
     }
     fn reload_waveforms(&mut self) {
-        self.waveform_cancel.store(true, Ordering::Relaxed);
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.waveform_cancel = Arc::clone(&cancel);
+        self.waveform_cancel.cancel();
+        self.waveform_cancel = CancellationToken::new();
+        let cancel = self.waveform_cancel.clone();
         let (sender, receiver) = mpsc::channel();
         self.waveform_updates = receiver;
         self.waveform_loading = true;
         self.waveforms.clear();
-        let snapshot = self.project.borrow().clone();
-        let chunks = waveform_chunks_per_second_from_frame_step(frame_step_seconds(&snapshot));
+        let path = project::active_project_path();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
-            waveform::load_project_waveforms_cancellable(
-                &snapshot,
-                chunks,
-                || cancel.load(Ordering::Relaxed),
-                |key, update| {
-                    let _ = sender.send((key, update));
+            use shrimply_editing_api::bridge::Bridge;
+
+            if let Err(error) = Bridge::connect(&path).and_then(|bridge| {
+                bridge.waveforms(&cancel, |update| {
+                    let _ = sender.send(update);
                     if let Some(wake) = &wake {
                         wake();
                     }
-                },
-            );
+                })
+            }) {
+                tracing::warn!(%error, "Could not load project waveforms");
+            }
             drop(sender);
             if let Some(wake) = &wake {
                 wake();
@@ -564,7 +565,7 @@ impl Drop for Scene {
         if self.view.drag_mode == DragMode::Seek {
             player_state::set_scrubbing(&self.player, false);
         }
-        self.waveform_cancel.store(true, Ordering::Relaxed);
+        self.waveform_cancel.cancel();
         self.beat_cancel.store(true, Ordering::Relaxed);
         if self.active_audio_recording.is_some() {
             player_state::set_playing(&self.player, false);

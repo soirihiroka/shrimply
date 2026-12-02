@@ -34,7 +34,10 @@ pub fn open_asset_with_interrupt(
         return open_with_interrupt(asset.path(), cancelled).map_err(|error| error.to_string());
     };
     let stream = StreamIo::from_read_seek(reader).map_err(|error| error.to_string())?;
-    ffmpeg::format::input_from_stream_with_interrupt(stream, None, None, cancelled)
+    // A bound asset supplies all of its bytes through the reader.
+    let mut options = ffmpeg::Dictionary::new();
+    options.set("protocol_whitelist", "none");
+    ffmpeg::format::input_from_stream_with_interrupt(stream, None, Some(options), cancelled)
         .map(finish_probe)
         .map_err(|error| error.to_string())
 }

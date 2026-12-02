@@ -289,9 +289,13 @@ impl Store {
     }
 
     pub(super) fn get(&mut self, id: Uuid) -> Result<ProjectVersion<Value>, Failure> {
-        let version = self.session(id)?.version();
+        let version = self.document(id)?;
         self.record_access(id)?;
         Ok(version)
+    }
+
+    pub(super) fn document(&mut self, id: Uuid) -> Result<ProjectVersion<Value>, Failure> {
+        Ok(self.session(id)?.version())
     }
 
     fn record_access(&self, id: Uuid) -> Result<(), Failure> {

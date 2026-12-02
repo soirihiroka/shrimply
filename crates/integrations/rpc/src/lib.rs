@@ -2,16 +2,28 @@ use std::{io, sync::OnceLock};
 
 use serde::{Serialize, de::DeserializeOwned};
 
-pub mod project {
-    tonic::include_proto!("shrimply.project.v4");
+mod shrimply {
+    pub mod project {
+        pub mod v4 {
+            tonic::include_proto!("shrimply.project.v4");
+        }
+    }
+
+    pub mod waveform {
+        tonic::include_proto!("shrimply.waveform");
+    }
+
+    pub mod editing {
+        pub mod v2 {
+            pub const MAX_COMMAND_BYTES: usize = 16 * 1024 * 1024;
+            pub const MAX_REPLY_BYTES: usize = u32::MAX as usize;
+
+            tonic::include_proto!("shrimply.editing.v2");
+        }
+    }
 }
 
-pub mod editing {
-    pub const MAX_COMMAND_BYTES: usize = 16 * 1024 * 1024;
-    pub const MAX_REPLY_BYTES: usize = u32::MAX as usize;
-
-    tonic::include_proto!("shrimply.editing.v2");
-}
+pub use shrimply::{editing::v2 as editing, project::v4 as project, waveform};
 
 pub fn encode(value: &impl Serialize) -> Result<Vec<u8>, rmp_serde::encode::Error> {
     let mut data = Vec::new();

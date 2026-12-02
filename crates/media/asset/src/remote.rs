@@ -1,5 +1,5 @@
-//! The editor and headless media loader share bounded HTTP image responses.
-use reqwest::{blocking::Client, header};
+//! The editor and headless media loader share bounded HTTP asset responses.
+use reqwest::{blocking::Client, header, redirect::Policy};
 use shrimply_resource_pipeline::cache::Cache;
 use std::{
     io::Read,
@@ -34,9 +34,9 @@ pub fn is_url(path: &str) -> bool {
 }
 pub fn canonical_url(path: &str) -> Result<String, String> {
     let mut url =
-        reqwest::Url::parse(path).map_err(|error| format!("invalid image URL: {error}"))?;
+        reqwest::Url::parse(path).map_err(|error| format!("invalid asset URL: {error}"))?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err("remote images require http:// or https:// URLs".into());
+        return Err("remote assets require http:// or https:// URLs".into());
     }
     url.set_fragment(None);
     Ok(url.to_string())
@@ -57,7 +57,7 @@ pub fn invalidate(url: &str) -> Result<(), String> {
         && let Some(previous) = slot
             .0
             .lock()
-            .expect("HTTP image response poisoned")
+            .expect("HTTP asset response poisoned")
             .as_mut()
     {
         Arc::make_mut(previous).expires = Instant::now();
@@ -71,6 +71,17 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
             Client::builder()
                 .user_agent(concat!("shrimply/", env!("CARGO_PKG_VERSION")))
                 .timeout(TIMEOUT)
+                .redirect(Policy::custom(|attempt| {
+                    if attempt.previous().first().is_some_and(|url| {
+                        url.host_str() == Some("fonts.gstatic.com")
+                            || url.host_str() == Some("raw.githubusercontent.com")
+                                && url.path().starts_with("/google/fonts/main/")
+                    }) {
+                        attempt.stop()
+                    } else {
+                        Policy::default().redirect(attempt)
+                    }
+                }))
                 .build()
                 .map_err(|error| error.to_string())
         })
@@ -92,7 +103,7 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
         }
     };
     // Only requests for this URL serialize. Other assets load independently.
-    let mut retained = slot.0.lock().expect("HTTP image response poisoned");
+    let mut retained = slot.0.lock().expect("HTTP asset response poisoned");
     if refresh && let Some(previous) = retained.as_mut() {
         Arc::make_mut(previous).expires = Instant::now();
     }
@@ -101,11 +112,13 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
         && Instant::now() < previous.expires
     {
         if previous.bytes.len() > max_bytes {
-            return Err("remote image exceeds its byte budget".into());
+            return Err("remote asset exceeds its byte budget".into());
         }
         return Ok(previous.clone());
     }
-    let mut request = client.get(&url).header(header::ACCEPT, "image/*");
+    let mut request = client
+        .get(&url)
+        .header(header::ACCEPT, "image/*, font/*, text/plain");
     if let Some(previous) = retained.as_ref() {
         if let Some(etag) = &previous.etag {
             request = request.header(header::IF_NONE_MATCH, etag);
@@ -115,7 +128,7 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
     }
     let response = request
         .send()
-        .map_err(|error| format!("could not download image '{url}': {error}"))?;
+        .map_err(|error| format!("could not download asset '{url}': {error}"))?;
     let status = response.status();
     let headers = response.headers();
     let value = |name| {
@@ -161,9 +174,9 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
     let downloaded = if status == reqwest::StatusCode::NOT_MODIFIED {
         let previous = retained
             .as_ref()
-            .ok_or("server returned HTTP304 without a cached image")?;
+            .ok_or("server returned HTTP304 without a cached asset")?;
         if previous.bytes.len() > max_bytes {
-            return Err("remote image exceeds its byte budget".into());
+            return Err("remote asset exceeds its byte budget".into());
         }
         Arc::new(Download {
             bytes: previous.bytes.clone(),
@@ -176,21 +189,21 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
         })
     } else {
         if !status.is_success() {
-            return Err(format!("could not download image '{url}': HTTP {status}"));
+            return Err(format!("could not download asset '{url}': HTTP {status}"));
         }
         if response
             .content_length()
             .is_some_and(|length| length > max_bytes as u64)
         {
-            return Err("remote image exceeds its byte budget".into());
+            return Err("remote asset exceeds its byte budget".into());
         }
         let mut bytes = Vec::new();
         response
             .take(max_bytes.saturating_add(1) as u64)
             .read_to_end(&mut bytes)
-            .map_err(|error| format!("could not read remote image '{url}': {error}"))?;
+            .map_err(|error| format!("could not read remote asset '{url}': {error}"))?;
         if bytes.len() > max_bytes {
-            return Err("remote image exceeds its byte budget".into());
+            return Err("remote asset exceeds its byte budget".into());
         }
         Arc::new(Download {
             fingerprint: shrimply_resource_pipeline::fingerprint::digest(&bytes),

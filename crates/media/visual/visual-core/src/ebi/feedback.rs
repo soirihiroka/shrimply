@@ -1,7 +1,6 @@
 use super::*;
+use ebi_core::{Animation, Color, Element, Font, Fraction, Geometry, Unit, Vec2, math::to_f64};
 use ebi_runtime::{Progress, State};
-use shrimply_math_color::Color;
-use skia_safe::{Font, FontMgr, FontStyle, Paint, Rect};
 
 pub(super) struct Feedback {
     pub generation: u64,
@@ -10,116 +9,145 @@ pub(super) struct Feedback {
     pub recording: Arc<Recording>,
 }
 
-/// Draw commands only: the compositor replays this on its existing GPU canvas.
 pub(super) fn record(
     canvas: CanvasSize,
     progress: &Progress,
     error: Option<&str>,
-    base: Option<&Recording>,
+    base: Option<Arc<Recording>>,
 ) -> Result<Arc<Recording>, String> {
-    Recording::capture(canvas.width, canvas.height, |target| {
-        if let Some(base) = base {
-            base.draw(target);
+    let width = f64::from(canvas.width);
+    let height = f64::from(canvas.height);
+    let overlay = base.is_some();
+    let size = if overlay {
+        (width.min(height) * 0.02).clamp(8., 18.)
+    } else {
+        (width.min(height) * 0.033).clamp(12., 32.)
+    };
+    let margin = if overlay { size * 0.5 } else { size };
+    let font = Font::default();
+    let text_size = Fraction::from(size);
+    let failed = error.is_some() || progress.state == State::Failed;
+    let title = match (failed, overlay) {
+        (true, true) => "Ebi reload failed — showing last valid animation",
+        (true, false) => "Ebi could not load",
+        (false, true) => "Reloading Ebi — showing last valid animation",
+        (false, false) => "Preparing Ebi",
+    };
+    let mut lines = vec![title.to_owned()];
+    if let Some(error) = error {
+        lines.extend(error.lines().map(str::to_owned));
+    } else {
+        lines.push(progress.phase.label().into());
+        if let Some(resource) = &progress.resource {
+            lines.extend(resource.lines().map(str::to_owned));
         }
-        let width = canvas.width as f32;
-        let height = canvas.height as f32;
-        let overlay = base.is_some();
-        let size = if overlay {
-            (width.min(height) * 0.02).clamp(8., 18.)
-        } else {
-            (width.min(height) * 0.033).clamp(12., 32.)
-        };
-        let margin = if overlay { size * 0.5 } else { size };
-        let font = FontMgr::new()
-            .legacy_make_typeface(None, FontStyle::default())
-            .map(|face| Font::from_typeface(face, size))
-            .unwrap_or_else(|| {
-                let mut font = Font::default();
-                font.set_size(size);
-                font
-            });
-        let failed = error.is_some() || progress.state == State::Failed;
-        let title = match (failed, overlay) {
-            (true, true) => "Ebi reload failed — showing last valid animation",
-            (true, false) => "Ebi could not load",
-            (false, true) => "Reloading Ebi — showing last valid animation",
-            (false, false) => "Preparing Ebi",
-        };
-        let mut lines = vec![title.to_owned()];
-        if let Some(error) = error {
-            lines.extend(wrap(error, &font, width - margin * 2.));
-        } else {
-            lines.push(progress.phase.label().into());
-            if let Some(resource) = &progress.resource {
-                lines.extend(wrap(resource, &font, width - margin * 2.));
-            }
-            if let (Some(done), Some(total)) = (progress.completed, progress.total) {
-                lines.push(format!("{done} / {total} completed in this phase"));
-            }
-            lines.push(format!(
-                "Elapsed: {:.1}s",
-                progress.elapsed_micros as f64 / 1_000_000.
-            ));
+        if let (Some(done), Some(total)) = (progress.completed, progress.total) {
+            lines.push(format!("{done} / {total} completed in this phase"));
         }
-        let line_height = size * 1.45;
-        let max_height = if overlay { height * 0.25 } else { height };
-        let available = ((max_height - margin * 2.) / line_height).floor().max(1.) as usize;
-        if lines.len() > available {
-            lines.truncate(available);
-            if let Some(last) = lines.last_mut() {
-                last.push_str(" …");
-            }
-        }
-        let panel_height = (lines.len() as f32 * line_height + margin * 2.).min(max_height);
-        let top = if overlay { height - panel_height } else { 0. };
-        let mut paint = Paint::default();
-        paint.set_color(skia_safe::Color::from(Color::WINDOW_BG_DARK));
-        target.draw_rect(
-            if overlay {
-                Rect::from_xywh(0., top, width, panel_height)
-            } else {
-                Rect::from_wh(width, height)
-            },
-            &paint,
-        );
-        let start = if overlay {
-            top + margin
-        } else {
-            ((height - panel_height) * 0.5).max(0.) + margin
-        };
-        for (index, line) in lines.iter().enumerate() {
-            paint.set_color(skia_safe::Color::from(if index == 0 && failed {
-                Color::ERROR_DARK
-            } else {
-                Color::LIGHT1
-            }));
-            target.draw_str(
-                line,
-                (margin, start + size + index as f32 * line_height),
-                &font,
-                &paint,
-            );
-        }
-        Ok(())
-    })
-    .map(Arc::new)
-}
-
-fn wrap(text: &str, font: &Font, width: f32) -> Vec<String> {
-    let mut lines = Vec::new();
-    for line in text.lines() {
-        let mut current = String::new();
-        for character in line.chars() {
-            current.push(character);
-            if font.measure_str(&current, None).0 > width && current.len() > character.len_utf8() {
-                current.pop();
-                lines.push(std::mem::take(&mut current));
-                current.push(character);
-            }
-        }
-        if !current.is_empty() {
-            lines.push(current);
+        let seconds = Fraction::new(progress.elapsed_micros, 1_000_000u64);
+        lines.push(format!("Elapsed: {:.1}s", to_f64(seconds)?));
+    }
+    let line_height = size * 1.45;
+    let max_height = if overlay { height * 0.25 } else { height };
+    let available = ((max_height - margin * 2.) / line_height).floor().max(1.) as usize;
+    if lines.len() > available {
+        lines.truncate(available);
+        if let Some(last) = lines.last_mut() {
+            last.push_str(" …");
         }
     }
-    lines
+    let panel_height = (lines.len() as f64 * line_height + margin * 2.).min(max_height);
+    let top = if overlay { height - panel_height } else { 0. };
+    let mut animation = Animation::for_viewport(&Viewport {
+        width: canvas.width,
+        height: canvas.height,
+        dpi: 72,
+        ..Default::default()
+    });
+    animation.duration = 1.into();
+    animation.background = Color::parse("transparent")?;
+    let make = |id: String, geometry, values, color, layout| -> Result<Element, String> {
+        Ok(Element {
+            id,
+            geometry: Arc::new(geometry),
+            position: Vec2 {
+                values,
+                unit: Unit::Length,
+            },
+            rotation: 0.into(),
+            scale: 1.into(),
+            opacity: 1.into(),
+            fill: Color::parse(color)?.into(),
+            stroke: None,
+            reveal: Default::default(),
+            horizontal: Default::default(),
+            layout,
+        })
+    };
+    let rectangle = Geometry::Polygon {
+        points: Arc::new(
+            [[0., top], [width, top], [width, height], [0., height]]
+                .map(|values| Vec2 {
+                    values,
+                    unit: Unit::Length,
+                })
+                .to_vec(),
+        ),
+    };
+    animation.add(
+        make(
+            "status_panel".into(),
+            rectangle,
+            [0., top * 0.5],
+            "#222226",
+            Default::default(),
+        )?,
+        0.into(),
+    )?;
+    let start = if overlay {
+        top
+    } else {
+        (height - panel_height) * 0.5
+    };
+    for (index, line) in lines.iter().enumerate() {
+        let mut layout = ebi_core::Layout::default();
+        let (bounds, outline) = ebi_data::font::shape(&font, line, text_size)?;
+        layout.text.resolved = Some(layout.text.recipe(false));
+        let text = Geometry::Text {
+            text: line.as_str().into(),
+            font: font.clone(),
+            size: text_size,
+            outline: Arc::new(outline),
+            bounds,
+            pending: false,
+        };
+        let position = [
+            margin - width / 2. + (bounds.min.values[0] + bounds.max.values[0]) * 0.5,
+            start + margin + size + index as f64 * line_height - height / 2.
+                + (bounds.min.values[1] + bounds.max.values[1]) * 0.5,
+        ];
+        let color = if index == 0 && failed {
+            "red1"
+        } else {
+            "light1"
+        };
+        animation.add(
+            make(
+                format!("status_line_{index}"),
+                text,
+                position,
+                color,
+                layout,
+            )?,
+            0.into(),
+        )?;
+    }
+    let mut renderer = Renderer::default();
+    let scene = renderer.prepare(animation)?;
+    let recording =
+        renderer.record(&scene, 0.into(), &Options::for_animation(scene.animation()))?;
+    match base {
+        Some(base) => Recording::overlay(base, recording).map(Arc::new),
+        None => Ok(recording),
+    }
 }

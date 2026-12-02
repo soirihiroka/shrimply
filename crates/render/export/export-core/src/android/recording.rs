@@ -105,7 +105,7 @@ impl Recording {
                         return Err("Screen recording timestamps must advance".into());
                     }
                     previous.set_duration(interval);
-                    self.muxer.write_video(previous, &self.encoder)?;
+                    self.muxer.write_video(previous, self.encoder.as_ref())?;
                 }
                 Ok(Some(true))
             }
@@ -130,7 +130,7 @@ impl Recording {
                 .ok_or("Screen recording duration overflow")?,
         );
         last.set_duration(duration - last_pts);
-        self.muxer.write_video(last, &self.encoder)?;
+        self.muxer.write_video(last, self.encoder.as_ref())?;
         self.muxer.finish_recording()?;
         Ok(Some(duration))
     }

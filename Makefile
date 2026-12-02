@@ -341,15 +341,24 @@ qt-components-showcase: qt-native-deps
 ebi-check:
 	$(FFMPEG_RUNTIME_ENV) $(MAKE) -C crates/ebi check CARGO="$(CARGO)"
 
+ifeq ($(HOST_OS),Linux)
+ifeq ($(SHRIMPLY_FFMPEG_PREFIX),)
+project-server project-server-release project-server-check: linux-ffmpeg
+endif
+PROJECT_SERVER_ENV = $(BUILD_ENV)
+else
+PROJECT_SERVER_ENV = $(HOST_MEDIA_ENV)
+endif
+
 project-server:
-	$(CARGO) build -p shrimply-project-server
+	$(PROJECT_SERVER_ENV) $(CARGO) build -p shrimply-project-server
 
 PROJECT_SERVER_LOCK ?= --locked
 project-server-release:
-	$(CARGO) build $(PROJECT_SERVER_LOCK) --release -p shrimply-project-server
+	$(PROJECT_SERVER_ENV) $(CARGO) build $(PROJECT_SERVER_LOCK) --release -p shrimply-project-server
 
 project-server-check:
-	$(CARGO) clippy --locked -p shrimply-project-server --all-targets -- -D warnings
+	$(PROJECT_SERVER_ENV) $(CARGO) clippy --locked -p shrimply-project-server --all-targets -- -D warnings
 
 compute-server-check:
 	uv run --directory compute-server --locked pyrefly check

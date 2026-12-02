@@ -5,6 +5,7 @@ use super::*;
 enum ResourceKind<'a> {
     Data(&'a Type),
     Media,
+    Font,
 }
 
 impl Runtime<'_, '_> {
@@ -23,18 +24,58 @@ impl Runtime<'_, '_> {
     ) -> Result<Value, Diagnostic> {
         self.load_resource(path, ResourceKind::Media, span)
     }
+    pub(super) fn font(&mut self, value: &Value, span: Span) -> Result<Value, Diagnostic> {
+        if let Value::String(path) = value {
+            return self.load_resource(path, ResourceKind::Font, span);
+        }
+        let names: Arc<[String]> = value
+            .list()
+            .and_then(|list| {
+                list.iter()
+                    .map(|item| item.string().map(str::to_owned))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(Arc::from)
+            })
+            .map_err(|error| self.error("S305", error, span))?;
+        let font = ebi_core::Font::Family(names);
+        font.validate()
+            .map_err(|error| self.error("S305", error, span))?;
+        #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
+        if let ebi_core::Font::Family(names) = &font {
+            for name in names
+                .iter()
+                .filter(|name| !crate::source::generic_font(name))
+            {
+                if !ebi_data::font::family_available(name)
+                    .map_err(|error| self.error("S305", error, span))?
+                {
+                    self.load_google_family(name, span)?;
+                }
+            }
+        }
+        Ok(Value::Font(font))
+    }
+
     fn load_resource(
         &mut self,
         path: &str,
         kind: ResourceKind<'_>,
         span: Span,
     ) -> Result<Value, Diagnostic> {
-        let remote = match &kind {
-            ResourceKind::Media => true,
-            ResourceKind::Data(ty) => **ty == Type::Texture,
-        };
-        let path = if remote && path.contains("://") {
-            shrimply_asset::remote::canonical_url(path)
+        let path = if path.contains("://") {
+            match &kind {
+                ResourceKind::Font => {
+                    Err("Font expects a project file path or a list of font families".into())
+                }
+                ResourceKind::Data(Type::Texture) | ResourceKind::Media => {
+                    source::canonical_url(path)
+                }
+                ResourceKind::Data(_) => source::resolve(&self.module, path),
+            }
+        } else if matches!(kind, ResourceKind::Font)
+            && (path.starts_with('/') || std::path::Path::new(path).is_absolute())
+        {
+            Ok(path.to_owned())
         } else {
             source::resolve(&self.module, path)
         }
@@ -65,6 +106,12 @@ impl Runtime<'_, '_> {
         }
         self.progress.emit(Phase::Decoding, None, None, Some(&path));
         let value = match kind {
+            ResourceKind::Font if bytes.len() > self.limits.data.max_bytes => {
+                Err("font asset exceeds byte limit".into())
+            }
+            ResourceKind::Font => {
+                ebi_data::font::validate(&bytes).map(|()| Value::Font(ebi_core::Font::Asset(bytes)))
+            }
             ResourceKind::Data(ty) => ebi_data::decode(&path, &bytes, ty, self.limits.data),
             ResourceKind::Media => ebi_data::media::decode(bytes, self.limits.data)
                 .and_then(|asset| crate::media::resource(&path, asset)),

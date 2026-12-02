@@ -1,12 +1,13 @@
+#[path = "../../../../media/fonts/tests/support/fixture.rs"]
+mod font_fixture;
 use ebi_lang::{Engine, MemorySources};
 
-const FONT: &[u8] = include_bytes!("../../../examples/assets/DejaVuSansCondensed-subset.ttf");
 const PADDING: usize = 1024 * 1024;
 const LABELS: usize = 32;
 
 fn files() -> (MemorySources, usize) {
     let mut files = MemorySources::default();
-    let mut padded = FONT.to_vec();
+    let mut padded = font_fixture::bytes();
     padded.resize(padded.len() + PADDING, 0);
     let bytes = padded.len();
     files.insert("font.ttf", &padded);
@@ -24,7 +25,7 @@ fn engine(font_bytes: usize) -> Engine {
 fn separate_labels_share_one_font_charge_and_restore_that_budget_with_the_prefix() {
     let (mut files, font_bytes) = files();
     let prefix = format!(
-        "let typeface=read<Font>(\"font.ttf\")\n{}",
+        "let typeface=Font(\"font.ttf\")\n{}",
         (0..LABELS)
             .map(|index| format!("let label_{index}=Label(\"x\",font=typeface)\n"))
             .collect::<String>()
@@ -49,7 +50,7 @@ fn separate_labels_share_one_font_charge_and_restore_that_budget_with_the_prefix
 #[test]
 fn persistent_list_appends_charge_shared_fonts_once_and_only_copy_the_changed_path() {
     let (mut files, font_bytes) = files();
-    files.insert("main.ebi", format!("let typeface=read<Font>(\"font.ttf\")\nmut labels:List<Element>=[]\nrepeat {LABELS} {{\nlabels=append(labels,Label(\"x\",font=typeface))\n}}\nwait(1s)\n"));
+    files.insert("main.ebi", format!("let typeface=Font(\"font.ttf\")\nmut labels:List<Element>=[]\nrepeat {LABELS} {{\nlabels=append(labels,Label(\"x\",font=typeface))\n}}\nwait(1s)\n"));
     let mut engine = engine(font_bytes);
     // Retained path copies have their own cost; this still cannot hide 32 copies of the TTF.
     engine.limits.data.max_bytes = font_bytes + 2 * 1024 * 1024;
@@ -64,7 +65,7 @@ fn distinct_font_payloads_still_pay_their_full_retained_cost() {
     let (mut files, font_bytes) = files();
     files.insert(
         "main.ebi",
-        "let first=read<Font>(\"font.ttf\")\nlet second=read<Font>(\"other.ttf\")\nwait(1s)\n",
+        "let first=Font(\"font.ttf\")\nlet second=Font(\"other.ttf\")\nwait(1s)\n",
     );
     let error = engine(font_bytes)
         .prepare("main.ebi", &files, &Default::default())

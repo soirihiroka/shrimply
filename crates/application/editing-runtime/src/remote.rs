@@ -250,6 +250,10 @@ impl Session {
         self.workspace.upload_directory().to_path_buf()
     }
 
+    pub(super) fn waveform_source(&self) -> (ProjectClient, Uuid) {
+        (self.media_client.clone(), self.workspace.link().project_id)
+    }
+
     pub(super) fn queue(
         &self,
         before: &Project,

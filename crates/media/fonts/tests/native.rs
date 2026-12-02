@@ -1,13 +1,13 @@
 #![cfg(feature = "native")]
 
+#[path = "support/registered.rs"]
+mod font_file;
 use shrimply_fonts::{Font, native};
 
 #[test]
 fn editor_layout_and_headless_shapes_share_the_exact_outline_artifact() {
     use std::{rc::Rc, sync::Arc};
-    let font = Font::Asset(Arc::new(
-        include_bytes!("../../../ebi/examples/assets/DejaVuSansCondensed-subset.ttf").to_vec(),
-    ));
+    let font = Font::Asset(Arc::new(font_file::bytes()));
     let options = native::shaping::Options::new(24.);
     let layout = native::shaping::layout(&font, "Shared AV ffi", &options).unwrap();
     let repeated = native::shaping::layout(&font, "Shared AV ffi", &options).unwrap();
@@ -75,9 +75,7 @@ fn native_shaping_validates_resources_and_retains_intrinsic_empty_width() {
 #[test]
 fn cached_asset_shapes_cannot_hide_copy_on_write_resource_changes() {
     use std::sync::Arc;
-    let mut font = Font::Asset(Arc::new(
-        include_bytes!("../../../ebi/examples/assets/DejaVuSansCondensed-subset.ttf").to_vec(),
-    ));
+    let mut font = Font::Asset(Arc::new(font_file::bytes()));
     let options = native::shaping::Options::new(18.);
     let original = native::shaping::shape(&font, "Asset identity", &options).unwrap();
     let Font::Asset(bytes) = &mut font else {
@@ -166,8 +164,7 @@ fn shared_font_shaping_benchmark() {
 
 #[test]
 fn application_fonts_are_atomic_and_reach_already_running_render_threads() {
-    let asset = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../ebi/examples/assets/DejaVuSansCondensed-subset.ttf");
+    let asset = font_file::path();
     let (ready, wait_ready) = std::sync::mpsc::channel();
     let (resume, wait_resume) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
@@ -186,17 +183,16 @@ fn application_fonts_are_atomic_and_reach_already_running_render_threads() {
     });
     let revision = wait_ready.recv().unwrap();
     assert!(
-        native::register_application_fonts([&asset, &asset.with_file_name("absent-font.ttf")])
-            .is_err()
+        native::register_application_fonts([asset, &asset.with_extension("missing.ttf")]).is_err()
     );
     assert_eq!(native::system_font_epoch().unwrap().revision, revision);
     let invalid = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(invalid.path(), b"not a font").unwrap();
-    assert!(native::register_application_fonts([asset.as_path(), invalid.path()]).is_err());
+    assert!(native::register_application_fonts([asset, invalid.path()]).is_err());
     assert_eq!(native::system_font_epoch().unwrap().revision, revision);
-    native::register_application_font(&asset).unwrap();
+    native::register_application_font(asset).unwrap();
     let registered = native::system_font_epoch().unwrap();
-    native::register_application_font(&asset).unwrap();
+    native::register_application_font(asset).unwrap();
     assert_eq!(native::system_font_epoch(), Some(registered));
     resume.send(()).unwrap();
     assert_eq!(worker.join().unwrap(), registered.revision);

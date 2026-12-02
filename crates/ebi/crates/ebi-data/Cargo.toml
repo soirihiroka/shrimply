@@ -6,11 +6,11 @@ license.workspace = true
 
 [features]
 default = ["native-text", "media"]
-native-text = ["shrimply-fonts/native", "dep:pango", "dep:pangocairo", "dep:cairo-rs"]
-media = ["dep:shrimply-drawing-skia"]
+native-text = ["dep:parley", "dep:skrifa"]
+media = ["dep:usvg"]
 
 [dependencies]
-shrimply-drawing-skia = { workspace = true, optional = true }
+usvg = { workspace = true, optional = true }
 shrimply-fonts.workspace = true
 ebi-core.workspace = true
 imbl.workspace = true
@@ -18,14 +18,16 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 zip.workspace = true
-pango = { workspace = true, optional = true }
-pangocairo = { workspace = true, optional = true }
-cairo-rs = { workspace = true, optional = true }
-rusqlite.workspace = true
 serde_yaml_ng.workspace = true
 num-traits.workspace = true
 image.workspace = true
 ebi-voxel.workspace = true
+turso_core.workspace = true
+turso_parser.workspace = true
+# Turso’s branch hints need the standard-library abort implementation on nightly.
+branches = { version = "0.4.6", features = ["std"], default-features = false }
+unicode-segmentation = "1"
+
 tree-sitter = "0.27.2"
 tree-sitter-python = "0.25.0"
 tree-sitter-rust = "0.24.2"
@@ -39,6 +41,14 @@ tree-sitter-toml-ng = "0.7.0"
 tree-sitter-yaml = "0.7.2"
 tree-sitter-sequel = "0.3.13"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+parley = { workspace = true, optional = true, features = ["system"] }
+skrifa = { workspace = true, optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+parley.workspace = true
+skrifa.workspace = true
+
 [[test]]
 name = "fonts"
 required-features = ["native-text"]
@@ -49,4 +59,4 @@ required-features = ["native-text"]
 
 [[test]]
 name = "media"
-required-features = ["native-text", "media"]
+required-features = ["media"]

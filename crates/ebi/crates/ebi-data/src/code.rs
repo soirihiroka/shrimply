@@ -1,9 +1,10 @@
 //! Headless grammar registry. Parsing, highlights and fold scopes share one tree.
 mod cache;
-#[cfg(feature = "native-text")]
+#[cfg(any(feature = "native-text", target_arch = "wasm32"))]
 pub mod view;
 use cache::{Identity, Parsed};
-use ebi_core::code::{Content, Document, Highlight, Language, Scope, SyntaxIssue};
+use ebi_core::code::{Content, Document, Language};
+use ebi_core::code::{Highlight, Scope, SyntaxIssue};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, OnceLock},
@@ -17,11 +18,11 @@ pub fn range_bounds(
     element: &ebi_core::Element,
     selected: &ebi_core::code::view::Range,
 ) -> Result<[f64; 2], String> {
-    #[cfg(feature = "native-text")]
+    #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
     {
         view::range_bounds(element, selected)
     }
-    #[cfg(not(feature = "native-text"))]
+    #[cfg(all(not(feature = "native-text"), not(target_arch = "wasm32")))]
     {
         let _ = (element, selected);
         Err("CodeView range scrolling requires native text layout, which is unavailable in this build".into())
@@ -35,14 +36,14 @@ fn providers() -> &'static Mutex<BTreeMap<Language, ParseProvider>> {
     static PROVIDERS: OnceLock<Mutex<BTreeMap<Language, ParseProvider>>> = OnceLock::new();
     PROVIDERS.get_or_init(Default::default)
 }
-/// Install a native source parser without introducing a renderer → language dependency.
+/// Install a source parser without introducing a renderer → language dependency.
 pub fn register_parser(language: Language, provider: ParseProvider) -> Result<(), String> {
     let mut providers = providers().lock().expect("code parser registry poisoned");
     if let Some(previous) = providers.get(&language)
         && !std::ptr::fn_addr_eq(*previous, provider)
     {
         return Err(format!(
-            "{} already has a registered native parser",
+            "{} already has a registered source parser",
             language.name()
         ));
     }
@@ -73,12 +74,34 @@ impl Grammar {
         })
     }
 }
-pub fn grammar(language: Language) -> Result<Option<Arc<Grammar>>, String> {
-    static GRAMMARS: OnceLock<Mutex<BTreeMap<Language, Arc<Grammar>>>> = OnceLock::new();
-    let mut registry = GRAMMARS
-        .get_or_init(Default::default)
-        .lock()
-        .expect("code grammar registry poisoned");
+#[cfg(not(target_arch = "wasm32"))]
+type GrammarRef = Arc<Grammar>;
+#[cfg(target_arch = "wasm32")]
+type GrammarRef = std::rc::Rc<Grammar>;
+
+pub fn grammar(language: Language) -> Result<Option<GrammarRef>, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static GRAMMARS: OnceLock<Mutex<BTreeMap<Language, GrammarRef>>> = OnceLock::new();
+        let mut registry = GRAMMARS
+            .get_or_init(Default::default)
+            .lock()
+            .expect("code grammar registry poisoned");
+        grammar_in(language, &mut registry)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        thread_local! {
+            static GRAMMARS: std::cell::RefCell<BTreeMap<Language, GrammarRef>> = Default::default();
+        }
+        GRAMMARS.with_borrow_mut(|registry| grammar_in(language, registry))
+    }
+}
+
+fn grammar_in(
+    language: Language,
+    registry: &mut BTreeMap<Language, GrammarRef>,
+) -> Result<Option<GrammarRef>, String> {
     if let Some(grammar) = registry.get(&language) {
         return Ok(Some(grammar.clone()));
     }
@@ -152,7 +175,7 @@ pub fn grammar(language: Language) -> Result<Option<Arc<Grammar>>, String> {
         ),
         Language::Auto | Language::Plain | Language::Ebi => return Ok(None),
     };
-    let config = Arc::new(
+    let config = GrammarRef::new(
         Grammar::new(grammar, &highlights, folds)
             .map_err(|error| format!("{} grammar: {error}", language.name()))?,
     );
@@ -185,12 +208,12 @@ pub fn parse(document: Document) -> Result<Document, String> {
             },
         );
     }
-    let Some(grammar) = grammar(document.language)? else {
-        return Ok(document);
-    };
-    parse_with(document, &grammar, true)
+    if let Some(grammar) = grammar(document.language)? {
+        return parse_with(document, &grammar, true);
+    }
+    Ok(document)
 }
-/// Hosts can supply another native grammar or override its highlight/fold queries.
+/// Hosts can supply another grammar or override its highlight/fold queries.
 /// Code never loads a dynamic library or executes the displayed language.
 pub fn parse_with(
     document: Document,
@@ -200,8 +223,12 @@ pub fn parse_with(
     if incremental {
         return cache::memo(
             document,
-            Identity::Native {
+            Identity::TreeSitter {
+                #[cfg(not(target_arch = "wasm32"))]
                 language: grammar.language.clone(),
+                // Browser grammars are statically linked and live for the instance.
+                #[cfg(target_arch = "wasm32")]
+                language: grammar.language.clone().into_raw() as usize,
                 queries: grammar.identity,
             },
             |document| parse_tree(document, grammar, true),
