@@ -132,11 +132,8 @@ fn main() -> Result<(), String> {
         settings,
         Arc::new(AtomicBool::new(false)),
         |progress| {
-            if let ExportProgress::EncodingVideo {
-                current_frame,
-                total_frames,
-                fps_milli,
-            } = progress
+            if let Some((current_frame, total_frames, fps_milli)) = progress.video_frames()
+                && current_frame != exported_frames
             {
                 exported_frames = current_frame;
                 if current_frame.is_multiple_of(OUTPUT_FPS as u64) {

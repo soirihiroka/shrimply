@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -9,6 +10,7 @@ use ffmpeg::sys;
 use ffmpeg_next as ffmpeg;
 use libc::EAGAIN;
 use serde::{Deserialize, Serialize};
+use shrimply_dependency_queue::{Progress, Scheduler, TaskContext};
 use shrimply_math_core::{Fraction, frame_count, time_from_frame};
 use shrimply_project_document::project::{self, Project, Time};
 
@@ -17,6 +19,7 @@ const VIDEO_ENCODER_STALL_TIMEOUT: Duration = Duration::from_secs(5);
 // AVC and HEVC bound decoded-picture buffering to 16 pictures.
 const AVC_HEVC_REORDER_CAPACITY: u32 = 16;
 pub(crate) mod mux;
+mod packets;
 pub mod progress;
 pub mod settings;
 use settings::VideoEncoder;
@@ -93,12 +96,16 @@ pub enum ExportProgress {
         current_frame: u64,
         total_frames: u64,
     },
-    EncodingVideo {
-        current_frame: u64,
-        total_frames: u64,
-        fps_milli: u64,
-    },
+    Jobs(Vec<Progress<progress::Count>>),
     Finalizing,
+}
+
+impl ExportProgress {
+    pub fn video_frames(&self) -> Option<(u64, u64, u64)> {
+        let Self::Jobs(jobs) = self else { return None };
+        let count = jobs.iter().find(|job| job.label == "Video")?.value?;
+        Some((count.current, count.total, count.fps_milli?))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -173,7 +180,7 @@ struct ExportBenchmark {
     frames: Vec<ExportFrameBenchmark>,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 struct ExportStageBenchmark {
     audio_mix_ns: u128,
     setup_ns: u128,
@@ -204,7 +211,7 @@ pub fn export_project<B, F>(
 ) -> Result<(), String>
 where
     B: VideoBackend,
-    F: FnMut(ExportProgress),
+    F: FnMut(ExportProgress) + Send,
 {
     export_project_to(project, settings, backend, None, cancelled, progress)
 }
@@ -221,7 +228,7 @@ pub(crate) fn export_project_to<B, F>(
 ) -> Result<(), String>
 where
     B: VideoBackend,
-    F: FnMut(ExportProgress),
+    F: FnMut(ExportProgress) + Send,
 {
     let result = export_project_inner(
         &project,
@@ -232,11 +239,7 @@ where
         progress,
     );
     backend.shutdown();
-    if result.is_ok() && cancelled.load(Ordering::Relaxed) {
-        Err("Export cancelled".to_string())
-    } else {
-        result
-    }
+    result
 }
 
 fn export_project_inner<B, F>(
@@ -249,7 +252,7 @@ fn export_project_inner<B, F>(
 ) -> Result<(), String>
 where
     B: VideoBackend,
-    F: FnMut(ExportProgress),
+    F: FnMut(ExportProgress) + Send,
 {
     let export_started = Instant::now();
     check_cancelled(cancelled)?;
@@ -295,149 +298,203 @@ where
     .entered();
     tracing::info!("video export started");
 
-    let setup_started = Instant::now();
-    progress(ExportProgress::SettingUp("Preparing video renderer"));
-    backend.prepare(project, settings, cancelled)?;
-    check_cancelled(cancelled)?;
     let format = container_name(settings.container);
     let global_header = crate::output::needs_global_header(format)?;
-    progress(ExportProgress::SettingUp("Opening video encoder"));
-    let mut video_encoder = if settings.video_encoder == VideoEncoder::Gif {
-        open_gif_encoder(project, settings, global_header)?
-    } else if software {
-        software::open(project, settings, global_header)?
+    let staging_directory = crate::output::destination_directory(&settings.path);
+    let has_audio = settings.video_encoder != VideoEncoder::Gif;
+    let write_benchmark_file = stream.is_none();
+    let (video_stream, remux_stream) = if has_audio {
+        (None, stream)
     } else {
-        backend.open_video_encoder(project, settings, global_header)?
+        (stream, None)
     };
-    let encoder_label = video_encoder
-        .codec()
-        .ok_or("Missing open video encoder")?
-        .name()
-        .to_owned();
-    let audio_encoder = if settings.video_encoder == VideoEncoder::Gif {
-        None
-    } else {
-        progress(ExportProgress::SettingUp("Opening audio encoder"));
-        Some(open_audio_encoder(settings, global_header)?)
-    };
-    check_cancelled(cancelled)?;
-    progress(ExportProgress::SettingUp("Opening output file"));
-    let (temporary, mut output) = if let Some(open) = stream {
-        let mut stream = open()?;
-        let seekable = unsafe { (*stream.as_mut_ptr()).seekable } != 0;
-        let mut output = ffmpeg::format::output_to_stream(stream, None, Some(format))
-            .map_err(|error| error.to_string())?;
-        if !seekable && settings.container == ExportContainer::Mp4 {
-            // Delay the first fragment's header so it can account for
-            // video decode lead and audio encoder priming in the edit lists.
-            ffmpeg_check(
-                unsafe {
-                    sys::av_opt_set(
-                        (*output.as_mut_ptr()).priv_data,
-                        c"movflags".as_ptr(),
-                        c"delay_moov+frag_keyframe+default_base_moof".as_ptr(),
-                        0,
-                    )
-                },
-                "Configure streaming MP4",
-            )?;
-        }
-        (None, output)
-    } else {
-        let temporary = crate::output::temporary_sibling(&settings.path)
-            .map_err(|error| format!("Could not prepare video export: {error}"))?;
-        let output =
-            ffmpeg::format::output_as(&temporary, format).map_err(|error| error.to_string())?;
-        (Some(temporary), output)
-    };
-    let video_time_base = video_time_base(settings.fps)?;
-    let video_stream_index = {
-        let mut stream = output
-            .add_stream_with(video_encoder.as_ref())
-            .map_err(|error| error.to_string())?;
-        if settings.container == ExportContainer::Mp4
-            && settings.video_encoder.codec() == ExportVideoCodec::H265
-        {
-            // FFmpeg defaults to `hev1`; `hvc1` is required for reliable QuickTime playback.
-            unsafe {
-                (*stream.parameters().as_mut_ptr()).codec_tag = u32::from_le_bytes(*b"hvc1");
-            }
-        }
-        stream.set_time_base(video_time_base);
-        stream.set_rate(video_frame_rate(settings.fps)?);
-        stream.set_avg_frame_rate(video_frame_rate(settings.fps)?);
-        stream.index()
-    };
-
-    let audio = if let Some(encoder) = audio_encoder {
-        let index = encoder.add_stream(&mut output)?;
-        let packets = crate::audio::AudioPackets::new(encoder, project, &assets);
-        Some(mux::AudioTrack::new(index, packets, cancelled))
-    } else {
-        None
-    };
-
-    // MediaCodec can provide global headers with the first real packet.
-    let wait_for_header = settings.video_encoder != VideoEncoder::Gif
-        && unsafe { (*video_encoder.as_ptr()).extradata_size == 0 };
-    progress(ExportProgress::SettingUp(if wait_for_header {
-        "Preparing media header"
-    } else {
-        "Writing media header"
-    }));
-    check_cancelled(cancelled)?;
-    let mut output = mux::Muxer::new(
-        output,
-        video_stream_index,
-        audio,
-        wait_for_header,
-        (settings.video_encoder != VideoEncoder::Gif).then(|| {
-            crate::math::decode_order::DecodeOrder::new(total_frames, AVC_HEVC_REORDER_CAPACITY)
-        }),
-    )?;
-    let setup_ns = setup_started.elapsed().as_nanos();
-
-    let video_encode_started = Instant::now();
-    let frames = encode_video_packets(
-        project,
-        settings,
-        backend,
-        &mut video_encoder,
-        &mut output,
-        total_frames,
-        cancelled,
-        &assets,
-        &mut progress,
-    )?;
-    let (mix_during_video_ns, audio_during_video_ns) = output.audio_timings();
-    let video_encode_ns = video_encode_started
-        .elapsed()
-        .as_nanos()
-        .saturating_sub(mix_during_video_ns + audio_during_video_ns);
-
-    progress(ExportProgress::Finalizing);
-    let finalize_started = Instant::now();
-    output.finish()?;
-    crate::verify_assets_current(&assets)?;
-    let (audio_mix_ns, audio_encode_ns) = output.audio_timings();
-    let audio_during_finalize_ns =
-        (audio_mix_ns - mix_during_video_ns) + (audio_encode_ns - audio_during_video_ns);
-    drop(output);
-    check_cancelled(cancelled)?;
-    if let Some(temporary) = temporary {
-        if settings.overwrite {
-            temporary.persist(&settings.path)
+    let assets = assets.as_slice();
+    let open = |stream: Option<OpenStream<'_>>| {
+        let temporary = if stream.is_none() {
+            Some(
+                crate::output::temporary_sibling(&settings.path)
+                    .map_err(|error| format!("Could not prepare video export: {error}"))?,
+            )
         } else {
-            temporary.persist_noclobber(&settings.path)
+            None
+        };
+        let output = open_output(stream, temporary.as_deref(), settings.container)?;
+        Ok::<_, String>((output, temporary))
+    };
+    let commit = |temporary: Option<tempfile::TempPath>| {
+        crate::verify_assets_current(assets)?;
+        check_cancelled(cancelled)?;
+        if let Some(temporary) = temporary {
+            if settings.overwrite {
+                temporary.persist(&settings.path)
+            } else {
+                temporary.persist_noclobber(&settings.path)
+            }
+            .map_err(|error| format!("Could not save video export: {error}"))?;
         }
-        .map_err(|error| format!("Could not save video export: {error}"))?;
-        let finalize_ns = finalize_started
-            .elapsed()
-            .as_nanos()
-            .saturating_sub(audio_during_finalize_ns);
+        Ok::<(), String>(())
+    };
 
+    let mut jobs = Scheduler::default();
+    let render_backend = &mut *backend;
+    let video = jobs.on_caller(
+        "Video",
+        [],
+        move |context: &TaskContext<'_, progress::Count>| {
+            let setup_started = Instant::now();
+            check_cancelled(cancelled)?;
+            render_backend.prepare(project, settings, cancelled)?;
+            check_cancelled(cancelled)?;
+            let mut encoder = if !has_audio {
+                open_gif_encoder(project, settings, global_header)?
+            } else if software {
+                software::open(project, settings, global_header)?
+            } else {
+                render_backend.open_video_encoder(project, settings, global_header)?
+            };
+            let encoder_label = encoder
+                .codec()
+                .ok_or("Missing open video encoder")?
+                .name()
+                .to_owned();
+            let (destination, temporary) = if has_audio {
+                (
+                    mux::VideoDestination::Staged(packets::PacketWriter::new(staging_directory)?),
+                    None,
+                )
+            } else {
+                let (mut output, temporary) = open(video_stream)?;
+                let index = add_video_stream(&mut output, &encoder, settings, None)?;
+                (mux::VideoDestination::Direct(output, index), temporary)
+            };
+            // MediaCodec can provide global headers with the first real packet.
+            let wait_for_header = has_audio && unsafe { (*encoder.as_ptr()).extradata_size == 0 };
+            let mut output = mux::Muxer::new(
+                destination,
+                wait_for_header,
+                has_audio.then(|| {
+                    crate::math::decode_order::DecodeOrder::new(
+                        total_frames,
+                        AVC_HEVC_REORDER_CAPACITY,
+                    )
+                }),
+            )?;
+            let mut stages = ExportStageBenchmark {
+                setup_ns: setup_started.elapsed().as_nanos(),
+                ..Default::default()
+            };
+            let started = Instant::now();
+            // Renderers resolve source audio at each frame's timeline position.
+            // The concurrent audio job only builds the soundtrack for the container.
+            let frames = encode_video_packets(
+                project,
+                settings,
+                render_backend,
+                &mut encoder,
+                &mut output,
+                total_frames,
+                cancelled,
+                assets,
+                |count| context.progress(count),
+            )?;
+            let (destination, header) = output.finish_video()?;
+            stages.video_encode_ns = started.elapsed().as_nanos();
+
+            let staged = match destination {
+                mux::VideoDestination::Staged(packets) => Some((encoder, packets, header)),
+                mux::VideoDestination::Direct(mut output, _) => {
+                    let started = Instant::now();
+                    check_cancelled(cancelled)?;
+                    crate::verify_assets_current(assets)?;
+                    mux::write_trailer(&mut output)?;
+                    drop(output);
+                    commit(temporary)?;
+                    stages.finalize_ns = started.elapsed().as_nanos();
+                    None
+                }
+            };
+            Ok((staged, encoder_label, stages, frames))
+        },
+    );
+
+    let finished = if has_audio {
+        let audio = jobs.on_worker(
+            "Audio",
+            [],
+            move |context: &TaskContext<'_, progress::Count>| {
+                check_cancelled(cancelled)?;
+                let encoder = open_audio_encoder(settings, global_header)?;
+                let mut audio = crate::audio::AudioPackets::new(encoder, project, assets);
+                let mut writer = packets::PacketWriter::new(staging_directory)?;
+                while let Some(packet) = audio.next(|current, total| {
+                    !cancelled.load(Ordering::Relaxed)
+                        && context
+                            .progress(progress::Count {
+                                current,
+                                total,
+                                fps_milli: None,
+                            })
+                            .is_ok()
+                })? {
+                    check_cancelled(cancelled)?;
+                    writer.write(&packet)?;
+                }
+                Ok((
+                    audio.encoder,
+                    writer.finish()?,
+                    audio.mix_ns,
+                    audio.encode_ns,
+                ))
+            },
+        );
+        jobs.on_caller(
+            "Remux",
+            [video.completion(), audio.completion()],
+            move |context: &TaskContext<'_, progress::Count>| {
+                let started = Instant::now();
+                check_cancelled(cancelled)?;
+                crate::verify_assets_current(assets)?;
+                let (staged, encoder_label, mut stages, frames) = video.take();
+                let (video_encoder, video_packets, header) = staged.expect("staged video track");
+                let (audio_encoder, audio_packets, mix_ns, encode_ns) = audio.take();
+                let (mut output, temporary) = open(remux_stream)?;
+                let video_index =
+                    add_video_stream(&mut output, &video_encoder, settings, header.as_deref())?;
+                let audio_index = audio_encoder.add_stream(&mut output)?;
+                let video = mux::StagedTrack {
+                    index: video_index,
+                    time_base: video_encoder.time_base(),
+                    packets: video_packets,
+                };
+                let audio = mux::StagedTrack {
+                    index: audio_index,
+                    time_base: audio_encoder.time_base(),
+                    packets: audio_packets,
+                };
+                mux::remux(output, video, audio, cancelled, |current, total| {
+                    context.progress(progress::Count {
+                        current,
+                        total,
+                        fps_milli: None,
+                    })
+                })?;
+                commit(temporary)?;
+                stages.audio_mix_ns = mix_ns;
+                stages.audio_encode_ns = encode_ns;
+                stages.finalize_ns = started.elapsed().as_nanos();
+                Ok((None, encoder_label, stages, frames))
+            },
+        )
+    } else {
+        video
+    };
+    jobs.run(NonZeroUsize::MIN, |jobs| {
+        progress(ExportProgress::Jobs(jobs.to_vec()))
+    })?;
+    let (_, encoder_label, stages, frames) = finished.take();
+    if write_benchmark_file {
         let benchmark = ExportBenchmark {
-            version: 3,
+            version: 4,
             output: settings.path.clone(),
             backend: backend.name().to_string(),
             encoder: encoder_label,
@@ -450,19 +507,72 @@ where
             decoder_sessions: backend.decoder_session_count(),
             frame_count: frames.len() as u64,
             total_elapsed_ns: export_started.elapsed().as_nanos(),
-            stages: ExportStageBenchmark {
-                audio_mix_ns,
-                setup_ns,
-                audio_encode_ns,
-                video_encode_ns,
-                finalize_ns,
-            },
+            stages,
             frames,
         };
         write_benchmark(settings, &benchmark);
     }
     tracing::info!("video export finished");
     Ok(())
+}
+
+fn open_output(
+    stream: Option<OpenStream<'_>>,
+    temporary: Option<&Path>,
+    container: ExportContainer,
+) -> Result<ffmpeg::format::context::Output, String> {
+    let format = container_name(container);
+    let Some(open) = stream else {
+        return ffmpeg::format::output_as(temporary.expect("temporary export file"), format)
+            .map_err(|error| error.to_string());
+    };
+    let mut stream = open()?;
+    let seekable = unsafe { (*stream.as_mut_ptr()).seekable } != 0;
+    let mut output = ffmpeg::format::output_to_stream(stream, None, Some(format))
+        .map_err(|error| error.to_string())?;
+    if !seekable && container == ExportContainer::Mp4 {
+        // Delay the first fragment's header so it can account for
+        // video decode lead and audio encoder priming in the edit lists.
+        ffmpeg_check(
+            unsafe {
+                sys::av_opt_set(
+                    (*output.as_mut_ptr()).priv_data,
+                    c"movflags".as_ptr(),
+                    c"delay_moov+frag_keyframe+default_base_moof".as_ptr(),
+                    0,
+                )
+            },
+            "Configure streaming MP4",
+        )?;
+    }
+    Ok(output)
+}
+
+fn add_video_stream(
+    output: &mut ffmpeg::format::context::Output,
+    encoder: &ffmpeg::codec::encoder::video::Encoder,
+    settings: &ExportSettings,
+    header: Option<&[u8]>,
+) -> Result<usize, String> {
+    let mut stream = output
+        .add_stream_with(encoder.as_ref())
+        .map_err(|error| error.to_string())?;
+    if let Some(header) = header {
+        mux::set_video_header(&mut stream, header)?;
+    }
+    if settings.container == ExportContainer::Mp4
+        && settings.video_encoder.codec() == ExportVideoCodec::H265
+    {
+        // FFmpeg defaults to `hev1`; `hvc1` is required for reliable QuickTime playback.
+        unsafe {
+            (*stream.parameters().as_mut_ptr()).codec_tag = u32::from_le_bytes(*b"hvc1");
+        }
+    }
+    let frame_rate = video_frame_rate(settings.fps)?;
+    stream.set_time_base(video_time_base(settings.fps)?);
+    stream.set_rate(frame_rate);
+    stream.set_avg_frame_rate(frame_rate);
+    Ok(stream.index())
 }
 
 pub fn extension_for_container(container: ExportContainer) -> &'static str {
@@ -651,17 +761,17 @@ fn encode_video_packets<B: VideoBackend>(
     settings: &ExportSettings,
     backend: &mut B,
     encoder: &mut ffmpeg::codec::encoder::video::Encoder,
-    output: &mut mux::Muxer<'_>,
+    output: &mut mux::Muxer,
     total: u64,
     cancelled: &AtomicBool,
     assets: &[project::AssetSnapshot],
-    progress: &mut dyn FnMut(ExportProgress),
+    mut progress: impl FnMut(progress::Count) -> Result<(), String>,
 ) -> Result<Vec<ExportFrameBenchmark>, String> {
-    progress(ExportProgress::EncodingVideo {
-        current_frame: 0,
-        total_frames: total,
-        fps_milli: 0,
-    });
+    progress(progress::Count {
+        current: 0,
+        total,
+        fps_milli: Some(0),
+    })?;
     let mut benchmarks = Vec::new();
     let mut scaler = None;
     let mut fps_window = VecDeque::from([(0, Instant::now())]);
@@ -705,14 +815,14 @@ fn encode_video_packets<B: VideoBackend>(
             fps_window.pop_front();
         }
         let (window_frame, window_started) = fps_window.front().copied().expect("FPS sample");
-        progress(ExportProgress::EncodingVideo {
-            current_frame,
-            total_frames: total,
-            fps_milli: crate::math::frames_per_second_milli(
+        progress(progress::Count {
+            current: current_frame,
+            total,
+            fps_milli: Some(crate::math::frames_per_second_milli(
                 current_frame - window_frame,
                 completed_at.duration_since(window_started),
-            ),
-        });
+            )),
+        })?;
         if should_log_export_frame(frame_index, total) {
             tracing::debug!(
                 frame = current_frame,
@@ -800,7 +910,7 @@ pub fn rgba_frame(width: u32, height: u32, bytes: &[u8]) -> Result<ffmpeg::frame
 
 fn send_video_frame(
     encoder: &mut ffmpeg::codec::encoder::video::Encoder,
-    output: &mut mux::Muxer<'_>,
+    output: &mut mux::Muxer,
     frame: Option<&ffmpeg::frame::Video>,
     cancelled: &AtomicBool,
 ) -> Result<usize, String> {
@@ -833,7 +943,7 @@ fn send_video_frame(
 
 fn receive_video_packets(
     encoder: &mut ffmpeg::codec::encoder::video::Encoder,
-    output: &mut mux::Muxer<'_>,
+    output: &mut mux::Muxer,
     cancelled: &AtomicBool,
     draining: bool,
 ) -> Result<usize, String> {

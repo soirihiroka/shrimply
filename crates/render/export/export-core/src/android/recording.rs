@@ -21,7 +21,7 @@ pub struct Settings {
 
 pub struct Recording {
     encoder: Encoder,
-    muxer: Muxer<'static>,
+    muxer: Muxer,
     first_pts: Option<i64>,
     pending: Option<ffmpeg::Packet>,
     frame_duration: i64,
@@ -71,7 +71,7 @@ impl Recording {
         stream.set_avg_frame_rate(fps);
         stream.set_rate(fps);
         let index = stream.index();
-        let muxer = Muxer::new(output, index, None, true, None)?;
+        let muxer = Muxer::recording(output, index)?;
         Ok((
             Self {
                 encoder,
@@ -131,7 +131,7 @@ impl Recording {
         );
         last.set_duration(duration - last_pts);
         self.muxer.write_video(last, &self.encoder)?;
-        self.muxer.finish()?;
+        self.muxer.finish_recording()?;
         Ok(Some(duration))
     }
 }

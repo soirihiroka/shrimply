@@ -1,116 +1,65 @@
 //! Container headers and timestamp conversion, independent of the GPU backend.
-use super::{check_cancelled, ffmpeg_check};
-use crate::audio::AudioPackets;
+use super::{
+    check_cancelled, ffmpeg_check,
+    packets::{PacketReader, PacketWriter},
+};
 use ffmpeg_next::{
     self as ffmpeg,
     packet::{Mut as _, Ref as _},
     sys,
 };
-use std::{
-    ptr,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::{ptr, sync::atomic::AtomicBool};
 
-pub(crate) struct Muxer<'a> {
-    output: ffmpeg::format::context::Output,
-    video_index: usize,
-    video_time_base: Option<ffmpeg::Rational>,
-    audio: Option<AudioTrack<'a>>,
+pub(crate) struct Muxer {
+    destination: VideoDestination,
+    needs_video_header: bool,
+    video_header: Option<Vec<u8>>,
     decode_order: Option<crate::math::decode_order::DecodeOrder>,
 }
 
-pub(crate) struct AudioTrack<'a> {
-    index: usize,
-    time_base: Option<ffmpeg::Rational>,
-    packets: AudioPackets<'a>,
-    pending: Option<ffmpeg::Packet>,
-    cancelled: &'a AtomicBool,
+pub(super) enum VideoDestination<Staged = PacketWriter> {
+    Direct(ffmpeg::format::context::Output, usize),
+    Staged(Staged),
 }
 
-impl<'a> AudioTrack<'a> {
-    pub fn new(index: usize, packets: AudioPackets<'a>, cancelled: &'a AtomicBool) -> Self {
-        Self {
-            index,
-            time_base: None,
-            packets,
-            pending: None,
-            cancelled,
-        }
-    }
+pub(super) struct StagedTrack {
+    pub index: usize,
+    pub time_base: ffmpeg::Rational,
+    pub packets: PacketReader,
+}
 
-    fn write_through(
-        &mut self,
-        output: &mut ffmpeg::format::context::Output,
-        limit: Option<(i64, i32, i32)>,
-    ) -> Result<(), String> {
-        let source = self.packets.time_base();
-        let destination = self
-            .time_base
-            .ok_or("Audio packet requires a complete media header")?;
-        loop {
-            check_cancelled(self.cancelled)?;
-            let packet = match self.pending.take() {
-                Some(packet) => Some(packet),
-                None => self
-                    .packets
-                    .next(|_| !self.cancelled.load(Ordering::Relaxed))?,
-            };
-            let Some(packet) = packet else {
-                return Ok(());
-            };
-            let timestamp = packet.dts().or_else(|| packet.pts()).unwrap_or(0);
-            if limit.is_some_and(|limit| {
-                crate::math::compare_timestamps((timestamp, source.0, source.1), limit).is_gt()
-            }) {
-                self.pending = Some(packet);
-                return Ok(());
-            }
-            crate::write_packet(output, packet, self.index, source, destination)
-                .map_err(|error| format!("Write audio packet: {error}"))?;
-        }
+impl StagedTrack {
+    fn timestamp(&self, packet: &ffmpeg::Packet) -> (i64, i32, i32) {
+        let timestamp = packet.dts().or_else(|| packet.pts()).unwrap_or(0);
+        (timestamp, self.time_base.0, self.time_base.1)
     }
 }
 
-impl<'a> Muxer<'a> {
-    pub fn new(
+impl Muxer {
+    #[cfg(target_os = "android")]
+    pub(crate) fn recording(
         output: ffmpeg::format::context::Output,
         video_index: usize,
-        audio: Option<AudioTrack<'a>>,
-        wait_for_header: bool,
-        decode_order: Option<crate::math::decode_order::DecodeOrder>,
     ) -> Result<Self, String> {
-        let mut muxer = Self {
-            output,
-            video_index,
-            video_time_base: None,
-            audio,
-            decode_order,
-        };
-        if !wait_for_header {
-            muxer.write_header()?;
-        }
-        Ok(muxer)
+        Self::new(VideoDestination::Direct(output, video_index), true, None)
     }
 
-    fn write_header(&mut self) -> Result<(), String> {
-        self.output
-            .write_header()
-            .map_err(|error| format!("Write media header: {error}"))?;
-        self.video_time_base = Some(
-            self.output
-                .stream(self.video_index)
-                .ok_or("Video stream disappeared after writing the header")?
-                .time_base(),
-        );
-        if let Some(audio) = &mut self.audio {
-            audio.time_base = Some(
-                self.output
-                    .stream(audio.index)
-                    .ok_or("Audio stream disappeared after writing the header")?
-                    .time_base(),
-            );
+    pub(super) fn new(
+        mut destination: VideoDestination,
+        needs_video_header: bool,
+        decode_order: Option<crate::math::decode_order::DecodeOrder>,
+    ) -> Result<Self, String> {
+        if let VideoDestination::Direct(output, _) = &mut destination
+            && !needs_video_header
+        {
+            write_header(output)?;
         }
-        Ok(())
+        Ok(Self {
+            destination,
+            needs_video_header,
+            video_header: None,
+            decode_order,
+        })
     }
 
     pub fn write_video(
@@ -127,69 +76,150 @@ impl<'a> Muxer<'a> {
                 .map_err(|error| format!("{error} (PTS {pts})"))?;
             packet.set_dts(Some(dts));
         }
-        if self.video_time_base.is_none() {
+        if self.needs_video_header {
             let header = extract_header(encoder, &packet)?;
-            let mut parameters = self
-                .output
-                .stream_mut(self.video_index)
-                .ok_or("Video stream disappeared before writing the header")?
-                .parameters();
-            unsafe {
-                let parameters = &mut *parameters.as_mut_ptr();
-                let size =
-                    i32::try_from(header.len()).map_err(|_| "Video codec header is too large")?;
-                let data =
-                    sys::av_mallocz(header.len() + sys::AV_INPUT_BUFFER_PADDING_SIZE as usize)
-                        .cast::<u8>();
-                if data.is_null() {
-                    return Err("Allocate video codec header".into());
+            match &mut self.destination {
+                VideoDestination::Direct(output, index) => {
+                    let mut stream = output
+                        .stream_mut(*index)
+                        .ok_or("Video stream disappeared before writing the header")?;
+                    set_video_header(&mut stream, &header)?;
+                    write_header(output)?;
                 }
-                ptr::copy_nonoverlapping(header.as_ptr(), data, header.len());
-                sys::av_free(parameters.extradata.cast());
-                parameters.extradata = data;
-                parameters.extradata_size = size;
+                VideoDestination::Staged(_) => self.video_header = Some(header),
             }
-            self.write_header()?;
+            self.needs_video_header = false;
         }
-        let time_base = self.video_time_base.expect("written media header");
         if packet.duration() == 0 {
             packet.set_duration(1);
         }
-        let source = encoder.time_base();
-        if let Some(audio) = &mut self.audio {
-            let timestamp = packet.dts().or_else(|| packet.pts()).unwrap_or(0);
-            audio.write_through(&mut self.output, Some((timestamp, source.0, source.1)))?;
+        match &mut self.destination {
+            VideoDestination::Staged(writer) => writer.write(&packet),
+            VideoDestination::Direct(output, index) => {
+                let time_base = stream_time_base(output, *index)?;
+                crate::write_packet(output, packet, *index, encoder.time_base(), time_base)
+                    .map_err(|error| format!("Write video packet: {error}"))
+            }
         }
-        crate::write_packet(
-            &mut self.output,
-            packet,
-            self.video_index,
-            source,
-            time_base,
-        )
-        .map_err(|error| format!("Write video packet: {error}"))
     }
 
-    pub fn audio_timings(&self) -> (u128, u128) {
-        self.audio.as_ref().map_or((0, 0), |audio| {
-            (audio.packets.mix_ns, audio.packets.encode_ns)
-        })
-    }
-
-    pub fn finish(&mut self) -> Result<(), String> {
+    pub(super) fn finish_video(
+        self,
+    ) -> Result<(VideoDestination<PacketReader>, Option<Vec<u8>>), String> {
         if let Some(clock) = &self.decode_order {
             clock.finish().map_err(str::to_owned)?;
         }
-        if self.video_time_base.is_none() {
+        if self.needs_video_header {
             return Err("Video encoder produced no codec header".into());
         }
-        if let Some(audio) = &mut self.audio {
-            audio.write_through(&mut self.output, None)?;
-        }
-        self.output
-            .write_trailer()
-            .map_err(|error| format!("Could not write export trailer: {error}"))
+        let destination = match self.destination {
+            VideoDestination::Direct(output, index) => VideoDestination::Direct(output, index),
+            VideoDestination::Staged(writer) => VideoDestination::Staged(writer.finish()?),
+        };
+        Ok((destination, self.video_header))
     }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn finish_recording(self) -> Result<(), String> {
+        let (VideoDestination::Direct(mut output, _), _) = self.finish_video()? else {
+            unreachable!("recording uses direct output");
+        };
+        write_trailer(&mut output)
+    }
+}
+
+pub(super) fn set_video_header(
+    stream: &mut ffmpeg::StreamMut<'_>,
+    header: &[u8],
+) -> Result<(), String> {
+    let mut parameters = stream.parameters();
+    unsafe {
+        let parameters = &mut *parameters.as_mut_ptr();
+        let size = i32::try_from(header.len()).map_err(|_| "Video codec header is too large")?;
+        let data =
+            sys::av_mallocz(header.len() + sys::AV_INPUT_BUFFER_PADDING_SIZE as usize).cast::<u8>();
+        if data.is_null() {
+            return Err("Allocate video codec header".into());
+        }
+        ptr::copy_nonoverlapping(header.as_ptr(), data, header.len());
+        sys::av_free(parameters.extradata.cast());
+        parameters.extradata = data;
+        parameters.extradata_size = size;
+    }
+    Ok(())
+}
+
+pub(super) fn remux(
+    mut output: ffmpeg::format::context::Output,
+    mut video: StagedTrack,
+    mut audio: StagedTrack,
+    cancelled: &AtomicBool,
+    mut progress: impl FnMut(u64, u64) -> Result<(), String>,
+) -> Result<(), String> {
+    check_cancelled(cancelled)?;
+    let total = video
+        .packets
+        .remaining
+        .saturating_add(audio.packets.remaining);
+    progress(0, total)?;
+    write_header(&mut output)?;
+    let video_time_base = stream_time_base(&output, video.index)?;
+    let audio_time_base = stream_time_base(&output, audio.index)?;
+    let mut next_video = video.packets.next()?;
+    let mut next_audio = audio.packets.next()?;
+    let mut written = 0_u64;
+    while next_video.is_some() || next_audio.is_some() {
+        check_cancelled(cancelled)?;
+        let write_audio = next_audio.as_ref().is_some_and(|packet| {
+            next_video.as_ref().is_none_or(|picture| {
+                !crate::math::compare_timestamps(audio.timestamp(packet), video.timestamp(picture))
+                    .is_gt()
+            })
+        });
+        let (track, next, time_base) = if write_audio {
+            (&mut audio, &mut next_audio, audio_time_base)
+        } else {
+            (&mut video, &mut next_video, video_time_base)
+        };
+        crate::write_packet(
+            &mut output,
+            next.take().expect("selected staged packet"),
+            track.index,
+            track.time_base,
+            time_base,
+        )
+        .map_err(|error| format!("Remux encoded packet: {error}"))?;
+        *next = track.packets.next()?;
+        written += 1;
+        if written == total || written.is_multiple_of(64) {
+            progress(written, total)?;
+        }
+    }
+    check_cancelled(cancelled)?;
+    write_trailer(&mut output)
+}
+
+pub(super) fn write_trailer(output: &mut ffmpeg::format::context::Output) -> Result<(), String> {
+    output
+        .write_trailer()
+        .map_err(|error| format!("Could not write export trailer: {error}"))
+}
+
+fn write_header(output: &mut ffmpeg::format::context::Output) -> Result<(), String> {
+    output
+        .write_header()
+        .map(|_| ())
+        .map_err(|error| format!("Write media header: {error}"))
+}
+
+fn stream_time_base(
+    output: &ffmpeg::format::context::Output,
+    index: usize,
+) -> Result<ffmpeg::Rational, String> {
+    output
+        .stream(index)
+        .map(|stream| stream.time_base())
+        .ok_or_else(|| "Export stream disappeared after writing the header".into())
 }
 
 struct Filter(*mut sys::AVBSFContext);

@@ -6619,6 +6619,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "shrimply-dependency-queue"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "shrimply-discrete-keyframe-graph-skia"
 version = "0.1.0"
 dependencies = [
@@ -6955,6 +6962,7 @@ dependencies = [
  "serde_json",
  "shrimply-aac",
  "shrimply-audio-engine",
+ "shrimply-dependency-queue",
  "shrimply-i18n",
  "shrimply-math-color",
  "shrimply-math-core",

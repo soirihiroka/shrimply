@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/dependency-queue",
     "crates/media/fonts",
     "crates/application/cli",
     "crates/application/player-core",
@@ -171,6 +172,7 @@ exclude = ["external/vtracer", "crates/ebi"]
 version = "0.2.0"
 
 [workspace.dependencies]
+shrimply-dependency-queue = { path = "crates/dependency-queue" }
 bytemuck = "1"
 bytes = "1"
 futures-util = "0.3"

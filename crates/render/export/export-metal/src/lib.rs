@@ -78,7 +78,7 @@ pub fn export_project<F>(
     progress: F,
 ) -> Result<(), String>
 where
-    F: FnMut(ExportProgress),
+    F: FnMut(ExportProgress) + Send,
 {
     let core_settings = core::ExportSettings {
         path: settings.path.clone(),

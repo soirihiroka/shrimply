@@ -229,6 +229,7 @@ Item {
 
     Dialog {
         id: progressWindow
+        readonly property var rows: JSON.parse(exportBackend.progressRows)
         title: exportBackend.translate("Exporting")
         parent: Overlay.overlay
         modal: true
@@ -249,18 +250,27 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
             }
-            ProgressBar {
-                Layout.fillWidth: true
-                from: 0
-                to: 1
-                value: exportBackend.progress
-                indeterminate: !exportBackend.progressDeterminate
-            }
-            Label {
-                Layout.fillWidth: true
-                text: exportBackend.progressText
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
+            Repeater {
+                model: progressWindow.rows.length
+                delegate: ColumnLayout {
+                    required property int index
+                    readonly property var row: progressWindow.rows[index]
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: row ? row.text : ""
+                        wrapMode: Text.Wrap
+                    }
+                    ProgressBar {
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 1
+                        value: row && row.fraction !== null ? row.fraction : 0
+                        indeterminate: row && row.fraction === null
+                    }
+                }
             }
         }
 

@@ -5,14 +5,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use shrimply_project_document::project::Project;
 
 pub(crate) fn temporary_sibling(path: &Path) -> Result<tempfile::TempPath, std::io::Error> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
     tempfile::Builder::new()
         .prefix(".shrimply-export-")
-        .tempfile_in(parent)
+        .tempfile_in(destination_directory(path))
         .map(tempfile::NamedTempFile::into_temp_path)
+}
+
+pub(crate) fn destination_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
 }
 
 pub(crate) fn needs_global_header(container: &str) -> Result<bool, String> {

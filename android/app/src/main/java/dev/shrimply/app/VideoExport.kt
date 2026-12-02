@@ -83,16 +83,20 @@ internal fun ExportChoice(label: String, value: String, choices: JSONArray, enab
 @Composable
 internal fun ExportProgress(export: JSONObject, enabled: Boolean, showInFiles: (String) -> Unit, command: (String) -> Unit) {
     val model = export.getJSONObject("presentation")
-    val progress = export.optJSONObject("progress")
+    val progress = export.optJSONArray("progress")
     val confirm = model.getJSONObject("confirm")
     AlertDialog(onDismissRequest = { command(model.getString("dismiss")) }, title = { Text(model.getString("title")) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (model.getBoolean("running")) {
                 if (!model.isNull("cancelling")) Text(model.getString("cancelling"))
-                else if (progress != null) Text(progress.getString("label"))
-                if (progress == null || progress.isNull("fraction")) LinearProgressIndicator(Modifier.fillMaxWidth())
-                else LinearProgressIndicator(progress = { progress.getDouble("fraction").toFloat() }, modifier = Modifier.fillMaxWidth())
-                if (progress != null) Text(progress.getString("message"))
+                if (progress == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else for (row in progress.objects()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(row.getString("text"))
+                        if (row.isNull("fraction")) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else LinearProgressIndicator(progress = { row.getDouble("fraction").toFloat() }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
             } else if (model.getBoolean("failed")) Text(export.getString("error"), color = MaterialTheme.colorScheme.error)
             else if (model.getBoolean("complete")) {
                 val files = export.getJSONArray("files")

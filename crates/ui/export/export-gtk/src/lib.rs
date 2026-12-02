@@ -324,15 +324,48 @@ pub fn present_export_job(
             return;
         }
     };
-    let (dialog, state, bar) = export_progress_dialog(parent, title, label);
+    let dialog = adw::Dialog::builder()
+        .title(tr!(title).as_ref())
+        .content_width(460)
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    content.set_margin_top(24);
+    content.set_margin_bottom(24);
+    content.set_margin_start(24);
+    content.set_margin_end(24);
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    toolbar.set_content(Some(&content));
+    dialog.set_child(Some(&toolbar));
+
+    let bar = gtk::ProgressBar::new();
+    bar.set_show_text(true);
+    bar.set_text(Some(tr!(label).as_ref()));
+    content.append(&bar);
+    let mut bars = vec![bar];
+    let mut pulse = true;
     dialog.connect_closed({
         let job = job.clone();
         move |_| job.borrow().cancel()
     });
+    dialog.present(Some(parent));
     glib::timeout_add_local(Duration::from_millis(100), move || {
         let outcome = job.borrow_mut().poll().find_map(|event| match event {
-            Event::Progress(progress) => {
-                update_export_progress(&state, &bar, progress);
+            Event::Progress(event) => {
+                let rows = shrimply_export_core::video::progress::rows(event);
+                while bars.len() < rows.len() {
+                    let bar = gtk::ProgressBar::new();
+                    bar.set_show_text(true);
+                    content.append(&bar);
+                    bars.push(bar);
+                }
+                pulse = rows.len() == 1 && rows[0].fraction.is_none();
+                for (bar, row) in bars.iter().zip(rows) {
+                    bar.set_text(Some(&row.text));
+                    if let Some(fraction) = row.fraction {
+                        bar.set_fraction(fraction);
+                    }
+                }
                 None
             }
             Event::Finished(outcome) => Some(outcome),
@@ -343,65 +376,11 @@ pub fn present_export_job(
             on_outcome(outcome);
             return glib::ControlFlow::Break;
         }
-        if bar.fraction() <= 0.0 {
-            bar.pulse();
+        if pulse {
+            bars[0].pulse();
         }
         glib::ControlFlow::Continue
     });
-}
-
-fn export_progress_dialog(
-    parent: &impl IsA<gtk::Widget>,
-    title: &str,
-    label: &str,
-) -> (adw::Dialog, gtk::Label, gtk::ProgressBar) {
-    let dialog = adw::Dialog::builder()
-        .title(tr!(title).as_ref())
-        .content_width(460)
-        .build();
-
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 16);
-    content.set_margin_top(24);
-    content.set_margin_bottom(24);
-    content.set_margin_start(24);
-    content.set_margin_end(24);
-
-    let state = gtk::Label::new(Some(tr!(label).as_ref()));
-    state.set_halign(gtk::Align::Center);
-    state.set_wrap(true);
-
-    let progress_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
-
-    let progress = gtk::ProgressBar::new();
-    progress.set_show_text(true);
-    progress.set_text(Some(tr!(label).as_ref()));
-    progress.pulse();
-    progress_box.append(&progress);
-
-    content.append(&progress_box);
-    content.append(&state);
-
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&adw::HeaderBar::new());
-    toolbar.set_content(Some(&content));
-    dialog.set_child(Some(&toolbar));
-    dialog.present(Some(parent));
-    (dialog, state, progress)
-}
-
-fn update_export_progress(
-    state: &gtk::Label,
-    progress: &gtk::ProgressBar,
-    event: video::ExportProgress,
-) {
-    let event = shrimply_export_core::video::progress::presentation(event);
-    state.set_label(tr!(event.label).as_ref());
-    progress.set_fraction(event.fraction.unwrap_or(1.0));
-    let arguments = event.arguments.into_iter().collect::<Vec<_>>();
-    progress.set_text(Some(&shrimply_components_gtk::i18n::text_args(
-        event.message,
-        &arguments,
-    )));
 }
 
 fn show_export_error(parent: &adw::ApplicationWindow, heading: &str, body: &str) {

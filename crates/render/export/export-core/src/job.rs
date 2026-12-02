@@ -19,6 +19,8 @@ pub enum Outcome<T> {
     Failed(String),
 }
 
+pub type ProgressCallback<'a> = dyn FnMut(ExportProgress) + Send + 'a;
+
 struct Update<T> {
     started: bool,
     progress: Option<ExportProgress>,
@@ -44,12 +46,15 @@ pub fn run<T>(
     let result = operation(cancelled.clone(), &mut |progress| {
         emit(Event::Progress(progress))
     });
-    let outcome = match result {
+    emit(Event::Finished(outcome(result, &cancelled)));
+}
+
+fn outcome<T>(result: Result<T, String>, cancelled: &AtomicBool) -> Outcome<T> {
+    match result {
         Ok(value) => Outcome::Complete(value),
         Err(_) if cancelled.load(Ordering::Acquire) => Outcome::Cancelled,
         Err(error) => Outcome::Failed(error),
-    };
-    emit(Event::Finished(outcome));
+    }
 }
 
 pub struct Job<T = ()> {
@@ -63,7 +68,7 @@ pub struct Job<T = ()> {
 impl<T: Send + 'static> Job<T> {
     /// The operation constructs and owns its GPU backend on this worker.
     pub fn spawn(
-        operation: impl FnOnce(Arc<AtomicBool>, &mut dyn FnMut(ExportProgress)) -> Result<T, String>
+        operation: impl FnOnce(Arc<AtomicBool>, &mut ProgressCallback<'_>) -> Result<T, String>
         + Send
         + 'static,
         wake: impl Fn() + Send + Sync + 'static,
@@ -78,20 +83,13 @@ impl<T: Send + 'static> Job<T> {
         let worker = std::thread::Builder::new()
             .name("shrimply-export".into())
             .spawn(move || {
-                run(worker_cancelled, operation, |event| {
-                    {
-                        let mut update = pending.lock().expect("export progress poisoned");
-                        match event {
-                            Event::Started => {}
-                            Event::Progress(progress) => update.progress = Some(progress),
-                            Event::Finished(outcome) => update.finished = Some(outcome),
-                            Event::Cancelling => {
-                                unreachable!("cancellation is reported by the job")
-                            }
-                        }
-                    }
+                let result = operation(worker_cancelled.clone(), &mut |progress| {
+                    pending.lock().expect("export progress poisoned").progress = Some(progress);
                     wake();
                 });
+                pending.lock().expect("export progress poisoned").finished =
+                    Some(outcome(result, &worker_cancelled));
+                wake();
             })
             .map_err(|error| format!("Start export worker: {error}"))?;
         Ok(Self {

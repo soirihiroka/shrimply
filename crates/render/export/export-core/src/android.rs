@@ -360,7 +360,7 @@ pub fn export_project<F>(
     progress: F,
 ) -> Result<(), String>
 where
-    F: FnMut(core::ExportProgress),
+    F: FnMut(core::ExportProgress) + Send,
 {
     let stream_cancelled = cancelled.clone();
     core::export_project_to(

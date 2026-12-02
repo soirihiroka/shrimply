@@ -160,10 +160,13 @@ fn export_inner(
             "The {encoder_name} encoder does not support the {sample_format:?} sample format required for {format:?} export"
         ));
     }
-    if !progress(ExportProgress::EncodingAudio {
-        current_frame: 0,
-        total_frames,
-    }) {
+    let mut report = |current_frame, total_frames| {
+        progress(ExportProgress::EncodingAudio {
+            current_frame,
+            total_frames,
+        })
+    };
+    if !report(0, total_frames) {
         return Err("Export cancelled".into());
     }
     let encoder = open_encoder(
@@ -175,7 +178,7 @@ fn export_inner(
     )?;
     let mut packets = AudioPackets::new(Encoder::Ffmpeg(encoder), project, assets);
     let mut packet = packets
-        .next(&mut *progress)?
+        .next(&mut report)?
         .ok_or("Audio encoder produced no packets")?;
     let mut output = open()?;
     let stream_index = packets.encoder.add_stream(&mut output)?;
@@ -188,11 +191,11 @@ fn export_inner(
             &mut output,
             packet,
             stream_index,
-            packets.time_base(),
+            packets.encoder.time_base(),
             stream_time_base,
         )
         .map_err(|error| format!("Could not write {format:?} audio data: {error}"))?;
-        let Some(next) = packets.next(&mut *progress)? else {
+        let Some(next) = packets.next(&mut report)? else {
             break;
         };
         packet = next;
@@ -299,7 +302,7 @@ impl Encoder {
         Ok(stream.index())
     }
 
-    fn time_base(&self) -> ffmpeg::Rational {
+    pub(crate) fn time_base(&self) -> ffmpeg::Rational {
         match self {
             Self::Ffmpeg(codec) => codec.time_base(),
             Self::Shrimply { rate, .. } => ffmpeg::Rational(1, *rate as i32),
@@ -308,7 +311,7 @@ impl Encoder {
 }
 
 pub(crate) struct AudioPackets<'a> {
-    encoder: Encoder,
+    pub(crate) encoder: Encoder,
     mixer: streaming::OfflineProjectMix<'a>,
     assets: &'a [shrimply_project_document::project::AssetSnapshot],
     samples: VecDeque<f32>,
@@ -348,13 +351,9 @@ impl<'a> AudioPackets<'a> {
         }
     }
 
-    pub fn time_base(&self) -> ffmpeg::Rational {
-        self.encoder.time_base()
-    }
-
     pub fn next(
         &mut self,
-        mut progress: impl FnMut(ExportProgress) -> bool,
+        mut progress: impl FnMut(u64, u64) -> bool,
     ) -> Result<Option<ffmpeg::Packet>, String> {
         let started = Instant::now();
         let initial_mix_ns = self.mix_ns;
@@ -372,12 +371,9 @@ impl<'a> AudioPackets<'a> {
                 crate::ensure_assets_current(self.assets)?;
                 let started = Instant::now();
                 let total_frames = self.mixer.total_frames();
-                let samples = self.mixer.next_chunk(|_, _| {
-                    progress(ExportProgress::EncodingAudio {
-                        current_frame: self.submitted,
-                        total_frames,
-                    })
-                })?;
+                let samples = self
+                    .mixer
+                    .next_chunk(|_, _| progress(self.submitted, total_frames))?;
                 self.mix_ns += started.elapsed().as_nanos();
                 let Some(samples) = samples else {
                     break;
@@ -429,10 +425,7 @@ impl<'a> AudioPackets<'a> {
             };
             drop(self.samples.drain(..frames * CHANNELS));
             self.submitted += frames as u64;
-            if !progress(ExportProgress::EncodingAudio {
-                current_frame: self.submitted,
-                total_frames: self.mixer.total_frames(),
-            }) {
+            if !progress(self.submitted, self.mixer.total_frames()) {
                 return Err("Export cancelled".into());
             }
             if encoded.is_some() {
@@ -623,11 +616,17 @@ mod tests {
         let time_base = output.stream(index).unwrap().time_base();
         let mut packets = AudioPackets::new(encoder, &project, &assets);
         let mut pts = -(shrimply_aac::FRAME_SAMPLES as i64);
-        while let Some(packet) = packets.next(|_| true).unwrap() {
+        while let Some(packet) = packets.next(|_, _| true).unwrap() {
             assert_eq!(packet.pts(), Some(pts));
             pts += packet.duration();
-            crate::write_packet(&mut output, packet, index, packets.time_base(), time_base)
-                .unwrap();
+            crate::write_packet(
+                &mut output,
+                packet,
+                index,
+                packets.encoder.time_base(),
+                time_base,
+            )
+            .unwrap();
         }
         assert_eq!(pts, sample_frames as i64);
         output.write_trailer().unwrap();

@@ -66,9 +66,7 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(bool, busy)]
         #[qproperty(QString, status)]
-        #[qproperty(QString, progress_text, cxx_name = "progressText")]
-        #[qproperty(f64, progress)]
-        #[qproperty(bool, progress_determinate, cxx_name = "progressDeterminate")]
+        #[qproperty(QString, progress_rows, cxx_name = "progressRows")]
         #[qproperty(QString, video_form, cxx_name = "videoForm")]
         type ExportBackend = super::ExportBackendRust;
 
@@ -114,9 +112,7 @@ pub mod qobject {
 pub struct ExportBackendRust {
     busy: bool,
     status: QString,
-    progress_text: QString,
-    progress: f64,
-    progress_determinate: bool,
+    progress_rows: QString,
     video_form: QString,
     video_values: Value,
     job: Option<Job<Completion>>,
@@ -128,9 +124,7 @@ impl Default for ExportBackendRust {
         Self {
             busy: false,
             status: shrimply_i18n_qt::text("Preparing"),
-            progress_text: shrimply_i18n_qt::text("Preparing"),
-            progress: 0.0,
-            progress_determinate: false,
+            progress_rows: QString::from("[]"),
             video_form: QString::default(),
             video_values: Value::Null,
             job: None,
@@ -342,28 +336,15 @@ impl qobject::ExportBackend {
             }
         };
         self.as_mut().rust_mut().get_mut().job = Some(job);
-        self.as_mut().set_progress(0.0);
-        self.as_mut().set_progress_determinate(false);
         self.as_mut().set_status(shrimply_i18n_qt::text(status));
         self.as_mut()
-            .set_progress_text(shrimply_i18n_qt::text(status));
+            .show_progress(video::ExportProgress::SettingUp("Preparing"));
         self.as_mut().set_busy(true);
         true
     }
 
-    fn show_progress(mut self: Pin<&mut Self>, event: video::ExportProgress) {
-        let event = progress::presentation(event);
-        self.as_mut()
-            .set_status(shrimply_i18n_qt::text(event.label));
-        self.as_mut().set_progress_text(shrimply_i18n_qt::text_args(
-            event.message,
-            &event.arguments.into_iter().collect::<Vec<_>>(),
-        ));
-        let fraction = event.fraction;
-        self.as_mut().set_progress_determinate(fraction.is_some());
-        if let Some(fraction) = fraction {
-            self.as_mut().set_progress(fraction);
-        }
+    fn show_progress(self: Pin<&mut Self>, event: video::ExportProgress) {
+        self.set_progress_rows(QString::from(progress::localized(event).to_string()));
     }
 
     fn finish(mut self: Pin<&mut Self>, result: Outcome<Completion>) {

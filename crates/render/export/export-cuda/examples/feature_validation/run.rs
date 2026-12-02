@@ -809,7 +809,7 @@ fn validate(
     let path = settings.path.clone();
     let mut exported = 0;
     export_project(project, settings, cancelled, |progress| {
-        if let ExportProgress::EncodingVideo { current_frame, .. } = progress {
+        if let Some((current_frame, _, _)) = progress.video_frames() {
             exported = current_frame;
         }
     })?;

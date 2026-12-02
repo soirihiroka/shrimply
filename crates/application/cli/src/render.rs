@@ -1,8 +1,5 @@
 use crate::render_options::Options;
-use shrimply_export_core::{
-    job::{self, Event, Outcome},
-    video::{ExportProgress, ExportVideoCodec, settings::VideoEncoder},
-};
+use shrimply_export_core::video::{ExportProgress, ExportVideoCodec, settings::VideoEncoder};
 #[cfg(not(target_os = "macos"))]
 use shrimply_export_cuda::settings_backend;
 #[cfg(target_os = "macos")]
@@ -38,64 +35,39 @@ pub fn run(options: Options, force_version: bool) -> Result<(), String> {
         encoder,
     );
     let mut last_progress = Instant::now();
+    let mut last_status = Vec::new();
     #[cfg(not(target_os = "macos"))]
     use shrimply_export_cuda::export_project;
     #[cfg(target_os = "macos")]
     use shrimply_export_metal::export_project;
-    let mut result = Ok(());
-    job::run(
-        Default::default(),
-        move |cancelled, progress| export_project(project, settings, cancelled, progress),
-        |event| {
-            let progress = match event {
-                Event::Progress(progress) => progress,
-                Event::Finished(outcome) => {
-                    result = match outcome {
-                        Outcome::Complete(()) => {
-                            eprintln!("Rendered {}", options.output.display());
-                            Ok(())
-                        }
-                        Outcome::Cancelled => Err("Export cancelled".into()),
-                        Outcome::Failed(error) => Err(error),
-                    };
-                    return;
+    export_project(project, settings, Default::default(), |event| {
+        let immediate = match &event {
+            ExportProgress::Jobs(jobs) => {
+                let statuses = jobs.iter().map(|job| job.status);
+                if statuses.clone().eq(last_status.iter().copied()) {
+                    false
+                } else {
+                    last_status.clear();
+                    last_status.extend(statuses);
+                    true
                 }
-                Event::Started | Event::Cancelling => return,
-            };
-            let immediate = matches!(
-                progress,
-                ExportProgress::SettingUp(_) | ExportProgress::Finalizing
-            );
-            if !immediate && last_progress.elapsed() < PROGRESS_INTERVAL {
-                return;
             }
-            last_progress = Instant::now();
-            match progress {
-                ExportProgress::SettingUp(stage) => eprintln!("{stage}"),
-                ExportProgress::MixingAudio {
-                    current_frame,
-                    total_frames,
-                } => {
-                    eprintln!("Mixing audio: {current_frame}/{total_frames}");
-                }
-                ExportProgress::EncodingAudio {
-                    current_frame,
-                    total_frames,
-                } => {
-                    eprintln!("Encoding audio: {current_frame}/{total_frames}");
-                }
-                ExportProgress::EncodingVideo {
-                    current_frame,
-                    total_frames,
-                    ..
-                } => {
-                    eprintln!("Rendering video: {current_frame}/{total_frames}");
-                }
-                ExportProgress::Finalizing => eprintln!("Finalizing"),
-            }
-        },
-    );
-    result
+            _ => true,
+        };
+        if !immediate && last_progress.elapsed() < PROGRESS_INTERVAL {
+            return;
+        }
+        last_progress = Instant::now();
+        let rows = shrimply_export_core::video::progress::rows(event);
+        let text = rows
+            .into_iter()
+            .map(|row| row.text)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        eprintln!("{text}");
+    })?;
+    eprintln!("Rendered {}", options.output.display());
+    Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -1,6 +1,6 @@
 use std::ptr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use crate::backend::DecoderBackend;
@@ -98,7 +98,8 @@ pub struct VideoDecoderSession {
     frame_index: usize,
     frame_number_clock: Option<crate::math::FrameNumberClock>,
     pub(crate) last_decoded_position: Option<Time>,
-    previous_decoded_position: Option<Time>,
+    previous_decoded_frame: Weak<VideoFrame>,
+    last_decoded_frame: Weak<VideoFrame>,
     lookahead: Option<DecodedVisual>,
     pending_packet: Option<ffmpeg::Packet>,
     input_eof: bool,
@@ -256,7 +257,8 @@ impl VideoDecoderSession {
             frame_index: 0,
             frame_number_clock: None,
             last_decoded_position: None,
-            previous_decoded_position: None,
+            previous_decoded_frame: Weak::new(),
+            last_decoded_frame: Weak::new(),
             lookahead: None,
             pending_packet: None,
             input_eof: false,
@@ -453,7 +455,8 @@ impl VideoDecoderSession {
     fn reset_stream_state(&mut self) {
         self.frame_index = 0;
         self.last_decoded_position = None;
-        self.previous_decoded_position = None;
+        self.previous_decoded_frame = Weak::new();
+        self.last_decoded_frame = Weak::new();
         self.lookahead = None;
         self.pending_packet = None;
         self.input_eof = false;
@@ -726,24 +729,34 @@ impl VideoDecoderSession {
             return Ok(DecodeOutcome::Frame(Some(frame)));
         }
 
+        // A settled cursor's consecutive decoded frames prove this interval
+        // even when it differs from the nominal duration.
+        if self.active_request.is_none()
+            && self.seek_target.is_none()
+            && let Some(frame) = candidate.as_ref().filter(|frame| {
+                candidate_precedes_retained_lookahead(
+                    frame,
+                    &self.previous_decoded_frame,
+                    position,
+                    self.lookahead.as_ref(),
+                    &self.last_decoded_frame,
+                )
+            })
+        {
+            self.finish_exact(position);
+            return Ok(DecodeOutcome::Frame(Some(frame.clone())));
+        }
+
         let maximum_forward_gap =
             (!continuous).then_some(Time::from_seconds(LOCAL_FORWARD_DECODE_SECONDS));
         // Cancellation can discard the candidate preceding a retained lookahead frame. Without
         // that candidate, decoding forward from beyond the target would return lookahead forever.
-        let backward_tolerance = if cached_frame(candidate.as_ref(), position, self.frame_duration)
-            .is_some()
-            || (cfg!(target_os = "windows")
-                && candidate_precedes_retained_lookahead(
-                    candidate.as_ref().map(|frame| frame.0),
-                    self.previous_decoded_position,
-                    position,
-                    self.lookahead.as_ref().map(|frame| frame.0),
-                    self.last_decoded_position,
-                )) {
-            self.frame_duration
-        } else {
-            Time::ZERO
-        };
+        let backward_tolerance =
+            if cached_frame(candidate.as_ref(), position, self.frame_duration).is_some() {
+                self.frame_duration
+            } else {
+                Time::ZERO
+            };
         if !continuing_active_seek
             && !self.can_decode_forward(position, backward_tolerance, maximum_forward_gap)
         {
@@ -1012,7 +1025,6 @@ impl VideoDecoderSession {
                 } else {
                     self.nonadvancing_frames = 0;
                 }
-                self.previous_decoded_position = self.last_decoded_position;
                 self.last_decoded_position = Some(position);
                 self.frame_index += 1;
                 self.record_first_frame(&decoded);
@@ -1025,6 +1037,8 @@ impl VideoDecoderSession {
                 #[cfg(not(target_os = "android"))]
                 let frame = VideoFrame::new(decoded)?;
                 let frame = Arc::new(frame);
+                self.previous_decoded_frame =
+                    std::mem::replace(&mut self.last_decoded_frame, Arc::downgrade(&frame));
                 Ok(ReceiveState::Frame((position, frame)))
             }
             Err(ffmpeg::Error::Other { errno }) if errno == libc::EAGAIN => {
@@ -1202,19 +1216,18 @@ fn cached_frame(
         .cloned()
 }
 
-fn candidate_precedes_retained_lookahead(
-    candidate: Option<Time>,
-    previous_decoded: Option<Time>,
+fn candidate_precedes_retained_lookahead<T>(
+    candidate: &(Time, Arc<T>),
+    previous_decoded: &Weak<T>,
     requested: Time,
-    lookahead: Option<Time>,
-    last_decoded: Option<Time>,
+    lookahead: Option<&(Time, Arc<T>)>,
+    last_decoded: &Weak<T>,
 ) -> bool {
-    candidate.is_some_and(|candidate| {
-        previous_decoded == Some(candidate)
-            && candidate <= requested
-            && lookahead
-                .is_some_and(|lookahead| requested < lookahead && last_decoded == Some(lookahead))
-    })
+    candidate.0 <= requested
+        && ptr::eq(Arc::as_ptr(&candidate.1), previous_decoded.as_ptr())
+        && lookahead.is_some_and(|lookahead| {
+            requested < lookahead.0 && ptr::eq(Arc::as_ptr(&lookahead.1), last_decoded.as_ptr())
+        })
 }
 
 #[cfg(test)]
@@ -1223,70 +1236,68 @@ mod tests {
 
     #[test]
     fn quantized_candidate_precedes_retained_lookahead() {
-        let candidate = Time::from_fraction(33, 1_000);
+        let candidate = (Time::from_fraction(33, 1_000), Arc::new(1));
         let requested = Time::from_fraction(1, 15);
-        let lookahead = Time::from_fraction(67, 1_000);
+        let lookahead = (Time::from_fraction(67, 1_000), Arc::new(2));
         let frame_duration = Time::from_fraction(33, 1_000);
 
-        assert!(requested.saturating_sub(candidate) >= frame_duration);
+        assert!(requested.saturating_sub(candidate.0) >= frame_duration);
         assert!(candidate_precedes_retained_lookahead(
-            Some(candidate),
-            Some(candidate),
+            &candidate,
+            &Arc::downgrade(&candidate.1),
             requested,
-            Some(lookahead),
-            Some(lookahead),
+            Some(&lookahead),
+            &Arc::downgrade(&lookahead.1),
         ));
     }
 
     #[test]
     fn stale_candidate_does_not_precede_retained_lookahead() {
-        let candidate = Time::ZERO;
-        let previous_decoded = Time::from_fraction(33, 1_000);
+        let previous = (Time::from_fraction(33, 1_000), Arc::new(1));
+        let candidate = (previous.0, Arc::new(0));
         let requested = Time::from_fraction(1, 15);
-        let lookahead = Time::from_fraction(67, 1_000);
+        let lookahead = (Time::from_fraction(67, 1_000), Arc::new(2));
 
         assert!(!candidate_precedes_retained_lookahead(
-            Some(candidate),
-            Some(previous_decoded),
+            &candidate,
+            &Arc::downgrade(&previous.1),
             requested,
-            Some(lookahead),
-            Some(lookahead),
+            Some(&lookahead),
+            &Arc::downgrade(&lookahead.1),
         ));
     }
 
     #[test]
     fn incomplete_or_mismatched_predecessor_state_is_rejected() {
-        let candidate = Time::from_fraction(33, 1_000);
+        let candidate = (Time::from_fraction(33, 1_000), Arc::new(1));
         let requested = Time::from_fraction(1, 15);
-        let lookahead = Time::from_fraction(67, 1_000);
+        let lookahead = (Time::from_fraction(67, 1_000), Arc::new(2));
+        let previous = Arc::downgrade(&candidate.1);
+        let last = Arc::downgrade(&lookahead.1);
 
         assert!(!candidate_precedes_retained_lookahead(
-            None,
-            Some(candidate),
+            &candidate,
+            &Weak::new(),
             requested,
-            Some(lookahead),
-            Some(lookahead),
+            Some(&lookahead),
+            &last,
         ));
         assert!(!candidate_precedes_retained_lookahead(
-            Some(candidate),
-            Some(Time::ZERO),
-            requested,
-            Some(lookahead),
-            Some(lookahead),
+            &candidate, &previous, requested, None, &last,
         ));
         assert!(!candidate_precedes_retained_lookahead(
-            Some(candidate),
-            Some(candidate),
+            &candidate,
+            &previous,
             requested,
-            None,
-            Some(lookahead),
+            Some(&lookahead),
+            &Weak::new(),
         ));
         assert!(!candidate_precedes_retained_lookahead(
-            Some(candidate),
-            Some(candidate),
-            requested,
-            Some(lookahead),
-            Some(Time::from_fraction(68, 1_000)),
+            &candidate,
+            &previous,
+            lookahead.0,
+            Some(&lookahead),
+            &last,
         ));
     }
 }

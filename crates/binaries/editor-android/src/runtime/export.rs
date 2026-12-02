@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use shrimply_caption_export_core::{self as captions, CaptionFormat, ExportMode};
 use shrimply_export_core::{
     audio,
-    job::{Event, Job, Outcome},
+    job::{Event, Job, Outcome, ProgressCallback},
     output::default_filename,
     video::{self, settings},
 };
@@ -86,13 +86,14 @@ impl Operation {
         uri: &str,
         limit: usize,
         cancelled: Arc<AtomicBool>,
-        progress: &mut dyn FnMut(video::ExportProgress),
+        progress: &mut ProgressCallback<'_>,
     ) -> Result<Vec<String>, String> {
         let (_, mime, folder) = self.document_type();
         let filename = self.filename(&project)?;
         match self {
             Self::Video(mut settings) => {
-                settings.path = filename.into();
+                // The document URI owns the output. The encoded passes stage in app storage.
+                settings.path = shrimply_path_core::cache_directory()?.join(filename);
                 let name = write_document(uri, mime, None, |open| {
                     shrimply_export_core::android::export_project(
                         project, settings, limit, open, cancelled, progress,
@@ -297,7 +298,7 @@ impl Runtime {
         operation: impl FnOnce(
             &str,
             Arc<AtomicBool>,
-            &mut dyn FnMut(video::ExportProgress),
+            &mut ProgressCallback<'_>,
         ) -> Result<Vec<String>, String>
         + Send
         + 'static,

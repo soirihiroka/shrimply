@@ -80,7 +80,7 @@ impl CanvasView {
             },
             || {},
         )?;
-        self.show_export_progress(&self.ivars().audio_export, alert, destination, job);
+        self.show_export_progress(&self.ivars().audio_export, alert, destination, job, false);
         Ok(())
     }
 
