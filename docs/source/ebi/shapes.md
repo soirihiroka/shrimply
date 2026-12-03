@@ -4,8 +4,8 @@
 bg(Color("#151922"))
 let marker = <Box w-54 h-54 rounded-full fill="orange3" position={[-135pt, 0pt]} x_align={Align.Center} y_align={Align.Center}/>
 let triangle = <Polygon points={[[0pt,-40pt], [43pt,32pt], [-43pt,32pt]]} fill="purple3"/>
-let trail = <Polyline points={[[74pt,22pt], [105pt,-26pt], [141pt,12pt]]} width={6pt} fill="blue2"/>
-let guide = <Line position={[-172pt, 65pt]} end={[344pt, 0pt]} width={1pt} fill="light5"/>
+let trail = <Polyline position={[130pt,0pt]} points={[[-34pt,22pt], [0pt,-26pt], [34pt,12pt]]} width={6pt} fill="blue2"/>
+let guide = <Line position={[0pt, 65pt]} end={[344pt, 0pt]} width={1pt} fill="light5"/>
 <Animation>{guide}{marker}{triangle}{trail}</Animation>
 <Animation>
     {marker.shift([0pt, -38pt], duration=1s)}

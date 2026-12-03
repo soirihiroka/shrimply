@@ -60,12 +60,19 @@ impl CompletionKind {
     }
 }
 
-/// Supply the host-visible names for a property slot alongside Ebi's scoped declarations.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CompletionScope {
+    Expression,
+    Script,
+}
+
+/// Complete a script or a property expression using Ebi's scoped declarations.
 pub fn expression_completion<'a>(
     source: &str,
     cursor: usize,
     names: impl IntoIterator<Item = &'a str>,
     automatic: bool,
+    scope: CompletionScope,
     parsed: Option<(&Recovery, &[Highlight])>,
 ) -> Option<Completion> {
     let fallback;
@@ -115,7 +122,9 @@ pub fn expression_completion<'a>(
         .chain(
             prelude::all_builtins()
                 .filter(|entry| {
-                    !entry.name.contains('.') && crate::expression::allows_builtin(entry)
+                    !entry.name.contains('.')
+                        && (scope == CompletionScope::Script
+                            || crate::expression::allows_builtin(entry))
                 })
                 .map(|entry| {
                     let kind = if matches!(
@@ -499,8 +508,15 @@ mod tests {
     fn completion_replaces_the_whole_identifier_and_uses_scoped_names() {
         let source = "let kelvin = 2\nkelvno";
         let cursor = source.rfind("kelv").unwrap() + 4;
-        let completion =
-            expression_completion(source, cursor, ["kelvin_scale"], true, None).unwrap();
+        let completion = expression_completion(
+            source,
+            cursor,
+            ["kelvin_scale"],
+            true,
+            CompletionScope::Expression,
+            None,
+        )
+        .unwrap();
         assert_eq!(&source[completion.replacement], "kelvno");
         assert_eq!(
             completion
@@ -523,6 +539,7 @@ mod tests {
                     source.len(),
                     ["duration"],
                     true,
+                    CompletionScope::Expression,
                     Some((&recovery, &highlights))
                 )
                 .is_none()

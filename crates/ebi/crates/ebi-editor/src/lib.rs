@@ -4,7 +4,8 @@ use std::{ops::Range, time::Duration};
 use ebi_lang::{
     core::code::Highlight,
     editing::{
-        Completion, CompletionCandidate, expression_completion, function_hover, parse_source,
+        Completion, CompletionCandidate, CompletionScope, expression_completion, function_hover,
+        parse_source,
     },
     parser::Recovery,
 };
@@ -97,6 +98,7 @@ pub struct EditorBuffer {
     text: Text,
     names: Vec<String>,
     completion: Option<Completion>,
+    completion_scope: CompletionScope,
     selected: usize,
     undo: Vec<Text>,
     redo: Vec<Text>,
@@ -119,6 +121,7 @@ impl EditorBuffer {
             },
             names,
             completion: None,
+            completion_scope: CompletionScope::Expression,
             selected: 0,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -129,6 +132,13 @@ impl EditorBuffer {
             dirty: false,
             pending_source: None,
             press: None,
+        }
+    }
+
+    pub fn script(source: String) -> Self {
+        Self {
+            completion_scope: CompletionScope::Script,
+            ..Self::new(source, Vec::new())
         }
     }
 
@@ -222,13 +232,14 @@ impl EditorBuffer {
         cut: bool,
         write: impl FnOnce(&str) -> Result<(), E>,
     ) -> Result<bool, E> {
+        self.press = None;
         let text = self.selected_text();
         if text.is_empty() {
             return Ok(false);
         }
         write(text)?;
         if cut {
-            self.insert("");
+            self.replace_utf16(Some(self.selection_utf16()), "");
         }
         Ok(true)
     }
@@ -717,6 +728,7 @@ impl EditorBuffer {
                 self.text.caret,
                 self.names.iter().map(String::as_str),
                 automatic,
+                self.completion_scope,
                 self.parsed
                     .as_ref()
                     .map(|(recovery, highlights)| (recovery, highlights.as_slice())),

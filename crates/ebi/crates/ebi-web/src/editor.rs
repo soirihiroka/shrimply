@@ -9,7 +9,7 @@ pub struct CodeEditor(EditorBuffer);
 impl CodeEditor {
     #[wasm_bindgen(constructor)]
     pub fn new(source: String) -> Self {
-        Self(EditorBuffer::new(source, Vec::new()))
+        Self(EditorBuffer::script(source))
     }
 
     #[wasm_bindgen(getter)]

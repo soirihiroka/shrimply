@@ -230,6 +230,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
         button.tabIndex = -1;
         button.dataset.index = String(first + row);
         button.setAttribute("aria-current", String(first + row === selected));
+        button.setAttribute("aria-label", label + ", " + kind);
         icon.setAttribute("viewBox", "0 0 16 16");
         icon.setAttribute("aria-hidden", "true");
         path.setAttribute("d", completionIcons[kind]);

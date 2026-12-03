@@ -217,7 +217,8 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
                 parent.requestDisallowInterceptTouchEvent(false)
                 if (!pointerMoved) {
                     requestFocus()
-                    event("press", x.toBits(), y.toBits(), flags = if (event.isShiftPressed) 1 else 0, time = firstTouchTime)
+                    val extend = (event.metaState and KeyEvent.META_SHIFT_ON) != 0
+                    event("press", firstTouchX.toBits(), firstTouchY.toBits(), flags = if (extend) 1 else 0, time = firstTouchTime)
                     performClick()
                     keyboard.showSoftInput(this, 0)
                 }

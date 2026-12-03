@@ -29,9 +29,9 @@ code.patch(src: String, animation: String = "morph", file?: String, range?: Code
 selection.edit(code?: String, src?: String, animation: String = "morph", file?: String): Animation
 ```
 
-`src` can contain a unified diff or replacement source. `edit` requires
-exactly one of `code`/`src` and limits changes to the selection. Multi-file
-diffs require `file`. Invalid patch context fails.
+Pass a patch file or replacement source file as `src`. Use `edit(code=...)`
+for inline replacement text. An edit changes only its selection. Specify
+`file` when the diff contains changes for multiple files.
 
 * `morph` moves surviving text; only inserted/removed text fades.
 * `fade` crossfades the old/new source.
