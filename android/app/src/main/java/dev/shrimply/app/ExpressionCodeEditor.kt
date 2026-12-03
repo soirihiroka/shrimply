@@ -97,6 +97,7 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
     private var firstTouchTime = 0L
     private var pointerMoved = false
     private var scrolling = false
+    private var previousX = 0f
     private var previousY = 0f
     var edited: (String) -> Unit = {}
     var committed: () -> Unit = {}
@@ -190,6 +191,7 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
                 firstTouchX = x
                 firstTouchY = y
                 firstTouchTime = event.eventTime
+                previousX = x
                 previousY = y
                 pointerMoved = false
                 scrolling = false
@@ -205,9 +207,10 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
                     }
                 }
                 if (scrolling) {
-                    if (!event("scroll", (previousY - y).toBits())) {
+                    if (!event("scroll", (previousX - x).toBits(), (previousY - y).toBits())) {
                         parent.requestDisallowInterceptTouchEvent(false)
                     }
+                    previousX = x
                     previousY = y
                 } else if (pointerMoved) {
                     event("drag", x.toBits(), y.toBits())
@@ -236,7 +239,9 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.actionMasked != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(event)
-        return event("scroll", (-event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 24f).toBits())
+        return event("scroll",
+            (-event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 24f).toBits(),
+            (-event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 24f).toBits())
     }
 
     override fun onKeyDown(keyCode: Int, key: KeyEvent): Boolean {
@@ -263,7 +268,11 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
             KeyEvent.KEYCODE_SPACE -> "complete".takeIf { key.isCtrlPressed }
             KeyEvent.KEYCODE_SLASH -> "comment".takeIf { key.isCtrlPressed }
             KeyEvent.KEYCODE_A -> "all".takeIf { key.isCtrlPressed }
-            KeyEvent.KEYCODE_Z -> (if (key.isShiftPressed) "redo" else "undo").takeIf { key.isCtrlPressed }
+            KeyEvent.KEYCODE_Z -> when {
+                key.isCtrlPressed -> if (key.isShiftPressed) "redo" else "undo"
+                key.isAltPressed -> "toggle-wrap"
+                else -> null
+            }
             else -> null
         }
         if (op != null) {

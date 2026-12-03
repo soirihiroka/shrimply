@@ -21,8 +21,10 @@ export function playgroundMarkup(source: string) {
     </button>
     <input class="ebi-timeline" type="range" min="0" step="any" value="0" aria-label="Animation position" hidden>
   </div>
-  <div class="ebi-editor">
-    <canvas tabindex="0" role="textbox" aria-label="Source" aria-multiline="true" style="height:${height}px" inert></canvas>
+  <div class="ebi-editor" style="--ebi-editor-height:${height}px">
+    <div class="ebi-editor-scroll" tabindex="-1">
+      <canvas tabindex="0" role="textbox" aria-label="Source" aria-multiline="true" inert></canvas>
+    </div>
     <div class="ebi-completions" aria-label="Completions" hidden></div>
   </div>`;
 }

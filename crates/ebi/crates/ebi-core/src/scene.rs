@@ -443,29 +443,30 @@ pub enum Easing {
     Overshoot,
 }
 impl Easing {
+    const OPTIONS: &'static [(&'static str, Self)] = &[
+        ("spring", Easing::Spring),
+        ("spring_bouncy", Easing::SpringBouncy),
+        ("linear", Easing::Linear),
+        ("cubic_in", Easing::CubicIn),
+        ("cubic_out", Easing::CubicOut),
+        ("smooth", Easing::Smooth),
+        ("smootherstep", Easing::Smootherstep),
+        ("overshoot", Easing::Overshoot),
+    ];
+
+    pub fn names() -> impl Iterator<Item = &'static str> {
+        Self::OPTIONS.iter().map(|(name, _)| *name)
+    }
+
     pub fn parse(name: &str) -> Result<Self, String> {
-        const OPTIONS: &[(&str, Easing)] = &[
-            ("spring", Easing::Spring),
-            ("spring_bouncy", Easing::SpringBouncy),
-            ("linear", Easing::Linear),
-            ("cubic_in", Easing::CubicIn),
-            ("cubic_out", Easing::CubicOut),
-            ("smooth", Easing::Smooth),
-            ("smootherstep", Easing::Smootherstep),
-            ("overshoot", Easing::Overshoot),
-        ];
-        OPTIONS
+        Self::OPTIONS
             .iter()
             .find(|(key, _)| *key == name)
             .map(|(_, value)| *value)
             .ok_or_else(|| {
                 format!(
                     "unknown easing '{name}'; use {}",
-                    OPTIONS
-                        .iter()
-                        .map(|(name, _)| *name)
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    Self::names().collect::<Vec<_>>().join(", ")
                 )
             })
     }

@@ -129,7 +129,9 @@ fn text_and_code_edits_share_typewriter_frames_and_keep_reveal() {
                 r#"let title={constructor}
 title.write(duration=1s)
 title.edit("World",font=Font(["serif"]),duration=1s,animation="typewriter")
-wait(1s)
+wait(500ms)
+title.edit(font=Font(["monospace"]))
+wait(500ms)
 title.uncreate(duration=1s)
 "#
             ),
@@ -142,6 +144,15 @@ title.uncreate(duration=1s)
         })
         .prepare("main.ebi", &files, &Default::default())
         .unwrap();
+        let font_edit = prepared.animation.code_views["title"]
+            .events
+            .values()
+            .next_back()
+            .unwrap();
+        assert_eq!(font_edit.from.document.text, font_edit.to.document.text);
+        assert_eq!(font_edit.to.document.text.as_ref(), "World");
+        assert_ne!(font_edit.from.options.font, font_edit.to.options.font);
+        assert_eq!(font_edit.start, font_edit.end);
         let mut renderer = Renderer::default();
         let scene = renderer.prepare(prepared.animation).unwrap();
         let options = Options::for_animation(scene.animation());

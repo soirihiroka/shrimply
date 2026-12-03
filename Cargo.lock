@@ -7104,6 +7104,7 @@ version = "0.2.0"
 dependencies = [
  "ebi-core",
  "ebi-editor",
+ "shrimply-components-skia",
  "shrimply-cross-ui-theme",
  "shrimply-math-color",
  "skia-safe",

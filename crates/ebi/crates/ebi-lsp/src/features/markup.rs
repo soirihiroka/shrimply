@@ -1,7 +1,8 @@
 //! Native-markup completion uses the grammar's indexed source ranges and constructor metadata.
 use crate::{text::Document, workspace::Syntax};
 use ebi_lang::{
-    core::{Color, Span, Type},
+    core::{Span, Type},
+    editing::{markup_attribute_span, markup_opening_at, static_values, utility_completions},
     parser::{MarkupAttribute, MarkupOpening},
     prelude,
 };
@@ -12,31 +13,7 @@ use std::{
 };
 
 fn opening_at(syntax: &Syntax, offset: usize) -> Option<&MarkupOpening> {
-    let mut index = syntax
-        .markup
-        .partition_point(|opening| opening.name_span.start <= offset)
-        .checked_sub(1)?;
-    loop {
-        let opening = &syntax.markup[index];
-        if opening.element_span.start <= offset && offset <= opening.element_span.end {
-            if opening.name_span.start <= offset && offset <= opening.name_span.end
-                || opening
-                    .closing
-                    .is_some_and(|span| span.start <= offset && offset <= span.end)
-                || opening.span.start <= offset && offset <= opening.span.end
-            {
-                return Some(opening);
-            }
-            // A literal CodeView body is foreign source, not native markup or Ebi expressions.
-            if matches!(
-                prelude::builtin(&opening.name).map(|builtin| builtin.content),
-                Some(prelude::MarkupContent::Literal { .. })
-            ) {
-                return Some(opening);
-            }
-        }
-        index = opening.parent?;
-    }
+    markup_opening_at(&syntax.markup, offset)
 }
 
 pub(super) fn non_code(syntax: &Syntax, offset: usize) -> bool {
@@ -57,29 +34,10 @@ pub(super) fn native_tag_at(
 
 pub(super) fn attribute_position(syntax: &Syntax, offset: usize) -> Option<(&MarkupOpening, Span)> {
     let opening = opening_at(syntax, offset)?;
-    if offset < opening.span.start || offset > opening.span.end || non_code(syntax, offset) {
+    if non_code(syntax, offset) {
         return None;
     }
-    if opening.attributes.iter().any(|attribute| {
-        attribute
-            .value
-            .is_some_and(|span| span.start <= offset && offset <= span.end)
-    }) {
-        return None;
-    }
-    let span = opening
-        .attributes
-        .iter()
-        .find(|attribute| attribute.span.start <= offset && offset <= attribute.span.end)
-        .map_or(
-            Span {
-                start: offset,
-                end: offset,
-                ..Default::default()
-            },
-            |attribute| attribute.span,
-        );
-    Some((opening, span))
+    Some((opening, markup_attribute_span(opening, offset)?))
 }
 
 fn tags() -> &'static BTreeMap<&'static str, &'static prelude::Builtin> {
@@ -114,8 +72,6 @@ fn value_completion(
     }
     let raw = &document.text[span.start..span.end];
     let quoted = raw.starts_with(['\'', '"']);
-    let colors =
-        quoted && parameter.ty.accepts(&Type::Color) && !parameter.ty.accepts(&Type::String);
     if let Type::Enum { name, variants } = &parameter.ty {
         let braced = document.text[..span.start].trim_end().ends_with('{');
         return Some(
@@ -125,23 +81,16 @@ fn value_completion(
         }).collect::<Vec<_>>()}),
         );
     }
-    let values: Vec<String> = if colors {
-        Color::names().map(str::to_ascii_lowercase).collect()
-    } else if !parameter.ty.string_literal_choices().is_empty() {
-        parameter
-            .ty
-            .string_literal_choices()
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
-    } else if parameter.ty == Type::Bool && !quoted {
+    if parameter.ty == Type::Bool && !quoted {
         let braced = document.text[..span.start].trim_end().ends_with('{');
         return Some(
             json!({"isIncomplete":false,"items":(["true","false"].into_iter().map(|value| json!({"label":value,"kind":12,"textEdit":{"range":document.range(span),"newText":if braced { value.to_owned() } else { format!("{{{value}}}") }}})).collect::<Vec<_>>())}),
         );
-    } else {
+    }
+    let values = static_values(&parameter.ty, parameter.name, false);
+    if values.is_empty() {
         return None;
-    };
+    }
     Some(
         json!({"isIncomplete":false,"items":values.into_iter().map(|value| {
         let literal = ebi_lang::core::template::quote_string(&value);
@@ -219,9 +168,7 @@ pub(super) fn completion(
         .filter(|attribute| !attribute.utility)
         .map(|attribute| attribute.name.as_str())
         .collect();
-    let mut items: Vec<_> = ebi_lang::utilities::completions(&opening.name, prefix).into_iter()
-        .filter(|utility| !utility.property_names().any(|property| explicit.contains(property)))
-        .filter(|utility| !used.iter().any(|attribute| attribute.name == utility.token || attribute.utility && ebi_lang::utilities::conflicts(&attribute.name,&utility.token)))
+    let mut items: Vec<_> = utility_completions(opening, span, prefix).into_iter()
         .map(|utility| json!({"label":utility.token,"kind":20,"detail":utility.detail(),"documentation":{"kind":"markdown","value":utility.markdown()},"textEdit":{"range":document.range(span),"newText":utility.token}})).collect();
     if let Some(builtin) = prelude::builtin(&opening.name) {
         let assigned = document.text[span.end..].trim_start().starts_with('=');

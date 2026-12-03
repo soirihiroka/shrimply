@@ -159,6 +159,7 @@ impl Parser<'_> {
                     end: usize::MAX,
                     ..span
                 },
+                opening_end: None,
                 closing: None,
                 self_closing: false,
                 attributes: vec![],
@@ -189,6 +190,7 @@ impl Parser<'_> {
                 span.end = self.offset;
                 if let (Some(index), Some(openings)) = (opening, &mut self.markup) {
                     openings[index].span.end = self.offset - 2;
+                    openings[index].opening_end = Some(self.offset);
                     openings[index].element_span.end = self.offset;
                     openings[index].self_closing = true;
                 }
@@ -204,6 +206,7 @@ impl Parser<'_> {
                 self.advance(1);
                 if let (Some(index), Some(openings)) = (opening, &mut self.markup) {
                     openings[index].span.end = self.offset - 1;
+                    openings[index].opening_end = Some(self.offset);
                 }
                 break;
             }

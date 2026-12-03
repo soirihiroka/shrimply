@@ -1,4 +1,5 @@
 //! Source/type checking and inexpensive advice without evaluating data or scenes.
+pub(crate) mod style;
 mod voxels;
 use crate::{
     Engine, Loaded, Sources, Statistics,
@@ -8,13 +9,14 @@ use crate::{
 };
 use ebi_core::{Diagnostic, Number, Span, Unit};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LintSeverity {
     Warning,
     Error,
+    Unused,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -24,6 +26,12 @@ pub struct LintDiagnostic {
     pub message: String,
     pub source: String,
     pub span: Span,
+}
+
+impl LintDiagnostic {
+    pub fn is_unnecessary(&self) -> bool {
+        self.severity == LintSeverity::Unused || self.code == "S112"
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -83,12 +91,19 @@ impl Engine {
             )?;
             let mut diagnostics = Vec::new();
             for module in &modules {
-                advice(
-                    module,
-                    module.id == entry,
-                    engine.limits.warn_operations,
+                style::naming_and_dead_code(
+                    &module.ast,
+                    Some(&module.checked),
+                    &module.id,
                     &mut diagnostics,
                 );
+                style::unused_bindings(
+                    &module.ast,
+                    module.id == entry,
+                    &module.id,
+                    &mut diagnostics,
+                );
+                advice(module, engine.limits.warn_operations, &mut diagnostics);
             }
             diagnostics.sort_by(|a, b| {
                 (&a.source, a.span.start, &a.code).cmp(&(&b.source, b.span.start, &b.code))
@@ -157,7 +172,7 @@ fn expensive(expression: &Expr, checked: &crate::CheckedModule) -> Option<&'stat
     }
 }
 
-fn advice(module: &Loaded, root: bool, budget: u64, diagnostics: &mut Vec<LintDiagnostic>) {
+fn advice(module: &Loaded, budget: u64, diagnostics: &mut Vec<LintDiagnostic>) {
     let mut warn = |code: &str, message: String, span| {
         diagnostics.push(LintDiagnostic {
             severity: LintSeverity::Warning,
@@ -193,11 +208,7 @@ fn advice(module: &Loaded, root: bool, budget: u64, diagnostics: &mut Vec<LintDi
             furthest
         })
         .collect();
-    let mut referenced = BTreeSet::new();
     let mut inspect = |expression: &Expr| {
-        if let ExprKind::Name(name) = &expression.kind {
-            referenced.insert(name.clone());
-        }
         if let Some(work) = expensive(expression, &module.checked) {
             let preceding = loops.partition_point(|span| span.start <= expression.span.start);
             if preceding > 0 && loop_ends[preceding - 1] >= expression.span.end {
@@ -244,32 +255,6 @@ fn advice(module: &Loaded, root: bool, budget: u64, diagnostics: &mut Vec<LintDi
                         warn("L003","this function discards an Animation value; construction has no playback side effect. Return or bind the plan. Only unassigned Animation expressions at script entry are collected".into(),expression.span);
                     }
                 });
-            }
-        }
-    }
-    if root {
-        for statement in &module.ast.statements {
-            if let StatementKind::Bind {
-                kind, name, value, ..
-            } = &statement.kind
-                && !name.starts_with('_')
-                && !referenced.contains(name.as_str())
-            {
-                let mut costly = false;
-                let mut reflected = false;
-                value.visit(&mut |expression| {
-                    costly |= expensive(expression, &module.checked).is_some();
-                    reflected |= matches!(expression.kind, ExprKind::Reflect { .. });
-                });
-                if !reflected && (costly || *kind == BindingKind::Sig) {
-                    warn(
-                        "L001",
-                        format!(
-                            "'{name}' is never referenced in this script. Demand preparation can leave eligible pure work unevaluated; full check/inspection still evaluates it. Remove unused work or prefix an intentional inspection binding with '_'"
-                        ),
-                        statement.span,
-                    );
-                }
             }
         }
     }

@@ -102,7 +102,11 @@ fn check_edit(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
             .zip(actuals)
             .any(|(parameter, ty)| parameter.name == name && *ty != Type::Unit)
     };
-    if present("code") == present("src") {
+    if builtin.name == "Element.edit" {
+        if !present("text") && !present("font") {
+            return Err("edit requires text or font=".into());
+        }
+    } else if present("code") == present("src") {
         return Err(
             "range.edit requires exactly one replacement: code=String or src=\"file.py\"".into(),
         );
@@ -117,9 +121,9 @@ pub(crate) fn methods() -> &'static [Builtin] {
         let mut methods = Vec::new();
         for (name, documentation, arguments, result, schedule) in [
             (
-                "Element.edit", "Animate an edit to a Text or CodeView.",
+                "Element.edit", "Animate a change to the text or font of a Text or CodeView.",
                 vec![
-                    p("text", Type::String, true),
+                    p("text", Type::String, false),
                     p("font", Type::Font, false),
                     p("animation", Type::String, false),
                 ],
@@ -232,7 +236,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 result: if schedule { Type::Animation } else { result },
                 state_effect: false,
                 timing: crate::timing::Timing {
-                    default: if schedule {
+                    default: if schedule && name != "Element.edit" {
                         Fraction::new(3u64, 10u64)
                     } else {
                         0.into()
@@ -247,7 +251,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 },
                 check: if matches!(name, "CodeView.range" | "CodeView.ranges") {
                     check_query
-                } else if name == "CodeRange.edit" {
+                } else if matches!(name, "Element.edit" | "CodeRange.edit") {
                     check_edit
                 } else {
                     native_types::fixed
@@ -350,8 +354,9 @@ fn execute(
         let easing = crate::timing::easing(args.get("ease"))?;
         let mut arguments = args.clone();
         let operation = if name == "Element.edit" {
-            let text = arguments.remove("text").expect("checked text argument");
-            arguments.insert("code".into(), text);
+            if let Some(text) = arguments.remove("text") {
+                arguments.insert("code".into(), text);
+            }
             "CodeView.patch"
         } else {
             name

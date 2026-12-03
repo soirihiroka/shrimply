@@ -18,8 +18,50 @@ impl CodeEditor {
     }
 
     pub fn highlights(&mut self) -> js_sys::Array {
-        let (source, highlights) = self.0.highlighted_source();
+        let (source, highlights, _) = self.0.presentation();
         super::highlight_runs(source, highlights)
+    }
+
+    pub fn diagnostics(&mut self) -> js_sys::Array {
+        use ebi_lang::LintSeverity;
+        self.0
+            .presentation()
+            .2
+            .iter()
+            .map(|mark| {
+                js_sys::Array::of4(
+                    &JsValue::from_f64(mark.range.start as f64),
+                    &JsValue::from_f64(mark.range.end as f64),
+                    &JsValue::from_str(match mark.severity {
+                        LintSeverity::Error => "error",
+                        LintSeverity::Warning => "warning",
+                        LintSeverity::Unused => "unused",
+                    }),
+                    &JsValue::from_str(&mark.message),
+                )
+            })
+            .collect()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn word_wrap(&self) -> bool {
+        self.0.word_wrap()
+    }
+
+    pub fn visual_line_ends(
+        &self,
+        width: f64,
+        measure: &js_sys::Function,
+    ) -> Result<Vec<u32>, JsValue> {
+        self.0
+            .visual_line_ends(width, |grapheme| {
+                measure
+                    .call1(&JsValue::UNDEFINED, &JsValue::from_str(grapheme))?
+                    .as_f64()
+                    .filter(|width| width.is_finite() && *width >= 0.0)
+                    .ok_or_else(|| JsValue::from_str("Invalid editor glyph width"))
+            })
+            .map(|ends| ends.into_iter().map(|end| end as u32).collect())
     }
 
     pub fn focus(&mut self, focused: bool) {

@@ -11,8 +11,8 @@ pub(super) fn execute(
         return Err("code operation requires view=CodeView(...)".into());
     };
     let plain = matches!(view.geometry.as_ref(), Geometry::Text { .. });
-    let writes_code = name == "CodeView.patch";
-    if plain && !writes_code {
+    let edit = name == "CodeView.patch";
+    if plain && !edit {
         return Err(format!("'{name}' requires a CodeView"));
     }
     math::temporal::writer_end(*context.cursor, context.duration)?;
@@ -93,16 +93,14 @@ pub(super) fn execute(
     } else {
         Property::Code
     };
-    if writes_code
+    if edit
         && context
             .animation
             .reactive
             .binding(&view.id, property)
             .is_some()
     {
-        return Err(
-            "edit cannot also change signal-controlled text; assign its mutable input".into(),
-        );
+        return Err("edit cannot target signal-controlled text; assign its mutable input".into());
     }
     if name == "CodeView.style"
         && let Some((argument, _)) =
@@ -129,43 +127,45 @@ pub(super) fn execute(
     let before = state.snapshot();
     match name {
         "CodeView.patch" => {
-            let bytes = args
-                .get("code")
-                .map(Value::string)
-                .transpose()?
-                .map(str::len)
-                .or_else(|| {
-                    args.get("to")
-                        .and_then(|value| document(value).ok())
-                        .map(|document| document.text.len())
-                })
-                .unwrap_or(0);
-            context.charge_work(state.document.text.len().saturating_add(bytes))?;
-            let document = patch_edit::apply(&state.document, args, &view.id)?;
-            if document.text != state.document.text
-                || document.language != state.document.language
-                || document.path != state.document.path
-            {
-                context.charge_work(document.text.len())?;
-                state.document = Arc::new(syntax::parse(document)?);
-                context.created.push(Value::Code(state.document.clone()));
-                let valid: BTreeSet<_> = state
-                    .document
-                    .scopes
-                    .iter()
-                    .map(|scope| scope.id.clone())
-                    .collect();
-                state.folded = state
-                    .folded
-                    .iter()
-                    .filter(|scope| valid.contains(*scope))
-                    .cloned()
-                    .collect();
-                // Existing ranges refer to a particular source revision.
-                state.selection = Arc::from([]);
-                Arc::make_mut(&mut state.options)
-                    .spans
-                    .retain(|span| span.range.origin.is_none());
+            if !args.contains_key("font") || args.contains_key("code") || args.contains_key("to") {
+                let bytes = args
+                    .get("code")
+                    .map(Value::string)
+                    .transpose()?
+                    .map(str::len)
+                    .or_else(|| {
+                        args.get("to")
+                            .and_then(|value| document(value).ok())
+                            .map(|document| document.text.len())
+                    })
+                    .unwrap_or(0);
+                context.charge_work(state.document.text.len().saturating_add(bytes))?;
+                let document = patch_edit::apply(&state.document, args, &view.id)?;
+                if document.text != state.document.text
+                    || document.language != state.document.language
+                    || document.path != state.document.path
+                {
+                    context.charge_work(document.text.len())?;
+                    state.document = Arc::new(syntax::parse(document)?);
+                    context.created.push(Value::Code(state.document.clone()));
+                    let valid: BTreeSet<_> = state
+                        .document
+                        .scopes
+                        .iter()
+                        .map(|scope| scope.id.clone())
+                        .collect();
+                    state.folded = state
+                        .folded
+                        .iter()
+                        .filter(|scope| valid.contains(*scope))
+                        .cloned()
+                        .collect();
+                    // Existing ranges refer to a particular source revision.
+                    state.selection = Arc::from([]);
+                    Arc::make_mut(&mut state.options)
+                        .spans
+                        .retain(|span| span.range.origin.is_none());
+                }
             }
             if let Some(Value::Font(font)) = args.get("font") {
                 if context
@@ -241,7 +241,7 @@ pub(super) fn execute(
         }
         _ => return Err(format!("unknown code operation '{name}'")),
     }
-    let animation = if writes_code {
+    let animation = if edit {
         ebi_core::code::view::PatchAnimation::parse(
             args.get("animation")
                 .map(Value::string)

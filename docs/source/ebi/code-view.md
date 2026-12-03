@@ -22,16 +22,20 @@ A `CodeView` defaults to monospace. `Text` defaults to sans-serif.
 ## Patch and edit
 
 `CodeStyle`, `CodeTheme` and `CodeSpan` name the records returned by their
-same-named constructors. Timed methods accept `duration: Duration = 300ms` and `ease: String = "spring"`.
+same-named constructors. `Text.edit` and `CodeView.edit` default to `0s`.
+Other timed methods default to `300ms`. Set `ease` to change the pacing of a
+timed edit. It defaults to `"spring"`.
 
 ```ebi-signature
-view.edit(text: String, font?: Font, animation: String = "morph"): Animation
+view.edit(text?: String, font?: Font, animation: String = "morph"): Animation
 code.patch(src: String, animation: String = "morph", file?: String, range?: CodeRange): Animation
 selection.edit(code?: String, src?: String, animation: String = "morph", file?: String): Animation
 ```
 
 Use `edit(text, font=...)` on a `Text` or `CodeView` to replace its
-content on the timeline. A `CodeView` highlights the replacement in its current
+content on the timeline. Use `edit(font=...)` to change the font and keep the
+current text. For text driven by a signal, bind the font to a signal to change
+it over time. A `CodeView` highlights the replacement in its current
 language. Use `selection.edit(code=...)` to change only a source range. Pass a
 patch or replacement file as `src`. Specify `file` when the diff contains
 changes for multiple files.

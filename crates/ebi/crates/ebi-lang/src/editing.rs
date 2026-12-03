@@ -9,10 +9,68 @@ use crate::{
 };
 use std::{borrow::Cow, collections::BTreeMap, ops::Range};
 
+mod contextual;
+pub(crate) use contextual::easing_literal_error;
+pub use contextual::{
+    markup_attribute_span, markup_opening_at, static_values, utility_completions,
+};
+
 pub fn parse_source(source: &str) -> (Recovery, Vec<Highlight>) {
     let (recovery, highlights) =
         parse_highlighted("editor", source, Limits::default().max_parse_steps);
     (recovery, normalize_highlights(&highlights, source))
+}
+
+/// Lightweight editor advice for buffers that have not been checked as a whole module.
+pub fn source_diagnostics(source: &str, recovery: &Recovery) -> Vec<crate::LintDiagnostic> {
+    use crate::{LintDiagnostic, LintSeverity, lint::style};
+    let mut diagnostics = Vec::new();
+    style::naming_and_dead_code(&recovery.module, None, "editor", &mut diagnostics);
+    if let Some(error) = &recovery.diagnostic {
+        diagnostics.push(LintDiagnostic {
+            severity: LintSeverity::Error,
+            code: error.code.clone(),
+            message: error.message.clone(),
+            source: error.source.clone(),
+            span: error.span,
+        });
+    } else {
+        style::unused_bindings(&recovery.module, true, "editor", &mut diagnostics);
+        for statement in &recovery.module.statements {
+            statement.visit_all_expressions(&mut |expr| {
+                if let ExprKind::Call { callee, args, .. } = &expr.kind
+                    && args.iter().any(|(name, argument)| {
+                        name.as_deref().is_none_or(|name| name == "ease")
+                            && matches!(argument.kind, ExprKind::String(_))
+                    })
+                    && let Some((builtin, receiver)) =
+                        contextual::native_callee(source, recovery, callee)
+                {
+                    let parameters = &builtin.parameters[usize::from(receiver)..];
+                    for (index, (name, argument)) in args.iter().enumerate() {
+                        let parameter = match name {
+                            Some(name) => {
+                                parameters.iter().find(|parameter| parameter.name == name)
+                            }
+                            None => parameters.get(index),
+                        };
+                        if let Some(parameter) = parameter
+                            && let Some(message) = easing_literal_error(parameter.name, argument)
+                        {
+                            diagnostics.push(LintDiagnostic {
+                                severity: LintSeverity::Error,
+                                code: "S304".into(),
+                                message,
+                                source: "editor".into(),
+                                span: argument.span,
+                            });
+                        }
+                    }
+                }
+            });
+        }
+    }
+    diagnostics
 }
 
 pub fn non_code(highlights: &[Highlight], offset: usize) -> bool {
@@ -87,14 +145,6 @@ pub fn expression_completion<'a>(
         })
         .unwrap_or(0);
     let prefix = &source[start..cursor];
-    if automatic && prefix.len() < 2
-        || prefix
-            .chars()
-            .next()
-            .is_some_and(|first| first != '_' && !first.is_ascii_alphabetic())
-    {
-        return None;
-    }
     let end = cursor
         + after
             .bytes()
@@ -107,6 +157,23 @@ pub fn expression_completion<'a>(
             (&fallback.0, fallback.1.as_slice())
         }
     };
+    if highlights
+        .iter()
+        .any(|span| span.kind.as_ref() == "comment" && span.start <= cursor && cursor <= span.end)
+    {
+        return None;
+    }
+    if let Some(context) = contextual::completion(source, cursor, start..end, recovery, automatic) {
+        return context;
+    }
+    if automatic && prefix.len() < 2
+        || prefix
+            .chars()
+            .next()
+            .is_some_and(|first| first != '_' && !first.is_ascii_alphabetic())
+    {
+        return None;
+    }
     if non_code(highlights, cursor) {
         return None;
     }
@@ -327,7 +394,11 @@ pub fn symbols(module: &AnalyzedModule, length: usize) -> Vec<Symbol> {
     collect_symbols(&module.ast, Some(module), length)
 }
 
-fn collect_symbols(ast: &Module, module: Option<&AnalyzedModule>, length: usize) -> Vec<Symbol> {
+pub(crate) fn collect_symbols(
+    ast: &Module,
+    module: Option<&AnalyzedModule>,
+    length: usize,
+) -> Vec<Symbol> {
     fn block(
         body: &[Statement],
         scope: Span,

@@ -1,5 +1,5 @@
 //! Canonical source layout emitted by the existing parser, without a token stream.
-use crate::parser::Keyword;
+use crate::parser::{Keyword, MarkupOpening};
 use ebi_core::Diagnostic;
 const MAX_FORMATTED_BYTES: usize = 16 * 1024 * 1024;
 
@@ -62,10 +62,18 @@ pub(crate) enum Role {
     Binary,
 }
 #[derive(Clone)]
+struct Arguments {
+    column: usize,
+    breaks: Vec<usize>,
+    closing: usize,
+}
+
+#[derive(Clone)]
 struct State {
     last: Option<Kind>,
     keyword: Option<Keyword>,
     delimiters: Vec<u8>,
+    arguments: Vec<Arguments>,
     source_lines: usize,
     force_line: bool,
     suspended: usize,
@@ -91,6 +99,7 @@ impl Sink {
                 last: None,
                 keyword: None,
                 delimiters: Vec::new(),
+                arguments: Vec::new(),
                 source_lines: 0,
                 force_line: false,
                 suspended: 0,
@@ -129,6 +138,132 @@ impl Sink {
             self.emit(text, Kind::Literal);
         }
     }
+    pub fn start_arguments(&mut self) {
+        if self.state.suspended == 0 {
+            self.state.arguments.push(Arguments {
+                column: self.state.column,
+                breaks: vec![self.output.len()],
+                closing: self.output.len(),
+            });
+        }
+    }
+
+    pub fn next_argument(&mut self) {
+        if self.state.suspended == 0 {
+            self.state
+                .arguments
+                .last_mut()
+                .expect("argument group")
+                .breaks
+                .push(self.output.len());
+        }
+    }
+
+    pub fn end_arguments(&mut self) {
+        if self.state.suspended != 0 {
+            return;
+        }
+        let group = self.state.arguments.pop().expect("argument group");
+        let start = group.breaks[0];
+        if start == group.closing {
+            return;
+        }
+        let mut lines = self.output[start..].split('\n');
+        let first = lines.next().unwrap_or_default().chars().count();
+        let overflow = group.column + first > self.options.line_width
+            || lines.any(|line| line.chars().count() > self.options.line_width);
+        if !overflow {
+            return;
+        }
+        let depth = self.depth();
+        let indent = self.indent(depth + 1);
+        let closing_indent = self.indent(depth);
+        let tail = self.output.split_off(start);
+        let mut cursor = 0;
+        for offset in group.breaks.into_iter().chain([group.closing]) {
+            let offset = offset - start;
+            self.append(&tail[cursor..offset]);
+            let next = tail[offset..].trim_start_matches([' ', '\t']);
+            if !next.starts_with('\n') {
+                self.append("\n");
+                self.append(if start + offset == group.closing { &closing_indent } else { &indent });
+            }
+            cursor = tail.len() - next.len();
+        }
+        self.append(&tail[cursor..]);
+        self.state.column = self
+            .output
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .count();
+    }
+
+    pub fn close_arguments(&mut self) {
+        if self.state.suspended == 0 {
+            self.state.arguments.last_mut().expect("argument group").closing = self.output.len();
+        }
+    }
+
+    /// Reflow tag attributes without changing literal bodies, quoted values or child expressions.
+    pub fn markup(&mut self, text: &str, start: usize, openings: &[MarkupOpening]) {
+        if self.state.suspended != 1 {
+            self.literal(text);
+            return;
+        }
+        let line = self.output.rsplit('\n').next().unwrap_or_default();
+        let new_line = self.state.source_lines != 0 || self.state.force_line || line.is_empty();
+        let margin = if new_line {
+            self.indent(self.depth())
+        } else {
+            line[..line.len() - line.trim_start_matches([' ', '\t']).len()].to_owned()
+        };
+        let column = if new_line {
+            self.depth() * self.options.indent_width
+        } else {
+            self.state.column + 1
+        };
+        let mut breaks = Vec::new();
+        for tag in openings.iter().filter(|tag| !tag.attributes.is_empty()) {
+            let open = tag.element_span.start - start;
+            let close = tag.span.end - start;
+            let width = text[open..close].chars().count() + if tag.self_closing { 2 } else { 1 };
+            let (prefix, margin) = match text[..open].rsplit_once('\n') {
+                Some((_, line)) => (
+                    line.chars().count(),
+                    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()],
+                ),
+                None => (column + text[..open].chars().count(), margin.as_str()),
+            };
+            if text[open..close].contains(['\n', '\r']) || prefix + width <= self.options.line_width
+            {
+                continue;
+            }
+            let indent = format!("\n{margin}{}", self.indent(1));
+            breaks.extend(
+                tag.attributes
+                    .iter()
+                    .map(|attribute| (attribute.span.start - start, indent.clone())),
+            );
+            breaks.push((close, format!("\n{margin}")));
+        }
+        if breaks.is_empty() {
+            self.literal(text);
+            return;
+        }
+        breaks.sort_unstable_by_key(|(end, _)| *end);
+        let mut value = String::with_capacity(text.len());
+        let mut cursor = 0;
+        for (end, indent) in breaks {
+            value.push_str(text[cursor..end].trim_end_matches([' ', '\t']));
+            value.push_str(&indent);
+            cursor = end;
+        }
+        value.push_str(&text[cursor..]);
+        self.literal(&value);
+    }
+
     pub fn source_line(&mut self) {
         if self.state.suspended == 0 {
             self.state.source_lines = (self.state.source_lines + 1).min(2);
@@ -264,11 +399,7 @@ impl Sink {
         if kind == Kind::Comma
             && (self.state.delimiters.last() == Some(&b'{')
                 || self.state.column >= self.options.line_width
-                    && self
-                        .state
-                        .delimiters
-                        .iter()
-                        .any(|delimiter| matches!(delimiter, b'(' | b'[')))
+                    && self.state.delimiters.last() == Some(&b'['))
         {
             self.state.force_line = true;
         }
@@ -294,22 +425,29 @@ impl Sink {
             self.state.column += 1;
         }
         if self.state.column == 0 {
-            let depth = self
-                .state
-                .delimiters
-                .iter()
-                .filter(|delimiter| **delimiter != b'<')
-                .count();
-            if self.options.use_tabs {
-                self.append(&"\t".repeat(depth));
-            } else {
-                self.append(&" ".repeat(depth * self.options.indent_width));
-            }
+            let depth = self.depth();
+            self.append(&self.indent(depth));
             self.state.column = depth * self.options.indent_width;
         }
         self.state.source_lines = 0;
         self.state.force_line = false;
     }
+    fn depth(&self) -> usize {
+        self.state
+            .delimiters
+            .iter()
+            .filter(|delimiter| **delimiter != b'<')
+            .count()
+    }
+
+    fn indent(&self, depth: usize) -> String {
+        if self.options.use_tabs {
+            "\t".repeat(depth)
+        } else {
+            " ".repeat(depth * self.options.indent_width)
+        }
+    }
+
     fn append(&mut self, text: &str) {
         if self.state.failed {
             return;

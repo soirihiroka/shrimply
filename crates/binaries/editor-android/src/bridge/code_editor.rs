@@ -184,7 +184,10 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
                     .pointer_drag_at(f32::from_bits(first as u32), f32::from_bits(second as u32)),
                 "hold" => editor
                     .pointer_hold_at(f32::from_bits(first as u32), f32::from_bits(second as u32)),
-                "scroll" => handled = editor.scroll(f32::from_bits(first as u32)),
+                "scroll" => {
+                    handled =
+                        editor.scroll(f32::from_bits(first as u32), f32::from_bits(second as u32))
+                }
                 "query" => {}
                 key => {
                     let Some(command) = Command::from_action(key) else {

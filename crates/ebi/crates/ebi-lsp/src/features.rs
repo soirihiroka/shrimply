@@ -268,7 +268,10 @@ fn literal_completion(
                 .parameters
                 .iter()
                 .find(|parameter| parameter.name == attribute.name)?;
-            Some((parameter.ty.clone(), attribute.value?))
+            Some((
+                (parameter.ty.clone(), parameter.name, false),
+                attribute.value?,
+            ))
         })
         .or_else(|| {
             let (analysis, module) = workspace.module(uri)?;
@@ -280,16 +283,15 @@ fn literal_completion(
             };
             let expected = if let Some((native, receiver)) = native {
                 let mut parameters = native.parameters.iter().skip(usize::from(receiver));
-                match call.named {
+                let parameter = match call.named {
                     Some(name) => parameters.find(|parameter| parameter.name == name),
                     None => parameters.nth(call.index),
-                }?
-                .ty
-                .clone()
+                }?;
+                (parameter.ty.clone(), parameter.name, native.name == "Color")
             } else {
                 let (_, callable) =
                     callable_type(module, document.text.len(), &call.callee, offset)?;
-                Type::union(
+                let ty = Type::union(
                     callable
                         .signatures()
                         .iter()
@@ -315,7 +317,8 @@ fn literal_completion(
                             .map(|parameter| parameter.ty.clone())
                         }),
                 )
-                .ok()?
+                .ok()?;
+                (ty, "", false)
             };
             Some((
                 expected,
@@ -326,17 +329,17 @@ fn literal_completion(
                 }),
             ))
         })?;
-    let (expected, span) = expected;
+    let ((expected, parameter, color_constructor), span) = expected;
     if offset < span.start || offset > span.end {
         return None;
     }
-    let values = expected.string_literal_choices();
+    let values = ebi_lang::editing::static_values(&expected, parameter, color_constructor);
     if values.is_empty() {
         return None;
     }
     Some(
         json!({"isIncomplete":false,"items":values.into_iter().map(|value| {
-        let quoted=ebi_lang::core::template::quote_string(value);
+        let quoted=ebi_lang::core::template::quote_string(&value);
         json!({"label":quoted,"kind":20,"detail":expected.to_string(),"textEdit":{"range":document.range(span),"newText":quoted}})
     }).collect::<Vec<_>>()}),
     )

@@ -30,14 +30,14 @@ let fonts = [
 ]
 wait(100ms)
 for font in fonts {
-    title.edit("Hello Ebi!", font = font, duration = 0s)
+    title.edit(font = font)
     wait(100ms)
 }
-title.edit("Hello Ebi!", font = sans, duration = 0s)
+title.edit(font = sans)
 wait(80ms)
 
 fn toss(start: List<Percent, 2>, end_x: Percent, apex: Percent, flight: Duration, launch: Number): Curve<List<Percent, 2>> {
-    let bottom = 84%
+    let bottom = 120%
     # Short time handles leave more of the flight near the apex.
     let handle_fraction = 1 / 16
     let distance = end_x - start[0]
@@ -75,7 +75,7 @@ title.uncreate(duration = 700ms)
 wait(200ms)
 ```
 
-Edit the opening greeting or try a different font in the preview. Save the source as `hello.ebi` and drag it onto a Shrimply video track, or render it from the terminal.
+Change the text in `title.edit("Hello Ebi!", ...)` to try a different greeting. The later font edits keep that text. Save the source as `hello.ebi` and drag it onto a Shrimply video track, or render it from the terminal.
 
 ```console
 $ shrimply ebi check hello.ebi

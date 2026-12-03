@@ -193,12 +193,29 @@ impl Player {
     }
 
     /// Prepare the main module and return its duration in seconds.
-    pub fn load(&mut self, path: &str) -> Result<f64, JsError> {
+    pub fn load(&mut self, path: &str) -> Result<f64, JsValue> {
         self.sources.take_missing();
         let prepared = self
             .engine
             .prepare(path, &self.sources, &Default::default())
-            .map_err(|error| JsError::new(&error.to_string()))?;
+            .map_err(|diagnostic| {
+                let error: JsValue = JsError::new(&diagnostic.to_string()).into();
+                if diagnostic.source == path
+                    && let Some(bytes) = self.sources.local.files.get(path)
+                    && let Ok(source) = std::str::from_utf8(bytes)
+                    && let (Some(start), Some(end)) = (
+                        source.get(..diagnostic.span.start),
+                        source.get(..diagnostic.span.end),
+                    )
+                {
+                    let range = js_sys::Array::of2(
+                        &JsValue::from_f64(start.encode_utf16().count() as f64),
+                        &JsValue::from_f64(end.encode_utf16().count() as f64),
+                    );
+                    let _ = js_sys::Reflect::set(&error, &JsValue::from_str("range"), &range);
+                }
+                error
+            })?;
         let duration = to_f64(prepared.animation.duration).map_err(|error| JsError::new(&error))?;
         let animation = prepared.animation;
         let voxel_layers = animation
@@ -217,9 +234,9 @@ impl Player {
             if voxel_layers != animation.layers.len()
                 || animation.layers.iter().any(|layer| &layer.element.id != id)
             {
-                return Err(JsError::new(
-                    "A voxel animation requires one independent VoxelScene",
-                ));
+                return Err(
+                    JsError::new("A voxel animation requires one independent VoxelScene").into(),
+                );
             }
             if self.voxels.is_none() {
                 self.voxels = Some(
@@ -233,7 +250,7 @@ impl Player {
     }
 
     /// Resolve remote assets, Google Fonts, and GPU texture bakes while preparing the module.
-    pub async fn load_with_fonts(&mut self, path: &str) -> Result<f64, JsError> {
+    pub async fn load_with_fonts(&mut self, path: &str) -> Result<f64, JsValue> {
         let mut requested = std::collections::BTreeSet::new();
         let mut budget = ebi_data::Limits::default().max_bytes;
         for _ in 0..128 {
@@ -251,16 +268,14 @@ impl Player {
                 if requested.len() >= fonts::RESOURCE_CACHE_ENTRIES
                     || !requested.insert(url.clone())
                 {
-                    return Err(JsError::new(
-                        "Ebi resources exceed the browser download budget",
-                    ));
+                    return Err(
+                        JsError::new("Ebi resources exceed the browser download budget").into(),
+                    );
                 }
                 budget = budget.saturating_sub(self.sources.fetch(url, budget).await?);
             }
         }
-        Err(JsError::new(
-            "Ebi preparation exceeded its asynchronous resource budget",
-        ))
+        Err(JsError::new("Ebi preparation exceeded its asynchronous resource budget").into())
     }
 
     /// Draw a sample, waiting for any newly evaluated Texture.draw operations.

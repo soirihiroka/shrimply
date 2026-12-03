@@ -128,6 +128,20 @@ fn wrapping_is_only_inserted_where_the_parser_accepts_continuations() {
 }
 
 #[test]
+fn long_parameter_lists_calls_and_tag_openings_wrap_at_item_boundaries() {
+    let formatted = parity(concat!(
+        "fn combine(first_value: Number, second_value: Number, third_value: Number, fourth_value: Number): Number { return first_value }\n",
+        "let combined = combine(first_value=123456789, second_value=234567890, third_value=345678901, fourth_value=456789012)\n",
+        "let label = <Text font_size={36pt} fill=\"blue3\" position={[12pt,24pt]} opacity={0.75} text=\"Keep  this spacing\"/>\n",
+        "let box = <Box w-240 h-180 rounded-lg><Text font_size={36pt} fill=\"purple3\" position={[12pt,24pt]} opacity={0.75}>Keep  this body</Text></Box>\n",
+    ));
+    assert!(formatted.contains("fn combine(\n    first_value: Number,\n"));
+    assert!(formatted.contains("let combined = combine(\n    first_value = 123456789,\n"));
+    assert!(formatted.contains("<Text\n    font_size={36pt}\n    fill=\"blue3\"\n"));
+    assert!(formatted.contains(">Keep  this body</Text>"));
+}
+
+#[test]
 fn invalid_source_fails_before_any_replacement_can_be_published() {
     let error =
         format_source("broken.ebi", "let broken=(", Default::default(), 1_000_000).unwrap_err();

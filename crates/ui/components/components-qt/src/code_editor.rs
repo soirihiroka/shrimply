@@ -28,7 +28,7 @@ mod ffi {
         fn key(self: &mut QtCodeEditor, key: &str, extend: bool, word: bool) -> bool;
         fn pointer_press(self: &mut QtCodeEditor, x: f32, y: f32, milliseconds: u64, extend: bool);
         fn pointer_drag(self: &mut QtCodeEditor, x: f32, y: f32);
-        fn scroll(self: &mut QtCodeEditor, delta: f32) -> bool;
+        fn scroll(self: &mut QtCodeEditor, dx: f32, dy: f32) -> bool;
         fn type_text(self: &mut QtCodeEditor, value: &str);
         fn insert(self: &mut QtCodeEditor, value: &str, start: i32, length: i32);
         fn compose(self: &mut QtCodeEditor, value: &str, cursor: usize);
@@ -97,8 +97,8 @@ impl QtCodeEditor {
     fn pointer_drag(&mut self, x: f32, y: f32) {
         self.0.pointer_drag_at(x, y);
     }
-    fn scroll(&mut self, delta: f32) -> bool {
-        self.0.scroll(delta)
+    fn scroll(&mut self, dx: f32, dy: f32) -> bool {
+        self.0.scroll(dx, dy)
     }
     fn type_text(&mut self, value: &str) {
         self.0.type_text(value);

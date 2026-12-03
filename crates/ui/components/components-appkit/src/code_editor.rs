@@ -99,7 +99,7 @@ define_class!(
         #[unsafe(method(scrollWheel:))]
         fn scroll(&self, event: &NSEvent) {
             let mut scrolled = false;
-            self.update(|editor| scrolled = editor.scroll(-event.scrollingDeltaY() as f32));
+            self.update(|editor| scrolled = editor.scroll(-event.scrollingDeltaX() as f32, -event.scrollingDeltaY() as f32));
             if !scrolled {
                 unsafe { let _: () = msg_send![super(self), scrollWheel: event]; }
             }
@@ -124,6 +124,10 @@ define_class!(
                     self.update(|editor| { editor.command(command, false, false); });
                     return;
                 }
+            }
+            if character.as_deref() == Some("z") && modifiers.contains(NSEventModifierFlags::Option) {
+                self.update(|editor| { editor.command(Command::ToggleWordWrap, false, false); });
+                return;
             }
             if character.as_deref() == Some(" ") && modifiers.contains(NSEventModifierFlags::Control) {
                 self.update(|editor| { editor.command(Command::Complete, false, false); });

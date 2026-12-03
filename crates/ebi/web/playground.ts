@@ -190,6 +190,7 @@ async function mount({ root, source, base, signal }: {
       if (signal.aborted) return;
       spinner.removeAttribute("hidden");
       status.textContent = "";
+      showSourceError();
       if (!player) {
         frameRate = await refreshRate;
         if (signal.aborted) return;
@@ -212,7 +213,14 @@ async function mount({ root, source, base, signal }: {
     } catch (error) {
       if (!signal.aborted) {
         spinner.toggleAttribute("hidden", true);
-        if (input === model.source) status.textContent = describe(error);
+        if (input === model.source) {
+          const range = error instanceof Error && "range" in error ? error.range : undefined;
+          if (Array.isArray(range) && range.length === 2) {
+            showSourceError({ range: [range[0], range[1]], message: error instanceof Error ? error.message : describe(error) });
+          } else {
+            status.textContent = describe(error);
+          }
+        }
       }
     } finally {
       startTime = undefined;
@@ -246,7 +254,7 @@ async function mount({ root, source, base, signal }: {
     model.free();
     void Promise.allSettled([reloading, drawing]).then(() => player?.free());
   }, { once: true });
-  connectEditor(editor, menu, model, signal, sourceChanged);
+  const showSourceError = connectEditor(editor, menu, model, signal, sourceChanged);
   editor.inert = false;
   if (document.activeElement === root) editor.focus({ preventScroll: true });
 

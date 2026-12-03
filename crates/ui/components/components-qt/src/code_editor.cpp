@@ -132,6 +132,8 @@ void CodeEditorItem::keyPressEvent(QKeyEvent *event) {
         editor.paste_from_clipboard();
     } else if (event->matches(QKeySequence::SelectAll)) {
         editor.key("all", false, false);
+    } else if (!control && event->key() == Qt::Key_Z && event->modifiers().testFlag(Qt::AltModifier)) {
+        handled = editor.key("toggle-wrap", false, false);
     } else if (event->matches(QKeySequence::Undo)) {
         editor.key("undo", false, false);
     } else if (event->matches(QKeySequence::Redo)) {
@@ -223,8 +225,8 @@ void CodeEditorItem::mouseMoveEvent(QMouseEvent *event) {
 }
 
 void CodeEditorItem::wheelEvent(QWheelEvent *event) {
-    const auto delta = event->pixelDelta().isNull() ? event->angleDelta().y() / 4.0 : event->pixelDelta().y();
-    const bool scrolled = state_->editor->scroll(-delta);
+    const auto delta = event->pixelDelta().isNull() ? QPointF(event->angleDelta()) / 4.0 : QPointF(event->pixelDelta());
+    const bool scrolled = state_->editor->scroll(-delta.x(), -delta.y());
     event->setAccepted(scrolled);
     if (scrolled) refresh();
 }

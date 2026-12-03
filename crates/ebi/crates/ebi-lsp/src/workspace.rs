@@ -288,15 +288,23 @@ impl Workspace {
                         diagnostic.span,
                         &mut source_documents,
                     );
+                    let mut item = json!({
+                        "range":range,
+                        "severity":match diagnostic.severity {
+                            LintSeverity::Error => 1,
+                            LintSeverity::Warning => 2,
+                            LintSeverity::Unused => 4,
+                        },
+                        "source":"ebi","code":diagnostic.code,"message":diagnostic.message
+                    });
+                    if diagnostic.is_unnecessary() {
+                        item["tags"] = json!([1]);
+                    }
                     analysis
                         .diagnostics
                         .entry(diagnostic_uri)
                         .or_default()
-                        .push(json!({
-                            "range":range,
-                            "severity":if diagnostic.severity==LintSeverity::Error {1} else {2},
-                            "source":"ebi","code":diagnostic.code,"message":diagnostic.message
-                        }));
+                        .push(item);
                 }
             }
             Err(diagnostic) => {
@@ -304,9 +312,17 @@ impl Workspace {
                 let diagnostic_uri = self.uri_for_path(&root.join(&diagnostic.source))?;
                 let range =
                     self.diagnostic_range(&diagnostic_uri, diagnostic.span, &mut source_documents);
-                analysis.diagnostics.entry(diagnostic_uri).or_default().push(json!({
+                let mut item = json!({
                     "range":range,"severity":1,"source":"ebi","code":diagnostic.code,"message":diagnostic.message
-                }));
+                });
+                if diagnostic.code == "S112" {
+                    item["tags"] = json!([1]);
+                }
+                analysis
+                    .diagnostics
+                    .entry(diagnostic_uri)
+                    .or_default()
+                    .push(item);
                 // Canonical recovery retains completed statements and actual
                 // parser call contexts. A typed prefix supports completion and
                 // signatures during ordinary unfinished edits, without inventing

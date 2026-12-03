@@ -36,9 +36,10 @@ pub(crate) fn format(
 ) -> Result<String, Diagnostic> {
     let mut parser = Parser::new(source, text, max_steps, false);
     parser.formatting = Some(crate::formatter::Sink::new(options));
+    parser.markup = Some(Vec::new());
     parser.trivia();
     parser.statements(false)?;
-    if let Some(error) = parser.failure {
+    if let Some(error) = parser.failure.or(parser.markup_diagnostic) {
         return Err(error);
     }
     parser
@@ -67,6 +68,7 @@ pub struct MarkupOpening {
     pub parent: Option<usize>,
     pub span: Span,
     pub element_span: Span,
+    pub opening_end: Option<usize>,
     pub closing: Option<Span>,
     pub self_closing: bool,
     pub attributes: Vec<MarkupAttribute>,
@@ -864,6 +866,9 @@ impl Parser<'_> {
         };
         let mut args = vec![];
         if !self.eat(")") {
+            if let Some(sink) = &mut self.formatting {
+                sink.start_arguments();
+            }
             loop {
                 let argument_span = self.span();
                 if let (Some(frame), Some(calls)) = (frame, &mut self.pending_calls) {
@@ -901,6 +906,12 @@ impl Parser<'_> {
                 if self.is(")") {
                     break;
                 }
+                if let Some(sink) = &mut self.formatting {
+                    sink.next_argument();
+                }
+            }
+            if let Some(sink) = &mut self.formatting {
+                sink.end_arguments();
             }
             self.expect(")")?;
         }
@@ -1668,6 +1679,9 @@ impl Parser<'_> {
         self.expect("(")?;
         let mut parameters = vec![];
         if !self.eat(")") {
+            if let Some(sink) = &mut self.formatting {
+                sink.start_arguments();
+            }
             loop {
                 let kind = if self.eat(Keyword::Sig.text()) {
                     BindingKind::Sig
@@ -1698,6 +1712,12 @@ impl Parser<'_> {
                 if self.is(")") {
                     break;
                 }
+                if let Some(sink) = &mut self.formatting {
+                    sink.next_argument();
+                }
+            }
+            if let Some(sink) = &mut self.formatting {
+                sink.end_arguments();
             }
             self.expect(")")?;
         }
@@ -1770,12 +1790,14 @@ impl Parser<'_> {
             ExprKind::Number(value)
         } else if self.is("<") {
             let start = self.offset;
+            let opening = self.markup.as_ref().map_or(0, Vec::len);
             if let Some(sink) = &mut self.formatting {
                 sink.pause();
             }
             let expression = self.markup_expression()?;
             if let Some(sink) = &mut self.formatting {
-                sink.literal(&self.text[start..expression.span.end]);
+                let openings = &self.markup.as_ref().expect("formatter markup")[opening..];
+                sink.markup(&self.text[start..expression.span.end], start, openings);
             }
             self.trivia();
             return Ok(expression);

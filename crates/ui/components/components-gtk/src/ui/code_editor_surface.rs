@@ -178,6 +178,9 @@ pub fn code_editor_surface(
                 gdk::Key::Escape => Command::Dismiss,
                 gdk::Key::space if control => Command::Complete,
                 gdk::Key::a if control => Command::SelectAll,
+                gdk::Key::z if flags.contains(gdk::ModifierType::ALT_MASK) && !control => {
+                    Command::ToggleWordWrap
+                }
                 gdk::Key::z | gdk::Key::Z if control => {
                     if extend {
                         Command::Redo
@@ -255,16 +258,16 @@ pub fn code_editor_surface(
         }
     ));
     area.add_controller(drag);
-    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
     scroll.connect_scroll(glib::clone!(
         #[weak]
         area,
         #[upgrade_or]
         glib::Propagation::Proceed,
-        move |_, _, dy| {
+        move |_, dx, dy| {
             let mut scrolled = false;
             update(&area, &mut |editor| {
-                scrolled = editor.scroll(dy as f32 * 24.0)
+                scrolled = editor.scroll(dx as f32 * 24.0, dy as f32 * 24.0)
             });
             scrolled.into()
         }
