@@ -31,7 +31,7 @@ jobs:
               cat > "$RUNNER_TEMP/ebi-edit-modes-check.mk" <<'MAKE'
               verify-edit-modes:
               	$(CARGO) test -p ebi-lang --test literal_types --test code_ranges
-                            	$(CARGO) test -p ebi-render --test code_view vim_documentation_demo_renders_regex_edits_and_reopens_the_fold -- --exact
+              	$(CARGO) test -p ebi-render --test code_view vim_documentation_demo_renders_regex_edits_and_reopens_the_fold -- --exact
               	$(CARGO) test -p ebi-render --no-run --test code_patches --test reactive_labels
               MAKE
               nix develop .#gtk --accept-flake-config --command make -C crates/ebi -f Makefile -f "$RUNNER_TEMP/ebi-edit-modes-check.mk" verify-edit-modes
