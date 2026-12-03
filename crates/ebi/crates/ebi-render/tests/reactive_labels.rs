@@ -128,7 +128,7 @@ fn text_and_code_edits_share_typewriter_frames_and_keep_reveal() {
             format!(
                 r#"let title={constructor}
 title.write(duration=1s)
-title.edit("World",font=Font(["serif"]),duration=1s,animation="typewriter")
+title.edit("World",font=Font(["serif"]),duration=1s,animation="type")
 wait(500ms)
 title.edit(font=Font(["monospace"]))
 wait(500ms)

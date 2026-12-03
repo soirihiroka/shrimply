@@ -31,7 +31,7 @@ shapes.fade_out(duration = 0s)
 
 title.write(duration = 800ms)
 wait(550ms)
-title.edit("Hello Ebi!", animation = "typewriter", duration = 550ms)
+title.edit("Hello Ebi!", animation = "type", duration = 550ms)
 
 let fonts = [
     Font(["Lobster", "sans-serif"]),

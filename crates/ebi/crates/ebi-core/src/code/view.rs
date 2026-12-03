@@ -518,29 +518,25 @@ pub enum PatchAnimation {
     Collapse,
 }
 impl PatchAnimation {
-    const OPTIONS: [(&'static str, Self); 3] = [
-        ("morph", Self::Morph),
-        ("fade", Self::Fade),
-        ("typewriter", Self::Typewriter),
-    ];
+    const MORPH: (&'static str, Self) = ("morph", Self::Morph);
+    const EDIT_OPTIONS: [(&'static str, Self); 2] = [Self::MORPH, ("type", Self::Typewriter)];
 
     pub fn ty() -> crate::Type {
-        crate::Type::string_choices(Self::OPTIONS.map(|(name, _)| name))
+        crate::Type::string_choices(Self::EDIT_OPTIONS.map(|(name, _)| name))
     }
 
     pub fn parse(name: &str) -> Result<Self, String> {
-        Self::parse_choice(name, Self::OPTIONS, "text edit")
+        Self::parse_choice(name, Self::EDIT_OPTIONS, "text edit")
     }
 
     fn fold_options(unfolding: bool) -> [(&'static str, Self); 3] {
-        let [morph, fade, _] = Self::OPTIONS;
         [
             (
                 if unfolding { "expand" } else { "collapse" },
                 Self::Collapse,
             ),
-            morph,
-            fade,
+            Self::MORPH,
+            ("fade", Self::Fade),
         ]
     }
 
@@ -555,9 +551,9 @@ impl PatchAnimation {
         }
     }
 
-    fn parse_choice(
+    fn parse_choice<const N: usize>(
         name: &str,
-        options: [(&str, Self); 3],
+        options: [(&str, Self); N],
         operation: &str,
     ) -> Result<Self, String> {
         options

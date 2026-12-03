@@ -1,8 +1,8 @@
 # Code
 
 ```ebi-demo-open
-type PreviewEdit = "morph" | "typewriter"
-let effect: PreviewEdit = "typewriter"
+type PreviewEdit = "type" | "morph"
+let effect: PreviewEdit = "type"
 let pattern = r"0[0-9]"
 let replacement = "04"
 mut row = 1
@@ -99,11 +99,10 @@ language. Use `selection.edit(code=...)` to replace a source range, or pass a
 unified diff string to `code.patch(patch=...)`. Specify `file` when the diff
 contains changes for multiple files.
 
-* `morph` moves surviving text; only inserted/removed text fades.
-* `fade` crossfades the old/new source.
-* `typewriter` keeps the shared prefix of a changed run, backspaces to the first difference, then types the replacement.
+* `type` keeps the shared prefix of a changed run, backspaces to the first difference, then types the replacement.
+* `morph` moves surviving text and fades the characters that enter or leave.
 
-`EditAnimation` is `"morph" | "fade" | "typewriter"`. Timed methods take an `Easing` such as `"linear"` or `"smooth"`.
+`EditAnimation` is `"type" | "morph"`. Timed methods take an `Easing` such as `"linear"` or `"smooth"`.
 
 ## Select a range
 

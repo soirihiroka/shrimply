@@ -40,15 +40,19 @@ wait(1s)
 
 #[test]
 fn edit_and_easing_accept_literal_aliases_and_reject_generic_text() {
+    assert_eq!(
+        ebi_core::code::view::PatchAnimation::ty().string_literals(),
+        Some(vec!["morph", "type"])
+    );
     run(r#"
-type AnimationType = "morph" | "typewriter"
-let effect: AnimationType = "typewriter"
+type AnimationType = "type" | "morph"
+let effect: AnimationType = "type"
 let easing: Easing = "linear"
 let view = Code(code="prefix_1", lang="plain")
 Animation(children=[view])
 view.edit("prefix_2", duration=1s, ease=easing, animation=effect)
 "#);
-    for (name, value) in [("animation", "typewriter"), ("ease", "linear")] {
+    for (name, value) in [("animation", "type"), ("ease", "linear")] {
         let source = format!(
             "let choice: String = {value:?}\nlet view = Code(code=\"abc\",lang=\"plain\")\nview.edit(\"abd\",{name}=choice)"
         );

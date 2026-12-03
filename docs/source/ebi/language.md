@@ -130,7 +130,7 @@ let selected = select_variant("before")
 
 The standard library provides `Easing` and `EditAnimation` for timing and
 text edits. You can also define a narrower alias such as
-`type AnimationType = "morph" | "typewriter"`.
+`type AnimationType = "type" | "morph"`.
 
 ## Match statements
 

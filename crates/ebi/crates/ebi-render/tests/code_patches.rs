@@ -41,31 +41,37 @@ fn texts(elements: &[ebi_core::Element]) -> Vec<String> {
 }
 
 #[test]
-fn actual_patch_methods_render_distinct_fade_and_morph_but_identical_final_code() {
-    let patch = "--- a/before.txt\n+++ b/before.txt\n@@ -1 +1,2 @@\n+\n alpha\n";
+fn actual_patch_modes_render_distinct_type_and_morph_but_identical_final_code() {
+    let patch = "--- a/before.txt\n+++ b/before.txt\n@@ -1 +1 @@\n-alpha\n+bravo\n";
     let (mut morph, morph_scene, options) = prepare("morph", "alpha\n", patch);
-    let (mut fade, fade_scene, _) = prepare("fade", "alpha\n", patch);
+    let (mut typing, typing_scene, _) = prepare("type", "alpha\n", patch);
     let middle = Fraction::new(3u64, 2u64);
     let morph_middle = morph.render(&morph_scene, middle, &options).unwrap();
-    let fade_middle = fade.render(&fade_scene, middle, &options).unwrap();
+    let typed_middle = typing.render(&typing_scene, middle, &options).unwrap();
     assert!(
-        morph_middle.rgba != fade_middle.rgba,
-        "fade and morph must render different intermediate frames"
+        morph_middle.rgba != typed_middle.rgba,
+        "type and morph must render different intermediate frames"
     );
     assert!(
         morph.render(&morph_scene, 2.into(), &options).unwrap().rgba
-            == fade.render(&fade_scene, 2.into(), &options).unwrap().rgba,
+            == typing
+                .render(&typing_scene, 2.into(), &options)
+                .unwrap()
+                .rgba,
         "presets must converge to identical target pixels"
     );
-    let computed = fade.states_computed;
-    assert!(fade.render(&fade_scene, middle, &options).unwrap().rgba == fade_middle.rgba);
-    assert_eq!(fade.states_computed, computed);
+    let computed = typing.states_computed;
+    assert_eq!(
+        typing.render(&typing_scene, middle, &options).unwrap().rgba,
+        typed_middle.rgba
+    );
+    assert_eq!(typing.states_computed, computed);
 }
 
 #[test]
 fn actual_typewriter_patch_exposes_complete_clusters_and_exact_final_pixels() {
     let patch = "--- a/before.txt\n+++ b/before.txt\n@@ -1 +1 @@\n-x\n+e\u{301}xyz\n";
-    let (mut renderer, scene, options) = prepare("typewriter", "x\n", patch);
+    let (mut renderer, scene, options) = prepare("type", "x\n", patch);
     // One deletion followed by four cursor clusters; two steps expose one new cluster.
     let time = Fraction::new(7u64, 5u64);
     let state = renderer.frame_state(&scene, time, &options).unwrap();
