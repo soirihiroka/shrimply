@@ -82,7 +82,13 @@ mod tests {
         let mut editor = EditorBuffer::script(source.into());
         let at = source.find("x=0").unwrap();
         editor.move_utf16(at, false);
-        assert!(editor.command(crate::Command::Fold, false, false, None));
+        let mut input = crate::KeyInput {
+            key: "BracketLeft".into(),
+            modifiers: crate::Modifiers::default(),
+        };
+        assert!(!editor.shortcut(&input));
+        input.modifiers.control = true;
+        assert!(editor.shortcut(&input));
         let display = editor.display();
         let hint = display.text.find("List<{…},2>").unwrap();
         let offset = display.text[..hint].encode_utf16().count();
@@ -100,7 +106,8 @@ mod tests {
         assert!(editor.display().text.contains("rows"));
         assert!(!editor.display().text.contains("x=0"));
         editor.move_utf16(source.find("let rows").unwrap(), false);
-        assert!(editor.command(crate::Command::Unfold, false, false, None));
+        input.key = "]".into();
+        assert!(editor.shortcut(&input));
         assert!(editor.display().text.contains("x=0"));
         assert_eq!(editor.source(), source);
         assert!(!editor.changed());

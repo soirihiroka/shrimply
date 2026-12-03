@@ -13,9 +13,18 @@ use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSObjectProtocol,
     NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString,
 };
-use shrimply_code_editor_ffi::{Command, Editor, Modifiers, Pointer};
+use shrimply_code_editor_ffi::{Command, Editor, KeyInput, Modifiers, Pointer};
 use shrimply_surface_metal_skia::Renderer;
 use std::{cell::RefCell, ops::Range};
+
+fn modifiers(flags: NSEventModifierFlags) -> Modifiers {
+    Modifiers {
+        control: flags.intersects(NSEventModifierFlags::Control | NSEventModifierFlags::Command),
+        shift: flags.contains(NSEventModifierFlags::Shift),
+        alt: flags.contains(NSEventModifierFlags::Option),
+        meta: flags.contains(NSEventModifierFlags::Command),
+    }
+}
 
 pub struct Ivars {
     editor: RefCell<Editor>,
@@ -165,27 +174,17 @@ define_class!(
         #[unsafe(method(performKeyEquivalent:))]
         fn key_equivalent(&self, event: &NSEvent) -> bool {
             self.handle_format_shortcut(event)
+                || self.handle_editor_shortcut(event)
                 || unsafe { msg_send![super(self), performKeyEquivalent: event] }
         }
 
         #[unsafe(method(keyDown:))]
         fn key(&self, event: &NSEvent) {
-            if self.handle_format_shortcut(event) {
+            if self.handle_format_shortcut(event) || self.handle_editor_shortcut(event) {
                 return;
             }
             let modifiers = event.modifierFlags();
             let character = event.charactersIgnoringModifiers().map(|text| text.to_string());
-            if modifiers.intersects(NSEventModifierFlags::Control | NSEventModifierFlags::Command) {
-                let fold = match character.as_deref() {
-                    Some("[" | "{") => Some(Command::Fold),
-                    Some("]" | "}") => Some(Command::Unfold),
-                    _ => None,
-                };
-                if let Some(command) = fold {
-                    self.update(|editor| { editor.command(command, false, false); });
-                    return;
-                }
-            }
             if modifiers.contains(NSEventModifierFlags::Command) {
                 let command = match character.as_deref() {
                     Some("a") => Some(Command::SelectAll),
@@ -365,6 +364,24 @@ fn input_text(text: &AnyObject) -> Option<String> {
 }
 
 impl CodeEditorView {
+    fn handle_editor_shortcut(&self, event: &NSEvent) -> bool {
+        if !self.ivars().editor.borrow().focused() {
+            return false;
+        }
+        let Some(key) = event.charactersIgnoringModifiers() else {
+            return false;
+        };
+        let input = KeyInput {
+            key: key.to_string(),
+            modifiers: modifiers(event.modifierFlags()),
+        };
+        let handled = self.ivars().editor.borrow_mut().shortcut(&input);
+        if handled {
+            self.finish_update();
+        }
+        handled
+    }
+
     fn handle_format_shortcut(&self, event: &NSEvent) -> bool {
         let modifiers = event.modifierFlags().intersection(
             NSEventModifierFlags::Command
@@ -442,25 +459,22 @@ impl CodeEditorView {
 
     fn pointer(&self, event: &NSEvent) -> Pointer {
         let point = self.convertPoint_fromView(event.locationInWindow(), None);
-        let flags = event.modifierFlags();
         Pointer {
             x: point.x as f32,
             y: point.y as f32,
             time: event.timestamp() * 1000.0,
-            modifiers: Modifiers {
-                control: flags
-                    .intersects(NSEventModifierFlags::Control | NSEventModifierFlags::Command),
-                shift: flags.contains(NSEventModifierFlags::Shift),
-                alt: flags.contains(NSEventModifierFlags::Option),
-                meta: flags.contains(NSEventModifierFlags::Command),
-            },
+            modifiers: modifiers(event.modifierFlags()),
             ..Pointer::default()
         }
     }
 
     fn update(&self, action: impl FnOnce(&mut Editor)) {
+        action(&mut self.ivars().editor.borrow_mut());
+        self.finish_update();
+    }
+
+    fn finish_update(&self) {
         let mut editor = self.ivars().editor.borrow_mut();
-        action(&mut editor);
         let source = editor.changed().then(|| editor.source().to_owned());
         drop(editor);
         if let Some(source) = source {

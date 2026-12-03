@@ -6,7 +6,7 @@ use jni::{
     sys::{jboolean, jfloat, jint, jlong},
 };
 use serde_json::json;
-use shrimply_code_editor_ffi::{ColorType, Command, Editor, Pointer};
+use shrimply_code_editor_ffi::{ColorType, Command, Editor, KeyInput, Pointer};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -175,6 +175,13 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
                 "compose_region" => editor.begin_composition(range()),
                 "finish_compose" => editor.commit_composition(),
                 "selection" => editor.select_utf16(range().start, range().end),
+                "shortcut" => {
+                    if !serde_json::from_value::<KeyInput>(input["key"].clone())
+                        .is_ok_and(|key| editor.shortcut(&key))
+                    {
+                        return json!({"handled": false});
+                    }
+                }
                 "hover_leave" => return json!({"redraw": editor.pointer_leave()}),
                 "pointer_down" | "pointer_move" | "pointer_up" | "pointer_cancel"
                 | "pointer_long_press" | "hover" | "scroll" => {

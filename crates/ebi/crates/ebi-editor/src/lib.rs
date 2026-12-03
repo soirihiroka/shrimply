@@ -20,6 +20,13 @@ mod pointer;
 pub use context::{CaretHighlights, ScopeGuide};
 pub use pointer::{Modifiers, Pointer, PointerMove};
 
+#[derive(serde::Deserialize)]
+pub struct KeyInput {
+    pub key: String,
+    #[serde(flatten)]
+    pub modifiers: Modifiers,
+}
+
 const MAX_UNDO: usize = 64;
 const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(500);
 const POINTER_SLOP: f32 = 5.0;
@@ -69,10 +76,19 @@ impl Command {
             "dismiss" => Self::Dismiss,
             "comment" => Self::ToggleComment,
             "toggle-wrap" => Self::ToggleWordWrap,
-            "fold" => Self::Fold,
-            "unfold" => Self::Unfold,
             _ => return None,
         })
+    }
+
+    pub fn from_key(input: &KeyInput) -> Option<Self> {
+        if !input.modifiers.control {
+            return None;
+        }
+        match input.key.as_str() {
+            "[" | "{" | "BracketLeft" => Some(Self::Fold),
+            "]" | "}" | "BracketRight" => Some(Self::Unfold),
+            _ => None,
+        }
     }
 }
 
@@ -687,6 +703,14 @@ impl EditorBuffer {
             Tab => self.insert(&FormatOptions::EDITOR.indentation(1)),
             ToggleComment => self.toggle_comment(),
         }
+        true
+    }
+
+    pub fn shortcut(&mut self, input: &KeyInput) -> bool {
+        let Some(command) = Command::from_key(input) else {
+            return false;
+        };
+        self.command(command, false, false, None);
         true
     }
 

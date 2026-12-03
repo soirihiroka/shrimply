@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-pub use ebi_editor::{Command, Modifiers, Pointer};
+pub use ebi_editor::{Command, KeyInput, Modifiers, Pointer};
 pub use skia_safe::ColorType;
 
 mod paint;
@@ -145,6 +145,14 @@ impl Editor {
             if matches!(command, Command::ToggleWordWrap) {
                 self.layout = None;
             }
+            self.reveal_caret();
+        }
+        handled
+    }
+
+    pub fn shortcut(&mut self, input: &KeyInput) -> bool {
+        let handled = self.buffer.shortcut(input);
+        if handled {
             self.reveal_caret();
         }
         handled

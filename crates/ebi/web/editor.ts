@@ -4,6 +4,12 @@ const isMac = navigator.platform.startsWith("Mac");
 const minDiagnosticWidth = 2;
 const editorFont = "14px ui-monospace, monospace";
 const controlPressed = ({ ctrlKey, metaKey }: KeyboardEvent | PointerEvent) => ctrlKey || (isMac && metaKey);
+const modifiers = (event: KeyboardEvent | PointerEvent) => ({
+  control: controlPressed(event),
+  shift: event.shiftKey,
+  alt: event.altKey,
+  meta: event.metaKey,
+});
 type Run = [kind: string, text: string];
 type VisualRow = { start: number; end: number; hardBreak: boolean; runs: Run[] };
 type Hit = { row: number; offset: number; visual?: number };
@@ -43,6 +49,7 @@ export type EditorModel = {
   focus(focused: boolean): void;
   selection(): Uint32Array;
   clipboard(event: ClipboardEvent): void;
+  shortcut(json: string): boolean;
   hover(offset: number): [Run[], string, [string, Severity] | null, string] | null;
   definition_link(offset: number): Uint32Array | undefined;
   set_preview_error(json: string): void;
@@ -532,6 +539,11 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     const format = control && !event.altKey && !event.shiftKey && key.toLowerCase() === "s";
     if (format) event.preventDefault();
     if (event.isComposing || composing) return;
+    if (model.shortcut(JSON.stringify({ key: event.code || event.key, ...modifiers(event) }))) {
+      event.preventDefault();
+      draw(true);
+      return;
+    }
     const actions: Record<string, string> = {
       ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down",
       Home: "home", End: "end", Backspace: "backspace", Delete: "delete",
@@ -543,10 +555,6 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     }
     if (format) action = "format";
     if (event.altKey && !control && event.code === "KeyZ") action = "toggle-wrap";
-    if (control && !event.altKey && (event.code === "BracketLeft" || event.code === "BracketRight")) {
-      event.preventDefault();
-      action = event.code === "BracketLeft" ? "fold" : "unfold";
-    }
     if (key === "Tab" && event.shiftKey) return;
     let vertical: number | undefined;
     if (action === "up" || action === "down") {
@@ -618,10 +626,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       y: event.clientY,
       touch: event.pointerType === "touch",
       time: event.timeStamp,
-      shift: event.shiftKey,
-      control: controlPressed(event),
-      alt: event.altKey,
-      meta: event.metaKey,
+      ...modifiers(event),
       offset: hit?.offset,
       glyph_offset: glyphOffset,
     });

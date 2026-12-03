@@ -1,6 +1,6 @@
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use shrimply_code_editor_ffi::{Command, Editor, Modifiers, Pointer};
+use shrimply_code_editor_ffi::{Command, Editor, KeyInput, Modifiers, Pointer};
 use shrimply_components_skia::canvas::UVec2;
 use shrimply_surface_gl_skia::TimelineRenderer;
 use std::{
@@ -8,8 +8,16 @@ use std::{
     rc::Rc,
 };
 
+fn modifiers(state: gdk::ModifierType) -> Modifiers {
+    Modifiers {
+        control: state.contains(gdk::ModifierType::CONTROL_MASK),
+        shift: state.contains(gdk::ModifierType::SHIFT_MASK),
+        alt: state.contains(gdk::ModifierType::ALT_MASK),
+        meta: state.intersects(gdk::ModifierType::META_MASK | gdk::ModifierType::SUPER_MASK),
+    }
+}
+
 fn pointer(controller: &impl IsA<gtk::EventController>, x: f64, y: f64) -> Pointer {
-    let state = controller.current_event_state();
     Pointer {
         x: x as f32,
         y: y as f32,
@@ -17,12 +25,7 @@ fn pointer(controller: &impl IsA<gtk::EventController>, x: f64, y: f64) -> Point
         touch: controller
             .current_event_device()
             .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen),
-        modifiers: Modifiers {
-            control: state.contains(gdk::ModifierType::CONTROL_MASK),
-            shift: state.contains(gdk::ModifierType::SHIFT_MASK),
-            alt: state.contains(gdk::ModifierType::ALT_MASK),
-            meta: state.intersects(gdk::ModifierType::META_MASK | gdk::ModifierType::SUPER_MASK),
-        },
+        modifiers: modifiers(controller.current_event_state()),
         ..Pointer::default()
     }
 }
@@ -101,9 +104,10 @@ pub fn code_editor_surface(
     let input = gtk::IMMulticontext::new();
     input.set_client_widget(Some(&area));
     let caret_input = input.downgrade();
+    let update_model = model.clone();
     let update = Rc::new(
         move |area: &gtk::GLArea, action: &mut dyn FnMut(&mut Editor)| {
-            let mut model = model.borrow_mut();
+            let mut model = update_model.borrow_mut();
             let dark = adw::StyleManager::for_display(&area.display()).is_dark();
             model.viewport(area.width() as f32, area.height() as f32, dark);
             action(&mut model);
@@ -239,9 +243,20 @@ pub fn code_editor_surface(
                     }
                 }
                 gdk::Key::slash if control => Command::ToggleComment,
-                gdk::Key::bracketleft | gdk::Key::braceleft if control => Command::Fold,
-                gdk::Key::bracketright | gdk::Key::braceright if control => Command::Unfold,
-                _ => return glib::Propagation::Proceed,
+                _ => {
+                    let Some(character) = key.to_unicode() else {
+                        return glib::Propagation::Proceed;
+                    };
+                    let input = KeyInput {
+                        key: character.to_string(),
+                        modifiers: modifiers(flags),
+                    };
+                    let mut handled = false;
+                    update(&area, &mut |editor| {
+                        handled = editor.shortcut(&input);
+                    });
+                    return handled.into();
+                }
             };
             let mut handled = false;
             update(&area, &mut |editor| {

@@ -1,4 +1,4 @@
-use ebi_editor::{Command, EditorBuffer, Pointer, PointerMove};
+use ebi_editor::{Command, EditorBuffer, KeyInput, Pointer, PointerMove};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -240,6 +240,11 @@ impl CodeEditor {
     ) -> bool {
         Command::from_action(action)
             .is_some_and(|command| self.0.command(command, extend, by_word, vertical))
+    }
+
+    pub fn shortcut(&mut self, json: &str) -> Result<bool, JsError> {
+        let input: KeyInput = serde_json::from_str(json).map_err(json_error)?;
+        Ok(self.0.shortcut(&input))
     }
 
     pub fn completions(&self) -> js_sys::Array {

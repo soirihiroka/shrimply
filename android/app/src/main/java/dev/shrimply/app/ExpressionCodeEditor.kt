@@ -123,12 +123,14 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         }
     }
 
-    private fun event(op: String, first: Int = 0, second: Int = 0, flags: Int = 0, value: String = "", pointer: JSONObject? = null): Boolean {
+    private fun event(op: String, first: Int = 0, second: Int = 0, flags: Int = 0, value: String = "", pointer: JSONObject? = null, key: JSONObject? = null): Boolean {
         if (id == 0L) return false
         val input = JSONObject().put("op", op).put("first", first).put("second", second)
             .put("flags", flags).put("text", value)
         if (pointer != null) input.put("pointer", pointer)
+        if (key != null) input.put("key", key)
         val result = JSONObject(NativeCodeEditor.event(id, input.toString()))
+        if (key != null && !result.optBoolean("handled")) return false
         text = result.getString("text")
         start = result.getInt("start")
         end = result.getInt("end")
@@ -252,6 +254,13 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
 
     override fun onKeyDown(keyCode: Int, key: KeyEvent): Boolean {
         if (!isEnabled) return false
+        val unmodified = key.getUnicodeChar(0)
+        if (unmodified > 0 && Character.isValidCodePoint(unmodified)) {
+            val input = JSONObject().put("key", String(Character.toChars(unmodified)))
+                .put("control", key.isCtrlPressed).put("shift", key.isShiftPressed)
+                .put("alt", key.isAltPressed).put("meta", key.isMetaPressed)
+            if (event("shortcut", key = input)) return true
+        }
         if (key.isCtrlPressed) {
             when (keyCode) {
                 KeyEvent.KEYCODE_C -> return copy(false)
@@ -275,8 +284,6 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
             KeyEvent.KEYCODE_SLASH -> "comment".takeIf { key.isCtrlPressed }
             KeyEvent.KEYCODE_A -> "all".takeIf { key.isCtrlPressed }
             KeyEvent.KEYCODE_S -> "format".takeIf { key.isCtrlPressed && !key.isShiftPressed && !key.isAltPressed }
-            KeyEvent.KEYCODE_LEFT_BRACKET -> "fold".takeIf { key.isCtrlPressed }
-            KeyEvent.KEYCODE_RIGHT_BRACKET -> "unfold".takeIf { key.isCtrlPressed }
             KeyEvent.KEYCODE_Z -> when {
                 key.isCtrlPressed -> if (key.isShiftPressed) "redo" else "undo"
                 key.isAltPressed -> "toggle-wrap"
