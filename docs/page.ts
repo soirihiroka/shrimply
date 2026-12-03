@@ -17,7 +17,9 @@ type Page = {
 };
 
 const brand = "Shrimply Documentation";
-const editBase = "https://github.com/soirihiroka/shrimply/edit/main/docs/source/";
+const repository = "https://github.com/soirihiroka/shrimply";
+const editBase = repository + "/edit/main/docs/source/";
+const hostedDocsUrl = (path: string) => "/docs/" + path;
 const attr = (text: string) => escape(text, true);
 const template = (strings: TemplateStringsArray, ...nodes: unknown[]) => ssr([...strings], ...nodes);
 
@@ -33,6 +35,73 @@ const [chevron, magnifier, pencil] = await Promise.all([
   icon("../assets/icons/pencil-symbolic.svg"),
 ]);
 
+function SiteHeader({ docsUrl }: { docsUrl?: typeof hostedDocsUrl }) {
+  const logo = (docsUrl ?? hostedDocsUrl)("_static/shrimply.svg");
+  const docs = docsUrl?.("index.html") ?? hostedDocsUrl("");
+  return template`<header class="site-header">
+    ${docsUrl ? template`<button id="nav-toggle" type="button" aria-controls="sidebar" aria-expanded="false" hidden>Menu</button>` : ""}
+    <a class="site-brand" href="/"${docsUrl ? "" : ' aria-current="page"'}>
+      <img src="${attr(logo)}" width="28" height="28" alt="">Shrimply
+    </a>
+    <nav aria-label="Main navigation">
+      <a href="${attr(docs)}"${docsUrl ? ' aria-current="true"' : ""}>Docs</a>
+      <a href="${repository}">GitHub</a>
+    </nav>
+  </header>`;
+}
+
+type DocumentProps = {
+  title: string;
+  docsUrl?: typeof hostedDocsUrl;
+  head: ReturnType<typeof template>;
+  children: ReturnType<typeof template>;
+};
+
+function SiteDocument({ title, docsUrl = hostedDocsUrl, head, children }: DocumentProps) {
+  return template`<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escape(title)}</title>
+  <link rel="icon" href="${attr(docsUrl("_static/shrimply-symbolic.svg"))}" type="image/svg+xml">
+  <link rel="stylesheet" href="${attr(docsUrl("_static/docs.css"))}">
+  ${head}
+</head>
+<body>${children}</body>
+</html>`;
+}
+
+type Installation = { flatpak: string; homebrew: string; obtainium: string };
+
+function Landing({ flatpak, homebrew, obtainium }: Installation) {
+  const platforms = [
+    { id: "linux", name: "Linux", steps: template`<pre><code>${escape(flatpak)}</code></pre>` },
+    { id: "macos", name: "macOS", steps: template`<pre><code>${escape(homebrew)}</code></pre>` },
+    { id: "windows", name: "Windows", steps: template`<p>Get the Windows ZIP from <a href="${repository}/releases">GitHub Releases</a>, extract it, and run <code>shrimply.exe</code>.</p>` },
+    { id: "android", name: "Android", steps: template`<p>Install <a href="https://obtainium.imranr.dev">Obtainium</a>, then <a href="${attr(obtainium)}">add Shrimply</a>.</p>` },
+  ];
+  return createComponent(SiteDocument, {
+    title: "Shrimply",
+    head: template`<meta name="description" content="A cross-platform video editor.">
+      <script defer src="${hostedDocsUrl("_static/install.js")}"></script>`,
+    children: template`${createComponent(SiteHeader, {})}
+  <main class="landing">
+    <img class="home-logo" src="${hostedDocsUrl("_static/shrimply.svg")}" alt="" width="96" height="96">
+    <h1>Shrimply</h1>
+    <p>A cross-platform video editor in pre-alpha.</p>
+    <h2 id="install-title">Install Shrimply</h2>
+    <section class="installation" aria-labelledby="install-title">
+      ${platforms.map(({ id, name, steps }) => template`<details name="install" id="install-${id}">
+        <summary>${name}</summary>
+        ${steps}
+        <a href="${hostedDocsUrl(id + ".html")}">${name} guide</a>
+      </details>`)}
+      <details name="install" id="install-ios"><summary>iOS</summary><p>Coming soon.</p></details>
+    </section>
+  </main>`,
+  });
+}
+
 function Layout({ id, title, html, demos, headings, pages, searchIndex, previous, next }: Page) {
   const home = id === "index";
   const search = id === "search";
@@ -40,7 +109,6 @@ function Layout({ id, title, html, demos, headings, pages, searchIndex, previous
   const pageUrl = (page: string) => attr(url(page + ".html"));
   const pageTitle = (page: string) => escape(page === "index" ? "Home" : pages.get(page)!.title);
   const link = (page: string) => template`<a href="${pageUrl(page)}"${id === page ? ' aria-current="page"' : ""}>${pageTitle(page)}</a>`;
-  const favicon = attr(url("_static/shrimply-symbolic.svg"));
   const pager = (rel: string, page: string, label: string) => template`
     <a rel="${rel}" href="${pageUrl(page)}">
       ${chevron}<span><small>${label}</small>${pageTitle(page)}</span>
@@ -61,34 +129,24 @@ function Layout({ id, title, html, demos, headings, pages, searchIndex, previous
     <p class="nav-caption">${escape(section.title)}</p>
     <ul>${section.pages.map(navItem)}</ul>`);
 
-  return template`<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escape(home ? brand : title + " · " + brand)}</title>
-  <meta property="og:title" content="${attr(title)}">
+  return createComponent(SiteDocument, {
+    title: home ? brand : title + " · " + brand,
+    docsUrl: url,
+    head: template`<meta property="og:title" content="${attr(title)}">
   <meta property="og:site_name" content="${brand}">
-  <meta property="og:image" content="https://shrimply.pages.dev/_static/shrimply.svg">
-  <link rel="icon" href="${favicon}" type="image/svg+xml">
-  <link rel="stylesheet" href="${attr(url("_static/docs.css"))}">
+  <meta property="og:image" content="https://shrimply.pages.dev/docs/_static/shrimply.svg">
   <link rel="stylesheet" href="${attr(url("_ebi/playground.css"))}">
   ${demos ? template`<noscript><style>
     .ebi-example { display: none; }
     pre:has(> code[data-ebi-demo]) { display: block !important; }
   </style></noscript>` : ""}
   <script defer src="${attr(url("_static/browser.js"))}"
-    onerror="document.documentElement.classList.add('ebi-load-failed')"></script>
-</head>
-<body>
-  <a class="skip-link" href="#main">Skip to content</a>
+    onerror="document.documentElement.classList.add('ebi-load-failed')"></script>`,
+    children: template`<a class="skip-link" href="#main">Skip to content</a>
   <div class="site">
-    <header class="mobile-header">
-      <button id="nav-toggle" type="button" aria-controls="sidebar" aria-expanded="false" hidden>Menu</button>
-      <a href="${pageUrl("index")}">${brand}</a>
-    </header>
+    ${createComponent(SiteHeader, { docsUrl: url })}
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-content">
-        <a class="brand" href="${pageUrl("index")}">${brand}</a>
         <form class="sidebar-search" action="${pageUrl("search")}" role="search">
           ${magnifier}
           <input type="search" name="q" aria-label="Search documentation" placeholder="Search" required>
@@ -124,11 +182,17 @@ function Layout({ id, title, html, demos, headings, pages, searchIndex, previous
       </nav>` : ""}
     </main>
     </div>
-  </div>
-</body>
-</html>`;
+  </div>`,
+  });
 }
 
+const render = (component: () => ReturnType<typeof template>) =>
+  "<!doctype html>\n" + renderToString(component, { noScripts: true });
+
 export function renderPage(page: Page) {
-  return "<!doctype html>\n" + renderToString(() => createComponent(Layout, page), { noScripts: true });
+  return render(() => createComponent(Layout, page));
+}
+
+export function renderLanding(installation: Installation) {
+  return render(() => createComponent(Landing, installation));
 }

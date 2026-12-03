@@ -97,7 +97,7 @@ function activate(search: string) {
 const initial = { id: currentId, content: content.cloneNode(true) as HTMLElement, title: document.title };
 const base = new URL(initial.id + ".html", root);
 for (const link of document.querySelectorAll<HTMLLinkElement>("head link[href]")) link.href = link.href;
-for (const shell of document.querySelectorAll(".mobile-header, .sidebar")) {
+for (const shell of document.querySelectorAll(".site-header, .sidebar")) {
   prepareLinks(shell, base);
 }
 prepareLinks(content, base);

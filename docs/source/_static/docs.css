@@ -62,18 +62,28 @@ button {
 }
 #page-content { display: contents; }
 
-.mobile-header {
+.site-header {
   grid-area: header;
   display: flex;
   align-items: center;
-  gap: 1rem;
-  padding: .55rem var(--gutter);
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding: .4rem clamp(.65rem, 2vw, 2rem);
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+  font-size: .9rem;
   font-weight: 750;
 }
-.mobile-header a { color: var(--text); text-decoration: none; }
-.mobile-header:has(#nav-toggle[aria-expanded="false"]:not([hidden])) + .sidebar { display: none; }
+.site-header a { color: var(--text); text-decoration: none; }
+.site-brand, .site-header nav { display: flex; align-items: center; gap: .4rem; }
+.site-header nav { margin-inline-start: auto; }
+.site-header nav a { padding: .45rem .65rem; border-radius: 8px; }
+.site-header nav a:hover, .site-header nav [aria-current] {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+@media (width < 63rem) {
+  .site-header:has(#nav-toggle[aria-expanded="false"]:not([hidden])) + .sidebar { display: none; }
+}
 
 .sidebar {
   grid-area: sidebar;
@@ -82,16 +92,6 @@ button {
   font-size: .85rem;
 }
 .sidebar-content { padding: 1rem; }
-.brand {
-  display: none;
-  margin: 0 0 1.2rem;
-  color: var(--text);
-  text-align: center;
-  text-decoration: none;
-  font-size: 1rem;
-  font-weight: 800;
-  line-height: 1.2;
-}
 .site-nav ul, .toc ul { margin: 0; padding: 0; list-style: none; }
 .site-nav li { margin: .08rem 0; }
 .site-nav ul ul { margin-inline-start: .75rem; padding-inline-start: .45rem; border-inline-start: 1px solid var(--border); }
@@ -221,6 +221,31 @@ main > ul > li::marker { color: var(--muted); font-weight: 800; }
 .home h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .home-logo { display: block; margin: .45rem auto 1.35rem; }
 .home iframe { display: block; max-width: 100%; border: 0; }
+
+.landing {
+  --gutter: 1rem;
+  --content-width: 38rem;
+  margin-inline: auto;
+  padding-block: clamp(2.5rem, 12vh, 7rem) 2rem;
+  text-align: center;
+  font-family: "Adwaita Sans", Cantarell, system-ui, sans-serif;
+}
+.landing h1 { margin: 0; padding: 0; font-size: clamp(2rem, 7vw, 3rem); }
+.landing p { margin: .5rem 0 1.5rem; color: var(--muted); }
+.landing h2 { margin: 1.75rem 0 .6rem; font-size: 1rem; }
+.installation {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  text-align: start;
+}
+.installation details + details { border-block-start: 1px solid var(--border); }
+.installation details { padding: 0 .9rem; }
+.installation summary { padding-block: .55rem; font-weight: 700; cursor: pointer; }
+.installation p, .installation pre { margin: 0 0 .65rem; }
+.installation pre { background: var(--page); white-space: pre-wrap; overflow-wrap: anywhere; }
+.installation details > a { display: inline-block; margin-block-end: .65rem; font-size: .85rem; }
+
 .action-icon { width: 1em; height: 1em; vertical-align: -.12em; }
 @media (prefers-color-scheme: dark) {
   .action-icon { filter: invert(1); }
@@ -293,11 +318,10 @@ td img:not(.action-icon) { max-width: none; }
 @media (min-width: 63rem) {
   .site {
     grid-template-columns: max(var(--sidebar-width), calc(50% - 18.5rem)) minmax(0, 1fr);
-    grid-template-areas: "sidebar toolbar" "sidebar toc" "sidebar main";
-    grid-template-rows: auto auto 1fr;
+    grid-template-areas: "header header" "sidebar toolbar" "sidebar toc" "sidebar main";
+    grid-template-rows: auto auto auto 1fr;
   }
-  .mobile-header { display: none; }
-  .mobile-header:has(#nav-toggle[aria-expanded="false"]:not([hidden])) + .sidebar { display: block; }
+  #nav-toggle { display: none; }
   .sidebar {
     position: sticky;
     top: 0;
@@ -306,15 +330,14 @@ td img:not(.action-icon) { max-width: none; }
     border-inline-end: 1px solid var(--border);
   }
   .sidebar-content { width: var(--sidebar-width); max-width: 100%; margin-inline-start: auto; }
-  .brand { display: block; }
 }
 
 @media (min-width: 82rem) {
   .site {
     --gutter: 3rem;
     grid-template-columns: max(var(--sidebar-width), calc(50% - 26rem)) minmax(0, var(--content-width)) minmax(0, 1fr);
-    grid-template-areas: "sidebar main toc";
-    grid-template-rows: 1fr;
+    grid-template-areas: "header header header" "sidebar main toc";
+    grid-template-rows: auto 1fr;
   }
   main { padding-block-start: 1.55rem; }
   h1 { padding-inline-end: 2.25rem; }

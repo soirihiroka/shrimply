@@ -4,10 +4,11 @@ import { playgroundMarkup } from "../crates/ebi/web/playground-markup";
 import { highlightSource, playground } from "./ebi-web";
 import { highlightSignature } from "./highlight";
 import { pageTree, sections } from "./navigation";
-import { renderPage, type Heading } from "./page";
+import { renderLanding, renderPage, type Heading } from "./page";
 
 const source = import.meta.dir + "/source";
 const output = import.meta.dir + "/build";
+const docsOutput = output + "/docs";
 const site = "https://docs.invalid";
 const headingOptions = { headings: { ids: true, autolink: false } };
 const files = new Set(Array.from(new Bun.Glob("**/*").scanSync(source), (file) => file.replaceAll(sep, "/")));
@@ -26,6 +27,8 @@ const pages = new Map(await Promise.all(
     const markdown = await Bun.file(source + "/" + file).text();
     const headings: Heading[] = [];
     const codeBlocks: { code: string; language: string }[] = [];
+    let installCommand: string | undefined;
+    let obtainium: string | undefined;
     const searchText = Bun.markdown.render(markdown, {
       heading(title, { id, level }) {
         if (id) headings.push({ id, title, level });
@@ -37,6 +40,10 @@ const pages = new Map(await Promise.all(
       td: (text) => text + " ",
       th: (text) => text + " ",
       code(text, info) {
+        if (!installCommand && info?.language === "console" && (id === "linux" || id === "macos")) {
+          const command = text.match(/^\$ (flatpak install|brew install) .+$/m)?.[0];
+          if (command) installCommand = command.slice(2);
+        }
         if (info?.language && highlighted.has(info.language)) {
           codeBlocks.push({ code: text, language: info.language });
         }
@@ -104,6 +111,7 @@ const pages = new Map(await Promise.all(
         element(element) {
           const href = element.getAttribute("href")!;
           const url = new URL(href, base);
+          if (id === "android" && url.hostname === "apps.obtainium.imranr.dev") obtainium = url.href;
           if (url.origin !== site) return;
           links.push(url);
           const path = href.split(/[?#]/, 1)[0];
@@ -140,7 +148,7 @@ const pages = new Map(await Promise.all(
       errors.push(file + " opens more than one demo");
     }
     return [id, {
-      id, title: title.title, headings, searchText, ids, links, html: rendered,
+      id, title: title.title, headings, searchText, ids, links, html: rendered, installCommand, obtainium,
       demos: codeBlocks.some(({ language }) => demos.has(language)),
     }] as const;
   }),
@@ -172,10 +180,15 @@ for (const id of pages.keys()) {
 }
 if (errors.length) throw new Error(errors.join("\n"));
 
+const flatpak = pages.get("linux")?.installCommand;
+const homebrew = pages.get("macos")?.installCommand;
+const obtainium = pages.get("android")?.obtainium;
+if (!flatpak || !homebrew || !obtainium) throw new Error("Missing homepage installation instructions in the platform guides");
+
 await rm(output, { recursive: true, force: true });
 const scripts = await Bun.build({
-  entrypoints: [import.meta.dir + "/browser.ts"],
-  outdir: output + "/_static",
+  entrypoints: [import.meta.dir + "/browser.ts", import.meta.dir + "/install.ts"],
+  outdir: docsOutput + "/_static",
   target: "browser",
   format: "iife",
   minify: true,
@@ -187,18 +200,28 @@ const searchIndex = JSON.stringify(order.map((id) => {
   return { id, title, text: searchText };
 })).replaceAll("<", "\\u003c");
 const search = renderPage({ id: "search", title: "Search", pages, headings: [], searchIndex });
+const redirects = [...order, "search"].flatMap((id) => {
+  const path = "/" + id;
+  const directory = path.endsWith("/index") ? path.slice(0, -5) : "";
+  const target = "/docs" + (directory || path);
+  const aliases = [path, path + ".html", path + "/"];
+  if (directory && directory !== "/") aliases.push(directory, directory.slice(0, -1));
+  return aliases.map((alias) => `${alias} ${target} 301`);
+});
 await Promise.all([
-  cp(source + "/_static", output + "/_static", { recursive: true }),
-  cp(source + "/img", output + "/img", { recursive: true }),
+  Bun.write(output + "/index.html", renderLanding({ flatpak, homebrew, obtainium })),
+  Bun.write(output + "/_redirects", redirects.join("\n") + "\n"),
+  cp(source + "/_static", docsOutput + "/_static", { recursive: true }),
+  cp(source + "/img", docsOutput + "/img", { recursive: true }),
   ...["playground.css", "syntax.css", "pkg/ebi_web.js", "pkg/ebi_web_bg.wasm.gz", "pkg/ebi_web_local.js"]
-    .map((file) => Bun.write(output + "/_ebi/" + file, Bun.file(playground + "/" + file))),
-  ...[...icons].map(([name, path]) => Bun.write(output + "/_images/" + name, Bun.file(path))),
+    .map((file) => Bun.write(docsOutput + "/_ebi/" + file, Bun.file(playground + "/" + file))),
+  ...[...icons].map(([name, path]) => Bun.write(docsOutput + "/_images/" + name, Bun.file(path))),
   ...order.map((id, index) => {
     const page = pages.get(id)!;
     const html = renderPage({ ...page, pages, previous: order[index - 1], next: order[index + 1] });
-    return Bun.write(output + "/" + id + ".html", html);
+    return Bun.write(docsOutput + "/" + id + ".html", html);
   }),
-  Bun.write(output + "/search.html", search),
+  Bun.write(docsOutput + "/search.html", search),
 ]);
 
-console.log("Prerendered " + pages.size + " documentation pages and search into docs/build");
+console.log("Prerendered " + pages.size + " documentation pages and search into docs/build/docs");

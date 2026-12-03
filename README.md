@@ -35,7 +35,7 @@ Shrimply is by large a personal software, which means you should expect:
 
 However, if you noticed any performance/correctness issue, please open [issues](https://github.com/soirihiroka/shrimply/issues). I will look into it.
 
-See the [documentation](https://shrimply.pages.dev) for more.
+See the [documentation](https://shrimply.pages.dev/docs/) for more.
 
 ## Contributing
 
