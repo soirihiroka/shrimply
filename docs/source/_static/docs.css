@@ -68,7 +68,7 @@ button {
   align-items: center;
   flex-wrap: wrap;
   gap: .5rem;
-  padding: .4rem clamp(.65rem, 2vw, 2rem);
+  padding: .4rem .75rem;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   font-size: .9rem;
@@ -262,42 +262,54 @@ main > ul > li::marker { color: var(--muted); font-weight: 800; }
 }
 .action-link.primary:hover { background: #1a5fb4; }
 
+.landing, .landing-footer nav {
+  max-width: 79rem;
+  margin-inline: auto;
+  padding-inline: clamp(1rem, 4vw, 3rem);
+}
 .landing {
-  --gutter: clamp(1rem, 5vw, 4rem);
-  padding: 0 0 4rem;
+  display: grid;
+  gap: clamp(1.5rem, 3vw, 2.5rem);
+  padding-block: clamp(1.25rem, 3vw, 2.5rem) 4rem;
   font-family: "Adwaita Sans", Cantarell, system-ui, sans-serif;
 }
 .landing-hero {
   display: grid;
-  grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   align-items: center;
-  gap: clamp(2rem, 4vw, 4rem);
-  max-width: 75rem;
-  margin-inline: auto;
-  padding: clamp(3rem, 6vw, 6rem) var(--gutter);
+  gap: clamp(1rem, 3vw, 2.5rem);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--surface);
+}
+.hero-intro {
+  padding: clamp(1.4rem, 3.2vw, 3rem);
+  text-align: center;
 }
 .landing-hero h1 {
   margin: 0;
   padding: 0;
-  font-size: clamp(2.3rem, 4.05vw, 4rem);
+  font-size: clamp(2rem, 3vw, 3rem);
   line-height: 1.06;
   letter-spacing: -.035em;
 }
 .landing-hero h1 em { color: light-dark(#c64600, #ffa348); font-style: normal; }
-.landing-hero p { max-width: 32ch; margin: 1.15rem 0 1.5rem; font-size: 1.15rem; }
-.hero-actions { display: flex; flex-wrap: wrap; gap: .65rem; }
-.hero-icon { display: block; justify-self: end; width: min(100%, 18rem); }
-.landing-screenshot {
+.landing-hero p { max-width: 37ch; margin: .85rem auto 1.2rem; }
+.hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .65rem; }
+.hero-icon {
   display: block;
-  width: min(54rem, calc(100% - 2 * var(--gutter)));
-  margin: 0 auto clamp(2.5rem, 6vw, 5rem);
+  width: clamp(4rem, 8vw, 6rem);
+  margin: 0 auto .75rem;
 }
-.landing-install {
-  max-width: 42rem;
-  margin-inline: auto;
-  padding-inline: var(--gutter);
-  scroll-margin-top: 1rem;
+.hero-preview {
+  aspect-ratio: 12 / 5;
+  align-self: end;
+  margin-inline-end: clamp(1rem, 2vw, 2rem);
+  overflow: hidden;
 }
+.landing-screenshot { display: block; width: 100%; }
+.landing-install { scroll-margin-top: 1rem; }
 .landing-install h2 { margin: 0; color: var(--text); font-size: 1.55rem; }
 .landing-install > p { margin: .35rem 0 1rem; color: var(--muted); }
 .installation {
@@ -313,16 +325,44 @@ main > ul > li::marker { color: var(--muted); font-weight: 800; }
 .installation p, .installation pre { margin: 0 0 .65rem; }
 .installation pre { background: var(--page); white-space: pre-wrap; overflow-wrap: anywhere; }
 .installation details > a { display: inline-block; margin-block-end: .65rem; font-size: .85rem; }
-@media (width < 56rem) {
-  .landing-hero {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 1rem;
-    padding-block: 2rem 3rem;
-    text-align: center;
-  }
-  .hero-icon { justify-self: center; width: min(40vw, 10rem); }
-  .landing-hero p { margin-inline: auto; }
-  .hero-actions { justify-content: center; }
+.landing-links {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+.landing-card:any-link {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding: 1.2rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 700;
+  text-decoration: none;
+}
+.landing-card:hover { background: color-mix(in srgb, var(--surface), var(--text) 8%); }
+.landing-card .icon { flex-shrink: 0; }
+.landing-card .icon:last-child { margin-inline-start: auto; color: var(--muted); }
+.landing-footer { background: var(--surface); border-block-start: 1px solid var(--border); }
+.landing-footer nav {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 1.5rem;
+  padding-block: 1.7rem;
+  font-size: .9rem;
+}
+.landing-footer h2 { margin: 0 0 .55rem; color: var(--text); font-size: 1rem; }
+.landing-footer ul { display: grid; gap: .35rem; margin: 0; padding: 0; list-style: none; }
+.landing-footer a { color: var(--muted); text-decoration: none; }
+.landing-footer a:hover { text-decoration: underline; }
+@media (width < 52rem) {
+  .landing-hero { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .hero-preview { margin-inline: 1rem; }
+}
+@media (width < 40rem) {
+  .landing-links { grid-template-columns: minmax(0, 1fr); }
 }
 
 .action-icon { width: 1em; height: 1em; vertical-align: -.12em; }

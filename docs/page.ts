@@ -18,6 +18,7 @@ type Page = {
 
 const brand = "Shrimply Documentation";
 const repository = "https://github.com/soirihiroka/shrimply";
+const discussion = "https://yapioca.com/thread/oxB4ibobSf-GU8BdisXgIg/";
 const editBase = repository + "/edit/main/docs/source/";
 const hostedDocsUrl = (path: string) => "/docs/" + path;
 const attr = (text: string) => escape(text, true);
@@ -29,12 +30,14 @@ async function icon(path: string) {
 }
 
 const adwaita = "../external/adwaita-icon-theme/Adwaita/symbolic/";
-const [chevron, magnifier, pencil, appIcon, sidebarIcon] = await Promise.all([
+const [chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, docsIcon] = await Promise.all([
   icon(adwaita + "ui/pan-end-symbolic.svg"),
   icon(adwaita + "actions/system-search-symbolic.svg"),
   icon("../assets/icons/pencil-symbolic.svg"),
   icon("../assets/icons/dev.shrimply.Shrimply-symbolic.svg"),
   icon(adwaita + "actions/sidebar-show-symbolic.svg"),
+  icon("../assets/icons/code-symbolic.svg"),
+  icon(adwaita + "legacy/help-browser-symbolic.svg"),
 ]);
 
 function SiteHeader({ docsUrl }: { docsUrl?: typeof hostedDocsUrl }) {
@@ -96,19 +99,20 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
     children: template`${createComponent(SiteHeader, {})}
   <main class="landing">
     <section class="landing-hero" aria-labelledby="landing-title">
-      <img class="hero-icon" src="${hostedDocsUrl("_static/shrimply.svg")}" width="128" height="128" alt="">
-      <div>
+      <div class="hero-intro">
+        <img class="hero-icon" src="${hostedDocsUrl("_static/shrimply.svg")}" width="128" height="128" alt="">
         <h1 id="landing-title"><em>shimple</em> yet <em>powerful</em></h1>
         <p>${escape(description)}</p>
         <div class="hero-actions">
           <a class="action-link primary" href="#install">Install</a>
-          <a class="action-link" href="${hostedDocsUrl("")}">Docs</a>
-          <a class="action-link" href="https://yapioca.com/thread/oxB4ibobSf-GU8BdisXgIg/">Discussion</a>
+          <a class="action-link" href="${discussion}">Discussion</a>
         </div>
       </div>
+      <div class="hero-preview">
+        <img class="landing-screenshot" src="${hostedDocsUrl("img/editor-overview.png")}" width="1150" height="791"
+          alt="Shrimply editor showing the inspector, video preview, and multitrack timeline">
+      </div>
     </section>
-    <img class="landing-screenshot" src="${hostedDocsUrl("img/editor-overview.png")}" width="1150" height="791"
-      alt="Shrimply editor showing the inspector, video preview, and multitrack timeline">
     <section class="landing-install" id="install" aria-labelledby="install-title">
       <h2 id="install-title">Install Shrimply</h2>
       <p>Shrimply is in pre-alpha.</p>
@@ -120,7 +124,33 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
         </details>`)}
       </div>
     </section>
-  </main>`,
+    <nav class="landing-links" aria-label="Project links">
+      <a class="landing-card" href="${repository}">${sourceIcon}View source on GitHub${chevron}</a>
+      <a class="landing-card" href="${hostedDocsUrl("")}">${docsIcon}Read documentation${chevron}</a>
+    </nav>
+  </main>
+  <footer class="landing-footer">
+    <nav aria-label="Footer navigation">
+      <section>
+        <h2>Documentation</h2>
+        <ul>
+          <li><a href="${hostedDocsUrl("getting-started.html")}">Getting Started</a></li>
+          <li><a href="${hostedDocsUrl("ebi/")}">Ebi</a></li>
+        </ul>
+      </section>
+      <section>
+        <h2>Community</h2>
+        <ul><li><a href="${discussion}">Discussion</a></li></ul>
+      </section>
+      <section>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="${repository}">GitHub</a></li>
+          <li><a href="${hostedDocsUrl("licenses.html")}">Licenses</a></li>
+        </ul>
+      </section>
+    </nav>
+  </footer>`,
   });
 }
 
