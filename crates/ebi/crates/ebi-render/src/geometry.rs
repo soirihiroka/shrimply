@@ -65,9 +65,6 @@ pub(crate) fn prepared_path(
     element: &Element,
     renderer: &mut crate::Renderer,
 ) -> Result<Rc<PreparedPath>, String> {
-    if matches!(element.geometry.as_ref(), Geometry::Voxel(_)) {
-        return Err("VoxelScene uses the independent voxel renderer; use ebi voxel render, inspect, or video".into());
-    }
     if matches!(
         element.geometry.as_ref(),
         Geometry::Text { pending: true, .. }
@@ -149,7 +146,7 @@ pub(crate) fn prepared_path(
                 }
                 path.build()
             }
-            Geometry::Code { .. } | Geometry::Media { .. } | Geometry::Voxel(_) => {
+            Geometry::Code { .. } | Geometry::Media { .. } => {
                 unreachable!("groups handled before geometry preparation")
             }
         };

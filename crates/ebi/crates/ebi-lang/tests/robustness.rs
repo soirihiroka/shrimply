@@ -221,13 +221,7 @@ fn all_shipped_examples_prepare() {
         std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| {
-                name.ends_with(".ebi")
-                    && !matches!(
-                        name.as_str(),
-                        "theme.ebi" | "voxel_structures.ebi" | "voxel_textures.ebi"
-                    )
-            })
+            .filter(|name| name.ends_with(".ebi") && name != "theme.ebi")
             .collect::<Vec<_>>();
     examples.sort();
     for path in &examples {
@@ -236,33 +230,6 @@ fn all_shipped_examples_prepare() {
             .unwrap_or_else(|e| panic!("{path}: {e}"));
         assert!(!p.animation.layers.is_empty());
     }
-    let mut sources = MemorySources::default();
-    for name in ["voxel_structures.ebi", "voxel_textures.ebi"] {
-        sources.insert(name, std::fs::read_to_string(root.join(name)).unwrap());
-    }
-    sources.insert(
-        "main.ebi",
-        r#"
-import "./voxel_structures.ebi" as structures
-let specimen = structures.tree(seed=73)
-assert(specimen.get([9,0,9]) != None)
-let repeated = structures.tree(seed=73)
-Animation()
-"#,
-    );
-    let probe = Engine::default()
-        .prepare("main.ebi", &sources, &BTreeMap::new())
-        .unwrap();
-    let (Value::VoxelGrid(a), Value::VoxelGrid(b)) =
-        (&probe.bindings["specimen"], &probe.bindings["repeated"])
-    else {
-        panic!("tree factory returns grids")
-    };
-    assert_eq!(a.dimensions(), [19, 31, 19]);
-    assert!(
-        std::sync::Arc::ptr_eq(a, b),
-        "pure factory should reuse the same immutable tree"
-    );
 }
 
 #[test]

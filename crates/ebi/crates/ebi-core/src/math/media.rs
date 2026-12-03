@@ -50,3 +50,8 @@ pub fn aspect_size(
     )?;
     Ok(size)
 }
+
+pub fn cover_size(source: [f32; 2], [width, height]: [f32; 2]) -> [f32; 2] {
+    let aspect = source[0] / source[1];
+    [width.max(height * aspect), height.max(width / aspect)]
+}

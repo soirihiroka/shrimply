@@ -4,9 +4,9 @@ fn wave(x: Number, y: Number, phase: Number, center_x: Number, center_y: Number)
     return sin(26 * distance - 3 * phase)
 }
 
-fn ripples(u: Number, v: Number, phase: Number, palette: Color, scale: List<Number, 2>): Color {
-    let x = (2 * u - 1) * scale[0]
-    let y = (2 * v - 1) * scale[1]
+fn<sig> ripples(ctx: ShaderContext, sig phase: Number, palette: Color, scale: List<Number, 2>): Color {
+    let x = (2 * ctx.u - 1) * scale[0]
+    let y = (2 * ctx.v - 1) * scale[1]
     let orbit_x = 0.58 * cos(phase)
     let orbit_y = 0.38 * sin(phase)
     let first = wave(x, y, phase, orbit_x, orbit_y)
@@ -22,13 +22,13 @@ fn ripples(u: Number, v: Number, phase: Number, palette: Color, scale: List<Numb
     )
 }
 
-mut phase = 0
+mut progress = 0
+sig phase = TAU * progress
 let cyan = Rgb(0.09, 0.94, 1)
-let interference = <Image width={960pt} height={540pt} src={ShaderTexture(
-    size = [416, 234],
-    shader = ripples,
-    inputs = { phase = phase, palette = cyan, scale = [16 / 9, 1] },
+let interference = <Image width={960pt} src={ShaderTexture(
+    size = [640, 360],
+    shader = ripples(phase = phase, palette = cyan, scale = [16 / 9, 1]),
 )}/>
 
 Animation(children = [interference])
-animate(phase, to = TAU, duration = 6s, ease = "linear")
+animate(progress, to = 1, duration = 6s, ease = "linear")

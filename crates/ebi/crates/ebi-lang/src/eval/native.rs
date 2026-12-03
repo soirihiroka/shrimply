@@ -279,12 +279,22 @@ impl Runtime<'_, '_> {
             | prelude::Execution::Access(evaluate) => evaluate,
             prelude::Execution::Shader { bake } => {
                 let callback = args.remove("shader").expect("checked shader callback");
-                let (wgsl, work) = self.shader_program(&callback, span)?;
+                let program = self.shader_program(&callback, span)?;
                 if !bake {
-                    return Ok(wgsl);
+                    return Ok(program.source);
                 }
-                args.insert("wgsl".into(), wgsl);
-                args.insert("work".into(), work);
+                args.insert("wgsl".into(), program.source);
+                args.extend(
+                    program
+                        .settings
+                        .map(|(name, value)| (name.to_owned(), value)),
+                );
+                self.observe_bound_signals(&program.bound);
+                let mut inputs = Values::new();
+                for (name, value) in program.bound {
+                    inputs.insert(name, self.sample_signal(value, span)?);
+                }
+                args.insert("inputs".into(), Value::Record(inputs));
                 crate::native::configuration
             }
             _ => unreachable!("registered host operation was handled above"),

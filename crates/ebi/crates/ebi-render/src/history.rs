@@ -42,10 +42,10 @@ impl Renderer {
         let mut generated_items = limits.max_values;
         let mut fonts = ebi_core::value_budget::Budget::default();
         let mut roots = Vec::new();
-        let elements = scene.animation.layout_with_reuse(
+        let elements = scene.animation.layout_for_render(
             key.time,
-            options.logical_width,
-            options.logical_height,
+            [options.logical_width, options.logical_height],
+            key.shader_images,
             |element, time| {
                 let pending = ebi_data::requires_resolution(element);
                 ebi_data::resolve_pending(element, time)?;

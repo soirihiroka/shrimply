@@ -319,8 +319,8 @@ fn static_native_curves_are_folded_once_with_a_reserved_native_budget() {
     use ebi_core::{
         Type, Unit,
         code::values::Native,
+        curve::native::Op,
         reactive::{Node, ReactiveGraph},
-        voxel::camera::Op,
     };
     let key = |time| {
         ebi_core::curve::values::keyframe(
@@ -353,7 +353,7 @@ fn static_native_curves_are_folded_once_with_a_reserved_native_budget() {
         )
         .unwrap();
     let op = || Node::NativeConfig {
-        operation: Native::Camera(Op::Curve),
+        operation: Native::Curve(Op::Curve),
         arguments: [("keys".to_owned(), keys)].into_iter().collect(),
     };
     let mut work = 0;

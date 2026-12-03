@@ -30,7 +30,6 @@ pub mod value_budget;
 pub mod value_key;
 pub use validation::validate_value;
 pub mod verify;
-pub mod voxel;
 
 pub use fraction::Fraction;
 pub use math::{Number, Unit};

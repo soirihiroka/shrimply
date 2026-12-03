@@ -1,7 +1,7 @@
 use super::*;
 use ::image::imageops::FilterType;
 use shrimply_math_color::LayerBlendMode;
-fn source_size(source: &ebi_voxel::Texture) -> [u32; 2] {
+fn source_size(source: &Texture) -> [u32; 2] {
     [source.width(), source.height()]
 }
 fn size(args: &Arguments) -> Result<[u32; 2], String> {
@@ -44,10 +44,10 @@ fn nonnegative(args: &Arguments, name: &str, default: f64) -> Result<f64, String
     }
 }
 fn matching<'a>(
-    source: &ebi_voxel::Texture,
+    source: &Texture,
     args: &'a Arguments,
     name: &str,
-) -> Result<&'a Arc<ebi_voxel::Texture>, String> {
+) -> Result<&'a Arc<Texture>, String> {
     let other = texture(args, name)?;
     if source_size(source) != source_size(other) {
         return Err(format!(
@@ -66,10 +66,10 @@ fn mode(args: &Arguments) -> Result<LayerBlendMode, String> {
     ))
     .map_err(|error| format!("texture composite mode: {error}"))
 }
-fn crop(args: &Arguments, source: &ebi_voxel::Texture) -> Result<([u32; 2], [u32; 2]), String> {
+fn crop(args: &Arguments, source: &Texture) -> Result<([u32; 2], [u32; 2]), String> {
     let min = pair(required(args, "min")?)?;
     let size = size(args)?;
-    ebi_voxel::texture_bytes(size[0], size[1])?;
+    texture_bytes(size[0], size[1])?;
     if (0..2).any(|axis| {
         u64::from(min[axis]) + u64::from(size[axis]) > u64::from(source_size(source)[axis])
     }) {
@@ -81,7 +81,7 @@ fn crop(args: &Arguments, source: &ebi_voxel::Texture) -> Result<([u32; 2], [u32
     Ok((min, size))
 }
 fn result_cost(size: [u32; 2], work: usize, scratch: usize) -> Result<Cost, String> {
-    let bytes = ebi_voxel::texture_bytes(size[0], size[1])?;
+    let bytes = texture_bytes(size[0], size[1])?;
     Ok(Cost {
         work,
         output_bytes: bytes,
@@ -90,7 +90,7 @@ fn result_cost(size: [u32; 2], work: usize, scratch: usize) -> Result<Cost, Stri
             .ok_or("texture scratch byte count overflow")?,
     })
 }
-fn radius(args: &Arguments, source: &ebi_voxel::Texture) -> Result<f64, String> {
+fn radius(args: &Arguments, source: &Texture) -> Result<f64, String> {
     let radius = nonnegative(args, "radius", 2.0)?;
     if radius > usize::MAX as f64 || !radius.is_normal() && radius != 0.0 {
         return Err("texture blur radius is outside the supported numeric range".into());
@@ -119,7 +119,7 @@ fn channel(args: &Arguments) -> Result<&str, String> {
     Ok(name)
 }
 
-fn identity(source: &ebi_voxel::Texture) -> Cost {
+fn identity(source: &Texture) -> Cost {
     Cost {
         work: 0,
         bytes: 0,
@@ -164,7 +164,7 @@ pub(super) fn cost(operation: Op, args: &Arguments) -> Result<Cost, String> {
         }
         Op::Resize => {
             out = size(args)?;
-            ebi_voxel::texture_bytes(out[0], out[1])?;
+            texture_bytes(out[0], out[1])?;
             let filter = image::filter(args, "lanczos3")?;
             if out == original {
                 return Ok(identity(source));

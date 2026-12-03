@@ -91,7 +91,7 @@ impl Runtime<'_, '_> {
             .callback
             .and_then(|callback| args.get(callback.name))
             .map(|value| {
-                if let Value::Function(key) = value {
+                if let Value::Function { key, .. } = value {
                     Ok(key.as_str())
                 } else {
                     Err(self.error("S305", "List callback must be a declared function", span))

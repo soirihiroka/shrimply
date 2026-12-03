@@ -64,7 +64,7 @@ let panel = <Box w-84% h-70% p-24 gap-16 rounded-xl bg-card_bg_dark position={[8
     <Box w-full h-400 p-12 rounded-lg bg-view_bg_dark overflow-x-hidden overflow-y-scroll scroll={scroll}>
         {code}
     </Box>
-    <Box flex flex-row items-center justify-between>
+    <Box w-full flex-row items-center justify-between>
         <Text id="stage_label" font_size={13pt} fill="light4">{stage}</Text>
         <Text font_size={13pt} fill="blue2">overflow-y-scroll</Text>
     </Box>

@@ -199,13 +199,7 @@ fn check_signal_capture(
     expression: &Expr,
     env: &Environment,
 ) -> Result<(), Diagnostic> {
-    if let ExprKind::Call { callee, .. } = &expression.kind
-        && crate::analysis::lookup(callee, &(env, &checker.result_types)).is_some_and(|ty| {
-            ty.signatures()
-                .iter()
-                .any(|signature| matches!(signature.result.as_ref(), Type::Signal(_)))
-        })
-    {
+    if crate::analysis::returns_signal(expression, &(env, &checker.result_types)) {
         return Ok(());
     }
     let mut invalid = None;

@@ -45,21 +45,24 @@ impl TextureBake {
         self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        renderer: &mut Option<GpuRenderer>,
+        renderer: &mut GpuRenderer,
+        draw_renderer: &mut Option<GpuRenderer>,
     ) -> Result<(), String> {
-        let gpu = renderer.get_or_insert_with(|| {
-            GpuRenderer::new(
-                device.clone(),
-                queue.clone(),
-                wgpu::TextureFormat::Rgba8Unorm,
-            )
-        });
         let pixels = match self.job {
             Job::Draw { content, work } => {
+                let gpu = draw_renderer.get_or_insert_with(|| {
+                    GpuRenderer::new(
+                        device.clone(),
+                        queue.clone(),
+                        wgpu::TextureFormat::Rgba8Unorm,
+                    )
+                });
                 let recording = record(&content, self.key.size, work)?;
                 gpu.read_rgba(&recording).await?
             }
-            Job::Shader { wgsl, inputs } => gpu.shader_rgba(&wgsl, self.key.size, &inputs).await?,
+            Job::Shader { wgsl, inputs } => {
+                renderer.shader_rgba(&wgsl, self.key.size, &inputs).await?
+            }
         };
         let bytes = pixels.len();
         PIXELS.with_borrow_mut(|cache| cache.insert(self.key, Arc::new(pixels), bytes));

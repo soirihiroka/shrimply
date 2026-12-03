@@ -1,4 +1,4 @@
-use ebi_core::{Fraction, Geometry, ListLength, Type, Unit};
+use ebi_core::{Fraction, ListLength, Type, Unit};
 use ebi_lang::{Engine, MemorySources};
 fn prepare(source: &str) -> Result<ebi_lang::Prepared, ebi_core::Diagnostic> {
     let mut sources = MemorySources::default();
@@ -58,38 +58,30 @@ Animation()
     );
 }
 #[test]
-fn keyframed_values_and_camera_seek_out_of_order_without_rebuilding_voxels() {
-    let p=prepare(r#"
-let position_curve=Curve(keys=[Keyframe(time=0s,value=[120%,60%,120%]),Keyframe(time=2s,value=[90%,40%,90%])])
-let zoom_curve=Curve(keys=[Keyframe(time=0s,value=1),Keyframe(time=2s,value=2)])
+fn keyframed_signals_seek_out_of_order() {
+    let prepared = prepare(r#"
+let position_curve=Curve(keys=[Keyframe(time=0s,value=[-20pt,60pt]),Keyframe(time=2s,value=[90pt,40pt])])
 mut progress=0
-sig shot=Camera(position=position_curve.at(progress),target=[50%,25%,50%],fov=50deg).zoom(zoom_curve.at(progress))
-let scene=VoxelScene(volume=VoxelGrid(size=[32,24,40]),camera=shot)
-scene.fade_in(duration=0s)
+sig position=position_curve.at(progress)
+let marker=<Box w-20 h-20 position={position}/>
+marker.fade_in(duration=0s)
 let movement=Curve(keys=[Keyframe(time=0s,value=0),Keyframe(time=2s,value=1)])
 animate(progress,curve=movement)
 wait(1s)
 "#).unwrap();
-    assert_eq!(p.animation.duration, Fraction::from(3));
-    let scene = |time| {
-        let elements = p.animation.sample(time).unwrap();
-        let Geometry::Voxel(scene) = elements[0].geometry.as_ref() else {
-            panic!("voxel")
-        };
-        scene.clone()
+    let animation = &prepared.animation;
+    assert_eq!(animation.duration, Fraction::from(3));
+    let marker = animation.find("marker").unwrap();
+    let position = |time| {
+        animation
+            .sample_property(marker, ebi_core::Property::Position, time)
+            .unwrap()
     };
-    let later = scene(2.into());
-    let early = scene(Fraction::new(1u64, 2u64));
-    assert_ne!(
-        later.resolve_camera([640, 360]).unwrap(),
-        early.resolve_camera([640, 360]).unwrap()
-    );
-    assert_eq!(
-        later.resolve_camera([640, 360]).unwrap(),
-        scene(2.into()).resolve_camera([640, 360]).unwrap()
-    );
-    assert!(later.source.same_snapshot(&early.source));
-    p.animation.reactive.validate().unwrap();
+    let later = position(2.into());
+    let early = position(Fraction::new(1u64, 2u64));
+    assert_ne!(later, early);
+    assert_eq!(later, position(2.into()));
+    animation.reactive.validate().unwrap();
 }
 #[test]
 fn invalid_key_shapes_clocks_handles_and_animation_arguments_fail_cleanly() {
@@ -224,7 +216,7 @@ fn inline_curve_compile_once_benchmark() {
             let mut rebuilt_checksum = 0.0;
             for tick in 0..2000u64 {
                 let ebi_core::Value::Curve(curve) =
-                    ebi_core::voxel::camera::execute(ebi_core::voxel::camera::Op::Curve, &args)
+                    ebi_core::curve::native::execute(ebi_core::curve::native::Op::Curve, &args)
                         .unwrap()
                 else {
                     panic!("Curve")

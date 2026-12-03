@@ -1,16 +1,27 @@
 //! Shared typed spatial paths and editable, immutable keyframed value curves.
 mod keyframes;
+pub mod native;
+mod path;
 pub mod values;
 use crate::{List, ListLength, Number, Type, Unit, Value, math};
-use ebi_voxel::{
-    camera::path::{Interpolation, Path, Sample},
-    layout::Coordinate,
-};
 pub use keyframes::{
     Handle, Interpolation as KeyInterpolation, Keyframe, MAX_CHANNELS, MAX_KEYS, Tangents,
 };
+pub use path::Interpolation;
+use path::{Coordinate, Path, Sample};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
+fn next_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        value.checked_add(1)
+    })
+    .expect("curve revision counter overflowed")
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "GeometricWire", into = "GeometricWire")]
@@ -58,8 +69,11 @@ fn supported(unit: Unit) -> bool {
 impl Geometric {
     pub fn new(points: &Value, interpolation: Interpolation, closed: bool) -> Result<Self, String> {
         let points = points.list()?;
-        if !(2..=ebi_voxel::camera::path::MAX_POINTS).contains(&points.len()) {
-            return Err("Curve requires between 2 and 256 control points".into());
+        if !(2..=path::MAX_POINTS).contains(&points.len()) {
+            return Err(format!(
+                "Curve requires between 2 and {} control points",
+                path::MAX_POINTS
+            ));
         }
         let dimension = points.get(0).expect("checked control point").list()?.len();
         if !(2..=3).contains(&dimension) {
@@ -75,7 +89,7 @@ impl Geometric {
                     point.len()
                 ));
             }
-            let mut coordinate = [Coordinate::Cells(crate::Fraction::from(0)); 3];
+            let mut coordinate = [Coordinate::Absolute(crate::Fraction::from(0)); 3];
             for (axis, value) in point.iter().enumerate() {
                 let number = value.number()?;
                 if !supported(number.unit) {
@@ -94,7 +108,7 @@ impl Geometric {
                 coordinate[axis] = if number.unit == Unit::Percent {
                     Coordinate::Percent(number.value * crate::Fraction::from(100))
                 } else {
-                    Coordinate::Cells(number.value)
+                    Coordinate::Absolute(number.value)
                 };
             }
             coordinates.push(coordinate);
@@ -129,11 +143,11 @@ impl Geometric {
         self.dimension
     }
     pub fn sample(&self, progress: f64) -> Result<Value, String> {
-        let sample = self.path.sample([1; 3], progress, 0.0)?;
+        let position = self.path.sample(progress, Sample::Position)?;
         let values = (0..self.dimension)
             .map(|axis| {
                 Ok(Value::Number(Number {
-                    value: math::functions::approximate(sample.position[axis])?,
+                    value: math::functions::approximate(position[axis])?,
                     unit: self.units[axis],
                 }))
             })
@@ -141,39 +155,17 @@ impl Geometric {
         Ok(Value::List(List::from(values)))
     }
     pub fn direction(&self, progress: f64) -> Result<Value, String> {
-        let sample = self.path.sample([1; 3], progress, 0.0)?;
-        let delta =
-            std::array::from_fn::<_, 3, _>(|axis| sample.target[axis] - sample.position[axis]);
-        let length = delta.iter().map(|axis| axis * axis).sum::<f64>().sqrt();
+        let direction = self.path.sample(progress, Sample::Direction)?;
         Ok(Value::List(List::from(
             (0..self.dimension)
                 .map(|axis| {
                     Ok(Value::Number(Number {
-                        value: math::functions::approximate(delta[axis] / length)?,
+                        value: math::functions::approximate(direction[axis])?,
                         unit: Unit::Number,
                     }))
                 })
                 .collect::<Result<Vec<_>, String>>()?,
         )))
-    }
-    pub fn sample_world(
-        &self,
-        dimensions: [u32; 3],
-        progress: f64,
-        look_ahead: f64,
-    ) -> Result<Sample, String> {
-        if self.dimension != 3
-            || self
-                .units
-                .iter()
-                .any(|unit| !matches!(unit, Unit::Number | Unit::Percent))
-        {
-            return Err(
-                "a camera path requires Curve<List<Number | Percent, 3>>; use cells or percentages"
-                    .into(),
-            );
-        }
-        self.path.sample(dimensions, progress, look_ahead)
     }
 }
 
@@ -334,13 +326,5 @@ impl Curve {
     }
     pub fn direction(&self, progress: f64) -> Result<Value, String> {
         match &self.kind{Kind::Path(path)=>path.direction(progress),Kind::Keys(_)=>Err("Curve.direction requires a geometric points curve; keyframed curves return ordinary typed values with .at(progress) or .sample(time)".into())}
-    }
-    pub fn sample_world(
-        &self,
-        dimensions: [u32; 3],
-        progress: f64,
-        look_ahead: f64,
-    ) -> Result<Sample, String> {
-        match &self.kind{Kind::Path(path)=>path.sample_world(dimensions,progress,look_ahead),Kind::Keys(_)=>Err("a keyframed camera curve drives Camera(position=curve.at(progress), target=...); Camera(path=...) requires a geometric points curve with a spatial direction".into())}
     }
 }

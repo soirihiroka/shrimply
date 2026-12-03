@@ -8,7 +8,7 @@ fn prepare(source: &str) -> ebi_lang::Prepared {
         .prepare("main.ebi", &sources, &Default::default())
         .unwrap()
 }
-fn texture(prepared: &ebi_lang::Prepared, name: &str) -> Arc<ebi_voxel::Texture> {
+fn texture(prepared: &ebi_lang::Prepared, name: &str) -> Arc<ebi_core::math::texture::Texture> {
     if let Value::Texture(texture) = &prepared.bindings[name] {
         texture.clone()
     } else {
@@ -90,7 +90,6 @@ let blurred=source.blur(radius=1)
 let scaled=source.resize(size=[9,3],filter="lanczos3")
 let sharpened=source.sharpen(radius=1,amount=0.5,threshold=0)
 let binary=blurred.cutout(threshold=0.5)
-let material=VoxelMaterial(texture=binary)
 "##,
     );
     for name in ["blurred", "scaled", "sharpened"] {
@@ -127,7 +126,7 @@ let masked=translucent.mask(mask=Texture(size=[1,1],fill=Color("#ffffff80")))
 let replaced=translucent.with_alpha(alpha=1)
 let hidden=Texture(size=[1,1],fill=Color("#ff000000")).composite(over=Texture(size=[1,1])).with_alpha(alpha=1)
 let clipped=canvas.composite(over=Texture(size=[2,1],pixels=[Color("red"),Color("blue")]),at=[-1,0])
-let smooth=Texture(size=[2,1],fill=Color("white"),alpha=Density(axis="x",offset=-0.5))
+let smooth=Texture(size=[2,1],pixels=[Color("#ffffff00"),Color("white")])
 "##,
     );
     assert_eq!(texture(&prepared, "canvas").pixels().as_ref(), [0; 16]);
@@ -414,16 +413,4 @@ wait(10s)
         final_stats.bytes,
         final_stats.entries
     );
-    let mut engine = Engine::default();
-    let mut sources = MemorySources::default();
-    let mut times = Vec::new();
-    for index in 0..3 {
-        sources.insert("main.ebi",format!("let texture=Texture(size=[256,256],field=Noise(seed=332,axes=\"xy\",scale=7).remap(-1,1,0,1),colors=[Rgb({},0.4,0.2),Color(\"white\")])\nAnimation()",index as f64/10.0));
-        let started = Instant::now();
-        engine
-            .prepare("main.ebi", &sources, &Default::default())
-            .unwrap();
-        times.push(started.elapsed().as_micros());
-    }
-    eprintln!("texture256x256 same_noise_palette_edit_us={times:?}");
 }

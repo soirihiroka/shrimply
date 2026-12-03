@@ -589,7 +589,7 @@ fn inline_types_are_named_and_hover_shows_the_full_structure() {
     for field in [
         "clamp: Bool",
         "domain: List<Number,2>",
-        "range: List<Length (pt),2>",
+        "range: List<Length(pt),2>",
     ] {
         assert!(tooltip.contains(field), "{tooltip}");
     }

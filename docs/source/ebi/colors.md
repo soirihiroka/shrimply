@@ -7,7 +7,7 @@ let cool = Color("blue3")
 sig sample = warm.mix(other=cool, amount=amount, space="oklch")
 bg(sample.with_lightness(0.25))
 
-<Box flex flex-row justify-center gap-12 y_align={Align.Center}>
+<Box w-full flex-row justify-center gap-12 y_align={Align.Center}>
     <Box w-76 h-76 rounded-lg fill={warm}/>
     <Box w-124 h-76 rounded-lg fill={sample}/>
     <Box w-76 h-76 rounded-lg fill={cool}/>

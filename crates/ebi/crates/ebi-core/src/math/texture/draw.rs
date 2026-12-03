@@ -56,31 +56,59 @@ fn inspect(root: &Element) -> Result<Summary, String> {
             .checked_add(1)
             .ok_or("Texture.draw model work overflow")?;
         match element.geometry.as_ref() {
-            Geometry::Voxel(_)=>return Err("Texture.draw requires a 2D element; voxel scenes use the independent voxel renderer".into()),
-            Geometry::Text{font,outline,..}=>{
-                family|=matches!(font,Font::Family(_));
-                points=points.checked_add(outline.len()).ok_or("Texture.draw path work overflow")?;
+            Geometry::Text { font, outline, .. } => {
+                family |= matches!(font, Font::Family(_));
+                points = points
+                    .checked_add(outline.len())
+                    .ok_or("Texture.draw path work overflow")?;
             }
-            Geometry::Code{document,..}=>{
-                family=true;
-                points=points.checked_add(document.text.len().saturating_mul(CODE_PATH_POINTS_PER_BYTE)).ok_or("Texture.draw code work overflow")?;
-            },
-            Geometry::Media{asset,..} => {
+            Geometry::Code { document, .. } => {
+                family = true;
+                points = points
+                    .checked_add(
+                        document
+                            .text
+                            .len()
+                            .saturating_mul(CODE_PATH_POINTS_PER_BYTE),
+                    )
+                    .ok_or("Texture.draw code work overflow")?;
+            }
+            Geometry::Media { asset, .. } => {
                 if asset.kind == crate::media::Kind::Svg {
                     return Err("Texture.draw cannot bound SVG decoding memory; use a bitmap Image or native vector elements instead".into());
                 }
-                let pixels=checked_product(asset.width as usize,asset.height as usize)?;
-                let bytes=match asset.source() {
-                    crate::media::Source::Encoded(bytes)=>checked_product(pixels,ENCODED_IMAGE_WORKING_BYTES_PER_PIXEL)?.checked_add(bytes.len()).ok_or("Texture.draw image byte overflow")?,
-                    crate::media::Source::Texture(_)=>checked_product(pixels,RGBA_BYTES_PER_PIXEL)?,
-                };
-                media_bytes=media_bytes.checked_add(bytes).ok_or("Texture.draw image byte overflow")?;
-                media_work=media_work.checked_add(pixels).ok_or("Texture.draw image work overflow")?;
-            },
-            Geometry::Polygon{points:vertices}|Geometry::Polyline{points:vertices,..}=>{
-                points=points.checked_add(vertices.len()).ok_or("Texture.draw path work overflow")?;
+                let pixels = checked_product(asset.width as usize, asset.height as usize)?;
+                let bytes =
+                    match asset.source() {
+                        crate::media::Source::Encoded(bytes) => {
+                            checked_product(pixels, ENCODED_IMAGE_WORKING_BYTES_PER_PIXEL)?
+                                .checked_add(bytes.len())
+                                .ok_or("Texture.draw image byte overflow")?
+                        }
+                        crate::media::Source::Texture(_) => {
+                            checked_product(pixels, RGBA_BYTES_PER_PIXEL)?
+                        }
+                        crate::media::Source::Shader(_) => return Err(
+                            "Texture.draw needs an authored element, not a sampled shader image"
+                                .into(),
+                        ),
+                    };
+                media_bytes = media_bytes
+                    .checked_add(bytes)
+                    .ok_or("Texture.draw image byte overflow")?;
+                media_work = media_work
+                    .checked_add(pixels)
+                    .ok_or("Texture.draw image work overflow")?;
             }
-            _=>{}
+            Geometry::Polygon { points: vertices }
+            | Geometry::Polyline {
+                points: vertices, ..
+            } => {
+                points = points
+                    .checked_add(vertices.len())
+                    .ok_or("Texture.draw path work overflow")?;
+            }
+            _ => {}
         }
         if nodes.saturating_add(points) > crate::reactive::MAX_REACTIVE_NODES {
             return Err("Texture.draw content exceeds the element/path work budget".into());
@@ -147,7 +175,7 @@ pub(super) fn execute(args: &Arguments, limits: Cost) -> Result<Value, String> {
         limits.work,
         &proof.key,
     )?;
-    let painted = ebi_voxel::Texture::new(source.width(), source.height(), pixels.into())?;
+    let painted = super::Texture::new(source.width(), source.height(), pixels.into())?;
     let composite = image::composite(
         source,
         &painted,

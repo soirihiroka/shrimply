@@ -55,9 +55,18 @@ impl Runtime<'_, '_> {
             return None;
         }
         observations
+            .returned
             .get(&(self.module.clone(), expr.span.start, expr.span.end))
             .cloned()
     }
+    pub(super) fn observe_bound_signals(&mut self, bound: &Values) {
+        if let Some((true, observed)) = self.signal_observations.last_mut() {
+            observed.bound |= bound
+                .values()
+                .any(|value| matches!(value, Value::Signal(_)));
+        }
+    }
+
     pub(super) fn has_live_observation(&self, expr: &Expr) -> bool {
         let mut live = false;
         expr.visit_while(&mut |expr| {
@@ -167,6 +176,13 @@ impl Runtime<'_, '_> {
             span,
         )
     }
+    pub(super) fn call_returns_signal(&self, expr: &Expr) -> bool {
+        self.loaded
+            .iter()
+            .find(|module| module.id == self.module)
+            .is_some_and(|module| crate::analysis::returns_signal(expr, module.checked.as_ref()))
+    }
+
     pub(super) fn capture_signal(
         &mut self,
         expr: &Expr,
@@ -209,22 +225,11 @@ impl Runtime<'_, '_> {
                 }));
             }
         }
-        if !convert && let ExprKind::Call { callee, .. } = &expr.kind {
-            let declared = self
-                .loaded
-                .iter()
-                .find(|module| module.id == self.module)
-                .and_then(|module| crate::analysis::lookup(callee, module.checked.as_ref()));
-            if declared.is_some_and(|ty| {
-                ty.signatures()
-                    .iter()
-                    .any(|signature| matches!(signature.result.as_ref(), Type::Signal(_)))
-            }) {
-                return self
-                    .expression_raw(expr, env)?
-                    .with_type(&Type::Signal(Box::new(ty.clone())))
-                    .map_err(|message| self.error("S140", message, expr.span));
-            }
+        if !convert && self.call_returns_signal(expr) {
+            return self
+                .expression_raw(expr, env)?
+                .with_type(&Type::Signal(Box::new(ty.clone())))
+                .map_err(|message| self.error("S140", message, expr.span));
         }
         if self.expression_mutates(expr) {
             return Err(self.error("S140", "sig arguments and returns require pure expressions; evaluate effects into a let binding first", expr.span));

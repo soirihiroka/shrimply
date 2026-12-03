@@ -17,5 +17,5 @@ Write visuals in Ebi, then render them from the terminal or drop the `.ebi` file
 
 ## Build a scene
 
-- [Components](components.md) covers layout, shapes, text, images, motion, scrolling, code, and voxels.
+- [Components](components.md) covers layout, shapes, text, images, motion, scrolling, and code.
 - [Data and charts](data-and-charts.md) takes you from files and SQL to DataFrames and animated plots.

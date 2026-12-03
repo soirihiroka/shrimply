@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 ebi-core.workspace = true
-ebi-voxel.workspace = true
 ebi-data = { workspace = true, features = ["media"] }
 serde_json.workspace = true
 

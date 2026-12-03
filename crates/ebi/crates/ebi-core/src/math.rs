@@ -1,7 +1,6 @@
 use fraction::{Fraction, Sign};
 use num_traits::{CheckedAdd, CheckedDiv, CheckedMul, CheckedSub, ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
-pub mod camera;
 pub mod cast;
 pub mod chart;
 pub mod color;
@@ -18,7 +17,6 @@ pub mod scroll;
 pub mod string;
 pub mod temporal;
 pub mod texture;
-pub mod voxel;
 
 const MAX_VISUAL_DENOMINATOR: u64 = 1_000_000;
 

@@ -23,6 +23,9 @@ fn still_media_shares_portable_decoded_pixels_and_svg_paths() {
             ebi_data::media::Prepared::Svg(tree) => {
                 assert!(!tree.root().children().is_empty());
             }
+            ebi_data::media::Prepared::Shader(_) => {
+                panic!("encoded media cannot decode as a shader")
+            }
         }
     }
 }

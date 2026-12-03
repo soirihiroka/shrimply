@@ -231,8 +231,7 @@ impl Keyframed {
                 ListLength::Exact(units.len()),
             )
         };
-        static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 63);
-        let revision = REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let revision = super::next_revision();
         let constant = keys.windows(2).all(|keys| keys[0].value == keys[1].value)
             && segments.iter().all(|segment| {
                 segment.interpolation != Interpolation::Bezier

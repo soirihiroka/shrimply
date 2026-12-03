@@ -16,8 +16,6 @@ and benchmark commands for Ebi contributors.
 | `ebi-runtime` | Source-driven preparation and retained sessions on desktop and Wasm, with a desktop filesystem watcher |
 | `ebi-lsp` | Standalone Language Server Protocol binary over stdio |
 | `ebi-presenter` | Native 2D deck presenter |
-| `ebi-voxel` | Experimental sparse voxel data model, layout, procedural fields, and assertions |
-| `ebi-voxel-render` | Experimental `wgpu`/WGSL voxel flat and path-traced renderer |
 
 ## Build, check, and benchmark commands
 
@@ -35,22 +33,11 @@ make -C crates/ebi presenter-release
 make -C crates/ebi text-wrapping-check
 make -C crates/ebi edit-latency-bench
 make -C crates/ebi runtime-hot-bench
-make -C crates/ebi voxel-check
-make -C crates/ebi voxel-gpu-check
-make -C crates/ebi voxel-procedural-check
-make -C crates/ebi voxel-procedural-bench
-make -C crates/ebi voxel-bench
-make -C crates/ebi voxel-storage-bench
-make -C crates/ebi voxel-valley-bench
 ```
 
 From the repository root, additional Ebi performance checks include
 `make performance-check`, `make perf-reload-bench`, `make demand-bench`,
 `make hot-reload-memory-bench`, `make plot-bench`, and `make markup-bench`.
-
-Voxel profiling environment overrides: `EBI_VOXEL_PROFILE_SOURCE`,
-`EBI_VOXEL_PROFILE_SMALL=1` (64×36 sweep), and
-`EBI_VOXEL_PROFILE_PREVIEW=1` (flat preview at 1280×720).
 
 ## Browser build
 
@@ -66,7 +53,7 @@ bun -e 'Bun.serve({port:8080,fetch(req){const path=new URL(req.url).pathname;ret
 
 Open `http://localhost:8080` in a browser with WebGPU. For a deployment, serve
 the generated files over HTTPS. The player runs the Rust interpreter and sends
-2D and voxel frames directly to the canvas. `ebi-editor` owns the shared
+frames directly to the canvas. `ebi-editor` owns the shared
 expression editor’s buffer, undo history, completion, and editing commands.
 Shrimply’s Skia component draws that buffer natively. The browser’s canvas
 editor uses the same buffer through WebAssembly.

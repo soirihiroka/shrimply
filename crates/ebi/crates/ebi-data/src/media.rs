@@ -29,14 +29,16 @@ mod portable {
     pub use usvg as svg;
 
     pub enum Prepared {
-        Bitmap(Arc<ebi_voxel::Texture>),
+        Bitmap(Arc<ebi_core::math::texture::Texture>),
         Svg(Box<svg::Tree>),
+        Shader(Arc<ebi_core::math::texture::shader::Image>),
     }
 
     impl Prepared {
         pub fn dimensions(&self) -> [u32; 2] {
             match self {
                 Self::Bitmap(image) => [image.width(), image.height()],
+                Self::Shader(image) => image.size,
                 Self::Svg(tree) => [
                     tree.size().width().round().max(1.) as u32,
                     tree.size().height().round().max(1.) as u32,
@@ -56,7 +58,7 @@ mod portable {
                     image::ImageReader::with_format(std::io::Cursor::new(bytes.as_slice()), format)
                         .into_dimensions()
                         .map_err(|error| format!("image dimensions: {error}"))?;
-                let rgba = ebi_voxel::texture_bytes(width, height)?;
+                let rgba = ebi_core::math::texture::texture_bytes(width, height)?;
                 if rgba > limits.max_bytes || rgba / 4 > limits.max_values {
                     return Err("decoded bitmap exceeds its byte or pixel budget".into());
                 }
@@ -82,6 +84,7 @@ mod portable {
         match asset.source() {
             Source::Encoded(bytes) => encoded(bytes, asset.fingerprint(), limits),
             Source::Texture(image) => Ok(Arc::new(Prepared::Bitmap(image.clone()))),
+            Source::Shader(image) => Ok(Arc::new(Prepared::Shader(image.clone()))),
         }
     }
 

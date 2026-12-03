@@ -154,11 +154,16 @@ fn execute(
     }
 }
 
-// The shared voxel sampler returns exactly 53 bits of precision in [0, 1).
-const SAMPLE_COUNT: u64 = 1 << 53;
+const SAMPLE_BITS: u32 = 53;
+const SAMPLE_COUNT: u64 = 1 << SAMPLE_BITS;
 
 fn sample(seed: u64, index: u64) -> u64 {
-    (ebi_voxel::procedural::random(seed, index) * SAMPLE_COUNT as f64) as u64
+    fn mix(mut value: u64) -> u64 {
+        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        value ^ (value >> 31)
+    }
+    mix(seed ^ mix(index.wrapping_add(0x9e37_79b9_7f4a_7c15))) >> (u64::BITS - SAMPLE_BITS)
 }
 
 fn index(sample: u64, len: u64) -> u64 {

@@ -1,95 +1,167 @@
 use super::{readback, *};
-use ebi_core::math::texture::shader::WORKGROUP;
+use ebi_core::math::texture::shader::{Image, WORKGROUP};
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct TargetKey {
+    program: String,
+    size: [u32; 2],
+    slot: usize,
+}
+
+pub(super) struct Target {
+    pipeline: Arc<wgpu::ComputePipeline>,
+    texture: wgpu::Texture,
+    compute: wgpu::BindGroup,
+    image: Arc<wgpu::BindGroup>,
+    inputs: Option<wgpu::Buffer>,
+}
 
 impl GpuRenderer {
+    fn shader_pipeline(&mut self, key: &String, wgsl: &str) -> Arc<wgpu::ComputePipeline> {
+        if let Some(pipeline) = self.shaders.get(key) {
+            return pipeline;
+        }
+        let module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Ebi pixel shader"),
+                source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+            });
+        let pipeline = Arc::new(self.device.create_compute_pipeline(
+            &wgpu::ComputePipelineDescriptor {
+                label: Some("Ebi shader texture"),
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            },
+        ));
+        self.shaders
+            .insert(key.clone(), pipeline.clone(), wgsl.len());
+        pipeline
+    }
+
+    fn shader_target(
+        &self,
+        pipeline: Arc<wgpu::ComputePipeline>,
+        size: [u32; 2],
+        inputs: &[f32],
+    ) -> Result<Target, String> {
+        let limits = self.device.limits();
+        if size.into_iter().any(|side| {
+            side == 0
+                || side > limits.max_texture_dimension_2d
+                || side.div_ceil(WORKGROUP) > limits.max_compute_workgroups_per_dimension
+        }) {
+            return Err("shader texture dimensions exceed WebGPU limits".into());
+        }
+        let texture = texture(
+            &self.device,
+            size,
+            RGBA,
+            1,
+            wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+        );
+        let view = texture.create_view(&Default::default());
+        let inputs = (!inputs.is_empty()).then(|| {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Ebi shader inputs"),
+                size: std::mem::size_of_val(inputs) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }];
+        if let Some(buffer) = &inputs {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 1,
+                resource: buffer.as_entire_binding(),
+            });
+        }
+        let compute = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Ebi shader bindings"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let image = Arc::new(bind_image(
+            &self.device,
+            &self.image_layout,
+            &self.sampler,
+            &view,
+        ));
+        Ok(Target {
+            pipeline,
+            texture,
+            compute,
+            image,
+            inputs,
+        })
+    }
+
+    fn encode_shader(&self, encoder: &mut wgpu::CommandEncoder, target: &Target, inputs: &[f32]) {
+        if let Some(buffer) = &target.inputs {
+            self.queue
+                .write_buffer(buffer, 0, bytemuck::cast_slice(inputs));
+        }
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&target.pipeline);
+        pass.set_bind_group(0, &target.compute, &[]);
+        pass.dispatch_workgroups(
+            target.texture.width().div_ceil(WORKGROUP),
+            target.texture.height().div_ceil(WORKGROUP),
+            1,
+        );
+    }
+
+    pub(super) fn render_shader(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        image: &Image,
+        slot: usize,
+    ) -> Result<Arc<wgpu::BindGroup>, String> {
+        let key = TargetKey {
+            program: ebi_core::digest(image.wgsl.as_bytes()),
+            size: image.size,
+            slot,
+        };
+        let target = if let Some(target) = self.shader_targets.get(&key) {
+            target
+        } else {
+            let pipeline = self.shader_pipeline(&key.program, &image.wgsl);
+            let target = Arc::new(self.shader_target(pipeline, image.size, &image.inputs)?);
+            let bytes = ebi_core::math::texture::texture_bytes(image.size[0], image.size[1])?;
+            self.shader_targets.insert(
+                key,
+                target.clone(),
+                bytes + std::mem::size_of_val(image.inputs.as_slice()),
+            );
+            target
+        };
+        self.encode_shader(encoder, &target, &image.inputs);
+        Ok(target.image.clone())
+    }
+
     pub(crate) async fn shader_rgba(
         &mut self,
         wgsl: &str,
         size: [u32; 2],
         inputs: &[f32],
     ) -> Result<Vec<u8>, String> {
-        let limits = self.device.limits();
-        let [width, height] = size;
-        let [groups_x, groups_y] = size.map(|side| side.div_ceil(WORKGROUP));
-        if size
-            .iter()
-            .any(|side| *side == 0 || *side > limits.max_texture_dimension_2d)
-            || groups_x.max(groups_y) > limits.max_compute_workgroups_per_dimension
-        {
-            return Err("shader texture dimensions exceed WebGPU limits".into());
-        }
         let key = ebi_core::digest(wgsl.as_bytes());
-        let pipeline = if let Some(pipeline) = self.shaders.get(&key) {
-            pipeline
-        } else {
-            let errors = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let module = self
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Ebi pixel shader"),
-                    source: wgpu::ShaderSource::Wgsl(wgsl.into()),
-                });
-            let pipeline = self
-                .device
-                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("Ebi shader texture"),
-                    layout: None,
-                    module: &module,
-                    entry_point: Some("main"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                });
-            if let Some(error) = errors.pop().await {
-                return Err(format!("compile Ebi WGSL: {error}"));
-            }
-            let pipeline = Arc::new(pipeline);
-            self.shaders.insert(key, pipeline.clone(), wgsl.len());
-            pipeline
-        };
-
         let errors = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let target = texture(
-            &self.device,
-            [width, height],
-            RGBA,
-            1,
-            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
-        );
-        let view = target.create_view(&Default::default());
-        let mut entries = vec![wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::TextureView(&view),
-        }];
-        let input_buffer;
-        if !inputs.is_empty() {
-            input_buffer = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Ebi shader inputs"),
-                    contents: bytemuck::cast_slice(inputs),
-                    usage: wgpu::BufferUsages::STORAGE,
-                });
-            entries.push(wgpu::BindGroupEntry {
-                binding: 1,
-                resource: input_buffer.as_entire_binding(),
-            });
-        }
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Ebi shader bindings"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &entries,
-        });
+        let pipeline = self.shader_pipeline(&key, wgsl);
+        let target = self.shader_target(pipeline, size, inputs)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups(groups_x, groups_y, 1);
-        }
-        let (buffer, padded) = readback::copy_rgba(&self.device, &mut encoder, &target)?;
+        self.encode_shader(&mut encoder, &target, inputs);
+        let (buffer, padded) = readback::copy_rgba(&self.device, &mut encoder, &target.texture)?;
         let submission = self.queue.submit([encoder.finish()]);
         let validation = errors.pop();
-        // Start mapping before awaiting the browser's validation result.
         #[cfg(not(target_arch = "wasm32"))]
         let mapped = readback::wait_rgba(&self.device, &buffer, submission);
         #[cfg(target_arch = "wasm32")]
@@ -97,6 +169,7 @@ impl GpuRenderer {
         #[cfg(target_arch = "wasm32")]
         let mapped = readback::await_rgba(&buffer).await;
         if let Some(error) = validation.await {
+            self.shaders.remove(&key);
             return Err(format!("dispatch Ebi pixel shader: {error}"));
         }
         mapped?;

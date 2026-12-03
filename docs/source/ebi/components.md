@@ -9,5 +9,4 @@
 - [Colors](colors.md) builds palettes and blends colors.
 - [Scrolling](scrolling.md) moves through a clipped viewport.
 - [Code](code-view.md) highlights, edits, and folds source code.
-- [Voxel scenes](voxels.md) builds and animates in three dimensions.
 - [Charts](charts.md) draws animated plots from typed lists.

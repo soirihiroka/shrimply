@@ -1,12 +1,12 @@
 //! Encode the same WebGPU render passes for desktop textures and HTML canvases.
 use crate::{
     Recording,
-    draw::{Command, Primitive, Region},
+    draw::{Command, Image, Primitive, Region},
 };
 use bytemuck::{Pod, Zeroable};
 use ebi_core::cache::Cache;
 use glam::Vec2;
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 use wgpu::util::DeviceExt;
 
 const SAMPLES: u32 = 4;
@@ -61,6 +61,7 @@ struct Pass {
 
 #[derive(Default)]
 struct FrameData {
+    shader_images: HashMap<usize, Arc<wgpu::BindGroup>>,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     paints: Vec<Paint>,
@@ -80,6 +81,7 @@ pub struct GpuRenderer {
     white: Arc<wgpu::BindGroup>,
     images: Cache<u64, wgpu::BindGroup>,
     shaders: Cache<String, wgpu::ComputePipeline>,
+    shader_targets: Cache<shader::TargetKey, shader::Target>,
     multisample: Option<([u32; 2], wgpu::TextureView)>,
 }
 
@@ -169,6 +171,7 @@ impl GpuRenderer {
             white,
             images: Cache::new(128 * 1024 * 1024, 256),
             shaders: Cache::new(4 * 1024 * 1024, 32),
+            shader_targets: Cache::new(64 * 1024 * 1024, 32),
             multisample: None,
         }
     }
@@ -204,7 +207,18 @@ impl GpuRenderer {
             origin: [0; 2],
             size,
         };
-        self.collect(&recording.commands, region, &mut frame, &mut root)?;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Ebi frame"),
+            });
+        self.collect(
+            &recording.commands,
+            region,
+            &mut frame,
+            &mut root,
+            &mut encoder,
+        )?;
         frame.passes.push(Pass {
             size,
             draws: root,
@@ -232,11 +246,6 @@ impl GpuRenderer {
                 .collect::<Vec<_>>()
                 .as_slice(),
         });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Ebi frame"),
-            });
         if self
             .multisample
             .as_ref()
@@ -336,17 +345,30 @@ impl GpuRenderer {
         region: Region,
         frame: &mut FrameData,
         draws: &mut Vec<Draw>,
+        encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(), String> {
         for command in commands {
             match command {
                 Command::Replay(recording) => {
-                    self.collect(&recording.commands, region, frame, draws)?
+                    self.collect(&recording.commands, region, frame, draws, encoder)?
                 }
                 Command::Draw(primitive) => {
-                    let (image, mode) = if let Some(image) = &primitive.image {
-                        (self.image(image)?, 1)
-                    } else {
-                        (self.white.clone(), 0)
+                    let (image, mode) = match &primitive.image {
+                        None => (self.white.clone(), 0),
+                        Some(Image::Bitmap(image)) => (self.image(image)?, 1),
+                        Some(Image::Shader(image)) => {
+                            let identity = Arc::as_ptr(image) as usize;
+                            let slot = frame.shader_images.len();
+                            let group = match frame.shader_images.entry(identity) {
+                                std::collections::hash_map::Entry::Occupied(entry) => {
+                                    entry.get().clone()
+                                }
+                                std::collections::hash_map::Entry::Vacant(entry) => entry
+                                    .insert(self.render_shader(encoder, image, slot)?)
+                                    .clone(),
+                            };
+                            (group, 1)
+                        }
                     };
                     let indices = frame.push(primitive, region, mode)?;
                     append_draw(draws, indices, image);
@@ -357,7 +379,7 @@ impl GpuRenderer {
                     region: child_region,
                 } => {
                     let mut child = Vec::new();
-                    self.collect(commands, *child_region, frame, &mut child)?;
+                    self.collect(commands, *child_region, frame, &mut child, encoder)?;
                     let view = texture(
                         &self.device,
                         child_region.size,
@@ -389,7 +411,10 @@ impl GpuRenderer {
         Ok(())
     }
 
-    fn image(&mut self, image: &ebi_voxel::Texture) -> Result<Arc<wgpu::BindGroup>, String> {
+    fn image(
+        &mut self,
+        image: &ebi_core::math::texture::Texture,
+    ) -> Result<Arc<wgpu::BindGroup>, String> {
         let key = image.revision();
         if let Some(binding) = self.images.get(&key) {
             return Ok(binding);

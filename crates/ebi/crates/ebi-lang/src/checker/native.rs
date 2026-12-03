@@ -300,9 +300,19 @@ impl Checker<'_> {
                     && parameter.name == "shader"
                 {
                     let ty = self.expression(value, env, None, variables)?;
-                    if !matches!(&ty, Type::Function(signature) if crate::textures::pixel_shader(signature))
-                    {
-                        return Err(self.error("S106", "shader requires a pure function with two leading Number coordinates, optional GPU inputs, and a Color result", value.span));
+                    let Type::Function(signature) = &ty else {
+                        return Err(self.error(
+                            "S106",
+                            "shader requires one declared pixel function",
+                            value.span,
+                        ));
+                    };
+                    if !crate::textures::pixel_shader(signature) {
+                        return Err(self.error(
+                            "S106",
+                            format!("expected a shader taking one ShaderContext and returning Color, found {ty}; bind any other parameters by name before passing the function"),
+                            value.span,
+                        ));
                     }
                     actuals.push(ty);
                     continue;
@@ -314,9 +324,6 @@ impl Checker<'_> {
                 } else {
                     ty
                 };
-                if ty.contains_function() {
-                    return Err(self.error("S111","function values cannot be passed as arguments or stored in containers; call the function directly",value.span));
-                }
                 if !cast.is_some_and(|cast| cast.accepts(&ty)) {
                     self.expect(expected, &ty, value.span)?;
                 }

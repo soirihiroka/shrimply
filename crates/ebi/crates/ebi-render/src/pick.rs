@@ -35,7 +35,7 @@ fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<&Hit>
     if draw.brush.alpha(local) * draw.opacity <= 0. {
         return None;
     }
-    if let Some(image) = &draw.image {
+    if let Some(crate::draw::Image::Bitmap(image)) = &draw.image {
         let x = (local.x - draw.bounds.min.x) / draw.bounds.width() * image.width() as f32;
         let y = (local.y - draw.bounds.min.y) / draw.bounds.height() * image.height() as f32;
         if x < 0.

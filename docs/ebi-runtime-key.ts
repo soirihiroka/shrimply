@@ -5,7 +5,7 @@ const repository = resolve(import.meta.dir, "..");
 export async function ebiRuntimeKey() {
   // Local crates in the ebi-web dependency graph for wasm32-unknown-unknown.
   const crates = [
-    ...["core", "data", "editor", "lang", "render", "runtime", "voxel", "voxel-render", "web"]
+    ...["core", "data", "editor", "lang", "render", "runtime", "web"]
       .map((name) => "crates/ebi/crates/ebi-" + name),
     "crates/math/color",
     "crates/math/core",

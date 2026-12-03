@@ -12,6 +12,7 @@ fn value(asset: Arc<Asset>) -> Value {
             asset,
             width: 120.into(),
             height: 72.into(),
+            fit: Default::default(),
         }),
         position: ebi_core::Vec2::zero(ebi_core::Unit::Length),
         rotation: 0.into(),

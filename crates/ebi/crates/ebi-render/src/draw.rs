@@ -91,13 +91,18 @@ impl Brush {
     }
 }
 
+pub(crate) enum Image {
+    Bitmap(Arc<ebi_core::math::texture::Texture>),
+    Shader(Arc<ebi_core::math::texture::shader::Image>),
+}
+
 pub(crate) struct Primitive {
     pub mesh: Mesh,
     pub transform: Affine2,
     pub clips: Arc<Vec<Clip>>,
     pub brush: Brush,
     pub opacity: f32,
-    pub image: Option<Arc<ebi_voxel::Texture>>,
+    pub image: Option<Image>,
     pub stroke_hit: bool,
     pub bounds: Rect,
     pub hit: Option<Arc<crate::Hit>>,
@@ -157,7 +162,12 @@ impl Command {
                         + draw.mesh.indices.capacity() * std::mem::size_of::<u32>()
                         + draw.brush.stops.capacity() * std::mem::size_of::<[f32; 5]>()
                         + draw.clips.capacity() * std::mem::size_of::<Clip>()
-                        + draw.image.as_ref().map_or(0, |image| image.pixels().len())
+                        + draw.image.as_ref().map_or(0, |image| match image {
+                            Image::Bitmap(image) => image.pixels().len(),
+                            Image::Shader(image) => {
+                                image.wgsl.len() + std::mem::size_of_val(image.inputs.as_slice())
+                            }
+                        })
                         + draw.hit.as_ref().map_or(0, |hit| {
                             hit.id.len() + hit.ancestors.iter().map(String::len).sum::<usize>()
                         })
@@ -242,7 +252,6 @@ impl Context {
 
     fn hit(&self, element: &Element, bounds: Rect) -> Arc<crate::Hit> {
         let kind = match element.geometry.as_ref() {
-            Geometry::Voxel(_) => "VoxelScene",
             Geometry::Circle { .. } => "Circle",
             Geometry::Line { .. } => "Line",
             Geometry::Polyline { .. } => "Polyline",
@@ -566,11 +575,21 @@ impl Drawing<'_> {
         &mut self,
         context: &Context,
         element: &Element,
-        asset: &Arc<media::Asset>,
-        bounds: Rect,
         reveal: Reveal,
         opacity: f32,
     ) -> Result<(), String> {
+        let Geometry::Media {
+            asset,
+            width,
+            height,
+            fit,
+        } = element.geometry.as_ref()
+        else {
+            unreachable!("image geometry")
+        };
+        let half_width = to_f64(*width)? as f32 / 2.;
+        let half_height = to_f64(*height)? as f32 / 2.;
+        let bounds = rect([-half_width, -half_height, half_width, half_height]);
         if !context.visible(bounds) {
             return Ok(());
         }
@@ -584,14 +603,31 @@ impl Drawing<'_> {
         let hit = context.hit(element, bounds);
         let radius = to_f64(element.resolved_corner_radius()?)? as f32;
         let image = ebi_data::media::prepare(asset, ebi_data::Limits::default())?;
-        let content = if radius > 0. || matches!(image.as_ref(), Prepared::Svg(_)) {
-            context.clipped_rounded(bounds, radius)
+        let fitted = if *fit == media::Fit::Cover {
+            let source = match image.as_ref() {
+                Prepared::Svg(tree) => [tree.size().width(), tree.size().height()],
+                _ => [asset.width as f32, asset.height as f32],
+            };
+            let [width, height] =
+                math::media::cover_size(source, [bounds.width(), bounds.height()]);
+            rect([-width / 2., -height / 2., width / 2., height / 2.])
         } else {
-            context.clone()
+            bounds
         };
+        let content =
+            if radius > 0. || fitted != bounds || matches!(image.as_ref(), Prepared::Svg(_)) {
+                context.clipped_rounded(bounds, radius)
+            } else {
+                context.clone()
+            };
         let draw = |drawing: &mut Self, opacity, hit| match image.as_ref() {
-            Prepared::Bitmap(image) => drawing.image(&content, image.clone(), bounds, opacity, hit),
-            Prepared::Svg(svg) => crate::svg::draw(drawing, &content, svg, bounds, opacity, hit),
+            Prepared::Bitmap(image) => {
+                drawing.image(&content, Image::Bitmap(image.clone()), fitted, opacity, hit)
+            }
+            Prepared::Shader(image) => {
+                drawing.image(&content, Image::Shader(image.clone()), fitted, opacity, hit)
+            }
+            Prepared::Svg(svg) => crate::svg::draw(drawing, &content, svg, fitted, opacity, hit),
         };
         let Some(stroke) = &element.stroke else {
             return draw(self, opacity, hit);
@@ -615,7 +651,7 @@ impl Drawing<'_> {
     pub(crate) fn image(
         &mut self,
         context: &Context,
-        image: Arc<ebi_voxel::Texture>,
+        image: Image,
         bounds: Rect,
         opacity: f32,
         hit: Arc<crate::Hit>,
@@ -713,22 +749,7 @@ impl Drawing<'_> {
                     self.shape(&local, element, reveal, opacity)?;
                 }
             }
-            Geometry::Media {
-                asset,
-                width,
-                height,
-            } => {
-                let half_width = to_f64(*width)? as f32 / 2.;
-                let half_height = to_f64(*height)? as f32 / 2.;
-                self.media(
-                    &local,
-                    element,
-                    asset,
-                    rect([-half_width, -half_height, half_width, half_height]),
-                    reveal,
-                    opacity,
-                )?;
-            }
+            Geometry::Media { .. } => self.media(&local, element, reveal, opacity)?,
             Geometry::Box { children, .. } | Geometry::Code { children, .. } => {
                 self.layer(&local, opacity, |drawing| {
                     if matches!(element.geometry.as_ref(), Geometry::Box { .. })

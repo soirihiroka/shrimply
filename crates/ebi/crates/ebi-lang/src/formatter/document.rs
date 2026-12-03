@@ -13,10 +13,7 @@ enum Node {
         depth: usize,
         count: usize,
     },
-    Group {
-        parts: Vec<Doc>,
-        breaks_before_text: bool,
-    },
+    Group(Vec<Doc>),
     Nest(usize, Box<Doc>),
     Choice(Box<Doc>, Box<Doc>),
 }
@@ -41,26 +38,24 @@ impl Doc {
         }
     }
 
-    pub fn group(mut docs: Vec<Self>) -> Self {
-        if docs.len() == 1 {
-            return docs.pop().expect("single document");
+    pub fn group(mut parts: Vec<Self>) -> Self {
+        if parts.len() == 1 {
+            return parts.pop().expect("single document");
         }
-        Self::group_with_break(docs, false)
-    }
-
-    pub fn chain(docs: Vec<Self>) -> Self {
-        Self::group_with_break(docs, true)
-    }
-
-    fn group_with_break(parts: Vec<Self>, breaks_before_text: bool) -> Self {
         Self {
             width: parts
                 .iter()
                 .try_fold(0usize, |width, doc| width.checked_add(doc.width?)),
-            node: Node::Group {
-                parts,
-                breaks_before_text,
-            },
+            node: Node::Group(parts),
+        }
+    }
+
+    fn starts_with_break(&self) -> Option<bool> {
+        match &self.node {
+            Node::Text(text) => (!text.is_empty()).then(|| text.starts_with(['\n', '\r'])),
+            Node::Line { .. } => Some(true),
+            Node::Group(parts) => parts.iter().find_map(Self::starts_with_break),
+            Node::Nest(_, doc) | Node::Choice(_, doc) => doc.starts_with_break(),
         }
     }
 
@@ -143,7 +138,7 @@ pub(super) fn print(docs: &[Doc], options: FormatOptions) -> Result<String, &'st
                     column = indent * options.indent_width;
                 }
             }
-            Node::Group { parts, .. } => {
+            Node::Group(parts) => {
                 let flat = fits();
                 docs.extend(parts.iter().rev().map(|part| (part, depth, flat)));
             }
@@ -165,10 +160,12 @@ fn fits_suffix(mut remaining: usize, stack: &[(&Doc, usize, bool)]) -> bool {
         let width = match &doc.node {
             Node::Line { flat: space, .. } => space.filter(|_| flat).map(str::len),
             Node::Choice(_, broken) if !flat => broken.width,
-            Node::Group {
-                breaks_before_text: true,
-                ..
-            } if !flat && doc.width.is_none_or(|width| width > remaining) => return true,
+            _ if !flat
+                && doc.width.is_some_and(|width| width > remaining)
+                && doc.starts_with_break() == Some(true) =>
+            {
+                return true;
+            }
             _ => doc.width,
         };
         let Some(width) = width else {

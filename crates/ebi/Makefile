@@ -1,35 +1,6 @@
 CARGO ?= cargo
 ARGS ?=
 
-.PHONY: voxel-check voxel-gpu-check voxel-bench
-voxel-check:
-	$(CARGO) clippy -p ebi-voxel -p ebi-voxel-render -p ebi-cli --all-targets -- -D warnings
-	$(CARGO) test -p ebi-voxel
-	$(CARGO) test -p ebi-voxel-render
-	$(CARGO) test -p ebi-lang --no-default-features --test voxels --test voxel_assertions --test voxel_lint --test voxel_materials --test voxel_lights --test voxel_instances
-	$(CARGO) test -p ebi-cli --test voxels --lib
-	$(CARGO) test -p ebi-runtime --test watching voxel_texture_changes_reload_without_source_edits_or_render_requests
-	$(CARGO) test -p ebi-lsp --test xml_completion voxel_layout_tags_and_attributes_come_from_the_native_registry
-voxel-gpu-check:
-	$(CARGO) test -p ebi-voxel-render --tests -- --ignored --nocapture --skip benchmark
-	$(CARGO) test -p ebi-cli --test voxels survival_water_hard_shadows_match_cpu_visibility -- --ignored --nocapture
-voxel-bench:
-	$(CARGO) test --release -p ebi-voxel-render --test render voxel_gpu_benchmark -- --ignored --nocapture
-	$(CARGO) test --release -p ebi-lang --no-default-features --test voxels -- --ignored --nocapture
-.PHONY: voxel-storage-bench
-voxel-storage-bench:
-	$(CARGO) run --release -p ebi-voxel --example storage_bench
-
-.PHONY: voxel-procedural-check voxel-procedural-bench
-voxel-procedural-check:
-	$(CARGO) clippy -p ebi-voxel --lib --test procedural -- -D warnings
-	$(CARGO) clippy -p ebi-lang --no-default-features --lib --test voxel_procedural -- -D warnings
-	$(CARGO) test -p ebi-voxel --test procedural
-	$(CARGO) test -p ebi-lang --no-default-features --test voxel_procedural
-voxel-procedural-bench:
-	$(CARGO) test --release -p ebi-voxel --test procedural procedural_raster_benchmark -- --ignored --nocapture
-	$(CARGO) test --release -p ebi-lang --no-default-features --test voxel_procedural native_ -- --ignored --nocapture --test-threads=1
-
 .PHONY: headless-check
 .PHONY: event-boundaries-check
 event-boundaries-check:
@@ -539,20 +510,13 @@ visual-fixture-check:
 reactivity-fixture-check:
 	$(CARGO) test -p ebi-lang --test reactivity --no-fail-fast
 
-.PHONY: voxel-camera-check voxel-camera-bench
-voxel-camera-check:
-	$(CARGO) test -p ebi-voxel --test camera_curves --test foliage
-	$(CARGO) test -p ebi-lang --no-default-features --test camera_curves
-voxel-camera-bench:
-	$(CARGO) test --release -p ebi-voxel --test camera_curves camera_curve_lookup_benchmark -- --ignored --nocapture
-
 .PHONY: curve-check curve-test curve-bench
 curve-check:
 	$(CARGO) clippy -p ebi-core -p ebi-lang --no-default-features --lib -- -D warnings
 	$(MAKE) curve-test
 curve-test:
 	$(CARGO) test -p ebi-core --test keyframe_curves
-	$(CARGO) test -p ebi-lang --no-default-features --test keyframe_curves --test camera_curves --test reactive_vectors
+	$(CARGO) test -p ebi-lang --no-default-features --test keyframe_curves --test curves --test reactive_vectors
 curve-bench:
 	$(CARGO) test --release -p ebi-core --test keyframe_curves keyframe_curve_benchmark -- --ignored --nocapture
 
@@ -573,35 +537,15 @@ curve-prefix-check:
 curve-prefix-bench:
 	$(CARGO) test --release -p ebi-core --test keyframe_curves keyframe_prefix_diff_benchmark -- --ignored --nocapture
 
-.PHONY: voxel-valley-bench
-voxel-valley-bench:
-	$(CARGO) test --release -p ebi-cli --test voxel_performance actual_valley_same_process_gpu_benchmark -- --ignored --nocapture
-
-.PHONY: voxel-atlas-check voxel-atlas-bench
-voxel-atlas-check:
-	$(CARGO) test -p ebi-voxel-render --lib resident::atlas
-	$(CARGO) clippy -p ebi-voxel-render --lib -- -D warnings
-voxel-atlas-bench:
-	$(CARGO) test --release -p ebi-voxel-render --lib resident::atlas::tests::atlas_mip_generation_benchmark -- --ignored --nocapture
-
 .PHONY: curve-inline-bench
 curve-inline-bench:
 	$(CARGO) test --release -p ebi-lang --no-default-features --test keyframe_curves inline_curve_compile_once_benchmark -- --ignored --nocapture
 
-.PHONY: voxel-quality-bench
-voxel-quality-bench:
-	$(CARGO) test --release -p ebi-cli --test voxel_quality actual_valley_reconstruction_quality_benchmark -- --ignored --nocapture
-
-.PHONY: voxel-texture-check voxel-texture-bench
-voxel-texture-check:
-	$(CARGO) clippy -p ebi-lang --no-default-features --lib --test voxel_textures --test texture_operations -- -D warnings
-	$(CARGO) test -p ebi-lang --no-default-features --test voxel_textures --test texture_operations
+.PHONY: texture-check texture-draw-bench
+texture-check:
+	$(CARGO) clippy -p ebi-lang --no-default-features --lib --test texture_operations -- -D warnings
+	$(CARGO) test -p ebi-lang --no-default-features --test texture_operations
 	$(CARGO) test -p ebi-data --no-default-features --test textures
-voxel-texture-bench:
-	$(CARGO) test --release -p ebi-lang --no-default-features --test voxel_textures native_texture_generation_benchmark -- --ignored --nocapture
-	$(CARGO) test --release -p ebi-lang --no-default-features --test texture_operations retained_texture_performance_benchmark -- --ignored --nocapture
-
-.PHONY: texture-draw-bench
 texture-draw-bench:
 	$(CARGO) test --release -p ebi-lang --test media native_texture_drawing_performance_benchmark -- --ignored --nocapture
 

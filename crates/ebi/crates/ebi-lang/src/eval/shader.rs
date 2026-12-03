@@ -1,6 +1,6 @@
 //! Lower the checked, pure Ebi functions reachable from a texture entry point.
 use super::*;
-use crate::textures::{ShaderType, pixel_shader, shader_function, shader_type};
+use crate::textures::{CONTEXT_FIELDS, ShaderType, pixel_shader, shader_function, shader_type};
 use ebi_core::math::texture::shader;
 use std::fmt::Write as _;
 
@@ -31,28 +31,46 @@ struct Compiler<'a, 'b, 'c> {
     uses_power: bool,
 }
 
+pub(super) struct ShaderProgram {
+    pub source: Value,
+    pub settings: [(&'static str, Value); 2],
+    pub bound: Values,
+}
+
 impl Runtime<'_, '_> {
     pub(super) fn shader_program(
         &mut self,
         shader_value: &Value,
         span: Span,
-    ) -> Result<(Value, Value), Diagnostic> {
-        let Value::Function(key) = shader_value else {
+    ) -> Result<ShaderProgram, Diagnostic> {
+        let Value::Function { key, .. } = shader_value else {
             return Err(self.error("S170", "expected a declared shader function", span));
         };
-        let signature = self
+        let group = self
             .function_group(key)
             .filter(|group| group.clauses.len() == 1)
-            .and_then(|group| self.function_signature(&group.clauses[0]))
-            .filter(|signature| pixel_shader(signature))
+            .filter(|group| {
+                self.callable_signature(group)
+                    .is_some_and(|signature| pixel_shader(&signature))
+            })
             .cloned()
             .ok_or_else(|| {
                 self.error(
                     "S170",
-                    "expected one pure shader function with a checked pixel signature",
+                    "expected a checked shader from ShaderContext to Color",
                     span,
                 )
             })?;
+        let signature = crate::analysis::remaining_signature(
+            self.function_signature(&group.clauses[0])
+                .expect("checked shader"),
+            &group.types,
+            |_| false,
+        );
+        let dpi = Value::Number(Number {
+            value: Fraction::from(self.animation.dpi),
+            unit: Unit::Number,
+        });
         let mut compiler = Compiler {
             runtime: self,
             source: String::new(),
@@ -63,14 +81,26 @@ impl Runtime<'_, '_> {
         let module = compiler.runtime.module.clone();
         let entry = compiler.function(key, &module, span)?;
         let (entry_name, entry_work) = (entry.name.clone(), entry.work);
-        let inputs = signature.parameters[2..]
+        let mut arguments = signature
+            .parameters
+            .iter()
+            .map(|parameter| {
+                if group.bound.contains_key(&parameter.name) {
+                    String::new()
+                } else {
+                    "ctx".to_owned()
+                }
+            })
+            .collect::<Vec<_>>();
+        let inputs = signature
+            .parameters
             .iter()
             .enumerate()
+            .filter(|(_, parameter)| group.bound.contains_key(&parameter.name))
             .map(|(position, parameter)| (parameter.name.as_str(), (position, &parameter.ty)))
             .collect::<BTreeMap<_, _>>();
-        let mut offset = 0;
+        let mut offset = 1;
         let mut loads = String::new();
-        let mut arguments = vec![String::new(); inputs.len()];
         // Records are packed in sorted name order. Invoke the callback in its declared order.
         for (name, (position, ty)) in inputs {
             let ty = shader_type(ty).expect("checked shader input");
@@ -78,6 +108,13 @@ impl Runtime<'_, '_> {
                 ShaderType::Number | ShaderType::Bool => 1,
                 ShaderType::Color => 4,
                 ShaderType::List(count) => count,
+                ShaderType::Context => {
+                    return Err(compiler.runtime.error(
+                        "S170",
+                        "only the GPU supplies ShaderContext",
+                        span,
+                    ));
+                }
             };
             if offset + components > shader::MAX_INPUT_COMPONENTS {
                 return Err(compiler.runtime.error(
@@ -98,19 +135,28 @@ impl Runtime<'_, '_> {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
+                ShaderType::Context => unreachable!("checked shader input"),
             };
             writeln!(loads, "    // {name}: {components} f32 component(s) at offset {offset}\n    let input_{offset} = {expression};").unwrap();
-            arguments[position] = format!(", input_{offset}");
+            arguments[position] = format!("input_{offset}");
             offset += components;
         }
 
         let mut source = String::from(
-            "@group(0) @binding(0) var ebi_output: texture_storage_2d<rgba8unorm, write>;\n",
+            "@group(0) @binding(0) var ebi_output: texture_storage_2d<rgba8unorm, write>;
+             @group(0) @binding(1) var<storage, read> ebi_inputs: array<f32>;
+
+             struct EbiShaderContext {
+",
         );
-        if offset != 0 {
-            source.push_str("@group(0) @binding(1) var<storage, read> ebi_inputs: array<f32>;\n");
+        for (field, ty, _) in CONTEXT_FIELDS {
+            writeln!(source, "    {field}: {},", ty.wgsl()).unwrap();
         }
-        source.push('\n');
+        source.push_str(
+            "}
+
+",
+        );
         if compiler.uses_power {
             source.push_str(
                 "fn ebi_pow(base: f32, exponent: f32) -> f32 {
@@ -126,32 +172,43 @@ impl Runtime<'_, '_> {
             );
         }
         source.push_str(&compiler.source);
-        let group = shader::WORKGROUP;
+        let workgroup = shader::WORKGROUP;
         writeln!(
             source,
-            "@compute @workgroup_size({group}, {group})
+            "@compute @workgroup_size({workgroup}, {workgroup})
 fn main(@builtin(global_invocation_id) id: vec3u) {{
     let size = textureDimensions(ebi_output);
     if (any(id.xy >= size)) {{ return; }}
-    let uv = (vec2f(id.xy) + vec2f(0.5f)) / vec2f(size);"
+    let uv = (vec2f(id.xy) + vec2f(0.5f)) / vec2f(size);
+    let ctx = EbiShaderContext({});",
+            CONTEXT_FIELDS
+                .map(|(_, _, expression)| expression)
+                .join(", ")
         )
         .unwrap();
         source.push_str(&loads);
-        let inputs = arguments.concat();
         writeln!(
             source,
-            "    textureStore(ebi_output, id.xy, {}(uv.x, uv.y{inputs}));\n}}",
-            entry_name
+            "    textureStore(ebi_output, id.xy, {entry_name}({}));
+}}",
+            arguments.join(", ")
         )
         .unwrap();
         let work = entry_work.saturating_add(offset as u64);
-        Ok((
-            Value::String(source.into()),
-            Value::Number(Number {
-                value: Fraction::from(work),
-                unit: Unit::Number,
-            }),
-        ))
+        Ok(ShaderProgram {
+            source: Value::String(source.into()),
+            settings: [
+                (
+                    "work",
+                    Value::Number(Number {
+                        value: Fraction::from(work),
+                        unit: Unit::Number,
+                    }),
+                ),
+                ("dpi", dpi),
+            ],
+            bound: group.bound.clone(),
+        })
     }
 }
 
@@ -162,6 +219,7 @@ impl ShaderType {
             Self::Bool => "bool".into(),
             Self::Color => "vec4f".into(),
             Self::List(count) => format!("array<f32, {count}>"),
+            Self::Context => "EbiShaderContext".into(),
         }
     }
 }
@@ -194,8 +252,9 @@ impl Compiler<'_, '_, '_> {
             let signature = self
                 .runtime
                 .function_signature(function)
-                .filter(|signature| shader_function(signature))
-                .ok_or_else(|| error("shader helpers require a pure, non-generic signature with GPU types and no default parameters"))?;
+                .map(|signature| crate::analysis::remaining_signature(signature, &group.types, |_| false))
+                .filter(shader_function)
+                .ok_or_else(|| error("shader functions require concrete GPU-compatible types and at most the sig capability"))?;
             let result = shader_type(&signature.result).expect("checked shader result");
             let mut locals = Locals::new();
             let mut parameters = Vec::new();
@@ -315,12 +374,12 @@ impl Compiler<'_, '_, '_> {
         .cloned();
         let Some(binding @ (Binding::Value(_) | Binding::Deferred(_))) = binding else {
             return Err(scope.error(
-                "expected a static shader capture; pass changing values through inputs",
+                "expected a static shader capture; bind changing values as sig parameters",
                 expr.span,
             ));
         };
         if matches!(binding, Binding::Value(Value::Signal(_))) {
-            return Err(scope.error("pass signals through shader inputs", expr.span));
+            return Err(scope.error("bind signals as shader parameters", expr.span));
         }
         let previous = std::mem::replace(&mut self.runtime.module, scope.module.to_owned());
         let value = self.runtime.binding_value(&binding, expr.span);
@@ -345,6 +404,15 @@ impl Compiler<'_, '_, '_> {
             ExprKind::Bool(value) => Ok((Bool, value.to_string())),
             ExprKind::Name(name) if locals.contains_key(name) => Ok(locals[name].clone()),
             ExprKind::Name(_) | ExprKind::Member(_, _) => {
+                if let ExprKind::Member(base, field) = &expr.kind
+                    && let ExprKind::Name(name) = &base.kind
+                    && let Some((Context, value)) = locals.get(name)
+                    && let Some((field, ty, _)) = CONTEXT_FIELDS
+                        .into_iter()
+                        .find(|(name, _, _)| field == name)
+                {
+                    return Ok((ty, format!("({value}).{field}")));
+                }
                 if let ExprKind::Member(base, field) = &expr.kind
                     && let ExprKind::Call { callee, args, .. } = &base.kind
                     && let ExprKind::Member(color, method) = &callee.kind
@@ -425,39 +493,47 @@ impl Compiler<'_, '_, '_> {
         span: Span,
     ) -> Result<(ShaderType, String), Diagnostic> {
         let error = |message| Diagnostic::new("S170", message, scope.module, span);
-        let mut builtin = None;
-        let mut helper = None;
-        let names: Vec<&str>;
-        if let ExprKind::Name(name) = &callee.kind
-            && let Some(declaration) = prelude::builtin(name)
-        {
-            builtin = Some(name.as_str());
-            names = declaration
-                .parameters
-                .iter()
-                .map(|p| p.name)
-                .collect::<Vec<_>>();
-        } else {
-            let Value::Function(key) = self.capture(callee, scope)? else {
+        let Some(builtin) = (match &callee.kind {
+            ExprKind::Name(name) => prelude::builtin(name),
+            _ => None,
+        }) else {
+            let Value::Function { key, .. } = self.capture(callee, scope)? else {
                 return Err(error("expected a direct shader helper call"));
             };
-            names = self
+            let group = self
                 .runtime
                 .function_group(&key)
-                .and_then(|group| group.clauses.first())
-                .ok_or_else(|| error("expected a declared shader helper"))?
-                .parameters
-                .iter()
-                .map(|p| p.name.as_str())
-                .collect();
-            helper = Some(key);
-        }
-        let ordered = names
-            .into_iter()
+                .cloned()
+                .ok_or_else(|| error("expected a declared shader helper"))?;
+            let mut index = 0;
+            let mut values = Vec::with_capacity(group.clauses[0].parameters.len());
+            for parameter in &group.clauses[0].parameters {
+                let value = if let Some(value) = group.bound.get(&parameter.name) {
+                    literal(value).map_err(|message| scope.error(message, span))?
+                } else {
+                    let argument = crate::timing::argument(args, index, &parameter.name)
+                        .ok_or_else(|| {
+                            error("shader helper calls must supply all remaining parameters")
+                        })?;
+                    index += 1;
+                    self.expression(argument, scope, locals)?
+                };
+                values.push(value);
+            }
+            let function = self.function(&key, scope.module, span)?;
+            scope.work = scope.work.saturating_add(function.work);
+            return Ok((
+                function.result,
+                format!("{}({})", function.name, arguments(values)),
+            ));
+        };
+        let ordered = builtin
+            .parameters
+            .iter()
             .enumerate()
-            .map(|(index, name)| crate::timing::argument(args, index, name))
+            .map(|(index, parameter)| crate::timing::argument(args, index, parameter.name))
             .collect::<Vec<_>>();
-        if builtin == Some("Color") {
+        if builtin.name == "Color" {
             let text = match ordered.as_slice() {
                 [
                     Some(Expr {
@@ -475,22 +551,13 @@ impl Compiler<'_, '_, '_> {
         for argument in ordered.into_iter().flatten() {
             values.push(self.expression(argument, scope, locals)?);
         }
-        if let Some(key) = helper {
-            let function = self.function(&key, scope.module, span)?;
-            scope.work = scope.work.saturating_add(function.work);
-            return Ok((
-                function.result,
-                format!("{}({})", function.name, arguments(values)),
-            ));
-        }
-
         use ShaderType::*;
         if !values.iter().all(|(ty, _)| *ty == Number) {
             return Err(error(
                 "this shader builtin requires unitless Number arguments",
             ));
         }
-        let name = builtin.expect("builtin or helper");
+        let name = builtin.name;
         let call = match name {
             "Rgb" => {
                 if values.len() == 3 {
@@ -538,6 +605,13 @@ fn literal(value: &Value) -> Result<(ShaderType, String), String> {
             let [r, g, b, a] = color.srgba()?;
             Ok((Color, format!("vec4f({r:?}f, {g:?}f, {b:?}f, {a:?}f)")))
         }
-        _ => Err("shader captures must be a unitless Number, Bool, or Color; pass other values through inputs".into()),
+        Value::List(values) => {
+            let ty = List(values.len());
+            let values = values.iter().map(|value| {
+                shader::scalar(value.number()?).map(|value| format!("{value:?}f"))
+            }).collect::<Result<Vec<_>, _>>()?;
+            Ok((ty, format!("{}({})", ty.wgsl(), values.join(", "))))
+        }
+        _ => Err("shader captures must be Numbers, Bools, Colors, or fixed numeric lists; bind live values to the entry shader".into()),
     }
 }

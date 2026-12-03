@@ -69,7 +69,13 @@ fn group(
                         svg::ImageKind::PNG(bytes) | svg::ImageKind::JPEG(bytes) => {
                             let image =
                                 ebi_data::texture::decode(bytes, ebi_data::Limits::default())?;
-                            drawing.image(&context, image, bounds, 1., hit.clone())?;
+                            drawing.image(
+                                &context,
+                                crate::draw::Image::Bitmap(image),
+                                bounds,
+                                1.,
+                                hit.clone(),
+                            )?;
                         }
                         svg::ImageKind::GIF(_) | svg::ImageKind::WEBP(_) => {
                             return Err("SVG embedded still images require PNG or JPEG".into());

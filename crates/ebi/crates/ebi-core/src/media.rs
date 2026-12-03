@@ -7,10 +7,21 @@ pub enum Kind {
     Bitmap,
     Svg,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    #[default]
+    Fill,
+    Cover,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Source {
     Encoded(Arc<Vec<u8>>),
-    Texture(Arc<ebi_voxel::Texture>),
+    Texture(Arc<crate::math::texture::Texture>),
+    /// Render-only sampling state. Prepared and serialized scenes use ordinary media.
+    #[serde(skip)]
+    Shader(Arc<crate::math::texture::shader::Image>),
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Asset {
@@ -35,7 +46,7 @@ impl Asset {
             height,
         })
     }
-    pub fn from_texture(texture: Arc<ebi_voxel::Texture>) -> Self {
+    pub fn from_texture(texture: Arc<crate::math::texture::Texture>) -> Self {
         Self {
             kind: Kind::Bitmap,
             width: texture.width(),
@@ -49,6 +60,20 @@ impl Asset {
     }
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+    pub(crate) fn from_shader(shader: Arc<crate::math::texture::shader::Image>) -> Self {
+        let [width, height] = shader.size;
+        let mut key = shader.wgsl.as_bytes().to_vec();
+        key.extend(width.to_le_bytes());
+        key.extend(height.to_le_bytes());
+        key.extend(shader.inputs.iter().flat_map(|value| value.to_le_bytes()));
+        Self {
+            kind: Kind::Bitmap,
+            source: Source::Shader(shader),
+            fingerprint: crate::digest(&key),
+            width,
+            height,
+        }
     }
 }
 impl<'de> Deserialize<'de> for Asset {
@@ -76,6 +101,7 @@ impl<'de> Deserialize<'de> for Asset {
                 }
                 Ok(Self::from_texture(texture))
             }
+            super::media::Source::Shader(_) => unreachable!("renderer-only shader"),
         }
     }
 }

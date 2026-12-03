@@ -23,12 +23,8 @@ pub enum Native {
     CodeRange,
     CodeLines,
     CodeTheme,
-    VoxelBox,
-    VoxelPart,
-    SunLight,
-    PointLight,
-    Environment,
-    Camera(crate::voxel::camera::Op),
+    #[serde(alias = "Camera")]
+    Curve(crate::curve::native::Op),
     Perceptual(crate::math::color::Op),
     Texture(crate::math::texture::Op),
     String(crate::math::string::Op),
@@ -53,21 +49,13 @@ impl Native {
         if let Some(operation) = crate::math::color::Op::from_name(name) {
             return Some(Self::Perceptual(operation));
         }
-        if let Some(operation) = crate::voxel::camera::Op::from_name(name) {
-            return Some(Self::Camera(operation));
+        if let Some(operation) = crate::curve::native::Op::from_name(name) {
+            return Some(Self::Curve(operation));
         }
-        [
-            Self::Color,
-            Self::VoxelBox,
-            Self::VoxelPart,
-            Self::SunLight,
-            Self::PointLight,
-            Self::Environment,
-            Self::Len,
-        ]
-        .into_iter()
-        .chain(Self::CODE_VALUES.iter().copied())
-        .find(|operation| operation.name() == name)
+        [Self::Color, Self::Len]
+            .into_iter()
+            .chain(Self::CODE_VALUES.iter().copied())
+            .find(|operation| operation.name() == name)
     }
     pub fn name(self) -> &'static str {
         self.declaration().0
@@ -80,7 +68,7 @@ impl Native {
             Self::Texture(operation) => operation.declaration(),
             Self::String(operation) => operation.declaration(),
             Self::Perceptual(operation) => operation.declaration(),
-            Self::Camera(operation) => operation.declaration(),
+            Self::Curve(operation) => operation.declaration(),
             Self::Color => (
                 "Color",
                 "Make a color from a supported color string, such as a CSS hex color or a named color.",
@@ -90,26 +78,6 @@ impl Native {
                 "Count items in a collection or Unicode scalar values in a String. Use `len(value)` or `value.len()` for the same result.\n\
                  @param items - The text or collection to measure.\n\
                  @returns The count as a Number.",
-            ),
-            Self::VoxelBox => (
-                "VoxelBox",
-                "Arrange voxel assets or child layouts using a 3D layout flow and spacing.",
-            ),
-            Self::VoxelPart => (
-                "VoxelPart",
-                "Wrap a voxel asset as a configurable child in a 3D layout.",
-            ),
-            Self::SunLight => (
-                "SunLight",
-                "Configure a directional light with color, intensity, and angular diameter.",
-            ),
-            Self::PointLight => (
-                "PointLight",
-                "Configure a position-dependent light with color, intensity, and radius.",
-            ),
-            Self::Environment => (
-                "Environment",
-                "Configure the color and intensity of the light environment, and whether it is visible as the background.",
             ),
             Self::CodeStyle => (
                 "CodeStyle",
@@ -140,11 +108,7 @@ impl Native {
             Self::Texture(operation) => operation.signature(),
             Self::String(operation) => operation.signature(),
             Self::Perceptual(operation) => operation.signature(),
-            Self::Camera(operation) => crate::voxel::camera::signature(operation),
-            Self::VoxelBox | Self::VoxelPart => crate::voxel::config::signature(self.name()),
-            Self::SunLight | Self::PointLight | Self::Environment => {
-                crate::voxel::lights::signature(self.name())
-            }
+            Self::Curve(operation) => crate::curve::native::signature(operation),
             Self::Color => (vec![("value", Type::String, false)], Type::Color),
             Self::Len => (vec![("items", Type::Unknown, true)], num),
             Self::CodeStyle => (
@@ -216,8 +180,8 @@ impl Native {
         }) {
             return Err(format!("{} has no '{name}' argument", self.name()));
         }
-        if let Self::Camera(operation) = self {
-            crate::voxel::camera::checked_result(operation, actuals, result)
+        if let Self::Curve(operation) = self {
+            crate::curve::native::checked_result(operation, actuals, result)
         } else if let Self::Texture(operation) = self {
             operation.check(actuals, result)
         } else {
@@ -229,7 +193,7 @@ impl Native {
         match self {
             Self::Texture(_) => unreachable!("texture work is reserved by atomic evaluate"),
             Self::Perceptual(operation) => Ok(operation.work()),
-            Self::Camera(operation) => crate::voxel::camera::work(operation, args),
+            Self::Curve(operation) => crate::curve::native::work(operation, args),
             Self::Len => Ok(args
                 .get("items")
                 .and_then(|value| value.string().ok())
@@ -264,18 +228,14 @@ impl Native {
         if let Self::Perceptual(operation) = self {
             return operation.execute(args);
         }
-        if let Self::Camera(operation) = self {
-            return crate::voxel::camera::execute(operation, args);
+        if let Self::Curve(operation) = self {
+            return crate::curve::native::execute(operation, args);
         }
         let required = |name: &str| {
             args.get(name)
                 .ok_or_else(|| format!("{} missing '{name}'", self.name()))
         };
         match self.name() {
-            "VoxelBox" | "VoxelPart" => crate::voxel::config::execute(self.name(), args),
-            "SunLight" | "PointLight" | "Environment" => {
-                crate::voxel::lights::execute(self.name(), args)
-            }
             "Color" => Ok(Value::Color(crate::Color::parse(
                 args.get("value")
                     .map(Value::string)

@@ -1,8 +1,8 @@
 # Images and textures
 
 ```ebi-demo-open
-let noise = Noise(seed=42, axes="xy", scale=4, octaves=3).remap(-1, 1, 0, 1)
-let texture = Texture(size=[72,72], field=noise, colors=[Color("blue5"), Color("orange3")])
+let tile = Texture(size=[2,2], pixels=[Color("blue5"), Color("orange3"), Color("orange3"), Color("blue5")])
+let texture = tile.resize(size=[24,24], filter="nearest").tile(size=[72,72])
 let original = <Image src={texture} width={124pt} position={[-90pt,0pt]}/>
 let processed = <Image src={texture.hue(75deg)} width={124pt} position={[90pt,0pt]}/>
 original
@@ -11,11 +11,11 @@ processed.rotate_to(-18deg, duration=1.7s, ease="smootherstep")
 processed.rotate_to(0deg, duration=850ms, ease="smootherstep")
 ```
 
-Change the seed, the two palette colors, or the hue adjustment. Both images come from the same texture.
+Change the two colors, the tile size, or the hue adjustment. Both images come from the same texture.
 
 ## Load a file
 
-Set `<Image src="./photo.png" width={300pt}/>` to show a file, or pass a `Texture` as the source. Set only one dimension to keep the aspect ratio. Local files reload when saved. SVGs retain their vector shapes.
+Set `<Image src="./photo.png" width={300pt}/>` to show a file, or pass a `Texture` as the source. Set one dimension to size the other from the image aspect ratio. Set both dimensions with `fit="cover"` to fill the frame with a centered crop. Local files reload when saved. SVGs retain their vector shapes.
 
 Size and style an image using Ebi markup attributes and utilities.
 
@@ -30,18 +30,12 @@ Rounding clips the image itself, including textures and SVGs. Set an explicit
 
 ```ebi-signature
 read<Texture>(path: String): Texture
-Texture(
-    size: List<Number, 2>, pixels?: List<Color>, fill?: Color,
-    field?: Density, colors?: List<Color>, mask?: Density, alpha?: Density,
-    space: "oklab" | "oklch" | "linear-rgb" | "srgb" = "oklab"
-): Texture
+Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
 ```
 
 `read<Texture>` decodes static PNG/JPEG. Sizes are integer pixels, up to
-4096 per axis within host budgets. Choose `pixels` (row-major), `fill`, or
-`field` with `colors`; the default is transparent. A field value 0..1
-indexes the palette. `mask > 0` keeps a pixel; `alpha` multiplies opacity
-by a value clamped to 0..1. See [Colors](colors.md) for interpolation spaces.
+4096 per axis within host budgets. Supply `pixels` in row-major order or
+use `fill` for a solid color. The default fill is transparent.
 
 Generate procedural textures from a pure Ebi function and animate its inputs on the timeline. [GPU shaders](shaders.md)
 
@@ -86,9 +80,7 @@ texture.draw(content: Element): Texture
 Factors are nonnegative; 1 preserves the original. `blend` requires equal
 sizes and uses the same spaces as `Color.mix`. `composite` places an overlay
 at a signed pixel offset. `mask` multiplies alpha; `with_alpha` replaces it;
-`cutout` makes alpha binary for voxel foliage. `draw` bakes a 2D snapshot
+`cutout` makes alpha binary. `draw` bakes a 2D snapshot
 using Skia; SVG inputs are rejected.
 
-All operations return immutable values and accept signals. Pixels are shared
-between `Image` and `VoxelMaterial`; voxel texture faces must have equal
-sizes and binary alpha. Export through the CLI/editor; Ebi has no save API.
+All operations return immutable values and accept signals. Export through the CLI or editor.

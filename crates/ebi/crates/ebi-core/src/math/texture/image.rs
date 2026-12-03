@@ -15,7 +15,7 @@ pub(super) const FILTERS: [(&str, FilterType); 5] = [
 pub(super) const FLIP_AXES: [&str; 3] = ["x", "y", "xy"];
 pub(super) const MASK_CHANNELS: [&str; 2] = ["alpha", "luma"];
 type View<'a> = ImageBuffer<Rgba<u8>, &'a [u8]>;
-fn view(texture: &ebi_voxel::Texture) -> View<'_> {
+fn view(texture: &super::Texture) -> View<'_> {
     ImageBuffer::from_raw(texture.width(), texture.height(), texture.pixels().as_ref())
         .expect("validated texture layout")
 }
@@ -25,7 +25,7 @@ fn rgba(pixel: [u8; 4]) -> FloatColor<f32> {
 fn bytes(color: FloatColor<f32>) -> [u8; 4] {
     color.to_rgba_u32().to_le_bytes()
 }
-fn linear(texture: &ebi_voxel::Texture) -> Rgba32FImage {
+fn linear(texture: &super::Texture) -> Rgba32FImage {
     let source = view(texture);
     ImageBuffer::from_fn(texture.width(), texture.height(), |x, y| {
         Rgba(
@@ -83,13 +83,13 @@ pub(super) fn rotated_size(size: [u32; 2], angle: f64, expand: bool) -> Result<[
     }
     Ok(out.map(|value| value.max(1.0) as u32))
 }
-pub(super) fn crop(source: &ebi_voxel::Texture, min: [u32; 2], size: [u32; 2]) -> RgbaImage {
+pub(super) fn crop(source: &super::Texture, min: [u32; 2], size: [u32; 2]) -> RgbaImage {
     let input = view(source);
     ImageBuffer::from_fn(size[0], size[1], |x, y| {
         *input.get_pixel(x + min[0], y + min[1])
     })
 }
-pub(super) fn resize(source: &ebi_voxel::Texture, size: [u32; 2], filter: FilterType) -> RgbaImage {
+pub(super) fn resize(source: &super::Texture, size: [u32; 2], filter: FilterType) -> RgbaImage {
     if filter == FilterType::Nearest {
         let input = view(source);
         return ImageBuffer::from_fn(size[0], size[1], |x, y| {
@@ -102,7 +102,7 @@ pub(super) fn resize(source: &ebi_voxel::Texture, size: [u32; 2], filter: Filter
     }
     finish(imageops::resize(&linear(source), size[0], size[1], filter))
 }
-pub(super) fn flip(source: &ebi_voxel::Texture, axes: &str) -> RgbaImage {
+pub(super) fn flip(source: &super::Texture, axes: &str) -> RgbaImage {
     let source = view(source);
     match axes {
         "x" => imageops::flip_horizontal(&source),
@@ -111,7 +111,7 @@ pub(super) fn flip(source: &ebi_voxel::Texture, axes: &str) -> RgbaImage {
     }
 }
 pub(super) fn rotate(
-    source: &ebi_voxel::Texture,
+    source: &super::Texture,
     size: [u32; 2],
     angle: f64,
     nearest: bool,
@@ -191,7 +191,7 @@ pub(super) fn rotate(
     })
 }
 pub(super) fn pad(
-    source: &ebi_voxel::Texture,
+    source: &super::Texture,
     size: [u32; 2],
     at: [i64; 2],
     fill: [u8; 4],
@@ -200,17 +200,13 @@ pub(super) fn pad(
     imageops::replace(&mut output, &view(source), at[0], at[1]);
     output
 }
-pub(super) fn tile(source: &ebi_voxel::Texture, size: [u32; 2]) -> RgbaImage {
+pub(super) fn tile(source: &super::Texture, size: [u32; 2]) -> RgbaImage {
     let input = view(source);
     ImageBuffer::from_fn(size[0], size[1], |x, y| {
         *input.get_pixel(x % source.width(), y % source.height())
     })
 }
-pub(super) fn blur(
-    source: &ebi_voxel::Texture,
-    radius: f32,
-    sharpen: Option<(f32, f32)>,
-) -> RgbaImage {
+pub(super) fn blur(source: &super::Texture, radius: f32, sharpen: Option<(f32, f32)>) -> RgbaImage {
     let mut input = linear(source);
     let blurred = imageops::fast_blur(&input, radius);
     if let Some((amount, threshold)) = sharpen {
@@ -227,7 +223,7 @@ pub(super) fn blur(
         finish(blurred)
     }
 }
-pub(super) fn adjust(source: &ebi_voxel::Texture, operation: Op, factor: f32) -> RgbaImage {
+pub(super) fn adjust(source: &super::Texture, operation: Op, factor: f32) -> RgbaImage {
     let input = view(source);
     let mean = if operation == Op::Contrast {
         let mut sum = 0.0f64;
@@ -271,8 +267,8 @@ pub(super) fn adjust(source: &ebi_voxel::Texture, operation: Op, factor: f32) ->
     })
 }
 pub(super) fn blend(
-    source: &ebi_voxel::Texture,
-    other: &ebi_voxel::Texture,
+    source: &super::Texture,
+    other: &super::Texture,
     amount: f64,
     space: math::color::MixSpace,
 ) -> Result<RgbaImage, String> {
@@ -294,8 +290,8 @@ pub(super) fn blend(
     Ok(output)
 }
 pub(super) fn composite(
-    source: &ebi_voxel::Texture,
-    over: &ebi_voxel::Texture,
+    source: &super::Texture,
+    over: &super::Texture,
     at: [i64; 2],
     mode: LayerBlendMode,
     opacity: f32,
@@ -331,8 +327,8 @@ pub(super) fn composite(
     output
 }
 pub(super) fn alpha(
-    source: &ebi_voxel::Texture,
-    mask: Option<&ebi_voxel::Texture>,
+    source: &super::Texture,
+    mask: Option<&super::Texture>,
     scalar: f32,
     channel: &str,
     replace: bool,
@@ -357,7 +353,7 @@ pub(super) fn alpha(
         Rgba(pixel)
     })
 }
-pub(super) fn cutout(source: &ebi_voxel::Texture, threshold: f64) -> RgbaImage {
+pub(super) fn cutout(source: &super::Texture, threshold: f64) -> RgbaImage {
     let input = view(source);
     ImageBuffer::from_fn(source.width(), source.height(), |x, y| {
         let mut pixel = input.get_pixel(x, y).0;

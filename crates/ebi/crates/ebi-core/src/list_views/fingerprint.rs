@@ -99,7 +99,7 @@ impl Serialize for TextKey<'_> {
 }
 #[derive(Serialize)]
 enum GeometryKey<'a> {
-    Media(&'a str, &'a Fraction, &'a Fraction),
+    Media(&'a str, &'a Fraction, &'a Fraction, crate::media::Fit),
     Box(&'a crate::CornerRadius, Vec<&'a str>),
     Leaf(&'a Geometry),
     Text(TextKey<'a>),
@@ -127,7 +127,8 @@ impl Serialize for CatalogEntry<'_> {
                 asset,
                 width,
                 height,
-            } => GeometryKey::Media(asset.fingerprint(), width, height),
+                fit,
+            } => GeometryKey::Media(asset.fingerprint(), width, height, *fit),
             Geometry::Box { children, radius } => GeometryKey::Box(
                 radius,
                 children.iter().map(|child| child.id.as_str()).collect(),
@@ -159,7 +160,7 @@ impl Serialize for CatalogEntry<'_> {
 struct VisualElement<'a>(&'a Element, &'a Signatures);
 #[derive(Serialize)]
 enum VisualGeometry<'a> {
-    Media(&'a str, &'a Fraction, &'a Fraction),
+    Media(&'a str, &'a Fraction, &'a Fraction, crate::media::Fit),
     Box(&'a crate::CornerRadius, Vec<VisualElement<'a>>),
     Leaf(&'a Geometry),
     Text(TextKey<'a>),
@@ -185,7 +186,8 @@ impl Serialize for VisualElement<'_> {
                 asset,
                 width,
                 height,
-            } => VisualGeometry::Media(asset.fingerprint(), width, height),
+                fit,
+            } => VisualGeometry::Media(asset.fingerprint(), width, height, *fit),
             Geometry::Box { children, radius } => VisualGeometry::Box(
                 radius,
                 children

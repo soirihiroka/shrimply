@@ -335,9 +335,10 @@ impl Runtime<'_, '_> {
             return Err(self.error("S303","live reactive bindings exceed the configured data-value limit; reduce retained signals/cells or loop output",span));
         }
         let ty = self.binding_type(span)?;
-        if kind==BindingKind::Sig && let ExprKind::Call{callee,..}=&expr.kind
-            && self.loaded.iter().find(|module|module.id==self.module).and_then(|module|crate::analysis::lookup(callee,module.checked.as_ref())).is_some_and(|ty|matches!(ty,Type::Function(signature) if matches!(signature.result.as_ref(),Type::Signal(_)))) {
-            let Value::Signal(signal)=self.capture_signal(expr,env,&ty)? else{unreachable!("checked signal factory")};
+        if kind == BindingKind::Sig && self.call_returns_signal(expr) {
+            let Value::Signal(signal) = self.capture_signal(expr, env, &ty)? else {
+                unreachable!("checked signal factory")
+            };
             return Ok(Binding::Reactive(signal.id));
         }
         let node = if kind == BindingKind::Mut {
@@ -713,7 +714,12 @@ impl Runtime<'_, '_> {
             if self.observed_signal(expr).is_some() {
                 return false;
             }
-            if let ExprKind::Call { callee, args, .. } = &expr.kind {
+            if let ExprKind::Call { callee, args, .. } = &expr.kind
+                && !module
+                    .checked
+                    .partial_calls
+                    .contains(&(expr.span.start, expr.span.end))
+            {
                 mutates |= crate::analysis::lookup(callee, module.checked.as_ref())
                     .is_some_and(|ty| ty.signatures().iter().any(|signature| signature.mutates))
                     || crate::timing::builtin_call(callee, args, &module.checked.native_methods)

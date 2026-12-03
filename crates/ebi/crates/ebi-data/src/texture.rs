@@ -6,7 +6,10 @@ use image::{
 };
 use std::{io::Cursor, sync::Arc};
 
-pub fn decode(bytes: &[u8], limits: Limits) -> Result<Arc<ebi_voxel::Texture>, String> {
+pub fn decode(
+    bytes: &[u8],
+    limits: Limits,
+) -> Result<Arc<ebi_core::math::texture::Texture>, String> {
     let format = image::guess_format(bytes).map_err(|error| format!("texture format: {error}"))?;
     // image's JPEG wrapper copies its encoded input before returning a decoder;
     // header parsing may also retain metadata. Reserve these before construction.
@@ -29,7 +32,7 @@ pub fn decode(bytes: &[u8], limits: Limits) -> Result<Arc<ebi_voxel::Texture>, S
             }
             let width = u32::from_be_bytes(header[4..8].try_into().expect("IHDR width"));
             let height = u32::from_be_bytes(header[8..12].try_into().expect("IHDR height"));
-            let rgba = ebi_voxel::texture_bytes(width, height)?;
+            let rgba = ebi_core::math::texture::texture_bytes(width, height)?;
             let reserved = rgba
                 .checked_mul(4)
                 .and_then(|value| value.checked_add(encoded_peak))
@@ -70,9 +73,9 @@ fn pixels(
     encoded_bytes: usize,
     limits: Limits,
     decoder_limits: image::Limits,
-) -> Result<Arc<ebi_voxel::Texture>, String> {
+) -> Result<Arc<ebi_core::math::texture::Texture>, String> {
     let (width, height) = decoder.dimensions();
-    let rgba_bytes = ebi_voxel::texture_bytes(width, height)?;
+    let rgba_bytes = ebi_core::math::texture::texture_bytes(width, height)?;
     // 16-bit PNG may retain an eight-byte source and four-byte conversion per
     // pixel. Vec-to-Arc publication also briefly duplicates the RGBA8 output.
     let peak = rgba_bytes
@@ -91,5 +94,5 @@ fn pixels(
     let rgba = DynamicImage::from_decoder(decoder)
         .map_err(|error| format!("texture decoding: {error}"))?
         .into_rgba8();
-    ebi_voxel::Texture::new(width, height, rgba.into_raw().into()).map(Arc::new)
+    ebi_core::math::texture::Texture::new(width, height, rgba.into_raw().into()).map(Arc::new)
 }

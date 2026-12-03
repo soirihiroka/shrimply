@@ -84,6 +84,28 @@ let answers = [1, 2, 3].map(fn (value: Number): Number {
 })
 ```
 
+## Partial application
+
+Supply one or more named arguments to a single-clause function and leave
+a required argument open to get a function for the remaining parameters.
+Ebi checks the supplied arguments against their declared types. If all
+required arguments are present, Ebi calls the function and uses defaults
+for any omitted optional arguments.
+
+```ebi
+fn shift(value: Number, offset: Number): Number {
+    return value + offset
+}
+
+let plus_two = shift(offset = 2)
+let operations = { shift = plus_two }
+let values = [1, 2, 3].map(operations.shift)
+```
+
+A partial call samples ordinary arguments when it binds them. A `sig`
+parameter keeps its input live. You can pass the resulting function to
+another function, return it, or put it in an immutable list or record.
+
 ## Signal parameters and returns
 
 See [Signals](signals.md#signals-in-functions) for live parameters and return values.

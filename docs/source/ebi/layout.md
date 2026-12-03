@@ -19,7 +19,7 @@ As the `Box` narrows, `flex-wrap` moves the third card to the next row. Change t
 
 ## Arrange children
 
-A `Box` is transparent by default, fills the available width, and takes its height from its children. It stacks children vertically. Use `flex flex-row` for a horizontal layout or `flex flex-col` for a vertical flex layout.
+A `Box` is transparent by default and stacks its children vertically. A plain `Box` fills the available width and takes its height from its children. Use `flex-row` for horizontal flow or `flex-col` for vertical flex flow. A flex box without a width fits its contents within the available width. Add `w-full` to fill that space.
 
 | Useful attributes | Effect |
 | --- | --- |

@@ -51,6 +51,36 @@ impl Context<'_> {
     }
 }
 
+pub(crate) fn configuration_builtin(
+    operation: ebi_core::code::values::Native,
+) -> crate::prelude::Builtin {
+    use crate::prelude::{Builtin, parameter};
+    let (parameters, result) = operation.signature();
+    let mut builtin = Builtin::pure(
+        operation.name(),
+        operation.documentation(),
+        parameters
+            .into_iter()
+            .map(|(name, ty, required)| parameter(name, ty, required))
+            .collect(),
+        result,
+        configuration,
+    );
+    builtin.check = |builtin, actuals| {
+        let actuals = builtin
+            .parameters
+            .iter()
+            .zip(actuals)
+            .filter(|(_, ty)| **ty != Type::Unit)
+            .map(|(parameter, ty)| (parameter.name.to_string(), ty.clone()))
+            .collect();
+        ebi_core::code::values::Native::from_name(builtin.name)
+            .expect("registered native configuration operation")
+            .check(&actuals)
+    };
+    builtin
+}
+
 pub(crate) fn configuration(
     name: &str,
     args: &imbl::OrdMap<String, Value>,

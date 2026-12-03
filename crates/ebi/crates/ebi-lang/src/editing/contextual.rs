@@ -229,10 +229,8 @@ pub(super) fn completion(
             let span = opening.name_span;
             let names = prelude::all_builtins()
                 .filter(|entry| {
-                    matches!(
-                        entry.result,
-                        Type::Element | Type::Animation | Type::VoxelLayout
-                    ) && entry.name.starts_with(char::is_uppercase)
+                    matches!(entry.result, Type::Element | Type::Animation)
+                        && entry.name.starts_with(char::is_uppercase)
                         && !entry.name.contains('.')
                 })
                 .map(|entry| entry.name.to_owned());

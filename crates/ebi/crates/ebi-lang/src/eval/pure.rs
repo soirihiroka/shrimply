@@ -79,9 +79,9 @@ impl Runtime<'_, '_> {
         function.capabilities.is_pure()
             && self.limits.max_cache_entries != 0
             && self.function_signature(function).is_some_and(|signature| {
-                let result = signature.result.as_ref();
+                let result = self.coercion_target(&signature.result);
                 let mut budget = MAX_MEMO_KEY_BYTES;
-                ebi_core::type_budget::charge(result, &mut budget).is_ok()
+                ebi_core::type_budget::charge(&result, &mut budget).is_ok()
                     && !result.contains_element()
                     && !result.contains_animation()
                     && !result.contains_signal()
@@ -147,7 +147,11 @@ impl Runtime<'_, '_> {
                     }
                     _ => return Ok(None),
                 };
-                if let Value::Function(key) = value {
+                if let Value::Function { key, .. } = value {
+                    inputs.insert(
+                        format!("{namespace}::{name}"),
+                        Value::String(key.as_str().into()),
+                    );
                     if !seen.insert(key.clone()) {
                         continue;
                     }
@@ -161,6 +165,12 @@ impl Runtime<'_, '_> {
                     {
                         return Ok(None);
                     }
+                    for (name, bound) in &dependency.bound {
+                        if !supported(bound, &mut work, MAX_MEMO_LITERAL_BYTES) {
+                            return Ok(None);
+                        }
+                        inputs.insert(format!("{key}::bound::{name}"), bound.clone());
+                    }
                     self.record_function(&key, &dependency);
                     let interfaces = dependency
                         .clauses
@@ -172,7 +182,14 @@ impl Runtime<'_, '_> {
                                 .map(|module| module.interface_key.clone())
                         })
                         .collect::<Vec<_>>();
-                    versions.insert(key.clone(), (dependency.fingerprint.clone(), interfaces));
+                    versions.insert(
+                        key.clone(),
+                        (
+                            dependency.fingerprint.clone(),
+                            interfaces,
+                            dependency.types.clone(),
+                        ),
+                    );
                     for function in &dependency.clauses {
                         let captures = dependency
                             .captures
@@ -267,7 +284,7 @@ mod tests {
                 assert!(!supported(&value, &mut remaining, MAX_MEMO_LITERAL_BYTES));
             }
         }
-        let values = Value::List(List::typed(Type::VoxelGrid, vec![]));
+        let values = Value::List(List::typed(Type::Texture, vec![]));
         let mut remaining = MAX_MEMO_INPUT_NODES;
         assert!(
             supported(&values, &mut remaining, MAX_MEMO_LITERAL_BYTES),

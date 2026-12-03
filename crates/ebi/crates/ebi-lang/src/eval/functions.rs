@@ -30,6 +30,15 @@ impl Function {
     }
 }
 
+impl FunctionGroup {
+    pub(super) fn unbound_parameters(&self) -> impl Iterator<Item = &Parameter> {
+        self.clauses[0]
+            .parameters
+            .iter()
+            .filter(|parameter| !self.bound.contains_key(&parameter.name))
+    }
+}
+
 impl Runtime<'_, '_> {
     pub(super) fn function_group(&self, key: &str) -> Option<&Arc<FunctionGroup>> {
         self.closures.get(key).or_else(|| self.functions.get(key))
@@ -89,27 +98,9 @@ impl Runtime<'_, '_> {
                     .map(|binding| (name.clone(), binding))
             })
             .collect();
-        self.charge_capture_types(span)?;
-        let key = format!("{}::{}#{}", self.module, name, self.next_closure);
-        let overhead = std::mem::size_of::<FunctionGroup>()
-            + captures.len() * (std::mem::size_of::<Binding>() + std::mem::size_of::<String>() * 2)
-            + captures.keys().map(String::len).sum::<usize>()
-            + key.len() * 2
-            + definition.fingerprint.len();
-        self.retained_bytes = self.retained_bytes.checked_sub(overhead).ok_or_else(|| {
-            self.error(
-                "S303",
-                "anonymous function capture storage exceeds the preparation byte budget",
-                span,
-            )
-        })?;
-        self.retained_items = self.retained_items.checked_sub(1).ok_or_else(|| {
-            self.error(
-                "S303",
-                "anonymous functions exceed the preparation value budget",
-                span,
-            )
-        })?;
+        let capture_bytes = captures.len()
+            * (std::mem::size_of::<Binding>() + std::mem::size_of::<String>() * 2)
+            + captures.keys().map(String::len).sum::<usize>();
         for binding in captures.values() {
             match binding {
                 Binding::Reactive(id) | Binding::Deferred(id) => self.reactive.retain(*id),
@@ -117,21 +108,109 @@ impl Runtime<'_, '_> {
                 _ => {}
             }
         }
-        self.next_closure = self
-            .next_closure
-            .checked_add(1)
-            .expect("bounded closure identity overflow");
-        self.closures.insert(
-            key.clone(),
-            Arc::new(FunctionGroup {
+        self.store_closure(
+            name,
+            FunctionGroup {
                 clauses: vec![definition.function.clone()],
                 fingerprint: definition.fingerprint.clone(),
                 captures: Some(captures),
                 types: self.type_bindings.clone(),
-            }),
-        );
-        Ok(Value::Function(key))
+                bound: Values::new(),
+                definition: None,
+            },
+            capture_bytes,
+            span,
+        )
     }
+
+    fn store_closure(
+        &mut self,
+        name: &str,
+        group: FunctionGroup,
+        capture_bytes: usize,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        self.retained_resources
+            .charge_types(&group.types, &mut self.retained_bytes)
+            .map_err(|error| self.error("S303", error, span))?;
+        let key = format!("{}::{}#{}", self.module, name, self.next_closure);
+        let overhead = std::mem::size_of::<FunctionGroup>()
+            + capture_bytes
+            + key.len() * 2
+            + group.fingerprint.len();
+        self.retained_bytes = self.retained_bytes.checked_sub(overhead).ok_or_else(|| {
+            self.error(
+                "S303",
+                "function captures exceed the preparation byte budget",
+                span,
+            )
+        })?;
+        self.retained_items = self.retained_items.checked_sub(1).ok_or_else(|| {
+            self.error(
+                "S303",
+                "function closures exceed the preparation value budget",
+                span,
+            )
+        })?;
+        self.next_closure = self
+            .next_closure
+            .checked_add(1)
+            .expect("bounded closure identity overflow");
+        let signature = self.callable_signature(&group).ok_or_else(|| {
+            self.error(
+                "S140",
+                "function closure is missing its checked signature",
+                span,
+            )
+        })?;
+        let ty = Arc::new(Type::Function(signature));
+        ebi_core::type_budget::charge(&ty, &mut self.retained_bytes)
+            .map_err(|error| self.error("S303", error, span))?;
+        self.closures.insert(key.clone(), Arc::new(group));
+        Ok(Value::Function { key, ty })
+    }
+
+    pub(super) fn partial_application(
+        &mut self,
+        key: &str,
+        group: &FunctionGroup,
+        arguments: Vec<(Option<String>, Value)>,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        self.record_function(key, group);
+        let mut closure = group.clone();
+        closure.types = self.call_type_bindings(span, &group.types);
+        closure.definition.get_or_insert_with(|| key.to_owned());
+        let mut capture_bytes = 0;
+        for (name, value) in arguments {
+            let name = name.expect("checked named partial argument");
+            self.retain_binding_value(&value, span)?;
+            capture_bytes += name.len() + std::mem::size_of::<(String, Value)>();
+            assert!(
+                closure.bound.insert(name, value).is_none(),
+                "checked unbound argument"
+            );
+        }
+        self.store_closure(&group.clauses[0].name, closure, capture_bytes, span)
+    }
+
+    pub(super) fn callable_signature(&self, group: &FunctionGroup) -> Option<Signature> {
+        let signature = self.function_signature(group.clauses.first()?)?;
+        if group.bound.is_empty() {
+            let Type::Function(signature) =
+                Type::Function(signature.clone()).substitute(&group.types)
+            else {
+                unreachable!()
+            };
+            return Some(signature);
+        }
+        Some(crate::analysis::remaining_signature(
+            signature,
+            &group.types,
+            |name| group.bound.contains_key(name),
+        ))
+    }
+
     pub(super) fn function_signature(&self, function: &Function) -> Option<&Signature> {
         self.loaded
             .iter()
@@ -151,6 +230,7 @@ impl Runtime<'_, '_> {
             })
     }
     pub(super) fn record_function(&mut self, key: &str, group: &FunctionGroup) {
+        let key = group.definition.as_deref().unwrap_or(key);
         if !self.used_functions.contains_key(key) {
             self.used_functions.insert(
                 key.to_owned(),
@@ -197,28 +277,6 @@ impl Runtime<'_, '_> {
         expected: &Type,
         span: Span,
     ) -> Result<Value, Diagnostic> {
-        if let Value::Function(key) = value {
-            let group = self
-                .function_group(key)
-                .ok_or_else(|| self.error("S140", "function value is no longer available", span))?;
-            let signature = group
-                .clauses
-                .first()
-                .and_then(|function| self.function_signature(function))
-                .ok_or_else(|| {
-                    self.error(
-                        "S140",
-                        "function value is missing its checked signature",
-                        span,
-                    )
-                })?;
-            let actual = Type::Function(signature.clone()).substitute(&group.types);
-            return if expected.accepts(&actual) {
-                Ok(value.clone())
-            } else {
-                Err(self.error("S140", format!("expected {expected}, found {actual}"), span))
-            };
-        }
         value
             .with_type(expected)
             .map_err(|error| self.error("S140", error, span))

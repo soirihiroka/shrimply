@@ -657,6 +657,8 @@ impl ReactiveGraph {
             texture_bytes: self.native_byte_limit,
             texture_items: MAX_REACTIVE_NODES,
             texture_budget: crate::value_budget::Budget::default(),
+            use_shader_images: false,
+            shader_images: Default::default(),
         })
     }
     fn describe(&self, operation: &Node, before: usize) -> Result<(Type, usize), String> {
@@ -1283,10 +1285,68 @@ pub struct Sampler<'a> {
     texture_bytes: usize,
     texture_items: usize,
     texture_budget: crate::value_budget::Budget,
+    pub(crate) use_shader_images: bool,
+    shader_images: std::collections::BTreeMap<NodeId, std::sync::Arc<crate::media::Asset>>,
 }
 impl Sampler<'_> {
     pub fn evaluated_nodes(&self) -> usize {
         self.evaluated
+    }
+
+    fn native_arguments(
+        &mut self,
+        arguments: &std::collections::BTreeMap<String, NodeId>,
+    ) -> Result<OrdMap<String, Value>, String> {
+        arguments
+            .iter()
+            .map(|(name, id)| self.value(*id).map(|value| (name.clone(), value)))
+            .collect()
+    }
+
+    fn reserve_native(&mut self, cost: crate::code::values::NativeCost) -> Result<(), String> {
+        self.native_work = self
+            .native_work
+            .checked_add(cost.work)
+            .ok_or("retained native work count overflow")?;
+        if self.native_work > crate::math::texture::MAX_WORK {
+            return Err("retained native sampling exceeds the frame work budget".into());
+        }
+        if cost.bytes > self.texture_bytes {
+            return Err("retained texture sampling exceeds the remaining frame byte budget".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn shader_image(
+        &mut self,
+        id: NodeId,
+    ) -> Result<Option<std::sync::Arc<crate::media::Asset>>, String> {
+        use crate::math::texture::{Op, shader};
+        if !self.use_shader_images {
+            return Ok(None);
+        }
+        if let Some(image) = self.shader_images.get(&id) {
+            return Ok(Some(image.clone()));
+        }
+        let graph = self.graph;
+        let Node::NativeConfig {
+            operation: crate::code::values::Native::Texture(Op::Shader),
+            arguments,
+        } = &graph.nodes[id].operation
+        else {
+            return Ok(None);
+        };
+        let args = self.native_arguments(arguments)?;
+        let mut cost = shader::cost(&args)?;
+        cost.bytes = cost.output_bytes;
+        self.reserve_native(cost)?;
+        self.texture_bytes -= cost.output_bytes;
+        let asset = std::sync::Arc::new(crate::media::Asset::from_shader(std::sync::Arc::new(
+            shader::image(&args)?,
+        )));
+        self.shader_images.insert(id, asset.clone());
+        self.evaluated += 1;
+        Ok(Some(asset))
     }
     pub fn value(&mut self, id: NodeId) -> Result<Value, String> {
         if let Some(value) = self.values.get(id).and_then(Option::as_ref) {
@@ -1303,26 +1363,8 @@ impl Sampler<'_> {
                 operation,
                 arguments,
             } => {
-                let arguments = arguments
-                    .iter()
-                    .map(|(name, id)| self.value(*id).map(|value| (name.clone(), value)))
-                    .collect::<Result<imbl::OrdMap<_, _>, _>>()?;
-                operation.evaluate(&arguments, |cost| {
-                    self.native_work = self
-                        .native_work
-                        .checked_add(cost.work)
-                        .ok_or("retained native work count overflow")?;
-                    if self.native_work > crate::math::texture::MAX_WORK {
-                        return Err("retained native sampling exceeds the frame work budget".into());
-                    }
-                    if cost.bytes > self.texture_bytes {
-                        return Err(
-                            "retained texture sampling exceeds the remaining frame byte budget"
-                                .into(),
-                        );
-                    }
-                    Ok(())
-                })?
+                let arguments = self.native_arguments(arguments)?;
+                operation.evaluate(&arguments, |cost| self.reserve_native(cost))?
             }
             Node::Constant(value) => value.clone(),
             Node::List { values } => {
@@ -1466,12 +1508,8 @@ fn leaf_type(value: &Value) -> Result<Type, String> {
         }
         Value::Element(_)
         | Value::Code(_)
-        | Value::VoxelGrid(_)
-        | Value::VoxelLayout(_)
-        | Value::Density(_)
         | Value::Curve(_)
         | Value::Random(_)
-        | Value::VoxelMaterial(_)
         | Value::Texture(_)
         | Value::List(_)
         | Value::Record(_)
@@ -1519,9 +1557,7 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
             .iter()
             .try_for_each(|ty| property_type(property, ty));
     }
-    if let Some(expected) =
-        crate::code::view::input_type(property).or_else(|| crate::voxel::input_type(property))
-    {
+    if let Some(expected) = crate::code::view::input_type(property) {
         return if expected.accepts(ty) {
             Ok(())
         } else {
@@ -1546,18 +1582,6 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
         Property::Fill => crate::Paint::ty().accepts(ty),
         Property::Texture => crate::Type::Texture.accepts(ty),
         Property::Code
-        | Property::VoxelVolume
-        | Property::VoxelLayout
-        | Property::VoxelView
-        | Property::VoxelYaw
-        | Property::VoxelPitch
-        | Property::VoxelZoom
-        | Property::VoxelFov
-        | Property::VoxelCheckFraming
-        | Property::VoxelFrameMargin
-        | Property::VoxelLights
-        | Property::VoxelEnvironment
-        | Property::VoxelCamera
         | Property::CodeLanguage
         | Property::CodeTheme
         | Property::CodeSpans

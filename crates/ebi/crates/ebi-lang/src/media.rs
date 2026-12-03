@@ -14,9 +14,15 @@ pub(crate) fn register(output: &mut Vec<Builtin>) {
     }];
     parameters.extend(crate::prelude::element_parameters());
     parameters.push(crate::prelude::corner_radius_parameter());
+    parameters.push(crate::prelude::parameter(
+        "fit",
+        Type::union(["fill", "cover"].map(|name| Type::StringLiteral(name.into())))
+            .expect("image fit choices"),
+        false,
+    ));
     output.push(Builtin {
         name: "Image",
-        documentation: "Render an image resource or texture as a scene element.",
+        documentation: r#"Render an image or texture. Use fit="cover" to fill its frame with a centered crop."#,
         parameters,
         result: Type::Element,
         state_effect: false,
@@ -41,6 +47,7 @@ pub(crate) fn resource(path: &str, asset: Arc<media::Asset>) -> Result<Value, St
             asset,
             width,
             height,
+            fit: Default::default(),
         },
         path,
         &[],
@@ -67,6 +74,11 @@ fn execute(
             asset.clone()
         }
     };
+    let fit = match args.get("fit").map(Value::string).transpose()? {
+        None | Some("fill") => media::Fit::Fill,
+        Some("cover") => media::Fit::Cover,
+        Some(fit) => return Err(format!("unknown Image fit '{fit}'")),
+    };
     let explicit_width = args.contains_key("width");
     let explicit_height = args.contains_key("height");
     let mut args = args.clone();
@@ -87,9 +99,10 @@ fn execute(
         "Image",
         &args,
         Geometry::Media {
-            asset: asset.clone(),
+            asset,
             width,
             height,
+            fit,
         },
         context.module,
         context.identity,

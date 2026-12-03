@@ -252,10 +252,6 @@ pub(crate) fn allows_type(ty: &Type) -> bool {
                 | Type::Code(_)
                 | Type::Sql
                 | Type::SqlIdent
-                | Type::VoxelGrid
-                | Type::VoxelMaterial
-                | Type::VoxelLayout
-                | Type::Density
                 | Type::Random
                 | Type::DataFrame { .. }
                 | Type::Series(_)

@@ -1628,8 +1628,6 @@ dependencies = [
  "ebi-lang",
  "ebi-render",
  "ebi-runtime",
- "ebi-voxel",
- "ebi-voxel-render",
  "png",
  "serde_json",
  "shrimply-math-color",
@@ -1640,7 +1638,6 @@ dependencies = [
 name = "ebi-core"
 version = "0.1.0"
 dependencies = [
- "ebi-voxel",
  "fraction",
  "glam 0.34.1",
  "image",
@@ -1661,7 +1658,6 @@ version = "0.1.0"
 dependencies = [
  "branches",
  "ebi-core",
- "ebi-voxel",
  "image",
  "imbl",
  "num-traits",
@@ -1708,7 +1704,6 @@ dependencies = [
  "ebi-core",
  "ebi-data",
  "ebi-render",
- "ebi-voxel",
  "imbl",
  "regex",
  "serde",
@@ -1733,7 +1728,6 @@ dependencies = [
  "bytemuck",
  "ebi-core",
  "ebi-data",
- "ebi-voxel",
  "futures-channel",
  "glam 0.34.1",
  "lyon_path",
@@ -1755,33 +1749,6 @@ dependencies = [
  "ebi-render",
  "notify",
  "serde_json",
-]
-
-[[package]]
-name = "ebi-voxel"
-version = "0.1.0"
-dependencies = [
- "fraction",
- "glam 0.34.1",
- "imbl",
- "num-traits",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "ebi-voxel-render"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "ebi-voxel",
- "fraction",
- "num-traits",
- "pollster",
- "serde",
- "shrimply-math-color",
- "wgpu",
 ]
 
 [[package]]

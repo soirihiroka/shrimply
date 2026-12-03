@@ -203,7 +203,8 @@ impl Runtime<'_, '_> {
                 return true;
             }
             if let ExprKind::Call { callee, .. } = &expr.kind
-                && let Some(Binding::Value(Value::Function(key))) = binding(runtime, callee, env)
+                && let Some(Binding::Value(Value::Function { key, .. })) =
+                    binding(runtime, callee, env)
                 && visited.insert(key.clone())
                 && let Some(group) = runtime.function_group(key)
             {
@@ -549,9 +550,14 @@ impl Runtime<'_, '_> {
                         for (name, value) in supplied {
                             if matches!(call.builtin.execute, prelude::Execution::Shader { bake: true }) && name == "shader" {
                                 let callback = self.expression(value, env)?;
-                                let (wgsl, work) = self.shader_program(&callback, expr.span)?;
-                                arguments.insert("wgsl".into(), self.graph_node(Node::Constant(wgsl), expr.span)?);
-                                arguments.insert("work".into(), self.graph_node(Node::Constant(work), expr.span)?);
+                                let program = self.shader_program(&callback, expr.span)?;
+                                for (name, value) in std::iter::once(("wgsl", program.source)).chain(program.settings) {
+                                    arguments.insert(name.into(), self.graph_node(Node::Constant(value), expr.span)?);
+                                }
+                                let fields = program.bound.into_iter()
+                                    .map(|(name, bound)| self.lower_binding(&Binding::Value(bound), value.span, depth + 1).map(|node| (name, node)))
+                                    .collect::<Result<BTreeMap<_, _>, _>>()?;
+                                arguments.insert("inputs".into(), self.graph_node(Node::Record { fields }, value.span)?);
                             } else {
                                 arguments.insert(name.to_owned(), self.lower_expression(value, env, locals, depth + 1)?);
                             }
@@ -583,14 +589,22 @@ impl Runtime<'_, '_> {
                     return self.graph_node(Node::Math { name: name.to_owned(), args }, expr.span);
                 }
                 let args = args.iter();
-                let Value::Function(key)=self.expression(callee,env)? else{return Err(self.error("S140","retained signals require direct pure helper calls",expr.span));};
+                let Value::Function { key, .. }=self.expression(callee,env)? else{return Err(self.error("S140","retained signals require direct pure helper calls",expr.span));};
                 let group=self.function_group(&key).cloned().ok_or_else(||self.error("S140","retained constructor/data calls must be snapshotted with let first",expr.span))?;
                 if group.clauses.len()!=1 {return Err(self.error("S140","retained animated helpers require one straight-line clause; snapshot a guarded helper call with let before retaining it",expr.span));}
                 // Lowering observes code even when the initial value sample short-circuits it.
                 self.record_function(&key,&group);
                 let function=group.clauses[0].clone();
-                let mut inputs=BTreeMap::new();
-                for (index,(label,value)) in args.enumerate(){let name=label.as_ref().or_else(||function.parameters.get(index).map(|parameter| &parameter.name)).ok_or_else(||self.error("S140","invalid retained helper argument",value.span))?;inputs.insert(name.clone(),self.lower_expression(value,env,locals,depth+1)?);}
+                let mut inputs = BTreeMap::new();
+                for (name, value) in &group.bound {
+                    inputs.insert(name.clone(), self.lower_binding(&Binding::Value(value.clone()), expr.span, depth + 1)?);
+                }
+                let parameters = group.unbound_parameters().collect::<Vec<_>>();
+                for (index, (label, value)) in args.enumerate() {
+                    let name = label.as_ref().or_else(|| parameters.get(index).map(|parameter| &parameter.name))
+                        .ok_or_else(|| self.error("S140","invalid retained helper argument",value.span))?;
+                    inputs.insert(name.clone(), self.lower_expression(value, env, locals, depth + 1)?);
+                }
                 let scope=group.captures.clone().unwrap_or_else(||self.globals.get(&function.module).cloned().unwrap_or_default());
                 let bindings=self.call_type_bindings(expr.span,&group.types);
                 let previous_types=std::mem::replace(&mut self.type_bindings,bindings);
@@ -620,7 +634,6 @@ impl Runtime<'_, '_> {
 pub(super) fn property_name(name: &str) -> Option<Property> {
     if let Some((_, property)) = ebi_core::code::view::INPUTS
         .iter()
-        .chain(ebi_core::voxel::INPUTS)
         .find(|(input, _)| *input == name)
     {
         return Some(*property);

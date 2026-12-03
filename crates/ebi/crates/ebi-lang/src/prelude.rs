@@ -215,7 +215,7 @@ fn build_builtins() -> Vec<Builtin> {
     crate::dataframe::register(&mut out);
     crate::templates::register(&mut out);
     crate::math::random::register(&mut out);
-    crate::voxel::register(&mut out);
+    crate::curves::register(&mut out);
     crate::textures::register(&mut out);
     let mut add = |name, documentation, parameters, result, state_effect, execute, check| {
         out.push(Builtin {
@@ -742,7 +742,7 @@ pub fn all_builtins() -> impl Iterator<Item = &'static Builtin> {
         .chain(crate::code_view::methods().iter())
         .chain(crate::scrolling::methods().iter())
         .chain(crate::math::random::methods())
-        .chain(crate::voxel::methods().iter())
+        .chain(crate::curves::methods().iter())
         .chain(crate::colors::methods().iter())
         .chain(crate::textures::methods().iter())
         .chain(string_methods())
@@ -795,7 +795,7 @@ pub fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
                 .iter()
                 .filter(move |_| Type::Random.accepts(receiver)),
         )
-        .chain(crate::voxel::methods_for(receiver))
+        .chain(crate::curves::methods_for(receiver))
         .chain(crate::colors::methods_for(receiver))
         .chain(crate::textures::methods_for(receiver))
         .chain(value_methods_for(receiver))
@@ -887,7 +887,6 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             ("Bool", Plain(Type::Bool), "A logical value, either `true` or `false`."),
             ("String", Plain(Type::String), "UTF-8 text. Use `/` between strings to join native filesystem path components."),
             ("Template", Plain(Type::Template), "Interpolated text with structured values and format specifications."),
-            ("VoxelLayout", Plain(Type::VoxelLayout), "A 3D arrangement of voxel assets and nested layouts."),
             ("Element", Plain(Type::Element), "A visual node placed in the scene and optionally animated."),
             ("Dict", Plain(Type::Dict), "A dictionary of structured data indexed by string keys."),
             ("Unit", Plain(Type::Unit), "The type of an operation that yields no value."),
@@ -903,6 +902,10 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
         ] {
             out.insert(name, TypeDeclaration::new(definition, documentation));
         }
+        out.insert("ShaderContext", TypeDeclaration::new(
+            Plain(crate::textures::context_type()),
+            "The current texel's normalized coordinates u, v, and uv, the texture resolution in pixels, and the Ebi viewport DPI.",
+        ));
         out.insert("Align", TypeDeclaration::enumeration::<ebi_core::Align>());
         out.insert("Justify", TypeDeclaration::enumeration::<ebi_core::Justify>());
         for (name, definition) in [
@@ -911,10 +914,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             ("SqlIdent", Plain(Type::SqlIdent)),
             ("Color", Plain(Type::Color)),
             ("Fraction", Plain(Type::Fraction)),
-            ("VoxelGrid", Plain(Type::VoxelGrid)),
-            ("VoxelMaterial", Plain(Type::VoxelMaterial)),
             ("Texture", Plain(Type::Texture)),
-            ("Density", Plain(Type::Density)),
             ("Random", Plain(Type::Random)),
             ("Font", Plain(Type::Font)),
             ("Data", Plain(Type::Data)),

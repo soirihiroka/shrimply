@@ -6,7 +6,7 @@ use std::sync::{
 };
 const MAX_ENTRIES: usize = 1024;
 const ENTRY_BYTES: usize = 512;
-type Cache = crate::cache::Cache<String, ebi_voxel::Texture>;
+type Cache = crate::cache::Cache<String, super::Texture>;
 static HITS: AtomicU64 = AtomicU64::new(0);
 static RASTERIZATIONS: AtomicU64 = AtomicU64::new(0);
 fn cache() -> &'static Mutex<Cache> {
@@ -23,7 +23,7 @@ pub(super) fn key(operation: Op, args: &Arguments) -> Result<String, String> {
     .map_err(|error| format!("texture cache key: {error}"))?;
     Ok(writer.finish())
 }
-pub(super) fn get(key: &String) -> Option<Arc<ebi_voxel::Texture>> {
+pub(super) fn get(key: &String) -> Option<Arc<super::Texture>> {
     let value = cache()
         .lock()
         .expect("texture resource cache poisoned")
@@ -33,7 +33,7 @@ pub(super) fn get(key: &String) -> Option<Arc<ebi_voxel::Texture>> {
     }
     value
 }
-pub(super) fn publish(key: String, texture: Arc<ebi_voxel::Texture>) -> Arc<ebi_voxel::Texture> {
+pub(super) fn publish(key: String, texture: Arc<super::Texture>) -> Arc<super::Texture> {
     RASTERIZATIONS.fetch_add(1, Ordering::Relaxed);
     let mut cache = cache().lock().expect("texture resource cache poisoned");
     if let Some(existing) = cache.get(&key) {

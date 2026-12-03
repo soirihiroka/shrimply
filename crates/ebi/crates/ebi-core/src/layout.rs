@@ -35,6 +35,18 @@ impl Animation {
         time: Fraction,
         width: Fraction,
         height: Fraction,
+        native: impl FnMut(&mut Element, Fraction) -> Result<(), String>,
+        reuse: impl FnMut(usize, &crate::Layer) -> Option<Element>,
+    ) -> Result<Vec<Element>, String> {
+        self.layout_for_render(time, [width, height], false, native, reuse)
+    }
+
+    /// Direct shader sources can stay on the GPU when the caller will draw them.
+    pub fn layout_for_render(
+        &self,
+        time: Fraction,
+        [width, height]: [Fraction; 2],
+        use_shader_images: bool,
         mut native: impl FnMut(&mut Element, Fraction) -> Result<(), String>,
         mut reuse: impl FnMut(usize, &crate::Layer) -> Option<Element>,
     ) -> Result<Vec<Element>, String> {
@@ -57,7 +69,9 @@ impl Animation {
                 continue;
             }
             if sampler.is_none() {
-                sampler = Some(self.reactive.sampler(time)?);
+                let mut frame_sampler = self.reactive.sampler(time)?;
+                frame_sampler.use_shader_images = use_shader_images;
+                sampler = Some(frame_sampler);
             }
             let mut element = layer.element.clone();
             self.sample_in_place(
@@ -66,23 +80,20 @@ impl Animation {
                 sampler.as_mut().expect("frame sampler"),
                 &mut |_, _| Ok(()),
             )?;
-            let mut measured = Measurement::default();
+            let mut measured = Measurement {
+                lists: Some((&self.list_views, time)),
+                ..Measurement::default()
+            };
             measure_boxes(
                 &mut element,
-                width,
+                Width::fixed(width),
                 Some(height),
                 &mut measured,
                 &mut native,
                 time,
                 &Default::default(),
             )?;
-            resolve_with_lists(
-                &mut element,
-                width,
-                height,
-                Some((&self.list_views, time)),
-                &measured,
-            )?;
+            resolve_with_lists(&mut element, width, height, &measured)?;
             elements.push(element);
         }
         Ok(elements)
@@ -93,23 +104,31 @@ pub fn resolve(element: &mut Element, parent_width: f64, parent_height: f64) -> 
     let mut measured = Measurement::default();
     measure_boxes(
         element,
-        parent_width,
+        Width::fixed(parent_width),
         Some(parent_height),
         &mut measured,
         &mut |_, _| Ok(()),
         0.into(),
         &Default::default(),
     )?;
-    resolve_with_lists(element, parent_width, parent_height, None, &measured)
+    resolve_with_lists(element, parent_width, parent_height, &measured)
 }
 #[derive(Default)]
-struct Measurement {
+struct Measurement<'a> {
     // Only boxes, percentages and flex items need their original constraint
     // recipe retained during this frame's bottom-up measure pass.
     inputs: std::collections::BTreeMap<String, [Option<crate::Number>; 2]>,
     plans: std::collections::BTreeMap<String, Arc<flow::Plan>>,
+    lists: Option<(&'a crate::list_views::ListViews, Fraction)>,
 }
-impl Measurement {
+impl Measurement<'_> {
+    fn selection(&self, id: &str) -> Result<Option<crate::list_views::Selection<'_>>, String> {
+        self.lists
+            .map(|(lists, time)| lists.selection(id, time))
+            .transpose()
+            .map(Option::flatten)
+    }
+
     fn remember(&mut self, element: &Element) {
         self.inputs
             .entry(element.id.clone())
@@ -133,14 +152,26 @@ impl Measurement {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Width {
+    limit: f64,
+    fit: bool,
+}
+
+impl Width {
+    fn fixed(limit: f64) -> Self {
+        Self { limit, fit: false }
+    }
+}
+
 /// Automatic block heights are measured bottom-up. Changed flex constraints
 /// remeasure only the affected subtree, using original percentages rather than
 /// treating an earlier resolved point size as a new source value.
 fn measure_boxes(
     element: &mut Element,
-    parent_width: f64,
+    parent_width: Width,
     parent_height: Option<f64>,
-    measured: &mut Measurement,
+    measured: &mut Measurement<'_>,
     native: &mut dyn FnMut(&mut Element, Fraction) -> Result<(), String>,
     time: Fraction,
     inherited_text: &crate::text::Layout,
@@ -180,7 +211,15 @@ fn measure_boxes(
             element.id
         ));
     }
-    resolve_dimensions(element, parent_width, parent_height.unwrap_or(0.))?;
+    if parent_width.fit && is_percentage(element.layout.width) {
+        // A percentage contributes its intrinsic size until its containing width is known.
+        element.layout.width = None;
+    }
+    resolve_dimensions(element, parent_width.limit, parent_height.unwrap_or(0.))?;
+    let fit_width = is_box
+        && element.layout.direction.is_some()
+        && element.layout.width.is_none()
+        && (element.layout.flex || parent_width.fit);
     let padding = to_f64(element.layout.padding)?;
     let physical = match element.geometry.as_ref() {
         Geometry::Media { width, height, .. } => Some([to_f64(*width)?, to_f64(*height)?]),
@@ -192,7 +231,7 @@ fn measure_boxes(
         .map(|width| to_f64(width.value))
         .transpose()?
         .or(physical.map(|size| size[0]))
-        .unwrap_or(parent_width);
+        .unwrap_or(parent_width.limit);
     if is_text {
         element.layout.text.width = Some(crate::math::from_f64((width - 2. * padding).max(0.))?);
     }
@@ -204,7 +243,10 @@ fn measure_boxes(
         .transpose()?
         .or(physical.map(|size| size[1]))
         .or(if is_box { None } else { parent_height });
-    let available_width = (width - 2. * padding).max(0.);
+    let available_width = Width {
+        limit: (width - 2. * padding).max(0.),
+        fit: fit_width,
+    };
     let available_height = height.map(|height| (height - 2. * padding).max(0.));
     if let Some(children) = element.geometry.children() {
         // Empty boxes still need measurement, but never copy their unchanged geometry.
@@ -216,7 +258,20 @@ fn measure_boxes(
                 .children_mut()
                 .expect("container geometry")
         };
+        let mut exiting = if fit_width
+            && let Some(selection) = measured.selection(&element.id)?
+            && selection.active
+            && selection.to.len() < children.len()
+        {
+            // List sampling appends exiting overlays after the destination items.
+            children.split_off(selection.to.len())
+        } else {
+            imbl::Vector::new()
+        };
         for child in children.iter_mut() {
+            if fit_width && child.layout.position_mode == crate::PositionMode::Absolute {
+                continue;
+            }
             if element.layout.flex {
                 measured.remember(child);
             }
@@ -231,7 +286,57 @@ fn measure_boxes(
             )?;
         }
         if is_box && let Some(direction) = element.layout.direction {
+            let width = Width {
+                limit: width,
+                fit: fit_width,
+            };
             let mut plan = flow::positions(children, &element.layout, width, height, direction)?;
+            let used_width = Width::fixed(plan.size[0]);
+            let available_width = Width::fixed((used_width.limit - 2. * padding).max(0.));
+            if fit_width {
+                let content_width = crate::math::from_f64(available_width.limit)?;
+                let mut replan = false;
+                for child in children.iter_mut() {
+                    let absolute = child.layout.position_mode == crate::PositionMode::Absolute;
+                    let width = measured
+                        .inputs
+                        .get(&child.id)
+                        .map_or(child.layout.width, |inputs| inputs[0]);
+                    let target = match width {
+                        Some(width) if width.unit == crate::Unit::Percent => {
+                            Some(percentage_length(width.value, available_width.limit)?)
+                        }
+                        None if direction == crate::Direction::Column
+                            && !child.layout.flex
+                            && matches!(child.geometry.as_ref(), Geometry::Box { .. }) =>
+                        {
+                            Some(content_width)
+                        }
+                        _ => None,
+                    };
+                    let resize = target.is_some_and(|target| {
+                        child.layout.width.is_none_or(|width| width.value != target)
+                    });
+                    if absolute || resize {
+                        measured.restore(child);
+                        measure_boxes(
+                            child,
+                            available_width,
+                            available_height,
+                            measured,
+                            native,
+                            time,
+                            &element.layout.text,
+                        )?;
+                        replan |= !absolute;
+                    }
+                    replan |= !absolute && is_percentage(child.layout.flex_basis);
+                }
+                if replan {
+                    plan =
+                        flow::positions(children, &element.layout, used_width, height, direction)?;
+                }
+            }
             if element.layout.flex {
                 let main_axis = usize::from(direction == crate::Direction::Column);
                 let mut changed = false;
@@ -273,9 +378,22 @@ fn measure_boxes(
                     }
                 }
                 if changed {
-                    plan = flow::positions(children, &element.layout, width, height, direction)?;
+                    plan =
+                        flow::positions(children, &element.layout, used_width, height, direction)?;
                 }
             }
+            for child in exiting.iter_mut() {
+                measure_boxes(
+                    child,
+                    available_width,
+                    available_height,
+                    measured,
+                    native,
+                    time,
+                    &element.layout.text,
+                )?;
+            }
+            children.append(exiting);
             element.layout.width = Some(crate::Number {
                 value: crate::math::from_f64(plan.size[0])?,
                 unit: crate::Unit::Length,
@@ -311,12 +429,19 @@ fn measure_boxes(
     Ok(())
 }
 
+fn is_percentage(dimension: Option<crate::Number>) -> bool {
+    dimension.is_some_and(|number| number.unit == crate::Unit::Percent)
+}
+
+fn percentage_length(value: Fraction, parent: f64) -> Result<Fraction, String> {
+    crate::math::from_f64(calc("*", to_f64(value)?, parent)?)
+}
+
 fn resolve_with_lists(
     element: &mut Element,
     parent_width: f64,
     parent_height: f64,
-    lists: Option<(&crate::list_views::ListViews, Fraction)>,
-    measured: &Measurement,
+    measured: &Measurement<'_>,
 ) -> Result<(), String> {
     resolve_dimensions(element, parent_width, parent_height)?;
     if element.horizontal.origin.unit == crate::Unit::Percent {
@@ -390,10 +515,7 @@ fn resolve_with_lists(
             .transpose()?
             .unwrap_or(parent_height);
         if let Some(direction) = element.layout.direction {
-            let transition = lists
-                .map(|(lists, time)| lists.selection(&element.id, time))
-                .transpose()?
-                .flatten();
+            let transition = measured.selection(&element.id)?;
             let animated =
                 if let Some(selection) = transition.as_ref().filter(|selection| selection.active) {
                     Some(list_positions(
@@ -411,7 +533,13 @@ fn resolve_with_lists(
                 Some(if let Some(plan) = measured.plans.get(&element.id) {
                     plan.clone()
                 } else {
-                    flow::positions(children, &element.layout, width, Some(height), direction)?
+                    flow::positions(
+                        children,
+                        &element.layout,
+                        Width::fixed(width),
+                        Some(height),
+                        direction,
+                    )?
                 })
             } else {
                 None
@@ -467,7 +595,7 @@ fn resolve_with_lists(
                     child.layout.x_align = crate::Align::Start;
                     child.layout.y_align = crate::Align::Start;
                 }
-                resolve_with_lists(child, width, height, lists, measured)?;
+                resolve_with_lists(child, width, height, measured)?;
             }
         } else {
             let padding = to_f64(element.layout.padding)?;
@@ -476,7 +604,6 @@ fn resolve_with_lists(
                     child,
                     (width - 2. * padding).max(0.),
                     (height - 2. * padding).max(0.),
-                    lists,
                     measured,
                 )?;
                 child.position.values[0] = calc("+", child.position.values[0], padding)?;
@@ -602,7 +729,13 @@ fn list_positions(
                     .clone()
             })
             .collect();
-        let positions = flow::positions(&elements, style, width, Some(height), direction)?;
+        let positions = flow::positions(
+            &elements,
+            style,
+            Width::fixed(width),
+            Some(height),
+            direction,
+        )?;
         Ok::<_, String>(positions)
     };
     let from_positions = endpoint(selection.from)?;
@@ -665,7 +798,7 @@ fn resolve_dimensions(
         };
         if let Some(number) = number {
             if number.unit == crate::Unit::Percent {
-                number.value = crate::math::from_f64(calc("*", to_f64(number.value)?, parent)?)?;
+                number.value = percentage_length(number.value, parent)?;
                 number.unit = crate::Unit::Length;
             }
             if number.unit != crate::Unit::Length
@@ -699,6 +832,7 @@ fn resolve_dimensions(
         asset,
         width,
         height,
+        ..
     } = element.geometry.as_ref()
     {
         let wanted = if element.layout.width.is_some() && element.layout.height.is_none() {

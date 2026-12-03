@@ -18,12 +18,12 @@ pub(crate) fn flow_position_error(id: &str, reactive: &crate::reactive::Reactive
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Geometry {
-    /// An independent voxel view. The dedicated voxel renderer owns its GPU work.
-    Voxel(Arc<crate::voxel::Scene>),
     Media {
         asset: Arc<crate::media::Asset>,
         width: Fraction,
         height: Fraction,
+        #[serde(default)]
+        fit: crate::media::Fit,
     },
     Circle {
         radius: Fraction,
@@ -394,18 +394,6 @@ pub enum Direction {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Property {
-    VoxelVolume,
-    VoxelLayout,
-    VoxelView,
-    VoxelYaw,
-    VoxelPitch,
-    VoxelZoom,
-    VoxelFov,
-    VoxelCheckFraming,
-    VoxelFrameMargin,
-    VoxelLights,
-    VoxelEnvironment,
-    VoxelCamera,
     Texture,
     Position,
     PositionMode,
@@ -628,6 +616,27 @@ impl Animation {
 }
 
 impl Element {
+    fn set_image_asset(&mut self, asset: Arc<crate::media::Asset>) -> Result<(), String> {
+        let [width, height] = math::media::element_size(
+            [asset.width, asset.height],
+            self.layout.width,
+            self.layout.height,
+        )?;
+        let Geometry::Media {
+            asset: current,
+            width: current_width,
+            height: current_height,
+            ..
+        } = Arc::make_mut(&mut self.geometry)
+        else {
+            return Err(format!("{} is not an Image", self.id));
+        };
+        *current = asset;
+        *current_width = width;
+        *current_height = height;
+        Ok(())
+    }
+
     pub fn corner_radius(&self) -> &CornerRadius {
         match self.geometry.as_ref() {
             Geometry::Box { radius, .. } => radius,
@@ -677,12 +686,6 @@ impl Element {
     }
 
     pub fn property(&self, property: Property) -> Result<Value, String> {
-        if crate::voxel::input_type(property).is_some() {
-            return crate::voxel::property(self.geometry.as_ref(), property);
-        }
-        if matches!(self.geometry.as_ref(), Geometry::Voxel(_)) && property != Property::Opacity {
-            return Err("VoxelScene has a dedicated 3D camera; use yaw, pitch, zoom, view, or fov instead of 2D element properties".into());
-        }
         if matches!(self.geometry.as_ref(), Geometry::Code { .. })
             && crate::code::view::input_type(property).is_some()
         {
@@ -829,18 +832,6 @@ impl Element {
                 })
             }
             Property::Code
-            | Property::VoxelVolume
-            | Property::VoxelLayout
-            | Property::VoxelView
-            | Property::VoxelYaw
-            | Property::VoxelPitch
-            | Property::VoxelZoom
-            | Property::VoxelFov
-            | Property::VoxelCheckFraming
-            | Property::VoxelFrameMargin
-            | Property::VoxelLights
-            | Property::VoxelEnvironment
-            | Property::VoxelCamera
             | Property::CodeLanguage
             | Property::CodeTheme
             | Property::CodeSpans
@@ -853,12 +844,6 @@ impl Element {
         })
     }
     pub fn set(&mut self, property: Property, value: Value) -> Result<(), String> {
-        if crate::voxel::input_type(property).is_some() {
-            return crate::voxel::set(Arc::make_mut(&mut self.geometry), property, value);
-        }
-        if matches!(self.geometry.as_ref(), Geometry::Voxel(_)) && property != Property::Opacity {
-            return Err("VoxelScene cannot use 2D element transforms or reveal effects; animate its yaw, pitch, zoom, or opacity instead".into());
-        }
         if matches!(self.geometry.as_ref(), Geometry::Code { .. })
             && crate::code::view::input_type(property).is_some()
         {
@@ -881,18 +866,6 @@ impl Element {
                 }
             }
             Property::Code
-            | Property::VoxelVolume
-            | Property::VoxelLayout
-            | Property::VoxelView
-            | Property::VoxelYaw
-            | Property::VoxelPitch
-            | Property::VoxelZoom
-            | Property::VoxelFov
-            | Property::VoxelCheckFraming
-            | Property::VoxelFrameMargin
-            | Property::VoxelLights
-            | Property::VoxelEnvironment
-            | Property::VoxelCamera
             | Property::CodeLanguage
             | Property::CodeTheme
             | Property::CodeSpans
@@ -918,23 +891,7 @@ impl Element {
                 {
                     return Ok(());
                 }
-                let asset = Arc::new(crate::media::Asset::from_texture(texture));
-                let [width, height] = math::media::element_size(
-                    [asset.width, asset.height],
-                    self.layout.width,
-                    self.layout.height,
-                )?;
-                let Geometry::Media {
-                    asset: current,
-                    width: current_width,
-                    height: current_height,
-                } = Arc::make_mut(&mut self.geometry)
-                else {
-                    return Err(format!("{} is not an Image", self.id));
-                };
-                *current = asset;
-                *current_width = width;
-                *current_height = height;
+                self.set_image_asset(Arc::new(crate::media::Asset::from_texture(texture)))?;
             }
             Property::Text => {
                 let Value::String(text) = value else {
@@ -1162,6 +1119,7 @@ impl Element {
                             asset,
                             width,
                             height,
+                            ..
                         },
                     ) => {
                         *width = number.value;
@@ -1183,6 +1141,7 @@ impl Element {
                             asset,
                             width,
                             height,
+                            ..
                         },
                     ) => {
                         *height = number.value;
@@ -1379,7 +1338,13 @@ impl Animation {
                         out.id
                     ));
                 }
-                out.set(*property, sampler.value(*node)?)?;
+                if *property == Property::Texture
+                    && let Some(image) = sampler.shader_image(*node)?
+                {
+                    out.set_image_asset(image)?;
+                } else {
+                    out.set(*property, sampler.value(*node)?)?;
+                }
             }
         }
         if let Some(properties) = self.tracks.get(&out.id) {

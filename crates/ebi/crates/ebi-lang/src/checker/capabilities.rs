@@ -148,7 +148,11 @@ impl Checker<'_> {
         let ExprKind::Call { callee, args, .. } = &expr.kind else {
             return Ok(());
         };
-        if self.function_capabilities.is_none() {
+        if self.function_capabilities.is_none()
+            || self
+                .partial_calls
+                .contains(&(expr.span.start, expr.span.end))
+        {
             return Ok(());
         }
         let scope = (env, &self.result_types);

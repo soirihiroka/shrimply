@@ -43,6 +43,7 @@ pub struct Checked {
     pub result_types: BTreeMap<(usize, usize), Type>,
     pub(crate) expression_contexts: BTreeMap<(usize, usize), ExpressionContext>,
     pub native_methods: BTreeMap<(usize, usize), NativeMethod>,
+    pub(crate) partial_calls: BTreeSet<(usize, usize)>,
     pub call_types: BTreeMap<(usize, usize), BTreeMap<String, Type>>,
     pub reflected: BTreeMap<usize, std::sync::Arc<ebi_core::reflection::Declaration>>,
     pub binding_types: BTreeMap<usize, Type>,
@@ -97,6 +98,7 @@ fn check_module(
         result_types: BTreeMap::new(),
         expression_contexts: BTreeMap::new(),
         native_methods: BTreeMap::new(),
+        partial_calls: BTreeSet::new(),
         call_types: BTreeMap::new(),
         reflected: BTreeMap::new(),
         binding_types: BTreeMap::new(),
@@ -453,6 +455,7 @@ fn check_module(
         result_types: checker.result_types,
         expression_contexts: checker.expression_contexts,
         native_methods: checker.native_methods,
+        partial_calls: checker.partial_calls,
         call_types: checker.call_types,
         reflected: checker.reflected,
         binding_types: checker.binding_types,
@@ -474,6 +477,7 @@ struct Checker<'a> {
     result_types: BTreeMap<(usize, usize), Type>,
     expression_contexts: BTreeMap<(usize, usize), ExpressionContext>,
     native_methods: BTreeMap<(usize, usize), NativeMethod>,
+    partial_calls: BTreeSet<(usize, usize)>,
     call_types: BTreeMap<(usize, usize), BTreeMap<String, Type>>,
     reflected: BTreeMap<usize, std::sync::Arc<ebi_core::reflection::Declaration>>,
     reflection_names: BTreeMap<usize, String>,
@@ -509,6 +513,12 @@ impl Checker<'_> {
         Ok(())
     }
     fn call_mutates(&self, expr: &Expr, env: &Environment) -> bool {
+        if self
+            .partial_calls
+            .contains(&(expr.span.start, expr.span.end))
+        {
+            return false;
+        }
         let ExprKind::Call { callee, args, .. } = &expr.kind else {
             return false;
         };
@@ -1071,13 +1081,7 @@ impl Checker<'_> {
                     let mut ty = self.expression(value, env, actual_expected, variables)?;
                     if *kind == BindingKind::Let
                         && expected.is_none()
-                        && let ExprKind::Call { callee, .. } = &value.kind
-                        && crate::analysis::lookup(callee, &(&*env, &self.result_types))
-                            .is_some_and(|ty| {
-                                ty.signatures().iter().any(|signature| {
-                                    matches!(signature.result.as_ref(), Type::Signal(_))
-                                })
-                            })
+                        && crate::analysis::returns_signal(value, &(&*env, &self.result_types))
                     {
                         ty = Type::Signal(Box::new(ty));
                     }
@@ -1117,10 +1121,12 @@ impl Checker<'_> {
                     if ty.unresolved() {
                         return Err(self.error("S107",format!("cannot infer a complete static type for '{name}'; add an annotation, for example let {name}: List<Number> = [] or let {name}: Option<Number> = None"),statement.span));
                     }
-                    if ty.contains_function()
-                        && (*kind != BindingKind::Let || ty.signatures().is_empty())
-                    {
-                        return Err(self.error("S111","function values require an immutable let binding; callable containers and mutable function cells are not supported",statement.span));
+                    if ty.contains_function() && *kind != BindingKind::Let {
+                        return Err(self.error(
+                            "S111",
+                            "function values require an immutable let binding",
+                            statement.span,
+                        ));
                     }
                     self.binding_types
                         .insert(statement.span.start, self.copy_type(&ty, statement.span)?);
@@ -1400,7 +1406,10 @@ impl Checker<'_> {
         let mut actual = self.expression_inner(expr, env, expected, variables)?;
         self.check_expression_type(&actual, expr.span)?;
         self.check_call_capabilities(expr, env)?;
-        if !actual.signatures().is_empty() || actual.contains_animation() {
+        if !actual.signatures().is_empty()
+            || actual.contains_animation()
+            || matches!(actual, Type::Signal(_)) && matches!(expr.kind, ExprKind::Call { .. })
+        {
             let ty = self.copy_type(&actual, expr.span)?;
             self.result_types
                 .insert((expr.span.start, expr.span.end), ty);
@@ -1658,8 +1667,17 @@ impl Checker<'_> {
                 if ty == Type::Element {
                     self.require_capability(ebi_core::FnCapability::Ref, expr.span, "element getters sample the external animation timeline; pass an explicit snapshot to a pure function")?;
                 }
-                crate::type_algebra::member(ty, name)
-                    .map_err(|message| self.error("S121", message, expr.span))
+                let ty = crate::type_algebra::member(ty, name)
+                    .map_err(|message| self.error("S121", message, expr.span))?;
+                if !ty.signatures().is_empty()
+                    && let Some(name) = expr.qualified_name()
+                    && crate::analysis::constructor_name(&name, &self.schemas)
+                {
+                    self.environment_bytes(name.len(), expr.span)?;
+                    self.callable_origins
+                        .insert((expr.span.start, expr.span.end), BTreeSet::from([name]));
+                }
+                Ok(ty)
             }
             ExprKind::Index(base, index) => {
                 let ty = self.expression(base, env, None, variables)?;
@@ -1798,11 +1816,6 @@ impl Checker<'_> {
                 return self.native(expr, name, &all, env, expected, variables);
             }
         }
-        if !direct_callee(callee)
-            && !matches!(callee.kind, ExprKind::Function(_) | ExprKind::Call { .. })
-        {
-            return Err(self.error("S111","indirect function calls are forbidden; call a declared function or imported module function directly so the compiler can verify the call graph",callee.span));
-        }
         if let ExprKind::Name(name) = &callee.kind
             && self.builtin(name).is_some()
         {
@@ -1822,11 +1835,17 @@ impl Checker<'_> {
         } else {
             None
         };
-        if let Some(function) = &self.function
-            && signature.mutates
-        {
-            self.mutations.insert(function.clone());
-        }
+        let named_partial = !overloaded
+            && !args.is_empty()
+            && args.iter().all(|(name, _)| name.is_some())
+            && !self
+                .callable_origins
+                .get(&(callee.span.start, callee.span.end))
+                .is_some_and(|origins| {
+                    origins
+                        .iter()
+                        .any(|name| crate::analysis::constructor_name(name, &self.schemas))
+                });
         let ordered = self.arguments(
             args,
             &signature
@@ -1837,12 +1856,22 @@ impl Checker<'_> {
                     (
                         parameter.name.as_str(),
                         parameter.ty.clone(),
-                        i < signature.parameters.len() - signature.default_count,
+                        !named_partial && i < signature.parameters.len() - signature.default_count,
                     )
                 })
                 .collect::<Vec<_>>(),
             expr.span,
         )?;
+        let partial = ordered[..signature.parameters.len() - signature.default_count]
+            .iter()
+            .any(Option::is_none);
+        if partial {
+            self.partial_calls.insert((expr.span.start, expr.span.end));
+        } else if signature.mutates
+            && let Some(function) = &self.function
+        {
+            self.mutations.insert(function.clone());
+        }
         let mut substitutions = BTreeMap::new();
         if !types.is_empty() {
             if types.len() > signature.generics.len() {
@@ -1859,7 +1888,7 @@ impl Checker<'_> {
                 );
             }
         }
-        if let Some(expected) = expected {
+        if let Some(expected) = expected.filter(|_| !partial) {
             infer(
                 &signature.result,
                 expected,
@@ -1921,6 +1950,22 @@ impl Checker<'_> {
         let stored = self.copy_substitutions(&substitutions, expr.span)?;
         self.call_types
             .insert((expr.span.start, expr.span.end), stored);
+        if partial {
+            if let Some(origins) = self
+                .callable_origins
+                .get(&(callee.span.start, callee.span.end))
+                .cloned()
+            {
+                self.charge_callable_origins(&origins, expr.span)?;
+                self.callable_origins
+                    .insert((expr.span.start, expr.span.end), origins);
+            }
+            return Ok(Type::Function(crate::analysis::remaining_signature(
+                &signature,
+                &substitutions,
+                |name| args.iter().any(|(bound, _)| bound.as_deref() == Some(name)),
+            )));
+        }
         self.substitute(&signature.result, &substitutions, expr.span)
     }
     fn arguments<'a>(
@@ -2018,13 +2063,5 @@ impl Checker<'_> {
                 Ok(())
             }
         }
-    }
-}
-
-fn direct_callee(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Name(_) => true,
-        ExprKind::Member(base, _) => direct_callee(base),
-        _ => false,
     }
 }

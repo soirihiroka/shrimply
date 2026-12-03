@@ -438,6 +438,39 @@ wait(1s)"#,
 }
 
 #[test]
+fn auto_flex_scroll_width_fits_content_and_controls_the_rows() {
+    let prepared = prepare(
+        r#"fn Row(content_width: Length): Element {
+    return <Box shrink-0 p-4><Box width={content_width} h-40 /></Box>
+}
+let pane=<Box flex-col h-80 p-6 gap-4 overflow-y-auto scroll={[0%, 100%]} x_align={Align.Center}>
+    {Row(50pt)}
+    {Row(80pt)}
+    <Box w-50% shrink-0 p-4><Box w-10 h-40 /></Box>
+    <Box absolute w-160 h-1 />
+</Box>
+pane
+wait(1s)"#,
+    )
+    .unwrap();
+    for width in [200u64, 320] {
+        let laid = prepared
+            .animation
+            .layout(0.into(), width.into(), 160.into())
+            .unwrap();
+        let pane = &laid[0];
+        assert_eq!(pane.layout.width.unwrap().value, 100.into());
+        assert_eq!(pane.position.values[0], (width as f64 - 100.) / 2.);
+        let children = pane.geometry.children().unwrap();
+        for (row, width) in children.iter().zip([88, 88, 44]) {
+            assert_eq!(row.layout.width.unwrap().value, width.into());
+            assert_eq!(row.layout.height.unwrap().value, 48.into());
+        }
+        assert_eq!(pane.layout.scroll_range[1], 84.);
+    }
+}
+
+#[test]
 fn flex_resizing_remeasures_nested_percentage_constraints() {
     let prepared = prepare(
         r#"let left=<Box flex_grow={1} flex_shrink={1}><Box width={100%} height={20pt} fill="light1" x_align={Align.Center} y_align={Align.Center}/></Box>

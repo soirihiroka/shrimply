@@ -1,58 +1,16 @@
 //! The typed registry adapts the same pure operations used by retained sampling.
 use crate::{
-    native,
+    native::configuration_builtin,
     prelude::{Builtin, Execution, parameter},
 };
 use ebi_core::{
-    BindingKind, FunctionParameter, ListLength, Signature, Type, Unit, code::values::Native,
-    math::texture::Op,
+    BindingKind, FnCapabilities, FnCapability, FunctionParameter, ListLength, Signature, Type,
+    Unit, code::values::Native, math::texture::Op,
 };
 use std::sync::OnceLock;
-fn builtin(operation: Op) -> Builtin {
-    let native = Native::Texture(operation);
-    let (parameters, result) = native.signature();
-    let mut builtin = Builtin::pure(
-        native.name(),
-        native.documentation(),
-        parameters
-            .into_iter()
-            .map(|(name, ty, required)| parameter(name, ty, required))
-            .collect(),
-        result,
-        native::configuration,
-    );
-    builtin.check = check;
-    builtin
-}
-fn check(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
-    let actuals = builtin
-        .parameters
-        .iter()
-        .zip(actuals)
-        .filter(|(_, ty)| **ty != Type::Unit)
-        .map(|(parameter, ty)| (parameter.name.to_string(), ty.clone()))
-        .collect();
-    Native::from_name(builtin.name)
-        .expect("registered texture operation")
-        .check(&actuals)
-}
 pub(crate) fn register(out: &mut Vec<Builtin>) {
-    out.push(builtin(Op::Texture));
+    out.push(configuration_builtin(Native::Texture(Op::Texture)));
     let number = Type::Numeric(Unit::Number);
-    let shader = Type::Function(Signature {
-        capabilities: Default::default(),
-        mutates: false,
-        generics: Vec::new(),
-        default_count: 0,
-        parameters: ["u", "v"]
-            .map(|name| FunctionParameter {
-                name: name.into(),
-                ty: number.clone(),
-                kind: BindingKind::Let,
-            })
-            .into(),
-        result: Box::new(Type::Color),
-    });
     for (name, documentation, result, bake) in [
         (
             Op::Shader.name(),
@@ -62,7 +20,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
         ),
         (
             "shader_wgsl",
-            "Compile a pure Ebi pixel shader to a standalone WGSL compute shader.",
+            "Compile an Ebi pixel shader to a standalone WGSL compute shader.",
             Type::String,
             false,
         ),
@@ -75,17 +33,29 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
                 true,
             ));
         }
-        parameters.push(parameter("shader", shader.clone(), true));
-        if bake {
-            parameters.push(parameter("inputs", Type::Unknown, false));
-        }
+        parameters.push(parameter(
+            "shader",
+            Type::Function(Signature {
+                capabilities: shader_capabilities(),
+                mutates: false,
+                generics: vec![],
+                default_count: 0,
+                parameters: vec![FunctionParameter {
+                    name: "ctx".into(),
+                    ty: context_type(),
+                    kind: BindingKind::Let,
+                }],
+                result: Box::new(Type::Color),
+            }),
+            true,
+        ));
         out.push(Builtin {
             name,
             documentation,
             parameters,
             result,
             execute: Execution::Shader { bake },
-            check: check_shader,
+            check: crate::native_types::fixed,
             state_effect: false,
             timing: Default::default(),
             content: Default::default(),
@@ -93,22 +63,59 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
     }
 }
 
+pub(crate) const CONTEXT_FIELDS: [(&str, ShaderType, &str); 5] = [
+    ("u", ShaderType::Number, "uv.x"),
+    ("v", ShaderType::Number, "uv.y"),
+    ("uv", ShaderType::List(2), "array<f32, 2>(uv.x, uv.y)"),
+    (
+        "resolution",
+        ShaderType::List(2),
+        "array<f32, 2>(f32(size.x), f32(size.y))",
+    ),
+    ("dpi", ShaderType::Number, "ebi_inputs[0u]"),
+];
+
+pub(crate) fn context_type() -> Type {
+    let number = Type::Numeric(Unit::Number);
+    Type::Record(
+        CONTEXT_FIELDS
+            .into_iter()
+            .map(|(name, ty, _)| {
+                (
+                    name.into(),
+                    match ty {
+                        ShaderType::List(count) => {
+                            Type::List(Box::new(number.clone()), ListLength::Exact(count))
+                        }
+                        _ => number.clone(),
+                    },
+                )
+            })
+            .collect(),
+    )
+}
+
+fn shader_capabilities() -> FnCapabilities {
+    let mut allowed = FnCapabilities::default();
+    allowed.insert(FnCapability::Sig);
+    allowed
+}
+
 pub(crate) fn pixel_shader(signature: &Signature) -> bool {
     shader_function(signature)
-        && signature.parameters.len() >= 2
-        && signature.parameters[..2]
-            .iter()
-            .all(|parameter| parameter.ty == Type::Numeric(Unit::Number))
+        && signature.default_count == 0
+        && matches!(signature.parameters.as_slice(), [parameter]
+            if parameter.kind == BindingKind::Let && shader_type(&parameter.ty) == Some(ShaderType::Context))
         && *signature.result == Type::Color
 }
 
 pub(crate) fn shader_function(signature: &Signature) -> bool {
-    signature.capabilities.is_pure()
+    shader_capabilities().allows(signature.capabilities)
         && !signature.mutates
         && signature.generics.is_empty()
-        && signature.default_count == 0
         && signature.parameters.iter().all(|parameter| {
-            parameter.kind == BindingKind::Let && shader_type(&parameter.ty).is_some()
+            matches!(parameter.kind, BindingKind::Let | BindingKind::Sig)
+                && shader_type(&parameter.ty).is_some()
         })
         && shader_type(&signature.result).is_some()
 }
@@ -119,12 +126,14 @@ pub(crate) enum ShaderType {
     Bool,
     Color,
     List(usize),
+    Context,
 }
 
 pub(crate) fn shader_type(ty: &Type) -> Option<ShaderType> {
     match ty {
         Type::Bool => Some(ShaderType::Bool),
         Type::Color => Some(ShaderType::Color),
+        Type::Record(_) if ty == &context_type() => Some(ShaderType::Context),
         Type::List(inner, ListLength::Exact(count))
             if (1..=ebi_core::math::texture::shader::MAX_INPUT_COMPONENTS).contains(count)
                 && ebi_core::math::operations::scalar_unit(inner) == Some(Unit::Number) =>
@@ -138,42 +147,13 @@ pub(crate) fn shader_type(ty: &Type) -> Option<ShaderType> {
     }
 }
 
-fn check_shader(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
-    if let [_, Type::Function(signature), inputs] = actuals {
-        let parameters = &signature.parameters[2..];
-        if let Type::Record(fields) = inputs {
-            if let Some(extra) = fields
-                .keys()
-                .find(|name| !parameters.iter().any(|p| &p.name == *name))
-            {
-                return Err(format!("unknown shader input '{extra}'"));
-            }
-            for parameter in parameters {
-                let actual = fields
-                    .get(&parameter.name)
-                    .ok_or_else(|| format!("missing shader input '{}'", parameter.name))?;
-                if shader_type(actual) != shader_type(&parameter.ty)
-                    || !parameter.ty.accepts(actual)
-                {
-                    return Err(format!(
-                        "shader input '{}' requires {}, found {actual}",
-                        parameter.name, parameter.ty
-                    ));
-                }
-            }
-        } else if *inputs != Type::Unit || !parameters.is_empty() {
-            return Err("supply trailing shader parameters by name in the inputs record".into());
-        }
-    }
-    Ok(builtin.result.clone())
-}
 pub(crate) fn methods() -> &'static [Builtin] {
     static METHODS: OnceLock<Vec<Builtin>> = OnceLock::new();
     METHODS.get_or_init(|| {
         Op::ALL
             .into_iter()
             .filter(|operation| !matches!(operation, Op::Texture | Op::Shader))
-            .map(builtin)
+            .map(|op| configuration_builtin(Native::Texture(op)))
             .collect()
     })
 }

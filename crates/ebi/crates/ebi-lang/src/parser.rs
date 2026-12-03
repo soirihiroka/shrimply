@@ -1618,6 +1618,7 @@ impl Parser<'_> {
     fn expr_tail(&mut self, mut left: Expr, min: u8, span: Span) -> Result<Expr, Diagnostic> {
         let mut steps = 0usize;
         let mut links = Vec::new();
+        let mut continue_lookup = false;
         loop {
             steps += 1;
             if steps > 128 {
@@ -1643,10 +1644,11 @@ impl Parser<'_> {
                 if let Some(link) = self
                     .formatting
                     .as_mut()
-                    .and_then(crate::formatter::Sink::chain_link)
+                    .and_then(|sink| sink.chain_link(continue_lookup))
                 {
                     links.push(link);
                 }
+                continue_lookup = true;
                 self.expect(".")?;
                 self.skip_lines();
                 let start = self.offset;
@@ -1714,6 +1716,7 @@ impl Parser<'_> {
                     vec![]
                 };
             if self.eat("(") {
+                continue_lookup = false;
                 let args = self.arguments(Some(&left))?;
                 left = Expr {
                     cache_id: crate::ast::next_expr_identity(),
@@ -1732,6 +1735,7 @@ impl Parser<'_> {
             if let Some(sink) = &mut self.formatting {
                 sink.end_chain(&mut links);
             }
+            continue_lookup = false;
             if min == 0 && self.is("?") {
                 if let Some(sink) = &mut self.formatting {
                     sink.role(crate::formatter::Role::Continuation);

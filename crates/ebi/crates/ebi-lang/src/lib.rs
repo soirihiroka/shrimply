@@ -24,6 +24,7 @@ mod lists;
 mod math {
     pub(crate) mod random;
 }
+mod curves;
 mod media;
 mod native;
 mod native_types;
@@ -37,7 +38,6 @@ mod textures;
 mod timing;
 mod type_algebra;
 pub mod utilities;
-mod voxel;
 pub mod watch;
 
 pub use animation_plan::presentation::{PageStop, Presentation};
@@ -109,7 +109,7 @@ impl Default for Limits {
             max_type_bytes: 8 * 1024 * 1024,
             max_time_map_bytes: 16 * 1024 * 1024,
             max_operations: 1_000_000,
-            max_native_work: ebi_voxel::procedural::MAX_PROCEDURAL_WORK as u64,
+            max_native_work: ebi_core::math::texture::MAX_WORK as u64,
             max_iterations: 100_000,
             max_elements: 10_000,
             max_call_depth: 64,

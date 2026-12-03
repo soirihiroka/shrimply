@@ -159,18 +159,14 @@ pub(crate) fn member(ty: Type, name: &str) -> Result<Type, String> {
         Type::Element
             if ebi_core::code::view::INPUTS
                 .iter()
-                .chain(ebi_core::voxel::INPUTS)
                 .any(|(input, _)| *input == name) =>
         {
             let property = ebi_core::code::view::INPUTS
                 .iter()
-                .chain(ebi_core::voxel::INPUTS)
                 .find(|(input, _)| *input == name)
                 .expect("checked native code input")
                 .1;
-            Ok(ebi_core::code::view::input_type(property)
-                .or_else(|| ebi_core::voxel::input_type(property))
-                .expect("typed native input"))
+            Ok(ebi_core::code::view::input_type(property).expect("typed native input"))
         }
         Type::Element => match name {
             "position" | "scroll" => Type::union([

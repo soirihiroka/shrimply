@@ -1,7 +1,7 @@
 #![cfg(target_arch = "wasm32")]
 
 use ebi_core::code::{Document, Highlight, Language, normalize_highlights};
-use ebi_core::{Animation, Fraction, Geometry, Viewport, math::to_f64};
+use ebi_core::{Fraction, Viewport, math::to_f64};
 use ebi_lang::editing::parse_source;
 use ebi_render::{GpuRenderer, Options, Renderer, Scene, TextureBake, wgpu};
 use ebi_runtime::SourceRuntime;
@@ -10,8 +10,6 @@ use std::time::Duration;
 use wasm_bindgen::prelude::*;
 mod editor;
 mod fonts;
-mod voxels;
-use voxels::Voxels;
 
 /// Highlight with the native expression editor or Code parser, returning UTF-8-safe runs.
 #[wasm_bindgen]
@@ -54,20 +52,6 @@ fn highlight_runs(source: &str, highlights: &[Highlight]) -> js_sys::Array {
     tokens
 }
 
-enum SceneKind {
-    Flat(Scene),
-    Voxel(Animation),
-}
-
-impl SceneKind {
-    fn animation(&self) -> &Animation {
-        match self {
-            Self::Flat(scene) => scene.animation(),
-            Self::Voxel(animation) => animation,
-        }
-    }
-}
-
 fn validate_surface_size(device: &wgpu::Device, width: u32, height: u32) -> Result<(), JsError> {
     let maximum = device.limits().max_texture_dimension_2d;
     if width == 0 || height == 0 || width.max(height) > maximum {
@@ -108,8 +92,7 @@ pub struct Player {
     sources: fonts::WebSources,
     engine: SourceRuntime,
     renderer: Renderer,
-    scene: Option<SceneKind>,
-    voxels: Option<Voxels>,
+    scene: Option<Scene>,
     _instance: wgpu::Instance,
 }
 
@@ -182,28 +165,20 @@ impl Player {
             engine: SourceRuntime::new(viewport),
             renderer: Renderer::default(),
             scene: None,
-            voxels: None,
             _instance: instance,
         })
     }
 
     /// Resize the canvas backing buffer while keeping the animation's logical viewport.
-    /// Returns false when a voxel frame is still in flight and the caller should retry.
-    pub fn resize(&mut self, width: u32, height: u32) -> Result<bool, JsError> {
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), JsError> {
         if (width, height) == (self.configuration.width, self.configuration.height) {
-            return Ok(true);
-        }
-        if self.voxels.as_ref().is_some_and(Voxels::busy) {
-            return Ok(false);
+            return Ok(());
         }
         validate_surface_size(&self.device, width, height)?;
         self.configuration.width = width;
         self.configuration.height = height;
         self.surface.configure(&self.device, &self.configuration);
-        if let Some(voxels) = &mut self.voxels {
-            voxels.resize([width, height]);
-        }
-        Ok(true)
+        Ok(())
     }
 
     /// Supply files by the paths used within an Ebi project.
@@ -236,35 +211,11 @@ impl Player {
                 error
             })?;
         let duration = to_f64(prepared.animation.duration).map_err(|error| JsError::new(&error))?;
-        let animation = prepared.animation;
-        let voxel_layers = animation
-            .layers
-            .iter()
-            .filter(|layer| matches!(layer.element.geometry.as_ref(), Geometry::Voxel(_)))
-            .count();
-        self.scene = Some(if voxel_layers == 0 {
-            SceneKind::Flat(
-                self.renderer
-                    .prepare(animation)
-                    .map_err(|error| JsError::new(&error))?,
-            )
-        } else {
-            let id = &animation.layers[0].element.id;
-            if voxel_layers != animation.layers.len()
-                || animation.layers.iter().any(|layer| &layer.element.id != id)
-            {
-                return Err(
-                    JsError::new("A voxel animation requires one independent VoxelScene").into(),
-                );
-            }
-            if self.voxels.is_none() {
-                self.voxels = Some(
-                    Voxels::new(&self.device, &self.queue, &self.configuration)
-                        .map_err(|error| JsError::new(&error))?,
-                );
-            }
-            SceneKind::Voxel(animation)
-        });
+        self.scene = Some(
+            self.renderer
+                .prepare(prepared.animation)
+                .map_err(|error| JsError::new(&error))?,
+        );
         Ok(duration)
     }
 
@@ -279,9 +230,14 @@ impl Player {
                 return result;
             }
             if let Some(bake) = bake {
-                bake.run(&self.device, &self.queue, &mut self.texture_gpu)
-                    .await
-                    .map_err(|error| JsError::new(&error))?;
+                bake.run(
+                    &self.device,
+                    &self.queue,
+                    &mut self.gpu,
+                    &mut self.texture_gpu,
+                )
+                .await
+                .map_err(|error| JsError::new(&error))?;
             }
             for url in missing {
                 if requested.len() >= fonts::RESOURCE_CACHE_ENTRIES
@@ -304,9 +260,14 @@ impl Player {
             let Some(bake) = bake.filter(|_| result.is_err()) else {
                 return result;
             };
-            bake.run(&self.device, &self.queue, &mut self.texture_gpu)
-                .await
-                .map_err(|error| JsError::new(&error))?;
+            bake.run(
+                &self.device,
+                &self.queue,
+                &mut self.gpu,
+                &mut self.texture_gpu,
+            )
+            .await
+            .map_err(|error| JsError::new(&error))?;
         }
         Err(JsError::new("Ebi frame exceeded its texture bake budget"))
     }
@@ -340,39 +301,22 @@ impl Player {
                 .frame_time(frame)
                 .map_err(|error| JsError::new(&error))?
         };
-        if matches!(scene, SceneKind::Voxel(_)) && self.voxels.as_ref().is_some_and(Voxels::busy) {
-            return Ok(());
-        }
-        let recording = match scene {
-            SceneKind::Flat(scene) => {
-                let options = Options {
-                    width: self.configuration.width,
-                    height: self.configuration.height,
-                    ..Options::for_animation(scene.animation())
-                };
-                Some(
-                    self.renderer
-                        .record(scene, time, &options)
-                        .map_err(|error| JsError::new(&error))?,
-                )
-            }
-            SceneKind::Voxel(_) => None,
+        let options = Options {
+            width: self.configuration.width,
+            height: self.configuration.height,
+            ..Options::for_animation(animation)
         };
+        let recording = self
+            .renderer
+            .record_gpu(scene, time, &options)
+            .map_err(|error| JsError::new(&error))?;
         let Some(texture) = acquire_frame(&self.surface, &self.device, &self.configuration)? else {
             return Ok(());
         };
         let view = texture.texture.create_view(&Default::default());
-        if let Some(recording) = recording {
-            self.gpu
-                .render(&recording, &view)
-                .map_err(|error| JsError::new(&error))?;
-        } else if let SceneKind::Voxel(animation) = scene {
-            self.voxels
-                .as_mut()
-                .expect("voxel renderer")
-                .draw(animation, time, &view)
-                .map_err(|error| JsError::new(&error))?;
-        }
+        self.gpu
+            .render(&recording, &view)
+            .map_err(|error| JsError::new(&error))?;
         self.queue.present(texture);
         Ok(())
     }

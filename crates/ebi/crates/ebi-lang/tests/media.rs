@@ -3,14 +3,13 @@ use ebi_lang::{Engine, MemorySources, Sources};
 use std::sync::Arc;
 
 #[test]
-fn generated_texture_pixels_are_shared_by_images_and_voxel_materials() {
+fn generated_texture_pixels_are_shared_with_images() {
     let mut files = MemorySources::default();
     files.insert(
         "main.ebi",
         r#"
 let texture=Texture(size=[2,1],pixels=[Color("red"),Color("blue")])
 let image=<Image src={texture} width={120pt}/>
-let material=VoxelMaterial(texture=texture)
 Animation(children=[image])
 wait(1s)
 "#,
@@ -21,15 +20,12 @@ wait(1s)
     let ebi_core::Value::Texture(texture) = &prepared.bindings["texture"] else {
         panic!("texture")
     };
-    let ebi_core::Value::VoxelMaterial(material) = &prepared.bindings["material"] else {
-        panic!("material")
-    };
-    assert!(Arc::ptr_eq(texture, material.faces()[0].as_ref().unwrap()));
     let image = prepared.animation.find("image").unwrap();
     let Geometry::Media {
         asset,
         width,
         height,
+        ..
     } = image.geometry.as_ref()
     else {
         panic!("image")
@@ -65,6 +61,7 @@ wait(1s)
             asset,
             width,
             height,
+            ..
         } = frame[0].geometry.as_ref()
         else {
             panic!("image")
@@ -117,7 +114,6 @@ let painted=base.draw(shape)
 let repeated=base.draw(shape)
 let lettering=Texture(size=[128,64]).draw(<Text font_size={12pt} fill="light1">Ebi</Text>)
 let decal=base.composite(lettering)
-let material=VoxelMaterial(texture=decal)
 let image=<Image src={decal}/>
 Animation(children=[image])
 wait(1s)
@@ -199,8 +195,12 @@ Animation()
     let sources = (0..COLD_DRAWS)
         .map(|_| {
             Value::Texture(Arc::new(
-                ebi_voxel::Texture::new(base.width(), base.height(), base.pixels().clone())
-                    .unwrap(),
+                ebi_core::math::texture::Texture::new(
+                    base.width(),
+                    base.height(),
+                    base.pixels().clone(),
+                )
+                .unwrap(),
             ))
         })
         .collect::<Vec<_>>();
@@ -350,6 +350,7 @@ fn images_are_watched_typed_elements_with_layout_and_shared_encoded_assets() {
         asset: first,
         width,
         height,
+        ..
     } = a.geometry.as_ref()
     else {
         panic!("media")

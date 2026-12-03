@@ -248,7 +248,12 @@ fn live_list_cell_plans_update_visual_snapshots() {
         .unwrap();
     let (width, height) = prepared.animation.logical_size();
     let middle = prepared.animation.layout(1.into(), width, height).unwrap();
-    assert_eq!(middle[0].geometry.children().unwrap().len(), 2);
+    assert_eq!(middle[0].layout.width.unwrap().value, 10.into());
+    let children = middle[0].geometry.children().unwrap();
+    assert_eq!(children.len(), 2);
+    for child in children {
+        assert_eq!(child.layout.width.unwrap().value, 10.into());
+    }
     let end = prepared.animation.layout(2.into(), width, height).unwrap();
     let children = end[0].geometry.children().unwrap();
     assert_eq!(children.len(), 1);

@@ -129,8 +129,7 @@ fn wrapping_is_only_inserted_where_the_parser_accepts_continuations() {
 
 #[test]
 fn nested_groups_fit_at_their_final_indentation() {
-    let source =
-        r#"let texture=Texture(size=[72,72],field=noise,colors=[Color("blue5"),Color("orange3")])"#;
+    let source = r#"let texture=Texture(size=[72,72],pixels=[Color("blue5"),Color("orange3")])"#;
     let options = FormatOptions {
         indent_width: 2,
         line_width: 42,
@@ -143,8 +142,7 @@ fn nested_groups_fit_at_their_final_indentation() {
         concat!(
             "let texture = Texture(\n",
             "  size = [72, 72],\n",
-            "  field = noise,\n",
-            "  colors = [\n",
+            "  pixels = [\n",
             "    Color(\"blue5\"),\n",
             "    Color(\"orange3\")\n",
             "  ]\n",
@@ -155,14 +153,20 @@ fn nested_groups_fit_at_their_final_indentation() {
     assert_eq!(format(&formatted), formatted);
 
     let source = concat!(
-        "let noise=Noise(seed=42,axes=\"xy\",scale=4,octaves=3).remap(-1,1,0,1)\n",
-        "let texture=Texture(size=[72,72],field=noise,colors=[Color(\"blue5\"),Color(\"orange3\")])\n",
+        "let pixels=Texture(size=[72,72],fill=Color(\"blue5\")).crop(min=[1,1],size=[70,70])\n",
+        "let texture=Texture(size=[72,72],pixels=[Color(\"blue5\"),Color(\"orange3\")])\n",
     );
     let formatted = format_source("main.ebi", source, FormatOptions::EDITOR, 1_000_000).unwrap();
-    assert!(formatted.contains("Noise(\n  seed = 42,"), "{formatted}");
-    assert!(formatted.contains(").remap(-1, 1, 0, 1)"), "{formatted}");
     assert!(
-        formatted.contains("  colors = [Color(\"blue5\"), Color(\"orange3\")]"),
+        formatted.contains("Texture(\n  size = [72, 72],"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains(").crop(min = [1, 1], size = [70, 70])"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("  pixels = [Color(\"blue5\"), Color(\"orange3\")]"),
         "{formatted}"
     );
     assert_eq!(normalized(source), normalized(&formatted));
@@ -171,11 +175,11 @@ fn nested_groups_fit_at_their_final_indentation() {
 #[test]
 fn method_chains_wrap_together_with_one_continuation_indent() {
     let source = concat!(
-        "let world=VoxelGrid(size=[24,16,24])\n",
-        ".fill(min=[1,0,1],max=[23,2,23],material=ground)\n",
-        ".fill(min=[4,2,5],max=[12,8,14],material=house)\n",
-        ".fill(min=[14,2,11],max=[19,13,17],material=tower)\n",
-        "let short=first().second(1).third(2)\n",
+        "let texture=Texture(size=[240,160])\n",
+        ".crop(min=[10,10],size=[200,100])\n",
+        ".crop(min=[20,20],size=[160,80])\n",
+        ".crop(min=[30,30],size=[120,40])\n",
+        "let short=first().second(1).\nthird(2)\n",
     );
     let format =
         |source| format_source("main.ebi", source, FormatOptions::EDITOR, 1_000_000).unwrap();
@@ -183,15 +187,31 @@ fn method_chains_wrap_together_with_one_continuation_indent() {
     assert_eq!(
         formatted,
         concat!(
-            "let world = VoxelGrid(size = [24, 16, 24])\n",
-            "  .fill(min = [1, 0, 1], max = [23, 2, 23], material = ground)\n",
-            "  .fill(min = [4, 2, 5], max = [12, 8, 14], material = house)\n",
-            "  .fill(min = [14, 2, 11], max = [19, 13, 17], material = tower)\n",
+            "let texture = Texture(size = [240, 160])\n",
+            "  .crop(min = [10, 10], size = [200, 100])\n",
+            "  .crop(min = [20, 20], size = [160, 80])\n",
+            "  .crop(min = [30, 30], size = [120, 40])\n",
             "let short = first().second(1).third(2)\n",
         )
     );
     assert_eq!(normalized(source), normalized(&formatted));
     assert_eq!(format(&formatted), formatted);
+
+    let source = "let result=first().property.second().third().value";
+    let narrow = FormatOptions {
+        line_width: 34,
+        ..FormatOptions::EDITOR
+    };
+    let formatted = format_source("main.ebi", source, narrow, 1_000_000).unwrap();
+    assert!(
+        formatted.contains("\n  .property.second()\n  .third()\n  .value"),
+        "{formatted}"
+    );
+    assert_eq!(normalized(source), normalized(&formatted));
+    assert_eq!(
+        format_source("main.ebi", &formatted, narrow, 1_000_000).unwrap(),
+        formatted
+    );
 }
 
 #[test]

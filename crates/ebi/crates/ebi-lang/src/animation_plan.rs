@@ -150,7 +150,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
             p("to", Type::Unknown, false),
             p("duration", duration, false),
             p("ease", Type::String, false),
-            p("curve", ebi_core::voxel::camera::curve_type(), false),
+            p("curve", ebi_core::curve::native::curve_type(), false),
         ],
     ));
     out.last_mut().expect("animate registration").execute = Execution::CellAnimation;

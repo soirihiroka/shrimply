@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ebi-core", "crates/ebi-data", "crates/ebi-lang", "crates/ebi-render", "crates/ebi-runtime", "crates/ebi-cli", "crates/ebi-lsp", "crates/ebi-voxel", "crates/ebi-voxel-render", "crates/ebi-presenter", "crates/ebi-web", "crates/ebi-editor"]
+members = ["crates/ebi-core", "crates/ebi-data", "crates/ebi-lang", "crates/ebi-render", "crates/ebi-runtime", "crates/ebi-cli", "crates/ebi-lsp", "crates/ebi-presenter", "crates/ebi-web", "crates/ebi-editor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,8 +20,6 @@ ebi-editor = { path = "crates/ebi-editor" }
 ebi-lang = { path = "crates/ebi-lang", default-features = false }
 ebi-render = { path = "crates/ebi-render" }
 ebi-runtime = { path = "crates/ebi-runtime" }
-ebi-voxel = { path = "crates/ebi-voxel" }
-ebi-voxel-render = { path = "crates/ebi-voxel-render" }
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl"] }
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
@@ -40,7 +38,6 @@ fraction = { version = "0.17", features = ["with-serde-support"] }
 num-traits = "0.2"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
-sha2 = "0.11"
 toml = "0.8"
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }

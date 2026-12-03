@@ -40,7 +40,17 @@ use web_time::Instant;
 // Arithmetic is centralized in ebi-core::math; the evaluator only dispatches operators.
 type Values = imbl::OrdMap<String, Value>;
 type Env = imbl::OrdMap<String, Binding>;
-type ObservedSignals = BTreeMap<(String, usize, usize), ebi_core::SignalRef>;
+#[derive(Clone, Default)]
+struct ObservedSignals {
+    returned: BTreeMap<(String, usize, usize), ebi_core::SignalRef>,
+    bound: bool,
+}
+
+impl ObservedSignals {
+    fn is_empty(&self) -> bool {
+        self.returned.is_empty() && !self.bound
+    }
+}
 type TypeBindings = Arc<BTreeMap<String, Type>>;
 
 #[derive(serde::Serialize)]
@@ -71,6 +81,8 @@ struct FunctionGroup {
     fingerprint: String,
     captures: Option<Env>,
     types: TypeBindings,
+    bound: Values,
+    definition: Option<String>,
 }
 
 pub(crate) fn evaluate(
@@ -427,13 +439,20 @@ impl ModuleBindings {
             if name.contains('.') {
                 continue;
             }
-            match ty {
-                Type::Record(_) => {
+            match (ty, module.checked.exports.get(name)) {
+                (Type::Record(_), Some(export @ Type::Function(_))) => {
                     let key = format!("{}::{name}", module.id);
                     constructors.insert(key.clone(), ty.clone());
-                    env.insert(name.clone(), Value::Function(key).into());
+                    env.insert(
+                        name.clone(),
+                        Value::Function {
+                            key,
+                            ty: Arc::new(export.clone()),
+                        }
+                        .into(),
+                    );
                 }
-                Type::Enum { variants, .. } => {
+                (Type::Enum { variants, .. }, Some(Type::Record(field_types))) => {
                     let mut fields = Values::new();
                     for (tag, types) in variants {
                         if types.is_empty() {
@@ -448,7 +467,13 @@ impl ModuleBindings {
                         } else {
                             let key = format!("{}::{name}.{tag}", module.id);
                             constructors.insert(key.clone(), ty.clone());
-                            fields.insert(tag.clone(), Value::Function(key));
+                            fields.insert(
+                                tag.clone(),
+                                Value::Function {
+                                    key,
+                                    ty: Arc::new(field_types[tag].clone()),
+                                },
+                            );
                         }
                     }
                     env.insert(name.clone(), Value::Record(fields).into());
@@ -465,6 +490,8 @@ impl ModuleBindings {
                         fingerprint: String::new(),
                         captures: None,
                         types: TypeBindings::default(),
+                        bound: Values::new(),
+                        definition: None,
                     })
                 });
                 let clause = module
@@ -480,7 +507,14 @@ impl ModuleBindings {
                         statement,
                         clause,
                     )));
-                env.insert(name.clone(), Value::Function(key).into());
+                env.insert(
+                    name.clone(),
+                    Value::Function {
+                        key,
+                        ty: Arc::new(module.checked.exports[name].clone()),
+                    }
+                    .into(),
+                );
             }
         }
         if memoize {
@@ -1062,7 +1096,7 @@ impl<'a, 's> Runtime<'a, 's> {
         if let Value::Signal(signal) = &value
             && let Some((true, observed)) = self.signal_observations.last_mut()
         {
-            observed.insert(
+            observed.returned.insert(
                 (self.module.clone(), expr.span.start, expr.span.end),
                 signal.clone(),
             );
@@ -1498,7 +1532,7 @@ impl<'a, 's> Runtime<'a, 's> {
                     for (label, argument) in args {
                         let value = if retaining {
                             self.signal_observations
-                                .push((true, ObservedSignals::new()));
+                                .push((true, ObservedSignals::default()));
                             let result = self.expression(argument, env);
                             observed.push(
                                 self.signal_observations
@@ -1523,27 +1557,43 @@ impl<'a, 's> Runtime<'a, 's> {
                     }
                     return Ok(value);
                 }
-                let Value::Function(key) = self.expression(callee, env)? else {
+                let Value::Function { key, .. } = self.expression(callee, env)? else {
                     return Err(self.error("S305", "expected callable function", expr.span));
                 };
 
                 let first_signal = self.reactive.next;
-                let mut evaluated = vec![];
+                let group = self.function_group(&key).cloned();
+                let partial = self
+                    .loaded
+                    .iter()
+                    .find(|module| module.id == self.module)
+                    .is_some_and(|module| {
+                        module
+                            .checked
+                            .partial_calls
+                            .contains(&(expr.span.start, expr.span.end))
+                    });
+                if partial && group.is_none() {
+                    return Err(self.error(
+                        "S124",
+                        "partial application requires a declared function",
+                        expr.span,
+                    ));
+                }
+                let parameters = group
+                    .iter()
+                    .flat_map(|group| group.unbound_parameters())
+                    .collect::<Vec<_>>();
+                let mut evaluated = Vec::with_capacity(args.len());
                 for (index, (label, value)) in args.iter().enumerate() {
-                    let parameter = self
-                        .function_group(&key)
-                        .and_then(|group| group.clauses.first())
-                        .and_then(|function| {
-                            if let Some(label) = label {
-                                function
-                                    .parameters
-                                    .iter()
-                                    .find(|parameter| &parameter.name == label)
-                            } else {
-                                function.parameters.get(index)
-                            }
-                        })
-                        .cloned();
+                    let parameter = if let Some(label) = label {
+                        parameters
+                            .iter()
+                            .copied()
+                            .find(|parameter| &parameter.name == label)
+                    } else {
+                        parameters.get(index).copied()
+                    };
                     let value = if let Some(parameter) =
                         parameter.filter(|parameter| parameter.kind == BindingKind::Sig)
                     {
@@ -1619,7 +1669,16 @@ impl<'a, 's> Runtime<'a, 's> {
                     }?;
                     return Ok(value);
                 }
-                let result = self.invoke(&key, &evaluated, expr.span);
+                let result = if partial {
+                    self.partial_application(
+                        &key,
+                        &group.expect("checked function group"),
+                        evaluated,
+                        expr.span,
+                    )
+                } else {
+                    self.invoke(&key, &evaluated, expr.span)
+                };
                 self.reactive.remove_since(first_signal);
                 result
             }
@@ -1631,7 +1690,13 @@ impl<'a, 's> Runtime<'a, 's> {
         evaluated: &[(Option<String>, Value)],
         span: Span,
     ) -> Result<Value, Diagnostic> {
-        if self.active_calls.iter().any(|active| active == key) {
+        let group = self
+            .function_group(key)
+            .cloned()
+            .ok_or_else(|| self.error("S305", format!("unknown function '{key}'"), span))?;
+        self.observe_bound_signals(&group.bound);
+        let active_key = group.definition.as_deref().unwrap_or(key);
+        if self.active_calls.iter().any(|active| active == active_key) {
             return Err(self.error(
                 "S111",
                 format!("recursive call to '{key}' is forbidden; use bounded for/repeat"),
@@ -1642,21 +1707,18 @@ impl<'a, 's> Runtime<'a, 's> {
             return Err(self.error("S303", "bounded function call depth exceeded", span));
         }
         self.depth += 1;
-        let group = self
-            .function_group(key)
-            .cloned()
-            .ok_or_else(|| self.error("S305", format!("unknown function '{key}'"), span))?;
-        let first = group
-            .clauses
-            .first()
-            .ok_or_else(|| self.error("S140", "function has no checked clauses", span))?;
-        let ordered = order_values(
+        let mut ordered = order_values(
             evaluated,
-            &first
-                .parameters
-                .iter()
+            &group
+                .unbound_parameters()
                 .map(|parameter| parameter.name.clone())
                 .collect::<Vec<_>>(),
+        );
+        ordered.extend(
+            group
+                .bound
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
         );
         let bindings = self.call_type_bindings(span, &group.types);
         let (function, implicit_arguments) =
@@ -1764,7 +1826,7 @@ impl<'a, 's> Runtime<'a, 's> {
         };
         let memo_hit = memo_key.as_ref().and_then(|key| self.values.get(key));
         let body_operations = self.statistics.operations;
-        self.active_calls.push(key.to_owned());
+        self.active_calls.push(active_key.to_owned());
         let result = if let Some(value) = memo_hit {
             self.statistics.reused_expressions += 1;
             Ok(Some(value))

@@ -113,7 +113,7 @@ fn profile_measures_requested_frames_and_warm_cache_reuse() {
 
 #[test]
 fn native_work_limit_is_exposed_independently_through_cli() {
-    let source = "let terrain=VoxelGrid(size=[16,16,16]).heightmap(Density(value=8),Color(\"green3\"))\nAnimation()";
+    let source = "let texture=Texture(size=[16,16],fill=Color(\"green3\"))\nAnimation()";
     let (limited, _) = run(source, &["check", "--json", "--max-native-work", "10"]);
     assert_eq!(limited.status.code(), Some(1));
     assert!(

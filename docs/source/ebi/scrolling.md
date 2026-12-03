@@ -1,12 +1,19 @@
 # Scrolling
 
 ```ebi-demo-open
-let viewport = <Box w-284 h-154 p-8 gap-8 rounded-lg bg-card_bg_dark
-    overflow="auto" x_align={Align.Center} y_align={Align.Center}>
-    <Box w-252 h-66 rounded-lg bg-blue4 flex items-center justify-center><Text>01 · Start</Text></Box>
-    <Box w-252 h-66 rounded-lg bg-purple4 flex items-center justify-center><Text>02 · Keep going</Text></Box>
-    <Box w-252 h-66 rounded-lg bg-green5 flex items-center justify-center><Text>03 · Almost there</Text></Box>
-    <Box w-252 h-66 rounded-lg bg-orange5 flex items-center justify-center><Text>04 · End</Text></Box>
+fn Row(label: String, color: String): Element {
+    return <Box shrink-0 p-12 rounded-lg bg-dark3>
+        <Text text-lg fill={Color(color)}>{label}</Text>
+    </Box>
+}
+
+let viewport = <Box w-54% h-52% flex-col p-10 gap-6 rounded-xl bg-card_bg_dark
+    overflow-y-auto x_align={Align.Center} y_align={Align.Center}>
+    {Row("Start", "blue2")}
+    {Row("Keep going", "purple2")}
+    {Row("Halfway", "yellow2")}
+    {Row("Almost there", "green2")}
+    {Row("End", "orange2")}
 </Box>
 viewport
 wait(400ms)
@@ -15,7 +22,7 @@ wait(400ms)
 viewport.scroll_to(y=0%, duration=1.3s, ease="smootherstep")
 ```
 
-Change the viewport height or scroll to `y=50%`. The percentage is relative to the overflow, so `100%` reaches the end even when you resize the box.
+Resize the viewport to resize every row. Each row keeps the height of its text and padding. Try scrolling to `y=50%` to reach the middle of the overflow.
 
 ## Scroll API
 

@@ -21,7 +21,6 @@ zip.workspace = true
 serde_yaml_ng.workspace = true
 num-traits.workspace = true
 image.workspace = true
-ebi-voxel.workspace = true
 turso_core.workspace = true
 turso_parser.workspace = true
 # Turso’s branch hints need the standard-library abort implementation on nightly.

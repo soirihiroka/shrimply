@@ -2,7 +2,7 @@ import { connectEditor, type EditorModel } from "./editor";
 import { pauseIcon, playIcon, playgroundMarkup } from "./playground-markup";
 
 type Preview = {
-  resize(width: number, height: number): boolean;
+  resize(width: number, height: number): void;
   set_source(path: string, bytes: Uint8Array): void;
   load_with_fonts(path: string): Promise<number>;
   draw_async(milliseconds: number): Promise<void>;
@@ -157,7 +157,7 @@ async function mount({ root, source, base, signal }: {
     const target = seekTime ?? (size && still ? position : undefined);
     if (target === undefined && still) return;
     try {
-      if (size && !player!.resize(...size)) return;
+      if (size) player!.resize(...size);
       pendingSize = undefined;
       seekTime = undefined;
       if (target !== undefined) startTime = now - target;

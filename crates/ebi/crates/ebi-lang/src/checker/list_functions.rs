@@ -32,7 +32,6 @@ impl Checker<'_> {
                 };
                 let ty=self.coerce_argument(expected,ty,value.span)?;
                 if definition.callback.is_none_or(|callback|callback.name!=parameter.name) {
-                    if ty.contains_function() { return Err(self.error("S111","only the declared callback parameter accepts a function; other List arguments must be values",value.span)); }
                     self.expect(expected,&ty,value.span)?;
                 } else if ty.signatures().is_empty() {
                     return Err(self.error("S106",format!("{} requires a function, such as items.map(fn(value:Number):Number {{ return value * 2 }}); found {ty}",parameter.name),value.span));
@@ -77,12 +76,10 @@ impl Checker<'_> {
             .filter(|callback| ordered_args[callback.index].is_some())
         {
             let expression = ordered_args[callback.index].expect("present callback");
-            if expression.qualified_name().is_some_and(|name| {
-                self.schemas.contains_key(&name)
-                    || name.rsplit_once('.').is_some_and(|(parent, _)| {
-                        matches!(self.schemas.get(parent), Some(Type::Enum { .. }))
-                    })
-            }) {
+            if expression
+                .qualified_name()
+                .is_some_and(|name| crate::analysis::constructor_name(&name, &self.schemas))
+            {
                 return Err(self.error("S106","List callbacks must be declared fn helpers; wrap the type constructor in a function",expression.span));
             }
             let arguments = if callback.arity == 1 {

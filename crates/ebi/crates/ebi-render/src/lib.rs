@@ -186,6 +186,7 @@ impl FrameState {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct StateKey {
     scene: String,
+    shader_images: bool,
     root: Option<usize>,
     // Lazy text/code can acquire glyphs after the initial scene was prepared.
     // Their native font environment must also identify cached future states.
@@ -396,7 +397,15 @@ impl Renderer {
         time: Fraction,
         options: &Options,
     ) -> Result<Arc<FrameState>, String> {
-        let key = state_key(scene, time, options)?;
+        self.frame_state_at(scene, state_key(scene, time, options, false)?, options)
+    }
+
+    fn frame_state_at(
+        &mut self,
+        scene: &Scene,
+        key: StateKey,
+        options: &Options,
+    ) -> Result<Arc<FrameState>, String> {
         if let Some(state) = self.states.get(&key) {
             self.state_cache_hits += 1;
             return Ok(state);
@@ -419,14 +428,34 @@ impl Renderer {
         time: Fraction,
         options: &Options,
     ) -> Result<Arc<Recording>, String> {
+        self.record_mode(scene, time, options, false)
+    }
+
+    /// Sample directly displayed shaders as GPU work for a WebGPU renderer.
+    pub fn record_gpu(
+        &mut self,
+        scene: &Scene,
+        time: Fraction,
+        options: &Options,
+    ) -> Result<Arc<Recording>, String> {
+        self.record_mode(scene, time, options, true)
+    }
+
+    fn record_mode(
+        &mut self,
+        scene: &Scene,
+        time: Fraction,
+        options: &Options,
+        shader_images: bool,
+    ) -> Result<Arc<Recording>, String> {
         let started = Instant::now();
         options.validate_pixels()?;
-        let key = record_key(scene, time, options)?;
+        let key = record_key(scene, time, options, shader_images)?;
         if let Some(recording) = self.recordings.get(&key) {
             self.cache_hits += 1;
             return Ok(recording);
         }
-        let state = self.frame_state(scene, time, options)?;
+        let state = self.frame_state_at(scene, key.state.clone(), options)?;
         let (work, commands) = self.draw_history(scene, &state, &key, options)?;
         let recording = Arc::new(Recording::new(
             options.width,
@@ -476,12 +505,12 @@ impl Renderer {
     ) -> Result<Arc<Frame>, String> {
         let started = Instant::now();
         // Limits are part of the key: a cached raster already passed these exact checks.
-        let key = (record_key(scene, time, options)?, kind);
+        let key = (record_key(scene, time, options, true)?, kind);
         if let Some(frame) = self.frames.get(&key) {
             self.cache_hits += 1;
             return Ok(frame);
         }
-        let recording = self.record(scene, time, options)?;
+        let recording = self.record_gpu(scene, time, options)?;
         let mut frame = match kind {
             RasterKind::Opaque => recording.rasterize_opaque()?,
             _ => recording.rasterize(kind == RasterKind::Png)?,
@@ -493,9 +522,15 @@ impl Renderer {
         Ok(frame)
     }
 }
-fn state_key(scene: &Scene, time: Fraction, options: &Options) -> Result<StateKey, String> {
+fn state_key(
+    scene: &Scene,
+    time: Fraction,
+    options: &Options,
+    shader_images: bool,
+) -> Result<StateKey, String> {
     Ok(StateKey {
         scene: scene.key.clone(),
+        shader_images,
         root: None,
         font_epoch: ebi_data::font::system_font_epoch(),
         time: scene.times.canonical(time)?,
@@ -503,9 +538,14 @@ fn state_key(scene: &Scene, time: Fraction, options: &Options) -> Result<StateKe
         height: options.logical_height,
     })
 }
-fn record_key(scene: &Scene, time: Fraction, options: &Options) -> Result<RecordKey, String> {
+fn record_key(
+    scene: &Scene,
+    time: Fraction,
+    options: &Options,
+    shader_images: bool,
+) -> Result<RecordKey, String> {
     Ok(RecordKey {
-        state: state_key(scene, time, options)?,
+        state: state_key(scene, time, options, shader_images)?,
         width: options.width,
         height: options.height,
         max_work: options.max_work,

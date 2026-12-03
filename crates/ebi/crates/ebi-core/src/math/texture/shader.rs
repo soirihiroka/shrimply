@@ -11,9 +11,9 @@ pub fn install(backend: Backend) {
     BACKEND.get_or_init(|| backend);
 }
 
-pub(super) fn cost(args: &Arguments) -> Result<Cost, String> {
+pub(crate) fn cost(args: &Arguments) -> Result<Cost, String> {
     let [width, height] = pair(required(args, "size")?)?;
-    let output_bytes = ebi_voxel::texture_bytes(width, height)?;
+    let output_bytes = super::texture_bytes(width, height)?;
     let work = required(args, "work")?.number()?.usize()?;
     Ok(Cost {
         work: checked_product(output_bytes / 4, work.max(1))?,
@@ -23,13 +23,20 @@ pub(super) fn cost(args: &Arguments) -> Result<Cost, String> {
     })
 }
 
-pub(super) fn execute(args: &Arguments, key: &str) -> Result<Value, String> {
-    let backend = BACKEND
-        .get()
-        .ok_or("ShaderTexture requires the Ebi WebGPU renderer")?;
+/// An immutable texture dispatch for a renderer, without any GPU handles or pixels.
+#[derive(Debug, PartialEq)]
+pub struct Image {
+    pub wgsl: Arc<str>,
+    pub size: [u32; 2],
+    pub inputs: Vec<f32>,
+}
+
+pub(crate) fn image(args: &Arguments) -> Result<Image, String> {
     let size = pair(required(args, "size")?)?;
-    let wgsl = required(args, "wgsl")?.string()?;
-    let mut inputs = Vec::new();
+    let Value::String(wgsl) = required(args, "wgsl")? else {
+        return Err("shader source must be a String".into());
+    };
+    let mut inputs = vec![scalar(required(args, "dpi")?.number()?)?];
     if let Some(value) = args.get("inputs") {
         let Value::Record(fields) = value else {
             return Err("shader inputs must be a record".into());
@@ -54,7 +61,22 @@ pub(super) fn execute(args: &Arguments, key: &str) -> Result<Value, String> {
             }
         }
     }
-    publish(size, backend(wgsl, size, &inputs, key)?)
+    Ok(Image {
+        wgsl: wgsl.clone(),
+        size,
+        inputs,
+    })
+}
+
+pub(super) fn execute(args: &Arguments, key: &str) -> Result<Value, String> {
+    let backend = BACKEND
+        .get()
+        .ok_or("ShaderTexture requires the Ebi WebGPU renderer")?;
+    let image = image(args)?;
+    publish(
+        image.size,
+        backend(&image.wgsl, image.size, &image.inputs, key)?,
+    )
 }
 
 pub fn scalar(number: crate::Number) -> Result<f32, String> {

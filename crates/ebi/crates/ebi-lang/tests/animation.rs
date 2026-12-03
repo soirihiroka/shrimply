@@ -263,7 +263,7 @@ fn external_viewports_revalidate_required_contracts() {
 #[test]
 fn taffy_flex_layout_aligns_distributes_and_resizes() {
     let p = prepare(
-        "let a=Box(id=\"a\", width=2*(10pt), height=2*(10pt), radius=\"full\", fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)\nlet b=Box(id=\"b\", width=40pt, height=40pt, fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)\nAnimation(children=[Box(flex_direction=\"row\",children=[a,b],height=100pt,padding=10pt,justify=Justify.SpaceBetween,align=Align.Center,wrap=false)])",
+        "let a=Box(id=\"a\", width=2*(10pt), height=2*(10pt), radius=\"full\", fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)\nlet b=Box(id=\"b\", width=40pt, height=40pt, fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)\nAnimation(children=[Box(flex_direction=\"row\",children=[a,b],width=100%,height=100pt,padding=10pt,justify=Justify.SpaceBetween,align=Align.Center,wrap=false)])",
     );
     for (width, expected) in [(200, 170.), (300, 270.)] {
         let layout = p

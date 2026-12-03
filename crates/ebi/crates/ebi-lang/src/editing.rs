@@ -241,10 +241,8 @@ pub fn expression_completion<'a>(
                             || crate::expression::allows_builtin(entry))
                 })
                 .map(|entry| {
-                    let kind = if matches!(
-                        entry.result,
-                        crate::core::Type::Element | crate::core::Type::VoxelLayout
-                    ) || entry.name == "Animation"
+                    let kind = if matches!(entry.result, crate::core::Type::Element)
+                        || entry.name == "Animation"
                     {
                         Element
                     } else if prelude::types().contains_key(entry.name) {

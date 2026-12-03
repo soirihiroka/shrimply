@@ -63,7 +63,7 @@ fn csv_edits_trigger_reload_without_source_edits() {
 }
 
 #[test]
-fn voxel_texture_changes_reload_without_source_edits_or_render_requests() {
+fn texture_changes_reload_without_source_edits_or_render_requests() {
     let fixture = Fixture::new();
     let write_tile = |rgba: [u8; 4]| {
         let file = std::fs::File::create(fixture.0.join("block.png")).unwrap();
@@ -75,14 +75,20 @@ fn voxel_texture_changes_reload_without_source_edits_or_render_requests() {
         writer.finish().unwrap();
     };
     write_tile([255, 0, 0, 255]);
-    fixture.write("main.ebi", "let texture=read<Texture>(\"block.png\")\nlet material=VoxelMaterial(texture=texture)\nlet grid=VoxelGrid(size=[8,8,8]).fill([0,0,0],[8,8,8],material)\nlet scene=VoxelScene(volume=grid)\nscene.fade_in()\nwait(1s)");
+    fixture.write(
+        "main.ebi",
+        r#"let texture=read<Texture>("block.png")
+let image=<Image src={texture}/>
+image.fade_in()
+wait(1s)"#,
+    );
     let runtime = fixture.open();
     let first = until(&runtime, |state| {
         state.prepared.is_some() && !state.preparing
     });
     let first_prepared = first.prepared.as_ref().unwrap();
     let ebi_core::Value::Texture(original) = &first_prepared.bindings["texture"] else {
-        panic!("voxel texture")
+        panic!("texture")
     };
     assert_eq!(original.pixels().as_ref(), [255, 0, 0, 255]);
     assert!(first_prepared.dependencies.contains_key("block.png"));
@@ -92,7 +98,7 @@ fn voxel_texture_changes_reload_without_source_edits_or_render_requests() {
     });
     let ebi_core::Value::Texture(texture) = &updated.prepared.as_ref().unwrap().bindings["texture"]
     else {
-        panic!("updated voxel texture")
+        panic!("updated texture")
     };
     assert_eq!(texture.pixels().as_ref(), [0, 128, 255, 255]);
     assert!(!std::sync::Arc::ptr_eq(original, texture));

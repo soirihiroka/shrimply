@@ -3,15 +3,17 @@ mod cache;
 pub mod draw;
 mod edit;
 mod image;
+mod pixels;
 mod raster;
 pub mod shader;
 use crate::code::values::NativeCost as Cost;
 use crate::{ListLength, Type, Unit, Value, math};
 pub use cache::{CacheStats, cache_stats};
+pub use pixels::{Texture, texture_bytes};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 pub const MAX_BYTES: usize = crate::reactive::MAX_REACTIVE_BYTES;
-pub const MAX_WORK: usize = ebi_voxel::procedural::MAX_PROCEDURAL_WORK;
+pub const MAX_WORK: usize = 64 * 1024 * 1024;
 type Arguments = imbl::OrdMap<String, Value>;
 type Signature = Vec<(&'static str, Type, bool)>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -76,10 +78,7 @@ impl Op {
     }
     pub const fn declaration(self) -> (&'static str, &'static str) {
         match self {
-            Self::Texture => (
-                "Texture",
-                "Build a texture from pixels, a solid fill, or a sampled field and color ramp.",
-            ),
+            Self::Texture => ("Texture", "Build a texture from pixels or a solid fill."),
             Self::Size => ("Texture.size", "Return the texture dimensions in pixels."),
             Self::Pixel => ("Texture.pixel", "Read the color at a pixel coordinate."),
             Self::Crop => (
@@ -149,7 +148,7 @@ impl Op {
             ),
             Self::Shader => (
                 "ShaderTexture",
-                "Run a pure Ebi pixel shader on the GPU and return a Texture.",
+                "Run an Ebi shader from ShaderContext to Color on the GPU. Bind additional parameters with a named partial call.",
             ),
         }
     }
@@ -170,6 +169,7 @@ impl Op {
             Self::Shader => vec![
                 ("size", pair_type(), true),
                 ("wgsl", Type::String, true),
+                ("dpi", num(), true),
                 ("work", num(), true),
                 ("inputs", Type::Unknown, false),
             ],
@@ -181,15 +181,6 @@ impl Op {
                     false,
                 ),
                 ("fill", Type::Color, false),
-                ("field", Type::Density, false),
-                (
-                    "colors",
-                    Type::List(Box::new(Type::Color), ListLength::Unknown),
-                    false,
-                ),
-                ("mask", Type::Density, false),
-                ("alpha", Type::Density, false),
-                ("space", space(), false),
             ],
             Self::Size | Self::Grayscale | Self::Invert => vec![],
             Self::Pixel => vec![("at", pair_type(), true)],
@@ -383,7 +374,7 @@ fn pair(value: &Value) -> Result<[u32; 2], String> {
             .map_err(|_| "texture coordinate exceeds u32")?,
     ])
 }
-fn texture<'a>(args: &'a Arguments, name: &str) -> Result<&'a Arc<ebi_voxel::Texture>, String> {
+fn texture<'a>(args: &'a Arguments, name: &str) -> Result<&'a Arc<Texture>, String> {
     if let Value::Texture(texture) = required(args, name)? {
         Ok(texture)
     } else {
@@ -391,8 +382,7 @@ fn texture<'a>(args: &'a Arguments, name: &str) -> Result<&'a Arc<ebi_voxel::Tex
     }
 }
 fn publish(size: [u32; 2], pixels: Vec<u8>) -> Result<Value, String> {
-    ebi_voxel::Texture::new(size[0], size[1], pixels.into())
-        .map(|texture| Value::Texture(Arc::new(texture)))
+    Texture::new(size[0], size[1], pixels.into()).map(|texture| Value::Texture(Arc::new(texture)))
 }
 fn color(args: &Arguments, name: &str) -> Result<[u8; 4], String> {
     match args.get(name) {
@@ -450,11 +440,9 @@ mod tests {
     fn lowered_host_limits_reject_restored_texture_cells_and_future_writes() {
         use crate::reactive::ReactiveGraph;
         let large = Value::Texture(Arc::new(
-            ebi_voxel::Texture::new(128, 128, vec![0; 128 * 128 * 4].into()).unwrap(),
+            Texture::new(128, 128, vec![0; 128 * 128 * 4].into()).unwrap(),
         ));
-        let small = Value::Texture(Arc::new(
-            ebi_voxel::Texture::new(1, 1, vec![0; 4].into()).unwrap(),
-        ));
+        let small = Value::Texture(Arc::new(Texture::new(1, 1, vec![0; 4].into()).unwrap()));
         for initial_large in [true, false] {
             let mut graph = ReactiveGraph::default();
             graph
