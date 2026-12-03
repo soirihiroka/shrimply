@@ -1,7 +1,7 @@
 //! Sub-token edit identity, prepared once with the transition plan. Native runs
 //! stay intact everywhere except the changed tokens, preserving ligatures and
 //! avoiding the per-character draw overhead of globally splitting the document.
-use super::{at, boundaries, correspondence, identify, prefix, text};
+use super::{at, boundaries, common_graphemes, correspondence, identify, prefix, text};
 use ebi_core::{Geometry, code::view::Token};
 use imbl::Vector;
 use std::{
@@ -11,7 +11,11 @@ use std::{
 
 type Prepared = (Vector<Token>, Vector<Token>, Vec<Option<usize>>);
 
-pub(super) fn prepare(from: &Vector<Token>, to: &Vector<Token>) -> Result<Prepared, String> {
+pub(super) fn prepare(
+    from: &Vector<Token>,
+    to: &Vector<Token>,
+    typing: bool,
+) -> Result<Prepared, String> {
     let matches = correspondence::matches(from, to);
     // Same-source fold/selection changes already have exact source coordinates.
     // Never match a hidden token to an unrelated visible repeated word.
@@ -48,7 +52,7 @@ pub(super) fn prepare(from: &Vector<Token>, to: &Vector<Token>) -> Result<Prepar
         let old_end = matches.get(cursor).copied().flatten().unwrap_or(from.len());
         // Only pair an equally sized, ordered replacement span bounded by
         // unchanged context. Moved/ambiguous blocks retain the ordinary diff.
-        if old_end < old_start || old_end - old_start != cursor - start {
+        if old_end < old_start || !typing && old_end - old_start != cursor - start {
             continue;
         }
         for (new, old) in (start..cursor).zip(old_start..old_end) {
@@ -85,14 +89,9 @@ pub(super) fn prepare(from: &Vector<Token>, to: &Vector<Token>) -> Result<Prepar
         let b_ends = boundaries(b);
         let a_starts: Vec<_> = std::iter::once(0).chain(a_ends.iter().copied()).collect();
         let b_starts: Vec<_> = std::iter::once(0).chain(b_ends.iter().copied()).collect();
-        let mut head = 0;
-        while head < a_ends.len().min(b_ends.len())
-            && a[a_starts[head]..a_ends[head]] == b[b_starts[head]..b_ends[head]]
-        {
-            head += 1;
-        }
+        let head = common_graphemes(a, b);
         let mut tail = 0;
-        while tail < a_ends.len().min(b_ends.len()) - head {
+        while !typing && tail < a_ends.len().min(b_ends.len()) - head {
             let ai = a_ends.len() - 1 - tail;
             let bi = b_ends.len() - 1 - tail;
             if a[a_starts[ai]..a_ends[ai]] != b[b_starts[bi]..b_ends[bi]] {

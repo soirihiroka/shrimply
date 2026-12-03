@@ -14,7 +14,11 @@ pub(crate) fn parameter(name: &'static str, ty: Type, required: bool) -> Paramet
 pub(crate) fn corner_radius_parameter() -> Parameter {
     parameter(
         "radius",
-        Type::union([Type::Numeric(Dimension::Length), Type::String]).expect("corner radius"),
+        Type::union([
+            Type::Numeric(Dimension::Length),
+            Type::StringLiteral("full".into()),
+        ])
+        .expect("corner radius"),
         false,
     )
 }
@@ -180,7 +184,7 @@ pub(crate) fn element_parameters() -> Vec<Parameter> {
         p("wrap", Bool),
         p("white_space", ebi_core::text::WhiteSpace::ty()),
         p("overflow_wrap", ebi_core::text::OverflowWrap::ty()),
-        p("flex_direction", String),
+        p("flex_direction", Type::string_choices(["row", "column"])),
         p("flex_grow", Numeric(Dimension::Number)),
         p("flex_shrink", Numeric(Dimension::Number)),
         p("flex_basis", ebi_core::Layout::dimension_type()),
@@ -491,7 +495,11 @@ fn build_builtins() -> Vec<Builtin> {
         vec![
             p("value", Unknown, true),
             p("format", String, false),
-            p("conversion", String, false),
+            p(
+                "conversion",
+                Type::string_choices(ebi_core::math::format::CONVERSIONS),
+                false,
+            ),
         ],
         String,
         false,
@@ -886,6 +894,9 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             ("Percent", Plain(Type::Numeric(Dimension::Percent)), "A percentage written with a percent sign, such as `50%`."),
             ("Bool", Plain(Type::Bool), "A logical value, either `true` or `false`."),
             ("String", Plain(Type::String), "UTF-8 text. Use `/` between strings to join native filesystem path components."),
+            ("Easing", Plain(ebi_core::Easing::ty()), "The easing curve used by a timed animation."),
+            ("EditAnimation", Plain(ebi_core::code::view::PatchAnimation::ty()), "How Text and Code animate an edit."),
+            ("CodeLanguage", Plain(ebi_core::code::Language::ty()), "The language used to highlight a Code block."),
             ("Template", Plain(Type::Template), "Interpolated text with structured values and format specifications."),
             ("Element", Plain(Type::Element), "A visual node placed in the scene and optionally animated."),
             ("Dict", Plain(Type::Dict), "A dictionary of structured data indexed by string keys."),

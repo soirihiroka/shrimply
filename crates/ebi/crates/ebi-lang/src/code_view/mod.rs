@@ -11,7 +11,7 @@ use crate::{
 use ebi_core::{
     code::{
         Language,
-        view::{Options, Range},
+        view::{Options, PatchAnimation, Range},
     },
     *,
 };
@@ -43,7 +43,7 @@ pub(crate) fn register(output: &mut Vec<Builtin>, common: Vec<Parameter>) {
     let mut parameters = vec![
         p("src", Type::String, false),
         p("code", Type::String, false),
-        p("lang", Type::String, false),
+        p("lang", Language::ty(), false),
         p("font", Type::Font, false),
         p("font_size", Type::Numeric(Unit::Length), false),
         p("line_height", Type::Numeric(Unit::Length), false),
@@ -132,7 +132,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 vec![
                     p("text", Type::String, false),
                     p("font", Type::Font, false),
-                    p("animation", Type::String, false),
+                    p("animation", PatchAnimation::ty(), false),
                 ],
                 Type::Unit,
                 true,
@@ -141,7 +141,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 "Code.patch", "Apply an inline unified diff with patch=, or use src= for a diff or replacement file. Optionally restrict the edit to a range.",
                 vec![
                     p("src", Type::String, false),
-                    p("animation", Type::String, false),
+                    p("animation", PatchAnimation::ty(), false),
                     p("file", Type::String, false),
                     p("range", range_type(), false),
                 ],
@@ -202,7 +202,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
             ("CodeRange.select", "Schedule a selection highlight for this range in its owning view.", vec![], Type::Unit, true),
             (
                 "CodeRange.scroll_to", "Scroll the owning view to this range with the requested alignment.",
-                vec![p("align", Type::String, false)],
+                vec![p("align", crate::scrolling::alignment_type(), false)],
                 Type::Unit,
                 true,
             ),
@@ -217,7 +217,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 vec![
                     p("code", Type::String, false),
                     p("src", Type::String, false),
-                    p("animation", Type::String, false),
+                    p("animation", PatchAnimation::ty(), false),
                     p("file", Type::String, false),
                 ],
                 Type::Unit,
@@ -233,7 +233,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
             if schedule {
                 parameters.extend([
                     p("duration", crate::animation_plan::duration_type(), false),
-                    p("ease", Type::String, false),
+                    p("ease", ebi_core::Easing::ty(), false),
                 ]);
             }
             if name == "Code.patch" {

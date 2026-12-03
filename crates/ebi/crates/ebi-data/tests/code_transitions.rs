@@ -154,6 +154,73 @@ fn typewriter_completes_deletions_before_typing_replacement_and_preserves_native
 }
 
 #[test]
+fn typewriter_keeps_the_graphemes_before_the_first_change() {
+    let before = tokens("cafe\u{301}_old");
+    let after = tokens("cafe\u{301}_new");
+    let middle = Fraction::new(1u64, 2u64);
+    let frame = transition_tokens(
+        &before,
+        &after,
+        middle,
+        middle,
+        middle,
+        PatchAnimation::Typewriter,
+    )
+    .unwrap();
+    assert_eq!(strings(frame).concat(), "cafe\u{301}_");
+}
+
+#[test]
+fn code_selection_spans_rows_and_animates_its_radius_behind_the_glyphs() {
+    use ebi_core::{Color, CornerRadius, Paint, code::view::Range};
+
+    let source = Document::read("code.txt", "abc def\n\tghi jkl", Language::Plain).unwrap();
+    let range = Range {
+        origin: None,
+        start_line: 1,
+        start_column: 2,
+        end_line: 2,
+        end_column: 5,
+    };
+    let color = Color::parse("#3584e488").unwrap();
+    let selected = |radius: u64| {
+        let mut options = options();
+        let theme = Arc::make_mut(&mut options.theme);
+        theme.selection = color.clone();
+        theme.selection_radius = radius.into();
+        prepare(
+            "code",
+            &source,
+            &options,
+            &Default::default(),
+            std::slice::from_ref(&range),
+        )
+        .unwrap()
+        .tokens
+    };
+    let (before, after) = (selected(0), selected(8));
+    let middle = Fraction::new(1u64, 2u64);
+    let frame = transition_tokens(
+        &before,
+        &after,
+        middle,
+        middle,
+        middle,
+        PatchAnimation::Morph,
+    )
+    .unwrap();
+    for (row, rect) in frame.iter().take(2).enumerate() {
+        assert!(matches!(
+            rect.geometry.as_ref(),
+            Geometry::Box { radius: CornerRadius::Fixed(radius), .. } if *radius == 4.into()
+        ));
+        assert_eq!(rect.fill, Paint::Solid(color.clone()));
+        assert_eq!(rect.position.values[1], row as f64 * 30.);
+    }
+    assert!(matches!(frame[2].geometry.as_ref(), Geometry::Text { .. }));
+}
+
+#[test]
 #[ignore = "manual performance measurement"]
 fn transition_benchmark() {
     use std::{hint::black_box, time::Instant};

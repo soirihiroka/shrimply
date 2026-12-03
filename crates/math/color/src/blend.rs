@@ -1,9 +1,21 @@
 use crate::Color;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-#[repr(u8)]
-pub enum LayerBlendMode {
+macro_rules! layer_blend_modes {
+    ($( $(#[$attr:meta])* $mode:ident ),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+        #[serde(rename_all = "snake_case")]
+        #[repr(u8)]
+        pub enum LayerBlendMode {
+            $($(#[$attr])* $mode,)+
+        }
+
+        impl LayerBlendMode {
+            pub const ALL: &'static [Self] = &[$(Self::$mode),+];
+        }
+    };
+}
+
+layer_blend_modes! {
     PassThrough,
     #[default]
     Normal,

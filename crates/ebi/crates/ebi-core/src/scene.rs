@@ -470,6 +470,10 @@ impl Easing {
         Self::OPTIONS.iter().map(|(name, _)| *name)
     }
 
+    pub fn ty() -> crate::Type {
+        crate::Type::string_choices(Self::names())
+    }
+
     pub fn parse(name: &str) -> Result<Self, String> {
         Self::OPTIONS
             .iter()

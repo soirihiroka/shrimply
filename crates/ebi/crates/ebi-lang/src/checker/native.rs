@@ -2,13 +2,6 @@
 use super::*;
 
 impl Checker<'_> {
-    fn check_easing_literal(&self, parameter: &str, expression: &Expr) -> Result<(), Diagnostic> {
-        if let Some(message) = crate::editing::easing_literal_error(parameter, expression) {
-            return Err(self.error("S304", message, expression.span));
-        }
-        Ok(())
-    }
-
     pub(super) fn native(
         &mut self,
         expr: &Expr,
@@ -118,7 +111,6 @@ impl Checker<'_> {
             }
             for (parameter, argument) in builtin.parameters.iter().zip(ordered).skip(2) {
                 if let Some(argument) = argument {
-                    self.check_easing_literal(parameter.name, argument)?;
                     let expected = if parameter.name == "curve" {
                         Type::Curve(Box::new(ty.clone()))
                     } else {
@@ -322,7 +314,6 @@ impl Checker<'_> {
         let mut actuals = vec![];
         for (parameter, value) in builtin.parameters.iter().zip(ordered.iter().copied()) {
             if let Some(value) = value {
-                self.check_easing_literal(parameter.name, value)?;
                 let expected = match (name, parameter.name, actuals.first()) {
                     ("get", "index", Some(Type::Dict)) => &Type::String,
                     ("get", "index", Some(Type::List(..) | Type::Array(_))) => {

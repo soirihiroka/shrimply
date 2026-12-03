@@ -85,7 +85,7 @@ fn value_completion(
             json!({"isIncomplete":false,"items":(["true","false"].into_iter().map(|value| json!({"label":value,"kind":12,"textEdit":{"range":document.range(span),"newText":if braced { value.to_owned() } else { format!("{{{value}}}") }}})).collect::<Vec<_>>())}),
         );
     }
-    let values = static_values(&parameter.ty, parameter.name, false);
+    let values = static_values(&parameter.ty, false);
     if values.is_empty() {
         return None;
     }

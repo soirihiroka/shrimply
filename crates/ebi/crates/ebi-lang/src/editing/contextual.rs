@@ -1,7 +1,7 @@
 use super::{Completion, CompletionCandidate, CompletionKind, collect_symbols, visible};
 use crate::{
     ast::{Expr, ExprKind, StatementKind, TypeExpr},
-    core::{Color, Easing, Span, Type, template::quote_string},
+    core::{Color, Span, Type, template::quote_string},
     parser::{MarkupOpening, Recovery},
     prelude, utilities,
 };
@@ -79,10 +79,7 @@ pub fn utility_completions(
 }
 
 /// String choices from the same metadata used to check and evaluate the argument.
-pub fn static_values(ty: &Type, parameter: &str, color_constructor: bool) -> Vec<String> {
-    if parameter == "ease" {
-        return Easing::names().map(str::to_owned).collect();
-    }
+pub fn static_values(ty: &Type, color_constructor: bool) -> Vec<String> {
     if color_constructor || ty.accepts(&Type::Color) && !ty.accepts(&Type::String) {
         return Color::names().map(str::to_owned).collect();
     }
@@ -169,15 +166,6 @@ pub(super) fn native_callee(
         }
         _ => None,
     }
-}
-
-pub(crate) fn easing_literal_error(parameter: &str, expression: &Expr) -> Option<String> {
-    if parameter == "ease"
-        && let ExprKind::String(easing) = &expression.kind
-    {
-        return Easing::parse(easing).err();
-    }
-    None
 }
 
 fn quoted_choices(
@@ -267,7 +255,7 @@ pub(super) fn completion(
                 .find(|parameter| parameter.name == attribute.name)
             {
                 let span = attribute.value?;
-                let values = static_values(&parameter.ty, parameter.name, false);
+                let values = static_values(&parameter.ty, false);
                 if !values.is_empty() && source[span.start..].starts_with(['"', '\'']) {
                     return Some(quoted_choices(source, cursor, span, values, automatic));
                 }
@@ -345,7 +333,7 @@ pub(super) fn completion(
             Some(name) => parameters.find(|parameter| parameter.name == name),
             None => parameters.nth(index),
         } {
-            let values = static_values(&parameter.ty, parameter.name, builtin.name == "Color");
+            let values = static_values(&parameter.ty, builtin.name == "Color");
             if !values.is_empty()
                 && (source[span.start..].starts_with(['"', '\'']) || !automatic)
                 && let Some(completion) = quoted_choices(source, cursor, span, values, automatic)

@@ -518,6 +518,15 @@ impl Type {
             _ => Ok(Self::Union(alternatives)),
         }
     }
+    pub fn string_choices(values: impl IntoIterator<Item = impl Into<Arc<str>>>) -> Self {
+        Self::union(
+            values
+                .into_iter()
+                .map(|value| Self::StringLiteral(value.into())),
+        )
+        .expect("nonempty string choices")
+    }
+
     /// Literal branches remain useful to editors inside mixed numeric/enum unions.
     pub fn string_literal_choices(&self) -> Vec<&str> {
         let mut values = Vec::new();

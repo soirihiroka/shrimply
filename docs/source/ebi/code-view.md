@@ -1,25 +1,33 @@
 # Code
 
 ```ebi-demo-open
+type PreviewEdit = "morph" | "typewriter"
+let effect: PreviewEdit = "typewriter"
 let change = r"""--- a/label.py
 +++ b/label.py
 @@ -2 +2 @@
--    return f'{n}'
-+    return f'{n:02}'
+-    return f'{n:02}'
++    return f'{n:04}'
 """
+fn highlight(radius: Length): CodeTheme {
+    return CodeTheme(selection=Color("#3584e470"), selection_radius=radius)
+}
 
 let view = <Code lang="python" width={84%} h-112 font_size={14pt} whitespace-pre-wrap
-    line_numbers={true} x_align={Align.Center} y_align={Align.Center}>
+    theme={highlight(0pt)} line_numbers={true} x_align={Align.Center} y_align={Align.Center}>
     def label(n):
-        return f'{n}'
+        return f'{n:02}'
 </Code>
 view
-wait(700ms)
-view.patch(patch=change, duration=900ms, animation="morph")
+view.range(regex="02").select(duration=250ms, ease="smooth")
+view.style(theme=highlight(7pt), duration=500ms, ease="smooth")
+wait(400ms)
+view.select(duration=200ms)
+view.patch(patch=change, duration=750ms, animation=effect)
 wait(900ms)
 ```
 
-Edit the line beginning with `+` in the diff, or try `animation="typewriter"`. Code displays the Python source without running it.
+Change the replacement line in the diff or try `effect = "morph"`. Code displays the Python source without running it.
 
 Give inline source a `lang` and pass it as `code={source}` or as a literal XML body. Fixed dimensions let you [scroll](scrolling.md) or [wrap long lines](text-wrapping.md).
 
@@ -33,9 +41,9 @@ Other timed methods default to `300ms`. Set `ease` to change the pacing of a
 timed edit. It defaults to `"spring"`.
 
 ```ebi-signature
-view.edit(text?: String, font?: Font, animation: String = "morph"): Animation
-code.patch(patch: String, animation: String = "morph", file?: String, range?: CodeRange): Animation
-selection.edit(code: String, animation: String = "morph"): Animation
+view.edit(text?: String, font?: Font, animation: EditAnimation = "morph"): Animation
+code.patch(patch: String, animation: EditAnimation = "morph", file?: String, range?: CodeRange): Animation
+selection.edit(code: String, animation: EditAnimation = "morph"): Animation
 ```
 
 Use `edit(text, font=...)` on a `Text` or `Code` to replace its
@@ -48,7 +56,9 @@ contains changes for multiple files.
 
 * `morph` moves surviving text; only inserted/removed text fades.
 * `fade` crossfades the old/new source.
-* `typewriter` backspaces removed text, then types inserted text.
+* `typewriter` keeps the shared prefix of a changed run, backspaces to the first difference, then types the replacement.
+
+`EditAnimation` is `"morph" | "fade" | "typewriter"`. Timed methods take an `Easing` such as `"linear"` or `"smooth"`.
 
 ## Select a range
 
@@ -99,6 +109,11 @@ innermost containing scope; unrelated scopes cannot be folded together.
 strike; `CodeTheme` applies named capture rules, and `CodeSpan` overrides
 explicit source ranges. Later spans win. `code.select()` clears selection;
 `code.style(spans=[])` clears span overrides.
+
+Set `selection` on `CodeTheme` to control the highlight color and alpha,
+and `selection_radius` to control its corner radius. Use
+`code.style(theme=..., duration=...)` to animate either change while a range
+is selected. Set `inactive_opacity=1` to keep the surrounding code at full opacity.
 
 Line numbers and scope indicators default to hidden. Animate them with
 `code.style(line_numbers=true, scope_indicators=true)`. Scope chevrons rotate

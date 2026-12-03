@@ -11,7 +11,6 @@ use std::{borrow::Cow, collections::BTreeMap, ops::Range};
 
 mod contextual;
 pub mod type_display;
-pub(crate) use contextual::easing_literal_error;
 pub use contextual::{
     markup_attribute_span, markup_opening_at, static_values, utility_completions,
 };
@@ -83,10 +82,9 @@ pub fn source_diagnostics(source: &str, recovery: &Recovery) -> Vec<crate::LintD
         for statement in &recovery.module.statements {
             statement.visit_all_expressions(&mut |expr| {
                 if let ExprKind::Call { callee, args, .. } = &expr.kind
-                    && args.iter().any(|(name, argument)| {
-                        name.as_deref().is_none_or(|name| name == "ease")
-                            && matches!(argument.kind, ExprKind::String(_))
-                    })
+                    && args
+                        .iter()
+                        .any(|(_, argument)| matches!(argument.kind, ExprKind::String(_)))
                     && let Some((builtin, receiver)) =
                         contextual::native_callee(source, recovery, callee)
                 {
@@ -99,12 +97,14 @@ pub fn source_diagnostics(source: &str, recovery: &Recovery) -> Vec<crate::LintD
                             None => parameters.get(index),
                         };
                         if let Some(parameter) = parameter
-                            && let Some(message) = easing_literal_error(parameter.name, argument)
+                            && let ExprKind::String(value) = &argument.kind
+                            && let Some(choices) = parameter.ty.string_literals()
+                            && !choices.contains(&value.as_str())
                         {
                             diagnostics.push(LintDiagnostic {
                                 severity: LintSeverity::Error,
-                                code: "S304".into(),
-                                message,
+                                code: "S124".into(),
+                                message: format!("{} expects {}", parameter.name, parameter.ty),
                                 source: "editor".into(),
                                 span: argument.span,
                             });

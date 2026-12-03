@@ -268,10 +268,7 @@ fn literal_completion(
                 .parameters
                 .iter()
                 .find(|parameter| parameter.name == attribute.name)?;
-            Some((
-                (parameter.ty.clone(), parameter.name, false),
-                attribute.value?,
-            ))
+            Some(((parameter.ty.clone(), false), attribute.value?))
         })
         .or_else(|| {
             let (analysis, module) = workspace.module(uri)?;
@@ -287,7 +284,7 @@ fn literal_completion(
                     Some(name) => parameters.find(|parameter| parameter.name == name),
                     None => parameters.nth(call.index),
                 }?;
-                (parameter.ty.clone(), parameter.name, native.name == "Color")
+                (parameter.ty.clone(), native.name == "Color")
             } else {
                 let (_, callable) =
                     callable_type(module, document.text.len(), &call.callee, offset)?;
@@ -318,7 +315,7 @@ fn literal_completion(
                         }),
                 )
                 .ok()?;
-                (ty, "", false)
+                (ty, false)
             };
             Some((
                 expected,
@@ -329,11 +326,11 @@ fn literal_completion(
                 }),
             ))
         })?;
-    let ((expected, parameter, color_constructor), span) = expected;
+    let ((expected, color_constructor), span) = expected;
     if offset < span.start || offset > span.end {
         return None;
     }
-    let values = ebi_lang::editing::static_values(&expected, parameter, color_constructor);
+    let values = ebi_lang::editing::static_values(&expected, color_constructor);
     if values.is_empty() {
         return None;
     }

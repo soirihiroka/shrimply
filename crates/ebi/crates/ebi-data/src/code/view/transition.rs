@@ -54,6 +54,24 @@ fn boundaries(text: &str) -> Arc<[usize]> {
         .collect()
 }
 
+fn common_graphemes(a: &str, b: &str) -> usize {
+    a.graphemes(true)
+        .zip(b.graphemes(true))
+        .take_while(|(a, b)| a == b)
+        .count()
+}
+
+fn typing_steps(progress: Fraction, characters: usize) -> Result<usize, String> {
+    math::functions::evaluate(
+        "floor",
+        &[Number {
+            value: progress * Fraction::from(characters as u64),
+            unit: Unit::Number,
+        }],
+    )?
+    .usize()
+}
+
 fn plan(
     source: &Vector<Token>,
     target: &Vector<Token>,
@@ -78,8 +96,8 @@ fn plan(
         return Ok(plan);
     }
     let typing = animation == PatchAnimation::Typewriter;
-    let (from, to, matches) = if animation == PatchAnimation::Morph {
-        fragments::prepare(source, target)?
+    let (from, to, matches) = if animation != PatchAnimation::Fade {
+        fragments::prepare(source, target, typing)?
     } else {
         (
             source.clone(),
@@ -395,18 +413,39 @@ pub fn transition_tokens(
     if raw_progress >= 1.into() {
         return Ok(to.iter().map(at).collect());
     }
+    if animation == PatchAnimation::Typewriter
+        && from.len() == 1
+        && to.len() == 1
+        && let Some((old, new)) = from.front().zip(to.front())
+        && old.key.as_ref() == PARAGRAPH
+        && new.key.as_ref() == PARAGRAPH
+    {
+        let before = text(&old.element).ok_or("missing source paragraph")?;
+        let after = text(&new.element).ok_or("missing target paragraph")?;
+        let common = common_graphemes(before, after);
+        let old_ends = boundaries(before);
+        let new_ends = boundaries(after);
+        let deletes = old_ends.len() - common;
+        let step = typing_steps(raw_progress, deletes + new_ends.len() - common)?;
+        let (token, value, ends, count) = if step <= deletes && before != after {
+            (old, before, &old_ends, old_ends.len() - step)
+        } else {
+            (new, after, &new_ends, common + step - deletes)
+        };
+        if count == 0 {
+            return Ok(Vector::new());
+        }
+        let mut element = at(token);
+        if count < ends.len() {
+            prefix(&mut element, &value[..ends[count - 1]], token)?;
+        }
+        return Ok(Vector::unit(element));
+    }
     let plan = plan(from, to, animation)?;
     let from = &plan.from;
     let to = &plan.to;
     let typed = if animation == PatchAnimation::Typewriter {
-        math::functions::evaluate(
-            "floor",
-            &[Number {
-                value: raw_progress * Fraction::from(plan.characters as u64),
-                unit: Unit::Number,
-            }],
-        )?
-        .usize()?
+        typing_steps(raw_progress, plan.characters)?
     } else {
         0
     };
@@ -416,7 +455,13 @@ pub fn transition_tokens(
         [math::arithmetic("-", 1.into(), appearance)?, appearance]
     };
     let mut children = Vector::new();
+    let mut highlights = Vector::new();
     for (token, item) in to.iter().zip(&plan.incoming) {
+        let layer = if token.key.starts_with("selection:") {
+            &mut highlights
+        } else {
+            &mut children
+        };
         let mut element = at(token);
         if let Some(previous) = item.previous {
             let previous = &from[previous];
@@ -431,9 +476,32 @@ pub fn transition_tokens(
                     old.opacity,
                     math::arithmetic("-", 1.into(), appearance)?,
                 )?;
-                children.push_back(old);
+                layer.push_back(old);
                 element.opacity = math::visual_product(element.opacity, appearance)?;
             } else if animation != PatchAnimation::Fade {
+                if token.key.starts_with("selection:")
+                    && let (
+                        Geometry::Box {
+                            radius: ebi_core::CornerRadius::Fixed(from),
+                            ..
+                        },
+                        Geometry::Box {
+                            radius: ebi_core::CornerRadius::Fixed(to),
+                            ..
+                        },
+                    ) = (
+                        previous.element.geometry.as_ref(),
+                        element.geometry.as_ref(),
+                    )
+                    && from != to
+                {
+                    let radius = math::visual_lerp(*from, *to, appearance)?;
+                    let Geometry::Box { radius: target, .. } = Arc::make_mut(&mut element.geometry)
+                    else {
+                        unreachable!("selection highlight is a box");
+                    };
+                    *target = radius.into();
+                }
                 if previous.position != token.position {
                     for axis in 0..2 {
                         if previous.position.values[axis] != token.position.values[axis] {
@@ -481,7 +549,7 @@ pub fn transition_tokens(
                 },
             )?;
         }
-        children.push_back(element);
+        layer.push_back(element);
     }
     for item in &plan.outgoing {
         let token = &from[item.index];
@@ -510,9 +578,14 @@ pub fn transition_tokens(
                 },
             )?;
         }
-        children.push_back(old);
+        if token.key.starts_with("selection:") {
+            highlights.push_back(old);
+        } else {
+            children.push_back(old);
+        }
     }
-    Ok(children)
+    highlights.append(children);
+    Ok(highlights)
 }
 
 #[cfg(test)]

@@ -164,7 +164,7 @@ impl Op {
         } else {
             vec![("texture", Type::Texture, true)]
         };
-        let space = || choices(math::color::MixSpace::ALL.map(|space| space.name()));
+        let space = || Type::string_choices(math::color::MixSpace::ALL.map(|space| space.name()));
         args.extend(match self {
             Self::Shader => vec![
                 ("size", pair_type(), true),
@@ -189,15 +189,19 @@ impl Op {
                 ("size", pair_type(), true),
                 (
                     "filter",
-                    choices(image::FILTERS.map(|(name, _)| name)),
+                    Type::string_choices(image::FILTERS.map(|(name, _)| name)),
                     false,
                 ),
             ],
-            Self::Flip => vec![("axes", choices(image::FLIP_AXES), false)],
+            Self::Flip => vec![("axes", Type::string_choices(image::FLIP_AXES), false)],
             Self::Rotate => vec![
                 ("angle", Type::Numeric(Unit::Angle), false),
                 ("expand", Type::Bool, false),
-                ("filter", choices(["nearest", "triangle"]), false),
+                (
+                    "filter",
+                    Type::string_choices(["nearest", "triangle"]),
+                    false,
+                ),
                 ("fill", Type::Color, false),
             ],
             Self::Pad => vec![
@@ -222,12 +226,24 @@ impl Op {
             Self::Composite => vec![
                 ("over", Type::Texture, true),
                 ("at", pair_type(), false),
-                ("mode", Type::String, false),
+                (
+                    "mode",
+                    Type::string_choices(shrimply_math_color::LayerBlendMode::ALL.iter().map(
+                        |mode| {
+                            serde_json::to_value(mode)
+                                .expect("registered layer blend mode")
+                                .as_str()
+                                .expect("layer blend mode has a string representation")
+                                .to_owned()
+                        },
+                    )),
+                    false,
+                ),
                 ("opacity", num(), false),
             ],
             Self::Mask => vec![
                 ("mask", Type::Texture, true),
-                ("channel", choices(image::MASK_CHANNELS), false),
+                ("channel", Type::string_choices(image::MASK_CHANNELS), false),
             ],
             Self::WithAlpha => vec![
                 (
@@ -235,7 +251,7 @@ impl Op {
                     Type::union([Type::Texture, num()]).expect("alpha inputs"),
                     true,
                 ),
-                ("channel", choices(image::MASK_CHANNELS), false),
+                ("channel", Type::string_choices(image::MASK_CHANNELS), false),
             ],
             Self::Cutout => vec![("threshold", num(), false)],
             Self::Draw => vec![("content", Type::Element, true)],
@@ -327,14 +343,6 @@ impl Op {
     fn cached(self) -> bool {
         !matches!(self, Self::Size | Self::Pixel)
     }
-}
-fn choices(values: impl IntoIterator<Item = &'static str>) -> Type {
-    Type::union(
-        values
-            .into_iter()
-            .map(|value| Type::StringLiteral(value.into())),
-    )
-    .expect("texture choices")
 }
 fn pair_type() -> Type {
     Type::List(Box::new(Type::Numeric(Unit::Number)), ListLength::Exact(2))
