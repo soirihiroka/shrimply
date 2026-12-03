@@ -78,6 +78,25 @@ fn validate_surface_size(device: &wgpu::Device, width: u32, height: u32) -> Resu
     Ok(())
 }
 
+fn acquire_frame(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    configuration: &wgpu::SurfaceConfiguration,
+) -> Result<Option<wgpu::SurfaceTexture>, JsError> {
+    match surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(frame)
+        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(Some(frame)),
+        wgpu::CurrentSurfaceTexture::Outdated => {
+            surface.configure(device, configuration);
+            Ok(None)
+        }
+        wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => Ok(None),
+        other => Err(JsError::new(&format!(
+            "Acquire Ebi WebGPU canvas: {other:?}"
+        ))),
+    }
+}
+
 #[wasm_bindgen]
 pub struct Player {
     surface: wgpu::Surface<'static>,
@@ -339,21 +358,8 @@ impl Player {
             }
             SceneKind::Voxel(_) => None,
         };
-        let texture = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.configuration);
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(());
-            }
-            other => {
-                return Err(JsError::new(&format!(
-                    "Acquire Ebi WebGPU canvas: {other:?}"
-                )));
-            }
+        let Some(texture) = acquire_frame(&self.surface, &self.device, &self.configuration)? else {
+            return Ok(());
         };
         let view = texture.texture.create_view(&Default::default());
         if let Some(recording) = recording {

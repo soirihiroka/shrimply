@@ -17,6 +17,7 @@ class CodeEditorItem : public QQuickPaintedItem {
     Q_PROPERTY(QString source READ source WRITE setSource NOTIFY sourceChanged)
     Q_PROPERTY(QStringList names READ names WRITE setNames NOTIFY namesChanged)
     Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged)
+    Q_PROPERTY(QString hoverText READ hoverText NOTIFY hoverTextChanged)
 
 public:
     explicit CodeEditorItem(QQuickItem *parent = nullptr);
@@ -24,6 +25,7 @@ public:
     QString source() const;
     Q_INVOKABLE void setSource(const QString &value);
     Q_INVOKABLE void commit();
+    QString hoverText();
     QStringList names() const;
     void setNames(const QStringList &names);
     bool dark() const;
@@ -34,11 +36,16 @@ signals:
     void sourceChanged();
     void namesChanged();
     void darkChanged();
+    void hoverTextChanged();
     void edited(const QString &source);
     void committed();
 
 protected:
+    bool event(QEvent *event) override;
     void geometryChange(const QRectF &geometry, const QRectF &old) override;
+    void hoverEnterEvent(QHoverEvent *event) override;
+    void hoverMoveEvent(QHoverEvent *event) override;
+    void hoverLeaveEvent(QHoverEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void inputMethodEvent(QInputMethodEvent *event) override;
     QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;

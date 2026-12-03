@@ -1,8 +1,18 @@
 import { editorInset as inset, editorRowHeight as rowHeight } from "./playground-markup";
 const graphemes = new Intl.Segmenter();
+const minDiagnosticWidth = 2;
 type Run = [kind: string, text: string];
 type VisualRow = { start: number; end: number; hardBreak: boolean; runs: Run[] };
-type Diagnostic = [start: number, end: number, kind: "error" | "warning" | "unused", message: string];
+type Hit = { row: number; offset: number };
+type Severity = "error" | "warning" | "unused";
+type Diagnostic = [start: number, end: number, kind: Severity];
+type TextRange = { start: number; end: number };
+type CaretHighlights = {
+  guides: { indent: TextRange; body: TextRange }[];
+  active_guide: number | null;
+  brackets: TextRange[] | null;
+  occurrences: TextRange[];
+};
 
 const completionIcons = {
   Element: "M6 4 2 8l4 4m4-8 4 4-4 4",
@@ -20,11 +30,14 @@ export type EditorModel = {
   word_wrap: boolean;
   highlights(): Run[];
   diagnostics(): Diagnostic[];
+  caret_highlights(): string;
   visual_line_ends(width: number, measure: (text: string) => number): Uint32Array;
   focus(focused: boolean): void;
   selection(): Uint32Array;
   clipboard(event: ClipboardEvent): void;
-  hover(offset: number): string[];
+  attach_popup(canvas: HTMLCanvasElement, player: unknown): void;
+  hover(json: string): boolean;
+  set_preview_error(json: string): void;
   move_caret(offset: number, extend: boolean): void;
   pointer_down(json: string): boolean;
   pointer_move(json: string): boolean;
@@ -59,24 +72,41 @@ type TextUpdate = Event & {
 export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, model: EditorModel, signal: AbortSignal, onSourceChange: (source: string) => void) {
   const context = canvas.getContext("2d")!;
   const scroller = canvas.parentElement!;
+  const editor = scroller.parentElement!;
   const theme = matchMedia("(prefers-color-scheme: dark)");
   const maxRows = 5;
   const colors = new Map<string, string>();
   const colorProbe = document.createElement("span");
   colorProbe.hidden = true;
-  const tooltip = document.createElement("div");
-  const signature = document.createElement("code");
-  const documentation = document.createElement("p");
-  tooltip.className = "ebi-hover";
-  tooltip.setAttribute("role", "tooltip");
-  tooltip.hidden = true;
-  tooltip.append(signature, documentation);
-  scroller.parentElement!.append(colorProbe, tooltip);
+  editor.append(colorProbe);
   let hoverTimer = 0;
+  let caretHighlights: CaretHighlights | undefined;
+  let highlightSelection = "";
+  let hovered: Hit | undefined;
 
   function hideHover() {
     clearTimeout(hoverTimer);
-    tooltip.hidden = true;
+    hoverTimer = 0;
+    if (hovered && !signal.aborted) model.hover("null");
+    hovered = undefined;
+  }
+
+  function showHover(hit: Hit, retry = true) {
+    hoverTimer = 0;
+    const { row, x } = position(hit.offset, hit);
+    const y = inset + row * rowHeight - scroller.scrollTop;
+    const top = editor.getBoundingClientRect().y;
+    const presented = model.hover(JSON.stringify({
+      offset: hit.offset,
+      anchor: [inset + x - scroller.scrollLeft, y, y + rowHeight],
+      width: editor.clientWidth,
+      vertical: [-top, innerHeight - top],
+      scale: devicePixelRatio,
+      dark: theme.matches,
+    }));
+    if (!presented && retry) requestAnimationFrame(() => {
+      if (hovered === hit && !signal.aborted) showHover(hit, false);
+    });
   }
 
   function showNear(popup: HTMLElement, x: number, y: number, line: number) {
@@ -101,18 +131,15 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   let wordWrap = true;
   let rows: VisualRow[] = [];
   let diagnostics: Diagnostic[] = [];
-  let previewError: Diagnostic | undefined;
-  type Hit = { row: number; offset: number };
   let caretHit: Hit | undefined;
 
   function syncText(width: number) {
     const value = model.source;
     if (value !== source || width !== layoutWidth || wordWrap !== model.word_wrap) {
-      if (value !== source) {
-        canvas.textContent = value;
-        previewError = undefined;
-      }
+      hideHover();
+      if (value !== source) canvas.textContent = value;
       source = value;
+      caretHighlights = undefined;
       layoutWidth = width;
       wordWrap = model.word_wrap;
       caretHit = undefined;
@@ -165,20 +192,16 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     return { row, x: textWidth(source.slice(rows[row].start, offset)) };
   }
 
-  function offsetAt(row: number, x: number) {
+  function offsetAt(row: number, x: number, glyph = false) {
     const index = Math.min(rows.length - 1, Math.max(0, row));
     const { start, end } = rows[index];
     let previous = 0;
     for (const { segment, index: offset } of graphemes.segment(source.slice(start, end))) {
       const next = previous + textWidth(segment);
-      if (x < (previous + next) / 2) return { row: index, offset: start + offset };
+      if (x < (glyph ? next : (previous + next) / 2)) return { row: index, offset: start + offset };
       previous = next;
     }
     return { row: index, offset: end };
-  }
-
-  function marks() {
-    return previewError ? [...diagnostics, previewError] : diagnostics;
   }
 
   function draw(reveal = false) {
@@ -214,13 +237,43 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     const top = scroller.scrollTop;
     const scrollLeft = scroller.scrollLeft;
     const focused = document.activeElement === canvas;
+    const highlightState = `${anchor}/${cursor}/${focused}`;
+    if (!caretHighlights || highlightSelection !== highlightState) {
+      caretHighlights = JSON.parse(model.caret_highlights()) as CaretHighlights;
+      highlightSelection = highlightState;
+    }
+    if (focused) {
+      context.fillStyle = syntaxColor("current-line");
+      context.fillRect(0, inset + caret.row * rowHeight - top, width, rowHeight);
+    }
 
     const firstRow = Math.max(0, Math.floor(top / rowHeight));
     const lastRow = Math.min(rows.length, firstRow + Math.ceil(height / rowHeight) + 1);
-    const underlines = marks().filter(([, , kind]) => kind !== "unused");
+    for (const [index, { indent, body }] of caretHighlights.guides.entries()) {
+      if (body.end <= rows[firstRow]?.start || body.start > rows[lastRow - 1]?.end) continue;
+      const first = position(body.start).row;
+      const last = position(body.end - 1).row;
+      const x = inset + textWidth(source.slice(indent.start, indent.end)) - scrollLeft;
+      context.fillStyle = syntaxColor(index === caretHighlights.active_guide ? "active-guide" : "guide");
+      context.fillRect(x, inset + first * rowHeight - top, 1, (last - first + 1) * rowHeight);
+    }
+    const underlines = diagnostics.filter(([, , kind]) => kind !== "unused");
     for (let i = firstRow; i < lastRow; i++) {
       const y = inset + i * rowHeight - top;
       const { start, end, hardBreak, runs } = rows[i];
+      for (const [ranges, outline] of [[caretHighlights.occurrences, false], [caretHighlights.brackets ?? [], true]] as const) {
+        context.fillStyle = syntaxColor("occurrence");
+        context.strokeStyle = syntaxColor("bracket");
+        context.lineWidth = 1;
+        for (const range of ranges) {
+          if (range.start >= end || range.end <= start) continue;
+          const left = textWidth(source.slice(start, Math.max(start, range.start)));
+          const right = textWidth(source.slice(start, Math.min(end, range.end)));
+          const x = inset + left - scrollLeft;
+          if (outline) context.strokeRect(x + 0.5, y + 1.5, Math.max(1, right - left - 1), rowHeight - 3);
+          else context.fillRect(x, y, right - left, rowHeight);
+        }
+      }
       if (first < last && last > start && (first < end || hardBreak && first === end)) {
         const from = textWidth(source.slice(start, Math.max(first, start)));
         const to = textWidth(source.slice(start, Math.min(last, end)));
@@ -238,7 +291,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
         const left = textWidth(source.slice(start, Math.max(start, from)));
         const right = textWidth(source.slice(start, Math.min(end, to)));
         context.fillStyle = syntaxColor(kind);
-        context.fillRect(inset + left - scrollLeft, y + rowHeight - 2, Math.max(2, right - left), 1.5);
+        context.fillRect(inset + left - scrollLeft, y + rowHeight - 2, Math.max(minDiagnosticWidth, right - left), 1.5);
       }
     }
 
@@ -326,9 +379,11 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   canvas.addEventListener("blur", () => { model.focus(false); draw(); }, options);
   canvas.addEventListener("keydown", (event) => {
     hideHover();
-    if (event.isComposing || composing) return;
     const control = event.ctrlKey || event.metaKey;
     const key = event.key;
+    const format = control && !event.altKey && !event.shiftKey && key.toLowerCase() === "s";
+    if (format) event.preventDefault();
+    if (event.isComposing || composing) return;
     const actions: Record<string, string> = {
       ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down",
       Home: "home", End: "end", Backspace: "backspace", Delete: "delete",
@@ -338,6 +393,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     if (control) {
       action = ({ a: "all", z: event.shiftKey ? "redo" : "undo", y: "redo", "/": "comment", " ": "complete" } as Record<string, string>)[key.toLowerCase()] ?? action;
     }
+    if (format) action = "format";
     if (event.altKey && !control && event.code === "KeyZ") action = "toggle-wrap";
     if (key === "Tab" && event.shiftKey) return;
     let vertical: number | undefined;
@@ -364,9 +420,16 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     }, options);
   }
 
-  function pointerHit(event: MouseEvent) {
+  function pointerPosition(event: PointerEvent) {
     const bounds = canvas.getBoundingClientRect();
-    return offsetAt(Math.floor((event.clientY - bounds.y - inset + scroller.scrollTop) / rowHeight), event.clientX - bounds.x - inset + scroller.scrollLeft);
+    return {
+      row: Math.floor((event.clientY - bounds.y - inset + scroller.scrollTop) / rowHeight),
+      x: event.clientX - bounds.x - inset + scroller.scrollLeft,
+    };
+  }
+  function pointerHit(event: PointerEvent) {
+    const { row, x } = pointerPosition(event);
+    return offsetAt(row, x);
   }
   function pointerInput(event: PointerEvent, hit?: Hit) {
     return JSON.stringify({
@@ -395,29 +458,23 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     }
   }, options);
   canvas.addEventListener("pointermove", (event) => {
-    const hit = pointerHit(event);
+    const { row, x } = pointerPosition(event);
+    const hit = offsetAt(row, x);
     if (model.pointer_move(pointerInput(event, hit))) {
       caretHit = hit;
       draw(true);
       return;
     }
+    const line = rows[row];
+    if (event.pointerType === "touch" || !line || x < 0 || x >= textWidth(source.slice(line.start, line.end)) + (line.hardBreak ? minDiagnosticWidth : 0)) {
+      hideHover();
+      return;
+    }
+    const glyph = offsetAt(row, x, true);
+    if (hovered?.offset === glyph.offset) return;
     hideHover();
-    if (event.pointerType === "touch" || !menu.hidden) return;
-    const { row, x } = position(hit.offset, hit);
-    const { start, end } = rows[row];
-    const xInText = event.offsetX + scroller.scrollLeft;
-    if (xInText < inset || xInText > inset + textWidth(source.slice(start, end))) return;
-    hoverTimer = window.setTimeout(() => {
-      const diagnostic = marks().find(([start, end]) => start <= hit.offset && hit.offset < end);
-      const [label, description] = model.hover(hit.offset);
-      if (!label && !diagnostic) return;
-      signature.textContent = label;
-      signature.hidden = !label;
-      documentation.textContent = diagnostic?.[3] ?? description;
-      documentation.hidden = !documentation.textContent;
-      tooltip.hidden = false;
-      showNear(tooltip, inset + x - scroller.scrollLeft, inset + row * rowHeight - scroller.scrollTop, rowHeight);
-    }, 420);
+    hovered = glyph;
+    hoverTimer = window.setTimeout(() => showHover(glyph), 420);
   }, options);
   canvas.addEventListener("pointerup", (event) => {
     const hit = pointerHit(event);
@@ -448,11 +505,17 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
 
   const observer = new ResizeObserver(() => draw(document.activeElement === canvas));
   observer.observe(scroller);
-  theme.addEventListener("change", () => { colors.clear(); draw(); }, options);
+  theme.addEventListener("change", () => {
+    colors.clear();
+    draw();
+    if (hovered && !hoverTimer) showHover(hovered);
+  }, options);
   signal.addEventListener("abort", () => { hideHover(); observer.disconnect(); colorProbe.remove(); }, { once: true });
   draw();
   return (error?: { range: [number, number]; message: string }) => {
-    previewError = error && [...error.range, "error", error.message];
+    model.set_preview_error(JSON.stringify(error ? [{ start: error.range[0], end: error.range[1] }, error.message] : null));
+    diagnostics = model.diagnostics();
     draw();
+    if (hovered && !hoverTimer) showHover(hovered);
   };
 }

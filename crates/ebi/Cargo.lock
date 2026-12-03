@@ -870,6 +870,8 @@ dependencies = [
  "ebi-voxel",
  "ebi-voxel-render",
  "js-sys",
+ "serde",
+ "serde_json",
  "shrimply-math-core",
  "wasm-bindgen",
  "wasm-bindgen-futures",

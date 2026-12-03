@@ -41,6 +41,19 @@ impl Options {
             encode_png: true,
         }
     }
+
+    fn validate_pixels(&self) -> Result<(), String> {
+        let pixels = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .ok_or("output dimensions overflow")?;
+        if pixels == 0 || pixels > self.max_pixels {
+            return Err(format!(
+                "output needs {pixels} pixels; limit {}",
+                self.max_pixels
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub struct Scene {
@@ -224,6 +237,37 @@ impl Default for Renderer {
     }
 }
 impl Renderer {
+    /// Record already positioned UI elements in viewport coordinates.
+    pub fn record_overlay(
+        &mut self,
+        elements: &[Element],
+        options: &Options,
+    ) -> Result<Recording, String> {
+        let started = Instant::now();
+        options.validate_pixels()?;
+        let context = draw::Context::new(
+            options.width,
+            options.height,
+            options.logical_width,
+            options.logical_height,
+        )?;
+        let mut drawing = draw::Drawing {
+            renderer: self,
+            work: options.max_work,
+            commands: Vec::new(),
+        };
+        for element in elements {
+            drawing.element(&context, element, Reveal::default())?;
+        }
+        Ok(Recording::new(
+            options.width,
+            options.height,
+            started,
+            options.max_work - drawing.work,
+            drawing.commands,
+        ))
+    }
+
     pub fn with_cache_limits(limits: CacheLimits) -> Self {
         Self {
             states: Cache::new(limits.state_bytes, limits.entries),
@@ -375,15 +419,7 @@ impl Renderer {
         options: &Options,
     ) -> Result<Arc<Recording>, String> {
         let started = Instant::now();
-        let pixels = (options.width as usize)
-            .checked_mul(options.height as usize)
-            .ok_or("output dimensions overflow")?;
-        if pixels == 0 || pixels > options.max_pixels {
-            return Err(format!(
-                "output needs {pixels} pixels; limit {}",
-                options.max_pixels
-            ));
-        }
+        options.validate_pixels()?;
         let key = record_key(scene, time, options)?;
         if let Some(recording) = self.recordings.get(&key) {
             self.cache_hits += 1;

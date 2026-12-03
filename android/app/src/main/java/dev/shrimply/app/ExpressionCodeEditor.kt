@@ -141,7 +141,10 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         caretBounds.set(x, y, x + 2, y + (result.getDouble("height") * density).toInt())
         if (hasFocus()) keyboard.updateSelection(this, anchor, caret, markedStart, markedEnd)
         textActions?.invalidateContentRect()
-        if (result.getBoolean("changed")) edited(text)
+        if (result.getBoolean("changed")) {
+            tooltipText = null
+            edited(text)
+        }
         invalidate()
         return result.getBoolean("handled")
     }
@@ -218,11 +221,25 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         if (isEnabled) PointerIcon.getSystemIcon(context, PointerIcon.TYPE_TEXT)
         else super.onResolvePointerIcon(event, pointerIndex)
 
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        val text = if (id != 0L && event.actionMasked != MotionEvent.ACTION_HOVER_EXIT) {
+            val input = JSONObject().put("op", "hover").put("pointer", pointer(event))
+            JSONObject(NativeCodeEditor.event(id, input.toString())).opt("text") as? String
+        } else null
+        if (text != tooltipText) {
+            tooltipText = null
+            if (text != null) tooltipText = text
+        }
+        return super.onHoverEvent(event)
+    }
+
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.actionMasked != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(event)
-        return event("scroll", pointer = JSONObject().put("id", 0)
+        val handled = event("scroll", pointer = JSONObject().put("id", 0)
             .put("x", (-event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 24f).toDouble())
             .put("y", (-event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 24f).toDouble()))
+        if (handled) tooltipText = null
+        return handled
     }
 
     override fun onKeyDown(keyCode: Int, key: KeyEvent): Boolean {
@@ -249,6 +266,7 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
             KeyEvent.KEYCODE_SPACE -> "complete".takeIf { key.isCtrlPressed }
             KeyEvent.KEYCODE_SLASH -> "comment".takeIf { key.isCtrlPressed }
             KeyEvent.KEYCODE_A -> "all".takeIf { key.isCtrlPressed }
+            KeyEvent.KEYCODE_S -> "format".takeIf { key.isCtrlPressed && !key.isShiftPressed && !key.isAltPressed }
             KeyEvent.KEYCODE_Z -> when {
                 key.isCtrlPressed -> if (key.isShiftPressed) "redo" else "undo"
                 key.isAltPressed -> "toggle-wrap"

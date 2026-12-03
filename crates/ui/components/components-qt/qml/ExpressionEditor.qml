@@ -20,11 +20,17 @@ ColumnLayout {
         message.text = diagnostic.length > 0 ? diagnostic[0] : ""
     }
 
+    component ExpressionSurface: CodeEditorItem {
+        ToolTip.delay: 420
+        ToolTip.text: hoverText
+        ToolTip.visible: ToolTip.text.length > 0
+    }
+
     RowLayout {
         Layout.fillWidth: true
         Layout.preferredHeight: 86
         spacing: 6
-        CodeEditorItem {
+        ExpressionSurface {
             id: editor
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -73,7 +79,7 @@ ColumnLayout {
         width: Math.min(720, Overlay.overlay.width - 24)
         height: Math.min(460, Overlay.overlay.height - 24)
         standardButtons: Dialog.Close
-        contentItem: CodeEditorItem {
+        contentItem: ExpressionSurface {
             id: expandedEditor
             names: root.names
             dark: editor.dark

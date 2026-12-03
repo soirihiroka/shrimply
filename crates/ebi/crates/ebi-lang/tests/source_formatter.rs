@@ -142,6 +142,32 @@ fn long_parameter_lists_calls_and_tag_openings_wrap_at_item_boundaries() {
 }
 
 #[test]
+fn markup_delimiters_align_with_each_opener_and_preserve_literal_text() {
+    let formatted = parity(concat!(
+        "let box = <Box\n    w-120>\n",
+        "    <Box\n        h-80\n        />\n",
+        "    <Text>keep this whitespace\n      </Text>\n",
+        "    </Box>\n",
+    ));
+    assert_eq!(
+        formatted,
+        concat!(
+            "let box = <Box\n    w-120\n>\n",
+            "    <Box\n        h-80\n    />\n",
+            "    <Text>keep this whitespace\n      </Text>\n",
+            "</Box>\n",
+        ),
+    );
+
+    let nested = parity(&format!(
+        "<Box children={{[<Text text=\"{}\"/>]}}/>",
+        "long text ".repeat(12),
+    ));
+    assert!(nested.contains("\n    children={[<Text\n        text="));
+    assert!(nested.contains("\n    />]}\n/>"));
+}
+
+#[test]
 fn invalid_source_fails_before_any_replacement_can_be_published() {
     let error =
         format_source("broken.ebi", "let broken=(", Default::default(), 1_000_000).unwrap_err();

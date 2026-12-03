@@ -25,6 +25,7 @@ export function playgroundMarkup(source: string) {
     <div class="ebi-editor-scroll" tabindex="-1">
       <canvas tabindex="0" role="textbox" aria-label="Source" aria-multiline="true" inert></canvas>
     </div>
+    <canvas class="ebi-hover" role="tooltip" width="1" height="1" hidden></canvas>
     <div class="ebi-completions" aria-label="Completions" hidden></div>
   </div>`;
 }

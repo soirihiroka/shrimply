@@ -42,3 +42,21 @@ fn native_wrapped_caret_and_scrollbar_work_at_each_width() {
     assert!(editor.caret_rect().right <= 118.0);
     assert_eq!(editor.source(), text);
 }
+
+#[test]
+fn native_hover_follows_the_highlighted_glyph_at_each_scroll_offset() {
+    let source = "# 🙂\n\n\n\n\nlet badName = 1";
+    let mut editor = Editor::new(source.into(), Vec::new());
+    editor.viewport(250.0, 60.0, true);
+    let end = source[..source.find(" =").unwrap()].encode_utf16().count();
+    editor.select_utf16(end - 1, end - 1);
+    let start = editor.caret_rect();
+    editor.select_utf16(end, end);
+    let end = editor.caret_rect();
+    let x = start.left + (end.left - start.left) * 0.75;
+    let y = end.center_y();
+    assert!(editor.hover_text(x, y).unwrap().contains("Use snake_case"));
+    assert!(editor.hover_text(220.0, y).is_none());
+    assert!(editor.scroll(0.0, -1000.0));
+    assert!(editor.hover_text(x, y).is_none());
+}

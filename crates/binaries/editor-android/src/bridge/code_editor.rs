@@ -176,7 +176,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
                 "finish_compose" => editor.commit_composition(),
                 "selection" => editor.select_utf16(range().start, range().end),
                 "pointer_down" | "pointer_move" | "pointer_up" | "pointer_cancel"
-                | "pointer_long_press" | "scroll" => {
+                | "pointer_long_press" | "hover" | "scroll" => {
                     let Ok(pointer) = serde_json::from_value::<Pointer>(input["pointer"].clone())
                     else {
                         return json!(null);
@@ -187,6 +187,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
                         "pointer_up" => handled = editor.pointer_up(pointer),
                         "pointer_cancel" => editor.pointer_cancel(pointer),
                         "pointer_long_press" => handled = editor.pointer_long_press(pointer),
+                        "hover" => return json!({"text": editor.hover_text(pointer.x, pointer.y)}),
                         _ => handled = editor.scroll(pointer.x, pointer.y),
                     }
                 }

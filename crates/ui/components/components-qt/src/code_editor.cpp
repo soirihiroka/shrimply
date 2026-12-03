@@ -4,8 +4,10 @@
 #include <QClipboard>
 #include <QCursor>
 #include <QGuiApplication>
+#include <QHoverEvent>
 #include <QInputMethod>
 #include <QInputMethodEvent>
+#include <QKeyEvent>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMouseEvent>
@@ -21,6 +23,7 @@ namespace shrimply {
 struct CodeEditorState {
     rust::Box<QtCodeEditor> editor = new_code_editor();
     std::optional<int> touch;
+    std::optional<QPointF> hover;
 };
 
 static rust::Str utf8(const QByteArray &text) {
@@ -29,6 +32,13 @@ static rust::Str utf8(const QByteArray &text) {
 
 static QString qstring(rust::Str text) {
     return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
+}
+
+static bool formatShortcut(QKeyEvent *event) {
+#ifdef Q_OS_MACOS
+    if (event->key() == Qt::Key_S && event->modifiers() == Qt::MetaModifier) return true;
+#endif
+    return event->matches(QKeySequence::Save);
 }
 
 static QByteArray pointerJson(QPointF point, double time, bool extend, int id = 0, bool touch = false) {
@@ -51,6 +61,7 @@ CodeEditorItem::CodeEditorItem(QQuickItem *parent)
     : QQuickPaintedItem(parent), state_(std::make_unique<CodeEditorState>()) {
     setAcceptedMouseButtons(Qt::LeftButton);
     setAcceptTouchEvents(true);
+    setAcceptHoverEvents(true);
     setCursor(QCursor(Qt::IBeamCursor));
     setFlag(ItemAcceptsInputMethod, true);
     setActiveFocusOnTab(true);
@@ -61,6 +72,25 @@ CodeEditorItem::~CodeEditorItem() = default;
 QString CodeEditorItem::source() const { return qstring(state_->editor->source()); }
 QStringList CodeEditorItem::names() const { return names_; }
 bool CodeEditorItem::dark() const { return dark_; }
+
+QString CodeEditorItem::hoverText() {
+    if (!state_->hover) return {};
+    const auto reply = state_->editor->hover(utf8(pointerJson(*state_->hover, 0, false)));
+    const auto json = QByteArray::fromRawData(reply.data(), static_cast<qsizetype>(reply.size()));
+    return QJsonDocument::fromJson(json).object().value("text").toString();
+}
+
+void CodeEditorItem::hoverEnterEvent(QHoverEvent *event) { hoverMoveEvent(event); }
+
+void CodeEditorItem::hoverMoveEvent(QHoverEvent *event) {
+    state_->hover = event->position();
+    emit hoverTextChanged();
+}
+
+void CodeEditorItem::hoverLeaveEvent(QHoverEvent *) {
+    state_->hover.reset();
+    emit hoverTextChanged();
+}
 
 void CodeEditorItem::setSource(const QString &value) {
     const bool visibleChange = source() != value && !hasActiveFocus();
@@ -104,6 +134,7 @@ void CodeEditorItem::refresh() {
     state_->editor->draw({image_.bits(), static_cast<size_t>(image_.sizeInBytes())},
         size.width(), size.height(), image_.bytesPerLine(), scale, dark_);
     update();
+    emit hoverTextChanged();
     if (hasActiveFocus()) QGuiApplication::inputMethod()->update(Qt::ImQueryAll);
     if (state_->editor->changed()) {
         dirty_ = true;
@@ -134,12 +165,23 @@ void CodeEditorItem::commit() {
     }
 }
 
+bool CodeEditorItem::event(QEvent *event) {
+    if (event->type() == QEvent::ShortcutOverride && hasActiveFocus()
+        && formatShortcut(static_cast<QKeyEvent *>(event))) {
+        event->accept();
+        return true;
+    }
+    return QQuickPaintedItem::event(event);
+}
+
 void CodeEditorItem::keyPressEvent(QKeyEvent *event) {
     auto &editor = *state_->editor;
     const auto extend = event->modifiers().testFlag(Qt::ShiftModifier);
     const auto control = event->modifiers().testFlag(Qt::ControlModifier);
     bool handled = true;
-    if (event->matches(QKeySequence::Copy) || event->matches(QKeySequence::Cut)) {
+    if (formatShortcut(event)) {
+        handled = editor.key("format", false, false);
+    } else if (event->matches(QKeySequence::Copy) || event->matches(QKeySequence::Cut)) {
         editor.copy_to_clipboard(event->matches(QKeySequence::Cut));
     } else if (event->matches(QKeySequence::Paste)) {
         editor.paste_from_clipboard();
@@ -239,6 +281,7 @@ void CodeEditorItem::mouseMoveEvent(QMouseEvent *event) {
 
 void CodeEditorItem::mouseReleaseEvent(QMouseEvent *event) {
     state_->editor->pointer_up(utf8(pointerJson(event->position(), event->timestamp(), false)));
+    emit hoverTextChanged();
     event->accept();
 }
 

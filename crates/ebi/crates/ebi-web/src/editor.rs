@@ -1,14 +1,17 @@
 use ebi_editor::{Command, EditorBuffer, Pointer, PointerMove};
 use wasm_bindgen::prelude::*;
 
+mod popup;
+use popup::Popup;
+
 #[wasm_bindgen]
-pub struct CodeEditor(EditorBuffer);
+pub struct CodeEditor(EditorBuffer, Option<Popup>);
 
 #[wasm_bindgen]
 impl CodeEditor {
     #[wasm_bindgen(constructor)]
     pub fn new(source: String) -> Self {
-        Self(EditorBuffer::script(source))
+        Self(EditorBuffer::script(source), None)
     }
 
     #[wasm_bindgen(getter)]
@@ -26,9 +29,8 @@ impl CodeEditor {
         self.0
             .presentation()
             .2
-            .iter()
             .map(|mark| {
-                js_sys::Array::of4(
+                js_sys::Array::of3(
                     &JsValue::from_f64(mark.range.start as f64),
                     &JsValue::from_f64(mark.range.end as f64),
                     &JsValue::from_str(match mark.severity {
@@ -36,10 +38,13 @@ impl CodeEditor {
                         LintSeverity::Warning => "warning",
                         LintSeverity::Unused => "unused",
                     }),
-                    &JsValue::from_str(&mark.message),
                 )
             })
             .collect()
+    }
+
+    pub fn caret_highlights(&mut self) -> Result<String, JsError> {
+        serde_json::to_string(&self.0.caret_highlights()).map_err(json_error)
     }
 
     #[wasm_bindgen(getter)]
@@ -116,12 +121,34 @@ impl CodeEditor {
         }
     }
 
-    pub fn hover(&mut self, offset: usize) -> Vec<String> {
+    pub fn attach_popup(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+        player: &super::Player,
+    ) -> Result<(), JsError> {
+        self.1 = Some(Popup::new(canvas, player)?);
+        Ok(())
+    }
+
+    pub fn hover(&mut self, json: &str) -> Result<bool, JsError> {
+        let Some(popup) = &mut self.1 else {
+            return Ok(true);
+        };
+        let request: Option<popup::Request> = serde_json::from_str(json).map_err(json_error)?;
+        if let Some(request) = request
+            && let Some(hover) = self.0.hover_utf16(request.offset)
+        {
+            popup.show(request, hover)
+        } else {
+            popup.hide();
+            Ok(true)
+        }
+    }
+
+    pub fn set_preview_error(&mut self, json: &str) -> Result<(), JsError> {
         self.0
-            .hover_utf16(offset)
-            .map_or_else(Vec::new, |(signature, description)| {
-                vec![signature, description.to_owned()]
-            })
+            .set_preview_error(serde_json::from_str(json).map_err(json_error)?);
+        Ok(())
     }
 
     pub fn replace(&mut self, start: usize, end: usize, text: &str, typing: bool) {
@@ -177,5 +204,9 @@ impl CodeEditor {
 }
 
 fn decode_pointer(json: &str) -> Result<Pointer, JsError> {
-    Pointer::from_json(json).map_err(|error| JsError::new(&error.to_string()))
+    Pointer::from_json(json).map_err(json_error)
+}
+
+fn json_error(error: serde_json::Error) -> JsError {
+    JsError::new(&error.to_string())
 }

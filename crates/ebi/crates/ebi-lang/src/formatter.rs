@@ -1,6 +1,10 @@
 //! Canonical source layout emitted by the existing parser, without a token stream.
 use crate::parser::{Keyword, MarkupOpening};
+mod indentation;
 use ebi_core::Diagnostic;
+pub use indentation::{NewlineEdit, newline_edit, tag_indent_edit};
+use indentation::{leading_indent, line_indent_before};
+use std::collections::BTreeMap;
 const MAX_FORMATTED_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
@@ -11,14 +15,29 @@ pub struct FormatOptions {
 }
 impl Default for FormatOptions {
     fn default() -> Self {
-        Self {
-            indent_width: 4,
-            line_width: 100,
-            use_tabs: false,
-        }
+        Self::DEFAULT
     }
 }
 impl FormatOptions {
+    pub const EDITOR: Self = Self {
+        indent_width: 2,
+        ..Self::DEFAULT
+    };
+
+    const DEFAULT: Self = Self {
+        indent_width: 4,
+        line_width: 100,
+        use_tabs: false,
+    };
+
+    pub fn indentation(self, depth: usize) -> String {
+        if self.use_tabs {
+            "\t".repeat(depth)
+        } else {
+            " ".repeat(depth * self.indent_width)
+        }
+    }
+
     pub fn validate(self) -> Result<(), String> {
         if !(1..=16).contains(&self.indent_width) || !(20..=1000).contains(&self.line_width) {
             return Err("formatter indent width must be 1..=16 and line width 20..=1000".into());
@@ -39,6 +58,48 @@ pub fn format_source(
         .validate()
         .map_err(|message| Diagnostic::new("F001", message, source, Default::default()))?;
     crate::parser::format(source, text, options, max_steps)
+}
+
+/// Format the editor buffer and translate its selection endpoints to the new source.
+pub fn format_editor_source(
+    source: &str,
+    [anchor, caret]: [usize; 2],
+    expression: bool,
+) -> Result<(String, [usize; 2]), Diagnostic> {
+    let mut formatted = format_source(
+        "editor",
+        source,
+        FormatOptions::EDITOR,
+        crate::Limits::default().max_parse_steps,
+    )?;
+    if expression && formatted.ends_with('\n') {
+        formatted.pop();
+    }
+    let selection = [
+        formatted_offset(source, &formatted, anchor, anchor > caret),
+        formatted_offset(source, &formatted, caret, caret > anchor),
+    ];
+    Ok((formatted, selection))
+}
+
+fn formatted_offset(source: &str, formatted: &str, offset: usize, prefer_left: bool) -> usize {
+    // The formatter reflows whitespace around the original tokens.
+    let original = source.char_indices().filter(|(_, ch)| !ch.is_whitespace());
+    let updated = formatted
+        .char_indices()
+        .filter(|(_, ch)| !ch.is_whitespace());
+    let (mut previous, mut next) = (0, 0);
+    for ((before, ch), (after, new_ch)) in original.zip(updated) {
+        if offset <= before {
+            if prefer_left && offset == previous {
+                return next;
+            }
+            return formatted.floor_char_boundary(after.saturating_sub(before - offset).max(next));
+        }
+        previous = before + ch.len_utf8();
+        next = after + new_ch.len_utf8();
+    }
+    formatted.floor_char_boundary((next + offset.saturating_sub(previous)).min(formatted.len()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,8 +237,8 @@ impl Sink {
             return;
         }
         let depth = self.depth();
-        let indent = self.indent(depth + 1);
-        let closing_indent = self.indent(depth);
+        let indent = self.options.indentation(depth + 1);
+        let closing_indent = self.options.indentation(depth);
         let tail = self.output.split_off(start);
         let mut cursor = 0;
         for offset in group.breaks.into_iter().chain([group.closing]) {
@@ -223,48 +284,79 @@ impl Sink {
         let line = self.output.rsplit('\n').next().unwrap_or_default();
         let new_line = self.state.source_lines != 0 || self.state.force_line || line.is_empty();
         let margin = if new_line {
-            self.indent(self.depth())
+            self.options.indentation(self.depth())
         } else {
-            line[..line.len() - line.trim_start_matches([' ', '\t']).len()].to_owned()
+            leading_indent(line).to_owned()
         };
         let column = if new_line {
             self.depth() * self.options.indent_width
         } else {
             self.state.column + 1
         };
-        let mut breaks = Vec::new();
-        for tag in openings.iter().filter(|tag| !tag.attributes.is_empty()) {
+        let mut breaks = BTreeMap::<usize, (usize, String)>::new();
+        for tag in openings {
             let open = tag.element_span.start - start;
             let close = tag.span.end - start;
             let width = text[open..close].chars().count() + if tag.self_closing { 2 } else { 1 };
-            let (prefix, margin) = match text[..open].rsplit_once('\n') {
-                Some((_, line)) => (
-                    line.chars().count(),
-                    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()],
-                ),
-                None => (column + text[..open].chars().count(), margin.as_str()),
-            };
-            if text[open..close].contains(['\n', '\r']) || prefix + width <= self.options.line_width
+            let line_start = text[..open].rfind(['\n', '\r']).map_or(0, |end| end + 1);
+            let (prefix, margin) = if let Some((_, (end, indent))) = breaks
+                .range(line_start..=open)
+                .next_back()
+                .filter(|(_, (end, _))| *end <= open)
             {
-                continue;
+                let indent = indent.trim_start_matches('\n');
+                (
+                    indent.chars().count() + text[*end..open].chars().count(),
+                    indent.to_owned(),
+                )
+            } else if line_start == 0 {
+                (column + text[..open].chars().count(), margin.clone())
+            } else {
+                let line = &text[line_start..open];
+                (line.chars().count(), leading_indent(line).to_owned())
+            };
+            let multiline = text[open..close].contains(['\n', '\r']);
+            let wrap = !multiline
+                && !tag.attributes.is_empty()
+                && prefix + width > self.options.line_width;
+            if wrap {
+                let indent = format!("\n{margin}{}", self.options.indentation(1));
+                breaks.extend(tag.attributes.iter().map(|attribute| {
+                    let end = attribute.span.start - start;
+                    (
+                        text[..end].trim_end_matches([' ', '\t']).len(),
+                        (end, indent.clone()),
+                    )
+                }));
             }
-            let indent = format!("\n{margin}{}", self.indent(1));
-            breaks.extend(
-                tag.attributes
-                    .iter()
-                    .map(|attribute| (attribute.span.start - start, indent.clone())),
-            );
-            breaks.push((close, format!("\n{margin}")));
+            if multiline || wrap {
+                if let Some(range) = line_indent_before(text, close) {
+                    if text[range.clone()] != margin {
+                        breaks.insert(range.start, (range.end, margin.clone()));
+                    }
+                } else {
+                    breaks.insert(
+                        text[..close].trim_end_matches([' ', '\t']).len(),
+                        (close, format!("\n{margin}")),
+                    );
+                }
+            }
+            if tag.closing_indent_is_trivia
+                && let Some(closing) = tag.closing
+                && let Some(range) = line_indent_before(text, closing.start - start - 2)
+                && text[range.clone()] != margin
+            {
+                breaks.insert(range.start, (range.end, margin));
+            }
         }
         if breaks.is_empty() {
             self.literal(text);
             return;
         }
-        breaks.sort_unstable_by_key(|(end, _)| *end);
         let mut value = String::with_capacity(text.len());
         let mut cursor = 0;
-        for (end, indent) in breaks {
-            value.push_str(text[cursor..end].trim_end_matches([' ', '\t']));
+        for (start, (end, indent)) in breaks {
+            value.push_str(&text[cursor..start]);
             value.push_str(&indent);
             cursor = end;
         }
@@ -434,7 +526,7 @@ impl Sink {
         }
         if self.state.column == 0 {
             let depth = self.depth();
-            self.append(&self.indent(depth));
+            self.append(&self.options.indentation(depth));
             self.state.column = depth * self.options.indent_width;
         }
         self.state.source_lines = 0;
@@ -446,14 +538,6 @@ impl Sink {
             .iter()
             .filter(|delimiter| **delimiter != b'<')
             .count()
-    }
-
-    fn indent(&self, depth: usize) -> String {
-        if self.options.use_tabs {
-            "\t".repeat(depth)
-        } else {
-            " ".repeat(depth * self.options.indent_width)
-        }
     }
 
     fn append(&mut self, text: &str) {

@@ -23,6 +23,8 @@ fn pointer(controller: &impl IsA<gtk::EventController>, x: f64, y: f64) -> Point
     }
 }
 
+pub const EXPRESSION_FORMAT_ACTION: &str = "expression-editor.format";
+
 pub fn code_editor_surface(
     model: Rc<RefCell<Editor>>,
     changed: Rc<dyn Fn(String)>,
@@ -37,6 +39,17 @@ pub fn code_editor_surface(
         .height_request(height)
         .build();
     area.set_cursor_from_name(Some("text"));
+    area.set_has_tooltip(true);
+    area.connect_query_tooltip({
+        let model = model.clone();
+        move |_, x, y, keyboard, tooltip| {
+            let text = (!keyboard)
+                .then(|| model.borrow_mut().hover_text(x as f32, y as f32))
+                .flatten();
+            tooltip.set_text(text.as_deref());
+            text.is_some()
+        }
+    });
     let renderer = Rc::new(RefCell::new(TimelineRenderer::new()));
     area.connect_render({
         let model = model.clone();
@@ -107,6 +120,19 @@ pub fn code_editor_surface(
             area.queue_render();
         },
     );
+    let actions = gtk::gio::SimpleActionGroup::new();
+    let format = gtk::gio::SimpleAction::new("format", None);
+    format.connect_activate(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        update,
+        move |_, _| update(&area, &mut |editor| {
+            editor.command(Command::Format, false, false);
+        })
+    ));
+    actions.add_action(&format);
+    area.insert_action_group("expression-editor", Some(&actions));
 
     input.connect_commit(glib::clone!(
         #[weak]
@@ -193,6 +219,11 @@ pub fn code_editor_surface(
                 gdk::Key::Escape => Command::Dismiss,
                 gdk::Key::space if control => Command::Complete,
                 gdk::Key::a if control => Command::SelectAll,
+                gdk::Key::s
+                    if control && !extend && !flags.contains(gdk::ModifierType::ALT_MASK) =>
+                {
+                    Command::Format
+                }
                 gdk::Key::z if flags.contains(gdk::ModifierType::ALT_MASK) && !control => {
                     Command::ToggleWordWrap
                 }

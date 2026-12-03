@@ -1,6 +1,6 @@
 use super::Editor;
 use ebi_core::code::Highlight;
-use ebi_editor::LintSeverity;
+use ebi_editor::{CaretHighlights, LintSeverity};
 use shrimply_components_skia::{Axis, Scrollbar, ScrollbarState, draw_scrollbar};
 use shrimply_cross_ui_theme::{DARK, LIGHT, Theme};
 use skia_safe::{
@@ -19,6 +19,71 @@ const MAX_VISIBLE_SUGGESTIONS: usize = 5;
 
 fn paint(color: shrimply_math_color::Color) -> Paint {
     Paint::new(skia_safe::Color4f::from(color), None)
+}
+
+fn draw_context(
+    canvas: &Canvas,
+    layout: &Paragraph,
+    highlights: CaretHighlights<'_>,
+    origin: (f32, f32),
+    theme: Theme,
+) {
+    let line_at =
+        |offset| layout.get_line_metrics_at(layout.get_line_number_at_utf16_offset(offset)?);
+    for (index, guide) in highlights.guides.iter().enumerate() {
+        let (Some(first), Some(last)) = (line_at(guide.body.start), line_at(guide.body.end - 1))
+        else {
+            continue;
+        };
+        let x = layout
+            .get_rects_for_range(
+                guide.indent.clone(),
+                RectHeightStyle::Tight,
+                RectWidthStyle::Tight,
+            )
+            .last()
+            .map_or(0.0, |item| item.rect.right)
+            + origin.0;
+        let alpha = if highlights.active_guide == Some(index) {
+            0.42
+        } else {
+            0.18
+        };
+        canvas.draw_rect(
+            Rect::from_ltrb(
+                x,
+                (first.baseline - first.ascent) as f32 + origin.1,
+                x + 1.0,
+                (last.baseline + last.descent) as f32 + origin.1,
+            ),
+            &paint(theme.view_fg.alpha_multiply(alpha)),
+        );
+    }
+    let fill = paint(theme.accent_bg.alpha_multiply(0.24));
+    for range in highlights.occurrences {
+        for item in
+            layout.get_rects_for_range(range.clone(), RectHeightStyle::Max, RectWidthStyle::Tight)
+        {
+            canvas.draw_rect(item.rect.with_offset(origin), &fill);
+        }
+    }
+    if let Some(pair) = highlights.brackets {
+        let mut outline = paint(theme.view_fg.alpha_multiply(0.55));
+        outline.set_style(skia_safe::paint::Style::Stroke);
+        outline.set_stroke_width(1.0);
+        for range in pair {
+            for item in layout.get_rects_for_range(
+                range.clone(),
+                RectHeightStyle::Max,
+                RectWidthStyle::Tight,
+            ) {
+                canvas.draw_rect(
+                    item.rect.with_offset(origin).with_inset((0.5, 0.5)),
+                    &outline,
+                );
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -122,13 +187,13 @@ impl Editor {
         let [scroll_x, scroll_y] = self.scroll;
         let origin = (INSET - scroll_x, INSET - scroll_y);
         let (viewport, _) = self.scroll_extents();
+        let caret = self.focused().then(|| self.caret_rect());
         canvas.save();
         canvas.clip_rect(Rect::from_wh(viewport[0], viewport[1]), None, false);
         let marks = self
             .buffer
             .presentation()
             .2
-            .iter()
             .filter_map(|mark| {
                 let color = match mark.severity {
                     LintSeverity::Error => theme.error,
@@ -138,7 +203,20 @@ impl Editor {
                 Some((mark.range.clone(), color))
             })
             .collect::<Vec<_>>();
-        let layout = self.layout();
+        let layout = self.layout.as_ref().expect("editor layout");
+        if let Some(caret) = caret {
+            canvas.draw_rect(
+                Rect::from_ltrb(0.0, caret.top, viewport[0], caret.bottom),
+                &paint(theme.view_fg.alpha_multiply(0.045)),
+            );
+        }
+        draw_context(
+            canvas,
+            layout,
+            self.buffer.caret_highlights(),
+            origin,
+            theme,
+        );
         for item in
             layout.get_rects_for_range(selection, RectHeightStyle::Max, RectWidthStyle::Tight)
         {
@@ -172,8 +250,7 @@ impl Editor {
                 );
             }
         }
-        if self.focused() {
-            let caret = self.caret_rect();
+        if let Some(caret) = caret {
             canvas.draw_rect(caret, &paint(theme.view_fg));
         }
         canvas.restore();
@@ -250,6 +327,24 @@ impl Editor {
         let result = self.layout().get_glyph_position_at_coordinate(point);
         self.buffer
             .clamp_utf16(usize::try_from(result.position).unwrap_or_default())
+    }
+
+    pub fn hover_text(&mut self, x: f32, y: f32) -> Option<String> {
+        let (viewport, _) = self.scroll_extents();
+        if !Rect::from_wh(viewport[0], viewport[1]).contains(Point::new(x, y)) {
+            return None;
+        }
+        let point = Point::new(x + self.scroll[0] - INSET, y + self.scroll[1] - INSET);
+        let glyph = self
+            .layout
+            .as_mut()?
+            .get_closest_utf16_glyph_info_at(point)?;
+        if !glyph.grapheme_layout_bounds.contains(point) {
+            return None;
+        }
+        self.buffer
+            .hover_utf16(glyph.grapheme_cluster_text_range.start)
+            .map(|hover| hover.text())
     }
 
     pub(super) fn layout(&mut self) -> &Paragraph {

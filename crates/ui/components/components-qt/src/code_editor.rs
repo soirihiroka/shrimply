@@ -30,6 +30,7 @@ mod ffi {
         fn pointer_move(self: &mut QtCodeEditor, json: &str) -> bool;
         fn pointer_up(self: &mut QtCodeEditor, json: &str) -> bool;
         fn pointer_cancel(self: &mut QtCodeEditor, json: &str);
+        fn hover(self: &mut QtCodeEditor, json: &str) -> String;
         fn scroll(self: &mut QtCodeEditor, json: &str) -> bool;
         fn type_text(self: &mut QtCodeEditor, value: &str);
         fn insert(self: &mut QtCodeEditor, value: &str, start: i32, length: i32);
@@ -55,6 +56,13 @@ fn new_code_editor() -> Box<QtCodeEditor> {
 }
 
 impl QtCodeEditor {
+    fn hover(&mut self, json: &str) -> String {
+        let text = Pointer::from_json(json)
+            .ok()
+            .and_then(|pointer| self.0.hover_text(pointer.x, pointer.y));
+        serde_json::json!({"text": text}).to_string()
+    }
+
     fn set_source(&mut self, source: &str) {
         self.0.synchronize(source.to_owned());
     }

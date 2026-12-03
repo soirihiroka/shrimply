@@ -161,6 +161,7 @@ impl Parser<'_> {
                 },
                 opening_end: None,
                 closing: None,
+                closing_indent_is_trivia: false,
                 self_closing: false,
                 attributes: vec![],
             });
@@ -551,6 +552,10 @@ impl Parser<'_> {
                     )],
                     literal_span,
                 ));
+            } else if self.rest().starts_with("</")
+                && let (Some(index), Some(openings)) = (opening, &mut self.markup)
+            {
+                openings[index].closing_indent_is_trivia = true;
             }
         }
         span.end = self.offset;

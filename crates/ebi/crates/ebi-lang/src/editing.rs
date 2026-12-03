@@ -591,6 +591,90 @@ pub fn visible(symbol: &Symbol, offset: usize) -> bool {
         && (symbol.forward || symbol.span.start <= offset)
 }
 
+/// Group declaration and reference ranges by lexical binding in a recovered source buffer.
+pub fn binding_occurrences(
+    source: &str,
+    module: &Module,
+    inputs: &[String],
+) -> Vec<Vec<Range<usize>>> {
+    let symbols = collect_symbols(module, None, source.len());
+    let mut groups = Vec::new();
+    let mut bindings = BTreeMap::<&str, Vec<(&Symbol, usize)>>::new();
+    for symbol in &symbols {
+        if !matches!(symbol.kind, SymbolKind::Variable | SymbolKind::Constant) {
+            continue;
+        }
+        bindings
+            .entry(&symbol.name)
+            .or_default()
+            .push((symbol, groups.len()));
+        let range = symbol.selection.start..symbol.selection.end;
+        groups.push(
+            (source.get(range.clone()) == Some(symbol.name.as_str()))
+                .then_some(range)
+                .into_iter()
+                .collect::<Vec<_>>(),
+        );
+    }
+    let mut external = BTreeMap::<&str, usize>::new();
+    let mut reference = |name: &str, span: Span| {
+        let range = span.start..span.start + name.len();
+        if source.get(range.clone()) != Some(name) {
+            return;
+        }
+        let group = bindings.get(name).and_then(|candidates| {
+            candidates
+                .iter()
+                .filter(|(symbol, _)| {
+                    visible(symbol, span.start) && (symbol.forward || symbol.span.end <= span.start)
+                })
+                .max_by_key(|(symbol, _)| (symbol.scope.start, symbol.selection.start))
+                .map(|(_, group)| *group)
+        });
+        if let Some(group) = group {
+            groups[group].push(range);
+        } else if let Some(input) = inputs.iter().find(|input| input.as_str() == name) {
+            let group = *external.entry(input).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[group].push(range);
+        }
+    };
+    let assignment = |statement: &Statement, reference: &mut dyn FnMut(&str, Span)| {
+        if let StatementKind::Assign { name, .. } = &statement.kind
+            && let Some(span) = statement.name_span
+        {
+            reference(name, span);
+        }
+    };
+    for statement in &module.statements {
+        statement.visit(&mut |statement| assignment(statement, &mut reference));
+        statement.visit_all_expressions(&mut |expression| match &expression.kind {
+            ExprKind::Name(name) => reference(name, expression.span),
+            ExprKind::Function(declaration) => {
+                declaration.visit(&mut |statement| assignment(statement, &mut reference));
+            }
+            _ => {}
+        });
+    }
+    for group in &mut groups {
+        group.sort_unstable_by_key(|range| range.start);
+        group.dedup();
+    }
+    groups
+}
+
+pub fn closing_delimiter(open: char) -> Option<char> {
+    match open {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '{' => Some('}'),
+        '\'' | '"' => Some(open),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

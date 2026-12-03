@@ -6,7 +6,8 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSCursor, NSEvent,
-    NSEventModifierFlags, NSPasteboard, NSPasteboardTypeString, NSTextInputClient, NSView,
+    NSEventModifierFlags, NSPasteboard, NSPasteboardTypeString, NSTextInputClient, NSToolTipTag,
+    NSView, NSViewToolTipOwner,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSObjectProtocol,
@@ -30,6 +31,17 @@ define_class!(
     pub struct CodeEditorView;
 
     unsafe impl NSObjectProtocol for CodeEditorView {}
+
+    unsafe impl NSViewToolTipOwner for CodeEditorView {
+        #[unsafe(method_id(view:stringForToolTip:point:userData:))]
+        #[allow(non_snake_case)]
+        unsafe fn view_stringForToolTip_point_userData(
+            &self, _: &NSView, _: NSToolTipTag, point: NSPoint, _: *mut std::ffi::c_void,
+        ) -> Retained<NSString> {
+            let text = self.ivars().editor.borrow_mut().hover_text(point.x as f32, point.y as f32);
+            NSString::from_str(text.as_deref().unwrap_or_default())
+        }
+    }
 
     impl CodeEditorView {
         #[unsafe(method(isFlipped))]
@@ -60,12 +72,14 @@ define_class!(
         #[unsafe(method(layout))]
         fn layout(&self) {
             unsafe { let _: () = msg_send![super(self), layout]; }
+            self.register_tooltip();
             self.render();
         }
 
         #[unsafe(method(viewDidMoveToWindow))]
         fn moved(&self) {
             unsafe { let _: () = msg_send![super(self), viewDidMoveToWindow]; }
+            self.register_tooltip();
             self.render();
         }
 
@@ -116,8 +130,17 @@ define_class!(
             }
         }
 
+        #[unsafe(method(performKeyEquivalent:))]
+        fn key_equivalent(&self, event: &NSEvent) -> bool {
+            self.handle_format_shortcut(event)
+                || unsafe { msg_send![super(self), performKeyEquivalent: event] }
+        }
+
         #[unsafe(method(keyDown:))]
         fn key(&self, event: &NSEvent) {
+            if self.handle_format_shortcut(event) {
+                return;
+            }
             let modifiers = event.modifierFlags();
             let character = event.charactersIgnoringModifiers().map(|text| text.to_string());
             if modifiers.contains(NSEventModifierFlags::Command) {
@@ -299,6 +322,35 @@ fn input_text(text: &AnyObject) -> Option<String> {
 }
 
 impl CodeEditorView {
+    fn handle_format_shortcut(&self, event: &NSEvent) -> bool {
+        let modifiers = event.modifierFlags().intersection(
+            NSEventModifierFlags::Command
+                | NSEventModifierFlags::Control
+                | NSEventModifierFlags::Shift
+                | NSEventModifierFlags::Option,
+        );
+        if (modifiers == NSEventModifierFlags::Command
+            || modifiers == NSEventModifierFlags::Control)
+            && self.ivars().editor.borrow().focused()
+            && event
+                .charactersIgnoringModifiers()
+                .is_some_and(|text| text.to_string() == "s")
+        {
+            self.update(|editor| {
+                editor.command(Command::Format, false, false);
+            });
+            return true;
+        }
+        false
+    }
+
+    fn register_tooltip(&self) {
+        self.removeAllToolTips();
+        unsafe {
+            self.addToolTipRect_owner_userData(self.bounds(), self, std::ptr::null_mut());
+        }
+    }
+
     pub fn new(
         source: &str,
         names: Vec<String>,

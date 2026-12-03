@@ -5,17 +5,19 @@ pub use ebi_lang::LintSeverity;
 use ebi_lang::{
     core::code::{Highlight, normalize_highlights},
     editing::{
-        Completion, CompletionCandidate, CompletionScope, expression_completion, function_hover,
-        markup_opening_at, non_code, parse_source, source_diagnostics,
+        Completion, CompletionCandidate, CompletionScope, closing_delimiter, expression_completion,
+        function_hover, parse_source, source_diagnostics,
     },
+    formatter::{FormatOptions, format_editor_source, newline_edit, tag_indent_edit},
     parser::Recovery,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+mod context;
 mod pointer;
+pub use context::{CaretHighlights, ScopeGuide};
 pub use pointer::{Pointer, PointerMove};
 
-const INDENT: &str = "  ";
 const MAX_UNDO: usize = 64;
 const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(500);
 const POINTER_SLOP: f32 = 5.0;
@@ -33,6 +35,7 @@ pub enum Command {
     Newline,
     Tab,
     SelectAll,
+    Format,
     Undo,
     Redo,
     Complete,
@@ -55,6 +58,7 @@ impl Command {
             "newline" => Self::Newline,
             "tab" => Self::Tab,
             "all" => Self::SelectAll,
+            "format" => Self::Format,
             "undo" => Self::Undo,
             "redo" => Self::Redo,
             "complete" => Self::Complete,
@@ -101,6 +105,27 @@ pub struct DiagnosticMark {
     pub message: String,
 }
 
+pub struct Hover<'a> {
+    pub diagnostic: Option<&'a DiagnosticMark>,
+    pub signature: Option<String>,
+    pub documentation: &'static str,
+}
+
+impl Hover<'_> {
+    pub fn text(&self) -> String {
+        [
+            self.diagnostic.map(|mark| mark.message.as_str()),
+            self.signature.as_deref(),
+            Some(self.documentation),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+    }
+}
+
 struct Presentation {
     highlights: Vec<Highlight>,
     diagnostics: Vec<DiagnosticMark>,
@@ -125,7 +150,9 @@ pub struct EditorBuffer {
     focused: bool,
     revision: u64,
     parsed: Option<(Recovery, Vec<Highlight>)>,
+    context: Option<context::Context>,
     presentation: Option<Presentation>,
+    preview_error: Option<DiagnosticMark>,
     dirty: bool,
     pending_source: Option<String>,
     press: Option<Press>,
@@ -152,7 +179,9 @@ impl EditorBuffer {
             focused: false,
             revision: 0,
             parsed: None,
+            context: None,
             presentation: None,
+            preview_error: None,
             dirty: false,
             pending_source: None,
             press: None,
@@ -171,6 +200,7 @@ impl EditorBuffer {
     pub fn set_names(&mut self, names: Vec<String>) {
         if self.names != names {
             self.names = names;
+            self.context = None;
             self.completion = None;
         }
     }
@@ -357,10 +387,12 @@ impl EditorBuffer {
             let cursor = self.text.caret;
             self.parse_if_needed();
             let openings = &self.parsed.as_ref().expect("parsed editor source").0.markup;
-            let closing = openings
+            let opening = openings
                 .iter()
                 .rev()
-                .find(|opening| opening.opening_end == Some(cursor) && !opening.self_closing)
+                .find(|opening| opening.opening_end == Some(cursor));
+            let closing = opening
+                .filter(|opening| !opening.self_closing)
                 .and_then(|opening| {
                     let mut parent = opening.parent;
                     let mut needs_close = !opening
@@ -373,13 +405,20 @@ impl EditorBuffer {
                     }
                     needs_close.then(|| format!("</{}>", opening.name))
                 });
+            let indent = tag_indent_edit(self.source(), cursor, opening, openings)
+                .map(|(range, indent)| (range, indent.to_owned()));
             if let Some(closing) = closing {
                 self.replace(cursor..cursor, &closing);
-                self.text.anchor = cursor;
-                self.text.caret = cursor;
             }
+            let cursor = if let Some((range, indent)) = indent {
+                let cursor = cursor - range.len() + indent.len();
+                self.replace(range, &indent);
+                cursor
+            } else {
+                cursor
+            };
+            self.set_caret(cursor, false);
             self.record(before);
-            self.completion = None;
             return;
         }
         if selection.is_empty()
@@ -530,6 +569,7 @@ impl EditorBuffer {
         match command {
             Complete => self.request_completion(false),
             ToggleWordWrap => self.word_wrap = !self.word_wrap,
+            Format => self.format_buffer(),
             Dismiss => return false,
             SelectAll => {
                 self.text.anchor = 0;
@@ -600,64 +640,49 @@ impl EditorBuffer {
                 self.request_completion(true);
             }
             Newline => self.newline(),
-            Tab => self.insert(INDENT),
+            Tab => self.insert(&FormatOptions::EDITOR.indentation(1)),
             ToggleComment => self.toggle_comment(),
         }
         true
     }
 
+    fn format_buffer(&mut self) {
+        let Ok((formatted, [anchor, caret])) = format_editor_source(
+            self.source(),
+            [self.text.anchor, self.text.caret],
+            self.completion_scope == CompletionScope::Expression,
+        ) else {
+            return;
+        };
+        if formatted == self.source() {
+            return;
+        }
+        let previous = std::mem::replace(
+            &mut self.text,
+            Text {
+                source: formatted,
+                anchor,
+                caret,
+            },
+        );
+        self.invalidate_syntax();
+        self.completion = None;
+        self.record(previous);
+    }
+
     fn newline(&mut self) {
         self.parse_if_needed();
         let (recovery, highlights) = self.parsed.as_ref().expect("parsed editor source");
-        let selection = self.text.selection();
-        let source = self.source();
-        let head = &source[line_at(source, selection.start).start..selection.start];
-        let tail = source[selection.end..].trim_start_matches([' ', '\t']);
-        let indent = &head[..head.len() - head.trim_start_matches([' ', '\t']).len()];
-        let end = selection.start - (head.len() - head.trim_end_matches([' ', '\t']).len());
-        let opening = end
-            .checked_sub(1)
-            .and_then(|offset| markup_opening_at(&recovery.markup, offset));
-        let after_tag = opening.filter(|tag| !tag.self_closing && tag.opening_end == Some(end));
-        let in_first_tag_line = opening.is_some_and(|tag| {
-            tag.span.end >= end && !source[tag.element_span.start..end].contains('\n')
-        });
-        let delimiter = head.trim_end().chars().next_back().filter(|character| {
-            "([{".contains(*character)
-                && end
-                    .checked_sub(1)
-                    .is_some_and(|offset| !non_code(highlights, offset))
-        });
-        let base_indent = after_tag.map_or(indent, |tag| {
-            let line = line_at(source, tag.element_span.start);
-            let line = &source[line.start..tag.element_span.start];
-            &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
-        });
-        let extra = if after_tag.is_some() || in_first_tag_line || delimiter.is_some() {
-            INDENT
-        } else {
-            ""
-        };
-        let mut value = format!("\n{base_indent}{extra}");
-        let caret = selection.start + value.len();
-        let split_pair = selection.is_empty()
-            && (delimiter
-                .and_then(closing_delimiter)
-                .is_some_and(|close| tail.starts_with(close))
-                || after_tag.is_some_and(|tag| {
-                    tail.strip_prefix("</")
-                        .and_then(|tail| tail.strip_prefix(&tag.name))
-                        .is_some_and(|tail| tail.starts_with('>'))
-                }));
-        let mut range = selection;
-        if split_pair {
-            value.push('\n');
-            value.push_str(base_indent);
-            range.end = source.len() - tail.len();
-        }
+        let edit = newline_edit(
+            self.source(),
+            self.text.selection(),
+            &recovery.markup,
+            highlights,
+            FormatOptions::EDITOR,
+        );
         let before = self.text.clone();
-        self.replace(range, &value);
-        self.set_caret(caret, false);
+        self.replace(edit.range, &edit.text);
+        self.set_caret(edit.caret, false);
         self.record(before);
     }
 
@@ -760,7 +785,7 @@ impl EditorBuffer {
         )
     }
 
-    pub fn presentation(&mut self) -> (&str, &[Highlight], &[DiagnosticMark]) {
+    pub fn presentation(&mut self) -> (&str, &[Highlight], impl Iterator<Item = &DiagnosticMark>) {
         self.parse_if_needed();
         let source = &self.text.source;
         let (recovery, highlights) = self.parsed.as_ref().expect("editor syntax");
@@ -768,15 +793,8 @@ impl EditorBuffer {
             let mut decorated = highlights.clone();
             let mut markers = Vec::new();
             for issue in source_diagnostics(source, recovery) {
-                let mut start = source.floor_char_boundary(issue.span.start);
-                let mut end = source.floor_char_boundary(issue.span.end).max(start);
-                if start == end {
-                    if let Some(next) = source[start..].chars().next() {
-                        end += next.len_utf8();
-                    } else if let Some(previous) = source[..start].chars().next_back() {
-                        start -= previous.len_utf8();
-                    }
-                }
+                let Range { start, end } =
+                    diagnostic_range(source, issue.span.start..issue.span.end);
                 if issue.is_unnecessary() {
                     let dim = |start, end| Highlight {
                         start,
@@ -803,18 +821,55 @@ impl EditorBuffer {
                 diagnostics: markers,
             }
         });
-        (source, &presentation.highlights, &presentation.diagnostics)
+        (
+            source,
+            &presentation.highlights,
+            presentation
+                .diagnostics
+                .iter()
+                .chain(self.preview_error.iter()),
+        )
     }
 
-    pub fn hover_utf16(&mut self, offset: usize) -> Option<(String, &'static str)> {
+    pub fn set_preview_error(&mut self, error: Option<(Range<usize>, String)>) {
+        self.preview_error = error.map(|(range, message)| {
+            let source = self.source();
+            let Range { start, end } = diagnostic_range(source, self.byte_range(range));
+            DiagnosticMark {
+                range: utf16_at_byte(source, start)..utf16_at_byte(source, end),
+                severity: LintSeverity::Error,
+                message,
+            }
+        });
+    }
+
+    pub fn hover_utf16(&mut self, offset: usize) -> Option<Hover<'_>> {
+        if self.completion.is_some() || self.mouse.is_some() || self.touch.is_some() {
+            return None;
+        }
         self.parse_if_needed();
         let (recovery, highlights) = self.parsed.as_ref()?;
-        function_hover(
+        let (signature, documentation) = function_hover(
             self.source(),
             &recovery.module,
             highlights,
             byte_at_utf16(self.source(), offset),
         )
+        .map_or((None, ""), |(signature, docs)| (Some(signature), docs));
+        let diagnostic = self
+            .presentation()
+            .2
+            .filter(|mark| mark.range.contains(&offset))
+            .min_by_key(|mark| match mark.severity {
+                LintSeverity::Error => 0,
+                LintSeverity::Warning => 1,
+                LintSeverity::Unused => 2,
+            });
+        (signature.is_some() || diagnostic.is_some()).then_some(Hover {
+            diagnostic,
+            signature,
+            documentation,
+        })
     }
 
     pub fn completion(&self) -> Option<(&[CompletionCandidate], usize)> {
@@ -852,7 +907,9 @@ impl EditorBuffer {
     fn invalidate_syntax(&mut self) {
         self.revision += 1;
         self.parsed = None;
+        self.context = None;
         self.presentation = None;
+        self.preview_error = None;
         self.press = None;
     }
 
@@ -1054,41 +1111,10 @@ fn delimiter_contents(
     if !matches!(before, Some(b'(' | b'[' | b'{')) && !matches!(after, Some(b')' | b']' | b'}')) {
         return None;
     }
-    let mut openings = Vec::new();
-    let mut spans = highlights.iter().peekable();
-    for (index, ch) in source.char_indices() {
-        if !matches!(ch, '(' | '[' | '{' | ')' | ']' | '}') {
-            continue;
-        }
-        while spans.peek().is_some_and(|span| span.end <= index) {
-            spans.next();
-        }
-        if spans.peek().is_some_and(|span| {
-            span.start <= index && matches!(span.kind.as_ref(), "string" | "comment")
-        }) {
-            continue;
-        }
-        if let Some(close) = closing_delimiter(ch) {
-            openings.push((index, close));
-        } else if let Some((start, expected)) = openings.pop() {
-            if ch != expected {
-                openings.clear();
-            } else if start + 1 == offset || index == offset {
-                return Some(start + 1..index);
-            }
-        }
-    }
-    None
-}
-
-fn closing_delimiter(open: char) -> Option<char> {
-    match open {
-        '(' => Some(')'),
-        '[' => Some(']'),
-        '{' => Some('}'),
-        '\'' | '"' => Some(open),
-        _ => None,
-    }
+    context::delimiter_pairs(source, highlights)
+        .into_iter()
+        .find(|[start, end]| start + 1 == offset || *end == offset)
+        .map(|[start, end]| start + 1..end)
 }
 
 fn byte_at_utf16(text: &str, offset: usize) -> usize {
@@ -1100,6 +1126,19 @@ fn byte_at_utf16(text: &str, offset: usize) -> usize {
         }
     }
     text.len()
+}
+
+fn diagnostic_range(source: &str, range: Range<usize>) -> Range<usize> {
+    let mut start = source.floor_char_boundary(range.start);
+    let mut end = source.floor_char_boundary(range.end).max(start);
+    if start == end {
+        if let Some(next) = source[start..].chars().next() {
+            end += next.len_utf8();
+        } else if let Some(previous) = source[..start].chars().next_back() {
+            start -= previous.len_utf8();
+        }
+    }
+    start..end
 }
 
 fn utf16_at_byte(text: &str, offset: usize) -> usize {
@@ -1178,15 +1217,37 @@ mod tests {
             editor
                 .hover_utf16(source.rfind("score").unwrap() + 2)
                 .unwrap()
-                .0,
+                .signature
+                .unwrap(),
             "fn score(amount: Number): Number"
         );
         assert!(
             editor
                 .hover_utf16(source.find("wait").unwrap() + 1)
                 .unwrap()
-                .0
+                .signature
+                .unwrap()
                 .contains("wait(duration")
+        );
+    }
+
+    #[test]
+    fn hover_reports_diagnostics_at_utf16_offsets_and_clears_preview_errors_after_edits() {
+        let source = "# 🌊\nlet badName = 1";
+        let start = "# 🌊\nlet ".encode_utf16().count();
+        let mut editor = EditorBuffer::script(source.into());
+        let hover = editor.hover_utf16(start).unwrap();
+        assert_eq!(hover.diagnostic.unwrap().severity, LintSeverity::Warning);
+        editor.set_preview_error(Some((start + 6..start + 6, "Preview failed".into())));
+        let hover = editor.hover_utf16(start + 6).unwrap();
+        assert_eq!(hover.diagnostic.unwrap().message, "Preview failed");
+        assert!(editor.hover_utf16(start + 7).is_none());
+        editor.replace_utf16(Some(start..start + 7), "example");
+        assert!(
+            editor
+                .presentation()
+                .2
+                .all(|mark| mark.severity != LintSeverity::Error)
         );
     }
 
@@ -1270,6 +1331,65 @@ mod tests {
         editor.select_utf16(9, 9);
         editor.type_text(">");
         assert_eq!(editor.source(), "<Box><Box></Box></Box>");
+    }
+
+    #[test]
+    fn formatting_uses_the_formatter_and_preserves_selection_and_undo() {
+        let source = "let title=\"héllo\"";
+        let mut editor = EditorBuffer::script(source.into());
+        editor.select_utf16(12, 15);
+        assert_eq!(editor.selected_text(), "éll");
+        assert!(editor.command(Command::Format, false, false, None));
+        assert_eq!(editor.source(), "let title = \"héllo\"\n");
+        assert_eq!(editor.selected_text(), "éll");
+        assert!(editor.changed());
+        editor.command(Command::Format, false, false, None);
+        assert!(!editor.changed());
+        editor.command(Command::Undo, false, false, None);
+        assert_eq!(editor.source(), source);
+        assert_eq!(editor.selected_text(), "éll");
+        editor.select_utf16(9, 4);
+        editor.command(Command::Format, false, false, None);
+        assert_eq!(editor.selected_text(), "title");
+        assert!(editor.anchor_utf16() > editor.caret_utf16());
+
+        let mut expression = EditorBuffer::new("time/1s".into(), Vec::new());
+        expression.command(Command::from_action("format").unwrap(), false, false, None);
+        assert_eq!(expression.source(), "time / 1s");
+        let mut incomplete = EditorBuffer::script("<Box".into());
+        assert!(incomplete.command(Command::Format, false, false, None));
+        assert!(!incomplete.changed());
+        assert_eq!(incomplete.source(), "<Box");
+    }
+
+    #[test]
+    fn typing_markup_delimiters_aligns_them_with_their_own_openers() {
+        for (source, expected) in [
+            ("<Box\n  w-120\n  ", "<Box\n  w-120\n></Box>"),
+            (
+                "<Box>\n  <Text\n    font_size={24pt}\n    /|\n</Box>",
+                "<Box>\n  <Text\n    font_size={24pt}\n  />\n</Box>",
+            ),
+            (
+                "<Box>\n  <Box>\n    </Box|\n</Box>",
+                "<Box>\n  <Box>\n  </Box>\n</Box>",
+            ),
+        ] {
+            let cursor = source.find('|').unwrap_or(source.len());
+            let mut editor = EditorBuffer::script(source.replace('|', ""));
+            editor.select_utf16(cursor, cursor);
+            editor.type_text(">");
+            assert_eq!(editor.source(), expected);
+            editor.command(Command::Undo, false, false, None);
+            assert_eq!(editor.source(), source.replace('|', ""));
+        }
+
+        let source = "<Box>\n  <Text>Hello</Text></Box>";
+        let mut editor = EditorBuffer::script(source.into());
+        let cursor = source.rfind("</Box>").unwrap();
+        editor.select_utf16(cursor, cursor);
+        editor.command(Command::Newline, false, false, None);
+        assert_eq!(editor.source(), "<Box>\n  <Text>Hello</Text>\n</Box>");
     }
 
     #[test]

@@ -1,8 +1,8 @@
 use crate::{export, player_state, project};
 use adw::prelude::*;
-use gtk::gio;
+use gtk::{gdk, gio, glib};
 use shrimply_components_gtk::tr;
-use shrimply_components_gtk::ui::I18nMenuExt;
+use shrimply_components_gtk::ui::{EXPRESSION_FORMAT_ACTION, I18nMenuExt};
 use shrimply_cross_ui_core::editor::{
     EditorSession,
     project_menu::{self, Action, Entry},
@@ -69,6 +69,26 @@ pub(crate) fn add(
             app.set_accels_for_action(&format!("win.{}", action.id()), accelerators);
         }
     }
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(glib::clone!(
+        #[weak]
+        window,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, modifiers| {
+            let modifiers = modifiers.intersection(gtk::accelerator_get_default_mod_mask());
+            (key == gdk::Key::s
+                && modifiers == gdk::ModifierType::CONTROL_MASK
+                && gtk::prelude::RootExt::focus(&window).is_some_and(|focus| {
+                    focus
+                        .activate_action(EXPRESSION_FORMAT_ACTION, None)
+                        .is_ok()
+                }))
+            .into()
+        }
+    ));
+    window.add_controller(keys);
 
     let popover = gtk::PopoverMenu::from_model(Some(&menu));
     let menu_button = gtk::MenuButton::builder()

@@ -70,6 +70,7 @@ pub struct MarkupOpening {
     pub element_span: Span,
     pub opening_end: Option<usize>,
     pub closing: Option<Span>,
+    pub closing_indent_is_trivia: bool,
     pub self_closing: bool,
     pub attributes: Vec<MarkupAttribute>,
 }
