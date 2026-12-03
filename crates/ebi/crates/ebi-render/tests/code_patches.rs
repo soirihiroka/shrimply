@@ -45,11 +45,11 @@ fn actual_patch_modes_render_distinct_type_and_morph_but_identical_final_code() 
     let patch = "--- a/before.txt\n+++ b/before.txt\n@@ -1 +1 @@\n-alpha\n+bravo\n";
     let (mut morph, morph_scene, options) = prepare("morph", "alpha\n", patch);
     let (mut typing, typing_scene, _) = prepare("type", "alpha\n", patch);
-    let middle = Fraction::new(3u64, 2u64);
-    let morph_middle = morph.render(&morph_scene, middle, &options).unwrap();
-    let typed_middle = typing.render(&typing_scene, middle, &options).unwrap();
+    let during_edit = Fraction::new(5u64, 4u64);
+    let morph_frame = morph.render(&morph_scene, during_edit, &options).unwrap();
+    let typed_frame = typing.render(&typing_scene, during_edit, &options).unwrap();
     assert!(
-        morph_middle.rgba != typed_middle.rgba,
+        morph_frame.rgba != typed_frame.rgba,
         "type and morph must render different intermediate frames"
     );
     assert!(
@@ -62,8 +62,11 @@ fn actual_patch_modes_render_distinct_type_and_morph_but_identical_final_code() 
     );
     let computed = typing.states_computed;
     assert_eq!(
-        typing.render(&typing_scene, middle, &options).unwrap().rgba,
-        typed_middle.rgba
+        typing
+            .render(&typing_scene, during_edit, &options)
+            .unwrap()
+            .rgba,
+        typed_frame.rgba
     );
     assert_eq!(typing.states_computed, computed);
 }
