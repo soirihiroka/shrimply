@@ -382,17 +382,18 @@ impl ProjectClient {
     pub async fn waveforms(
         &self,
         id: Uuid,
-        inputs: String,
-    ) -> Result<Streaming<shrimply_rpc::waveform::Update>, RequestError> {
-        let request = self.request(rpc::WaveformRequest {
-            project: id.to_string(),
-            inputs: Some(inputs),
-        })?;
+        inputs: &str,
+    ) -> Result<Streaming<shrimply_rpc::waveform::Update>, Status> {
+        let request = self
+            .request(rpc::WaveformRequest {
+                project: id.to_string(),
+                inputs: Some(inputs.to_owned()),
+            })
+            .map_err(|error| Status::unauthenticated(error.to_string()))?;
         self.rpc(true)
             .waveforms(request)
             .await
             .map(Response::into_inner)
-            .map_err(Into::into)
     }
 
     pub fn delete(&self, id: Uuid) -> Result<(), RequestError> {

@@ -621,7 +621,7 @@ async fn verify_waveforms(
             .await
             .unwrap_err()
             .code(),
-        Code::FailedPrecondition,
+        Code::Aborted,
     );
     request.inputs = Some(waveform::input_signature(document));
     let mut previous = None;

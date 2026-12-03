@@ -38,7 +38,7 @@ use shrimply_project_document::project::{
     SequenceScopeId, TrackRef, VideoItemContent, caption_languages, fraction_denominator,
     fraction_numerator,
 };
-use shrimply_project_service::{ProjectClient, RequestError};
+use shrimply_project_service::ProjectClient;
 use shrimply_rpc::editing::{
     self as editing_rpc,
     editing_service_server::{EditingService, EditingServiceServer},
@@ -52,7 +52,7 @@ use shrimply_visual_cuda::transparent_fill_analysis;
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-use tonic::{Request, Response, Status};
+use tonic::{Code, Request, Response, Status};
 use uuid::Uuid;
 
 pub mod attached;
@@ -74,6 +74,7 @@ use speech::*;
 
 const EDIT_EXECUTION_TIMEOUT: Duration = Duration::from_secs(29 * 60);
 const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const WAVEFORM_PUBLICATION_TIMEOUT: Duration = Duration::from_secs(25);
 const WORK_QUEUE_CAPACITY: usize = 32;
 const ATTACHED_RECEIPT_LIMIT: usize = 1024;
 const HEADLESS_POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -576,16 +577,28 @@ impl EditingService for EditingRpc {
         let request = request.into_inner();
         self.verify_path(&request.path)?;
         let updates: Self::WaveformsStream = if let Some((client, id)) = &self.waveform_source {
-            let shared = tokio::time::timeout(
-                Duration::from_secs(3),
-                client.waveforms(*id, request.inputs),
-            )
+            let shared = tokio::time::timeout(WAVEFORM_PUBLICATION_TIMEOUT, async {
+                loop {
+                    let response = tokio::time::timeout(
+                        Duration::from_secs(3),
+                        client.waveforms(*id, &request.inputs),
+                    )
+                    .await
+                    .map_err(|_| {
+                        Status::deadline_exceeded("project server waveform request timed out")
+                    })?;
+                    match response {
+                        Err(error) if error.code() == Code::Aborted => {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
+                        response => return response,
+                    }
+                }
+            })
             .await
-            .map_err(|_| Status::deadline_exceeded("project server waveform request timed out"))?
-            .map_err(|error| match error {
-                RequestError::Rpc(status) => *status,
-                error => Status::failed_precondition(error.to_string()),
-            })?;
+            .map_err(|_| {
+                Status::aborted("waveform inputs have not been published to the project server")
+            })??;
             Box::pin(stream::try_unfold(shared, |mut shared| async {
                 let update = tokio::time::timeout(Duration::from_secs(30), shared.message())
                     .await
@@ -596,7 +609,7 @@ impl EditingService for EditingRpc {
             }))
         } else {
             // Attached editors can request peaks before their edit reaches the service.
-            let inputs = tokio::time::timeout(Duration::from_secs(25), async {
+            let inputs = tokio::time::timeout(WAVEFORM_PUBLICATION_TIMEOUT, async {
                 loop {
                     let (send, receive) = oneshot::channel();
                     self.waveform_sender

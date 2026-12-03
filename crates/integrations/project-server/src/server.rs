@@ -362,7 +362,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
                 .inputs
                 .is_some_and(|expected| expected != inputs.signature())
             {
-                return Ok(None);
+                return Err(Failure::Conflict(version.revision));
             }
             if !inputs.supports_shared_generation() {
                 return Ok(None);
@@ -383,7 +383,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             Ok(Some(inputs))
         })
         .await?
-        .ok_or_else(|| Status::failed_precondition("shared waveform inputs are unavailable"))?;
+        .ok_or_else(|| Status::failed_precondition("unsupported shared waveform inputs"))?;
         Ok(Response::new(Box::pin(waveform::stream(
             inputs,
             self.0.waveform_cache.clone(),
