@@ -48,6 +48,8 @@ pub enum Geometry {
         bounds: crate::verify::Bounds,
         /// A sampled text/font/size changed and requires native shaping before layout.
         pending: bool,
+        #[serde(skip)]
+        edit: Option<Arc<crate::text::EditFrame>>,
     },
     Box {
         #[serde(default)]
@@ -1211,6 +1213,17 @@ impl Animation {
             }
             return self.reactive.sampler(time)?.value(node);
         }
+        if matches!(property, Property::Text | Property::Font)
+            && matches!(element.geometry.as_ref(), Geometry::Text { .. })
+            && let Some(state) = self.code_views.get(&element.id)
+            && let Some(presentation) = state.presentation(time)?
+        {
+            let snapshot = presentation.current();
+            return Ok(match property {
+                Property::Text => Value::String(snapshot.document.text.clone()),
+                _ => Value::Font(snapshot.options.font.clone()),
+            });
+        }
         self.tracks
             .get(&element.id)
             .and_then(|properties| properties.get(&property))
@@ -1229,18 +1242,36 @@ impl Animation {
         sampler: &mut crate::reactive::Sampler<'_>,
         native: &mut impl FnMut(&mut Element, Fraction) -> Result<(), String>,
     ) -> Result<(), String> {
-        if matches!(out.geometry.as_ref(), Geometry::Code { .. })
-            && let Some(state) = self.code_views.get(&out.id)
+        if let Some(state) = self.code_views.get(&out.id)
+            && let Some(value) = state.presentation(time)?
         {
-            let value = state.presentation(time)?;
-            if let Geometry::Code {
+            if matches!(out.geometry.as_ref(), Geometry::Text { .. }) {
+                let snapshot = value.current();
+                out.set(
+                    Property::Text,
+                    Value::String(snapshot.document.text.clone()),
+                )?;
+                if self.reactive.binding(&out.id, Property::Font).is_none() {
+                    out.set(Property::Font, Value::Font(snapshot.options.font.clone()))?;
+                }
+                if value.raw_progress > 0.into()
+                    && value.raw_progress < 1.into()
+                    && let Geometry::Text { edit, pending, .. } = Arc::make_mut(&mut out.geometry)
+                {
+                    *edit = Some(Arc::new(crate::text::EditFrame {
+                        presentation: value,
+                        fragments: Vector::new(),
+                    }));
+                    *pending = true;
+                }
+            } else if let Geometry::Code {
                 presentation,
                 pending,
                 ..
             } = Arc::make_mut(&mut out.geometry)
             {
-                *pending |= value.is_some();
-                *presentation = value;
+                *pending = true;
+                *presentation = Some(value);
             }
         }
         if let Some(properties) = self.reactive.properties(&out.id) {
@@ -1611,8 +1642,14 @@ impl Animation {
             {
                 return Err("GrowFromCenter/ShrinkToCenter require zero rotation throughout the motion; use ScaleTo for rotated geometry, or reset rotation in an earlier animation call".into());
             }
-            let mut from = motion.from.clone().unwrap_or(current);
-            let mut to = motion.to.clone();
+            let (mut from, mut to, curve) = match &motion.to {
+                Value::Curve(curve) if motion.property == Property::Position => (
+                    curve.at(0.into())?,
+                    curve.at(1.into())?,
+                    Some(curve.clone()),
+                ),
+                to => (motion.from.clone().unwrap_or(current), to.clone(), None),
+            };
             if motion.property == Property::Position || motion.property == Property::Scroll {
                 let mut a = from.vec2()?;
                 let mut b = to.vec2()?;
@@ -1663,34 +1700,35 @@ impl Animation {
             {
                 return Err("overshoot easing supports position and opacity motions; use smootherstep for bounded scale, reveal, rotation or color motions".into());
             }
-            writes.push((
-                motion.element.id.clone(),
-                motion.property,
-                Track {
-                    curve: None,
-                    interpolation: interval.interpolation,
-                    cycle,
-                    start,
-                    end,
-                    from,
-                    to,
-                    easing,
-                    bounded: matches!(
-                        motion.property,
-                        Property::Opacity
-                            | Property::Scale
-                            | Property::StretchX
-                            | Property::Reveal
-                            | Property::Radius
-                            | Property::Width
-                            | Property::Height
-                            | Property::FontSize
-                            | Property::Fill
-                    ),
-                    reveal: motion.reveal,
-                    horizontal: motion.horizontal,
-                },
-            ));
+            let mut track = Track {
+                curve,
+                interpolation: interval.interpolation,
+                cycle,
+                start,
+                end,
+                from,
+                to,
+                easing,
+                bounded: matches!(
+                    motion.property,
+                    Property::Opacity
+                        | Property::Scale
+                        | Property::StretchX
+                        | Property::Reveal
+                        | Property::Radius
+                        | Property::Width
+                        | Property::Height
+                        | Property::FontSize
+                        | Property::Fill
+                ),
+                reveal: motion.reveal,
+                horizontal: motion.horizontal,
+            };
+            if track.curve.is_some() && track.interpolation.is_some() {
+                track.from = track.sample_visual(start)?;
+                track.to = track.sample_visual(end)?;
+            }
+            writes.push((motion.element.id.clone(), motion.property, track));
         }
         for element in additions {
             self.add(element, start)?;
@@ -1849,6 +1887,11 @@ impl Track {
     ) -> Result<Value, String> {
         let p = self.progress(time)?;
         if let Some(curve) = &self.curve {
+            let p = if curve.duration().is_some() {
+                p
+            } else {
+                math::eased_progress(self.easing, p)?.1
+            };
             return curve.at(p);
         }
         if p >= Fraction::from(1) {

@@ -12,7 +12,7 @@ fn source(markup: bool) -> String {
         let y = (i / 10) * 34 - 153;
         names.push(format!("tile_{i}"));
         if markup {
-            writeln!(source,r#"let tile_{i}=<Box id="tile-{i}" width={{56pt}} height={{28pt}} position={{[{x}pt, {y}pt]}} pill fill={{gradient}} x_align={{Align.Center}} y_align={{Align.Center}}><Label id="label-{i}" font_size={{10pt}}>item {i}</Label></Box>"#).unwrap();
+            writeln!(source,r#"let tile_{i}=<Box id="tile-{i}" width={{56pt}} height={{28pt}} position={{[{x}pt, {y}pt]}} pill fill={{gradient}} x_align={{Align.Center}} y_align={{Align.Center}}><Text id="label-{i}" font_size={{10pt}}>item {i}</Text></Box>"#).unwrap();
         } else {
             writeln!(source,r#"let tile_{i}=Box(id="tile-{i}",width=56pt,height=28pt,position=[{x}pt, {y}pt],radius="full",fill=gradient,x_align=Align.Center,y_align=Align.Center,children=[Text("item {i}",id="label-{i}",font_size=10pt)])"#).unwrap();
         }

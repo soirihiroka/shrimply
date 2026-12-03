@@ -327,7 +327,7 @@ fn overflow_errors_explain_required_container_and_dimensions() {
 fn heterogeneous_flow_uses_intrinsic_paint_and_explicit_leaf_boxes() {
     use ebi_core::{math::to_f64, verify};
     let prepared=prepare(r#"let dot_shape=<Box width={40pt} height={40pt} padding={4pt} rounded-full fill="light1" x_align={Align.Center} y_align={Align.Center}/>
-let label=<Label font_size={12pt} padding={4pt}>Label</Label>
+let label=<Text font_size={12pt} padding={4pt}>Label</Text>
 let rect=<Box width={40pt} height={40pt} fill="light1" x_align={Align.Center} y_align={Align.Center}/>
 let code=<CodeView lang="python" font_size={10pt}>value = 1</CodeView>
 let xs=LinearScale(domain=[0, 1],range=[0pt, 40pt])
@@ -335,7 +335,7 @@ let ys=LinearScale(domain=[0, 1],range=[0pt, 40pt])
 let plot=Scatter(data=[{x=0.5,y=0.5}],x_scale=xs,y_scale=ys,radius=2pt)
 let plot_box=<Box width={40pt} height={40pt}>{plot}</Box>
 let row=<Box flex flex-row width={600pt} height={60pt} gap={8pt} wrap={false}>{dot_shape}{label}{rect}{code}{plot_box}</Box>
-let column=<Box flex flex-col width={100pt} height={120pt} gap={8pt} position={[0pt, 70pt]}><Box width={2*(6pt)} height={2*(6pt)} rounded-full fill="light1" x_align={Align.Center} y_align={Align.Center}/><Label font_size={10pt}>Next</Label></Box>
+let column=<Box flex flex-col width={100pt} height={120pt} gap={8pt} position={[0pt, 70pt]}><Box width={2*(6pt)} height={2*(6pt)} rounded-full fill="light1" x_align={Align.Center} y_align={Align.Center}/><Text font_size={10pt}>Next</Text></Box>
 Animation(children=[row])
 Animation(children=[column])
 wait(1s)"#).unwrap();

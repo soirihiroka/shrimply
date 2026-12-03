@@ -27,7 +27,7 @@ fn pixel(frame: &ebi_render::Frame, x: usize, y: usize) -> &[u8] {
 #[test]
 fn markup_gradients_rounding_borders_and_labels_render_natively() {
     let source = r#"bg(Color("transparent"))
-let card=<Box width={100pt} height={50pt} pill border-2 border-light1 fill={LinearGradient(from=Color("blue3"),to=Color("orange3"))} x_align={Align.Center} y_align={Align.Center}><Label font_size={12pt}>native</Label></Box>
+let card=<Box width={100pt} height={50pt} pill border-2 border-light1 fill={LinearGradient(from=Color("blue3"),to=Color("orange3"))} x_align={Align.Center} y_align={Align.Center}><Text font_size={12pt}>native</Text></Box>
 Animation(children=[card])
 wait(1s)"#;
     let image = frame(source, 160, 100);
@@ -70,7 +70,7 @@ wait(1s)"#;
 #[test]
 fn native_content_layout_and_container_opacity_are_shared() {
     let source = r#"bg(Color("transparent"))
-let card=<Box opacity={0.5} w-160 h-70 rounded-lg flex flex-row items-center justify-between p-10 bg-blue3 x_align={Align.Center} y_align={Align.Center}><Box fill="orange3" width={2*(8pt)} height={2*(8pt)} rounded-full x_align={Align.Center} y_align={Align.Center}/><Label font_size={16pt}>native</Label></Box>
+let card=<Box opacity={0.5} w-160 h-70 rounded-lg flex flex-row items-center justify-between p-10 bg-blue3 x_align={Align.Center} y_align={Align.Center}><Box fill="orange3" width={2*(8pt)} height={2*(8pt)} rounded-full x_align={Align.Center} y_align={Align.Center}/><Text font_size={16pt}>native</Text></Box>
 Animation(children=[card])
 wait(1s)"#;
     let animation = animation(source, 240, 140);

@@ -1086,7 +1086,7 @@ fn template_literals_keep_string_highlighting_and_typed_interpolation_names() {
         "let count=7",
         "let caption=\"\"\"literal 😊 {count}",
         "# still string text\"\"\"",
-        "let label=<Label>native {count}</Label>",
+        "let label=<Text>native {count}</Text>",
         "",
     ];
     let source = lines.join("\n");
@@ -1149,7 +1149,7 @@ fn template_literals_keep_string_highlighting_and_typed_interpolation_names() {
     assert!(
         tokens
             .iter()
-            .any(|(line, text, kind)| *line == 3 && text == "Label" && *kind == 2),
+            .any(|(line, text, kind)| *line == 3 && text == "Text" && *kind == 2),
         "{tokens:?}"
     );
 }
@@ -1224,7 +1224,7 @@ fn markup_utility_completion_replaces_full_hyphenated_tokens_and_hover_resolves_
 fn wrapping_utilities_complete_and_hover_as_typed_layout_properties() {
     let dir = tempfile::tempdir().unwrap();
     let uri = format!("file://{}", dir.path().join("main.ebi").display());
-    let source = "let emoji=\"🙂\"; let text=<Label w-160 whitespace-pre-wrap wrap-anywhere>hello</Label>\nwait(1s)";
+    let source = "let emoji=\"🙂\"; let text=<Text w-160 whitespace-pre-wrap wrap-anywhere>hello</Text>\nwait(1s)";
     let position = |needle: &str, inside: usize| {
         let start = source.find(needle).unwrap();
         json!({"line":0,"character":source[..start+inside].encode_utf16().count()})
@@ -1312,11 +1312,11 @@ fn markup_utility_diagnostics_are_specific_and_explicit_properties_are_intention
         ("let panel=<Box w-100 w-100 />", "repeated"),
         ("let panel=<Box w-100 w-180 width={220pt} />", ""),
         (
-            "let label=<Label whitespace-nowarp>text</Label>",
+            "let label=<Text whitespace-nowarp>text</Text>",
             "unknown WhiteSpace \"nowarp\"",
         ),
         (
-            "let label=<Label whitespace-nowrap whitespace-pre-wrap>text</Label>",
+            "let label=<Text whitespace-nowrap whitespace-pre-wrap>text</Text>",
             "overridden",
         ),
     ];

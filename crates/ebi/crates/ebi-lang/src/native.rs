@@ -494,7 +494,7 @@ pub(crate) fn make_element(
                 }
             }
         }
-        "Text" | "Label" => {
+        "Text" => {
             let Value::Font(font) = required("font")? else {
                 return Err(
                     "Text requires Font(\"file.ttf\") or Font([\"Family\", \"sans-serif\"])".into(),

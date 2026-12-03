@@ -1,3 +1,5 @@
+import { editorInset as inset, editorRowHeight as rowHeight } from "./playground-markup";
+
 const completionIcons = {
   Element: "M6 4 2 8l4 4m4-8 4 4-4 4",
   Function: "M3 13h2c1 0 1.5-.5 1.8-2l1.4-6C8.5 3.5 9 3 10 3h2M4 7h7",
@@ -44,12 +46,10 @@ type TextUpdate = Event & {
   selectionEnd: number;
 };
 
-export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, model: EditorModel, signal: AbortSignal) {
+export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, model: EditorModel, signal: AbortSignal, onSourceChange: (source: string) => void) {
   const context = canvas.getContext("2d")!;
   const theme = matchMedia("(prefers-color-scheme: dark)");
   const segmenter = new Intl.Segmenter();
-  const inset = 12;
-  const rowHeight = 22;
   const maxRows = 5;
   const colors = new Map<string, string>();
   const colorProbe = document.createElement("span");
@@ -85,6 +85,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   }
 
   let composing = false;
+  let committedSource = model.source;
   let source = "";
   let lines = [""];
   let starts = [0];
@@ -112,6 +113,10 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
         });
       }
       canvas.textContent = source;
+    }
+    if (!composing && source !== committedSource) {
+      committedSource = source;
+      onSourceChange(source);
     }
   }
 

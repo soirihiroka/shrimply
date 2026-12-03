@@ -60,6 +60,7 @@ button {
   grid-template-rows: auto auto auto auto 1fr;
   min-height: 100dvh;
 }
+#page-content { display: contents; }
 
 .mobile-header {
   grid-area: header;

@@ -68,6 +68,11 @@ pub(super) fn prepare(from: &Vector<Token>, to: &Vector<Token>) -> Result<Prepar
         if from[old].key.split(':').next() != to[new].key.split(':').next() {
             continue;
         }
+        // A shaped paragraph may wrap or run right-to-left. Keep its native
+        // run intact instead of placing fragments by one horizontal advance.
+        if from[old].key.as_ref() == super::PARAGRAPH {
+            continue;
+        }
         let (Some(a), Some(b)) = (text(&from[old].element), text(&to[new].element)) else {
             continue;
         };
@@ -203,9 +208,9 @@ fn parts(token: &Token, cuts: &[usize], work: &mut usize) -> Result<Vec<Token>, 
             0.
         } else {
             let mut preceding = element.clone();
-            prefix(&mut preceding, &source[..start], &token.style)?
+            prefix(&mut preceding, &source[..start], token)?
         };
-        let advance = prefix(&mut element, &source[start..end], &token.style)?;
+        let advance = prefix(&mut element, &source[start..end], token)?;
         element.position.values[0] += offset;
         identify(&mut element, &format!("/@fragment/{start}:{end}"));
         if matches!(element.geometry.as_ref(), Geometry::Box { .. }) {

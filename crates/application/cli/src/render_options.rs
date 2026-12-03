@@ -109,7 +109,6 @@ pub fn from_request(
         }
     }
     let audio_encoder = match request.audio_encoder.as_deref() {
-        None if container == ExportContainer::Webm => ExportAudioEncoder::Opus,
         None => ExportAudioEncoder::default(),
         Some("aac") => ExportAudioEncoder::Aac,
         Some("shrimply-aac") => ExportAudioEncoder::ShrimplyAac,

@@ -4,10 +4,10 @@
 bg(Color("#151922"))
 let viewport = <Box w-284 h-154 p-8 gap-8 rounded-lg bg-card_bg_dark
     overflow="auto" x_align={Align.Center} y_align={Align.Center}>
-    <Box w-252 h-66 rounded-lg bg-blue4 flex items-center justify-center><Label>01 · Start</Label></Box>
-    <Box w-252 h-66 rounded-lg bg-purple4 flex items-center justify-center><Label>02 · Keep going</Label></Box>
-    <Box w-252 h-66 rounded-lg bg-green5 flex items-center justify-center><Label>03 · Almost there</Label></Box>
-    <Box w-252 h-66 rounded-lg bg-orange5 flex items-center justify-center><Label>04 · End</Label></Box>
+    <Box w-252 h-66 rounded-lg bg-blue4 flex items-center justify-center><Text>01 · Start</Text></Box>
+    <Box w-252 h-66 rounded-lg bg-purple4 flex items-center justify-center><Text>02 · Keep going</Text></Box>
+    <Box w-252 h-66 rounded-lg bg-green5 flex items-center justify-center><Text>03 · Almost there</Text></Box>
+    <Box w-252 h-66 rounded-lg bg-orange5 flex items-center justify-center><Text>04 · End</Text></Box>
 </Box>
 <Animation>{viewport}</Animation>
 wait(400ms)

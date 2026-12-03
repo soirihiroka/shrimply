@@ -12,7 +12,7 @@ fn data_dependent_duration_does_not_require_font_assets_or_text_layout() {
 type Row = {delay: Number}
 let rows = read<List<Row>>("delays.csv")
 let typeface = Font(["sans-serif"])
-let title = <Label font={typeface}>Native text is deferred</Label>
+let title = <Text font={typeface}>Native text is deferred</Text>
 title.fade_in(duration=250ms)
 for row in rows { wait(row.delay * 1ms) }
 "#,
@@ -37,7 +37,7 @@ fn duration_projection_preserves_nested_layout_and_does_not_pollute_real_prepara
     sources.insert("main.ebi",r#"
 fn<ref> intro():Animation {
     let typeface=Font("unavailable.ttf")
-    let title=<Label font={typeface}>Deferred visual target</Label>
+    let title=<Text font={typeface}>Deferred visual target</Text>
     return Animation(children=[title.fade_in(duration=250ms),title,wait(100ms)],flow="sequence",duration=1s)
 }
 intro()
@@ -70,7 +70,7 @@ fn geometry_dependent_durations_require_real_metrics_instead_of_substitutes() {
     let mut sources = MemorySources::default();
     sources.insert(
         "main.ebi",
-        "let title=<Label>Measured width</Label>\nif title.width == 1pt {wait(1s)} else {wait(2s)}",
+        "let title=<Text>Measured width</Text>\nif title.width == 1pt {wait(1s)} else {wait(2s)}",
     );
     let error = Engine::default()
         .duration("main.ebi", &sources, &Default::default())
@@ -84,8 +84,8 @@ fn visual_children_keep_zero_time_slots_for_temporal_gaps() {
     sources.insert(
         "main.ebi",
         r#"
-let a=<Label>First</Label>
-let b=<Label>Second</Label>
+let a=<Text>First</Text>
+let b=<Text>Second</Text>
 Animation(children=[a,b],flow="sequence",gap=250ms)
 "#,
     );
@@ -104,7 +104,7 @@ fn named_fixed_visual_lists_project_their_known_length_without_font_layout() {
     sources.insert(
         "main.ebi",
         r#"
-let children=[<Label>First</Label>,<Label>Second</Label>]
+let children=[<Text>First</Text>,<Text>Second</Text>]
 Animation(children=children,flow="sequence",gap=100ms)
 wait(1s)
 "#,
@@ -123,7 +123,7 @@ fn projected_literal_child_lists_respect_host_limits_before_allocating_slots() {
     let mut sources = MemorySources::default();
     sources.insert(
         "main.ebi",
-        r#"Animation(children=[<Label>a</Label>,<Label>b</Label>,<Label>c</Label>])"#,
+        r#"Animation(children=[<Text>a</Text>,<Text>b</Text>,<Text>c</Text>])"#,
     );
     let mut engine = Engine::default();
     engine.limits.data.max_values = 2;
@@ -139,7 +139,7 @@ fn duration_accepts_valid_overrides_for_deferred_visual_reflections() {
     sources.insert(
         "main.ebi",
         r#"
-let title=<Label fill={reflect(Color("red"),key="ink")}>Deferred color</Label>
+let title=<Text fill={reflect(Color("red"),key="ink")}>Deferred color</Text>
 title.fade_in(duration=250ms)
 "#,
     );

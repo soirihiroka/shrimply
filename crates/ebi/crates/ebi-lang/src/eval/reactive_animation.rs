@@ -141,15 +141,33 @@ impl Runtime<'_, '_> {
                 .remove("to")
                 .ok_or_else(|| self.error("S140", "animate requires to=... or curve=...", span))?
         };
-        let mut value = crate::animation_plan::cell(id, to, duration, easing, curve);
-        if let Value::Animation(plan) = &mut value {
-            std::sync::Arc::make_mut(plan).origin = Some(ebi_core::plan::Origin {
-                checkpoint: self.root_statement,
-                location: self.source_location(span),
-                binding: None,
-            });
-        }
-        Ok(value)
+        Ok(Value::Animation(
+            self.cell_plan(id, to, duration, easing, curve, span),
+        ))
+    }
+    pub(super) fn cell_plan(
+        &mut self,
+        cell: Id,
+        to: Value,
+        duration: Fraction,
+        easing: Easing,
+        curve: Option<Arc<ebi_core::curve::Curve>>,
+        span: Span,
+    ) -> Arc<ebi_core::plan::Animation> {
+        use ebi_core::plan;
+        let mut animation = plan::Animation::new(plan::Node::Cell {
+            cell,
+            to,
+            duration,
+            easing,
+            curve,
+        });
+        animation.origin = Some(plan::Origin {
+            checkpoint: self.root_statement,
+            location: self.source_location(span),
+            binding: None,
+        });
+        Arc::new(animation)
     }
     fn signal_in(&self, expr: &Expr, env: &Env) -> bool {
         fn binding<'b>(

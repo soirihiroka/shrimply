@@ -1,6 +1,6 @@
 # Ebi
 
-Write visuals in Ebi, then render them from the terminal or drop the `.ebi` file onto a Shrimply video track. Edit the examples in these docs and select **Run** to see your changes. The preview uses WebGPU.
+Write visuals in Ebi, then render them from the terminal or drop the `.ebi` file onto a Shrimply video track. When you edit an example in these docs, its WebGPU preview updates automatically.
 
 ## Learn Ebi
 

@@ -56,3 +56,15 @@ hours. Handles must stay ordered within each segment.
 `at(progress)` samples distance along it; `direction(progress)` returns its
 tangent. Animate a scalar progress value to control travel speed. Timed
 `sample`, `duration` and `animate(curve=...)` require keyframes.
+
+Pass a 2D path as the target of `move_to`. Its first and last points set the
+element's start and end positions. Use two `pt` coordinates or two percentages
+at each point, with the same units throughout.
+
+```ebi
+let arc = Curve(points=[[-120pt, 80pt], [0pt, -75pt], [120pt, 80pt]])
+marker.move_to(arc, duration=800ms)
+```
+
+Geometric paths use linear timing by default and accept `ease=`. Keyframed
+paths use their timestamps and easing handles. Set `duration=` to retime them.

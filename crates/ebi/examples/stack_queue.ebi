@@ -2,12 +2,12 @@
 let step = reflect(450ms, label="Operation Time", key="lists.step")
 
 fn caption(words: String, position: List<Percent,2>, size: Length, tint: Color): Element {
-    return Label(words, position=position, position_mode="absolute", x_align=Align.Center, y_align=Align.Center, font_size=size, fill=tint)
+    return Text(words, position=position, position_mode="absolute", x_align=Align.Center, y_align=Align.Center, font_size=size, fill=tint)
 }
 
 fn tile(value: Number, tint: Color): Element {
     let face = Box(position_mode="absolute", width=84pt, height=84pt, radius=14pt, fill=tint, x_align=Align.Center, y_align=Align.Center)
-    let label = Label(str(value), position_mode="absolute", x_align=Align.Center, y_align=Align.Center, font_size=34pt, fill=Color("light1"))
+    let label = Text(str(value), position_mode="absolute", x_align=Align.Center, y_align=Align.Center, font_size=34pt, fill=Color("light1"))
     return Box(children=[face, label], width=84pt, height=84pt)
 }
 

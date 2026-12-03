@@ -178,10 +178,10 @@ fn source_formatter_benchmark() {
 #[test]
 fn named_arguments_use_equals_and_markup_text_is_preserved() {
     let formatted = parity(
-        "let marker=Box(fill=Color(\"blue3\"), width=2*(12pt), height=2*(12pt), radius=\"full\", x_align=Align.Center, y_align=Align.Center)\nlet label=<Label> literal  # text {round(2.5):.1f} </Label>\n",
+        "let marker=Box(fill=Color(\"blue3\"), width=2*(12pt), height=2*(12pt), radius=\"full\", x_align=Align.Center, y_align=Align.Center)\nlet label=<Text> literal  # text {round(2.5):.1f} </Text>\n",
     );
     assert!(formatted.contains("radius = \"full\""), "{formatted}");
-    assert!(formatted.contains("<Label> literal  # text {round(2.5):.1f} </Label>"));
+    assert!(formatted.contains("<Text> literal  # text {round(2.5):.1f} </Text>"));
 }
 
 #[test]

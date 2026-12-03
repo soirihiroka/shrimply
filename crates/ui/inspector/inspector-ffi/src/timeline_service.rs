@@ -82,7 +82,7 @@ impl Session {
                     .selected_audio_project()
                     .ok_or("No audio is selected.")?
                     .at_zero(),
-                format: audio::Format::Wav,
+                format: audio::Format::default(),
             },
             _ => return Err("This action is not a timeline media service".into()),
         };

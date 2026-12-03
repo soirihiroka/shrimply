@@ -1,11 +1,11 @@
-# Text and labels
+# Text wrapping
 
 ```ebi-demo-open
 bg(Color("#151922"))
 mut mode: "normal" | "pre-wrap" | "nowrap" | "pre-line" = "normal"
 mut breaking: "normal" | "anywhere" = "normal"
 mut panel_width = 300pt
-let heading = <Label font_size={20pt} fill="blue2" position={[0pt,-90pt]}>{mode} · {breaking}</Label>
+let heading = <Text font_size={20pt} fill="blue2" position={[0pt,-90pt]}>{mode} · {breaking}</Text>
 let panel = <Box width={panel_width} height={145pt} p-16 rounded-lg bg-card_bg_dark
     white_space={mode} overflow_wrap={breaking} overflow-x-hidden
     x_align={Align.Center} y_align={Align.Center}>
@@ -31,7 +31,7 @@ Scrub the preview to compare the same text under different rules. Watch the spac
 
 ## Choose a wrapping rule
 
-`Text` and `Label` start with `whitespace-normal`. Apply a utility to the text or its parent `Box`, or bind `white_space={mode}` to change the rule during an animation.
+`Text` starts with `whitespace-normal`. Apply a utility to the text or its parent `Box`, or bind `white_space={mode}` to change the rule during an animation.
 
 | Utility | Spaces and tabs | Explicit line breaks | Wraps at the box edge |
 | --- | --- | --- | --- |

@@ -1,5 +1,6 @@
 import { cp, rm } from "node:fs/promises";
 import { basename, posix, resolve, sep } from "node:path";
+import { playgroundMarkup } from "../crates/ebi/web/playground-markup";
 import { highlightSource, playground } from "./ebi-web";
 import { highlightSignature } from "./highlight";
 import { pageTree, sections } from "./navigation";
@@ -54,13 +55,30 @@ const pages = new Map(await Promise.all(
     const base = new URL(file, site);
     let codeIndex = 0;
     const html = new HTMLRewriter()
+      .on("pre", {
+        element(element) {
+          const index = codeIndex;
+          element.onEndTag((end) => {
+            const block = codeBlocks[index];
+            if (index === codeIndex || !demos.has(block.language)) return;
+            const open = block.language === "ebi-demo-open";
+            end.after(
+              `<div class="ebi-example">
+                <button class="ebi-start" type="button"${open ? " hidden" : ""}>Try example</button>
+                <div class="ebi-widget"${open ? "" : " hidden"}>${playgroundMarkup(block.code)}</div>
+              </div>`,
+              { html: true },
+            );
+          });
+        },
+      })
       .on(codeSelector, {
         element(element) {
           const block = codeBlocks[codeIndex++];
           if (!block) throw new Error(file + " contains code outside a Markdown fence");
           const demo = demos.has(block.language);
           if (demo) {
-            element.setAttribute("data-ebi-demo", block.language === "ebi-demo-open" ? "open" : "");
+            element.setAttribute("data-ebi-demo", "");
           }
           const html = block.language === "ebi-signature" ? highlightSignature(block.code) : highlightSource(block.code, demo ? "ebi" : block.language).map(([kind, text]) => {
             const safe = Bun.escapeHTML(text);
@@ -172,7 +190,7 @@ const search = renderPage({ id: "search", title: "Search", pages, headings: [], 
 await Promise.all([
   cp(source + "/_static", output + "/_static", { recursive: true }),
   cp(source + "/img", output + "/img", { recursive: true }),
-  ...["playground.css", "playground.js", "syntax.css", "pkg/ebi_web.js", "pkg/ebi_web_bg.wasm.gz", "pkg/ebi_web_local.js"]
+  ...["playground.css", "syntax.css", "pkg/ebi_web.js", "pkg/ebi_web_bg.wasm.gz", "pkg/ebi_web_local.js"]
     .map((file) => Bun.write(output + "/_ebi/" + file, Bun.file(playground + "/" + file))),
   ...[...icons].map(([name, path]) => Bun.write(output + "/_images/" + name, Bun.file(path))),
   ...order.map((id, index) => {

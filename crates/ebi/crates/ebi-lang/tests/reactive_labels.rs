@@ -10,7 +10,7 @@ fn label_content_font_and_font_size_follow_the_same_retained_timeline() {
 sig words="value={count:.0f}"
 mut typeface=Font(["sans-serif"])
 mut size=16pt
-let title=Label(words,font=typeface,font_size=size)
+let title=Text(words,font=typeface,font_size=size)
 Animation(children=[title])
 <Animation absolute flow="sequence">{animate(count,to=10,duration=1s,ease="linear") }</Animation>
 <Animation absolute flow="sequence">{animate(size,to=32pt,duration=1s,ease="linear") }</Animation>
@@ -78,7 +78,7 @@ wait(500ms)
 #[test]
 fn formatted_strings_can_feed_markup_labels_without_explicit_sig_bindings() {
     let mut files = MemorySources::default();
-    files.insert("main.ebi", "mut count=1\nlet title=<Label>count={count}</Label>\nAnimation(children=[title])\nwait(1s)\nanimate(count,to=2,duration=0s)\nwait(1s)\n");
+    files.insert("main.ebi", "mut count=1\nlet title=<Text>count={count}</Text>\nAnimation(children=[title])\nwait(1s)\nanimate(count,to=2,duration=0s)\nwait(1s)\n");
     let prepared = Engine::default()
         .prepare("main.ebi", &files, &Default::default())
         .unwrap();
@@ -104,6 +104,55 @@ fn formatted_strings_can_feed_markup_labels_without_explicit_sig_bindings() {
 }
 
 #[test]
+fn assignments_change_live_label_content_and_font_at_the_sequence_position() {
+    let mut files = MemorySources::default();
+    files.insert(
+        "main.ebi",
+        r#"mut greeting = "Hello world"
+mut typeface = Font(["monospace"])
+let title = <Text font={typeface}>{greeting}</Text>
+title.write(duration=1s)
+animate(greeting, to="Temporary", duration=0s)
+wait(1s)
+greeting = "Hello world"
+wait(1s)
+greeting = "¡Hola, mundo!"
+typeface = Font(["serif"])
+assert(greeting == "¡Hola, mundo!")
+wait(1s)
+title.uncreate(duration=1s)
+"#,
+    );
+    let prepared = Engine::default()
+        .prepare("main.ebi", &files, &Default::default())
+        .unwrap();
+    let animation = &prepared.animation;
+    assert_eq!(animation.duration, 5.into());
+    let title = animation.find("title").unwrap();
+    for (second, greeting, family) in [
+        (0, "Hello world", "monospace"),
+        (1, "Temporary", "monospace"),
+        (2, "Hello world", "monospace"),
+        (3, "¡Hola, mundo!", "serif"),
+    ] {
+        assert_eq!(
+            animation
+                .sample_property(title, Property::Text, second.into())
+                .unwrap()
+                .string()
+                .unwrap(),
+            greeting
+        );
+        assert_eq!(
+            animation
+                .sample_property(title, Property::Font, second.into())
+                .unwrap(),
+            Value::Font(ebi_core::Font::family(family, family).unwrap())
+        );
+    }
+}
+
+#[test]
 fn label_factories_preserve_signal_arguments_and_dynamic_fonts() {
     let mut files = MemorySources::default();
     files.insert(
@@ -111,7 +160,7 @@ fn label_factories_preserve_signal_arguments_and_dynamic_fonts() {
         r#"mut typeface=Font(["sans-serif"])
 mut count=1
 fn<sig> make_label(sig words:String,sig font:Font):Element {
-    return Label(words,font=font)
+    return Text(words,font=font)
 }
 
 let title=make_label("count={count}",typeface)
@@ -152,7 +201,7 @@ wait(1s)
 #[test]
 fn native_alignment_arguments_accept_typed_signal_values() {
     let mut files = MemorySources::default();
-    files.insert("main.ebi", "mut alignment=Align.Start\nlet title=Label(\"aligned\",x_align=alignment,y_align=alignment)\nAnimation(children=[title])\nwait(1s)\nanimate(alignment,to=Align.End,duration=0s)\nwait(1s)\n");
+    files.insert("main.ebi", "mut alignment=Align.Start\nlet title=Text(\"aligned\",x_align=alignment,y_align=alignment)\nAnimation(children=[title])\nwait(1s)\nanimate(alignment,to=Align.End,duration=0s)\nwait(1s)\n");
     let prepared = Engine::default()
         .prepare("main.ebi", &files, &Default::default())
         .unwrap();
@@ -220,7 +269,7 @@ fn conditional_signals_switch_branches_without_sampling_the_inactive_branch() {
         r#"
 mut divisor = 0
 sig size = divisor == 0 ? 12pt : 24pt / divisor
-let title = Label("Conditional", font_size=size)
+let title = Text("Conditional", font_size=size)
 let panel = Box(width=divisor == 0 ? 80pt : 50%)
 Animation(children=[title, panel])
 wait(1s)

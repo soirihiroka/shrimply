@@ -5,6 +5,36 @@ fn prepare(source: &str) -> Result<ebi_lang::Prepared, ebi_core::Diagnostic> {
     sources.insert("main.ebi", source);
     Engine::default().prepare("main.ebi", &sources, &Default::default())
 }
+
+#[test]
+fn move_to_samples_a_2d_curve_and_keeps_the_normal_position_target() {
+    let prepared = prepare(
+        r#"
+let marker = <Box w-20 h-20/>
+let arc = Curve(points=[[-100pt, 80pt], [0pt, -80pt], [100pt, 80pt]])
+<MoveTo to={arc} duration={1s}>{marker}</MoveTo>
+marker.move_to(Curve(keys=[Keyframe(time=0s, value=[100pt,80pt]), Keyframe(time=2s, value=[200pt,0pt])]))
+marker.move_to([0pt,0pt], duration=1s)
+"#,
+    )
+    .unwrap();
+    let animation = &prepared.animation;
+    assert_eq!(animation.duration, 4.into());
+    let marker = animation.find("marker").unwrap();
+    let position = |time| {
+        animation
+            .sample_property(marker, ebi_core::Property::Position, time)
+            .unwrap()
+            .vec2()
+            .unwrap()
+            .values
+    };
+    assert_eq!(position(0.into()), [-100., 80.]);
+    assert!(position(Fraction::new(1u64, 2u64))[1] < -60.);
+    assert_eq!(position(1.into()), [100., 80.]);
+    assert_eq!(position(2.into()), [150., 40.]);
+    assert_eq!(position(4.into()), [0., 0.]);
+}
 #[test]
 fn keyframes_are_typed_and_share_exact_clocks_with_manual_bezier_handles() {
     let p=prepare(r#"

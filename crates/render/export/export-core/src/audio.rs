@@ -10,18 +10,18 @@ use shrimply_project_document::project::Project;
 const CHANNELS: usize = 2;
 const SAMPLE_RATE: u32 = 48_000;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub enum Format {
     Wav,
     Flac,
     Mp3,
     Ogg,
+    #[default]
     Opus,
 }
 
 impl Format {
-    pub(crate) const DEFAULT: Self = Self::Opus;
-    pub const ALL: [Self; 5] = [Self::Wav, Self::Flac, Self::Mp3, Self::Ogg, Self::Opus];
+    pub const ALL: [Self; 5] = [Self::Opus, Self::Wav, Self::Flac, Self::Mp3, Self::Ogg];
 
     pub fn label(self) -> &'static str {
         match self {

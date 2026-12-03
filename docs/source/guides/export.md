@@ -2,14 +2,15 @@
 
 ## Export types
 
-The export window can write a rendered video, captions, or JSON project data.
+Choose **File type** at the top of the export dialog to export video, audio, or
+subtitles. On Android, **Save As…** in Project options copies the project folder.
 
 ## Captions and plain text
 
-macOS and the GTK app export YouTube YTT, Advanced SubStation Alpha (ASS),
-SubRip (SRT), WebVTT (VTT), and plain text (TXT). YTT is the default. Merge
-the enabled caption tracks into one file, or write each track on its own.
-Separate files are named `name-track-N.extension`. The Qt app exports YTT.
+Choose YouTube captions (YTT), Advanced SubStation Alpha (ASS), SubRip (SRT),
+WebVTT (VTT), or plain text (TXT) to export subtitles separately. Merge the
+enabled caption tracks into one file, or write each track on its own. Separate
+files are named `name-track-N.extension`.
 
 Captions are ordered by start time. Disabled tracks and blank captions are
 skipped. Shrimply asks before replacing an existing file. If there is nothing
@@ -36,9 +37,9 @@ Overlapping captions stay as separate cues.
 
 ## Video and GIF
 
-Export video as **H.264** or **H.265** (MP4 or Matroska `.mkv`), or export
-an animated **GIF**. Audio tracks export as AAC or Opus depending on
-the container.
+Choose **MP4** or **MKV** for H.264 or H.265, **WebM** for VP9, or **GIF**
+for an animated image. Opus at 192 kbps is the default for standalone audio
+and video soundtracks. MP4 and MKV also offer AAC.
 
 For H.264 and H.265, the export form lists the encoder with the format and
 defaults to hardware when available. Choose **H.264 (x264 CPU)** or **H.265 (x265 CPU)**
@@ -70,7 +71,8 @@ and saved in the editor first. Blender and Manim sources must already be
 approved through Shrimply's source trust controls.
 
 The output keeps the project dimensions and frame rate. The default video
-codec is H.264 at 10,000 Kbps, with AAC audio at 48,000 Hz and 192 Kbps.
+codec for MP4 and MKV is H.265 at 10,000 Kbps, with Opus audio at 48,000 Hz
+and 192 Kbps.
 Rendering requires the same GPU and media support as editor export.
 
 Options:
@@ -85,7 +87,7 @@ Options:
   or fraction such as `30000/1001`.
 * `--video-bitrate KBPS`: set the video bitrate using bitrate-based encoding.
 * `--audio-encoder shrimply-aac|aac|opus`: select the audio encoder
-  (defaults to `shrimply-aac`). macOS also accepts `audiotoolbox-aac`.
+  (defaults to `opus`). macOS also accepts `audiotoolbox-aac`.
 * `--audio-bitrate KBPS` and `--audio-sample-rate HZ`: set audio encoding
   parameters. GIF ignores audio parameters.
 * `--overwrite`: allow replacing an existing output file. Otherwise the

@@ -16,6 +16,7 @@ use ebi_core::{
 pub use resolver::{range_bounds, resolve_pending};
 use std::collections::BTreeSet;
 use std::{collections::BTreeMap, sync::Arc};
+pub(crate) use transition::text_edit_fragments;
 pub use transition::transition_tokens;
 use unicode_segmentation::UnicodeSegmentation;
 const MAX_CODE_TOKENS: usize = 65_536;

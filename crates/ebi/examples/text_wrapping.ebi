@@ -3,13 +3,13 @@ mut panel_width = 620pt
 mut whitespace: "normal" | "pre-wrap" | "nowrap" = "normal"
 mut overflow_wrap: "normal" | "anywhere" = "normal"
 mut mode_label = "whitespace-normal · wrap-normal"
-let title = <Label font_size={26pt} position={[0%, -43%]}>A box changes width. Text reflows.</Label>
-let mode = <Label font_size={15pt} fill="blue2" position={[0%, -34%]}>{mode_label}</Label>
-let prose = <Label font_size={20pt}>
+let title = <Text font_size={26pt} position={[0%, -43%]}>A box changes width. Text reflows.</Text>
+let mode = <Text font_size={15pt} fill="blue2" position={[0%, -34%]}>{mode_label}</Text>
+let prose = <Text font_size={20pt}>
     A   small paragraph keeps its words together while this box gets narrower.
     HTML whitespace rules collapse extra spaces and newlines.
     SupercalifragilisticexpialidociousShowsWhatHappensToAnUnbrokenWord.
-</Label>
+</Text>
 let panel = <Box width={panel_width} p-20 rounded-lg bg-card_bg_dark white_space={whitespace} overflow_wrap={overflow_wrap} overflow-x-hidden x_align={Align.Center} position={[0%, 20%]}>
     {prose}
 </Box>

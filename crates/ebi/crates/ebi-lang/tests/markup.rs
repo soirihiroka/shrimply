@@ -8,8 +8,8 @@ fn prepare(source: &str) -> Result<ebi_lang::Prepared, ebi_core::Diagnostic> {
 #[test]
 fn native_markup_lowers_into_the_same_typed_shapes_and_formats_text() {
     let prepared=prepare(r#"let count=7
-let label=<Label fill="blue3">hello {{literal}} {count:04d} &amp; more</Label>
-let card=<Box w-96 h-40 pill border-2 border-light1 fill={LinearGradient(from=Color("blue3"),to=Color("purple3"))} x_align={Align.Center} y_align={Align.Center}><Label>native</Label></Box>
+let label=<Text fill="blue3">hello {{literal}} {count:04d} &amp; more</Text>
+let card=<Box w-96 h-40 pill border-2 border-light1 fill={LinearGradient(from=Color("blue3"),to=Color("purple3"))} x_align={Align.Center} y_align={Align.Center}><Text>native</Text></Box>
 Animation(children=[label])
 Animation(children=[card])
 wait(1s)"#).unwrap();
@@ -38,12 +38,12 @@ wait(1s)"#).unwrap();
 #[test]
 fn markup_diagnostics_explain_syntax_types_and_design_mistakes() {
     for (source, expected) in [
-        ("let x=<Box><Label>bad</Box>>", "does not match"),
+        ("let x=<Box><Text>bad</Box>>", "does not match"),
         ("let x=<Box width=12pt/>", "quoted string or"),
         ("let x=<Box width={\"bad\"}/>", "Length"),
         ("let x=<Box fill=\"not-a-color\"/>", "unknown color"),
         ("let x=<Box nonesuch/>", "unknown native utility"),
-        ("let x=<Label card>x</Label>", "does not support"),
+        ("let x=<Text card>x</Text>", "does not support"),
         ("let x=<Box from-blue3/>", "direction"),
         ("let x=<Box bg-gradient-to-r/>", "starting color"),
         ("let x=<Box via-blue3/>", "direction"),
@@ -59,7 +59,7 @@ fn markup_signal_arguments_retain_existing_property_animation() {
     let prepared = prepare(
         r#"mut size=30pt
 mut tint=Color("blue3")
-let shape=<Box width={size} height={20pt} fill={tint} pill x_align={Align.Center} y_align={Align.Center}><Label text-sm>signal</Label></Box>
+let shape=<Box width={size} height={20pt} fill={tint} pill x_align={Align.Center} y_align={Align.Center}><Text text-sm>signal</Text></Box>
 Animation(children=[shape])
 <Animation absolute flow="sequence">{animate(size,to=90pt,duration=1s,ease="linear")}</Animation>
 animate(tint,to=Color("orange3"),duration=1s,ease="linear")
@@ -117,7 +117,7 @@ fn markup_interpolation_spans_keep_distinct_cached_values_and_signal_snapshots()
 sig description="count={count}"
 count=5
 let snapshot=description
-let label=<Label>{snapshot} + {6:02d} = {11} / done</Label>
+let label=<Text>{snapshot} + {6:02d} = {11} / done</Text>
 Animation(children=[label])
 wait(1s)"#,
     )
@@ -128,7 +128,7 @@ wait(1s)"#,
     };
     assert_eq!(text.as_ref(), "count=5 + 06 = 11 / done");
     let prepared =
-        prepare("let card=<Box width={64pt} height={64pt} fill=\"light1\" x_align={Align.Center} y_align={Align.Center}>first<Label>middle</Label>last</Box>\nAnimation(children=[card])\nwait(1s)")
+        prepare("let card=<Box width={64pt} height={64pt} fill=\"light1\" x_align={Align.Center} y_align={Align.Center}>first<Text>middle</Text>last</Box>\nAnimation(children=[card])\nwait(1s)")
             .unwrap();
     let children = prepared
         .animation
@@ -195,17 +195,21 @@ fn relative_pill_radius_does_not_claim_percentages_are_point_lengths() {
     assert!(error.contains("radius depends on its parent"), "{error}");
 }
 #[test]
-fn label_alias_uses_the_native_registry_and_is_protected() {
+fn text_uses_the_native_registry_without_the_label_alias() {
     let prepared =
-        prepare("let label=Label(\"registered\")\nAnimation(children=[label])\nwait(1s)").unwrap();
+        prepare("let label=Text(\"registered\")\nAnimation(children=[label])\nwait(1s)").unwrap();
     assert!(
         matches!(prepared.animation.find("label").unwrap().geometry.as_ref(),Geometry::Text{text,..}if text.as_ref()=="registered")
     );
-    let error = prepare("let Label=1").unwrap_err().to_string();
+    let error = prepare("let Text=1").unwrap_err().to_string();
     assert!(
         error.contains("protected") || error.contains("reserved"),
         "{error}"
     );
+    prepare("let Label=1\nwait(1s)").unwrap();
+    for source in ["Label(\"removed\")", "<Label>removed</Label>"] {
+        assert!(prepare(&format!("{source}\nwait(1s)")).is_err());
+    }
 }
 
 #[test]

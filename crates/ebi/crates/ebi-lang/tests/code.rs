@@ -99,7 +99,7 @@ fn ebi_uses_native_ast_highlights_and_shares_actual_tree_across_views() {
 let count: Number = 2
 let title = """value={count:04d}"""
 let raw = r"{unchanged}"
-let label=<Label fill="blue3">value {count}</Label>
+let label=<Text fill="blue3">value {count}</Text>
 if true {
     repeat 2 {
         wait(0.5s)
@@ -160,7 +160,7 @@ wait(1s)"####,
         .map(|scope| scope.id.as_ref())
         .collect();
     assert_eq!(ids.len(), document.scopes.len());
-    let closing = document.text.find("</Label>").unwrap() + 2;
+    let closing = document.text.find("</Text>").unwrap() + 2;
     assert!(
         document
             .highlights

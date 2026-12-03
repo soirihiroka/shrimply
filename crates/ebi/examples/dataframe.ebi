@@ -25,10 +25,10 @@ let distribution = <Box w-720 h-400 x_align={Align.Center} y_align={Align.Center
     <Axis absolute scale={ys} ticks={[0, 1, 2]} vertical position={[-280pt, 0pt]}
         font_size={12pt} format=".0f" fill="light4"/>
 </Box>
-let title = <Label position={[0%, -38%]} font_size={30pt}>Measured speedups</Label>
-let subtitle = <Label position={[0%, -29%]} font_size={16pt} fill="light4">
+let title = <Text position={[0%, -38%]} font_size={30pt}>Measured speedups</Text>
+let subtitle = <Text position={[0%, -29%]} font_size={16pt} fill="light4">
     {len(values)} improved measurements · {len(summary)} algorithm groups
-</Label>
+</Text>
 Animation(children=[distribution]);
 [title, subtitle].fade_in(duration=400ms)
 wait(2s);

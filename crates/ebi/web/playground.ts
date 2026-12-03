@@ -1,4 +1,5 @@
 import { connectEditor, type EditorModel } from "./editor";
+import { pauseIcon, playIcon, playgroundMarkup } from "./playground-markup";
 
 type Preview = {
   set_source(path: string, bytes: Uint8Array): void;
@@ -14,34 +15,11 @@ type EbiWeb = {
   Player: { create(canvas: HTMLCanvasElement, loadDefaultFonts?: boolean, frameRate?: number): Promise<Preview> };
 };
 
-const playIcon = "M2 2.5v11c0 1.5 1.27 1.49 1.27 1.49h.13c.25 0 .49-.05.7-.17l9.8-5.6c.43-.24.65-.73.65-1.22s-.22-.98-.65-1.22l-9.8-5.6A1.4 1.4 0 0 0 3.4 1h-.13S2 1 2 2.5Z";
-const pauseIcon = "M3 1h3a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1ZM10 1h3a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1Z";
-const template = document.createElement("template");
-template.innerHTML = `
-  <canvas data-preview width="640" height="360" role="img" aria-label="Ebi animation preview"></canvas>
-  <div class="ebi-playbar" hidden>
-    <button type="button" aria-label="Play" title="Play">
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="${playIcon}"/></svg>
-    </button>
-    <input class="ebi-timeline" type="range" min="0" step="any" value="0" aria-label="Animation position" hidden>
-  </div>
-  <div class="ebi-controls">
-    <span>Source</span>
-    <button type="button" data-run disabled>Run</button>
-  </div>
-  <output role="status">Loading Ebi…</output>
-  <div class="ebi-editor">
-    <canvas tabindex="0" role="textbox" aria-label="Source" aria-multiline="true"></canvas>
-    <div class="ebi-completions" aria-label="Completions" hidden></div>
-  </div>
-`;
-
 const modulePath = "main.ebi";
 const defaultFrameRate = 60;
 const encoder = new TextEncoder();
-const base = new URL((document.currentScript as HTMLScriptElement).src);
 
-async function loadRuntime(): Promise<[EbiWeb, Response]> {
+async function loadRuntime(base: URL): Promise<[EbiWeb, Response]> {
   if (base.protocol !== "file:") {
     return Promise.all([
       import(new URL("./pkg/ebi_web.js", base).href) as Promise<EbiWeb>,
@@ -63,9 +41,9 @@ async function loadRuntime(): Promise<[EbiWeb, Response]> {
 }
 
 let loading: Promise<EbiWeb> | undefined;
-function runtime() {
+function runtime(base: URL) {
   loading ??= (async () => {
-    const [ebi, wasm] = await loadRuntime();
+    const [ebi, wasm] = await loadRuntime(base);
     if (!wasm.ok || !wasm.body) throw new Error("Could not load the Ebi WebAssembly runtime");
     await ebi.default({
       module_or_path: new Response(wasm.body.pipeThrough(new DecompressionStream("gzip")), {
@@ -121,65 +99,39 @@ async function displayFrameRate(signal: AbortSignal) {
   });
 }
 
-async function mount({ root, original, draft, signal, save, ready }: {
+async function mount({ root, source, base, signal }: {
   root: HTMLElement;
-  original: string;
-  draft: string;
+  source: string;
+  base: URL;
   signal: AbortSignal;
-  save(source: string): void;
-  ready?(editor: HTMLCanvasElement): void;
 }) {
-  root.append(template.content.cloneNode(true));
   const editor = root.querySelector<HTMLCanvasElement>(".ebi-editor canvas")!;
   const menu = root.querySelector<HTMLElement>(".ebi-completions")!;
   const canvas = root.querySelector<HTMLCanvasElement>("[data-preview]")!;
-  const playbar = root.querySelector<HTMLElement>(".ebi-playbar")!;
-  const playback = playbar.querySelector<HTMLButtonElement>("button")!;
+  const playback = root.querySelector<HTMLButtonElement>("[data-playback]")!;
   const icon = playback.querySelector("path")!;
   const timeline = root.querySelector<HTMLInputElement>(".ebi-timeline")!;
   const status = root.querySelector<HTMLOutputElement>("output")!;
-  const run = root.querySelector<HTMLButtonElement>("[data-run]")!;
-  editor.style.height = (24 + 22 * Math.min(13, Math.max(5, original.split("\n").length))) + "px";
-
-  let ebi: EbiWeb;
-  try {
-    ebi = await runtime();
-  } catch (error) {
-    status.textContent = describe(error);
-    return;
-  }
+  const spinner = root.querySelector<SVGSVGElement>(".ebi-spinner")!;
+  const gpu = "gpu" in navigator && navigator.gpu;
+  const refreshRate = gpu ? displayFrameRate(signal) : defaultFrameRate;
+  const ebi = await runtime(base);
   if (signal.aborted) return;
 
-  const model = new ebi.CodeEditor(draft);
-  connectEditor(editor, menu, model, signal);
-  ready?.(editor);
+  const model = new ebi.CodeEditor(source);
   let player: Preview | undefined;
   let frameRate = defaultFrameRate;
   let duration = 0;
   let indefinite = false;
-  let running = false;
+  let paused = false;
   let position = 0;
   let startTime: number | undefined;
   let seekTime: number | undefined;
   let frame = 0;
-  let playing: Promise<void> | undefined;
   let drawing: Promise<void> | undefined;
-
-  function setRunning(value: boolean) {
-    running = value;
-    const action = running ? "Pause" : "Play";
-    playback.setAttribute("aria-label", action);
-    playback.title = action;
-    icon.setAttribute("d", running ? pauseIcon : playIcon);
-  }
-
-  function stop() {
-    setRunning(false);
-    seekTime = undefined;
-    cancelAnimationFrame(frame);
-    frame = 0;
-    playbar.hidden = true;
-  }
+  let reloading: Promise<void> | undefined;
+  let reloadTimer = 0;
+  let pendingSource: string | undefined = source;
 
   function setPosition(time: number) {
     timeline.valueAsNumber = time / 1000;
@@ -187,7 +139,8 @@ async function mount({ root, original, draft, signal, save, ready }: {
   }
 
   function schedule() {
-    if (!frame && !drawing && (running || seekTime !== undefined)) {
+    if (!signal.aborted && !frame && !drawing && !reloading &&
+        (seekTime !== undefined || !paused && !playback.hidden)) {
       frame = requestAnimationFrame(draw);
     }
   }
@@ -195,7 +148,7 @@ async function mount({ root, original, draft, signal, save, ready }: {
   async function draw(now: number) {
     frame = 0;
     const target = seekTime;
-    if (!running && target === undefined) return;
+    if (target === undefined && (paused || playback.hidden)) return;
     seekTime = undefined;
     if (target !== undefined) startTime = now - target;
     // Sample frame centers to avoid repeating frames near a boundary due to clock jitter.
@@ -207,9 +160,13 @@ async function mount({ root, original, draft, signal, save, ready }: {
       drawing = player!.draw_async(time);
       await drawing;
       position = time;
-      if (seekTime === undefined && !playbar.hidden && !timeline.hidden) setPosition(time);
+      spinner.toggleAttribute("hidden", true);
+      if (seekTime === undefined && !timeline.hidden) setPosition(time);
     } catch (error) {
-      stop();
+      seekTime = undefined;
+      playback.hidden = true;
+      timeline.hidden = true;
+      spinner.toggleAttribute("hidden", true);
       status.textContent = describe(error);
     } finally {
       drawing = undefined;
@@ -217,118 +174,144 @@ async function mount({ root, original, draft, signal, save, ready }: {
     }
   }
 
-  async function runSource() {
-    stop();
-    run.disabled = true;
-    status.textContent = "Preparing preview…";
-    const input = model.source;
+  async function loadSource(input: string) {
+    cancelAnimationFrame(frame);
+    frame = 0;
     try {
       if (drawing) await drawing.catch(() => {});
       if (signal.aborted) return;
+      spinner.removeAttribute("hidden");
+      status.textContent = "";
       if (!player) {
-        frameRate = await displayFrameRate(signal);
+        frameRate = await refreshRate;
         if (signal.aborted) return;
         player = await ebi.Player.create(canvas, undefined, frameRate);
       }
-      const preview = player;
       if (signal.aborted) return;
-      preview.set_source(modulePath, encoder.encode(input));
-      duration = 1000 * await preview.load_with_fonts(modulePath);
-      indefinite = preview.indefinite;
+      player.set_source(modulePath, encoder.encode(input));
+      duration = 1000 * await player.load_with_fonts(modulePath);
+      indefinite = player.indefinite;
       if (signal.aborted) return;
-      setRunning(indefinite || duration > 0);
-      playbar.hidden = !running;
-      timeline.hidden = indefinite || duration <= 0;
-      seekTime = 0;
+      playback.hidden = !indefinite && duration <= 0;
+      timeline.hidden = indefinite || playback.hidden;
+      const current = seekTime ?? position;
+      seekTime = indefinite ? current : Math.min(current, duration);
       if (!timeline.hidden) {
         timeline.max = String(duration / 1000);
-        setPosition(0);
+        setPosition(seekTime);
       }
-      status.textContent = "";
-      schedule();
     } catch (error) {
-      if (!signal.aborted) status.textContent = describe(error);
+      if (!signal.aborted) {
+        spinner.toggleAttribute("hidden", true);
+        if (input === model.source) status.textContent = describe(error);
+      }
     } finally {
-      run.disabled = false;
+      startTime = undefined;
     }
   }
 
-  signal.addEventListener("abort", () => {
-    save(model.source);
-    model.free();
-    stop();
-    void Promise.allSettled([playing, drawing]).then(() => player?.free());
-  }, { once: true });
+  function reloadPending() {
+    if (reloading || pendingSource === undefined || signal.aborted) return;
+    const input = pendingSource;
+    pendingSource = undefined;
+    reloading = loadSource(input).finally(() => {
+      reloading = undefined;
+      reloadPending();
+      schedule();
+    });
+  }
 
-  if (!("gpu" in navigator && navigator.gpu)) {
+  function sourceChanged(input: string) {
+    if (!gpu) return;
+    pendingSource = undefined;
+    clearTimeout(reloadTimer);
+    reloadTimer = window.setTimeout(() => {
+      pendingSource = input;
+      reloadPending();
+    }, 200);
+  }
+
+  signal.addEventListener("abort", () => {
+    clearTimeout(reloadTimer);
+    cancelAnimationFrame(frame);
+    model.free();
+    void Promise.allSettled([reloading, drawing]).then(() => player?.free());
+  }, { once: true });
+  connectEditor(editor, menu, model, signal, sourceChanged);
+  editor.inert = false;
+  if (document.activeElement === root) editor.focus({ preventScroll: true });
+
+  if (!gpu) {
+    spinner.toggleAttribute("hidden", true);
     status.textContent = "WebGPU is required to run the preview.";
     return;
   }
   playback.addEventListener("click", () => {
-    setRunning(!running);
-    if (running) {
+    paused = !paused;
+    const action = paused ? "Play" : "Pause";
+    playback.setAttribute("aria-label", action);
+    playback.title = action;
+    icon.setAttribute("d", paused ? playIcon : pauseIcon);
+    if (!paused) {
       startTime = undefined;
       schedule();
     }
-  });
+  }, { signal });
   timeline.addEventListener("input", () => {
     seekTime = timeline.valueAsNumber * 1000;
     setPosition(seekTime);
     schedule();
-  });
-  run.addEventListener("click", () => { playing = runSource(); });
-  playing = runSource();
+  }, { signal });
+  reloadPending();
 }
 
-for (const code of document.querySelectorAll<HTMLElement>("pre > code[data-ebi-demo]")) {
-  const pre = code.parentElement!;
-  const original = code.textContent;
-  let draft = original;
-  const details = document.createElement("details");
-  details.name = "ebi-examples";
-  details.className = "ebi-example";
-  const summary = document.createElement("summary");
-  summary.textContent = "Edit and run";
-  const widget = document.createElement("div");
-  widget.className = "ebi-widget";
-  details.append(summary, widget);
-  pre.after(details);
+export function mountPlaygrounds(page: HTMLElement, base: URL, signal: AbortSignal) {
+  for (const example of page.querySelectorAll(".ebi-example")) {
+    const code = example.previousElementSibling!.querySelector("code")!;
+    const source = code.textContent;
+    const button = example.querySelector<HTMLButtonElement>(".ebi-start")!;
+    const widget = example.querySelector<HTMLElement>(".ebi-widget")!;
 
-  let session: AbortController | undefined;
-  details.addEventListener("toggle", () => {
-    summary.textContent = details.open ? "Close editor" : "Edit and run";
-    if (details.open && !session) {
-      session = new AbortController();
-      void mount({
-        root: widget,
-        original,
-        draft,
-        signal: session.signal,
-        save(value) { draft = value; },
-        ready(editor) {
-          pre.hidden = true;
-          if (document.activeElement === summary) editor.focus({ preventScroll: true });
-        },
+    function start() {
+      const focus = document.activeElement === button;
+      button.hidden = true;
+      widget.hidden = false;
+      if (code.hasAttribute("data-failed")) {
+        code.removeAttribute("data-failed");
+        widget.innerHTML = playgroundMarkup(source);
+      }
+      if (focus) {
+        widget.tabIndex = -1;
+        widget.focus({ preventScroll: true });
+      }
+      const controller = new AbortController();
+      void mount({ root: widget, source, base, signal: AbortSignal.any([signal, controller.signal]) }).catch((error) => {
+        if (signal.aborted) return;
+        controller.abort();
+        code.setAttribute("data-failed", "");
+        const status = widget.querySelector("output")!;
+        status.textContent = describe(error);
+        widget.replaceChildren(status);
+        button.textContent = "Retry";
+        button.hidden = false;
+        if (document.activeElement === widget) button.focus({ preventScroll: true });
       });
-    } else if (!details.open && session) {
-      pre.hidden = false;
-      session.abort();
-      session = undefined;
-      widget.replaceChildren();
     }
-  });
-  if (code.dataset.ebiDemo === "open") details.open = true;
+    button.addEventListener("click", start, { signal });
+    if (!widget.hidden) start();
+  }
 }
 
-async function standalonePlayer(standalone: HTMLElement) {
+async function standalonePlayer(standalone: HTMLElement, base: URL) {
   try {
     const example = await fetch("./hello.ebi");
     if (!example.ok) throw new Error("Could not load the Ebi example");
     const source = await example.text();
-    await mount({ root: standalone, original: source, draft: source, signal: new AbortController().signal, save() {} });
+    standalone.innerHTML = playgroundMarkup(source);
+    await mount({ root: standalone, source, base, signal: new AbortController().signal });
   } catch (error) {
     standalone.textContent = describe(error);
   }
 }
 const standalone = document.querySelector<HTMLElement>("#standalone");
-if (standalone) void standalonePlayer(standalone);
+if (standalone) void standalonePlayer(standalone, new URL((document.currentScript as HTMLScriptElement).src));

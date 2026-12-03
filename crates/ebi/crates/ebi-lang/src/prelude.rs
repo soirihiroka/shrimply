@@ -350,26 +350,15 @@ fn build_builtins() -> Vec<Builtin> {
     let mut params = vec![p("text", String, true), p("font", Font, false)];
     params.extend(common());
     params.push(p("font_size", length.clone(), false));
-    for (name, documentation) in [
-        (
-            "Text",
-            "Render styled text with font, wrapping, and layout options.",
-        ),
-        (
-            "Label",
-            "Render text as a label with a font and element layout options.",
-        ),
-    ] {
-        add(
-            name,
-            documentation,
-            params.clone(),
-            Element,
-            false,
-            Execution::Native(native::element),
-            native_types::fixed,
-        );
-    }
+    add(
+        "Text",
+        "Render styled text with font, wrapping, and layout options.",
+        params,
+        Element,
+        false,
+        Execution::Native(native::element),
+        native_types::fixed,
+    );
     add(
         "bg",
         "Set the scene background color.",

@@ -429,6 +429,20 @@ pub struct Options {
     pub spans: Vec<Override>,
 }
 impl Options {
+    pub fn new(font: Font, font_size: Fraction) -> Self {
+        Self {
+            font,
+            font_size,
+            line_height: font_size * Fraction::new(3u64, 2u64),
+            auto_line_height: true,
+            tab_size: 4,
+            line_numbers: false,
+            scope_indicators: false,
+            theme: Arc::new(Theme::default()),
+            spans: Vec::new(),
+        }
+    }
+
     /// Both stable visual keys and native layout caches use this recipe. The
     /// caller supplies its asset-font identity without copying font bytes.
     pub fn visual_recipe<'a>(&'a self, font: impl Serialize + 'a) -> impl Serialize + 'a {
@@ -498,7 +512,7 @@ impl PatchAnimation {
             "fade" => Ok(Self::Fade),
             "typewriter" => Ok(Self::Typewriter),
             _ => Err(format!(
-                "unknown code patch animation '{name}'; use morph, fade, or typewriter"
+                "unknown text edit animation '{name}'; use morph, fade, or typewriter"
             )),
         }
     }
@@ -526,6 +540,15 @@ pub struct Presentation {
     pub appearance: Fraction,
     pub raw_progress: Fraction,
     pub animation: PatchAnimation,
+}
+impl Presentation {
+    pub fn current(&self) -> &Snapshot {
+        if self.raw_progress >= 1.into() {
+            &self.to
+        } else {
+            &self.from
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct State {

@@ -11,6 +11,25 @@ pub struct Bounds {
     pub max: Vec2,
 }
 
+impl Bounds {
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            min: Vec2 {
+                values: std::array::from_fn(|axis| {
+                    self.min.values[axis].min(other.min.values[axis])
+                }),
+                unit: crate::Unit::Length,
+            },
+            max: Vec2 {
+                values: std::array::from_fn(|axis| {
+                    self.max.values[axis].max(other.max.values[axis])
+                }),
+                unit: crate::Unit::Length,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Evidence {
     Proved,
@@ -228,10 +247,11 @@ pub fn evaluate_with(
                     || v.contains_key(&Property::StretchX)
                     || v.get(&Property::Position).is_some_and(|tracks| {
                         tracks.iter().any(|track| {
-                            matches!(
-                                track.easing,
-                                crate::Easing::Overshoot | crate::Easing::SpringBouncy
-                            )
+                            track.curve.is_some()
+                                || matches!(
+                                    track.easing,
+                                    crate::Easing::Overshoot | crate::Easing::SpringBouncy
+                                )
                         })
                     })
             })
@@ -297,22 +317,6 @@ pub fn evaluate_with(
     }
     for pair in samples.windows(2) {
         let ((a, b), (c, d)) = (pair[0], pair[1]);
-        let union = |a: Bounds, b: Bounds| Bounds {
-            min: Vec2 {
-                values: [
-                    a.min.values[0].min(b.min.values[0]),
-                    a.min.values[1].min(b.min.values[1]),
-                ],
-                unit: crate::Unit::Length,
-            },
-            max: Vec2 {
-                values: [
-                    a.max.values[0].max(b.max.values[0]),
-                    a.max.values[1].max(b.max.values[1]),
-                ],
-                unit: crate::Unit::Length,
-            },
-        };
         let intersection = |a: Bounds, b: Bounds| Bounds {
             min: Vec2 {
                 values: [
@@ -330,8 +334,8 @@ pub fn evaluate_with(
             },
         };
         let proved = match predicate.relation {
-            Relation::InsideCanvas => Some(inside(union(a, c), intersection(b, d))),
-            Relation::Contains => Some(inside(union(b, d), intersection(a, c))),
+            Relation::InsideCanvas => Some(inside(a.union(c), intersection(b, d))),
+            Relation::Contains => Some(inside(b.union(d), intersection(a, c))),
             Relation::Overlaps => test(
                 Relation::Overlaps,
                 intersection(a, c),
@@ -341,8 +345,8 @@ pub fn evaluate_with(
             Relation::Touches => Some(a == c && b == d),
             relation => test(
                 relation,
-                union(a, c),
-                union(b, d),
+                a.union(c),
+                b.union(d),
                 to_f64(predicate.gap).unwrap_or(f64::NAN),
             ),
         };

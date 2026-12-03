@@ -186,22 +186,6 @@ fn repeat_builtin() -> &'static Builtin {
 pub(crate) fn methods() -> impl Iterator<Item = &'static Builtin> {
     std::iter::once(repeat_builtin())
 }
-pub(crate) fn cell(
-    cell: u64,
-    to: Value,
-    duration: Fraction,
-    easing: Easing,
-    curve: Option<Arc<ebi_core::curve::Curve>>,
-) -> Value {
-    Value::Animation(Arc::new(plan::Animation::new(Node::Cell {
-        cell,
-        curve,
-        to,
-        duration,
-        easing,
-    })))
-}
-
 fn children(
     args: &imbl::OrdMap<String, Value>,
 ) -> Result<imbl::Vector<Arc<plan::Animation>>, String> {
@@ -232,23 +216,9 @@ pub(crate) fn wrapper(
 ) -> Result<Value, String> {
     let operation =
         crate::animations::wrapper_operation(name).ok_or("unknown animation wrapper")?;
-    let definition = crate::animations::definition(operation).expect("canonical wrapper");
-    let easing = args
-        .get("ease")
-        .map(Value::string)
-        .transpose()?
-        .map(Easing::parse)
-        .transpose()?
-        .unwrap_or(definition.builtin.timing.easing);
     let mut arguments = args.clone();
     arguments.remove("children");
-    sized_effect(
-        operation,
-        arguments,
-        definition.builtin.timing.default,
-        easing,
-        children(args)?,
-    )
+    crate::animations::effect(operation, arguments, children(args)?)
 }
 
 fn construct(

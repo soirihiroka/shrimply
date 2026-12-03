@@ -31,7 +31,7 @@ impl Request {
                 .map(Self::Video),
             "audio" => {
                 let Some(extension) = values.get("audio_format") else {
-                    return Ok(Self::Audio(audio::Format::DEFAULT));
+                    return Ok(Self::Audio(audio::Format::default()));
                 };
                 audio::Format::ALL
                     .into_iter()
@@ -40,6 +40,11 @@ impl Request {
                     .ok_or_else(|| "Unknown audio format".into())
             }
             "captions" => {
+                if captions::exportable_tracks(project).next().is_none() {
+                    return Err(
+                        "There are no nonempty captions on enabled tracks to export.".into(),
+                    );
+                }
                 let format = CaptionFormat::ALL
                     .into_iter()
                     .find(|format| values["subtitle_format"] == format.extension())

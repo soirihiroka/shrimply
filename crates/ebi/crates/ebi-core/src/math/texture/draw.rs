@@ -29,7 +29,7 @@ fn backend() -> Result<&'static Backend, String> {
 fn content(args: &Arguments) -> Result<&Arc<Element>, String> {
     match required(args, "content")? {
         Value::Element(element) => Ok(element),
-        _ => Err("Texture.draw content must be a 2D Element such as Box, Label or Image".into()),
+        _ => Err("Texture.draw content must be a 2D Element such as Box, Text or Image".into()),
     }
 }
 struct Summary {

@@ -40,7 +40,7 @@ let selected = query<Reading>(
     "SELECT label, amount FROM readings WHERE amount >= {minimum} ORDER BY amount",
     tables={readings=rows},
 )
-let found = <Label font_size={32pt}>{len(selected)} readings kept</Label>
+let found = <Text font_size={32pt}>{len(selected)} readings kept</Text>
 <Animation>{found}</Animation>
 found.scale_to(1.12, duration=800ms, ease="smootherstep")
 found.scale_to(1, duration=800ms, ease="smootherstep")

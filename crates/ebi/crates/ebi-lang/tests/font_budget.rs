@@ -27,7 +27,7 @@ fn separate_labels_share_one_font_charge_and_restore_that_budget_with_the_prefix
     let prefix = format!(
         "let typeface=Font(\"font.ttf\")\n{}",
         (0..LABELS)
-            .map(|index| format!("let label_{index}=Label(\"x\",font=typeface)\n"))
+            .map(|index| format!("let label_{index}=Text(\"x\",font=typeface)\n"))
             .collect::<String>()
     );
     files.insert("main.ebi", format!("{prefix}wait(1s)\n"));
@@ -38,7 +38,7 @@ fn separate_labels_share_one_font_charge_and_restore_that_budget_with_the_prefix
     assert!(first.bindings.contains_key("label_31"));
     files.insert(
         "main.ebi",
-        format!("{prefix}let extra=Label(\"x\",font=typeface)\nwait(2s)\n"),
+        format!("{prefix}let extra=Text(\"x\",font=typeface)\nwait(2s)\n"),
     );
     let reloaded = engine
         .prepare("main.ebi", &files, &Default::default())
@@ -50,7 +50,7 @@ fn separate_labels_share_one_font_charge_and_restore_that_budget_with_the_prefix
 #[test]
 fn persistent_list_appends_charge_shared_fonts_once_and_only_copy_the_changed_path() {
     let (mut files, font_bytes) = files();
-    files.insert("main.ebi", format!("let typeface=Font(\"font.ttf\")\nmut labels:List<Element>=[]\nrepeat {LABELS} {{\nlabels=append(labels,Label(\"x\",font=typeface))\n}}\nwait(1s)\n"));
+    files.insert("main.ebi", format!("let typeface=Font(\"font.ttf\")\nmut labels:List<Element>=[]\nrepeat {LABELS} {{\nlabels=append(labels,Text(\"x\",font=typeface))\n}}\nwait(1s)\n"));
     let mut engine = engine(font_bytes);
     // Retained path copies have their own cost; this still cannot hide 32 copies of the TTF.
     engine.limits.data.max_bytes = font_bytes + 2 * 1024 * 1024;

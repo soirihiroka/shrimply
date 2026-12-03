@@ -7,7 +7,7 @@ sig bar_width = 252pt * level
 let track = <Box w-252 h-10 rounded-full bg-dark3 x_align={Align.Center} position={[0pt, 22pt]}>
     <Box width={bar_width} h-10 rounded-full bg-blue3/>
 </Box>
-let caption = <Label font_size={36pt} position={[0pt, -24pt]}>{level:.0%}</Label>
+let caption = <Text font_size={36pt} position={[0pt, -24pt]}>{level:.0%}</Text>
 <Animation>{track}{caption}</Animation>
 animate(level, to=0.9, duration=1.4s, ease="smootherstep")
 animate(level, to=0.25, duration=1.4s, ease="smootherstep")

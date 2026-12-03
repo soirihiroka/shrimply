@@ -635,6 +635,18 @@ impl Drawing<'_> {
         let opacity = to_f64(element.opacity)? as f32;
         match element.geometry.as_ref() {
             Geometry::Text {
+                edit: Some(edit),
+                pending: false,
+                ..
+            } => {
+                self.layer(&local, opacity, |drawing| {
+                    for fragment in &edit.fragments {
+                        drawing.element(&local, fragment, reveal)?;
+                    }
+                    Ok(())
+                })?;
+            }
+            Geometry::Text {
                 bounds,
                 pending: false,
                 ..

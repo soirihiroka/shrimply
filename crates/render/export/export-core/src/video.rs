@@ -81,11 +81,11 @@ pub enum ExportRateControl {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportAudioEncoder {
-    #[default]
     ShrimplyAac,
     Aac,
     #[cfg(target_os = "macos")]
     AudioToolboxAac,
+    #[default]
     Opus,
 }
 

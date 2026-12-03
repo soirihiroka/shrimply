@@ -19,7 +19,7 @@ fn scene(renderer: &mut Renderer, source: &str) -> Scene {
 }
 
 const MOVING_FOREGROUND: &str = r#"
-let background=<Box w-140 h-100 bg-blue3><Label>Background</Label></Box>
+let background=<Box w-140 h-100 bg-blue3><Text>Background</Text></Box>
 Animation(children=[background])
 let marker=<Box w-20 h-20 bg-orange3/>
 marker.move_to([120pt, 80pt],duration=4s,ease="linear")

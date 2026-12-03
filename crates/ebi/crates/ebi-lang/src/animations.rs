@@ -36,23 +36,13 @@ pub(crate) fn definitions() -> &'static [Definition] {
             Type::List(Box::new(Type::Element), ListLength::Unknown),
         ])
         .expect("element target union");
-        let position = Type::union([
-            Type::List(
-                Box::new(Type::Numeric(Unit::Length)),
-                ebi_core::ListLength::Exact(2),
-            ),
-            Type::List(
-                Box::new(Type::Numeric(Unit::Percent)),
-                ebi_core::ListLength::Exact(2),
-            ),
-        ])
-        .expect("position unit union");
+        let position = Type::coordinates();
         let p = |name, ty, required| Parameter { name, ty, required };
         [
             (
                 Kind::MoveTo,
                 "Element.move_to",
-                "Animate this element to an absolute position.",
+                "Animate this element to an absolute position or along a two-dimensional Curve.",
             ),
             (
                 Kind::Shift,
@@ -129,7 +119,11 @@ pub(crate) fn definitions() -> &'static [Definition] {
         .map(|(kind, name, documentation)| {
             let mut parameters = vec![p("element", target.clone(), true)];
             let to = match kind {
-                Kind::MoveTo | Kind::Shift => Some(position.clone()),
+                Kind::MoveTo => Some(
+                    Type::union([position.clone(), Type::Curve(Box::new(position.clone()))])
+                        .expect("position or position curve"),
+                ),
+                Kind::Shift => Some(position.clone()),
                 Kind::RotateTo => Some(Type::Numeric(Unit::Angle)),
                 Kind::ScaleTo | Kind::StretchXTo => Some(Type::Numeric(Unit::Number)),
                 Kind::FillTo => Some(Type::Color),
@@ -222,20 +216,40 @@ fn execute(
     args: &imbl::OrdMap<String, Value>,
     _context: Context<'_>,
 ) -> Result<Value, String> {
+    effect(name, args.clone(), Default::default())
+}
+
+pub(crate) fn effect(
+    name: &str,
+    args: imbl::OrdMap<String, Value>,
+    children: imbl::Vector<std::sync::Arc<ebi_core::plan::Animation>>,
+) -> Result<Value, String> {
     let definition = definition(name).expect("registered animation");
+    let curve = match args.get("to") {
+        Some(Value::Curve(curve)) => Some(curve),
+        _ => None,
+    };
+    let natural = curve.and_then(|curve| curve.duration());
+    if natural.is_some() && args.contains_key("ease") {
+        return Err("keyframed move_to curves use their own easing handles; remove ease=".into());
+    }
     let easing = args
         .get("ease")
         .map(Value::string)
         .transpose()?
         .map(Easing::parse)
         .transpose()?
-        .unwrap_or(definition.builtin.timing.easing);
+        .unwrap_or(if curve.is_some() {
+            Easing::Linear
+        } else {
+            definition.builtin.timing.easing
+        });
     crate::animation_plan::sized_effect(
         name,
-        args.clone(),
-        definition.builtin.timing.default,
+        args,
+        natural.unwrap_or(definition.builtin.timing.default),
         easing,
-        Default::default(),
+        children,
     )
 }
 

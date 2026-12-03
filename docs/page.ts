@@ -71,9 +71,13 @@ function Layout({ id, title, html, demos, headings, pages, searchIndex, previous
   <meta property="og:image" content="https://shrimply.pages.dev/_static/shrimply.svg">
   <link rel="icon" href="${favicon}" type="image/svg+xml">
   <link rel="stylesheet" href="${attr(url("_static/docs.css"))}">
-  ${demos ? template`<link rel="stylesheet" href="${attr(url("_ebi/playground.css"))}">
-  <script defer src="${attr(url("_ebi/playground.js"))}"></script>` : ""}
-  <script defer src="${attr(url("_static/browser.js"))}"></script>
+  <link rel="stylesheet" href="${attr(url("_ebi/playground.css"))}">
+  ${demos ? template`<noscript><style>
+    .ebi-example { display: none; }
+    pre:has(> code[data-ebi-demo]) { display: block !important; }
+  </style></noscript>` : ""}
+  <script defer src="${attr(url("_static/browser.js"))}"
+    onerror="document.documentElement.classList.add('ebi-load-failed')"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -92,6 +96,7 @@ function Layout({ id, title, html, demos, headings, pages, searchIndex, previous
         <nav class="site-nav" aria-label="Documentation">${navigation}</nav>
       </div>
     </aside>
+    <div id="page-content">
     ${search ? "" : template`<div class="toolbar">
       <a class="edit-link" rel="edit" href="${editBase + attr(encodeURI(id))}.md"
         aria-label="Edit this page" title="Edit this page">${pencil}</a>
@@ -104,7 +109,7 @@ function Layout({ id, title, html, demos, headings, pages, searchIndex, previous
         </nav>
       </details>
     </aside>` : ""}
-    <main id="main" data-page="${attr(id)}" class="${home ? "home" : ""}">
+    <main id="main" tabindex="-1" data-page="${attr(id)}" class="${home ? "home" : ""}">
       ${search ? template`<h1>Search</h1>
         <form class="search-form" action="${pageUrl("search")}" role="search">
           <input type="search" name="q" aria-label="Search documentation" placeholder="Search documentation" required>
@@ -118,6 +123,7 @@ function Layout({ id, title, html, demos, headings, pages, searchIndex, previous
         ${next ? pager("next", next, "Next") : ""}
       </nav>` : ""}
     </main>
+    </div>
   </div>
 </body>
 </html>`;

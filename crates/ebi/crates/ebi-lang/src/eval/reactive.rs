@@ -451,7 +451,15 @@ impl Runtime<'_, '_> {
             (Some(Node::Cell(current)), value, None) => current.value == *value,
             _ => false,
         };
-        if unchanged {
+        // Entry animations are laid out after evaluation. Put writes to live
+        // scalar inputs in that sequence while keeping eager reads up to date.
+        let planned = !list
+            && self.animation.reactive.has_cell(id)
+            && self.root_active
+            && !self.outputs.is_empty();
+        // Earlier animation values can change the cell by the time this
+        // assignment runs, even when its eager value already matches.
+        if unchanged && !planned {
             self.statistics.unchanged_writes += 1;
             return Ok(());
         }
@@ -475,6 +483,9 @@ impl Runtime<'_, '_> {
                 .reactive
                 .animate_cell(id, start, self.cursor, value.clone(), easing)
                 .map_err(|error| self.error("S140", error, span))?;
+        } else if planned {
+            let plan = self.cell_plan(id, value.clone(), 0.into(), Easing::Linear, None, span);
+            self.collect_plan(plan, span)?;
         } else if self.animation.reactive.has_cell(id) {
             self.animation
                 .reactive

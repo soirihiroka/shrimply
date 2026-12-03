@@ -86,6 +86,7 @@ impl Serialize for TextKey<'_> {
             bounds,
             font,
             pending,
+            ..
         } = self.0
         else {
             return Err(serde::ser::Error::custom(

@@ -1,5 +1,5 @@
 use super::*;
-use ebi_core::code::view::{RangeOrigin, SourceIndex, State, source_revision};
+use ebi_core::code::view::State;
 use std::collections::BTreeSet;
 
 pub(super) fn execute(
@@ -10,17 +10,11 @@ pub(super) fn execute(
     let Some(Value::Element(view)) = args.get("view") else {
         return Err("code operation requires view=CodeView(...)".into());
     };
-    let Geometry::Code {
-        document: original,
-        options,
-        ..
-    } = view.geometry.as_ref()
-    else {
-        return Err(format!(
-            "'{}' is not a CodeView; use CodeView(src=\"file.py\")",
-            view.id
-        ));
-    };
+    let plain = matches!(view.geometry.as_ref(), Geometry::Text { .. });
+    let writes_code = name == "CodeView.patch";
+    if plain && !writes_code {
+        return Err(format!("'{name}' requires a CodeView"));
+    }
     math::temporal::writer_end(*context.cursor, context.duration)?;
     let Some(interval) = (math::temporal::Window {
         cycle: context.cycle,
@@ -35,12 +29,33 @@ pub(super) fn execute(
     let mut state = if let Some(state) = context.animation.code_views.get(&view.id) {
         state.as_ref().clone()
     } else {
+        let (document, options) = match view.geometry.as_ref() {
+            Geometry::Code {
+                document, options, ..
+            } => (document.clone(), options.clone()),
+            Geometry::Text {
+                text, font, size, ..
+            } => (
+                Arc::new(ebi_core::code::Document::source_shared(
+                    "",
+                    text.clone(),
+                    Language::Plain,
+                )?),
+                Arc::new(Options::new(font.clone(), *size)),
+            ),
+            _ => {
+                return Err(format!(
+                    "'{name}' cannot edit '{}'; use Text or CodeView",
+                    view.id
+                ));
+            }
+        };
         if context.animation.find(&view.id).is_none() {
             context.animation.add(view.as_ref().clone(), start)?;
         }
         State {
-            document: original.clone(),
-            options: options.clone(),
+            document,
+            options,
             folded: imbl::OrdSet::new(),
             selection: Arc::from([]),
             end: start,
@@ -53,7 +68,10 @@ pub(super) fn execute(
             .is_some_and(|(_, natural_end)| natural_end > event.end)
             && start >= event.end
     }) {
-        return Err("previous CodeView transition was clipped before completion; finish it or start from a new CodeView snapshot".into());
+        return Err(
+            "previous text edit was clipped before completion; finish it or use a separate element"
+                .into(),
+        );
     }
     if state.events.values().next_back().is_some_and(|event| {
         event.cycle.is_some_and(|previous| {
@@ -61,35 +79,30 @@ pub(super) fn execute(
         })
     }) {
         return Err(format!(
-            "{name}: CodeView already has a repeat forever writer; use a separate view or a finite animation"
+            "{name}: the text already has a repeat forever writer; use a separate element or a finite animation"
         ));
     }
     if start < state.end {
         return Err(format!(
-            "{name}: CodeView '{}' already has a pending edit ending at {}s; sequence edits or use separate views",
+            "{name}: '{}' already has a pending edit ending at {}s; sequence edits or use separate elements",
             view.id, state.end
         ));
     }
-    let writes_code = matches!(
-        name,
-        "CodeView.patch" | "CodeView.substitute" | "CodeView.vim"
-    );
-    let signal_code = context
-        .animation
-        .reactive
-        .binding(&view.id, Property::Code)
-        .is_some();
-    let require_writable = || {
-        if signal_code {
-            Err(format!(
-                "{name} cannot also write signal-controlled code; assign the mutable Code source instead"
-            ))
-        } else {
-            Ok(())
-        }
+    let property = if plain {
+        Property::Text
+    } else {
+        Property::Code
     };
-    if writes_code && name != "CodeView.vim" {
-        require_writable()?;
+    if writes_code
+        && context
+            .animation
+            .reactive
+            .binding(&view.id, property)
+            .is_some()
+    {
+        return Err(
+            "edit cannot also change signal-controlled text; assign its mutable input".into(),
+        );
     }
     if name == "CodeView.style"
         && let Some((argument, _)) =
@@ -115,39 +128,24 @@ pub(super) fn execute(
     }
     let before = state.snapshot();
     match name {
-        "CodeView.patch" | "CodeView.substitute" | "CodeView.vim" => {
-            let mut visual = None;
-            let document = match name {
-                "CodeView.patch" => {
-                    let bytes = args
-                        .get("code")
-                        .map(Value::string)
-                        .transpose()?
-                        .map(str::len)
-                        .or_else(|| {
-                            args.get("to")
-                                .and_then(|value| document(value).ok())
-                                .map(|document| document.text.len())
-                        })
-                        .unwrap_or(0);
-                    context.charge_work(state.document.text.len().saturating_add(bytes))?;
-                    patch_edit::apply(&state.document, args, &view.id)?
-                }
-                "CodeView.substitute" => {
-                    commands::substitute(&state.document, args, &view.id, &mut context)?
-                }
-                _ => {
-                    let (document, selection) =
-                        commands::vim(&state.document, args, &view.id, &mut context)?;
-                    visual = selection;
-                    document
-                }
-            };
+        "CodeView.patch" => {
+            let bytes = args
+                .get("code")
+                .map(Value::string)
+                .transpose()?
+                .map(str::len)
+                .or_else(|| {
+                    args.get("to")
+                        .and_then(|value| document(value).ok())
+                        .map(|document| document.text.len())
+                })
+                .unwrap_or(0);
+            context.charge_work(state.document.text.len().saturating_add(bytes))?;
+            let document = patch_edit::apply(&state.document, args, &view.id)?;
             if document.text != state.document.text
                 || document.language != state.document.language
                 || document.path != state.document.path
             {
-                require_writable()?;
                 context.charge_work(document.text.len())?;
                 state.document = Arc::new(syntax::parse(document)?);
                 context.created.push(Value::Code(state.document.clone()));
@@ -169,17 +167,16 @@ pub(super) fn execute(
                     .spans
                     .retain(|span| span.range.origin.is_none());
             }
-            if name == "CodeView.vim" {
-                state.selection = if let Some(visual) = visual {
-                    let origin = Arc::new(RangeOrigin {
-                        owner: view.id.as_str().into(),
-                        revision: source_revision(&state.document),
-                        scope_id: None,
-                    });
-                    vec![SourceIndex::new(&state.document.text).range(visual, Some(origin))?].into()
-                } else {
-                    Arc::from([])
-                };
+            if let Some(Value::Font(font)) = args.get("font") {
+                if context
+                    .animation
+                    .reactive
+                    .binding(&view.id, Property::Font)
+                    .is_some()
+                {
+                    return Err("edit cannot change a signal-controlled font".into());
+                }
+                Arc::make_mut(&mut state.options).font = font.clone();
             }
         }
         "CodeView.select" => {

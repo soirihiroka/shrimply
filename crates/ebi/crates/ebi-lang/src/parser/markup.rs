@@ -166,9 +166,7 @@ impl Parser<'_> {
             index
         });
         if !self.name_start() {
-            return Err(
-                self.error("expected a native element name after '<', such as Box or Label")
-            );
+            return Err(self.error("expected a native element name after '<', such as Box or Text"));
         }
         let tag = self.name()?;
         tag_span.end = tag_span.start + tag.len();

@@ -11,7 +11,7 @@ fn scene() -> (Renderer, ebi_render::Scene, Options) {
         r#"mut count=0
 mut size=14pt
 mut typeface=Font(["sans-serif"])
-let title=<Label font={typeface} font_size={size}>Count = {count:.0f}</Label>
+let title=<Text font={typeface} font_size={size}>Count = {count:.0f}</Text>
 Animation(children=[title])
 <Animation absolute flow="sequence">{animate(count,to=10,duration=1s,ease="linear")}</Animation>
 <Animation absolute flow="sequence">{animate(size,to=30pt,duration=1s,ease="linear")}</Animation>
@@ -58,7 +58,7 @@ fn reactive_label_frames_shape_only_when_needed_and_survive_reverse_scrubbing() 
 fn invalid_signal_content_fails_only_its_frame_and_preserves_previous_cached_text() {
     let mut files = MemorySources::default();
     files.insert("font.ttf", font_fixture::bytes());
-    files.insert("main.ebi", "mut words=\"safe\"\nlet title=Label(words,font=Font(\"font.ttf\"))\nAnimation(children=[title])\nwait(1s)\nanimate(words,to=\"Ω\",duration=0s)\nwait(1s)\n");
+    files.insert("main.ebi", "mut words=\"safe\"\nlet title=Text(words,font=Font(\"font.ttf\"))\nAnimation(children=[title])\nwait(1s)\nanimate(words,to=\"Ω\",duration=0s)\nwait(1s)\n");
     let prepared = Engine::default()
         .prepare("main.ebi", &files, &Default::default())
         .unwrap();
@@ -81,7 +81,7 @@ fn invalid_signal_content_fails_only_its_frame_and_preserves_previous_cached_tex
 #[test]
 fn changing_text_bounds_reflows_siblings_before_recording_and_picking() {
     let mut files = MemorySources::default();
-    files.insert("main.ebi", "mut words=\"short\"\nlet title=Label(words)\nlet marker=Box(width=2*(5pt), height=2*(5pt), radius=\"full\", fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)\nlet row=Box(flex_direction=\"row\",children=[title,marker],gap=10pt)\nAnimation(children=[row])\nwait(1s)\nanimate(words,to=\"much longer text\",duration=0s)\nwait(1s)\n");
+    files.insert("main.ebi", "mut words=\"short\"\nlet title=Text(words)\nlet marker=Box(width=2*(5pt), height=2*(5pt), radius=\"full\", fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)\nlet row=Box(flex_direction=\"row\",children=[title,marker],gap=10pt)\nAnimation(children=[row])\nwait(1s)\nanimate(words,to=\"much longer text\",duration=0s)\nwait(1s)\n");
     let prepared = Engine::default()
         .prepare("main.ebi", &files, &Default::default())
         .unwrap();
@@ -111,6 +111,56 @@ fn changing_text_bounds_reflows_siblings_before_recording_and_picking() {
             .as_ref(),
         ebi_core::Geometry::Text { pending: false, .. }
     ));
+}
+
+#[test]
+fn text_and_code_edits_share_typewriter_frames_and_keep_reveal() {
+    let mut files = MemorySources::default();
+    for (constructor, value) in [
+        ("Text(font=Font([\"monospace\"]),text=\"Hello\")", "Text"),
+        (
+            "CodeView(lang=\"plain\",code=\"Hello\",font=Font([\"monospace\"]))",
+            "CodeView",
+        ),
+    ] {
+        files.insert(
+            "main.ebi",
+            format!(
+                r#"let title={constructor}
+title.write(duration=1s)
+title.edit("World",font=Font(["serif"]),duration=1s,animation="typewriter")
+wait(1s)
+title.uncreate(duration=1s)
+"#
+            ),
+        );
+        let prepared = Engine::new(Viewport {
+            width: 360,
+            height: 220,
+            dpi: 72,
+            ..Default::default()
+        })
+        .prepare("main.ebi", &files, &Default::default())
+        .unwrap();
+        let mut renderer = Renderer::default();
+        let scene = renderer.prepare(prepared.animation).unwrap();
+        let options = Options::for_animation(scene.animation());
+        let mut frames = Vec::new();
+        for time in [0u64, 4, 5, 7, 9, 14, 16] {
+            let time = Fraction::new(time, 4u64);
+            let frame = renderer.render(&scene, time, &options).unwrap();
+            frames.push((time, frame));
+        }
+        assert_eq!(
+            frames[0].1.rgba, frames[6].1.rgba,
+            "{value} erase should end blank"
+        );
+        for pair in frames.windows(2) {
+            assert_ne!(pair[0].1.rgba, pair[1].1.rgba, "{value} at {}s", pair[1].0);
+        }
+        let first = renderer.render(&scene, frames[1].0, &options).unwrap();
+        assert_eq!(first.rgba, frames[1].1.rgba);
+    }
 }
 
 #[test]

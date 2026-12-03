@@ -1,7 +1,7 @@
 use shrimply_math_core::time_ticks;
 use shrimply_project_document::{
     caption::{CaptionItem, markup},
-    project::Project,
+    project::{CaptionTrack, Project},
 };
 use std::path::{Path, PathBuf};
 
@@ -74,6 +74,17 @@ pub struct CaptionOutput {
     pub content: String,
 }
 
+pub fn exportable_tracks(project: &Project) -> impl Iterator<Item = &CaptionTrack> {
+    project
+        .caption_tracks
+        .iter()
+        .filter(|track| track.enabled && track.items.iter().any(has_text))
+}
+
+fn has_text(item: &CaptionItem) -> bool {
+    !markup::plain_text(&item.text).trim().is_empty()
+}
+
 /// Serializes all files without touching the filesystem. Confirm replacement of
 /// these exact paths before passing them to `write_export`.
 pub fn prepare_export(
@@ -109,7 +120,7 @@ pub fn prepare_export(
     };
     let mut outputs = Vec::new();
     for (path, mut items) in groups {
-        items.retain(|item| !markup::plain_text(&item.text).trim().is_empty());
+        items.retain(|item| has_text(item));
         if items.is_empty() {
             continue;
         }

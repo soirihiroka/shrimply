@@ -15,14 +15,14 @@ use web_sys::{
     FontFace, ReadableStreamDefaultReader, Request, RequestInit, RequestRedirect, Response, Window,
 };
 
-const DEFAULT_FAMILY: &str = "JetBrains Mono";
+const EDITOR_FAMILY: &str = "JetBrains Mono";
+const SANS_FAMILY: &str = "Noto Sans";
 pub(super) const RESOURCE_CACHE_ENTRIES: usize = 64;
-// TrueType URLs from the Google Fonts CSS API, including the extended character sets.
 const DEFAULT_FACES: [&str; 4] = [
-    "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKxjPQ.ttf",
-    "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8L6tjPQ.ttf",
-    "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDba2o-flEEny0FZhsfKu5WU4xD-IQ-PuZJJXxfpAO-LflOQ.ttf",
-    "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDba2o-flEEny0FZhsfKu5WU4xD-IQ-PuZJJXxfpAO9seVOQ.ttf",
+    "https://raw.githubusercontent.com/google/fonts/main/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf",
+    "https://raw.githubusercontent.com/google/fonts/main/ofl/jetbrainsmono/JetBrainsMono-Italic%5Bwght%5D.ttf",
+    "https://raw.githubusercontent.com/google/fonts/main/ofl/notosans/NotoSans%5Bwdth%2Cwght%5D.ttf",
+    "https://raw.githubusercontent.com/google/fonts/main/ofl/notosans/NotoSans-Italic%5Bwdth%2Cwght%5D.ttf",
 ];
 
 type ResourceSnapshot = (Arc<Vec<u8>>, String);
@@ -118,7 +118,7 @@ pub(super) async fn load_defaults() -> Result<(), JsError> {
         .collect::<Result<Array, _>>()?;
     let replies = JsFuture::from(Promise::all(&requests))
         .await
-        .map_err(|error| js_error("could not fetch JetBrains Mono from Google Fonts", error))?;
+        .map_err(|error| js_error("could not fetch the default Google Fonts", error))?;
     let mut faces = Vec::with_capacity(DEFAULT_FACES.len());
     let mut budget = ebi_data::Limits::default().max_bytes;
     for (url, reply) in DEFAULT_FACES.into_iter().zip(Array::from(&replies).iter()) {
@@ -129,7 +129,7 @@ pub(super) async fn load_defaults() -> Result<(), JsError> {
     if DEFAULTS.with(|fonts| fonts.get().is_some()) {
         return Ok(());
     }
-    let editor = FontFace::new_with_u8_array(DEFAULT_FAMILY, &faces[0])
+    let editor = FontFace::new_with_u8_array(EDITOR_FAMILY, &faces[0])
         .map_err(|error| js_error("could not create the editor font", error))?;
     JsFuture::from(
         editor
@@ -148,7 +148,7 @@ pub(super) async fn load_defaults() -> Result<(), JsError> {
         .fonts()
         .add(&editor)
         .map_err(|error| js_error("could not register the editor font", error))?;
-    ebi_data::font::configure_web_fonts(DEFAULT_FAMILY, faces)
+    ebi_data::font::configure_web_fonts(SANS_FAMILY, EDITOR_FAMILY, &faces)
         .map_err(|error| JsError::new(&error))?;
     DEFAULTS.with(|fonts| {
         let _ = fonts.set(());
@@ -158,7 +158,7 @@ pub(super) async fn load_defaults() -> Result<(), JsError> {
 
 fn request(window: &Window, url: &str) -> Result<Promise, JsError> {
     let options = RequestInit::new();
-    if is_google_font_resource(url) || DEFAULT_FACES.contains(&url) {
+    if is_google_font_resource(url) {
         options.set_redirect(RequestRedirect::Error);
     }
     let request = Request::new_with_str_and_init(url, &options)

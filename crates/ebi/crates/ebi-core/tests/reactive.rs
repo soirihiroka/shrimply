@@ -52,6 +52,7 @@ fn shared_geometry_text_and_language_values_charge_one_weakly_guarded_payload() 
                 max: Vec2::zero(Unit::Length),
             },
             pending: false,
+            edit: None,
         },
     )));
     let mut budget = Budget::default();

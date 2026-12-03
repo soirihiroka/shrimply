@@ -15,6 +15,7 @@ const MAX_TRANSITION_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TRANSITION_ENTRIES: usize = 128;
 const MAX_TRANSITION_ITEMS: usize = 1_000_000;
 const MAX_TRANSITION_DEPTH: usize = 256;
+const PARAGRAPH: &str = "paragraph";
 struct Incoming {
     previous: Option<usize>,
     boundaries: Arc<[usize]>,
@@ -36,11 +37,15 @@ struct Plan {
     deletion_characters: usize,
 }
 
-fn text(element: &Element) -> Option<&str> {
-    if let Geometry::Text { text, .. } = element.geometry.as_ref() {
-        return Some(text);
+fn native_text(element: &Element) -> Option<(&str, &ebi_core::Font)> {
+    if let Geometry::Text { text, font, .. } = element.geometry.as_ref() {
+        return Some((text, font));
     }
-    element.geometry.children()?.iter().find_map(text)
+    element.geometry.children()?.iter().find_map(native_text)
+}
+
+fn text(element: &Element) -> Option<&str> {
+    native_text(element).map(|(text, _)| text)
 }
 
 fn boundaries(text: &str) -> Arc<[usize]> {
@@ -220,7 +225,11 @@ fn identify(element: &mut Element, suffix: &str) {
     }
 }
 
-fn prefix(element: &mut Element, value: &str, style: &Style) -> Result<f64, String> {
+fn prefix(element: &mut Element, value: &str, token: &Token) -> Result<f64, String> {
+    if token.key.as_ref() == PARAGRAPH {
+        element.set(ebi_core::Property::Text, Value::String(value.into()))?;
+        return crate::font::portable::resolve_text(element);
+    }
     if let Geometry::Text {
         font, size, bounds, ..
     } = element.geometry.as_ref()
@@ -229,8 +238,8 @@ fn prefix(element: &mut Element, value: &str, style: &Style) -> Result<f64, Stri
             font,
             value.into(),
             *size,
-            style.bold.unwrap_or(false),
-            style.italic.unwrap_or(false),
+            token.style.bold.unwrap_or(false),
+            token.style.italic.unwrap_or(false),
         )?;
         let Geometry::Text { bounds: next, .. } = &geometry else {
             unreachable!("shaped text")
@@ -248,7 +257,7 @@ fn prefix(element: &mut Element, value: &str, style: &Style) -> Result<f64, Stri
         .iter_mut()
         .find(|child| matches!(child.geometry.as_ref(), Geometry::Text { .. }))
         .ok_or("typewriter token contains no native glyph")?;
-    let advance = prefix(glyph, value, style)?;
+    let advance = prefix(glyph, value, token)?;
     for child in children {
         if matches!(child.geometry.as_ref(), Geometry::Box { .. }) {
             child.layout.width = Some(Number {
@@ -260,6 +269,59 @@ fn prefix(element: &mut Element, value: &str, style: &Style) -> Result<f64, Stri
         }
     }
     Ok(advance)
+}
+
+/// Ordinary text uses the same edit engine with native, unstyled endpoints.
+pub(crate) fn text_edit_fragments(
+    element: &Element,
+    edit: &ebi_core::text::EditFrame,
+) -> Result<Vector<Element>, String> {
+    let mut source = element.clone();
+    source.position = ebi_core::Vec2::zero(Unit::Length);
+    source.rotation = 0.into();
+    source.scale = 1.into();
+    source.opacity = 1.into();
+    source.horizontal = Default::default();
+    source.reveal = Default::default();
+    let Geometry::Text { edit: frame, .. } = Arc::make_mut(&mut source.geometry) else {
+        return Err("text edit requires native text".into());
+    };
+    *frame = None;
+    let presentation = &edit.presentation;
+    let mut target = source.clone();
+    target.set(
+        ebi_core::Property::Text,
+        Value::String(presentation.to.document.text.clone()),
+    )?;
+    if presentation.from.options.font != presentation.to.options.font {
+        target.set(
+            ebi_core::Property::Font,
+            Value::Font(presentation.to.options.font.clone()),
+        )?;
+    }
+    crate::font::portable::resolve_text(&mut target)?;
+    let style = Arc::new(Style::default());
+    let token = |element: Element, revision| Token {
+        position: element.position,
+        element: Arc::new(element),
+        revision,
+        key: PARAGRAPH.into(),
+        style: style.clone(),
+        line: 0,
+        column: 0,
+    };
+    let mut fragments = transition_tokens(
+        &Vector::unit(token(source, [0; 32])),
+        &Vector::unit(token(target, [1; 32])),
+        presentation.progress,
+        presentation.appearance,
+        presentation.raw_progress,
+        presentation.animation,
+    )?;
+    for fragment in &mut fragments {
+        fragment.id.clone_from(&element.id);
+    }
+    Ok(fragments)
 }
 
 // Native code tokens use solid paints. Update existing glyph/decorations in
@@ -407,7 +469,7 @@ pub fn transition_tokens(
             if count < item.boundaries.len() {
                 let full = text(&element).ok_or("typewriter token has no native text")?;
                 let value = full[..item.boundaries[count - 1]].to_owned();
-                prefix(&mut element, &value, &token.style)?;
+                prefix(&mut element, &value, token)?;
             }
         } else if animation != PatchAnimation::Typewriter {
             element.opacity = math::visual_product(
@@ -436,7 +498,7 @@ pub fn transition_tokens(
             if count < item.boundaries.len() {
                 let full = text(&old).ok_or("typewriter token has no native text")?;
                 let value = full[..item.boundaries[count - 1]].to_owned();
-                prefix(&mut old, &value, &token.style)?;
+                prefix(&mut old, &value, token)?;
             }
         } else {
             old.opacity = math::visual_product(

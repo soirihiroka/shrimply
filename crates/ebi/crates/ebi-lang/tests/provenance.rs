@@ -13,7 +13,7 @@ fn constructor_locations_preserve_children_and_helper_call_chains() {
     let mut files = MemorySources::default();
     files.insert(
         "parts.ebi",
-        "fn shape():Element {\n    return <Box width={40pt} height={64pt} fill=\"light1\" x_align={Align.Center} y_align={Align.Center}><Label>hello</Label></Box>\n}\n",
+        "fn shape():Element {\n    return <Box width={40pt} height={64pt} fill=\"light1\" x_align={Align.Center} y_align={Align.Center}><Text>hello</Text></Box>\n}\n",
     );
     files.insert("main.ebi", "import \"parts.ebi\" as parts\nfn wrap():Element {\n    return parts.shape()\n}\nlet shape=wrap()\nlet group=Box(children=[shape])\nAnimation(children=[group])\nwait(1s)\n");
     let prepared = prepare(&mut Engine::default(), &files);
@@ -31,7 +31,7 @@ fn constructor_locations_preserve_children_and_helper_call_chains() {
     assert_eq!(
         prepared.source_line(&origin.creation),
         Some(
-            "    return <Box width={40pt} height={64pt} fill=\"light1\" x_align={Align.Center} y_align={Align.Center}><Label>hello</Label></Box>"
+            "    return <Box width={40pt} height={64pt} fill=\"light1\" x_align={Align.Center} y_align={Align.Center}><Text>hello</Text></Box>"
         )
     );
     let child = &shape.geometry.children().unwrap()[0];
@@ -41,7 +41,7 @@ fn constructor_locations_preserve_children_and_helper_call_chains() {
         prepared
             .source_line(&child_origin.creation)
             .unwrap()
-            .find("<Label>")
+            .find("<Text>")
             .unwrap()
             + 1
     );

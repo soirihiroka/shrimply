@@ -1,0 +1,28 @@
+export const editorInset = 12;
+export const editorRowHeight = 22;
+export const playIcon = "M2 2.5v11c0 1.5 1.27 1.49 1.27 1.49h.13c.25 0 .49-.05.7-.17l9.8-5.6c.43-.24.65-.73.65-1.22s-.22-.98-.65-1.22l-9.8-5.6A1.4 1.4 0 0 0 3.4 1h-.13S2 1 2 2.5Z";
+export const pauseIcon = "M3 1h3a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1ZM10 1h3a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1Z";
+
+export function playgroundMarkup(source: string) {
+  const rows = Math.min(20, Math.max(5, source.trimEnd().split("\n").length + 2));
+  const height = 2 * editorInset + rows * editorRowHeight;
+  return `
+  <div class="ebi-preview">
+    <canvas data-preview width="640" height="360" role="img" aria-label="Ebi animation preview"></canvas>
+    <svg class="ebi-spinner" viewBox="0 0 32 32" width="32" height="32" role="progressbar" aria-label="Loading preview">
+      <circle cx="16" cy="16" r="14" opacity=".15"/>
+      <circle cx="16" cy="16" r="14" pathLength="100"/>
+    </svg>
+    <output role="status"></output>
+  </div>
+  <div class="ebi-playbar">
+    <button type="button" data-playback aria-label="Pause" title="Pause" hidden>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="${pauseIcon}"/></svg>
+    </button>
+    <input class="ebi-timeline" type="range" min="0" step="any" value="0" aria-label="Animation position" hidden>
+  </div>
+  <div class="ebi-editor">
+    <canvas tabindex="0" role="textbox" aria-label="Source" aria-multiline="true" style="height:${height}px" inert></canvas>
+    <div class="ebi-completions" aria-label="Completions" hidden></div>
+  </div>`;
+}

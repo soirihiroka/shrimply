@@ -1,7 +1,7 @@
 # Native source trees, code changes, scope folding, and dynamic highlighting.
-let title = <Label position={[0%, -43%]} font_size={28pt}>Source code is animation data.</Label>
-let python_title = <Label font_size={18pt} fill="blue2">Python · parsed patch · scope folding</Label>
-let ebi_title = <Label font_size={18pt} fill="green2">Ebi · native parser · live styles</Label>
+let title = <Text position={[0%, -43%]} font_size={28pt}>Source code is animation data.</Text>
+let python_title = <Text font_size={18pt} fill="blue2">Python · parsed patch · scope folding</Text>
+let ebi_title = <Text font_size={18pt} fill="green2">Ebi · native parser · live styles</Text>
 let python_view = <CodeView src="code_view_sample.py" font_size={15pt} />
 let ebi_view = <CodeView src="code_view_sample.ebi" font_size={12pt} />
 let panels = <Box flex flex-row width={90%} height={70%} gap={50pt} align={Align.Start} x_align={Align.Center} y_align={Align.Center} position={[0%, 3%]}>

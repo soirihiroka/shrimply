@@ -748,6 +748,7 @@ pub fn charge_with_budget(
                 text,
                 font,
                 outline,
+                edit,
                 ..
             } => {
                 visit(&Value::Font(font.clone()), bytes, items, depth - 1, fonts)?;
@@ -755,6 +756,20 @@ pub fn charge_with_budget(
                 *bytes = bytes
                     .checked_sub(outline.len() * std::mem::size_of::<crate::TextSegment>())
                     .ok_or("generated value byte budget exceeded")?;
+                if let Some(edit) = edit {
+                    let target = &edit.presentation.to;
+                    shared_text(&target.document.text, bytes, items, fonts)?;
+                    visit(
+                        &Value::Font(target.options.font.clone()),
+                        bytes,
+                        items,
+                        depth - 1,
+                        fonts,
+                    )?;
+                    for fragment in &edit.fragments {
+                        element(fragment, bytes, items, depth - 1, fonts)?;
+                    }
+                }
             }
             Geometry::Polygon { points } | Geometry::Polyline { points, .. } => {
                 *bytes = bytes

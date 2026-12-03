@@ -100,7 +100,7 @@ pub(super) fn document_identity(document: &Document) -> impl Serialize {
     )
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum FontKey<'a> {
     // The cached endpoint retains the asset, preventing address reuse under a hit.
     Asset(usize),
@@ -378,50 +378,37 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
                 ebi_core::code::view::PatchAnimation::Morph,
             )
         };
-    let (resolved, children, mut size) =
-        if progress == 0.into() && appearance == 0.into() && raw_progress == 0.into() {
-            let resolved = endpoint(&element.id, &from, recipe)?;
-            let children = resolved
-                .tokens
-                .iter()
-                .map(|token| {
-                    let mut element = token.element.as_ref().clone();
-                    element.position = token.position;
-                    element
-                })
-                .collect();
-            let size = resolved.size;
-            (resolved, children, size)
-        } else if progress == 1.into() && appearance == 1.into() && raw_progress == 1.into() {
-            let resolved = endpoint(&element.id, &to, recipe)?;
-            let children = resolved
-                .tokens
-                .iter()
-                .map(|token| {
-                    let mut element = token.element.as_ref().clone();
-                    element.position = token.position;
-                    element
-                })
-                .collect();
-            let size = resolved.size;
-            (resolved, children, size)
-        } else {
-            let from = endpoint(&element.id, &from, recipe)?;
-            let to = endpoint(&element.id, &to, recipe)?;
-            let children = super::transition_tokens(
-                &from.tokens,
-                &to.tokens,
-                progress,
-                appearance,
-                raw_progress,
-                animation,
-            )?;
-            let size = [
-                math::motion_lerp(from.size[0], to.size[0], progress, true)?.max(0.),
-                math::motion_lerp(from.size[1], to.size[1], progress, true)?.max(0.),
-            ];
-            (to, children, size)
-        };
+    let (resolved, children, mut size) = if raw_progress == 0.into() || raw_progress == 1.into() {
+        let snapshot = if raw_progress == 0.into() { &from } else { &to };
+        let resolved = endpoint(&element.id, snapshot, recipe)?;
+        let children = resolved
+            .tokens
+            .iter()
+            .map(|token| {
+                let mut element = token.element.as_ref().clone();
+                element.position = token.position;
+                element
+            })
+            .collect();
+        let size = resolved.size;
+        (resolved, children, size)
+    } else {
+        let from = endpoint(&element.id, &from, recipe)?;
+        let to = endpoint(&element.id, &to, recipe)?;
+        let children = super::transition_tokens(
+            &from.tokens,
+            &to.tokens,
+            progress,
+            appearance,
+            raw_progress,
+            animation,
+        )?;
+        let size = [
+            math::motion_lerp(from.size[0], to.size[0], progress, true)?.max(0.),
+            math::motion_lerp(from.size[1], to.size[1], progress, true)?.max(0.),
+        ];
+        (to, children, size)
+    };
     if animation == ebi_core::code::view::PatchAnimation::Typewriter
         && raw_progress > 0.into()
         && raw_progress < 1.into()

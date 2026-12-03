@@ -376,6 +376,7 @@ internal fun ProjectApp(
                         "new-project" -> showCreateProject()
                         "open-project" -> showOpenProject()
                         "flush" -> files.flush(path)
+                        "save-as" -> exportFolder.launch(null)
                         "pick_media" -> { importTarget = defaultTarget(); importFile.launch(arrayOf("*/*")) }
                         "show_preferences" -> openSettings()
                         "about" -> context.startActivity(Intent(context, AboutActivity::class.java))
@@ -383,8 +384,7 @@ internal fun ProjectApp(
                         else -> error("Unknown Android project menu effect: $effect")
                     }
                 } },
-                export = { exportFolder.launch(null) },
-                exportMedia = { exportSettings = true },
+                export = { exportSettings = true },
                 viewChange = { changes, finished -> action(blocking = false) {
                     try {
                         val saved = timeline.request("editor_layout", "changes" to changes)
@@ -661,7 +661,7 @@ private fun ActionIcon(icon: String, description: String, enabled: Boolean = tru
 @Composable
 private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSONObject, playback: JSONObject, status: JSONObject, enabled: Boolean,
     onError: (String) -> Unit, syncError: String?, selectFile: (JSONObject) -> Unit, command: (String, Array<out Pair<String, Any>>) -> Unit,
-    activateProjectMenu: (String) -> Unit, export: () -> Unit, exportMedia: () -> Unit, viewChange: (JSONObject, () -> Unit) -> Unit,
+    activateProjectMenu: (String) -> Unit, export: () -> Unit, viewChange: (JSONObject, () -> Unit) -> Unit,
     pendingOperation: String? = null, windowCaption: WindowCaption = WindowCaption(),
     onFullscreenChanged: (Boolean) -> Unit = {}) {
     var fullscreen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
@@ -735,10 +735,7 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                     }
                 } },
                 right = { modifier, targetSize -> Row(modifier) {
-                    AdaptiveMenuButton(enabled, Modifier.size(targetSize), icon = { Icon(iconVector("share-symbolic"), tr("Export"), Modifier.size(16.dp)) }) { dismiss ->
-                        DropdownMenuItem(text = { Text(tr("Export media")) }, onClick = { dismiss(); exportMedia() })
-                        DropdownMenuItem(text = { Text(tr("Export Project")) }, onClick = { dismiss(); export() })
-                    }
+                    ActionIcon("share-symbolic", "Export", enabled, targetSize = targetSize, action = export)
                     status.optJSONObject("project_menu")?.let { menu ->
                         AdaptiveMenuButton(enabled, Modifier.size(targetSize), icon = {
                             Icon(iconVector(menu.getString("icon")), menu.getString("label"), Modifier.size(16.dp))

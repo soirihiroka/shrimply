@@ -2,8 +2,8 @@
 mut scroll: List<Percent,2> = [0%, 0%]
 mut stage = "Scroll through the source"
 
-let heading = <Label font_size={28pt} position={[0%, -43%]}>Code, inside a box.</Label>
-let subtitle = <Label font_size={14pt} fill="light4" position={[0%, -36%]}>Native syntax trees · animated scopes · optional line numbers</Label>
+let heading = <Text font_size={28pt} position={[0%, -43%]}>Code, inside a box.</Text>
+let subtitle = <Text font_size={14pt} fill="light4" position={[0%, -36%]}>Native syntax trees · animated scopes · optional line numbers</Text>
 
 let code = <CodeView lang="python" font_size={15pt} line_height={24pt} width={100%}>
     from collections import deque
@@ -59,14 +59,14 @@ let code = <CodeView lang="python" font_size={15pt} line_height={24pt} width={10
 let panel = <Box w-84% h-70% p-24 gap-16 rounded-xl bg-card_bg_dark position={[8%, 20%]}>
     <Box flex flex-row gap-12 h-28 items-center>
         <Box fill="green3" width={2*(5pt)} height={2*(5pt)} rounded-full x_align={Align.Center} y_align={Align.Center}/>
-        <Label font_size={17pt}>work_queue.py</Label>
+        <Text font_size={17pt}>work_queue.py</Text>
     </Box>
     <Box w-full h-400 p-12 rounded-lg bg-view_bg_dark overflow-x-hidden overflow-y-scroll scroll={scroll}>
         {code}
     </Box>
     <Box flex flex-row items-center justify-between>
-        <Label id="stage_label" font_size={13pt} fill="light4">{stage}</Label>
-        <Label font_size={13pt} fill="blue2">overflow-y-scroll</Label>
+        <Text id="stage_label" font_size={13pt} fill="light4">{stage}</Text>
+        <Text font_size={13pt} fill="blue2">overflow-y-scroll</Text>
     </Box>
 </Box>
 

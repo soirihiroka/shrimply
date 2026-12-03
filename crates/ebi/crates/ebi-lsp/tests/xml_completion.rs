@@ -111,9 +111,9 @@ fn voxel_layout_tags_and_attributes_come_from_the_native_registry() {
 #[test]
 fn closing_tags_select_the_innermost_scope_and_preserve_existing_brackets() {
     for (source, label, text) in [
-        ("let x=<Box><Label>hello</§", "Label", "Label>"),
-        ("let x=<Box><Label>hello</Label></B§", "Box", "Box>"),
-        ("let x=<Box><Label>hello</La§bel></Box>", "Label", "Label"),
+        ("let x=<Box><Text>hello</§", "Text", "Text>"),
+        ("let x=<Box><Text>hello</Text></B§", "Box", "Box>"),
+        ("let x=<Box><Text>hello</Te§xt></Box>", "Text", "Text"),
         (
             "let x=<CodeView lang=\"python\">print(a < b)\n</Co§",
             "CodeView",
@@ -193,11 +193,11 @@ fn gradient_completions_share_native_conflict_rules() {
 }
 #[test]
 fn invalid_utilities_keep_diagnostics_and_editor_completion_but_never_render() {
-    let source = "let x=<Box definitely_invalid height={20pt}><Label>text</Label></§";
+    let source = "let x=<Box definitely_invalid height={20pt}><Text>text</Text></§";
     let (clean, items) = complete(source, true);
     assert_eq!(item(&items, "Box")["textEdit"]["newText"], "Box>");
     assert!(ebi_lang::parser::parse("main.ebi", &clean, 100_000).is_err());
-    let invalid = "let x=<Box definitely_invalid height={20pt}><Label>text</Label></Box>";
+    let invalid = "let x=<Box definitely_invalid height={20pt}><Text>text</Text></Box>";
     let error = ebi_lang::parser::parse("main.ebi", invalid, 100_000).unwrap_err();
     assert!(error.message.contains("definitely_invalid"), "{error}");
     let mut sources = ebi_lang::MemorySources::default();
@@ -242,7 +242,7 @@ fn xml_completion_benchmark() {
     let cursor = source.len();
     source.push('>');
     for i in 0..ELEMENTS {
-        source.push_str(&format!("<Label>row {i}</Label>"));
+        source.push_str(&format!("<Text>row {i}</Text>"));
     }
     source.push_str("</Box>");
     let dir = tempfile::tempdir().unwrap();

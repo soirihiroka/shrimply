@@ -100,6 +100,7 @@ pub fn geometry(
             outline: shaped.outline.clone(),
             bounds: bounds(&shaped),
             pending: false,
+            edit: None,
         },
         shaped.advance,
     ))

@@ -519,7 +519,7 @@ fn restored_allocation_memos_preserve_the_cold_preparation_budget() {
 #[test]
 fn reflow_rechecks_visual_contracts_with_the_canonical_native_text_resolver() {
     let files = sources(
-        "mut words=\"a\"\nlet label=Label(words)\nassert(inside_canvas(label))\nreturn Animation(children=[label,animate(words,to=\"b\",duration=0s)])",
+        "mut words=\"a\"\nlet label=Text(words)\nassert(inside_canvas(label))\nreturn Animation(children=[label,animate(words,to=\"b\",duration=0s)])",
     );
     let prepared = Engine::default()
         .prepare("main.ebi", &files, &BTreeMap::new())

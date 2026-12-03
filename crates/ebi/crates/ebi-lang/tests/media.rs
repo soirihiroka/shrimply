@@ -115,7 +115,7 @@ let base=Texture(size=[128,64],fill=Color("blue3"))
 let shape=<Box width={48pt} height={24pt} fill="red" x_align={Align.Center} y_align={Align.Center}/>
 let painted=base.draw(shape)
 let repeated=base.draw(shape)
-let lettering=Texture(size=[128,64]).draw(<Label font_size={12pt} fill="light1">Ebi</Label>)
+let lettering=Texture(size=[128,64]).draw(<Text font_size={12pt} fill="light1">Ebi</Text>)
 let decal=base.composite(lettering)
 let material=VoxelMaterial(texture=decal)
 let image=<Image src={decal}/>

@@ -5,9 +5,9 @@ bg(Color("#151922"))
 mut panel_width = 330pt
 let panel = <Box width={panel_width} p-16 gap-8 rounded-xl bg-card_bg_dark
     flex flex-row flex-wrap justify-center items-center x_align={Align.Center} y_align={Align.Center}>
-    <Box w-84 h-50 rounded-lg bg-blue4 flex items-center justify-center><Label>One</Label></Box>
-    <Box w-84 h-50 rounded-lg bg-purple4 flex items-center justify-center><Label>Two</Label></Box>
-    <Box w-84 h-50 rounded-lg bg-green5 flex items-center justify-center><Label>Three</Label></Box>
+    <Box w-84 h-50 rounded-lg bg-blue4 flex items-center justify-center><Text>One</Text></Box>
+    <Box w-84 h-50 rounded-lg bg-purple4 flex items-center justify-center><Text>Two</Text></Box>
+    <Box w-84 h-50 rounded-lg bg-green5 flex items-center justify-center><Text>Three</Text></Box>
 </Box>
 <Animation>{panel}</Animation>
 wait(500ms)

@@ -11,7 +11,7 @@ let kept = frame[frame["value"] >= 8]
 let chart = <Histogram values={kept["value"].to_list()} edges={[5, 10, 15, 20, 25]}
     x_scale={LinearScale(domain=[5,25], range=[-150pt,150pt])}
     y_scale={LinearScale(domain=[0,2], range=[74pt,-74pt])} fill="blue3"/>
-let caption = <Label position={[0pt, -91pt]}>{len(kept)} readings at or above the cutoff</Label>
+let caption = <Text position={[0pt, -91pt]}>{len(kept)} readings at or above the cutoff</Text>
 <Animation>{caption}</Animation>
 chart.create(duration=950ms)
 wait(450ms)

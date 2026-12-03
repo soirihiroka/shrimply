@@ -120,16 +120,14 @@ impl Runtime<'_, '_> {
             );
         }
         for parameter in builtin.parameters.iter().filter(|parameter| {
-            parameter.name == "font" && parameter.ty == Type::Font && !parameter.required
+            builtin.result == Type::Element
+                && name != "CodeView"
+                && parameter.name == "font"
+                && parameter.ty == Type::Font
+                && !parameter.required
         }) {
-            args.entry(parameter.name.to_owned()).or_insert_with(|| {
-                Value::Font(if name == "CodeView" {
-                    ebi_core::Font::family("monospace", "monospace")
-                        .expect("native monospace family")
-                } else {
-                    ebi_core::Font::default()
-                })
-            });
+            args.entry(parameter.name.to_owned())
+                .or_insert_with(|| Value::Font(ebi_core::Font::default()));
         }
         if let Some(request) = crate::dataframe::materialization(name, &args)
             .map_err(|message| self.error("S309", message, span))?

@@ -3,9 +3,37 @@ use super::{
     DEFAULT_VIDEO_BITRATE_KBPS, Encoders, ExportContainer, ExportRateControl, MAX_CONSTANT_QP,
     VideoEncoder, frame_rates,
 };
+use crate::{audio::Format as AudioFormat, video::extension_for_container};
 use serde_json::{Value, json};
+use shrimply_caption_export_core::CaptionFormat;
 use shrimply_i18n::text;
 use shrimply_project_document::project::Project;
+
+fn file_types() -> impl Iterator<Item = (&'static str, &'static str, &'static str, &'static str)> {
+    ExportContainer::ALL
+        .into_iter()
+        .map(|container| {
+            (
+                "video",
+                "container",
+                extension_for_container(container),
+                container.label(),
+            )
+        })
+        .chain(
+            AudioFormat::ALL
+                .into_iter()
+                .map(|format| ("audio", "audio_format", format.extension(), format.label())),
+        )
+        .chain(CaptionFormat::ALL.into_iter().map(|format| {
+            (
+                "captions",
+                "subtitle_format",
+                format.extension(),
+                format.label(),
+            )
+        }))
+}
 
 fn field(id: &str, label: &str, group: &str, widget: Value, value: Value) -> Value {
     let mut field = widget;
@@ -26,31 +54,13 @@ fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
         .collect();
     let mut fields = vec![
         field(
-            "kind",
-            "Export type",
+            "file_type",
+            "File type",
             "Export",
-            json!({"widget":"choice","type":"string","choices":[
-                {"value":"video","label":text("Video")},
-                {"value":"audio","label":text("Audio")},
-                {"value":"captions","label":text("Subtitles")}
-            ]}),
-            json!("video"),
-        ),
-        field(
-            "audio_format",
-            "Audio format",
-            "Audio",
-            json!({"widget":"choice","type":"string","choices":crate::audio::Format::ALL
-                .map(|format| json!({"value":format.extension(),"label":text(format.label())}))}),
-            json!(crate::audio::Format::DEFAULT.extension()),
-        ),
-        field(
-            "subtitle_format",
-            "Subtitle format",
-            "Subtitles",
-            json!({"widget":"choice","type":"string","choices":shrimply_caption_export_core::CaptionFormat::ALL
-                .map(|format| json!({"value":format.extension(),"label":text(format.label())}))}),
-            json!("srt"),
+            json!({"widget":"choice","type":"string","choices":file_types()
+                .map(|(_, _, extension, label)| json!({"value":extension,"label":text(label)}))
+                .collect::<Vec<_>>()}),
+            json!(extension_for_container(ExportContainer::Mp4)),
         ),
         field(
             "subtitle_tracks",
@@ -63,17 +73,9 @@ fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
             json!("merge"),
         ),
         field(
-            "container",
-            "Container",
-            "Video format",
-            json!({"widget":"choice","type":"string","choices":ExportContainer::ALL.map(|container|
-                json!({"value":container,"label":container.label()}))}),
-            json!("mp4"),
-        ),
-        field(
             "video_codec",
             "Video codec",
-            "Video format",
+            "Encoder settings",
             json!({"widget":"choice","type":"string","choices":encoders.formats().iter().map(|encoder| { let format = encoder.format(); json!({"value":format.value,"label":text(format.label)}) }).collect::<Vec<_>>()}),
             json!(backend.format().value),
         ),
@@ -199,8 +201,7 @@ fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
         field("max_reference_frames", "Max refs (0 = auto)", "Encoder settings", json!({"widget":"number","type":"integer","range":[0,16,1]}), json!(0)),
     ]);
     const ORDER: &[&str] = &[
-        "kind",
-        "container",
+        "file_type",
         "video_codec",
         "rate_control",
         "bitrate_kbps",
@@ -224,12 +225,10 @@ fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
         "b_frame_as_reference",
         "fps",
         "background_alpha",
-        "audio_format",
         "include_audio",
         "audio_encoder",
         "audio_sample_rate",
         "audio_bitrate_kbps",
-        "subtitle_format",
         "subtitle_tracks",
         "include_subtitles",
     ];
@@ -244,7 +243,7 @@ fn fields(project: &Project, encoders: &Encoders) -> Vec<Value> {
 
 pub fn schema(project: &Project, encoders: &Encoders, input: Option<&Value>) -> Value {
     let mut fields = fields(project, encoders);
-    let defaults: serde_json::Map<String, Value> = fields
+    let mut defaults: serde_json::Map<String, Value> = fields
         .iter()
         .map(|field| {
             (
@@ -253,6 +252,18 @@ pub fn schema(project: &Project, encoders: &Encoders, input: Option<&Value>) -> 
             )
         })
         .collect();
+    defaults.extend([
+        ("kind".into(), json!("video")),
+        ("container".into(), json!(ExportContainer::Mp4)),
+        (
+            "audio_format".into(),
+            json!(AudioFormat::default().extension()),
+        ),
+        (
+            "subtitle_format".into(),
+            json!(CaptionFormat::Srt.extension()),
+        ),
+    ]);
     let mut values = Value::Object(defaults.clone());
     if let Some(input) = input.and_then(Value::as_object) {
         for (key, value) in input {
@@ -293,14 +304,23 @@ pub fn schema(project: &Project, encoders: &Encoders, input: Option<&Value>) -> 
     let requested = values["video_codec"]
         .as_str()
         .and_then(|value| encoders.resolve(value));
-    let container = input
-        .and_then(|input| input.get("container"))
-        .and_then(|value| serde_json::from_value(value.clone()).ok())
-        .unwrap_or_else(|| match requested.map(VideoEncoder::codec) {
-            Some(super::ExportVideoCodec::Gif) => ExportContainer::Gif,
-            Some(super::ExportVideoCodec::Vp9) => ExportContainer::Webm,
-            _ => ExportContainer::Mp4,
-        });
+    let file_type = input
+        .and_then(|input| input.get("file_type"))
+        .and_then(Value::as_str)
+        .and_then(|selected| file_types().find(|(_, _, extension, _)| *extension == selected));
+    if let Some((kind, setting, extension, _)) = file_type {
+        values["kind"] = json!(kind);
+        values[setting] = json!(extension);
+    }
+    let container = (file_type.is_some_and(|(_, setting, _, _)| setting == "container")
+        || input.and_then(|input| input.get("container")).is_some())
+    .then(|| &values["container"])
+    .and_then(|value| serde_json::from_value(value.clone()).ok())
+    .unwrap_or_else(|| match requested.map(VideoEncoder::codec) {
+        Some(super::ExportVideoCodec::Gif) => ExportContainer::Gif,
+        Some(super::ExportVideoCodec::Vp9) => ExportContainer::Webm,
+        _ => ExportContainer::Mp4,
+    });
     let selected = requested
         .filter(|encoder| container.accepts(encoder.codec()))
         .unwrap_or_else(|| match container {
@@ -357,38 +377,32 @@ pub fn schema(project: &Project, encoders: &Encoders, input: Option<&Value>) -> 
     } else if selected.is_vaapi() && values["b_frames"].as_u64().is_some_and(|value| value > 2) {
         values["b_frames"] = json!(2);
     }
-    let subtitle_tracks = project
-        .caption_tracks
-        .iter()
-        .filter(|track| {
-            track.enabled
-                && track.items.iter().any(|item| {
-                    !shrimply_project_document::caption::markup::plain_text(&item.text)
-                        .trim()
-                        .is_empty()
-                })
-        })
+    let subtitle_tracks = shrimply_caption_export_core::exportable_tracks(project)
         .take(2)
         .count();
     if subtitle_tracks == 0 {
         values["include_subtitles"] = json!(false);
-        if values["kind"] == "captions" {
-            values["kind"] = json!("video");
-        }
     }
     if subtitle_tracks < 2 {
         values["subtitle_tracks"] = json!("merge");
     }
+    let extension = match values["kind"].as_str() {
+        Some("audio") => values["audio_format"]
+            .as_str()
+            .unwrap_or(AudioFormat::default().extension()),
+        Some("captions") => values["subtitle_format"]
+            .as_str()
+            .unwrap_or(CaptionFormat::Srt.extension()),
+        _ => extension_for_container(container),
+    }
+    .to_owned();
+    values["file_type"] = json!(extension);
     let video = values["kind"] == "video";
     let include_audio = video && !gif && values["include_audio"] == true;
     for field in &mut fields {
         let id = field["id"].as_str().expect("field id").to_owned();
         field["value"] = values[&id].clone();
         match id.as_str() {
-            "kind" if subtitle_tracks == 0 => field["choices"]
-                .as_array_mut()
-                .expect("export types")
-                .retain(|choice| choice["value"] != "captions"),
             "video_codec" => field["choices"]
                 .as_array_mut()
                 .expect("codec choices")
@@ -414,11 +428,9 @@ pub fn schema(project: &Project, encoders: &Encoders, input: Option<&Value>) -> 
             _ => {}
         }
         field["visible"] = json!(match id.as_str() {
-            "kind" => true,
-            "audio_format" => values["kind"] == "audio",
-            "subtitle_format" => values["kind"] == "captions",
+            "file_type" => true,
             "subtitle_tracks" => values["kind"] == "captions" && subtitle_tracks > 1,
-            "container" | "fps" => video,
+            "fps" => video,
             "video_codec" => video && field["choices"].as_array().expect("codec choices").len() > 1,
             "background_alpha" => video && gif,
             "include_audio" => video && !gif && !audio.is_empty(),
@@ -453,19 +465,12 @@ pub fn schema(project: &Project, encoders: &Encoders, input: Option<&Value>) -> 
             _ => video && !gif,
         });
     }
-    let groups: Vec<_> = ["Export","Video format","Encoder settings","Output","Audio","Subtitles"].into_iter().map(|group| {
+    let groups: Vec<_> = ["Export","Encoder settings","Output","Audio","Subtitles"].into_iter().map(|group| {
         let label = text(group);
         json!({"label":label,"visible":fields.iter().any(|field|field["group"] == label.as_ref() && field["visible"] == true)})
     }).collect();
-    let extension = match values["kind"].as_str() {
-        Some("audio") => values["audio_format"]
-            .as_str()
-            .unwrap_or(crate::audio::Format::DEFAULT.extension()),
-        Some("captions") => values["subtitle_format"].as_str().unwrap_or("srt"),
-        _ => crate::video::extension_for_container(container),
-    };
     json!({"title":text("Export"),"submit_label":text("Export"),"cancel_label":text("Cancel"),
-        "filename":crate::output::default_filename(project,extension),"defaults":defaults,"values":values,"groups":groups,"fields":fields})
+        "filename":crate::output::default_filename(project,&extension),"defaults":defaults,"values":values,"groups":groups,"fields":fields})
 }
 
 pub(super) fn normalize(
@@ -480,6 +485,13 @@ pub(super) fn normalize(
     let schema = schema(project, encoders, Some(request));
     let fields = schema["fields"].as_array().expect("export fields");
     let mut values = schema["values"].as_object().expect("export values").clone();
+    if values["kind"] != "video" {
+        return Err("Expected a video file type".into());
+    }
+    if let Some(container) = input.get("container") {
+        serde_json::from_value::<ExportContainer>(container.clone())
+            .map_err(|_| "Unknown video container")?;
+    }
     let video_encoder = values["video_codec"]
         .as_str()
         .and_then(|value| encoders.resolve(value))
@@ -494,7 +506,15 @@ pub(super) fn normalize(
         }
     }
     for (id, value) in input {
-        if matches!(id.as_str(), "op" | "project_path" | "video_codec") {
+        if matches!(
+            id.as_str(),
+            "op" | "project_path"
+                | "video_codec"
+                | "kind"
+                | "container"
+                | "audio_format"
+                | "subtitle_format"
+        ) {
             continue;
         }
         let field = fields

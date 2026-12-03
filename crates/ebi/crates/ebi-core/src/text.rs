@@ -1,6 +1,13 @@
 //! HTML white-space and wrapping controls shared by text and code elements.
-use crate::{Fraction, Type};
+use crate::{Element, Fraction, Type, code::view::Presentation};
 use serde::{Deserialize, Serialize};
+
+/// A sampled edit. The original text geometry still owns layout and transforms.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditFrame {
+    pub presentation: Presentation,
+    pub fragments: imbl::Vector<Element>,
+}
 macro_rules! choices {
     ($name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

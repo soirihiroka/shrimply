@@ -220,7 +220,12 @@ pub(super) fn query(
             }
         }
     } else if let Some(pattern) = pattern {
-        let regex = super::commands::compile_regex(pattern, false, context)?;
+        context.charge_work(pattern.len())?;
+        let regex = regex::RegexBuilder::new(pattern)
+            .size_limit(context.limits.data.max_bytes)
+            .dfa_size_limit(context.limits.data.max_bytes)
+            .build()
+            .map_err(|error| format!("invalid range regex: {error}"))?;
         let haystack = &index.text()[bounds.clone()];
         let mut at = 0;
         while at <= haystack.len() {

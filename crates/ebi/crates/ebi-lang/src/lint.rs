@@ -145,7 +145,12 @@ fn expensive(expression: &Expr, checked: &crate::CheckedModule) -> Option<&'stat
         prelude::Execution::Read | prelude::Execution::Font => Some("resource read/decoding"),
         prelude::Execution::Query => Some("SQLite query"),
         prelude::Execution::Decode => Some("schema decoding"),
-        _ if builtin.uses_font_environment() && builtin.result != ebi_core::Type::Font => {
+        _ if builtin.uses_font_environment()
+            && !matches!(
+                builtin.result,
+                ebi_core::Type::Font | ebi_core::Type::Animation
+            ) =>
+        {
             Some("font shaping/layout")
         }
         _ => crate::charts::expensive(builtin.name),

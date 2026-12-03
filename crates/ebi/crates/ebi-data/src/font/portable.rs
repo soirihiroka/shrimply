@@ -22,7 +22,7 @@ use std::{
 
 type Faces = Vec<(String, Arc<Vec<u8>>)>;
 static FACES: Mutex<Faces> = Mutex::new(Vec::new());
-static DEFAULT: OnceLock<String> = OnceLock::new();
+static DEFAULTS: OnceLock<(String, String)> = OnceLock::new();
 static REVISION: AtomicU64 = AtomicU64::new(0);
 
 struct Context {
@@ -98,14 +98,20 @@ pub fn register_font_faces(faces: &[Arc<Vec<u8>>]) -> Result<(), String> {
 
 #[cfg(target_arch = "wasm32")]
 pub fn configure_web_fonts(
-    family: &str,
-    faces: impl IntoIterator<Item = Arc<Vec<u8>>>,
+    sans: &str,
+    monospace: &str,
+    faces: &[Arc<Vec<u8>>],
 ) -> Result<(), String> {
-    register_font_faces(&faces.into_iter().collect::<Vec<_>>())?;
-    if !family_available(family)? {
-        return Err(format!("font files do not contain {family}"));
+    register_font_faces(faces)?;
+    for family in [sans, monospace] {
+        if !family_available(family)? {
+            return Err(format!("font files do not contain {family}"));
+        }
     }
-    if DEFAULT.set(family.to_owned()).is_ok() {
+    if DEFAULTS
+        .set((sans.to_owned(), monospace.to_owned()))
+        .is_ok()
+    {
         REVISION.fetch_add(1, Ordering::Release);
     }
     Ok(())
@@ -148,18 +154,18 @@ impl Context {
             )?;
             self.files += 1;
         }
-        if let Some(family) = DEFAULT.get()
-            && let Some(id) = self.fonts.collection.family_id(family)
-        {
-            for generic in [
-                GenericFamily::Monospace,
-                GenericFamily::SansSerif,
-                GenericFamily::Serif,
-                GenericFamily::SystemUi,
+        if let Some((sans, monospace)) = DEFAULTS.get() {
+            for (generic, family) in [
+                (GenericFamily::SansSerif, sans),
+                (GenericFamily::SystemUi, sans),
+                (GenericFamily::Serif, sans),
+                (GenericFamily::Monospace, monospace),
             ] {
-                self.fonts
-                    .collection
-                    .set_generic_families(generic, [id].into_iter());
+                if let Some(id) = self.fonts.collection.family_id(family) {
+                    self.fonts
+                        .collection
+                        .set_generic_families(generic, [id].into_iter());
+                }
             }
         }
         self.epoch = Some(epoch);
@@ -267,11 +273,11 @@ pub(super) fn shape(
             Font::Asset(bytes) => bytes.len(),
             Font::Family(names) => names.iter().map(String::len).sum(),
         };
-    cache.lock().expect("font shape cache poisoned").insert(
-        key,
-        Arc::new((font.clone(), shape.clone())),
-        retained,
-    );
+    let mut cache = cache.lock().expect("font shape cache poisoned");
+    if let Some(entry) = cache.get(&key) {
+        return Ok(entry.1.clone());
+    }
+    cache.insert(key, Arc::new((font.clone(), shape.clone())), retained);
     Ok(shape)
 }
 
@@ -465,6 +471,39 @@ impl OutlinePen for Pen {
 }
 
 pub(super) fn resolve_pending(element: &mut Element) -> Result<(), String> {
+    resolve_text(element)?;
+    let Geometry::Text {
+        edit: Some(edit), ..
+    } = element.geometry.as_ref()
+    else {
+        return Ok(());
+    };
+    let fragments = crate::code::view::text_edit_fragments(element, edit)?;
+    let edited_bounds = fragments
+        .iter()
+        .filter_map(|fragment| match fragment.geometry.as_ref() {
+            Geometry::Text { bounds, .. } => Some(*bounds),
+            _ => None,
+        })
+        .reduce(ebi_core::verify::Bounds::union);
+    let Geometry::Text {
+        edit: Some(edit),
+        bounds,
+        ..
+    } = Arc::make_mut(&mut element.geometry)
+    else {
+        unreachable!("resolved text edit");
+    };
+    let empty = ebi_core::Vec2::zero(ebi_core::Unit::Length);
+    *bounds = edited_bounds.unwrap_or(ebi_core::verify::Bounds {
+        min: empty,
+        max: empty,
+    });
+    Arc::make_mut(edit).fragments = fragments;
+    Ok(())
+}
+
+pub(crate) fn resolve_text(element: &mut Element) -> Result<f64, String> {
     let recipe = element.layout.text.recipe(false);
     let Geometry::Text {
         text,
@@ -473,9 +512,10 @@ pub(super) fn resolve_pending(element: &mut Element) -> Result<(), String> {
         outline,
         bounds: current,
         pending,
+        ..
     } = Arc::make_mut(&mut element.geometry)
     else {
-        return Ok(());
+        return Err("native text resolution requires Text geometry".into());
     };
     let normalized = normalized_text(text, recipe.white_space)?;
     let shaped = shape(font, &normalized, *size, false, false, Some(recipe))
@@ -484,7 +524,7 @@ pub(super) fn resolve_pending(element: &mut Element) -> Result<(), String> {
     *current = bounds(&shaped);
     *outline = shaped.outline.clone();
     *pending = false;
-    Ok(())
+    Ok(shaped.advance)
 }
 
 fn normalized_text(

@@ -31,7 +31,7 @@ fn labels_inherit_html_whitespace_and_reflow_at_the_actual_parent_width() {
         r#"
 mut width=100pt
 mut policy: "normal" | "nowrap" = "normal"
-let paragraph=<Label font_size={14pt}>  A   paragraph with enough words to wrap over several lines. </Label>
+let paragraph=<Text font_size={14pt}>  A   paragraph with enough words to wrap over several lines. </Text>
 let panel=<Box width={width} white_space={policy}>{paragraph}</Box>
 Animation(children=[panel])
 wait(1s)
@@ -88,9 +88,9 @@ wait(1s)
 fn overflow_wrapping_keeps_long_words_whole_unless_explicitly_enabled() {
     let (mut renderer, scene, options) = prepare(
         r#"
-let normal=<Label w-60 font_size={14pt}>antidisestablishmentarianism</Label>
-let break_word=<Label w-60 wrap-break-word font_size={14pt}>antidisestablishmentarianism</Label>
-let anywhere=<Label w-60 wrap-anywhere font_size={14pt}>antidisestablishmentarianism</Label>
+let normal=<Text w-60 font_size={14pt}>antidisestablishmentarianism</Text>
+let break_word=<Text w-60 wrap-break-word font_size={14pt}>antidisestablishmentarianism</Text>
+let anywhere=<Text w-60 wrap-anywhere font_size={14pt}>antidisestablishmentarianism</Text>
 Animation(children=[normal])
 Animation(children=[break_word])
 Animation(children=[anywhere])
@@ -254,8 +254,8 @@ fn replaying_wrapped_states_does_not_recompute_layout_or_prepare_geometry() {
 fn flex_remeasurement_wraps_at_the_allocated_child_width() {
     let (mut renderer, scene, options) = prepare(
         r#"
-let first=<Label w-full flex-1 font_size={14pt}>A paragraph with enough words to require another row after flex shrink.</Label>
-let second=<Label w-full flex-1 font_size={14pt}>Another paragraph shares the same parent width with its sibling.</Label>
+let first=<Text w-full flex-1 font_size={14pt}>A paragraph with enough words to require another row after flex shrink.</Text>
+let second=<Text w-full flex-1 font_size={14pt}>Another paragraph shares the same parent width with its sibling.</Text>
 let panel=<Box w-240 flex flex-row>{first}{second}</Box>
 Animation(children=[panel])
 wait(1s)

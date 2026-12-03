@@ -1,5 +1,4 @@
 //! Native source-code elements and timeline presentation methods.
-mod commands;
 mod edits;
 mod patch_edit;
 mod selectors;
@@ -118,34 +117,22 @@ pub(crate) fn methods() -> &'static [Builtin] {
         let mut methods = Vec::new();
         for (name, documentation, arguments, result, schedule) in [
             (
+                "Element.edit", "Animate an edit to a Text or CodeView.",
+                vec![
+                    p("text", Type::String, true),
+                    p("font", Type::Font, false),
+                    p("animation", Type::String, false),
+                ],
+                Type::Unit,
+                true,
+            ),
+            (
                 "CodeView.patch", "Apply a unified diff or replace source from a file, optionally restricting changes to a range. The animation controls how the edit appears.",
                 vec![
                     p("src", Type::String, true),
                     p("animation", Type::String, false),
                     p("file", Type::String, false),
                     p("range", range_type(), false),
-                ],
-                Type::Unit,
-                true,
-            ),
-            (
-                "CodeView.substitute", "Schedule a regex substitution on the source or a CodeRange. Set `all=true` to replace every match. Use `$1` or `$name` for captured text.",
-                vec![
-                    p("pattern", Type::String, true),
-                    p("replacement", Type::String, true),
-                    p("all", Type::Bool, false),
-                    p("range", range_type(), false),
-                    p("animation", Type::String, false),
-                ],
-                Type::Unit,
-                true,
-            ),
-            (
-                "CodeView.vim", "Apply a sequence of Vim-style keys to a code view. Ending in Visual mode leaves the resulting range highlighted.",
-                vec![
-                    p("keys", Type::String, true),
-                    p("range", range_type(), false),
-                    p("animation", Type::String, false),
                 ],
                 Type::Unit,
                 true,
@@ -298,13 +285,7 @@ fn current_document(
         .map(|state| state.presentation(*context.cursor))
         .transpose()?
         .flatten()
-        .map(|presentation| {
-            if presentation.appearance >= 1.into() {
-                presentation.to.document.clone()
-            } else {
-                presentation.from.document.clone()
-            }
-        })
+        .map(|presentation| presentation.current().document.clone())
         .unwrap_or_else(|| document.clone());
     sample_document(view, document, context)
 }
@@ -367,9 +348,17 @@ fn execute(
     let builtin = crate::prelude::builtin(name).expect("registered code operation");
     if builtin.result == Type::Animation {
         let easing = crate::timing::easing(args.get("ease"))?;
+        let mut arguments = args.clone();
+        let operation = if name == "Element.edit" {
+            let text = arguments.remove("text").expect("checked text argument");
+            arguments.insert("code".into(), text);
+            "CodeView.patch"
+        } else {
+            name
+        };
         return crate::animation_plan::sized_effect(
-            name,
-            args.clone(),
+            operation,
+            arguments,
             builtin.timing.default,
             easing,
             Default::default(),
@@ -426,47 +415,31 @@ pub(crate) fn execute_effect(
                 _ => return Err("CodeView font requires Font".into()),
             };
             let size = crate::native::number(args, "font_size", 24.into())?;
-            let line_height =
-                crate::native::number(args, "line_height", size * Fraction::new(3u64, 2u64))?;
-            if size <= 0.into() || line_height <= 0.into() {
+            let mut options = Options::new(font, size);
+            options.line_height = crate::native::number(args, "line_height", options.line_height)?;
+            options.auto_line_height = !args.contains_key("line_height");
+            if size <= 0.into() || options.line_height <= 0.into() {
                 return Err("CodeView font_size and line_height must be positive".into());
             }
-            let tab_size = args
-                .get("tab_size")
-                .map(|value| integer(value, "tab_size"))
-                .transpose()?
-                .unwrap_or(4);
-            if !(1..=32).contains(&tab_size) {
-                return Err("CodeView tab_size must be an integer from 1 to 32".into());
+            if let Some(value) = args.get("tab_size") {
+                options.tab_size = integer(value, "tab_size")?;
+                if !(1..=32).contains(&options.tab_size) {
+                    return Err("CodeView tab_size must be an integer from 1 to 32".into());
+                }
             }
-            let options = Arc::new(Options {
-                font,
-                font_size: size,
-                line_height,
-                auto_line_height: !args.contains_key("line_height"),
-                tab_size,
-                line_numbers: args
-                    .get("line_numbers")
-                    .map(Value::boolean)
-                    .transpose()?
-                    .unwrap_or(false),
-                scope_indicators: args
-                    .get("scope_indicators")
-                    .map(Value::boolean)
-                    .transpose()?
-                    .unwrap_or(false),
-                theme: Arc::new(
-                    args.get("theme")
-                        .map(theme)
-                        .transpose()?
-                        .unwrap_or_default(),
-                ),
-                spans: args
-                    .get("spans")
-                    .map(spans)
-                    .transpose()?
-                    .unwrap_or_default(),
-            });
+            if let Some(value) = args.get("line_numbers") {
+                options.line_numbers = value.boolean()?;
+            }
+            if let Some(value) = args.get("scope_indicators") {
+                options.scope_indicators = value.boolean()?;
+            }
+            if let Some(value) = args.get("theme") {
+                options.theme = Arc::new(theme(value)?);
+            }
+            if let Some(value) = args.get("spans") {
+                options.spans = spans(value)?;
+            }
+            let options = Arc::new(options);
             let mut group_args = args.clone();
             if !group_args.contains_key("overflow")
                 && args.contains_key("width")

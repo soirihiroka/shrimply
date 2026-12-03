@@ -79,7 +79,7 @@ files.
 
 ```ebi
 let font = Font(["JetBrains Mono", "monospace"])
-let label = Label("JetBrains Mono", font=font)
+let label = Text("JetBrains Mono", font=font)
 Animation(children=[label])
 ```
 
