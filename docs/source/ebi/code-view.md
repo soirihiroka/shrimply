@@ -48,19 +48,19 @@ cursor_shape = "bar"
 view.range(regex=pattern).edit(code=replacement, duration=750ms, animation=effect)
 wait(400ms)
 cursor_shape = "block"
-command_hint.edit("5Gzc")
-row = 5
+command_hint.edit("ggzc")
+row = 1
 column = 1
-view.range(name="report").fold(duration=150ms, ease="smooth")
+view.range(name="summarize").fold(duration=150ms, ease="smooth")
 wait(650ms)
 command_hint.edit("zo")
-view.range(name="report").unfold(duration=150ms, ease="smooth")
+view.range(name="summarize").unfold(duration=150ms, ease="smooth")
 wait(900ms)
 ```
 
 The preview follows a Vim editing sequence. `v` starts a characterwise selection,
 `l` extends it, `:%s` replaces the regex match, and `zc` and `zo` close and open the
-`report` fold. Change `replacement` or try `effect = "morph"` in the source.
+`summarize` fold. Change `replacement` or try `effect = "morph"` in the source.
 
 Give inline source a `lang` and pass it as `code={source}` or as a literal XML body. Fixed dimensions let you [scroll](scrolling.md) or [wrap long lines](text-wrapping.md).
 
