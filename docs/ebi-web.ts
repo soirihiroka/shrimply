@@ -1,37 +1,20 @@
-import { chmod, mkdir, readdir, rename } from "node:fs/promises";
+import { chmod, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { ebiRuntimeKey } from "./ebi-runtime-key";
 
 const workspace = resolve(import.meta.dir, "../crates/ebi");
 const target = "wasm32-unknown-unknown";
 const output = join(workspace, "target", "docs-web");
-const env = { ...Bun.env };
-
-if (env.CF_PAGES === "1" && !Bun.which("rustup")) {
-  const tools = join(workspace, "target", "web-tools");
-  env.CARGO_HOME = join(tools, "cargo");
-  env.RUSTUP_HOME = join(tools, "rustup");
-  env.PATH = join(env.CARGO_HOME, "bin") + ":" + env.PATH;
-  if (!await Bun.file(join(env.CARGO_HOME, "bin", "rustup")).exists()) {
-    const installer = await fetch("https://sh.rustup.rs");
-    if (!installer.ok) throw new Error("Could not download the Rust toolchain installer");
-    const setup = Bun.spawn(["sh", "-s", "--", "-y", "--no-modify-path", "--default-toolchain", "none"], {
-      cwd: workspace, env, stdin: await installer.blob(), stdout: "inherit", stderr: "inherit",
-    });
-    if (await setup.exited !== 0) throw new Error("Could not install Rust for Cloudflare Pages");
-  }
-}
+const pkg = join(output, "pkg");
 
 function command(args: string[]) {
-  return Bun.spawnSync(args, { cwd: workspace, env, stderr: "inherit" });
+  return Bun.spawnSync(args, { cwd: workspace, stderr: "inherit" });
 }
 
-const targetLibdir = command(["rustc", "--print", "target-libdir", "--target", target]);
-if (!targetLibdir.success) throw new Error("Could not locate the Ebi Rust toolchain");
-const libraries = await readdir(targetLibdir.stdout.toString().trim()).catch(() => []);
-if (!libraries.some((file) => file.startsWith("libstd-"))) {
-  const addTarget = Bun.spawn(["rustup", "target", "add", target], { cwd: workspace, env, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
-  if (await addTarget.exited !== 0) throw new Error("Could not install the Ebi WebAssembly target");
+async function run(args: string[], error: string) {
+  const command = Bun.spawn(args, { cwd: workspace, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+  if (await command.exited !== 0) throw new Error(error);
 }
 
 async function findBindgen() {
@@ -71,37 +54,59 @@ async function findBindgen() {
   return binary;
 }
 
-const build = Bun.spawn(["make", "web", "WEB_OUTPUT=" + output, "WASM_BINDGEN=" + await findBindgen()], {
-  cwd: workspace,
-  env,
-  stdin: "inherit",
-  stdout: "inherit",
-  stderr: "inherit",
-});
-if (await build.exited !== 0) throw new Error("Could not build the Ebi playground");
+async function buildRuntime() {
+  const targetLibdir = command(["rustc", "--print", "target-libdir", "--target", target]);
+  if (!targetLibdir.success) throw new Error("Could not locate the Ebi Rust toolchain");
+  const libraries = await readdir(targetLibdir.stdout.toString().trim()).catch(() => []);
+  if (!libraries.some((file) => file.startsWith("libstd-"))) {
+    await run(["rustup", "target", "add", target], "Could not install the Ebi WebAssembly target");
+  }
+  await run(
+    ["make", "web-bindings", "WEB_OUTPUT=" + output, "WASM_BINDGEN=" + await findBindgen()],
+    "Could not build the Ebi WebAssembly runtime",
+  );
 
-// Browsers block module imports and fetch() from file pages. Pack a classic script for those pages.
-const pkg = join(output, "pkg");
-const local = join(pkg, "local-runtime.entry.js");
-const gzip = Buffer.from(await Bun.file(join(pkg, "ebi_web_bg.wasm.gz")).bytes()).toString("base64");
-await Bun.write(local, `import init, { CodeEditor, Player } from "./ebi_web.js";
+  // Browsers block module imports and fetch() from file pages. Pack a classic script for those pages.
+  const local = join(pkg, "local-runtime.entry.js");
+  const gzip = Buffer.from(await Bun.file(join(pkg, "ebi_web_bg.wasm.gz")).bytes()).toString("base64");
+  await Bun.write(local, `import init, { CodeEditor, Player } from "./ebi_web.js";
 window.ebiLocal = { default: init, CodeEditor, Player, gzip: ${JSON.stringify(gzip)} };`);
-const localBuild = await Bun.build({
-  entrypoints: [local],
-  outdir: pkg,
-  naming: "ebi_web_local.js",
-  target: "browser",
-  format: "iife",
-  minify: true,
-  define: { "import.meta.url": "document.currentScript.src" },
-});
-if (!localBuild.success) throw new AggregateError(localBuild.logs, "Could not bundle Ebi for local docs");
+  try {
+    const localBuild = await Bun.build({
+      entrypoints: [local],
+      outdir: pkg,
+      naming: "ebi_web_local.js",
+      target: "browser",
+      format: "iife",
+      minify: true,
+      define: { "import.meta.url": "document.currentScript.src" },
+    });
+    if (!localBuild.success) throw new AggregateError(localBuild.logs, "Could not bundle Ebi for local docs");
+  } finally {
+    await rm(local, { force: true });
+  }
+}
 
-const api = await import(pathToFileURL(join(output, "pkg", "ebi_web.js")).href) as {
+const stampPath = join(pkg, "runtime-key");
+const stamp = Bun.file(stampPath);
+const key = await ebiRuntimeKey();
+const bindings = ["ebi_web.js", "ebi_web_bg.wasm", "ebi_web_bg.wasm.gz", "ebi_web_local.js"];
+const ready = await stamp.exists() && (await stamp.text()) === key &&
+  (await Promise.all(bindings.map((file) => Bun.file(join(pkg, file)).exists()))).every(Boolean);
+if (ready) {
+  console.log("Reusing the Ebi WebAssembly runtime");
+} else {
+  await rm(stampPath, { force: true });
+  await buildRuntime();
+  await Bun.write(stamp, key);
+}
+await run(["make", "web-assets", "WEB_OUTPUT=" + output], "Could not build the Ebi playground assets");
+
+const api = await import(pathToFileURL(join(pkg, "ebi_web.js")).href) as {
   initSync(options: { module: Uint8Array }): unknown;
   highlight_source(source: string, language?: string): [kind: string, text: string][];
 };
-api.initSync({ module: await Bun.file(join(output, "pkg", "ebi_web_bg.wasm")).bytes() });
+api.initSync({ module: await Bun.file(join(pkg, "ebi_web_bg.wasm")).bytes() });
 
 export const { highlight_source: highlightSource } = api;
 export const playground = output;

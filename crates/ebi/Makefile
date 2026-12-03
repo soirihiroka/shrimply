@@ -627,8 +627,9 @@ define web_cargo
 	CC_wasm32_unknown_unknown="$(CURDIR)/web/wasm-cc" $(CARGO) $(1) --target wasm32-unknown-unknown -p ebi-web
 endef
 
-.PHONY: web web-bindings web-check
-web: web-bindings
+.PHONY: web web-assets web-bindings web-check
+web: web-bindings web-assets
+web-assets:
 	bun build web/playground.ts --target browser --format iife --outdir "$(WEB_OUTPUT)"
 	cp web/index.html web/playground.css web/syntax.css examples/hello.ebi "$(WEB_OUTPUT)/"
 web-bindings:

@@ -1,0 +1,47 @@
+import { resolve } from "node:path";
+
+const repository = resolve(import.meta.dir, "..");
+
+export async function ebiRuntimeKey() {
+  // Local crates in the ebi-web dependency graph for wasm32-unknown-unknown.
+  const crates = [
+    ...["core", "data", "editor", "lang", "render", "runtime", "voxel", "voxel-render", "web"]
+      .map((name) => "crates/ebi/crates/ebi-" + name),
+    "crates/math/color",
+    "crates/math/core",
+    "crates/media/fonts",
+    "crates/resource-pipeline",
+  ];
+  const files = [
+    ".cargo/config.toml",
+    "Cargo.toml",
+    "rust-toolchain.toml",
+    "crates/ebi/Cargo.toml",
+    "crates/ebi/Cargo.lock",
+    "crates/ebi/Makefile",
+    "crates/ebi/web/grammar-builtins.h",
+    "crates/ebi/web/wasm-cc",
+    "docs/ebi-runtime-key.ts",
+    "docs/ebi-web.ts",
+    ...crates.flatMap((dir) => [
+      dir + "/Cargo.toml",
+      ...["build.rs", "src/**/*"].flatMap((suffix) =>
+        [...new Bun.Glob(dir + "/" + suffix).scanSync({ cwd: repository, dot: true })]),
+    ]),
+  ];
+  const hash = new Bun.CryptoHasher("sha256");
+  hash.update(JSON.stringify([
+    Bun.version, process.platform, process.arch,
+    Bun.env.RUSTUP_TOOLCHAIN, Bun.env.RUSTFLAGS, Bun.env.CARGO_ENCODED_RUSTFLAGS,
+    Bun.env.CC_wasm32_unknown_unknown, Bun.env.CFLAGS_wasm32_unknown_unknown,
+    Bun.env.WEB_PROFILE,
+  ]));
+  for (const path of files.sort()) {
+    const bytes = await Bun.file(resolve(repository, path)).bytes();
+    hash.update(path + "\0" + bytes.length + "\0");
+    hash.update(bytes);
+  }
+  return hash.digest("hex");
+}
+
+if (import.meta.main) console.log(await ebiRuntimeKey());

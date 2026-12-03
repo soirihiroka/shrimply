@@ -1,0 +1,112 @@
+name: Publish documentation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".cargo/config.toml"
+      - ".github/actions/release-cache/**"
+      - ".github/workflows/docs.yml"
+      - ".gitmodules"
+      - "Cargo.toml"
+      - "Makefile"
+      - "rust-toolchain.toml"
+      - "assets/icons/**"
+      - "crates/ebi/**"
+      - "crates/math/color/**"
+      - "crates/math/core/**"
+      - "crates/media/fonts/**"
+      - "crates/resource-pipeline/**"
+      - "docs/**"
+      - "external/adwaita-icon-theme"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-documentation
+  cancel-in-progress: true
+
+env:
+  TZ: UTC
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.repository == 'soirihiroka/shrimply'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      CC_wasm32_unknown_unknown: clang-18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check out documentation icons
+        run: git submodule update --init --depth 1 external/adwaita-icon-theme
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: docs/package.json
+
+      - name: Fingerprint the Ebi runtime
+        id: runtime
+        run: |
+          key=$(bun docs/ebi-runtime-key.ts)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the compiled Ebi runtime
+        id: wasm
+        uses: ./.github/actions/release-cache
+        with:
+          scope: docs-ebi-wasm
+          root: crates/ebi/target/docs-web/pkg
+          paths: |
+            runtime-key
+            ebi_web.js
+            ebi_web_bg.wasm
+            ebi_web_bg.wasm.gz
+            ebi_web_local.js
+          key: ${{ steps.runtime.outputs.key }}
+
+      - name: Check the Wasm toolchain
+        if: steps.wasm.outputs.cache-hit != 'true'
+        run: |
+          clang-18 --version
+          rustup toolchain install --no-self-update
+
+      - name: Prerender documentation
+        run: make docs
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: documentation
+          path: docs/build/
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: documentation
+          path: docs/build
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Upload to Cloudflare Pages
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          bunx wrangler@4.169.1 pages deploy docs/build \
+            --project-name=shrimply --branch=main --commit-hash="$GITHUB_SHA"
