@@ -137,6 +137,7 @@
   display: flex;
   align-items: center;
   gap: .45rem;
+  padding-block-start: .5rem;
   padding-inline: .75rem;
 }
 .ebi-playbar button {
