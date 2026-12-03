@@ -1,12 +1,12 @@
 //! Native host adapter for the shared Ebi expression editor.
-use ebi_editor::EditorBuffer;
+use ebi_editor::{EditorBuffer, PointerMove};
 use shrimply_components_skia::{Vec2, slider};
 use std::{
     ops::{Deref, DerefMut, Range},
     time::Duration,
 };
 
-pub use ebi_editor::Command;
+pub use ebi_editor::{Command, Pointer};
 pub use skia_safe::ColorType;
 
 mod paint;
@@ -143,52 +143,116 @@ impl Editor {
         handled
     }
 
-    pub fn pointer_hold_at(&mut self, x: f32, y: f32) {
-        self.scroll_press = None;
-        let offset = self.offset_at_utf16(x, y);
-        self.buffer.pointer_hold(offset);
-        self.reveal_caret();
-    }
-
     pub fn pointer_press_at(&mut self, x: f32, y: f32, time: Duration, extend: bool) {
-        self.scroll_press = None;
-        if !extend && let Some(index) = self.completion_at(x, y) {
-            self.buffer.accept_completion(index);
-            self.reveal_caret();
-            return;
-        }
-        if !extend {
-            let point = [x, y];
-            for (axis, scrollbar) in self.scrollbars().into_iter().enumerate() {
-                if let Some(scrollbar) = scrollbar
-                    && let slider::Action::Drag { target } =
-                        slider::action(scrollbar, Vec2::new(x, y))
-                {
-                    let origin = target.unwrap_or(scrollbar.value);
-                    self.scroll[axis] = origin as f32;
-                    self.scroll_press = Some((axis, point[axis], origin));
-                    return;
-                }
-            }
-        }
-        let offset = self.offset_at_utf16(x, y);
-        self.buffer.pointer_press(offset, [x, y], time, extend);
-        self.reveal_caret();
+        self.pointer_down(Pointer {
+            x,
+            y,
+            time: time.as_secs_f64() * 1000.0,
+            extend,
+            ..Pointer::default()
+        });
     }
 
     pub fn pointer_drag_at(&mut self, x: f32, y: f32) {
-        if let Some((axis, start, value)) = self.scroll_press {
-            if let Some(scrollbar) = self.scrollbars()[axis]
-                && let Some(target) =
-                    slider::drag_target(scrollbar, value, f64::from([x, y][axis] - start))
-            {
-                self.scroll[axis] = target as f32;
-            }
+        self.pointer_move(Pointer {
+            x,
+            y,
+            ..Pointer::default()
+        });
+    }
+
+    pub fn pointer_down(&mut self, mut pointer: Pointer) {
+        self.scroll_press = None;
+        if pointer.touch {
+            self.buffer.pointer_down(pointer);
             return;
         }
-        let offset = self.offset_at_utf16(x, y);
-        self.buffer.pointer_drag(offset, [x, y]);
+        let Pointer { x, y, extend, .. } = pointer;
+        if !extend && self.pointer_controls(x, y, true) {
+            return;
+        }
+        pointer.offset = self.offset_at_utf16(x, y);
+        self.buffer.pointer_down(pointer);
         self.reveal_caret();
+    }
+
+    fn pointer_controls(&mut self, x: f32, y: f32, drag: bool) -> bool {
+        if let Some(index) = self.completion_at(x, y) {
+            self.buffer.accept_completion(index);
+            self.reveal_caret();
+            return true;
+        }
+        for (axis, scrollbar) in self.scrollbars().into_iter().enumerate() {
+            if let Some(scrollbar) = scrollbar
+                && let slider::Action::Drag { target } = slider::action(scrollbar, Vec2::new(x, y))
+            {
+                let origin = target.unwrap_or(scrollbar.value);
+                self.scroll[axis] = origin as f32;
+                if drag {
+                    self.scroll_press = Some((axis, [x, y][axis], origin));
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn pointer_move(&mut self, mut pointer: Pointer) -> bool {
+        if !pointer.touch {
+            if let Some((axis, start, value)) = self.scroll_press {
+                if let Some(scrollbar) = self.scrollbars()[axis]
+                    && let Some(target) = slider::drag_target(
+                        scrollbar,
+                        value,
+                        f64::from([pointer.x, pointer.y][axis] - start),
+                    )
+                {
+                    self.scroll[axis] = target as f32;
+                }
+                return true;
+            }
+            pointer.offset = self.offset_at_utf16(pointer.x, pointer.y);
+        }
+        match self.buffer.pointer_move(pointer) {
+            PointerMove::Scroll { dx, dy } => self.scroll(dx, dy),
+            PointerMove::Selection => {
+                self.reveal_caret();
+                true
+            }
+            PointerMove::Pending => true,
+            PointerMove::Ignored => false,
+        }
+    }
+
+    pub fn pointer_up(&mut self, mut pointer: Pointer) -> bool {
+        self.scroll_press = None;
+        if self.buffer.pointer_is_tap(pointer) && self.pointer_controls(pointer.x, pointer.y, false)
+        {
+            self.buffer.pointer_cancel(pointer);
+            return true;
+        }
+        if pointer.touch {
+            pointer.offset = self.offset_at_utf16(pointer.x, pointer.y);
+        }
+        let selected = self.buffer.pointer_up(pointer);
+        if selected {
+            self.reveal_caret();
+        }
+        selected
+    }
+
+    pub fn pointer_cancel(&mut self, pointer: Pointer) {
+        self.scroll_press = None;
+        self.buffer.pointer_cancel(pointer);
+    }
+
+    pub fn pointer_long_press(&mut self, mut pointer: Pointer) -> bool {
+        pointer.offset = self.offset_at_utf16(pointer.x, pointer.y);
+        let selected = self.buffer.pointer_long_press(pointer);
+        if selected {
+            self.reveal_caret();
+        }
+        selected
     }
 
     pub fn scroll(&mut self, dx: f32, dy: f32) -> bool {

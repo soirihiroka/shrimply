@@ -911,9 +911,12 @@ impl Parser<'_> {
                 }
             }
             if let Some(sink) = &mut self.formatting {
-                sink.end_arguments();
+                sink.close_arguments();
             }
             self.expect(")")?;
+            if let Some(sink) = &mut self.formatting {
+                sink.end_arguments();
+            }
         }
         if let (Some(_), Some(calls)) = (frame, &mut self.pending_calls) {
             calls.pop();
@@ -1275,21 +1278,20 @@ impl Parser<'_> {
         }
         let mut out = if self.eat(Keyword::Fn.text()) {
             let capabilities = self.function_capabilities()?;
-            let parameters = self.function_parameters()?;
+            let (parameters, result) = self.function_signature()?;
             if parameters
                 .iter()
                 .any(|parameter| parameter.default.is_some())
             {
                 return Err(self.error("function type parameters do not define default values; put defaults on the function value"));
             }
-            self.expect(":")?;
             TypeExpr::Function(
                 capabilities,
                 parameters
                     .into_iter()
                     .map(|parameter| (parameter.kind, parameter.name, parameter.ty))
                     .collect(),
-                Box::new(self.ty()?),
+                Box::new(result),
             )
         } else if self.eat(Keyword::Sig.text()) {
             TypeExpr::Signal(Box::new(self.type_expression(3)?))
@@ -1675,7 +1677,7 @@ impl Parser<'_> {
         }
         Ok(left)
     }
-    fn function_parameters(&mut self) -> Result<Vec<Parameter>, Diagnostic> {
+    fn function_signature(&mut self) -> Result<(Vec<Parameter>, TypeExpr), Diagnostic> {
         self.expect("(")?;
         let mut parameters = vec![];
         if !self.eat(")") {
@@ -1717,11 +1719,18 @@ impl Parser<'_> {
                 }
             }
             if let Some(sink) = &mut self.formatting {
-                sink.end_arguments();
+                sink.close_arguments();
             }
             self.expect(")")?;
         }
-        Ok(parameters)
+        self.expect(":")?;
+        let result = self.ty()?;
+        if !parameters.is_empty()
+            && let Some(sink) = &mut self.formatting
+        {
+            sink.end_arguments();
+        }
+        Ok((parameters, result))
     }
     fn function_capabilities(&mut self) -> Result<ebi_core::FnCapabilities, Diagnostic> {
         let mark = self.mark();
@@ -1757,9 +1766,7 @@ impl Parser<'_> {
         span: Span,
     ) -> Result<StatementKind, Diagnostic> {
         let generics = self.generics(span)?;
-        let parameters = self.function_parameters()?;
-        self.expect(":")?;
-        let result = self.ty()?;
+        let (parameters, result) = self.function_signature()?;
         let body = self.block()?;
         Ok(StatementKind::Function {
             capabilities,

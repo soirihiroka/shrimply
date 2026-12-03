@@ -12,6 +12,9 @@ use ebi_lang::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+mod pointer;
+pub use pointer::{Pointer, PointerMove};
+
 const INDENT: &str = "  ";
 const MAX_UNDO: usize = 64;
 const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(500);
@@ -126,6 +129,8 @@ pub struct EditorBuffer {
     dirty: bool,
     pending_source: Option<String>,
     press: Option<Press>,
+    mouse: Option<i32>,
+    touch: Option<pointer::Touch>,
 }
 
 impl EditorBuffer {
@@ -151,6 +156,8 @@ impl EditorBuffer {
             dirty: false,
             pending_source: None,
             press: None,
+            mouse: None,
+            touch: None,
         }
     }
 
@@ -199,6 +206,8 @@ impl EditorBuffer {
             self.commit_composition();
             self.completion = None;
             self.press = None;
+            self.mouse = None;
+            self.touch = None;
         }
         self.focused = focused;
         if !focused && let Some(source) = self.pending_source.take() {

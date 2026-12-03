@@ -2,7 +2,7 @@ use super::{LintDiagnostic, LintSeverity};
 use crate::{
     CheckedModule,
     ast::{BindingKind, ExprKind, Module, StatementKind, TypeExpr},
-    editing::{collect_symbols, visible},
+    editing::{SymbolKind, collect_symbols, visible},
 };
 use ebi_core::{Span, Type};
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,6 +95,7 @@ pub fn naming_and_dead_code(
 
 pub fn unused_bindings(
     module: &Module,
+    checked: Option<&CheckedModule>,
     inspect_root: bool,
     source: &str,
     diagnostics: &mut Vec<LintDiagnostic>,
@@ -108,27 +109,47 @@ pub fn unused_bindings(
     for statement in &module.statements {
         statement.visit_all_expressions(&mut |expr| {
             if let ExprKind::Name(name) = &expr.kind
-                && let Some(symbol) = names.get(name.as_str()).and_then(|candidates| {
-                    candidates
-                        .iter()
-                        .filter(|symbol| visible(symbol, expr.span.start))
-                        .max_by_key(|symbol| (symbol.scope.start, symbol.selection.start))
-                })
-                && !(symbol.kind == 12
-                    && expr.span.start < symbol.span.end
-                    && expr.span.start >= symbol.span.start)
+                && let Some(candidates) = names.get(name.as_str())
+                && let Some(symbol) = candidates
+                    .iter()
+                    .filter(|symbol| visible(symbol, expr.span.start))
+                    .max_by_key(|symbol| (symbol.scope.start, symbol.selection.start))
             {
-                used.insert((symbol.selection.start, symbol.selection.end));
+                if symbol.kind != SymbolKind::Function {
+                    used.insert((symbol.selection.start, symbol.selection.end));
+                } else if !candidates.iter().any(|clause| {
+                    clause.kind == SymbolKind::Function
+                        && clause.scope == symbol.scope
+                        && clause.span.start <= expr.span.start
+                        && expr.span.start < clause.span.end
+                }) {
+                    used.extend(
+                        candidates
+                            .iter()
+                            .filter(|clause| {
+                                clause.kind == SymbolKind::Function && clause.scope == symbol.scope
+                            })
+                            .map(|clause| (clause.selection.start, clause.selection.end)),
+                    );
+                }
             }
         });
     }
     let mut reflected = BTreeSet::new();
+    let mut costly = BTreeSet::new();
     for statement in &module.statements {
-        statement.visit(&mut |statement| {
-            if let StatementKind::Bind { value, .. } = &statement.kind {
+        statement.visit(&mut |binding| {
+            if let StatementKind::Bind { kind, value, .. } = &binding.kind {
+                let checked = checked.filter(|_| inspect_root && binding.span == statement.span);
+                if checked.is_some() && *kind == BindingKind::Sig {
+                    costly.insert(binding.span.start);
+                }
                 value.visit(&mut |expr| {
                     if matches!(expr.kind, ExprKind::Reflect { .. }) {
-                        reflected.insert(statement.span.start);
+                        reflected.insert(binding.span.start);
+                    }
+                    if checked.is_some_and(|checked| super::expensive(expr, checked).is_some()) {
+                        costly.insert(binding.span.start);
                     }
                 });
             }
@@ -136,20 +157,30 @@ pub fn unused_bindings(
     }
     for symbol in symbols {
         let span = symbol.selection;
-        if matches!(symbol.kind, 12..=14)
-            && (inspect_root || !symbol.root)
+        if matches!(
+            symbol.kind,
+            SymbolKind::Function | SymbolKind::Variable | SymbolKind::Constant
+        ) && (inspect_root || !symbol.root)
             && span.end > span.start
             && !symbol.name.starts_with('_')
             && !used.contains(&(span.start, span.end))
             && !reflected.contains(&symbol.span.start)
         {
-            diagnostics.push(issue(
-                LintSeverity::Unused,
-                "L001",
-                format!("'{}' is never used.", symbol.name),
-                source,
-                span,
-            ));
+            let (severity, message) = if costly.contains(&symbol.span.start) {
+                (
+                    LintSeverity::Warning,
+                    format!(
+                        "'{}' is never referenced in this script. Demand preparation can leave eligible pure work unevaluated. Full check and inspection still evaluate it. Remove unused work or prefix an intentional inspection binding with '_'",
+                        symbol.name
+                    ),
+                )
+            } else {
+                (
+                    LintSeverity::Unused,
+                    format!("'{}' is never used.", symbol.name),
+                )
+            };
+            diagnostics.push(issue(severity, "L001", message, source, span));
         }
     }
 }

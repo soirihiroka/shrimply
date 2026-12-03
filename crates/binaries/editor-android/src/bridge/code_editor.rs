@@ -6,7 +6,7 @@ use jni::{
     sys::{jboolean, jfloat, jint, jlong},
 };
 use serde_json::json;
-use shrimply_code_editor_ffi::{ColorType, Command, Editor};
+use shrimply_code_editor_ffi::{ColorType, Command, Editor, Pointer};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -125,29 +125,30 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
     _: JObject<'a>,
     id: jlong,
     event: JString<'a>,
-    first: jint,
-    second: jint,
-    flags: jint,
-    text: JString<'a>,
-    time: jlong,
 ) -> JString<'a> {
     raw.with_env(|env| {
-        let event = event.try_to_string(env)?;
-        let text = text.try_to_string(env)?;
+        let Ok(input) = serde_json::from_str::<serde_json::Value>(&event.try_to_string(env)?)
+        else {
+            return env.new_string("null");
+        };
+        let event = input["op"].as_str().unwrap_or_default();
+        let number = |field: &str| input[field].as_i64().unwrap_or_default() as i32;
+        let (first, second, flags) = (number("first"), number("second"), number("flags"));
+        let text = input["text"].as_str().unwrap_or_default();
         let reply = EDITORS.with_borrow_mut(|(_, editors)| {
             let Some(editor) = editors.get_mut(&id) else {
                 return json!(null);
             };
             let range = || first.max(0) as usize..second.max(0) as usize;
             let mut handled = true;
-            match event.as_str() {
-                "sync" => editor.synchronize(text),
+            match event {
+                "sync" => editor.synchronize(text.to_owned()),
                 "names" => editor.set_names(text.split_whitespace().map(str::to_owned).collect()),
                 "focus" => editor.focus(first != 0),
-                "type" => editor.type_text(&text),
-                "insert" => editor.insert(&text),
-                "paste" => editor.paste_clipboard(&text),
-                "replace" => editor.replace_utf16(Some(range()), &text),
+                "type" => editor.type_text(text),
+                "insert" => editor.insert(text),
+                "paste" => editor.paste_clipboard(text),
+                "replace" => editor.replace_utf16(Some(range()), text),
                 "commit" | "compose" => {
                     let start = editor
                         .composition_utf16()
@@ -155,9 +156,9 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
                         .start;
                     let length = text.encode_utf16().count();
                     if event == "commit" {
-                        editor.insert(&text);
+                        editor.insert(text);
                     } else {
-                        editor.compose_utf16(None, &text, length..length);
+                        editor.compose_utf16(None, text, length..length);
                     }
                     if first != 1 {
                         let position = if first > 0 {
@@ -174,19 +175,20 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
                 "compose_region" => editor.begin_composition(range()),
                 "finish_compose" => editor.commit_composition(),
                 "selection" => editor.select_utf16(range().start, range().end),
-                "press" => editor.pointer_press_at(
-                    f32::from_bits(first as u32),
-                    f32::from_bits(second as u32),
-                    std::time::Duration::from_millis(time.max(0) as u64),
-                    flags != 0,
-                ),
-                "drag" => editor
-                    .pointer_drag_at(f32::from_bits(first as u32), f32::from_bits(second as u32)),
-                "hold" => editor
-                    .pointer_hold_at(f32::from_bits(first as u32), f32::from_bits(second as u32)),
-                "scroll" => {
-                    handled =
-                        editor.scroll(f32::from_bits(first as u32), f32::from_bits(second as u32))
+                "pointer_down" | "pointer_move" | "pointer_up" | "pointer_cancel"
+                | "pointer_long_press" | "scroll" => {
+                    let Ok(pointer) = serde_json::from_value::<Pointer>(input["pointer"].clone())
+                    else {
+                        return json!(null);
+                    };
+                    match event {
+                        "pointer_down" => editor.pointer_down(pointer),
+                        "pointer_move" => handled = editor.pointer_move(pointer),
+                        "pointer_up" => handled = editor.pointer_up(pointer),
+                        "pointer_cancel" => editor.pointer_cancel(pointer),
+                        "pointer_long_press" => handled = editor.pointer_long_press(pointer),
+                        _ => handled = editor.scroll(pointer.x, pointer.y),
+                    }
                 }
                 "query" => {}
                 key => {

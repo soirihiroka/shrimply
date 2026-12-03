@@ -186,7 +186,11 @@ impl Sink {
             let next = tail[offset..].trim_start_matches([' ', '\t']);
             if !next.starts_with('\n') {
                 self.append("\n");
-                self.append(if start + offset == group.closing { &closing_indent } else { &indent });
+                self.append(if start + offset == group.closing {
+                    &closing_indent
+                } else {
+                    &indent
+                });
             }
             cursor = tail.len() - next.len();
         }
@@ -202,7 +206,11 @@ impl Sink {
 
     pub fn close_arguments(&mut self) {
         if self.state.suspended == 0 {
-            self.state.arguments.last_mut().expect("argument group").closing = self.output.len();
+            self.state
+                .arguments
+                .last_mut()
+                .expect("argument group")
+                .closing = self.output.len();
         }
     }
 

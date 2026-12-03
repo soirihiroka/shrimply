@@ -192,7 +192,7 @@ fn quoted_choices(
         if let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"')) {
             let content = &rest[1..];
             let end = content
-                .find(|c: char| c == quote || c == '\n')
+                .find([quote, '\n'])
                 .map_or(source.len(), |index| span.start + 1 + index);
             let prefix = source.get(span.start + 1..cursor.min(end))?;
             let closed = source[end..].starts_with(quote);
@@ -222,6 +222,7 @@ pub(super) fn completion(
     identifier: Range<usize>,
     recovery: &Recovery,
     automatic: bool,
+    in_literal: bool,
 ) -> Option<Option<Completion>> {
     if let Some(opening) = markup_opening_at(&recovery.markup, cursor) {
         if contains(opening.name_span, cursor) {
@@ -356,7 +357,7 @@ pub(super) fn completion(
         }
     }
 
-    if let Some(base) = source[..identifier.start].trim_end().strip_suffix('.') {
+    if !in_literal && let Some(base) = source[..identifier.start].trim_end().strip_suffix('.') {
         let base = base.trim_end();
         let name = &base[base
             .trim_end_matches(|c: char| c == '_' || c.is_alphanumeric())

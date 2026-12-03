@@ -6,16 +6,21 @@
 #include <QGuiApplication>
 #include <QInputMethod>
 #include <QInputMethodEvent>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QQuickWindow>
+#include <QTouchEvent>
 #include <QWheelEvent>
 #include <cmath>
+#include <optional>
 
 namespace shrimply {
 
 struct CodeEditorState {
     rust::Box<QtCodeEditor> editor = new_code_editor();
+    std::optional<int> touch;
 };
 
 static rust::Str utf8(const QByteArray &text) {
@@ -24,6 +29,13 @@ static rust::Str utf8(const QByteArray &text) {
 
 static QString qstring(rust::Str text) {
     return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
+}
+
+static QByteArray pointerJson(QPointF point, double time, bool extend, int id = 0, bool touch = false) {
+    return QJsonDocument(QJsonObject{
+        {"id", id}, {"x", point.x()}, {"y", point.y()}, {"time", time},
+        {"touch", touch}, {"extend", extend},
+    }).toJson(QJsonDocument::Compact);
 }
 
 void write_editor_clipboard(rust::Str text) {
@@ -38,6 +50,7 @@ rust::String read_editor_clipboard() {
 CodeEditorItem::CodeEditorItem(QQuickItem *parent)
     : QQuickPaintedItem(parent), state_(std::make_unique<CodeEditorState>()) {
     setAcceptedMouseButtons(Qt::LeftButton);
+    setAcceptTouchEvents(true);
     setCursor(QCursor(Qt::IBeamCursor));
     setFlag(ItemAcceptsInputMethod, true);
     setActiveFocusOnTab(true);
@@ -207,8 +220,8 @@ QVariant CodeEditorItem::inputMethodQuery(Qt::InputMethodQuery query) const {
 
 void CodeEditorItem::mousePressEvent(QMouseEvent *event) {
     forceActiveFocus(Qt::MouseFocusReason);
-    auto point = event->position();
-    state_->editor->pointer_press(point.x(), point.y(), event->timestamp(), event->modifiers().testFlag(Qt::ShiftModifier));
+    state_->editor->pointer_down(utf8(pointerJson(event->position(), event->timestamp(),
+        event->modifiers().testFlag(Qt::ShiftModifier))));
     refresh();
     event->accept();
 }
@@ -218,15 +231,61 @@ void CodeEditorItem::mouseDoubleClickEvent(QMouseEvent *event) {
 }
 
 void CodeEditorItem::mouseMoveEvent(QMouseEvent *event) {
-    auto point = event->position();
-    state_->editor->pointer_drag(point.x(), point.y());
+    if (!(event->buttons() & Qt::LeftButton)) return;
+    state_->editor->pointer_move(utf8(pointerJson(event->position(), event->timestamp(), false)));
     refresh();
+    event->accept();
+}
+
+void CodeEditorItem::mouseReleaseEvent(QMouseEvent *event) {
+    state_->editor->pointer_up(utf8(pointerJson(event->position(), event->timestamp(), false)));
+    event->accept();
+}
+
+void CodeEditorItem::mouseUngrabEvent() {
+    state_->editor->pointer_cancel(utf8(pointerJson({}, 0, false)));
+}
+
+void CodeEditorItem::touchUngrabEvent() {
+    if (state_->touch) {
+        state_->editor->pointer_cancel(utf8(pointerJson({}, 0, false, *state_->touch, true)));
+        state_->touch.reset();
+    }
+}
+
+void CodeEditorItem::touchEvent(QTouchEvent *event) {
+    const auto &points = event->points();
+    if (event->type() == QEvent::TouchCancel || points.size() != 1) {
+        touchUngrabEvent();
+        event->accept();
+        return;
+    }
+    const auto &point = points.first();
+    const auto json = pointerJson(point.position(), event->timestamp(), false, point.id(), true);
+    if (event->type() == QEvent::TouchBegin) {
+        state_->touch = point.id();
+        state_->editor->pointer_down(utf8(json));
+    } else if (state_->touch == point.id()) {
+        if (event->type() == QEvent::TouchEnd) {
+            state_->touch.reset();
+            if (state_->editor->pointer_up(utf8(json))) {
+                forceActiveFocus(Qt::MouseFocusReason);
+                QGuiApplication::inputMethod()->show();
+                refresh();
+            }
+        } else if (state_->editor->pointer_move(utf8(json))) {
+            refresh();
+        } else {
+            event->ignore();
+            return;
+        }
+    }
     event->accept();
 }
 
 void CodeEditorItem::wheelEvent(QWheelEvent *event) {
     const auto delta = event->pixelDelta().isNull() ? QPointF(event->angleDelta()) / 4.0 : QPointF(event->pixelDelta());
-    const bool scrolled = state_->editor->scroll(-delta.x(), -delta.y());
+    const bool scrolled = state_->editor->scroll(utf8(pointerJson(-delta, event->timestamp(), false)));
     event->setAccepted(scrolled);
     if (scrolled) refresh();
 }

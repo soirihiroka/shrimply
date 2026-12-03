@@ -4,7 +4,7 @@ use ebi_lang::{
     AnalyzedModule,
     ast::{BindingKind, Expr, ExprKind, Module, StatementKind},
     core::{Signature, Span, Type},
-    editing::{Symbol, declaration_signature, symbols, visible},
+    editing::{Symbol, SymbolKind, declaration_signature, symbols, visible},
     prelude,
 };
 use serde_json::{Value, json};
@@ -394,7 +394,7 @@ pub(crate) fn completion(
                         docs::declaration(&module.ast, &document.text, declaration)?.markdown(true)
                     }),
             );
-            items.insert(name.clone(), with_docs(json!({"label":name,"kind":if symbol.kind==12 {3} else {6},"detail":symbol.ty.as_ref().map(ToString::to_string).unwrap_or_else(||"declared in this scope".into())}), documentation));
+            items.insert(name.clone(), with_docs(json!({"label":name,"kind":if symbol.kind == SymbolKind::Function {3} else {6},"detail":symbol.ty.as_ref().map(ToString::to_string).unwrap_or_else(||"declared in this scope".into())}), documentation));
         }
         // Identifier-prefix inspection chooses a namespace; all fields and types
         // still come from compiler metadata rather than a second source parser.
@@ -414,7 +414,7 @@ pub(crate) fn completion(
                     .collect::<Vec<_>>();
                 if let Type::Record(fields) = &receiver {
                     let imported = find_symbol(module, document.text.len(), base, offset)
-                        .filter(|symbol| symbol.kind == 2)
+                        .filter(|symbol| symbol.kind == SymbolKind::Module)
                         .and_then(|_| {
                             navigation::imported_module(workspace, analysis, module, base)
                         })
@@ -682,7 +682,7 @@ pub(crate) fn hover(workspace: &Workspace, uri: &str, position: &Value) -> Resul
     let (label, documentation, range) = if let Some(symbol) = declaration {
         let documentation = docs::declaration(&module.ast, &document.text, &symbol)
             .and_then(|docs| docs.markdown(true));
-        let clause = (symbol.kind == 12)
+        let clause = (symbol.kind == SymbolKind::Function)
             .then(|| declaration_signature(module, &symbol.name, symbol.span))
             .flatten();
         let display_type = clause
@@ -806,10 +806,22 @@ pub(crate) fn document_symbols(workspace: &Workspace, uri: &str) -> Result<Value
         return Ok(json!([]));
     };
     Ok(json!(symbols(module,document.text.len()).into_iter().filter(|symbol|symbol.root).map(|symbol| {
-        let clause=(symbol.kind==12).then(||declaration_signature(module,&symbol.name,symbol.span)).flatten();
+        let clause=(symbol.kind == SymbolKind::Function).then(||declaration_signature(module,&symbol.name,symbol.span)).flatten();
         let detail=clause.map(|signature|Type::Function(signature.clone()).to_string()).or_else(||symbol.ty.map(|ty|ty.to_string())).unwrap_or_default();
-        json!({"name":symbol.name,"kind":symbol.kind,"detail":detail,"range":document.range(symbol.span),"selectionRange":document.range(symbol.selection)})
+        json!({"name":symbol.name,"kind":document_symbol_kind(symbol.kind),"detail":detail,"range":document.range(symbol.span),"selectionRange":document.range(symbol.selection)})
     }).collect::<Vec<_>>()))
+}
+
+fn document_symbol_kind(kind: SymbolKind) -> u32 {
+    match kind {
+        SymbolKind::Module => 2,
+        SymbolKind::Enum => 10,
+        SymbolKind::Function => 12,
+        SymbolKind::Variable => 13,
+        SymbolKind::Constant => 14,
+        SymbolKind::EnumVariant => 22,
+        SymbolKind::TypeAlias | SymbolKind::TypeParameter => 26,
+    }
 }
 
 struct CallPosition {
@@ -1161,9 +1173,9 @@ pub(crate) fn semantic_tokens(workspace: &Workspace, uri: &str) -> Result<Value,
             && symbol.selection.end - symbol.selection.start == symbol.name.len()
         {
             let kind = match symbol.kind {
-                2 => 0,
-                26 | 10 => 1,
-                12 => 2,
+                SymbolKind::Module => 0,
+                SymbolKind::TypeAlias | SymbolKind::TypeParameter | SymbolKind::Enum => 1,
+                SymbolKind::Function => 2,
                 _ => 3,
             };
             tokens.insert((symbol.selection.start, symbol.selection.end), (kind, 1));

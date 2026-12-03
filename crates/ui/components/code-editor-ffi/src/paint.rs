@@ -180,44 +180,42 @@ impl Editor {
         for scrollbar in self.scrollbars().into_iter().flatten() {
             draw_scrollbar(canvas, scrollbar);
         }
-        if self.focused() {
-            if let Some((popup, first, count)) = self.completion_layout()
-                && let Some((candidates, selected)) = self.buffer.completion()
-            {
-                let shape = RRect::new_rect_xy(popup, 6.0, 6.0);
-                canvas.draw_rrect(shape, &paint(theme.popover_bg));
-                let mut stroke = paint(theme.sidebar_border);
-                stroke.set_style(skia_safe::paint::Style::Stroke);
-                canvas.draw_rrect(shape, &stroke);
-                canvas.save();
-                canvas.clip_rrect(shape, None, true);
-                for (row, candidate) in candidates[first..first + count].iter().enumerate() {
-                    let top = popup.top + row as f32 * SUGGESTION_HEIGHT;
-                    let foreground = if first + row == selected {
-                        canvas.draw_rect(
-                            Rect::from_xywh(popup.left, top, popup.width(), SUGGESTION_HEIGHT),
-                            &paint(theme.accent_bg),
-                        );
-                        theme.accent_fg
-                    } else {
-                        theme.popover_fg
-                    };
-                    let style = paragraph_style(foreground.into());
-                    let mut builder =
-                        FONTS.with(|fonts| ParagraphBuilder::new(&style, fonts.clone()));
-                    builder.add_text(&candidate.name);
-                    let mut label = builder.build();
-                    label.layout(f32::INFINITY);
-                    label.paint(
-                        canvas,
-                        (
-                            popup.left + INSET,
-                            top + (SUGGESTION_HEIGHT - label.height()) / 2.0,
-                        ),
+        if self.focused()
+            && let Some((popup, first, count)) = self.completion_layout()
+            && let Some((candidates, selected)) = self.buffer.completion()
+        {
+            let shape = RRect::new_rect_xy(popup, 6.0, 6.0);
+            canvas.draw_rrect(shape, &paint(theme.popover_bg));
+            let mut stroke = paint(theme.sidebar_border);
+            stroke.set_style(skia_safe::paint::Style::Stroke);
+            canvas.draw_rrect(shape, &stroke);
+            canvas.save();
+            canvas.clip_rrect(shape, None, true);
+            for (row, candidate) in candidates[first..first + count].iter().enumerate() {
+                let top = popup.top + row as f32 * SUGGESTION_HEIGHT;
+                let foreground = if first + row == selected {
+                    canvas.draw_rect(
+                        Rect::from_xywh(popup.left, top, popup.width(), SUGGESTION_HEIGHT),
+                        &paint(theme.accent_bg),
                     );
-                }
-                canvas.restore();
+                    theme.accent_fg
+                } else {
+                    theme.popover_fg
+                };
+                let style = paragraph_style(foreground.into());
+                let mut builder = FONTS.with(|fonts| ParagraphBuilder::new(&style, fonts.clone()));
+                builder.add_text(&candidate.name);
+                let mut label = builder.build();
+                label.layout(f32::INFINITY);
+                label.paint(
+                    canvas,
+                    (
+                        popup.left + INSET,
+                        top + (SUGGESTION_HEIGHT - label.height()) / 2.0,
+                    ),
+                );
             }
+            canvas.restore();
         }
     }
 

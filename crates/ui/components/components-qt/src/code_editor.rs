@@ -1,4 +1,4 @@
-use shrimply_code_editor_ffi::{ColorType, Command, Editor};
+use shrimply_code_editor_ffi::{ColorType, Command, Editor, Pointer};
 
 #[cxx::bridge(namespace = "shrimply")]
 mod ffi {
@@ -26,9 +26,11 @@ mod ffi {
         fn focus(self: &mut QtCodeEditor, focused: bool);
         fn changed(self: &mut QtCodeEditor) -> bool;
         fn key(self: &mut QtCodeEditor, key: &str, extend: bool, word: bool) -> bool;
-        fn pointer_press(self: &mut QtCodeEditor, x: f32, y: f32, milliseconds: u64, extend: bool);
-        fn pointer_drag(self: &mut QtCodeEditor, x: f32, y: f32);
-        fn scroll(self: &mut QtCodeEditor, dx: f32, dy: f32) -> bool;
+        fn pointer_down(self: &mut QtCodeEditor, json: &str);
+        fn pointer_move(self: &mut QtCodeEditor, json: &str) -> bool;
+        fn pointer_up(self: &mut QtCodeEditor, json: &str) -> bool;
+        fn pointer_cancel(self: &mut QtCodeEditor, json: &str);
+        fn scroll(self: &mut QtCodeEditor, json: &str) -> bool;
         fn type_text(self: &mut QtCodeEditor, value: &str);
         fn insert(self: &mut QtCodeEditor, value: &str, start: i32, length: i32);
         fn compose(self: &mut QtCodeEditor, value: &str, cursor: usize);
@@ -90,15 +92,24 @@ impl QtCodeEditor {
     fn key(&mut self, key: &str, extend: bool, word: bool) -> bool {
         Command::from_action(key).is_some_and(|command| self.0.command(command, extend, word))
     }
-    fn pointer_press(&mut self, x: f32, y: f32, milliseconds: u64, extend: bool) {
-        self.0
-            .pointer_press_at(x, y, std::time::Duration::from_millis(milliseconds), extend);
+    fn pointer_down(&mut self, json: &str) {
+        if let Ok(pointer) = Pointer::from_json(json) {
+            self.0.pointer_down(pointer);
+        }
     }
-    fn pointer_drag(&mut self, x: f32, y: f32) {
-        self.0.pointer_drag_at(x, y);
+    fn pointer_move(&mut self, json: &str) -> bool {
+        Pointer::from_json(json).is_ok_and(|pointer| self.0.pointer_move(pointer))
     }
-    fn scroll(&mut self, dx: f32, dy: f32) -> bool {
-        self.0.scroll(dx, dy)
+    fn pointer_up(&mut self, json: &str) -> bool {
+        Pointer::from_json(json).is_ok_and(|pointer| self.0.pointer_up(pointer))
+    }
+    fn pointer_cancel(&mut self, json: &str) {
+        if let Ok(pointer) = Pointer::from_json(json) {
+            self.0.pointer_cancel(pointer);
+        }
+    }
+    fn scroll(&mut self, json: &str) -> bool {
+        Pointer::from_json(json).is_ok_and(|pointer| self.0.scroll(pointer.x, pointer.y))
     }
     fn type_text(&mut self, value: &str) {
         self.0.type_text(value);

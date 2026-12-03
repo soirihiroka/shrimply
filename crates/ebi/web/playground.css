@@ -86,7 +86,8 @@
   height: var(--ebi-editor-height);
   border-radius: inherit;
   cursor: text;
-  touch-action: pan-x pan-y;
+  touch-action: pan-x pan-y pinch-zoom;
+  -webkit-touch-callout: none;
 }
 .ebi-editor canvas:focus-visible { outline: none; }
 .ebi-editor:has(canvas:focus-visible) { outline: 2px solid var(--ebi-accent); outline-offset: -2px; }

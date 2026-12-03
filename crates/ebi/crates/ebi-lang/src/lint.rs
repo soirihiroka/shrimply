@@ -30,7 +30,7 @@ pub struct LintDiagnostic {
 
 impl LintDiagnostic {
     pub fn is_unnecessary(&self) -> bool {
-        self.severity == LintSeverity::Unused || self.code == "S112"
+        self.severity == LintSeverity::Unused || matches!(self.code.as_str(), "L001" | "S112")
     }
 }
 
@@ -99,6 +99,7 @@ impl Engine {
                 );
                 style::unused_bindings(
                     &module.ast,
+                    Some(&module.checked),
                     module.id == entry,
                     &module.id,
                     &mut diagnostics,

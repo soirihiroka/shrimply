@@ -12,7 +12,7 @@ use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSObjectProtocol,
     NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString,
 };
-use shrimply_code_editor_ffi::{Command, Editor};
+use shrimply_code_editor_ffi::{Command, Editor, Pointer};
 use shrimply_surface_metal_skia::Renderer;
 use std::{cell::RefCell, ops::Range};
 
@@ -85,15 +85,26 @@ define_class!(
         fn mouse_down(&self, event: &NSEvent) {
             if let Some(window) = self.window() { window.makeFirstResponder(Some(self)); }
             let point = self.convertPoint_fromView(event.locationInWindow(), None);
-            self.update(|editor| editor.pointer_press_at(point.x as f32, point.y as f32,
-                std::time::Duration::from_secs_f64(event.timestamp()),
-                event.modifierFlags().contains(NSEventModifierFlags::Shift)));
+            self.update(|editor| editor.pointer_down(Pointer {
+                x: point.x as f32,
+                y: point.y as f32,
+                time: event.timestamp() * 1000.0,
+                extend: event.modifierFlags().contains(NSEventModifierFlags::Shift),
+                ..Pointer::default()
+            }));
         }
 
         #[unsafe(method(mouseDragged:))]
         fn drag(&self, event: &NSEvent) {
             let point = self.convertPoint_fromView(event.locationInWindow(), None);
-            self.update(|editor| editor.pointer_drag_at(point.x as f32, point.y as f32));
+            self.update(|editor| {
+                editor.pointer_move(Pointer { x: point.x as f32, y: point.y as f32, ..Pointer::default() });
+            });
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, _: &NSEvent) {
+            self.ivars().editor.borrow_mut().pointer_up(Pointer::default());
         }
 
         #[unsafe(method(scrollWheel:))]

@@ -10,14 +10,12 @@ import android.text.Selection
 import android.text.SpannableStringBuilder
 import android.view.ActionMode
 import android.view.GestureDetector
-import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.PointerIcon
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
@@ -33,7 +31,7 @@ internal object NativeCodeEditor {
     external fun create(source: String, names: String): Long
     external fun close(id: Long)
     external fun copyToClipboard(id: Long, clipboard: ClipboardManager, cut: Boolean)
-    external fun event(id: Long, event: String, first: Int, second: Int, flags: Int, text: String, time: Long): String
+    external fun event(id: Long, json: String): String
     external fun draw(id: Long, pixels: ByteBuffer, width: Int, height: Int, stride: Int, scale: Float, dark: Boolean)
 }
 
@@ -65,7 +63,6 @@ internal fun ExpressionCodeEditor(
 
 private class CodeEditorView(context: Context, source: String, names: String) : View(context) {
     private val density = resources.displayMetrics.density
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop / density
     private val keyboard = context.getSystemService(InputMethodManager::class.java)
     private val clipboard = context.getSystemService(ClipboardManager::class.java)
     private var id = NativeCodeEditor.create(source, names)
@@ -74,11 +71,10 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
     private val longPress = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent) = true
         override fun onLongPress(event: MotionEvent) {
-            if (!isEnabled || pointerMoved) return
-            requestFocus()
-            pointerMoved = true
-            event("hold", (event.x / density).toBits(), (event.y / density).toBits())
-            openTextActions()
+            if (isEnabled && event("pointer_long_press", pointer = pointer(event))) {
+                requestFocus()
+                openTextActions()
+            }
         }
     })
     private var names = names
@@ -92,13 +88,6 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
     private var markedEnd = -1
     private var bitmap: Bitmap? = null
     private var pixels: ByteBuffer? = null
-    private var firstTouchX = 0f
-    private var firstTouchY = 0f
-    private var firstTouchTime = 0L
-    private var pointerMoved = false
-    private var scrolling = false
-    private var previousX = 0f
-    private var previousY = 0f
     var edited: (String) -> Unit = {}
     var committed: () -> Unit = {}
     var dark = false
@@ -134,9 +123,12 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         }
     }
 
-    private fun event(op: String, first: Int = 0, second: Int = 0, flags: Int = 0, value: String = "", time: Long = 0): Boolean {
+    private fun event(op: String, first: Int = 0, second: Int = 0, flags: Int = 0, value: String = "", pointer: JSONObject? = null): Boolean {
         if (id == 0L) return false
-        val result = JSONObject(NativeCodeEditor.event(id, op, first, second, flags, value, time))
+        val input = JSONObject().put("op", op).put("first", first).put("second", second)
+            .put("flags", flags).put("text", value)
+        if (pointer != null) input.put("pointer", pointer)
+        val result = JSONObject(NativeCodeEditor.event(id, input.toString()))
         text = result.getString("text")
         start = result.getInt("start")
         end = result.getInt("end")
@@ -179,54 +171,43 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         canvas.drawBitmap(image, 0f, 0f, null)
     }
 
+    private fun pointer(event: MotionEvent): JSONObject = JSONObject()
+        .put("id", event.getPointerId(0))
+        .put("x", (event.x / density).toDouble())
+        .put("y", (event.y / density).toDouble())
+        .put("touch", event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER)
+        .put("time", event.eventTime)
+        .put("extend", event.metaState and KeyEvent.META_SHIFT_ON != 0)
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isEnabled) return false
-        if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) longPress.onTouchEvent(event)
-        val x = event.x / density
-        val y = event.y / density
+        val pointer = pointer(event)
+        val touch = pointer.getBoolean("touch")
+        if (touch) longPress.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 textActions?.finish()
                 parent.requestDisallowInterceptTouchEvent(true)
-                firstTouchX = x
-                firstTouchY = y
-                firstTouchTime = event.eventTime
-                previousX = x
-                previousY = y
-                pointerMoved = false
-                scrolling = false
+                if (!touch) requestFocus()
+                event("pointer_down", pointer = pointer)
             }
             MotionEvent.ACTION_MOVE -> {
-                if (!pointerMoved && kotlin.math.hypot(x - firstTouchX, y - firstTouchY) >= touchSlop) {
-                    pointerMoved = true
-                    scrolling = !event.isFromSource(InputDevice.SOURCE_MOUSE) &&
-                        kotlin.math.abs(y - firstTouchY) > kotlin.math.abs(x - firstTouchX)
-                    if (!scrolling) {
-                        requestFocus()
-                        event("press", firstTouchX.toBits(), firstTouchY.toBits(), time = firstTouchTime)
-                    }
-                }
-                if (scrolling) {
-                    if (!event("scroll", (previousX - x).toBits(), (previousY - y).toBits())) {
-                        parent.requestDisallowInterceptTouchEvent(false)
-                    }
-                    previousX = x
-                    previousY = y
-                } else if (pointerMoved) {
-                    event("drag", x.toBits(), y.toBits())
+                if (!event("pointer_move", pointer = pointer) && touch) {
+                    parent.requestDisallowInterceptTouchEvent(false)
                 }
             }
             MotionEvent.ACTION_UP -> {
                 parent.requestDisallowInterceptTouchEvent(false)
-                if (!pointerMoved) {
+                if (event("pointer_up", pointer = pointer)) {
                     requestFocus()
-                    val extend = (event.metaState and KeyEvent.META_SHIFT_ON) != 0
-                    event("press", firstTouchX.toBits(), firstTouchY.toBits(), flags = if (extend) 1 else 0, time = firstTouchTime)
                     performClick()
                     keyboard.showSoftInput(this, 0)
                 }
             }
-            MotionEvent.ACTION_CANCEL -> parent.requestDisallowInterceptTouchEvent(false)
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
+                event("pointer_cancel", pointer = pointer)
+                parent.requestDisallowInterceptTouchEvent(false)
+            }
         }
         return true
     }
@@ -239,9 +220,9 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.actionMasked != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(event)
-        return event("scroll",
-            (-event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 24f).toBits(),
-            (-event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 24f).toBits())
+        return event("scroll", pointer = JSONObject().put("id", 0)
+            .put("x", (-event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 24f).toDouble())
+            .put("y", (-event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 24f).toDouble()))
     }
 
     override fun onKeyDown(keyCode: Int, key: KeyEvent): Boolean {

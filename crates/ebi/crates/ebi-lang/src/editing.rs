@@ -35,7 +35,7 @@ pub fn source_diagnostics(source: &str, recovery: &Recovery) -> Vec<crate::LintD
             span: error.span,
         });
     } else {
-        style::unused_bindings(&recovery.module, true, "editor", &mut diagnostics);
+        style::unused_bindings(&recovery.module, None, true, "editor", &mut diagnostics);
         for statement in &recovery.module.statements {
             statement.visit_all_expressions(&mut |expr| {
                 if let ExprKind::Call { callee, args, .. } = &expr.kind
@@ -163,7 +163,10 @@ pub fn expression_completion<'a>(
     {
         return None;
     }
-    if let Some(context) = contextual::completion(source, cursor, start..end, recovery, automatic) {
+    let in_literal = non_code(highlights, cursor);
+    if let Some(context) =
+        contextual::completion(source, cursor, start..end, recovery, automatic, in_literal)
+    {
         return context;
     }
     if automatic && prefix.len() < 2
@@ -174,7 +177,7 @@ pub fn expression_completion<'a>(
     {
         return None;
     }
-    if non_code(highlights, cursor) {
+    if in_literal {
         return None;
     }
     use CompletionKind::*;
@@ -227,11 +230,13 @@ pub fn expression_completion<'a>(
                 .filter(|symbol| visible(symbol, cursor))
                 .map(|symbol| {
                     let kind = match symbol.kind {
-                        2 => Module,
-                        10 | 26 => Type,
-                        12 => Function,
-                        14 => Constant,
-                        _ => Variable,
+                        SymbolKind::Module => Module,
+                        SymbolKind::Enum | SymbolKind::TypeAlias | SymbolKind::TypeParameter => {
+                            Type
+                        }
+                        SymbolKind::Function => Function,
+                        SymbolKind::Constant | SymbolKind::EnumVariant => Constant,
+                        SymbolKind::Variable => Variable,
                     };
                     (Cow::Owned(symbol.name), kind)
                 }),
@@ -361,13 +366,25 @@ pub fn function_hover(
     Some((native_signature(builtin, false).0, builtin.documentation))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SymbolKind {
+    Module,
+    Enum,
+    Function,
+    Variable,
+    Constant,
+    EnumVariant,
+    TypeAlias,
+    TypeParameter,
+}
+
 pub struct Symbol {
     pub name: String,
     pub ty: Option<Type>,
     pub span: Span,
     pub selection: Span,
     pub scope: Span,
-    pub kind: u32,
+    pub kind: SymbolKind,
     pub forward: bool,
     pub root: bool,
 }
@@ -419,19 +436,22 @@ pub(crate) fn collect_symbols(
                     function(declaration, name, parameters, body, module, out);
                 }
             });
-            let (name, kind, forward) = match &statement.kind {
-                StatementKind::Bind { name, kind, .. } => (
-                    Some(name),
-                    if *kind == BindingKind::Let { 14 } else { 13 },
-                    false,
-                ),
-                StatementKind::Function { name, .. } => (Some(name), 12, true),
-                StatementKind::Alias { name, .. } => (Some(name), 26, true),
-                StatementKind::Enum { name, .. } => (Some(name), 10, true),
-                StatementKind::Import { alias, .. } => (Some(alias), 2, true),
-                _ => (None, 0, false),
+            let declaration = match &statement.kind {
+                StatementKind::Bind { name, kind, .. } => {
+                    let kind = if *kind == BindingKind::Let {
+                        SymbolKind::Constant
+                    } else {
+                        SymbolKind::Variable
+                    };
+                    Some((name, kind, false))
+                }
+                StatementKind::Function { name, .. } => Some((name, SymbolKind::Function, true)),
+                StatementKind::Alias { name, .. } => Some((name, SymbolKind::TypeAlias, true)),
+                StatementKind::Enum { name, .. } => Some((name, SymbolKind::Enum, true)),
+                StatementKind::Import { alias, .. } => Some((alias, SymbolKind::Module, true)),
+                _ => None,
             };
-            if let Some(name) = name {
+            if let Some((name, kind, forward)) = declaration {
                 let ty = module.and_then(|module| {
                     module
                         .checked
@@ -477,7 +497,7 @@ pub(crate) fn collect_symbols(
                         span: statement.span,
                         selection: statement.name_span.unwrap_or(statement.span),
                         scope,
-                        kind: 13,
+                        kind: SymbolKind::Variable,
                         forward: true,
                         root: false,
                     });
@@ -494,7 +514,7 @@ pub(crate) fn collect_symbols(
                                 span: statement.span,
                                 selection: Span::default(),
                                 scope,
-                                kind: 13,
+                                kind: SymbolKind::Variable,
                                 forward: true,
                                 root: false,
                             });
@@ -526,7 +546,7 @@ pub(crate) fn collect_symbols(
                 span: statement.span,
                 selection: parameter.name_span,
                 scope: statement.span,
-                kind: 13,
+                kind: SymbolKind::Variable,
                 forward: true,
                 root: false,
             });

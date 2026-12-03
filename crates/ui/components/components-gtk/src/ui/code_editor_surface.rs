@@ -1,12 +1,27 @@
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use shrimply_code_editor_ffi::{Command, Editor};
+use shrimply_code_editor_ffi::{Command, Editor, Pointer};
 use shrimply_components_skia::canvas::UVec2;
 use shrimply_surface_gl_skia::TimelineRenderer;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
+
+fn pointer(controller: &impl IsA<gtk::EventController>, x: f64, y: f64) -> Pointer {
+    Pointer {
+        x: x as f32,
+        y: y as f32,
+        time: controller.current_event_time().into(),
+        touch: controller
+            .current_event_device()
+            .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen),
+        extend: controller
+            .current_event_state()
+            .contains(gdk::ModifierType::SHIFT_MASK),
+        ..Pointer::default()
+    }
+}
 
 pub fn code_editor_surface(
     model: Rc<RefCell<Editor>>,
@@ -232,18 +247,30 @@ pub fn code_editor_surface(
         #[strong]
         update,
         move |gesture, _, x, y| {
-            area.grab_focus();
-            let extend = gesture
-                .current_event_state()
-                .contains(gdk::ModifierType::SHIFT_MASK);
-            update(&area, &mut |editor| {
-                let time = std::time::Duration::from_millis(gesture.current_event_time().into());
-                editor.pointer_press_at(x as f32, y as f32, time, extend)
-            });
+            let pointer = pointer(gesture, x, y);
+            if !pointer.touch {
+                area.grab_focus();
+            }
+            update(&area, &mut |editor| editor.pointer_down(pointer));
         }
     ));
-    area.add_controller(click);
+    click.connect_released(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        update,
+        move |gesture, _, x, y| {
+            let mut selected = false;
+            update(&area, &mut |editor| {
+                selected = editor.pointer_up(pointer(gesture, x, y))
+            });
+            if selected {
+                area.grab_focus();
+            }
+        }
+    ));
     let drag = gtk::GestureDrag::new();
+    area.add_controller(click.clone());
     drag.connect_drag_update(glib::clone!(
         #[weak]
         area,
@@ -252,12 +279,27 @@ pub fn code_editor_surface(
         move |gesture, dx, dy| {
             if let Some((x, y)) = gesture.start_point() {
                 update(&area, &mut |editor| {
-                    editor.pointer_drag_at((x + dx) as f32, (y + dy) as f32)
+                    editor.pointer_move(pointer(gesture, x + dx, y + dy));
                 });
             }
         }
     ));
-    area.add_controller(drag);
+    drag.connect_cancel(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        update,
+        move |_, sequence| {
+            update(&area, &mut |editor| {
+                editor.pointer_cancel(Pointer {
+                    touch: sequence.is_some(),
+                    ..Pointer::default()
+                });
+            });
+        }
+    ));
+    area.add_controller(drag.clone());
+    click.group_with(&drag);
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
     scroll.connect_scroll(glib::clone!(
         #[weak]

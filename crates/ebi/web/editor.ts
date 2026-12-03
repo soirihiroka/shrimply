@@ -26,8 +26,11 @@ export type EditorModel = {
   clipboard(event: ClipboardEvent): void;
   hover(offset: number): string[];
   move_caret(offset: number, extend: boolean): void;
-  pointer_press(event: PointerEvent, offset: number): void;
-  pointer_drag(event: PointerEvent, offset: number): void;
+  pointer_down(json: string): boolean;
+  pointer_move(json: string): boolean;
+  pointer_up(json: string): boolean;
+  pointer_cancel(json: string): void;
+  pointer_long_press(json: string): boolean;
   replace(start: number, end: number, text: string, typing: boolean): void;
   compose(start: number, end: number, text: string, anchor: number, caret: number): void;
   commit_composition(): void;
@@ -365,26 +368,41 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     const bounds = canvas.getBoundingClientRect();
     return offsetAt(Math.floor((event.clientY - bounds.y - inset + scroller.scrollTop) / rowHeight), event.clientX - bounds.x - inset + scroller.scrollLeft);
   }
+  function pointerInput(event: PointerEvent, hit?: Hit) {
+    return JSON.stringify({
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      touch: event.pointerType === "touch",
+      time: event.timeStamp,
+      extend: event.shiftKey,
+      offset: hit?.offset,
+    });
+  }
+  function revealPointer(hit: Hit) {
+    canvas.focus();
+    caretHit = hit;
+    draw(true);
+  }
   canvas.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !event.isPrimary) return;
     hideHover();
     event.preventDefault();
-    canvas.focus();
-    canvas.setPointerCapture(event.pointerId);
-    caretHit = pointerHit(event);
-    model.pointer_press(event, caretHit.offset);
-    draw(true);
+    const hit = pointerHit(event);
+    if (model.pointer_down(pointerInput(event, hit))) {
+      canvas.setPointerCapture(event.pointerId);
+      revealPointer(hit);
+    }
   }, options);
   canvas.addEventListener("pointermove", (event) => {
-    if (canvas.hasPointerCapture(event.pointerId)) {
-      caretHit = pointerHit(event);
-      model.pointer_drag(event, caretHit.offset);
+    const hit = pointerHit(event);
+    if (model.pointer_move(pointerInput(event, hit))) {
+      caretHit = hit;
       draw(true);
       return;
     }
     hideHover();
     if (event.pointerType === "touch" || !menu.hidden) return;
-    const hit = pointerHit(event);
     const { row, x } = position(hit.offset, hit);
     const { start, end } = rows[row];
     const xInText = event.offsetX + scroller.scrollLeft;
@@ -400,6 +418,19 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       tooltip.hidden = false;
       showNear(tooltip, inset + x - scroller.scrollLeft, inset + row * rowHeight - scroller.scrollTop, rowHeight);
     }, 420);
+  }, options);
+  canvas.addEventListener("pointerup", (event) => {
+    const hit = pointerHit(event);
+    if (model.pointer_up(pointerInput(event, hit))) revealPointer(hit);
+  }, options);
+  for (const type of ["pointercancel", "lostpointercapture"] as const) {
+    canvas.addEventListener(type, (event) => model.pointer_cancel(pointerInput(event)), options);
+  }
+  canvas.addEventListener("contextmenu", (event) => {
+    if (!(event instanceof PointerEvent) || event.pointerType !== "touch") return;
+    event.preventDefault();
+    const hit = pointerHit(event);
+    if (model.pointer_long_press(pointerInput(event, hit))) revealPointer(hit);
   }, options);
   canvas.addEventListener("pointerleave", hideHover, options);
   scroller.addEventListener("scroll", () => {

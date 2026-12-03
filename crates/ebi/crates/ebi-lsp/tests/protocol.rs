@@ -1714,7 +1714,16 @@ fn literal_completion_filters_other_known_arguments_without_executing_the_progra
         .filter(|reply| reply["method"] == "textDocument/publishDiagnostics")
         .flat_map(|reply| reply["params"]["diagnostics"].as_array().unwrap());
     let diagnostics = diagnostics.collect::<Vec<_>>();
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(
+        diagnostics.iter().all(|item| item["severity"] != 1),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .any(|item| item["code"] == "L001" && item["tags"] == json!([1])),
+        "{diagnostics:?}"
+    );
 }
 
 #[test]
@@ -1857,7 +1866,10 @@ fn exact_list_cardinality_is_visible_in_hover_inference_generics_and_mutability(
         .filter(|reply| reply["method"] == "textDocument/publishDiagnostics")
         .flat_map(|reply| reply["params"]["diagnostics"].as_array().unwrap())
         .collect::<Vec<_>>();
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(
+        diagnostics.iter().all(|item| item["severity"] != 1),
+        "{diagnostics:?}"
+    );
 }
 
 #[test]

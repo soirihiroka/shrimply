@@ -221,8 +221,8 @@ fn definition_symbols(
                 selection: declaration.span,
                 scope: declaration.scope,
                 kind: match &declaration.kind {
-                    ebi_lang::parser::DeclarationKind::TypeParameter => 26,
-                    ebi_lang::parser::DeclarationKind::EnumVariant(_) => 22,
+                    ebi_lang::parser::DeclarationKind::TypeParameter => SymbolKind::TypeParameter,
+                    ebi_lang::parser::DeclarationKind::EnumVariant(_) => SymbolKind::EnumVariant,
                 },
                 forward: true,
                 root: matches!(
@@ -232,7 +232,16 @@ fn definition_symbols(
             }),
     );
     let Some(symbol) = select_symbol(
-        candidates.filter(|symbol| !type_context || matches!(symbol.kind, 2 | 10 | 26)),
+        candidates.filter(|symbol| {
+            !type_context
+                || matches!(
+                    symbol.kind,
+                    SymbolKind::Module
+                        | SymbolKind::Enum
+                        | SymbolKind::TypeAlias
+                        | SymbolKind::TypeParameter
+                )
+        }),
         name,
         offset,
     )
@@ -247,7 +256,9 @@ fn definition_symbols(
         symbols(module, length)
             .into_iter()
             .filter(|candidate| {
-                candidate.kind == 12 && candidate.name == name && candidate.scope == symbol.scope
+                candidate.kind == SymbolKind::Function
+                    && candidate.name == name
+                    && candidate.scope == symbol.scope
             })
             .collect()
     } else {

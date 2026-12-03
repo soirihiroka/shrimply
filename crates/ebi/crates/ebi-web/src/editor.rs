@@ -1,5 +1,4 @@
-use ebi_editor::{Command, EditorBuffer};
-use std::time::Duration;
+use ebi_editor::{Command, EditorBuffer, Pointer, PointerMove};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -76,20 +75,28 @@ impl CodeEditor {
         self.0.move_utf16(offset, extend);
     }
 
-    pub fn pointer_press(&mut self, event: web_sys::PointerEvent, offset: usize) {
-        if let Ok(time) = Duration::try_from_secs_f64(event.time_stamp() / 1000.) {
-            self.0.pointer_press(
-                offset,
-                [event.client_x() as f32, event.client_y() as f32],
-                time,
-                event.shift_key(),
-            );
-        }
+    pub fn pointer_down(&mut self, json: &str) -> Result<bool, JsError> {
+        Ok(self.0.pointer_down(decode_pointer(json)?))
     }
 
-    pub fn pointer_drag(&mut self, event: web_sys::PointerEvent, offset: usize) {
-        self.0
-            .pointer_drag(offset, [event.client_x() as f32, event.client_y() as f32]);
+    pub fn pointer_move(&mut self, json: &str) -> Result<bool, JsError> {
+        Ok(matches!(
+            self.0.pointer_move(decode_pointer(json)?),
+            PointerMove::Selection
+        ))
+    }
+
+    pub fn pointer_up(&mut self, json: &str) -> Result<bool, JsError> {
+        Ok(self.0.pointer_up(decode_pointer(json)?))
+    }
+
+    pub fn pointer_cancel(&mut self, json: &str) -> Result<(), JsError> {
+        self.0.pointer_cancel(decode_pointer(json)?);
+        Ok(())
+    }
+
+    pub fn pointer_long_press(&mut self, json: &str) -> Result<bool, JsError> {
+        Ok(self.0.pointer_long_press(decode_pointer(json)?))
     }
 
     pub fn clipboard(&mut self, event: web_sys::ClipboardEvent) {
@@ -167,4 +174,8 @@ impl CodeEditor {
     pub fn accept_completion(&mut self, index: usize) {
         self.0.accept_completion(index);
     }
+}
+
+fn decode_pointer(json: &str) -> Result<Pointer, JsError> {
+    Pointer::from_json(json).map_err(|error| JsError::new(&error.to_string()))
 }

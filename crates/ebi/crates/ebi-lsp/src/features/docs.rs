@@ -8,7 +8,7 @@ pub(super) fn markdown(text: &str) -> Option<String> {
 }
 
 pub(super) fn declaration(module: &Module, source: &str, symbol: &Symbol) -> Option<Docs> {
-    if symbol.kind != 12 {
+    if symbol.kind != SymbolKind::Function {
         return None;
     }
     let mut next = symbol.span.start;
@@ -51,7 +51,7 @@ pub(super) fn callable(
                 return Vec::new();
             };
             if !find_symbol(module, source.len(), alias, offset)
-                .is_some_and(|symbol| symbol.kind == 2)
+                .is_some_and(|symbol| symbol.kind == SymbolKind::Module)
             {
                 return Vec::new();
             }
@@ -77,14 +77,16 @@ pub(super) fn clauses(
 ) -> Vec<(Signature, Docs)> {
     let symbols = symbols(module, source.len());
     let Some(scope) = select_symbol(&symbols, name, offset)
-        .filter(|symbol| symbol.kind == 12)
+        .filter(|symbol| symbol.kind == SymbolKind::Function)
         .map(|symbol| symbol.scope)
     else {
         return Vec::new();
     };
     symbols
         .into_iter()
-        .filter(|symbol| symbol.kind == 12 && symbol.name == name && symbol.scope == scope)
+        .filter(|symbol| {
+            symbol.kind == SymbolKind::Function && symbol.name == name && symbol.scope == scope
+        })
         .filter_map(|symbol| {
             Some((
                 declaration_signature(module, name, symbol.span)?.clone(),
