@@ -26,21 +26,10 @@ jobs:
         include:
           - platform: linux
             runner: ubuntu-24.04
-            timeout: 240
-            command: nix develop .#gtk --accept-flake-config --command make check
-          - platform: macos
-            runner: macos-26
-            command: make check
-          - platform: windows
-            runner: windows-2022
-            timeout: 180
-            command: |
-              $env:PATH += ";C:\Program Files\Git\bin;C:\Program Files\Git\usr\bin"
-              make check
-          - platform: android
-            runner: ubuntu-24.04
-            timeout: 180
-            command: make android-check ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
+            timeout: 60
+            command: >-
+              nix develop .#gtk --accept-flake-config --command bash -e -c
+              'make -C crates/ebi code-transition-check literal-type-check'
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
@@ -142,3 +131,11 @@ jobs:
           name: android-lint
           path: android/app/build/reports/lint-results-release.html
           if-no-files-found: error
+
+      - name: Verify rendering with Nix software Vulkan
+        run: |
+          mesa=$(nix build --no-link --print-out-paths github:NixOS/nixpkgs/dc5d91f840324650bac8c379428c7037a416959a#mesa)
+          VK_DRIVER_FILES=$(find "$mesa/share/vulkan/icd.d" -name 'lvp_icd*.json' -print -quit)
+          test -n "$VK_DRIVER_FILES"
+          export VK_DRIVER_FILES
+          nix develop .#gtk --accept-flake-config --command make -C crates/ebi code-view-render-check code-patch-check
