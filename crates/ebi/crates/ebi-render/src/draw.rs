@@ -694,21 +694,7 @@ impl Drawing<'_> {
             return Ok(());
         }
         let mut local = context.clone();
-        let scale = to_f64(element.scale)? as f32;
-        local.transform *= Affine2::from_scale_angle_translation(
-            Point::splat(scale),
-            (to_f64(element.rotation)? as f32).to_radians(),
-            Point::new(
-                element.position.values[0] as f32,
-                element.position.values[1] as f32,
-            ),
-        );
-        if element.horizontal.scale != 1.into() {
-            let origin = Point::new(to_f64(element.horizontal.origin.value)? as f32, 0.);
-            let scale = Point::new(to_f64(element.horizontal.scale)? as f32, 1.);
-            local.transform *=
-                Affine2::from_scale_angle_translation(scale, 0., origin - scale * origin);
-        }
+        local.transform *= math::transform::element(element)?.as_affine2();
         if !local.transform.is_finite() || !local.transform.inverse().is_finite() {
             return Err("composed transform exceeds rendering range".into());
         }

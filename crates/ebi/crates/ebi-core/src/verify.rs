@@ -1,7 +1,7 @@
 //! Conservative geometric proofs. Unknown is never reported as proved.
 use crate::{
     Animation, Element, Fraction, Geometry, Property, Vec2,
-    math::{float_arithmetic as calc, to_f64},
+    math::{float_arithmetic as calc, to_f64, transform},
 };
 use serde::{Deserialize, Serialize};
 
@@ -388,7 +388,7 @@ pub(crate) fn bounds_at(
     rotation: Fraction,
     scale: f64,
 ) -> Result<Bounds, String> {
-    if rotation != Fraction::from(0) {
+    if rotation != 0.into() && !matches!(element.geometry.as_ref(), Geometry::Box { .. }) {
         return Err("rotated bounds require renderer evidence".into());
     }
     let zero = 0.0_f64;
@@ -558,27 +558,17 @@ pub(crate) fn bounds_at(
             max.values[axis] = calc("+", max.values[axis], half)?;
         }
     }
-    let x1 = calc("+", calc("*", min.values[0], scale)?, position.values[0])?;
-    let x2 = calc("+", calc("*", max.values[0], scale)?, position.values[0])?;
-    let y1 = calc("+", calc("*", min.values[1], scale)?, position.values[1])?;
-    let y2 = calc("+", calc("*", max.values[1], scale)?, position.values[1])?;
-    let values = [x1, x2, y1, y2];
-    if scale != 0.
-        && ((min.values[0] != max.values[0] && x1 == x2)
-            || (min.values[1] != max.values[1] && y1 == y2))
-    {
-        return Err("geometry is too small relative to its coordinate magnitude for f64 bounds; reduce the coordinate magnitude or increase the size".into());
-    }
-    if values.iter().any(|v| !v.is_finite()) {
-        return Err("bounds arithmetic overflow".into());
-    }
+    let [left, top, right, bottom] = transform::bounds(
+        transform::element_at(element, position.values, rotation, scale)?,
+        [min.values[0], min.values[1], max.values[0], max.values[1]],
+    )?;
     Ok(Bounds {
         min: Vec2 {
-            values: [x1.min(x2), y1.min(y2)],
+            values: [left, top],
             unit: crate::Unit::Length,
         },
         max: Vec2 {
-            values: [x1.max(x2), y1.max(y2)],
+            values: [right, bottom],
             unit: crate::Unit::Length,
         },
     })

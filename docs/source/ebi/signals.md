@@ -2,18 +2,30 @@
 
 ```ebi-demo-open
 mut level = 0.25
-sig bar_width = 252pt * level
-let track = <Box w-252 h-10 rounded-full bg-dark3 x_align={Align.Center} position={[0pt, 22pt]}>
-    <Box width={bar_width} h-10 rounded-full bg-blue3/>
+let track_width = 252pt
+sig bar_width = track_width * level
+sig diameter = 32pt + 88pt * level
+sig angle = 180deg * level
+
+<Box flex-col items-center gap-12 x_align={Align.Center} y_align={Align.Center}>
+    <Box width={track_width} h-120>
+        <Box absolute width={diameter} height={diameter} rounded-full bg-green3
+            position={[-25%, 0%]} x_align={Align.Center} y_align={Align.Center} />
+        <Box absolute w-84 h-54 rounded-6 bg-orange2 rotation={angle}
+            position={[25%, 0%]} x_align={Align.Center} y_align={Align.Center} />
+    </Box>
+    <Text font_size={36pt} font_weight={650} fill="light1">{level:.0%}</Text>
+    <Box width={track_width} h-8 rounded-full bg-dark3>
+        <Box absolute width={bar_width} h-full rounded-full bg-blue3
+            x_align={Align.Start} y_align={Align.Center} />
+    </Box>
 </Box>
-let caption = <Text font_size={36pt} position={[0pt, -24pt]}>{level:.0%}</Text>
-track
-caption
+
 animate(level, to=0.9, duration=1.4s, ease="smootherstep")
 animate(level, to=0.25, duration=1.4s, ease="smootherstep")
 ```
 
-Try changing the target level. The label and the bar both follow the same value.
+Change the target level to see the circle zoom, the rectangle turn, and the progress meter update together.
 
 ## Bindings and reactivity
 

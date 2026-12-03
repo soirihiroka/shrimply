@@ -276,6 +276,41 @@ let invalid = <label title-free/>"#,
 }
 
 #[test]
+fn xml_shorthand_checks_the_resolved_signature() {
+    let prepared = prepare(
+        r#"fn choose_paint(fill: Color | "blue3"): Color | "blue3" { return fill }
+let quoted = <choose_paint fill="blue3"/>
+let shorthand = <choose_paint fill-blue3/>
+let tint = <choose_paint fill="orange3"/>
+"#,
+    )
+    .unwrap();
+    for binding in ["quoted", "shorthand"] {
+        assert_eq!(prepared.bindings[binding], Value::String("blue3".into()));
+    }
+    assert_eq!(
+        prepared.bindings["tint"],
+        Value::Color(ebi_core::Color::parse("orange3").unwrap())
+    );
+
+    let declaration = r#"fn typed(width: Length, mode: "small" | "large", enabled: Bool, children: List<Element>): Bool {
+    return enabled
+}"#;
+    for (markup, expected) in [
+        ("<typed width-5s mode-small><Box/></typed>", "Length"),
+        ("<typed width-10pt mode-other><Box/></typed>", "mode-other"),
+        (
+            "<typed width-10pt mode-small enabled={[]}><Box/></typed>",
+            "Bool",
+        ),
+        ("<typed width-10pt mode-small>{42}</typed>", "Element"),
+    ] {
+        let error = prepare(&format!("{declaration}\nlet invalid = {markup}")).unwrap_err();
+        assert!(error.message.contains(expected), "{markup}: {error}");
+    }
+}
+
+#[test]
 fn one_utility_can_lower_to_several_distinct_cached_arguments() {
     let prepared = prepare("let child=<Box flex-1/>\nlet parent=<Box w-180 h-60 flex>{child}<Box flex-1/></Box>\nAnimation(children=[parent])\nwait(1s)").unwrap();
     let child = prepared.animation.find("child").unwrap();

@@ -617,17 +617,26 @@ impl<'a, 's> Runtime<'a, 's> {
     fn call_arguments<'e>(
         &self,
         module: &str,
-        span: Span,
+        expr: &Expr,
         original: &'e [(Option<String>, Expr)],
     ) -> &'e [(Option<String>, Expr)]
     where
         'a: 'e,
     {
+        if !matches!(
+            expr.kind,
+            ExprKind::Call {
+                markup: Some(_),
+                ..
+            }
+        ) {
+            return original;
+        }
         self.loaded
             .iter()
             .find(|loaded| loaded.id == module)
             .map_or(original, |loaded| {
-                loaded.checked.call_arguments(span, original)
+                loaded.checked.call_arguments(expr.span, original)
             })
     }
 
@@ -1497,17 +1506,8 @@ impl<'a, 's> Runtime<'a, 's> {
                         .unwrap_or(Value::None))
                 }
             }
-            ExprKind::Call {
-                callee,
-                args,
-                markup,
-                ..
-            } => {
-                let args = if markup.is_some() {
-                    self.call_arguments(&self.module, expr.span, args)
-                } else {
-                    args
-                };
+            ExprKind::Call { callee, args, .. } => {
+                let args = self.call_arguments(&self.module, expr, args);
                 if let Some(value) = self.measure_animation_call(callee, args, env, expr.span)? {
                     return Ok(value);
                 }

@@ -34,7 +34,7 @@ Call these methods on an element or a list of elements. Set `duration` and `ease
 | Method | Effect |
 | --- | --- |
 | `move_to([x, y])`, `shift([dx, dy])` | Set a position or add an offset. Use lengths or percentages. |
-| `rotate_to(angle)`, `scale_to(number)` | Rotate or scale. |
+| `rotate_to(angle)`, `scale_to(number)` | Rotate or scale. A `Box` rotates around the center of its resolved layout rectangle. |
 | `fill_to(color)` | Change the fill. |
 | `fade_in()`, `fade_out()` | Animate opacity. |
 | `create()`, `uncreate()` | Draw or erase a vector outline. |

@@ -13,12 +13,18 @@ impl Checker<'_> {
         &mut self,
         expr: &Expr,
         name: &str,
-        args: &[(Option<String>, Expr)],
+        receiver: Option<&Expr>,
         env: &Environment,
         expected: Option<&Type>,
         variables: &BTreeMap<String, Type>,
     ) -> Result<Type, Diagnostic> {
-        let ExprKind::Call { types, .. } = &expr.kind else {
+        let ExprKind::Call {
+            types,
+            args,
+            markup,
+            ..
+        } = &expr.kind
+        else {
             unreachable!()
         };
         let host_builtin = self
@@ -29,6 +35,35 @@ impl Checker<'_> {
             .as_ref()
             .or_else(|| prelude::builtin(name))
             .ok_or_else(|| self.error("S120", format!("unknown function '{name}'"), expr.span))?;
+        let lowered = if markup.is_some() {
+            let parameters = builtin
+                .parameters
+                .iter()
+                .skip(usize::from(receiver.is_some()))
+                .map(|parameter| (parameter.name, parameter.ty.clone()))
+                .collect();
+            self.lower_markup_arguments(expr, parameters)?
+        } else {
+            None
+        };
+        let args = lowered.as_deref().unwrap_or(args);
+        let method_args;
+        let args = if let Some(receiver) = receiver {
+            let mut with_receiver = Vec::with_capacity(args.len() + 1);
+            with_receiver.push((None, receiver.clone()));
+            if name == "DataFrame.assign" {
+                with_receiver.extend(crate::dataframe::named_assignments(
+                    args.to_vec(),
+                    |columns| Expr::new(ExprKind::Record(columns), expr.span),
+                ));
+            } else {
+                with_receiver.extend_from_slice(args);
+            }
+            method_args = with_receiver;
+            &method_args
+        } else {
+            args
+        };
         if self.interface.is_some() && !crate::expression::allows_builtin(builtin) {
             return Err(self.error(
                 "S141",

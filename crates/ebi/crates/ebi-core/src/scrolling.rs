@@ -207,14 +207,5 @@ fn content_bounds(element: &Element) -> Result<[f64; 4], String> {
             bounds.max.values[1],
         ]
     };
-    math::linear::transformed_box(
-        local,
-        element.position.values,
-        math::to_f64(element.rotation)?,
-        math::to_f64(element.scale)?,
-        [
-            math::to_f64(element.horizontal.scale)?,
-            math::to_f64(element.horizontal.origin.value)?,
-        ],
-    )
+    math::transform::bounds(math::transform::element(element)?, local)
 }

@@ -1787,8 +1787,6 @@ impl Checker<'_> {
             if let Some(builtin) = crate::prelude::methods_for(&receiver)
                 .find(|builtin| builtin.name.rsplit('.').next() == Some(name.as_str()))
             {
-                let xml = self.native_markup_arguments(expr, builtin.name, true)?;
-                let args = xml.as_deref().unwrap_or(args);
                 self.native_methods.insert(
                     (callee.span.start, callee.span.end),
                     NativeMethod {
@@ -1802,18 +1800,7 @@ impl Checker<'_> {
                         ),
                     },
                 );
-                let mut all = vec![(None, *base.clone())];
-                let method_args = if builtin.name == "DataFrame.assign" {
-                    crate::dataframe::named_assignments(args.to_vec(), |columns| Expr {
-                        cache_id: crate::ast::next_expr_identity(),
-                        kind: ExprKind::Record(columns),
-                        span: expr.span,
-                    })
-                } else {
-                    args.to_vec()
-                };
-                all.extend(method_args);
-                return self.native(expr, builtin.name, &all, env, expected, variables);
+                return self.native(expr, builtin.name, Some(base), env, expected, variables);
             }
             if crate::animations::definition(name).is_some()
                 && !matches!(&receiver, Type::Record(fields) if fields.contains_key(name))
@@ -1835,19 +1822,13 @@ impl Checker<'_> {
                         expr.span,
                     ));
                 }
-                let xml = self.native_markup_arguments(expr, builtin.name, true)?;
-                let args = xml.as_deref().unwrap_or(args);
-                let mut all = vec![(None, *base.clone())];
-                all.extend_from_slice(args);
-                return self.native(expr, name, &all, env, expected, variables);
+                return self.native(expr, builtin.name, Some(base), env, expected, variables);
             }
         }
         if let ExprKind::Name(name) = &callee.kind
             && self.builtin(name).is_some()
         {
-            let xml = self.native_markup_arguments(expr, name, false)?;
-            let args = xml.as_deref().unwrap_or(args);
-            return self.native(expr, name, args, env, expected, variables);
+            return self.native(expr, name, None, env, expected, variables);
         }
         let ty = self.expression(callee, env, None, variables)?;
         let Some(first_signature) = ty.signatures().first() else {

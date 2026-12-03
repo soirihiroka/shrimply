@@ -12,32 +12,6 @@ pub(super) fn arguments<'a>(
 }
 
 impl Checker<'_> {
-    pub(super) fn native_markup_arguments(
-        &mut self,
-        expr: &Expr,
-        name: &str,
-        receiver: bool,
-    ) -> Result<Option<CallArguments>, Diagnostic> {
-        if !matches!(
-            expr.kind,
-            ExprKind::Call {
-                markup: Some(_),
-                ..
-            }
-        ) {
-            return Ok(None);
-        }
-        let parameters = self
-            .builtin(name)
-            .expect("registered callable")
-            .parameters
-            .iter()
-            .skip(usize::from(receiver))
-            .map(|parameter| (parameter.name, parameter.ty.clone()))
-            .collect();
-        self.lower_markup_arguments(expr, parameters)
-    }
-
     pub(super) fn lower_markup_arguments(
         &mut self,
         expr: &Expr,
@@ -120,11 +94,14 @@ impl Checker<'_> {
             }
         }
         let color_argument = |name: &Option<String>, value: &Expr| {
-            matches!(value.kind, ExprKind::String(_))
-                && name
-                    .as_deref()
-                    .and_then(parameter)
-                    .is_some_and(|ty| ty.accepts(&Type::Color) && !ty.accepts(&Type::String))
+            let ExprKind::String(text) = &value.kind else {
+                return false;
+            };
+            name.as_deref().and_then(parameter).is_some_and(|ty| {
+                ty.accepts(&Type::Color)
+                    && !ty.accepts(&Type::String)
+                    && !ty.string_literal_choices().contains(&text.as_str())
+            })
         };
         if shorthand.is_empty() && !args.iter().any(|(name, value)| color_argument(name, value)) {
             return Ok(None);

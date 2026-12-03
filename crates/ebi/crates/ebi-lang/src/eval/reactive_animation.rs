@@ -537,8 +537,8 @@ impl Runtime<'_, '_> {
                     _=>Err(self.error("S140","retained structured field access requires scalar/List inputs; snapshot the record with let or expose its components as scalar cells",expr.span)),
                 }
             }
-            ExprKind::Call{callee,args,markup,..}=>{
-                let args = if markup.is_some() { self.call_arguments(&self.module, expr.span, args) } else { args };
+            ExprKind::Call{callee,args,..}=>{
+                let args = self.call_arguments(&self.module, expr, args);
                 let native_call = self.loaded.iter().find(|module| module.id == self.module)
                     .and_then(|module| crate::timing::builtin_call(callee, args, &module.checked.native_methods));
                 if let Some(call) = native_call {

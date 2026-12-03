@@ -17,6 +17,7 @@ pub mod scroll;
 pub mod string;
 pub mod temporal;
 pub mod texture;
+pub mod transform;
 
 const MAX_VISUAL_DENOMINATOR: u64 = 1_000_000;
 

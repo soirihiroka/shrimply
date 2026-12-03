@@ -77,6 +77,54 @@ fn scrolling_clips_pixels_and_picks_using_the_same_native_transforms() {
 }
 
 #[test]
+fn rotating_a_box_keeps_its_center_and_updates_scroll_bounds() {
+    let mut renderer = Renderer::default();
+    let scene = renderer
+        .prepare(animation(
+            r#"
+let tile = Box(width=60pt, height=20pt, radius=4pt, fill=Color("light1"), position=[10pt, 38pt])
+let view = Box(width=100pt, height=60pt, overflow_y="hidden", scroll=[0pt, 0pt], children=[tile])
+view
+tile.rotate_to(90deg, duration=1s, ease="linear")
+"#,
+        ))
+        .unwrap();
+    let options = Options::for_animation(scene.animation());
+    for (time, maximum, long_axis, short_axis) in [
+        (0, 0., [18., 48.], [40., 26.]),
+        (1, 18., [40., 26.], [18., 48.]),
+    ] {
+        let time = Fraction::from(time);
+        let state = renderer.frame_state(&scene, time, &options).unwrap();
+        let view = &state.elements()[0];
+        assert!((view.layout.scroll_range[1] - maximum).abs() < 1e-9);
+        let tile = view.find("tile").unwrap();
+        let bounds = ebi_core::verify::bounds(tile).unwrap();
+        for (axis, center) in [40., 48.].into_iter().enumerate() {
+            assert!(
+                ((bounds.min.values[axis] + bounds.max.values[axis]) / 2. - center).abs() < 1e-9
+            );
+        }
+        for point in [[40., 48.], long_axis] {
+            assert_eq!(
+                renderer
+                    .pick(&scene, time, &options, point, 0.)
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                "tile"
+            );
+        }
+        assert!(
+            renderer
+                .pick(&scene, time, &options, short_axis, 0.)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn offscreen_code_glyphs_do_not_prepare_native_paths() {
     let text: String = (0..100)
         .map(|index| format!("value_{index} = {index}\n"))
