@@ -186,6 +186,9 @@ fn repeat_builtin() -> &'static Builtin {
 pub(crate) fn methods() -> impl Iterator<Item = &'static Builtin> {
     std::iter::once(repeat_builtin())
 }
+pub(crate) fn element_plan(element: Arc<ebi_core::Element>) -> Arc<plan::Animation> {
+    Arc::new(plan::Animation::new(Node::Element(element)))
+}
 fn children(
     args: &imbl::OrdMap<String, Value>,
 ) -> Result<imbl::Vector<Arc<plan::Animation>>, String> {
@@ -199,9 +202,7 @@ fn children(
         .iter()
         .map(|value| match value {
             Value::Animation(plan) => Ok(plan.clone()),
-            Value::Element(element) => Ok(Arc::new(plan::Animation::new(Node::Element(
-                element.clone(),
-            )))),
+            Value::Element(element) => Ok(element_plan(element.clone())),
             _ => Err(format!(
                 "Animation child has type {}; expected Animation or Element",
                 value.ty()

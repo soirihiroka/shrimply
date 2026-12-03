@@ -220,12 +220,14 @@ pub(crate) fn evaluate(
                 .count(),
         );
     }
-    let plan=match runtime.outputs.len() {
-        0=>return Err(runtime.error("S134","the entry script must produce an Animation value; leave an Animation expression unassigned or return it explicitly",Span::default())),
-        1=>runtime.outputs[0].clone(),
-        _=>{
-            let mut plan=ebi_core::plan::Animation::new(ebi_core::plan::Node::Container(runtime.outputs.clone()));
-            plan.style.flow=ebi_core::plan::Flow::Sequence;
+    let plan = match runtime.outputs.len() {
+        0 => return Err(runtime.error("S134", crate::MISSING_ENTRY_OUTPUT, Span::default())),
+        1 => runtime.outputs[0].clone(),
+        _ => {
+            let mut plan = ebi_core::plan::Animation::new(ebi_core::plan::Node::Container(
+                runtime.outputs.clone(),
+            ));
+            plan.style.flow = ebi_core::plan::Flow::Sequence;
             Arc::new(plan)
         }
     };
@@ -806,11 +808,15 @@ impl<'a, 's> Runtime<'a, 's> {
                 }
                 StatementKind::Expr(expr) => {
                     let value = self.expression(expr, env)?;
-                    if self.root_active
-                        && self.depth == 0
-                        && let Value::Animation(plan) = value
-                    {
-                        self.collect_plan(plan, expr.span)?;
+                    if self.root_active && self.depth == 0 {
+                        match value {
+                            Value::Animation(plan) => self.collect_plan(plan, expr.span)?,
+                            Value::Element(element) => self.collect_plan(
+                                crate::animation_plan::element_plan(element),
+                                expr.span,
+                            )?,
+                            _ => {}
+                        }
                     }
                 }
                 StatementKind::Return(expr) => {

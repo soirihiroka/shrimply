@@ -190,7 +190,7 @@ struct ShapeKey {
     font: FontKey,
     text: String,
     size: Fraction,
-    bold: bool,
+    weight: Fraction,
     italic: bool,
     recipe: Option<Recipe>,
 }
@@ -201,7 +201,7 @@ pub(super) fn shape(
     font: &Font,
     text: &str,
     size: Fraction,
-    bold: bool,
+    weight: Fraction,
     italic: bool,
     recipe: Option<Recipe>,
 ) -> Result<Arc<ShapedText>, String> {
@@ -219,7 +219,7 @@ pub(super) fn shape(
         },
         text: text.to_owned(),
         size,
-        bold,
+        weight,
         italic,
         recipe,
     };
@@ -259,10 +259,9 @@ pub(super) fn shape(
     } else {
         text
     };
+    let weight = FontWeight::new(to_f64(weight)? as f32);
     let shape = outlines(&layout(font, displayed, size, width, recipe, |builder| {
-        if bold {
-            builder.push_default(StyleProperty::FontWeight(FontWeight::BOLD));
-        }
+        builder.push_default(StyleProperty::FontWeight(weight));
         if italic {
             builder.push_default(StyleProperty::FontStyle(FontStyle::Italic));
         }
@@ -518,8 +517,15 @@ pub(crate) fn resolve_text(element: &mut Element) -> Result<f64, String> {
         return Err("native text resolution requires Text geometry".into());
     };
     let normalized = normalized_text(text, recipe.white_space)?;
-    let shaped = shape(font, &normalized, *size, false, false, Some(recipe))
-        .map_err(|error| format!("Text '{}': {error}", element.id))?;
+    let shaped = shape(
+        font,
+        &normalized,
+        *size,
+        element.layout.text.font_weight(),
+        false,
+        Some(recipe),
+    )
+    .map_err(|error| format!("Text '{}': {error}", element.id))?;
     element.layout.text.resolved = Some(recipe);
     *current = bounds(&shaped);
     *outline = shaped.outline.clone();

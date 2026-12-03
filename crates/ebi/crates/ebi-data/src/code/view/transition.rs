@@ -238,7 +238,7 @@ fn prefix(element: &mut Element, value: &str, token: &Token) -> Result<f64, Stri
             font,
             value.into(),
             *size,
-            token.style.bold.unwrap_or(false),
+            crate::font::weight_for_bold(token.style.bold.unwrap_or(false)),
             token.style.italic.unwrap_or(false),
         )?;
         let Geometry::Text { bounds: next, .. } = &geometry else {

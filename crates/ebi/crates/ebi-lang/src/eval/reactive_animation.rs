@@ -613,6 +613,7 @@ pub(super) fn property_name(name: &str) -> Option<Property> {
         "text" => Property::Text,
         "font" => Property::Font,
         "font_size" => Property::FontSize,
+        "font_weight" => Property::FontWeight,
         "x_align" => Property::XAlign,
         "y_align" => Property::YAlign,
         _ => return None,

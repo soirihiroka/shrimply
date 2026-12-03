@@ -68,6 +68,16 @@ impl SceneKind {
     }
 }
 
+fn validate_surface_size(device: &wgpu::Device, width: u32, height: u32) -> Result<(), JsError> {
+    let maximum = device.limits().max_texture_dimension_2d;
+    if width == 0 || height == 0 || width.max(height) > maximum {
+        return Err(JsError::new(&format!(
+            "Ebi canvas dimensions must be between 1 and {maximum} pixels"
+        )));
+    }
+    Ok(())
+}
+
 #[wasm_bindgen]
 pub struct Player {
     surface: wgpu::Surface<'static>,
@@ -128,12 +138,7 @@ impl Player {
             })
             .await
             .map_err(|error| JsError::new(&format!("Create Ebi WebGPU device: {error}")))?;
-        let maximum = device.limits().max_texture_dimension_2d;
-        if width > maximum || height > maximum {
-            return Err(JsError::new(&format!(
-                "Ebi canvas exceeds the device's {maximum} pixel limit"
-            )));
-        }
+        validate_surface_size(&device, width, height)?;
         let mut configuration = surface
             .get_default_config(&adapter, width, height)
             .ok_or_else(|| JsError::new("WebGPU cannot present to this canvas"))?;
@@ -161,6 +166,25 @@ impl Player {
             voxels: None,
             _instance: instance,
         })
+    }
+
+    /// Resize the canvas backing buffer while keeping the animation's logical viewport.
+    /// Returns false when a voxel frame is still in flight and the caller should retry.
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<bool, JsError> {
+        if (width, height) == (self.configuration.width, self.configuration.height) {
+            return Ok(true);
+        }
+        if self.voxels.as_ref().is_some_and(Voxels::busy) {
+            return Ok(false);
+        }
+        validate_surface_size(&self.device, width, height)?;
+        self.configuration.width = width;
+        self.configuration.height = height;
+        self.surface.configure(&self.device, &self.configuration);
+        if let Some(voxels) = &mut self.voxels {
+            voxels.resize([width, height]);
+        }
+        Ok(true)
     }
 
     /// Supply files by the paths used within an Ebi project.
@@ -287,7 +311,11 @@ impl Player {
         }
         let recording = match scene {
             SceneKind::Flat(scene) => {
-                let options = Options::for_animation(scene.animation());
+                let options = Options {
+                    width: self.configuration.width,
+                    height: self.configuration.height,
+                    ..Options::for_animation(scene.animation())
+                };
                 Some(
                     self.renderer
                         .record(scene, time, &options)

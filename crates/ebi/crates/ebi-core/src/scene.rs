@@ -413,6 +413,7 @@ pub enum Property {
     CodeTabSize,
     CodeLineNumbers,
     CodeScopeIndicators,
+    FontWeight,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -743,6 +744,13 @@ impl Element {
                 }),
                 _ => return Err(format!("{} does not have a font size", self.id)),
             },
+            Property::FontWeight => match self.geometry.as_ref() {
+                Geometry::Text { .. } => Value::Number(crate::Number {
+                    value: self.layout.text.font_weight(),
+                    unit: crate::Unit::Number,
+                }),
+                _ => return Err(format!("{} does not have a font weight", self.id)),
+            },
             Property::Radius | Property::Width | Property::Height => {
                 let value = match (property, self.geometry.as_ref()) {
                     (Property::Radius, Geometry::Circle { radius }) => *radius,
@@ -935,6 +943,19 @@ impl Element {
                     *size = number.value;
                     *pending = true;
                 }
+            }
+            Property::FontWeight => {
+                let weight = crate::text::parse_font_weight(&value)?;
+                if self.layout.text.font_weight() == weight
+                    && matches!(self.geometry.as_ref(), Geometry::Text { .. })
+                {
+                    return Ok(());
+                }
+                let Geometry::Text { pending, .. } = Arc::make_mut(&mut self.geometry) else {
+                    return Err(format!("{} does not have a font weight", self.id));
+                };
+                self.layout.text.font_weight = Some(weight);
+                *pending = true;
             }
             Property::PositionMode => {
                 self.layout.position_mode = PositionMode::parse(value.string()?)?
@@ -1719,6 +1740,7 @@ impl Animation {
                         | Property::Width
                         | Property::Height
                         | Property::FontSize
+                        | Property::FontWeight
                         | Property::Fill
                 ),
                 reveal: motion.reveal,

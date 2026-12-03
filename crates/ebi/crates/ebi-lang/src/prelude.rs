@@ -350,6 +350,7 @@ fn build_builtins() -> Vec<Builtin> {
     let mut params = vec![p("text", String, true), p("font", Font, false)];
     params.extend(common());
     params.push(p("font_size", length.clone(), false));
+    params.push(p("font_weight", Numeric(Dimension::Number), false));
     add(
         "Text",
         "Render styled text with font, wrapping, and layout options.",

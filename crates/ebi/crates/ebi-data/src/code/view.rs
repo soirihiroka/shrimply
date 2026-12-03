@@ -30,7 +30,7 @@ fn run(font: &Font, size: Fraction, text: &str, style: &Style) -> Result<Run, St
         font,
         text.into(),
         size,
-        style.bold.unwrap_or(false),
+        crate::font::weight_for_bold(style.bold.unwrap_or(false)),
         style.italic.unwrap_or(false),
     )?;
     Ok(Run {

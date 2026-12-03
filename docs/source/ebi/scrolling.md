@@ -9,7 +9,7 @@ let viewport = <Box w-284 h-154 p-8 gap-8 rounded-lg bg-card_bg_dark
     <Box w-252 h-66 rounded-lg bg-green5 flex items-center justify-center><Text>03 · Almost there</Text></Box>
     <Box w-252 h-66 rounded-lg bg-orange5 flex items-center justify-center><Text>04 · End</Text></Box>
 </Box>
-<Animation>{viewport}</Animation>
+viewport
 wait(400ms)
 viewport.scroll_to(y=100%, duration=1.3s, ease="smootherstep")
 wait(400ms)

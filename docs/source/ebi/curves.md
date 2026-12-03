@@ -11,7 +11,9 @@ let route = Curve(keys=[
 mut position_x = -138pt
 let track = <Box w-300 h-4 rounded-full bg-dark3 x_align={Align.Center} y_align={Align.Center}/>
 let marker = <Box w-34 h-34 rounded-full fill="green3" position={[position_x,0pt]} x_align={Align.Center} y_align={Align.Center}/>
-<Animation>{track}{marker}{animate(position_x, curve=route)}</Animation>
+track
+marker
+animate(position_x, curve=route)
 ```
 
 Change the first key's interpolation to `"hold"`. The dot stays at its first position until the next key. `"linear"` moves at a steady rate, while `"bezier"` eases through the keys.

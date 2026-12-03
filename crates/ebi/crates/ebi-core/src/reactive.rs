@@ -1516,9 +1516,11 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
     let valid = match property {
         Property::Position | Property::Scroll => Type::coordinates().accepts(ty),
         Property::Rotation => math::operations::scalar_unit(ty) == Some(Unit::Angle),
-        Property::Scale | Property::StretchX | Property::Opacity | Property::Reveal => {
-            math::operations::scalar_unit(ty) == Some(Unit::Number)
-        }
+        Property::Scale
+        | Property::StretchX
+        | Property::Opacity
+        | Property::Reveal
+        | Property::FontWeight => math::operations::scalar_unit(ty) == Some(Unit::Number),
         Property::Radius => math::operations::scalar_unit(ty) == Some(Unit::Length),
         Property::Width | Property::Height => matches!(
             math::operations::scalar_unit(ty),

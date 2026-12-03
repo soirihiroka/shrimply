@@ -9,7 +9,7 @@ let panel = <Box width={panel_width} p-16 gap-8 rounded-xl bg-card_bg_dark
     <Box w-84 h-50 rounded-lg bg-purple4 flex items-center justify-center><Text>Two</Text></Box>
     <Box w-84 h-50 rounded-lg bg-green5 flex items-center justify-center><Text>Three</Text></Box>
 </Box>
-<Animation>{panel}</Animation>
+panel
 wait(500ms)
 animate(panel_width, to=220pt, duration=900ms)
 wait(500ms)

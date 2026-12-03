@@ -2,6 +2,7 @@ import { connectEditor, type EditorModel } from "./editor";
 import { pauseIcon, playIcon, playgroundMarkup } from "./playground-markup";
 
 type Preview = {
+  resize(width: number, height: number): boolean;
   set_source(path: string, bytes: Uint8Array): void;
   load_with_fonts(path: string): Promise<number>;
   draw_async(milliseconds: number): Promise<void>;
@@ -123,11 +124,13 @@ async function mount({ root, source, base, signal }: {
   let frameRate = defaultFrameRate;
   let duration = 0;
   let indefinite = false;
+  let loaded = false;
   let paused = false;
   let position = 0;
   let startTime: number | undefined;
   let seekTime: number | undefined;
   let frame = 0;
+  let pendingSize: [number, number] | undefined;
   let drawing: Promise<void> | undefined;
   let reloading: Promise<void> | undefined;
   let reloadTimer = 0;
@@ -139,30 +142,35 @@ async function mount({ root, source, base, signal }: {
   }
 
   function schedule() {
-    if (!signal.aborted && !frame && !drawing && !reloading &&
-        (seekTime !== undefined || !paused && !playback.hidden)) {
+    if (!signal.aborted && loaded && !frame && !drawing && !reloading &&
+        (pendingSize || seekTime !== undefined || !paused && !playback.hidden)) {
       frame = requestAnimationFrame(draw);
     }
   }
 
   async function draw(now: number) {
     frame = 0;
-    const target = seekTime;
-    if (target === undefined && (paused || playback.hidden)) return;
-    seekTime = undefined;
-    if (target !== undefined) startTime = now - target;
-    // Sample frame centers to avoid repeating frames near a boundary due to clock jitter.
-    const sample = now + 500 / frameRate;
-    startTime ??= sample - position;
-    const elapsed = sample - startTime;
-    const time = target ?? (indefinite ? elapsed : elapsed % duration);
+    const size = pendingSize;
+    const still = paused || playback.hidden;
+    const target = seekTime ?? (size && still ? position : undefined);
+    if (target === undefined && still) return;
     try {
+      if (size && !player!.resize(...size)) return;
+      pendingSize = undefined;
+      seekTime = undefined;
+      if (target !== undefined) startTime = now - target;
+      // Sample frame centers to avoid repeating frames near a boundary due to clock jitter.
+      const sample = now + 500 / frameRate;
+      startTime ??= sample - position;
+      const elapsed = sample - startTime;
+      const time = target ?? (indefinite ? elapsed : elapsed % duration);
       drawing = player!.draw_async(time);
       await drawing;
       position = time;
       spinner.toggleAttribute("hidden", true);
       if (seekTime === undefined && !timeline.hidden) setPosition(time);
     } catch (error) {
+      if (pendingSize === size) pendingSize = undefined;
       seekTime = undefined;
       playback.hidden = true;
       timeline.hidden = true;
@@ -192,6 +200,7 @@ async function mount({ root, source, base, signal }: {
       duration = 1000 * await player.load_with_fonts(modulePath);
       indefinite = player.indefinite;
       if (signal.aborted) return;
+      loaded = true;
       playback.hidden = !indefinite && duration <= 0;
       timeline.hidden = indefinite || playback.hidden;
       const current = seekTime ?? position;
@@ -246,6 +255,25 @@ async function mount({ root, source, base, signal }: {
     status.textContent = "WebGPU is required to run the preview.";
     return;
   }
+  function resizePreview() {
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.round(rect.width * devicePixelRatio);
+    const height = Math.round(rect.height * devicePixelRatio);
+    if (width <= 0 || height <= 0) return;
+    pendingSize = width === canvas.width && height === canvas.height ? undefined : [width, height];
+    schedule();
+  }
+  function watchPixelDensity() {
+    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => {
+      resizePreview();
+      watchPixelDensity();
+    }, { once: true, signal });
+  }
+  const observer = new ResizeObserver(resizePreview);
+  observer.observe(canvas);
+  addEventListener("resize", resizePreview, { signal });
+  watchPixelDensity();
+  signal.addEventListener("abort", () => observer.disconnect(), { once: true });
   playback.addEventListener("click", () => {
     paused = !paused;
     const action = paused ? "Play" : "Pause";

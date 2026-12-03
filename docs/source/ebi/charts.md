@@ -10,7 +10,9 @@ let grid = <Grid scale={xs} ticks={ticks} spans={[[-76pt,76pt]]}/>
 let axis = <Axis scale={xs} ticks={ticks} position={[0pt,76pt]}/>
 let line = <LinePlot data={data} x_scale={xs} y_scale={ys} interpolation="monotone" fill="blue2"/>
 let points = <Scatter data={data} x_scale={xs} y_scale={ys} radius={4pt} fill="orange3"/>
-<Animation>{grid}{axis}{points}</Animation>
+grid
+axis
+points
 line.create(duration=1.2s)
 wait(500ms)
 line.uncreate(duration=1.2s)
@@ -28,7 +30,7 @@ let measured = [-2, -1.5, -1, -0.4, 0, 0.2, 0.7, 1, 1.7, 2]
 let bars = <Histogram values={measured} bins={12} normalization="density" x_scale={xs} y_scale={ys} fill="blue4"/>
 let estimate = <DensityPlot values={measured} bandwidth={0.5} x_scale={xs} y_scale={ys} fill="orange3"/>
 let model = <NormalCurve mean={0} std_dev={1} x_scale={xs} y_scale={ys} shade={false} fill="light3"/>
-<Animation>{bars}</Animation>
+bars
 <Animation>{estimate.create(duration=1s)}{model.create(duration=1s)}</Animation>
 wait(500ms)
 <Animation>{estimate.uncreate(duration=1s)}{model.uncreate(duration=1s)}</Animation>

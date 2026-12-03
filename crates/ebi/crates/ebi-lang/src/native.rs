@@ -407,6 +407,10 @@ pub(crate) fn make_element(
     identity: &[String],
     span: Span,
 ) -> Result<Value, String> {
+    let font_weight = args
+        .get("font_weight")
+        .map(ebi_core::text::parse_font_weight)
+        .transpose()?;
     let required = |name: &str| {
         args.get(name)
             .ok_or_else(|| format!("missing argument '{name}'"))
@@ -504,11 +508,18 @@ pub(crate) fn make_element(
                 return Err("expected a string".into());
             };
             let size = positive(args, "font_size", Fraction::from(24))?;
-            ebi_data::font::geometry(font, text.clone(), size, false, false)?.0
+            let weight = font_weight.unwrap_or_else(|| ebi_core::text::NORMAL_FONT_WEIGHT.into());
+            ebi_data::font::geometry(font, text.clone(), size, weight, false)?.0
         }
         _ => return Err(format!("native '{name}' has no implementation")),
     };
-    make_element_with_geometry(name, args, geometry, module, identity, span)
+    let mut result = make_element_with_geometry(name, args, geometry, module, identity, span)?;
+    if let Some(weight) = font_weight
+        && let Value::Element(element) = &mut result
+    {
+        Arc::make_mut(element).layout.text.font_weight = Some(weight);
+    }
+    Ok(result)
 }
 
 /// All native elements share one layout/style initializer; media supplies its real geometry.

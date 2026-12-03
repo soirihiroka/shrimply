@@ -44,15 +44,15 @@ animate out earlier elements when advancing:
 ```ebi
 bg(Color("#121826"))
 let first = <Text font_size={64pt}>First page</Text>
-<Animation>{first}</Animation>
+first
 page()
 first.shift([-120%, 0%], duration=0s)
 let second = <Text font_size={64pt}>Second page</Text>
-<Animation>{second}</Animation>
+second
 page()
 second.shift([-120%, 0%], duration=300ms)
 let third = <Text font_size={64pt}>Third page</Text>
-<Animation>{third}</Animation>
+third
 page()
 ```
 

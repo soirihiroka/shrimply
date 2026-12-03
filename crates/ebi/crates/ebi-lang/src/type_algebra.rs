@@ -183,7 +183,7 @@ pub(crate) fn member(ty: Type, name: &str) -> Result<Type, String> {
                     ebi_core::ListLength::Exact(2),
                 ),
             ]),
-            "opacity" | "scale" => Ok(Type::Numeric(Unit::Number)),
+            "opacity" | "scale" | "font_weight" => Ok(Type::Numeric(Unit::Number)),
             "rotation" => Ok(Type::Numeric(Unit::Angle)),
             "radius" => Ok(Type::Numeric(Unit::Length)),
             "width" | "height" => Ok(ebi_core::Layout::dimension_type()),

@@ -41,7 +41,7 @@ let selected = query<Reading>(
     tables={readings=rows},
 )
 let found = <Text font_size={32pt}>{len(selected)} readings kept</Text>
-<Animation>{found}</Animation>
+found
 found.scale_to(1.12, duration=800ms, ease="smootherstep")
 found.scale_to(1, duration=800ms, ease="smootherstep")
 ```

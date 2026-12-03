@@ -21,8 +21,24 @@ impl Voxels {
         queue: &wgpu::Queue,
         configuration: &wgpu::SurfaceConfiguration,
     ) -> Result<Self, String> {
-        let [width, height] = [configuration.width, configuration.height];
-        let color = device
+        let size = [configuration.width, configuration.height];
+        let blitter = wgpu::util::TextureBlitter::new(device, configuration.format);
+        Ok(Self {
+            renderer: Renderer::from_device(device.clone(), queue.clone(), Default::default())?,
+            blitter,
+            color: Self::color_target(device, size),
+            busy: Arc::default(),
+            size,
+        })
+    }
+
+    pub fn resize(&mut self, size: [u32; 2]) {
+        self.color = Self::color_target(&self.renderer.device, size);
+        self.size = size;
+    }
+
+    fn color_target(device: &wgpu::Device, [width, height]: [u32; 2]) -> wgpu::TextureView {
+        device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("Ebi voxel canvas input"),
                 size: wgpu::Extent3d {
@@ -38,15 +54,7 @@ impl Voxels {
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })
-            .create_view(&Default::default());
-        let blitter = wgpu::util::TextureBlitter::new(device, configuration.format);
-        Ok(Self {
-            renderer: Renderer::from_device(device.clone(), queue.clone(), Default::default())?,
-            blitter,
-            color,
-            busy: Arc::default(),
-            size: [width, height],
-        })
+            .create_view(&Default::default())
     }
 
     pub fn busy(&self) -> bool {

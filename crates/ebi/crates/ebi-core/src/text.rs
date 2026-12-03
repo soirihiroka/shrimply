@@ -1,6 +1,16 @@
 //! HTML white-space and wrapping controls shared by text and code elements.
-use crate::{Element, Fraction, Type, code::view::Presentation};
+use crate::{Element, Fraction, Type, Unit, Value, code::view::Presentation};
 use serde::{Deserialize, Serialize};
+
+pub const NORMAL_FONT_WEIGHT: u16 = 400;
+
+pub fn parse_font_weight(value: &Value) -> Result<Fraction, String> {
+    let number = value.number()?;
+    if number.unit != Unit::Number || !(1.into()..=1000.into()).contains(&number.value) {
+        return Err("font_weight requires a Number between 1 and 1000".into());
+    }
+    Ok(number.value)
+}
 
 /// A sampled edit. The original text geometry still owns layout and transforms.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +53,8 @@ pub struct Recipe {
 pub struct Layout {
     pub white_space: Option<WhiteSpace>,
     pub overflow_wrap: Option<OverflowWrap>,
+    #[serde(default)]
+    pub font_weight: Option<Fraction>,
     /// Constraint supplied by the layout pass, never authored or retained across revisions.
     #[serde(skip)]
     pub width: Option<Fraction>,
@@ -50,6 +62,11 @@ pub struct Layout {
     pub resolved: Option<Recipe>,
 }
 impl Layout {
+    pub fn font_weight(&self) -> Fraction {
+        self.font_weight
+            .unwrap_or_else(|| NORMAL_FONT_WEIGHT.into())
+    }
+
     pub fn recipe(&self, code: bool) -> Recipe {
         let white_space = self.white_space.unwrap_or(if code {
             WhiteSpace::Pre

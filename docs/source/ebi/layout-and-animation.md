@@ -4,7 +4,8 @@
 bg(Color("#151922"))
 let marker = <Box w-58 h-58 rounded-full bg-blue3 position={[-95pt,0pt]} x_align={Align.Center} y_align={Align.Center}/>
 let tile = <Box w-58 h-58 rounded-lg bg-purple3 position={[95pt,0pt]} x_align={Align.Center} y_align={Align.Center}/>
-<Animation>{marker}{tile}</Animation>
+marker
+tile
 <Animation>
     {marker.shift([0pt,-48pt], duration=900ms, ease="smootherstep")}
     {tile.rotate_to(180deg, duration=900ms, ease="smootherstep")}
@@ -19,7 +20,7 @@ The dot and tile move together inside each `Animation`. Change the first opening
 
 ## Build elements
 
-Use XML to create and group visual elements. See [Layout](layout.md) for sizes, alignment, and child placement.
+Use XML to create and group visual elements. Put an element on its own line in the script to show it at that point. You can write the XML directly or use a name you bound with `let`. See [Layout](layout.md) for sizes, alignment, and child placement.
 
 ## Animate in order
 

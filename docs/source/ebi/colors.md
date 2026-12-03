@@ -1,17 +1,16 @@
 # Colors
 
 ```ebi-demo-open
-bg(Color("#151922"))
+bg(Color("window_bg_dark"))
 mut amount = 0
 let warm = Color("orange3")
 let cool = Color("blue3")
 sig sample = warm.mix(other=cool, amount=amount, space="oklch")
-let row = <Box flex flex-row gap-12 x_align={Align.Center} y_align={Align.Center}>
+<Box flex flex-row justify-center gap-12 y_align={Align.Center}>
     <Box w-76 h-76 rounded-lg fill={warm}/>
     <Box w-124 h-76 rounded-lg fill={sample}/>
     <Box w-76 h-76 rounded-lg fill={cool}/>
 </Box>
-<Animation>{row}</Animation>
 animate(amount, to=1, duration=1.8s, ease="smootherstep")
 animate(amount, to=0, duration=1.8s, ease="smootherstep")
 ```

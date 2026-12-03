@@ -76,7 +76,7 @@ fn face_files<'a>(metadata: &'a [u8], family: &str) -> Result<BTreeSet<&'a str>,
     if !name.is_some_and(|name| name.eq_ignore_ascii_case(family)) {
         return Err("catalog family does not match the requested name");
     }
-    let mut faces = Vec::new();
+    let mut files = BTreeSet::new();
     for block in text.split("\nfonts {").skip(1) {
         let field = |name: &str| {
             block
@@ -98,22 +98,8 @@ fn face_files<'a>(metadata: &'a [u8], family: &str) -> Result<BTreeSet<&'a str>,
         {
             return Err("metadata contains an invalid font filename");
         }
-        let italic = field("style") == Some("\"italic\"");
-        let weight = field("weight")
-            .and_then(|weight| weight.parse::<u16>().ok())
-            .unwrap_or(400);
-        faces.push((italic, weight, filename));
+        files.insert(filename);
     }
-    let files: BTreeSet<_> = [(false, 400_u16), (false, 700), (true, 400), (true, 700)]
-        .into_iter()
-        .filter_map(|(italic, weight)| {
-            faces
-                .iter()
-                .filter(|face| face.0 == italic)
-                .min_by_key(|face| face.1.abs_diff(weight))
-                .map(|face| face.2)
-        })
-        .collect();
     if files.is_empty() {
         return Err("metadata has no TrueType or OpenType files");
     }

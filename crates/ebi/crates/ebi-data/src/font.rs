@@ -54,13 +54,32 @@ pub fn cached_shape(
     bold: bool,
     italic: bool,
 ) -> Result<Arc<ShapedText>, String> {
+    weighted_shape(font, text, size, weight_for_bold(bold), italic)
+}
+
+pub(crate) fn weight_for_bold(bold: bool) -> Fraction {
+    if bold {
+        700
+    } else {
+        ebi_core::text::NORMAL_FONT_WEIGHT
+    }
+    .into()
+}
+
+fn weighted_shape(
+    font: &Font,
+    text: &str,
+    size: Fraction,
+    weight: Fraction,
+    italic: bool,
+) -> Result<Arc<ShapedText>, String> {
     #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
     {
-        portable::shape(font, text, size, bold, italic, None)
+        portable::shape(font, text, size, weight, italic, None)
     }
     #[cfg(all(not(feature = "native-text"), not(target_arch = "wasm32")))]
     {
-        let _ = (font, text, size, bold, italic);
+        let _ = (font, text, size, weight, italic);
         Err(UNAVAILABLE.into())
     }
 }
@@ -88,10 +107,10 @@ pub fn geometry(
     font: &Font,
     text: Arc<str>,
     size: Fraction,
-    bold: bool,
+    weight: Fraction,
     italic: bool,
 ) -> Result<(Geometry, f64), String> {
-    let shaped = cached_shape(font, &text, size, bold, italic)?;
+    let shaped = weighted_shape(font, &text, size, weight, italic)?;
     Ok((
         Geometry::Text {
             text,

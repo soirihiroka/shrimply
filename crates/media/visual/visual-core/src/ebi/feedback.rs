@@ -111,16 +111,17 @@ pub(super) fn record(
     };
     for (index, line) in lines.iter().enumerate() {
         let mut layout = ebi_core::Layout::default();
-        let (bounds, outline) = ebi_data::font::shape(&font, line, text_size)?;
-        layout.text.resolved = Some(layout.text.recipe(false));
-        let text = Geometry::Text {
-            text: line.as_str().into(),
-            font: font.clone(),
-            size: text_size,
-            outline: Arc::new(outline),
-            bounds,
-            pending: false,
+        let (text, _) = ebi_data::font::geometry(
+            &font,
+            line.as_str().into(),
+            text_size,
+            ebi_core::text::NORMAL_FONT_WEIGHT.into(),
+            false,
+        )?;
+        let Geometry::Text { bounds, .. } = &text else {
+            unreachable!("font geometry returns text")
         };
+        layout.text.resolved = Some(layout.text.recipe(false));
         let position = [
             margin - width / 2. + (bounds.min.values[0] + bounds.max.values[0]) * 0.5,
             start + margin + size + index as f64 * line_height - height / 2.

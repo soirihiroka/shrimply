@@ -1154,11 +1154,12 @@ impl Checker<'_> {
                 }
                 StatementKind::Expr(expr) => {
                     let ty = self.expression(expr, env, None, variables)?;
-                    if ty == Type::Animation {
-                        if self.root && self.function.is_none() {
-                            self.collects_output = true;
-                        }
-                    } else if ty != Type::Unit {
+                    if matches!(ty, Type::Animation | Type::Element)
+                        && self.root
+                        && self.function.is_none()
+                    {
+                        self.collects_output = true;
+                    } else if !matches!(ty, Type::Animation | Type::Unit) {
                         return Err(self.error(
                             "S114",
                             format!(

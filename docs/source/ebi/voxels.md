@@ -10,7 +10,8 @@ let world = VoxelGrid(size=[24,16,24])
     .fill(min=[14,2,11], max=[19,13,17], material=tower)
 mut yaw = 0deg
 let scene = VoxelScene(volume=world, yaw=yaw)
-<Animation>{scene}{animate(yaw, to=360deg, duration=5s, ease="linear")}</Animation>
+scene
+animate(yaw, to=360deg, duration=5s, ease="linear")
 ```
 
 Change a block's bounds or material. The camera makes a full turn so you can see the result from all sides.
@@ -51,7 +52,7 @@ let layout = <VoxelBox
     </VoxelBox>
 </VoxelBox>
 let scene = VoxelScene(layout=layout)
-<Animation>{scene}</Animation>
+scene
 ```
 
 `size` has three components, each a cell count, percentage, or `"auto"`.
@@ -106,7 +107,7 @@ world.assert_disjoint(house_part, tree_part)
 world.assert_within(house_part, world)
 let scene = VoxelScene(layout=world, check_framing=true, frame_margin=2%)
 scene.assert_framed(margin=2%)
-<Animation>{scene}</Animation>
+scene
 ```
 
 `assert_disjoint` tests occupied cells after a bounding-box broad phase, so a
@@ -202,7 +203,7 @@ let world = <VoxelBox size={[64,32,64]}>
     {trees}
 </VoxelBox>
 let scene = VoxelScene(layout=world)
-<Animation>{scene}</Animation>
+scene
 wait(2s)
 ```
 
@@ -317,7 +318,7 @@ let targets = Curve(points=[[50%,25%,50%],[45%,30%,50%],[40%,25%,45%]])
 mut progress = 0
 sig shot = Camera(path=route,progress=progress,target=targets.at(progress),fov=50deg)
 let scene = VoxelScene(volume=world,camera=shot)
-<Animation>{scene}</Animation>
+scene
 animate(progress,to=1,duration=6s,ease="smootherstep")
 ```
 
@@ -345,7 +346,7 @@ Camera configuration rejects conflicting legacy fitted-camera arguments such as
 ```ebi
 mut yaw = 0deg
 let scene = VoxelScene(layout=layout, yaw=yaw)
-<Animation>{scene}</Animation>
+scene
 animate(yaw, to=180deg, duration=6s, ease="linear")
 ```
 

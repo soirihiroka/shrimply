@@ -53,6 +53,9 @@ use std::{collections::BTreeMap, sync::Arc};
 pub use watch::{Reload, Session};
 use web_time::Instant;
 
+const MISSING_ENTRY_OUTPUT: &str =
+    "place an element or animation in the entry script, or return an animation";
+
 fn layout_diagnostic(
     error: ebi_core::plan::LayoutError,
     plan: &ebi_core::plan::Animation,
@@ -611,7 +614,7 @@ impl Engine {
             {
                 return Err(Diagnostic::new(
                     "S134",
-                    "the entry script must produce an Animation value; leave an Animation expression unassigned or return it explicitly",
+                    MISSING_ENTRY_OUTPUT,
                     &entry,
                     loaded
                         .last()

@@ -3,7 +3,7 @@
 ```ebi-demo-open
 bg(Color("#151922"))
 let title = <Text font_size={42pt} fill="blue2">Hello, Ebi</Text>
-<Animation>{title}</Animation>
+title
 title.scale_to(1.2, duration=900ms, ease="smootherstep")
 title.scale_to(1, duration=900ms, ease="smootherstep")
 ```
