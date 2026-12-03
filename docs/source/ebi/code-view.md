@@ -37,7 +37,7 @@ wait(350ms)
 command_hint.edit("l")
 column = 22
 view.range(regex=pattern).select(duration=250ms, ease="smooth")
-view.style(theme=highlight(7pt), duration=500ms, ease="smooth")
+view.style(theme=highlight(2pt), duration=500ms, ease="smooth")
 wait(400ms)
 command_hint.edit("<Esc>")
 view.select(duration=200ms)
@@ -51,10 +51,10 @@ cursor_shape = "block"
 command_hint.edit("5Gzc")
 row = 5
 column = 1
-view.range(name="report").fold(duration=500ms, ease="smooth")
+view.range(name="report").fold(duration=150ms, ease="smooth")
 wait(650ms)
 command_hint.edit("zo")
-view.range(name="report").unfold(duration=500ms, ease="smooth")
+view.range(name="report").unfold(duration=150ms, ease="smooth")
 wait(900ms)
 ```
 
@@ -81,7 +81,8 @@ default. Set `color`, `width`, or `radius` to customize either shape.
 
 `CodeStyle`, `CodeTheme` and `CodeSpan` name the records returned by their
 same-named constructors. `Text.edit` and `Code.edit` default to `0s`.
-Other timed methods default to `300ms`. Set `ease` to change the pacing of a
+Folding and unfolding default to `100ms`. Other timed methods default to `300ms`.
+Set `ease` to change the pacing of a
 timed edit. It defaults to `"spring"`.
 
 ```ebi-signature
@@ -135,9 +136,38 @@ chains resolve when their animation is placed.
 
 ## Fold and style
 
+```ebi-demo
+let alternate: "fade" | "morph" = "fade"
+let view = <Code lang="python" width={86%} h-114 font_size={12pt}
+    line_numbers={true} scope_indicators={true}
+    x_align={Align.Center} y_align={Align.Center}>
+    def total(x, y):
+        result = x + y
+        return result
+
+    print(total(2, 3))
+</Code>
+let scope = view.range(name="total")
+view
+wait(500ms)
+scope.fold(duration=300ms, ease="linear")
+wait(400ms)
+scope.unfold(duration=300ms, ease="linear")
+wait(500ms)
+scope.fold(animation=alternate, duration=300ms, ease="linear")
+wait(400ms)
+scope.unfold(animation=alternate, duration=300ms, ease="linear")
+wait(500ms)
+```
+
+The first fold and unfold use `"collapse"` and `"expand"` by default. The body’s
+visible height changes as the lines below move. The second pair uses `"fade"`
+to crossfade the layouts. Try `alternate = "morph"` to move surviving text and
+fade the changed pieces.
+
 ```ebi-signature
-selection.fold(): Animation
-selection.unfold(): Animation
+selection.fold(animation: "collapse" | "morph" | "fade" = "collapse"): Animation
+selection.unfold(animation: "expand" | "morph" | "fade" = "expand"): Animation
 selection.select(): Animation
 selection.scroll_to(align: "nearest" | "start" | "center" | "end" = "nearest"): Animation
 selection.style(style: CodeStyle): Animation
@@ -146,8 +176,9 @@ code.style(spans?: List<CodeSpan>, theme?: CodeTheme,
            line_numbers?: Bool, scope_indicators?: Bool): Animation
 ```
 
-Folds affect one scope independently. A line/regex selection chooses its
-innermost containing scope; unrelated scopes cannot be folded together.
+Folds affect one scope independently. A line or regex selection chooses its
+innermost containing scope. The same animation options work with
+`code.fold(range=selection)` and `code.unfold(range=selection)`.
 
 `CodeStyle` accepts fill, background, opacity, bold, italic, underline and
 strike; `CodeTheme` applies named capture rules, and `CodeSpan` overrides

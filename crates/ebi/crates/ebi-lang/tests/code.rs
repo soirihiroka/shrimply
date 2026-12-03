@@ -85,14 +85,15 @@ fn raw_markup_foreign_syntax_is_literal_dedented_and_ast_foldable() {
 </Code>
 Animation(children=[view])
 wait(1s)
-view.fold(range=view.range(line=3),duration=1s)
+view.fold(range=view.range(line=3),duration=1s,ease="linear")
 wait(1s)
-view.unfold(range=view.range(line=3),duration=1s)
+view.unfold(range=view.range(line=3),duration=1s,ease="linear")
 wait(1s)"#,
     )
     .unwrap();
-    let Geometry::Code { document, .. } =
-        prepared.animation.find("view").unwrap().geometry.as_ref()
+    let Geometry::Code {
+        document, options, ..
+    } = prepared.animation.find("view").unwrap().geometry.as_ref()
     else {
         panic!()
     };
@@ -104,6 +105,21 @@ wait(1s)"#,
         document.diagnostics
     );
     assert!(document.syntax.is_present());
+    for time in [Fraction::new(3u64, 2u64), Fraction::new(7u64, 2u64)] {
+        let frame = sample(&prepared, time);
+        let clip = frame[0]
+            .geometry
+            .children()
+            .unwrap()
+            .iter()
+            .find(|child| child.id.ends_with("/@fold-body"))
+            .expect("fold body viewport");
+        assert!(clip.layout.clips());
+        assert_eq!(
+            clip.layout.height.unwrap().value,
+            options.line_height / Fraction::from(2)
+        );
+    }
     let mut folded = BTreeMap::new();
     texts(&sample(&prepared, 2.into())[0], &mut folded);
     assert!(folded.keys().any(|text| text.contains('…')));

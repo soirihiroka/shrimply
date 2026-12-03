@@ -1,6 +1,9 @@
 use ebi_core::{
     Fraction,
-    code::{values::range, view::Range},
+    code::{
+        values::range,
+        view::{PatchAnimation, Range},
+    },
 };
 use ebi_lang::{Engine, MemorySources, Preparation, Prepared};
 
@@ -33,20 +36,26 @@ fn selected(prepared: &Prepared, name: &str) -> Range {
 fn named_range_methods_are_typed_and_fold_exactly_one_node_with_nested_choices_retained() {
     let prepared = prepare(
         r#"fn close(selected: CodeRange): Animation {
-    return selected.fold(duration=100ms)
+    return selected.fold()
 }
 let method: CodeRange=code.range(name="WorkQueue.push")
 let nested=code.range(line=3,column=9)
 let outer=code.range(name="WorkQueue")
 close(method)
 nested.fold(duration=100ms)
-outer.fold(duration=100ms)
-outer.unfold(duration=100ms)
+outer.fold(duration=100ms, animation="fade")
+outer.unfold(animation="morph")
 wait(1s)"#,
     )
     .unwrap();
     assert_eq!(prepared.animation.duration, Fraction::new(7u64, 5u64));
     let state = &prepared.animation.code_views["code"];
+    assert!(state.events.values().map(|event| event.animation).eq([
+        PatchAnimation::Collapse,
+        PatchAnimation::Collapse,
+        PatchAnimation::Fade,
+        PatchAnimation::Morph,
+    ]));
     let method = selected(&prepared, "method");
     let nested = selected(&prepared, "nested");
     assert_eq!(

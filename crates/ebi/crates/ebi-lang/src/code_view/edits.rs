@@ -241,15 +241,13 @@ pub(super) fn execute(
         }
         _ => return Err(format!("unknown code operation '{name}'")),
     }
-    let animation = if edit {
-        ebi_core::code::view::PatchAnimation::parse(
-            args.get("animation")
-                .map(Value::string)
-                .transpose()?
-                .unwrap_or("morph"),
-        )?
-    } else {
-        ebi_core::code::view::PatchAnimation::Morph
+    let animation = args.get("animation").map(Value::string).transpose()?;
+    let animation = match name {
+        "Code.patch" => PatchAnimation::parse(animation.unwrap_or("morph"))?,
+        "Code.fold" | "Code.unfold" => {
+            PatchAnimation::parse_fold(animation, name == "Code.unfold")?
+        }
+        _ => PatchAnimation::Morph,
     };
     let after = state.snapshot();
     if before == after {

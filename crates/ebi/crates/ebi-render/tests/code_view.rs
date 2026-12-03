@@ -30,7 +30,7 @@ fn vim_documentation_demo_renders_regex_edits_and_reopens_the_fold() {
     let mut renderer = Renderer::default();
     let scene = renderer.prepare(prepared.animation.clone()).unwrap();
     let options = Options::for_animation(scene.animation());
-    for milliseconds in [1_650u64, 3_800, 5_250, 6_500] {
+    for milliseconds in [1_650u64, 3_800, 4_750, 5_700] {
         renderer
             .record(&scene, Fraction::new(milliseconds, 1_000u64), &options)
             .unwrap();

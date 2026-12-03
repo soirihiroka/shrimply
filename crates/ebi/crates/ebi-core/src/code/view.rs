@@ -368,7 +368,7 @@ pub struct Theme {
 }
 
 fn selection_radius() -> Fraction {
-    3.into()
+    2.into()
 }
 
 impl Default for Theme {
@@ -515,6 +515,7 @@ pub enum PatchAnimation {
     Morph,
     Fade,
     Typewriter,
+    Collapse,
 }
 impl PatchAnimation {
     const OPTIONS: [(&'static str, Self); 3] = [
@@ -528,13 +529,44 @@ impl PatchAnimation {
     }
 
     pub fn parse(name: &str) -> Result<Self, String> {
-        Self::OPTIONS
+        Self::parse_choice(name, Self::OPTIONS, "text edit")
+    }
+
+    fn fold_options(unfolding: bool) -> [(&'static str, Self); 3] {
+        let [morph, fade, _] = Self::OPTIONS;
+        [
+            (
+                if unfolding { "expand" } else { "collapse" },
+                Self::Collapse,
+            ),
+            morph,
+            fade,
+        ]
+    }
+
+    pub fn fold_ty(unfolding: bool) -> crate::Type {
+        crate::Type::string_choices(Self::fold_options(unfolding).map(|(name, _)| name))
+    }
+
+    pub fn parse_fold(name: Option<&str>, unfolding: bool) -> Result<Self, String> {
+        match name {
+            Some(name) => Self::parse_choice(name, Self::fold_options(unfolding), "fold"),
+            None => Ok(Self::Collapse),
+        }
+    }
+
+    fn parse_choice(
+        name: &str,
+        options: [(&str, Self); 3],
+        operation: &str,
+    ) -> Result<Self, String> {
+        options
             .into_iter()
             .find_map(|(choice, animation)| (name == choice).then_some(animation))
             .ok_or_else(|| {
                 format!(
-                    "unknown text edit animation '{name}'; use {}",
-                    Self::OPTIONS.map(|(choice, _)| choice).join(", ")
+                    "unknown {operation} animation '{name}'; use {}",
+                    options.map(|(choice, _)| choice).join(", ")
                 )
             })
     }

@@ -237,7 +237,14 @@ pub(crate) fn methods() -> &'static [Builtin] {
                     p("ease", ebi_core::Easing::ty(), false),
                 ]);
             }
-            if name == "Code.patch" {
+            let unfolding = match name {
+                "Code.fold" | "CodeRange.fold" => Some(false),
+                "Code.unfold" | "CodeRange.unfold" => Some(true),
+                _ => None,
+            };
+            if let Some(unfolding) = unfolding {
+                parameters.push(p("animation", PatchAnimation::fold_ty(unfolding), false));
+            } else if name == "Code.patch" {
                 parameters.push(p("patch", Type::String, false));
             }
             let mut builtin = Builtin {
@@ -247,7 +254,9 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 result: if schedule { Type::Animation } else { result },
                 state_effect: false,
                 timing: crate::timing::Timing {
-                    default: if schedule && name != "Element.edit" {
+                    default: if unfolding.is_some() {
+                        Fraction::new(1u64, 10u64)
+                    } else if schedule && name != "Element.edit" {
                         Fraction::new(3u64, 10u64)
                     } else {
                         0.into()
