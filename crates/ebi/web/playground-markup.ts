@@ -18,7 +18,7 @@ export function playgroundMarkup(source: string) {
     </svg>
     <output role="status"></output>
   </div>
-  <div class="ebi-playbar">
+  <div class="ebi-playbar" role="group" aria-label="Playback controls" tabindex="-1">
     <button type="button" data-playback aria-label="Pause" title="Pause" hidden>
       <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="${pauseIcon}"/></svg>
     </button>
