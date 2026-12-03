@@ -7,6 +7,35 @@ fn double(value: Number): Number { return value * 2 }
 let result = double(21)
 ```
 
+## Call functions with XML
+
+An XML tag calls a function with named arguments. The function can return any type.
+
+```ebi
+fn badge(numeric: Number, mode: "short" | "long", label: String, active: Bool): String {
+    return "{label} {numeric} {mode} {active}"
+}
+
+let caption = <badge numeric-1 mode-short label="Take" active />
+```
+
+- A bare `active` supplies `true`. Omitting a `Bool` argument supplies `false` in XML. Use `active={expression}` for a computed value.
+- A numeric argument can use `numeric-1`, `numeric--1` for negative values, or a unit such as `width-24pt`.
+- A string-literal choice can use `mode-short`. For an unrestricted `String`, write `label="Take"`.
+- Style utilities use the same parameter names. For example, `w-24` can supply a user-defined function's `width` argument in points.
+
+Put nested content between the tags to pass it as the `children` list. Plain text in an element list becomes a `Text` element. Use braces such as `{"hello"}` to pass a string value instead. Generic functions infer their type arguments from the arguments and children. A tag can also supply a type explicitly.
+
+```ebi
+fn collect<T>(children: List<T>): List<T> { return children }
+fn identity<T>(value: T): T { return value }
+
+let values = <collect>
+    <identity<Number> value-3 />
+    {4}
+</collect>
+```
+
 ## Pure functions and capabilities
 
 Functions are pure by default: they read their arguments, immutable outer

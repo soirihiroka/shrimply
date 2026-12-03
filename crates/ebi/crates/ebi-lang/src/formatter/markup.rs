@@ -11,6 +11,7 @@ pub(crate) enum Body {
 pub(crate) struct Tag<'a> {
     source: &'a str,
     name: String,
+    head: &'a str,
     cursor: usize,
     attributes: Vec<Doc>,
     has_comment: bool,
@@ -18,10 +19,11 @@ pub(crate) struct Tag<'a> {
 }
 
 impl<'a> Tag<'a> {
-    pub fn new(source: &'a str, name: &str, end: usize) -> Self {
+    pub fn new(source: &'a str, name: &str, head: &'a str, end: usize) -> Self {
         Self {
             source,
             name: name.to_owned(),
+            head,
             cursor: end,
             attributes: Vec::new(),
             has_comment: false,
@@ -54,7 +56,7 @@ impl<'a> Tag<'a> {
         self.comments_before(opening_end);
         let Some((content, kind)) = body else {
             return opening(
-                &self.name,
+                self.head,
                 self.attributes,
                 self.has_comment,
                 Ending::SelfClosing,
@@ -72,13 +74,13 @@ impl<'a> Tag<'a> {
             && simple_text(&self.source[content.clone()])
         {
             return opening(
-                &self.name,
+                self.head,
                 self.attributes,
                 self.has_comment,
-                Ending::Text(&self.source[content]),
+                Ending::Text(&self.source[content], &self.name),
             );
         }
-        let open_tag = opening(&self.name, self.attributes, self.has_comment, Ending::Open);
+        let open_tag = opening(self.head, self.attributes, self.has_comment, Ending::Open);
         if !matches!(kind, Body::Children) {
             return Doc::group(vec![
                 open_tag,
@@ -131,7 +133,7 @@ pub(crate) fn simple_text(body: &str) -> bool {
 enum Ending<'a> {
     Open,
     SelfClosing,
-    Text(&'a str),
+    Text(&'a str, &'a str),
 }
 
 fn opening(name: &str, attrs: Vec<Doc>, comments: bool, ending: Ending<'_>) -> Doc {
@@ -142,10 +144,10 @@ fn opening(name: &str, attrs: Vec<Doc>, comments: bool, ending: Ending<'_>) -> D
         docs.push(attr.nest(1));
     }
     match ending {
-        Ending::Text(body) => {
+        Ending::Text(body, closing_name) => {
             let quoted = ebi_core::template::quote_string(body);
             docs.push(Doc::if_break(
-                Doc::text(format!(">{body}</{name}>")),
+                Doc::text(format!(">{body}</{closing_name}>")),
                 Doc::group(vec![
                     Doc::line(None, 1, 1),
                     Doc::text(format!("text={{{quoted}}}")),

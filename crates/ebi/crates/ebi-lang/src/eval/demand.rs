@@ -50,6 +50,7 @@ impl Runtime<'_, '_> {
                 expensive |= matches!(env.get(name), Some(Binding::Deferred(_)));
             }
             ExprKind::Call { callee, args, .. } => {
+                let args = module.checked.call_arguments(node.span, args);
                 let Some(call) =
                     crate::timing::builtin_call(callee, args, &module.checked.native_methods)
                 else {

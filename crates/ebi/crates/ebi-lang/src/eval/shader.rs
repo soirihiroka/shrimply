@@ -477,7 +477,17 @@ impl Compiler<'_, '_, '_> {
                     Err(error("shader list indices must be constant and in bounds"))
                 }
             }
-            ExprKind::Call { callee, args, .. } => {
+            ExprKind::Call {
+                callee,
+                args,
+                markup,
+                ..
+            } => {
+                let args = if markup.is_some() {
+                    self.runtime.call_arguments(scope.module, expr.span, args)
+                } else {
+                    args
+                };
                 self.call(callee, args, scope, locals, expr.span)
             }
             _ => Err(error("this expression cannot be lowered to WGSL")),

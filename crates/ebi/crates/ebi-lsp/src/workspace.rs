@@ -368,8 +368,8 @@ impl Workspace {
                 }
             }
         }
-        // Superseded utilities remain source metadata even though the parser
-        // correctly removes them from the executable argument list.
+        // Superseded utilities remain source metadata after the checker
+        // resolves which arguments reach the callable.
         for opening in &document.syntax().markup {
             let explicit = opening
                 .attributes

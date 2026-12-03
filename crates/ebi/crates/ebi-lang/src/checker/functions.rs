@@ -306,7 +306,7 @@ pub(super) fn check_signal_purity(
             return;
         };
         let mut positional = 0;
-        for (label, value) in args {
+        for (label, value) in super::markup::arguments(&checker.markup_arguments, expr.span, args) {
             let parameter = if let Some(label) = label {
                 signature.parameters.iter().find(|p| &p.name == label)
             } else {

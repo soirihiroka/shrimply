@@ -155,8 +155,18 @@ pub enum ExprKind {
     Call {
         callee: Box<Expr>,
         types: Vec<TypeExpr>,
-        args: Vec<(Option<String>, Expr)>,
+        args: CallArguments,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        markup: Option<Vec<BareAttribute>>,
     },
+}
+
+pub type CallArguments = std::sync::Arc<[(Option<String>, Expr)]>;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BareAttribute {
+    pub name: String,
+    pub span: Span,
 }
 
 pub(crate) fn next_expr_identity() -> u64 {
@@ -202,7 +212,7 @@ impl Expr {
             }
             ExprKind::Call { callee, args, .. } => {
                 callee.visit_while_mode(visitor, _jobs);
-                for (_, value) in args {
+                for (_, value) in args.iter() {
                     value.visit_while_mode(visitor, _jobs);
                 }
             }

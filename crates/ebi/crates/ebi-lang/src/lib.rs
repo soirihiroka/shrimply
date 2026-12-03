@@ -633,7 +633,7 @@ impl Engine {
                             if let ast::ExprKind::Call { callee, args, .. } = &expression.kind
                                 && crate::timing::builtin_call(
                                     callee,
-                                    args,
+                                    module.checked.call_arguments(expression.span, args),
                                     &module.checked.native_methods,
                                 )
                                 .is_some_and(|call| call.builtin.uses_font_environment())

@@ -1,10 +1,18 @@
-//! Native element notation lowers directly to ordinary, typed constructor calls.
+//! XML notation parses as a call with named arguments and shorthand attributes.
 use super::*;
 use crate::formatter::{Body, Doc, FormatOptions, Sink, Tag, simple_text};
 
 enum Embedded {
     Attribute(Option<(usize, usize)>),
     Child,
+}
+
+pub(super) fn attribute_len(text: &str) -> usize {
+    text.bytes()
+        .take_while(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'%')
+        })
+        .count()
 }
 
 fn call(name: &str, args: Vec<(Option<String>, Expr)>, span: Span) -> Expr {
@@ -20,17 +28,30 @@ fn call(name: &str, args: Vec<(Option<String>, Expr)>, span: Span) -> Expr {
                 },
             }),
             types: vec![],
-            args,
+            args: args.into(),
+            markup: None,
         },
         span,
     }
 }
-fn tagged_call(name: &str, args: Vec<(Option<String>, Expr)>, span: Span, tag_span: Span) -> Expr {
-    let mut expression = call(name, args, span);
-    if let ExprKind::Call { callee, .. } = &mut expression.kind {
-        callee.span = tag_span;
+struct MarkupCall {
+    callee: Expr,
+    types: Vec<TypeExpr>,
+    bare: Vec<BareAttribute>,
+}
+
+impl MarkupCall {
+    fn finish(self, args: Vec<(Option<String>, Expr)>, span: Span) -> Expr {
+        Expr::new(
+            ExprKind::Call {
+                callee: Box::new(self.callee),
+                types: self.types,
+                args: args.into(),
+                markup: Some(self.bare),
+            },
+            span,
+        )
     }
-    expression
 }
 fn string(value: String, span: Span) -> Expr {
     Expr {
@@ -91,39 +112,23 @@ fn dedent_literal(text: &str) -> String {
 }
 
 impl Parser<'_> {
-    fn recover_markup_error(&mut self, error: Diagnostic) -> Result<(), Diagnostic> {
-        if self.markup.is_some() {
-            self.markup_diagnostic.get_or_insert(error);
-            Ok(())
-        } else {
-            Err(error)
+    fn markup_callee(&mut self) -> Result<(String, Expr), Diagnostic> {
+        let mut span = self.span();
+        let mut tag = self.name()?;
+        span.end = span.start + tag.len();
+        self.highlight(span.start, span.end, "tag");
+        let mut callee = Expr::new(ExprKind::Name(tag.clone()), span);
+        while self.offset == span.end && self.rest().starts_with('.') {
+            self.advance(1);
+            let start = self.offset;
+            let member = self.name()?;
+            span.end = start + member.len();
+            self.highlight(start, span.end, "tag");
+            tag.push('.');
+            tag.push_str(&member);
+            callee = Expr::new(ExprKind::Member(Box::new(callee), member), span);
         }
-    }
-    fn merge_utilities(
-        &mut self,
-        mut args: Vec<(Option<String>, Expr)>,
-        mut defaults: Vec<(String, Expr)>,
-        gradient: &crate::utilities::Gradient,
-    ) -> Result<Vec<(Option<String>, Expr)>, Diagnostic> {
-        match gradient.finish(args.iter().any(|(name, _)| name.as_deref() == Some("fill"))) {
-            Ok(Some(fill)) => {
-                defaults.retain(|(name, _)| name != "fill");
-                defaults.push(("fill".into(), fill));
-            }
-            Ok(None) => {}
-            Err((message, span)) => {
-                self.recover_markup_error(Diagnostic::new("S002", message, self.source, span))?
-            }
-        }
-        for (key, value) in defaults {
-            if !args
-                .iter()
-                .any(|(name, _)| name.as_deref() == Some(key.as_str()))
-            {
-                args.push((Some(key), value));
-            }
-        }
-        Ok(args)
+        Ok((tag, callee))
     }
 
     pub(super) fn markup_expression(&mut self) -> Result<Expr, Diagnostic> {
@@ -232,21 +237,29 @@ impl Parser<'_> {
             index
         });
         if !self.name_start() {
-            return Err(self.error("expected a native element name after '<', such as Box or Text"));
+            return Err(self.error("expected a callable name after '<'"));
         }
-        let tag = self.name()?;
-        tag_span.end = tag_span.start + tag.len();
-        self.highlight(tag_span.start, tag_span.end, "tag");
+        let (tag, callee) = self.markup_callee()?;
+        tag_span = callee.span;
+        let (types, head_end) = if self.offset == tag_span.end && self.rest().starts_with('<') {
+            self.call_type_arguments()?
+        } else {
+            (Vec::new(), tag_span.end)
+        };
+        let head = &self.text[tag_span.start..head_end];
+        let mut markup_call = MarkupCall {
+            callee,
+            types,
+            bare: Vec::new(),
+        };
         let constructor = tag.as_str();
-        let mut layout = options.map(|_| Tag::new(self.text, &tag, tag_span.end));
+        let mut layout = options.map(|_| Tag::new(self.text, &tag, head, head_end));
         if let (Some(index), Some(openings)) = (opening, &mut self.markup) {
             openings[index].name = tag.clone();
             openings[index].name_span = tag_span;
-            openings[index].span.start = tag_span.end;
+            openings[index].span.start = head_end;
         }
         let mut args: Vec<(Option<String>, Expr)> = Vec::new();
-        let mut utilities: Vec<(String, Expr)> = Vec::new();
-        let mut gradient = crate::utilities::Gradient::default();
         let opener_end = loop {
             self.trivia();
             self.skip_lines();
@@ -261,15 +274,7 @@ impl Parser<'_> {
                     openings[index].self_closing = true;
                 }
                 let doc = layout.map(|tag| tag.finish(self.offset - 2, None, self.offset));
-                return Ok((
-                    tagged_call(
-                        constructor,
-                        self.merge_utilities(args, utilities, &gradient)?,
-                        span,
-                        tag_span,
-                    ),
-                    doc,
-                ));
+                return Ok((markup_call.finish(args, span), doc));
             }
             if self.rest().starts_with('>') {
                 self.highlight(self.offset, self.offset + 1, "punctuation");
@@ -289,13 +294,7 @@ impl Parser<'_> {
             if !self.name_start() {
                 return Err(self.error("expected a property or utility after the element name"));
             }
-            let count = self
-                .rest()
-                .bytes()
-                .take_while(|byte| {
-                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'%')
-                })
-                .count();
+            let count = attribute_len(self.rest());
             let attribute = self.rest()[..count].to_owned();
             self.highlight(self.offset, self.offset + count, "property");
             self.charge();
@@ -303,7 +302,8 @@ impl Parser<'_> {
             attribute_span.end = self.offset;
             self.trivia();
             let assigned = self.rest().starts_with('=');
-            let boolean = crate::prelude::builtin(constructor).is_some_and(|builtin| {
+            let builtin = crate::prelude::builtin(constructor);
+            let boolean = builtin.is_some_and(|builtin| {
                 builtin.parameters.iter().any(|parameter| {
                     parameter.name == attribute && parameter.ty == ebi_core::Type::Bool
                 })
@@ -322,39 +322,15 @@ impl Parser<'_> {
             } else {
                 None
             };
-            if !assigned && !boolean {
+            if !assigned {
                 if let Some(layout) = &mut layout {
                     layout.attribute(attribute_span.start..attribute_span.end, &attribute, None);
                 }
-                let lowered = gradient
-                    .apply(constructor, &attribute, attribute_span)
-                    .and_then(|handled| {
-                        if handled {
-                            Ok(Vec::new())
-                        } else {
-                            crate::utilities::lower(constructor, &attribute, attribute_span)
-                        }
-                    });
-                let lowered = match lowered {
-                    Ok(lowered) => lowered,
-                    Err(message) => {
-                        self.recover_markup_error(Diagnostic::new(
-                            "S002",
-                            message,
-                            self.source,
-                            attribute_span,
-                        ))?;
-                        continue;
-                    }
-                };
-                for (key, value) in lowered {
-                    utilities.retain(|(previous, _)| *previous != key);
-                    utilities.push((key, value));
-                }
+                markup_call.bare.push(BareAttribute {
+                    name: attribute,
+                    span: attribute_span,
+                });
                 continue;
-            }
-            if attribute == "design" {
-                return Err(self.error("design= has been removed; put native utilities directly on the opening tag, such as <Box w-180 flex flex-col>"));
             }
             if args
                 .iter()
@@ -362,9 +338,8 @@ impl Parser<'_> {
             {
                 return Err(self.error(format!("duplicate '{attribute}' attribute on <{tag}>")));
             }
-            let mut value_doc = None;
-            let mut attribute_end = attribute_span.end;
-            let mut value = if self.eat("=") {
+            self.expect("=")?;
+            let (value, attribute_end, value_doc) = {
                 if let (Some(index), Some(attribute), Some(openings)) =
                     (opening, attribute_index, &mut self.markup)
                 {
@@ -377,30 +352,18 @@ impl Parser<'_> {
                 let value_start = self.offset;
                 if self.quoted() {
                     let value = self.string_expression()?;
-                    attribute_end = value.span.end;
-                    value_doc = options.map(|_| {
-                        (
-                            value_start,
-                            Doc::text(&self.text[value_start..attribute_end]),
-                        )
-                    });
-                    value
+                    let end = value.span.end;
+                    let doc =
+                        options.map(|_| (value_start, Doc::text(&self.text[value_start..end])));
+                    (value, end, doc)
                 } else if self.is("{") {
                     let (value, doc) = self.markup_embedded(
                         options,
                         Embedded::Attribute(opening.zip(attribute_index)),
                     )?;
-                    attribute_end = self.offset;
-                    value_doc = doc.map(|doc| (value_start, doc));
-                    value
+                    (value, self.offset, doc.map(|doc| (value_start, doc)))
                 } else {
                     return Err(self.error(format!("attribute '{attribute}' requires a quoted string or {{expression}}; write {attribute}={{value}}")));
-                }
-            } else {
-                Expr {
-                    cache_id: crate::ast::next_expr_identity(),
-                    kind: ExprKind::Bool(true),
-                    span: attribute_span,
                 }
             };
             if let (Some(index), Some(attribute), Some(openings)) =
@@ -410,27 +373,6 @@ impl Parser<'_> {
             }
             if let Some(layout) = &mut layout {
                 layout.attribute(attribute_span.start..attribute_end, &attribute, value_doc);
-            }
-            // Constructor metadata owns the type rule. Color-valued string
-            // attributes are just the existing Color(...) call, never CSS parsing.
-            if crate::prelude::builtin(constructor)
-                .and_then(|builtin| {
-                    builtin
-                        .parameters
-                        .iter()
-                        .find(|parameter| parameter.name == attribute)
-                })
-                .is_some_and(|parameter| {
-                    parameter.ty.accepts(&ebi_core::Type::Color)
-                        && !parameter.ty.accepts(&ebi_core::Type::String)
-                })
-                && matches!(value.kind, ExprKind::String(_))
-            {
-                let conversion_span = Span {
-                    end: value.span.end,
-                    ..attribute_span
-                };
-                value = call("Color", vec![(None, value)], conversion_span);
             }
             args.push((Some(attribute), value));
         };
@@ -504,15 +446,7 @@ impl Parser<'_> {
                     self.offset,
                 )
             });
-            return Ok((
-                tagged_call(
-                    constructor,
-                    self.merge_utilities(args, utilities, &gradient)?,
-                    span,
-                    tag_span,
-                ),
-                doc,
-            ));
+            return Ok((markup_call.finish(args, span), doc));
         }
         let text_element = crate::prelude::builtin(constructor).is_some_and(|builtin| {
             builtin.result == ebi_core::Type::Element
@@ -539,7 +473,7 @@ impl Parser<'_> {
                         ..span
                     });
                 }
-                let closing = self.name()?;
+                let (closing, _) = self.markup_callee()?;
                 if let (Some(index), Some(openings)) = (opening, &mut self.markup) {
                     openings[index]
                         .closing
@@ -705,14 +639,6 @@ impl Parser<'_> {
                 self.offset,
             )
         });
-        Ok((
-            tagged_call(
-                constructor,
-                self.merge_utilities(args, utilities, &gradient)?,
-                span,
-                tag_span,
-            ),
-            doc,
-        ))
+        Ok((markup_call.finish(args, span), doc))
     }
 }

@@ -213,6 +213,69 @@ fn text_uses_the_native_registry_without_the_label_alias() {
 }
 
 #[test]
+fn xml_calls_use_callable_parameters_and_nested_children() {
+    let source = r#"
+fn describe(numeric: Number, arg: "string1" | "string2", title: String, enabled: Bool = true): String {
+    return "{numeric} {arg} {title} {enabled}"
+}
+fn identity<T>(value: T): T { return value }
+fn collect<T>(children: List<T>): List<T> { return children }
+fn paint(fill: Color): Color { return fill }
+fn measure(width: Length): Length { return width }
+fn choose(design: Number): Number { return design }
+let callbacks = {describe=describe}
+let enabled = <callbacks.describe numeric-1 arg-string1 title="first" enabled/>
+let disabled = <describe numeric--2.5 arg-string2 title="second"/>
+let color = <paint fill="blue3"/>
+let width = <measure w-24/>
+let absolute = <abs value--3/>
+let design = <choose design={5}/>
+let items = <collect>
+    <identity<Number> # infer the enclosing List from its items
+        value-3
+    />
+    <identity value-4/>
+</collect>
+assert(enabled == describe(numeric=1, arg="string1", title="first", enabled=true))
+assert(disabled == describe(numeric=-2.5, arg="string2", title="second", enabled=false))
+assert(color == Color("blue3"))
+assert(width == 24pt)
+assert(absolute == 3)
+assert(design == 5)
+assert(items == [3, 4])
+let limit = 5
+let is_under_limit = 1
+<limit and true
+assert(is_under_limit)
+fn offset(input: Number, by: Number): Number { return input + by }
+mut position = 1
+sig measured = <offset input={position} by-4/>
+let sample = <Box width={measured * 1pt} h-20/>
+sample
+animate(position, to=5, duration=1s, ease="linear")
+"#;
+    let formatted =
+        ebi_lang::formatter::format_source("main.ebi", source, Default::default(), 100_000)
+            .unwrap();
+    let prepared = prepare(&formatted).unwrap();
+    assert_eq!(
+        prepared.bindings["enabled"],
+        Value::String("1 string1 first true".into())
+    );
+    let sampled = prepared
+        .animation
+        .sample(Fraction::new(1u64, 2u64))
+        .unwrap();
+    assert_eq!(sampled[0].layout.width.unwrap().value, Fraction::from(7));
+    let error = prepare(
+        r#"fn label(title: String): String { return title }
+let invalid = <label title-free/>"#,
+    )
+    .unwrap_err();
+    assert!(error.message.contains("not a shorthand value"));
+}
+
+#[test]
 fn one_utility_can_lower_to_several_distinct_cached_arguments() {
     let prepared = prepare("let child=<Box flex-1/>\nlet parent=<Box w-180 h-60 flex>{child}<Box flex-1/></Box>\nAnimation(children=[parent])\nwait(1s)").unwrap();
     let child = prepared.animation.find("child").unwrap();

@@ -614,6 +614,23 @@ pub(crate) fn evaluate_expression(
 }
 
 impl<'a, 's> Runtime<'a, 's> {
+    fn call_arguments<'e>(
+        &self,
+        module: &str,
+        span: Span,
+        original: &'e [(Option<String>, Expr)],
+    ) -> &'e [(Option<String>, Expr)]
+    where
+        'a: 'e,
+    {
+        self.loaded
+            .iter()
+            .find(|loaded| loaded.id == module)
+            .map_or(original, |loaded| {
+                loaded.checked.call_arguments(span, original)
+            })
+    }
+
     fn new(
         loaded: &'a [Loaded],
         snapshot: &'a mut Snapshot<'s>,
@@ -1480,7 +1497,17 @@ impl<'a, 's> Runtime<'a, 's> {
                         .unwrap_or(Value::None))
                 }
             }
-            ExprKind::Call { callee, args, .. } => {
+            ExprKind::Call {
+                callee,
+                args,
+                markup,
+                ..
+            } => {
+                let args = if markup.is_some() {
+                    self.call_arguments(&self.module, expr.span, args)
+                } else {
+                    args
+                };
                 if let Some(value) = self.measure_animation_call(callee, args, env, expr.span)? {
                     return Ok(value);
                 }

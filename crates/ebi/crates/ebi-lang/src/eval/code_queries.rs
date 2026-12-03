@@ -43,6 +43,8 @@ impl Runtime<'_, '_> {
             .expect("checked module")
             .checked
             .clone();
+        let query_args = checked.call_arguments(receiver.span, query_args);
+        let args = checked.call_arguments(expression.span, args);
         let query = crate::timing::builtin_call(query_callee, query_args, &checked.native_methods)
             .expect("checked source query");
         let mut values = Vec::new();

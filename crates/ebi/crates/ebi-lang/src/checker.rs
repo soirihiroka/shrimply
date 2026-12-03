@@ -6,6 +6,7 @@ pub(crate) use environment::{Environment, TypeScope};
 mod dataframe;
 mod list_functions;
 mod lists;
+mod markup;
 mod native;
 mod templates;
 use crate::{ast::*, prelude};
@@ -44,11 +45,22 @@ pub struct Checked {
     pub(crate) expression_contexts: BTreeMap<(usize, usize), ExpressionContext>,
     pub native_methods: BTreeMap<(usize, usize), NativeMethod>,
     pub(crate) partial_calls: BTreeSet<(usize, usize)>,
+    pub(crate) markup_arguments: BTreeMap<(usize, usize), CallArguments>,
     pub call_types: BTreeMap<(usize, usize), BTreeMap<String, Type>>,
     pub reflected: BTreeMap<usize, std::sync::Arc<ebi_core::reflection::Declaration>>,
     pub binding_types: BTreeMap<usize, Type>,
     /// Present when entry execution can collect or return an Animation value.
     pub output_type: Option<Type>,
+}
+
+impl Checked {
+    pub(crate) fn call_arguments<'a>(
+        &'a self,
+        span: Span,
+        original: &'a [(Option<String>, Expr)],
+    ) -> &'a [(Option<String>, Expr)] {
+        markup::arguments(&self.markup_arguments, span, original)
+    }
 }
 
 pub fn check(
@@ -99,6 +111,7 @@ fn check_module(
         expression_contexts: BTreeMap::new(),
         native_methods: BTreeMap::new(),
         partial_calls: BTreeSet::new(),
+        markup_arguments: BTreeMap::new(),
         call_types: BTreeMap::new(),
         reflected: BTreeMap::new(),
         binding_types: BTreeMap::new(),
@@ -456,6 +469,7 @@ fn check_module(
         expression_contexts: checker.expression_contexts,
         native_methods: checker.native_methods,
         partial_calls: checker.partial_calls,
+        markup_arguments: checker.markup_arguments,
         call_types: checker.call_types,
         reflected: checker.reflected,
         binding_types: checker.binding_types,
@@ -478,6 +492,7 @@ struct Checker<'a> {
     expression_contexts: BTreeMap<(usize, usize), ExpressionContext>,
     native_methods: BTreeMap<(usize, usize), NativeMethod>,
     partial_calls: BTreeSet<(usize, usize)>,
+    markup_arguments: BTreeMap<(usize, usize), CallArguments>,
     call_types: BTreeMap<(usize, usize), BTreeMap<String, Type>>,
     reflected: BTreeMap<usize, std::sync::Arc<ebi_core::reflection::Declaration>>,
     reflection_names: BTreeMap<usize, String>,
@@ -522,6 +537,7 @@ impl Checker<'_> {
         let ExprKind::Call { callee, args, .. } = &expr.kind else {
             return false;
         };
+        let args = markup::arguments(&self.markup_arguments, expr.span, args);
         matches!(&callee.kind, ExprKind::Name(name) if self.mutations.contains(name))
             || crate::timing::builtin_call(callee, args, &self.native_methods).is_some_and(|call| {
                 crate::list_functions::callback_type(&call, &(&*env, &self.result_types))
@@ -532,7 +548,11 @@ impl Checker<'_> {
     }
     fn call_state_effect(&self, expr: &Expr, env: &Environment) -> bool {
         self.call_mutates(expr, env)
-            || matches!(&expr.kind, ExprKind::Call { callee, args, .. } if crate::timing::builtin_call(callee,args,&self.native_methods).is_some_and(|call| call.capabilities(&(env,&self.result_types)).contains(ebi_core::FnCapability::Mut)))
+            || matches!(&expr.kind, ExprKind::Call { callee, args, .. } if crate::timing::builtin_call(
+                callee,
+                markup::arguments(&self.markup_arguments, expr.span, args),
+                &self.native_methods,
+            ).is_some_and(|call| call.capabilities(&(env,&self.result_types)).contains(ebi_core::FnCapability::Mut)))
     }
     fn bind_kind(&mut self, name: &str, kind: BindingKind) {
         self.binding_scopes
@@ -1737,6 +1757,7 @@ impl Checker<'_> {
             callee,
             types,
             args,
+            markup,
         } = &expr.kind
         else {
             unreachable!()
@@ -1744,7 +1765,7 @@ impl Checker<'_> {
         // Controls are removed before parameter binding, so validate the original
         // call once, before native, method, function, or constructor dispatch.
         let mut names = BTreeSet::new();
-        for (name, value) in args {
+        for (name, value) in args.iter() {
             if let Some(name) = name {
                 if !names.insert(name.as_str()) {
                     return Err(self.error(
@@ -1766,6 +1787,8 @@ impl Checker<'_> {
             if let Some(builtin) = crate::prelude::methods_for(&receiver)
                 .find(|builtin| builtin.name.rsplit('.').next() == Some(name.as_str()))
             {
+                let xml = self.native_markup_arguments(expr, builtin.name, true)?;
+                let args = xml.as_deref().unwrap_or(args);
                 self.native_methods.insert(
                     (callee.span.start, callee.span.end),
                     NativeMethod {
@@ -1781,13 +1804,13 @@ impl Checker<'_> {
                 );
                 let mut all = vec![(None, *base.clone())];
                 let method_args = if builtin.name == "DataFrame.assign" {
-                    crate::dataframe::named_assignments(args.clone(), |columns| Expr {
+                    crate::dataframe::named_assignments(args.to_vec(), |columns| Expr {
                         cache_id: crate::ast::next_expr_identity(),
                         kind: ExprKind::Record(columns),
                         span: expr.span,
                     })
                 } else {
-                    args.clone()
+                    args.to_vec()
                 };
                 all.extend(method_args);
                 return self.native(expr, builtin.name, &all, env, expected, variables);
@@ -1802,7 +1825,8 @@ impl Checker<'_> {
                 ));
             }
             if receiver == Type::Element
-                && prelude::builtin(name).is_some_and(|v| v.result == Type::Predicate)
+                && let Some(builtin) =
+                    prelude::builtin(name).filter(|v| v.result == Type::Predicate)
             {
                 if !types.is_empty() {
                     return Err(self.error(
@@ -1811,6 +1835,8 @@ impl Checker<'_> {
                         expr.span,
                     ));
                 }
+                let xml = self.native_markup_arguments(expr, builtin.name, true)?;
+                let args = xml.as_deref().unwrap_or(args);
                 let mut all = vec![(None, *base.clone())];
                 all.extend_from_slice(args);
                 return self.native(expr, name, &all, env, expected, variables);
@@ -1819,6 +1845,8 @@ impl Checker<'_> {
         if let ExprKind::Name(name) = &callee.kind
             && self.builtin(name).is_some()
         {
+            let xml = self.native_markup_arguments(expr, name, false)?;
+            let args = xml.as_deref().unwrap_or(args);
             return self.native(expr, name, args, env, expected, variables);
         }
         let ty = self.expression(callee, env, None, variables)?;
@@ -1827,6 +1855,45 @@ impl Checker<'_> {
         };
         let mut signature = first_signature.clone();
         let overloaded = ty.signatures().len() > 1;
+        let mut substitutions = BTreeMap::new();
+        if types.len() > signature.generics.len() {
+            return Err(self.error(
+                "S123",
+                format!("expected {} type arguments", signature.generics.len()),
+                expr.span,
+            ));
+        }
+        for (parameter, ty) in signature.generics.iter().zip(types) {
+            substitutions.insert(
+                parameter.name.clone(),
+                self.resolve(ty, variables, 0, expr.span)?,
+            );
+        }
+        let xml = if markup.is_some() {
+            let parameters = first_signature
+                .parameters
+                .iter()
+                .enumerate()
+                .map(|(index, parameter)| {
+                    let ty = if overloaded {
+                        Type::union(
+                            ty.signatures()
+                                .iter()
+                                .map(|clause| clause.parameters[index].ty.clone()),
+                        )
+                        .map_err(|error| self.error("S106", error, expr.span))?
+                    } else {
+                        parameter.ty.clone()
+                    };
+                    let ty = self.substitute(&ty, &substitutions, expr.span)?;
+                    Ok((parameter.name.as_str(), ty))
+                })
+                .collect::<Result<_, Diagnostic>>()?;
+            self.lower_markup_arguments(expr, parameters)?
+        } else {
+            None
+        };
+        let args = xml.as_deref().unwrap_or(args);
         let pretyped = if overloaded {
             let (selected, actual) =
                 self.clause_signature(ty.signatures(), args, env, variables, expr.span)?;
@@ -1872,23 +1939,17 @@ impl Checker<'_> {
         {
             self.mutations.insert(function.clone());
         }
-        let mut substitutions = BTreeMap::new();
-        if !types.is_empty() {
-            if types.len() > signature.generics.len() {
-                return Err(self.error(
-                    "S123",
-                    format!("expected {} type arguments", signature.generics.len()),
-                    expr.span,
-                ));
-            }
-            for (parameter, ty) in signature.generics.iter().zip(types) {
-                substitutions.insert(
-                    parameter.name.clone(),
-                    self.resolve(ty, variables, 0, expr.span)?,
-                );
-            }
-        }
-        if let Some(expected) = expected.filter(|_| !partial) {
+        // Inference holes from an enclosing call do not bind a nested call's
+        // generics. Declared type variables in the lexical scope still can.
+        if let Some(expected) = expected.filter(|expected| {
+            !partial
+                && !expected.contains(&|ty| match ty {
+                    Type::Variable(name) | Type::BoundedVariable(name, _) => {
+                        !variables.contains_key(name)
+                    }
+                    _ => false,
+                })
+        }) {
             infer(
                 &signature.result,
                 expected,
@@ -1976,7 +2037,7 @@ impl Checker<'_> {
     ) -> Result<Vec<Option<&'a Expr>>, Diagnostic> {
         let mut ordered = vec![None; parameters.len()];
         let mut positional = 0;
-        for (name, value) in args {
+        for (name, value) in args.iter() {
             let index = if let Some(name) = name {
                 parameters
                     .iter()

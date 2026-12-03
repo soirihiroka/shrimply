@@ -38,7 +38,7 @@ pub(crate) fn format(
     parser.formatting = Some(crate::formatter::Sink::new(options));
     parser.trivia();
     parser.statements(false)?;
-    if let Some(error) = parser.failure.or(parser.markup_diagnostic) {
+    if let Some(error) = parser.failure {
         return Err(error);
     }
     parser
@@ -239,12 +239,9 @@ fn parse_recovering_highlighted(
     (
         Recovery {
             module,
-            diagnostic: parser.failure.or_else(|| {
-                error
-                    .into_iter()
-                    .chain(parser.markup_diagnostic)
-                    .min_by_key(|error| error.span.start)
-            }),
+            diagnostic: parser
+                .failure
+                .or_else(|| error.into_iter().min_by_key(|error| error.span.start)),
             pending_calls,
             markup,
             type_references: parser.type_references.take().unwrap_or_default(),
@@ -266,7 +263,6 @@ struct Mark {
     comments: usize,
     highlights: usize,
     markup: usize,
-    markup_diagnostic: Option<Diagnostic>,
     type_references: usize,
     member_references: usize,
     declarations: usize,
@@ -285,7 +281,6 @@ struct Parser<'a> {
     pending_calls: Option<Vec<PendingCall>>,
     markup: Option<Vec<MarkupOpening>>,
     markup_stack: Vec<usize>,
-    markup_diagnostic: Option<Diagnostic>,
     type_references: Option<Vec<TypeReference>>,
     member_references: Option<Vec<MemberReference>>,
     declarations: Option<Vec<Declaration>>,
@@ -309,7 +304,6 @@ impl<'a> Parser<'a> {
             pending_calls: recovery.then(Vec::new),
             markup: recovery.then(Vec::new),
             markup_stack: Vec::new(),
-            markup_diagnostic: None,
             type_references: None,
             member_references: None,
             declarations: None,
@@ -340,7 +334,6 @@ impl Parser<'_> {
             comments: self.comments.len(),
             highlights: self.highlights.as_ref().map_or(0, Vec::len),
             markup: self.markup.as_ref().map_or(0, Vec::len),
-            markup_diagnostic: self.markup_diagnostic.clone(),
             type_references: self.type_references.as_ref().map_or(0, Vec::len),
             member_references: self.member_references.as_ref().map_or(0, Vec::len),
             declarations: self.declarations.as_ref().map_or(0, Vec::len),
@@ -356,7 +349,6 @@ impl Parser<'_> {
         self.column = mark.column;
         self.delimiters = mark.delimiters;
         self.comments.truncate(mark.comments);
-        self.markup_diagnostic = mark.markup_diagnostic;
         if let Some(markup) = &mut self.markup {
             markup.truncate(mark.markup);
         }
@@ -1597,24 +1589,51 @@ impl Parser<'_> {
         let Some(after_open) = self.rest().strip_prefix('<') else {
             return false;
         };
-        let len = after_open
-            .bytes()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
-            .count();
-        let tag = &after_open[..len];
-        let is_tag = |builtin: &crate::prelude::Builtin| {
-            matches!(
-                builtin.result,
-                ebi_core::Type::Element | ebi_core::Type::Animation
-            )
-        };
-        crate::prelude::builtin(tag).is_some_and(is_tag)
-            || (self.markup.is_some()
-                && after_open.len() == len
-                && crate::prelude::builtins()
-                    .iter()
-                    .any(|builtin| is_tag(builtin) && builtin.name.starts_with(tag)))
+        if !after_open
+            .as_bytes()
+            .first()
+            .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+        {
+            return false;
+        }
+        let suffix = after_open
+            .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'));
+        let mut rest = suffix.trim_start();
+        while rest.starts_with('#') {
+            let Some((_, after_comment)) = rest.split_once('\n') else {
+                return self.markup.is_some();
+            };
+            rest = after_comment.trim_start();
+        }
+        if rest.starts_with(['<', '>']) || rest.starts_with("/>") {
+            return true;
+        }
+        let (attribute, after_attribute) = rest.split_at(markup::attribute_len(rest));
+        if attribute.is_empty() {
+            return rest.is_empty() && self.markup.is_some();
+        }
+        let next = after_attribute.trim_start();
+        attribute.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && Keyword::from_name(attribute).is_none()
+            && (next.starts_with(['=', '>'])
+                || next.starts_with("/>")
+                || (next.len() < after_attribute.len()
+                    && next.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')))
     }
+    fn call_type_arguments(&mut self) -> Result<(Vec<TypeExpr>, usize), Diagnostic> {
+        self.expect("<")?;
+        let mut types = Vec::new();
+        loop {
+            types.push(self.ty()?);
+            if !self.eat(",") {
+                break;
+            }
+        }
+        let end = self.offset + 1;
+        self.expect(">")?;
+        Ok((types, end))
+    }
+
     fn expr_tail(&mut self, mut left: Expr, min: u8, span: Span) -> Result<Expr, Diagnostic> {
         let mut steps = 0usize;
         let mut links = Vec::new();
@@ -1689,16 +1708,8 @@ impl Parser<'_> {
                 if self.is("<") && matches!(left.kind, ExprKind::Name(_) | ExprKind::Member(..)) {
                     let saved = self.mark();
                     let saved_depth = self.depth;
-                    self.expect("<")?;
                     let attempt = (|| {
-                        let mut out = vec![];
-                        loop {
-                            out.push(self.ty()?);
-                            if !self.eat(",") {
-                                break;
-                            }
-                        }
-                        self.expect(">")?;
+                        let (out, _) = self.call_type_arguments()?;
                         if !self.is("(") {
                             return Err(self.error("expected call after type arguments"));
                         }
@@ -1723,7 +1734,8 @@ impl Parser<'_> {
                     kind: ExprKind::Call {
                         callee: Box::new(left),
                         types,
-                        args,
+                        args: args.into(),
+                        markup: None,
                     },
                     span: Span {
                         end: self.offset,

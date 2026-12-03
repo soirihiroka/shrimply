@@ -338,13 +338,20 @@ pub fn describe(element: &str, token: &str) -> Result<Description, String> {
             _ => unreachable!("native utilities only lower to literals and Color calls"),
         }
     }
+    let builtin = crate::prelude::builtin(element)
+        .ok_or_else(|| format!("<{element}> has no registered native utilities"))?;
     Ok(Description {
         token: token.into(),
         note: None,
-        properties: lower(element, token, Span::default())?
-            .into_iter()
-            .map(|(name, value)| (name, literal(&value)))
-            .collect(),
+        properties: lower(element, token, Span::default(), |name| {
+            builtin
+                .parameters
+                .iter()
+                .any(|parameter| parameter.name == name)
+        })?
+        .into_iter()
+        .map(|(name, value)| (name, literal(&value)))
+        .collect(),
     })
 }
 /// Concrete completions, filtered by the registered constructor's supported properties.
@@ -401,6 +408,7 @@ pub(crate) fn lower(
     name: &str,
     token: &str,
     span: Span,
+    supports: impl Fn(&str) -> bool,
 ) -> Result<Vec<(String, crate::ast::Expr)>, String> {
     use crate::ast::{Expr, ExprKind};
     let expression = |kind| Expr::new(kind, span);
@@ -411,7 +419,8 @@ pub(crate) fn lower(
         Ok(expression(ExprKind::Call {
             callee: Box::new(expression(ExprKind::Name("Color".into()))),
             types: vec![],
-            args: vec![(None, text(value))],
+            args: [(None, text(value))].into(),
+            markup: None,
         }))
     };
     let mut args = Vec::new();
@@ -485,14 +494,8 @@ pub(crate) fn lower(
     } else {
         return Err(unknown(token));
     }
-    let builtin = crate::prelude::builtin(name)
-        .ok_or_else(|| format!("<{name}> has no registered native utilities"))?;
     for (key, _) in &args {
-        if !builtin
-            .parameters
-            .iter()
-            .any(|parameter| parameter.name == key)
-        {
+        if !supports(key) {
             return Err(format!(
                 "utility '{token}' supplies '{key}', which <{name}> does not support"
             ));

@@ -826,7 +826,7 @@ fn document_symbol_kind(kind: SymbolKind) -> u32 {
 
 struct CallPosition {
     span: Span,
-    arguments: Vec<(Option<String>, Expr)>,
+    arguments: ebi_lang::ast::CallArguments,
     callee: Expr,
     index: usize,
     named: Option<String>,
@@ -876,7 +876,7 @@ fn call_position(
             .map(|pending| CallPosition {
                 callee: pending.callee.clone(),
                 span: pending.span,
-                arguments: Vec::new(),
+                arguments: Default::default(),
                 index: pending.argument,
                 named: pending.argument_name.clone(),
                 value: pending.argument_span,

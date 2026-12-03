@@ -720,6 +720,7 @@ impl Runtime<'_, '_> {
                     .partial_calls
                     .contains(&(expr.span.start, expr.span.end))
             {
+                let args = module.checked.call_arguments(expr.span, args);
                 mutates |= crate::analysis::lookup(callee, module.checked.as_ref())
                     .is_some_and(|ty| ty.signatures().iter().any(|signature| signature.mutates))
                     || crate::timing::builtin_call(callee, args, &module.checked.native_methods)

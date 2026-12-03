@@ -57,12 +57,8 @@ fn parse(token: &str) -> Result<Option<Token>, String> {
     }
     Ok(None)
 }
-fn supports(element: &str, token: &str) -> Result<(), String> {
-    if crate::prelude::builtin(element).is_some_and(|builtin| {
-        builtin.parameters.iter().any(|parameter| {
-            parameter.name == "fill" && parameter.ty.accepts(&ebi_core::Paint::gradient_type())
-        })
-    }) {
+fn check_fill(element: &str, token: &str, supports_fill: bool) -> Result<(), String> {
+    if supports_fill {
         Ok(())
     } else {
         Err(format!(
@@ -74,7 +70,15 @@ pub(super) fn description(element: &str, token: &str) -> Result<Option<String>, 
     let Some(part) = parse(token)? else {
         return Ok(None);
     };
-    supports(element, token)?;
+    check_fill(
+        element,
+        token,
+        crate::prelude::builtin(element).is_some_and(|builtin| {
+            builtin.parameters.iter().any(|parameter| {
+                parameter.name == "fill" && parameter.ty.accepts(&ebi_core::Paint::gradient_type())
+            })
+        }),
+    )?;
     Ok(Some(match part {
         Token::Direction(angle) => format!(
             "Linear gradient direction ({angle}deg); combine with from-COLOR and optional via-COLOR/to-COLOR. Lowers to LinearGradient fill."
@@ -111,11 +115,17 @@ pub(crate) struct Gradient {
     first: Option<Span>,
 }
 impl Gradient {
-    pub(crate) fn apply(&mut self, element: &str, token: &str, span: Span) -> Result<bool, String> {
+    pub(crate) fn apply(
+        &mut self,
+        element: &str,
+        token: &str,
+        span: Span,
+        supports_fill: bool,
+    ) -> Result<bool, String> {
         let Some(part) = parse(token)? else {
             return Ok(false);
         };
-        supports(element, token)?;
+        check_fill(element, token, supports_fill)?;
         self.first.get_or_insert(span);
         match part {
             Token::Direction(angle) => {
@@ -250,7 +260,8 @@ fn call(name: &str, types: Vec<TypeExpr>, args: Vec<(Option<String>, Expr)>, spa
         ExprKind::Call {
             callee: Box::new(Expr::new(ExprKind::Name(name.into()), span)),
             types,
-            args,
+            args: args.into(),
+            markup: None,
         },
         span,
     )

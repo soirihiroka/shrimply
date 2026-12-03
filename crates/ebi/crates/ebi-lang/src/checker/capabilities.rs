@@ -156,6 +156,7 @@ impl Checker<'_> {
             return Ok(());
         }
         let scope = (env, &self.result_types);
+        let args = super::markup::arguments(&self.markup_arguments, expr.span, args);
         if let Some(call) = crate::timing::builtin_call(callee, args, &self.native_methods) {
             let mut required = call.capabilities(&scope);
             if let Some(callback) = crate::list_functions::callback_type(&call, &scope) {

@@ -181,14 +181,13 @@ fn invalid_utilities_keep_diagnostics_and_editor_completion_but_never_render() {
     assert_eq!(item(&items, "Box")["textEdit"]["newText"], "Box>");
     assert!(ebi_lang::parser::parse("main.ebi", &clean, 100_000).is_err());
     let invalid = "let x=<Box definitely_invalid height={20pt}><Text>text</Text></Box>";
-    let error = ebi_lang::parser::parse("main.ebi", invalid, 100_000).unwrap_err();
-    assert!(error.message.contains("definitely_invalid"), "{error}");
+    assert!(ebi_lang::parser::parse("main.ebi", invalid, 100_000).is_ok());
     let mut sources = ebi_lang::MemorySources::default();
     sources.insert("main.ebi", invalid);
     let error = ebi_lang::Engine::default()
         .prepare("main.ebi", &sources, &Default::default())
         .unwrap_err();
-    assert_eq!(error.code, "S002");
+    assert_eq!(error.code, "S124");
     assert!(error.message.contains("definitely_invalid"), "{error}");
     let (recovery, _) = ebi_lang::parser::parse_highlighted("main.ebi", &clean, 100_000);
     assert!(recovery.diagnostic.is_some());
