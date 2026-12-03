@@ -35,99 +35,6 @@ fn project(edits: &[Projection], offset: usize, after: bool) -> usize {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use crate::EditorBuffer;
-
-    #[test]
-    fn shared_types_are_inlay_text_and_preserve_source_offsets() {
-        let source = "# 🌊\nlet count = int(42)\nlet explicit: Int = 42\nlet next = (";
-        let mut editor = EditorBuffer::script(source.into());
-        let end = "# 🌊\nlet count".encode_utf16().count();
-        let display = editor.display();
-        assert!(
-            display.text.contains("let count: Int = int(42)"),
-            "{}",
-            display.text
-        );
-        assert!(display.text.contains("let explicit: Int = 42"));
-        assert_eq!(display.offset(end, false), end);
-        assert_eq!(display.offset(end, true), end + ": Int".len());
-        assert_eq!(display.source_offset(end + 2), end);
-        assert_eq!(
-            display.source_offset(display.offset(end + 1, true)),
-            end + 1
-        );
-        assert_eq!(editor.source(), source);
-    }
-
-    #[test]
-    fn hovering_a_shortened_inlay_reveals_its_complete_type() {
-        let source = concat!(
-            "# 🌊\n",
-            r#"let code = r"def label(count):\n    return count""#
-        );
-        let mut editor = EditorBuffer::script(source.into());
-        let displayed = &editor.display().text;
-        let start = displayed.find(": \"def label(count):…\"").unwrap();
-        let hint = displayed[..start].encode_utf16().count();
-        let hover = editor.hover_display_utf16(hint + 2).unwrap();
-        assert!(hover.signature.unwrap().contains("return count"));
-        assert_eq!(editor.source(), source);
-    }
-
-    #[test]
-    fn folding_keeps_source_offsets_and_inlay_hover_across_nested_levels() {
-        let source = "fn demo(): Number {\n    let rows = [\n        { x=0, y=2 },\n        { x=1, y=4 },\n    ]\n    return 1\n}\n";
-        let mut editor = EditorBuffer::script(source.into());
-        let at = source.find("x=0").unwrap();
-        editor.move_utf16(at, false);
-        let mut input = crate::KeyInput {
-            key: "[".into(),
-            modifiers: crate::Modifiers::default(),
-        };
-        assert!(!editor.shortcut(&input));
-        input.modifiers.control = true;
-        input.modifiers.alt = true;
-        assert!(!editor.shortcut(&input));
-        input.modifiers.alt = false;
-        assert!(editor.shortcut(&input));
-        let display = editor.display();
-        let hint = display.text.find("List<{…},2>").unwrap();
-        let offset = display.text[..hint].encode_utf16().count();
-        assert!(!display.text.contains("x=0"));
-        let kind = editor
-            .hover_display_utf16(offset)
-            .unwrap()
-            .signature
-            .unwrap();
-        assert!(kind.contains("x: Number"));
-        assert!(kind.contains("y: Number"));
-        assert!(editor.command(crate::Command::Fold, false, false, None));
-        assert!(!editor.display().text.contains("rows"));
-        assert!(editor.command(crate::Command::Unfold, false, false, None));
-        assert!(editor.display().text.contains("rows"));
-        assert!(!editor.display().text.contains("x=0"));
-        editor.move_utf16(source.find("let rows").unwrap(), false);
-        input.key = "]".into();
-        assert!(editor.shortcut(&input));
-        assert!(editor.display().text.contains("x=0"));
-        assert_eq!(editor.source(), source);
-        assert!(!editor.changed());
-
-        editor.move_utf16(at, false);
-        assert!(editor.command(crate::Command::Fold, false, false, None));
-        assert!(editor.command(crate::Command::Delete, false, false, None));
-        assert!(editor.display().text.contains("x=0"));
-        assert_eq!(editor.source(), source);
-
-        assert!(editor.command(crate::Command::Fold, false, false, None));
-        let opener = source.find('[').unwrap();
-        editor.replace_utf16(Some(opener..opener + 1), "");
-        assert!(editor.display().text.contains("x=0"));
-    }
-}
-
 impl DisplayText {
     pub fn inlay_color(dark: bool) -> [u8; 3] {
         if dark {
@@ -275,5 +182,98 @@ impl EditorBuffer {
             });
         }
         self.display.as_ref().expect("editor display")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::EditorBuffer;
+
+    #[test]
+    fn shared_types_are_inlay_text_and_preserve_source_offsets() {
+        let source = "# 🌊\nlet count = int(42)\nlet explicit: Int = 42\nlet next = (";
+        let mut editor = EditorBuffer::script(source.into());
+        let end = "# 🌊\nlet count".encode_utf16().count();
+        let display = editor.display();
+        assert!(
+            display.text.contains("let count: Int = int(42)"),
+            "{}",
+            display.text
+        );
+        assert!(display.text.contains("let explicit: Int = 42"));
+        assert_eq!(display.offset(end, false), end);
+        assert_eq!(display.offset(end, true), end + ": Int".len());
+        assert_eq!(display.source_offset(end + 2), end);
+        assert_eq!(
+            display.source_offset(display.offset(end + 1, true)),
+            end + 1
+        );
+        assert_eq!(editor.source(), source);
+    }
+
+    #[test]
+    fn hovering_a_shortened_inlay_reveals_its_complete_type() {
+        let source = concat!(
+            "# 🌊\n",
+            r#"let code = r"def label(count):\n    return count""#
+        );
+        let mut editor = EditorBuffer::script(source.into());
+        let displayed = &editor.display().text;
+        let start = displayed.find(": \"def label(count):…\"").unwrap();
+        let hint = displayed[..start].encode_utf16().count();
+        let hover = editor.hover_display_utf16(hint + 2).unwrap();
+        assert!(hover.signature.unwrap().contains("return count"));
+        assert_eq!(editor.source(), source);
+    }
+
+    #[test]
+    fn folding_keeps_source_offsets_and_inlay_hover_across_nested_levels() {
+        let source = "fn demo(): Number {\n    let rows = [\n        { x=0, y=2 },\n        { x=1, y=4 },\n    ]\n    return 1\n}\n";
+        let mut editor = EditorBuffer::script(source.into());
+        let at = source.find("x=0").unwrap();
+        editor.move_utf16(at, false);
+        let mut input = crate::KeyInput {
+            key: "[".into(),
+            modifiers: crate::Modifiers::default(),
+        };
+        assert!(!editor.shortcut(&input));
+        input.modifiers.control = true;
+        input.modifiers.alt = true;
+        assert!(!editor.shortcut(&input));
+        input.modifiers.alt = false;
+        assert!(editor.shortcut(&input));
+        let display = editor.display();
+        let hint = display.text.find("List<{…},2>").unwrap();
+        let offset = display.text[..hint].encode_utf16().count();
+        assert!(!display.text.contains("x=0"));
+        let kind = editor
+            .hover_display_utf16(offset)
+            .unwrap()
+            .signature
+            .unwrap();
+        assert!(kind.contains("x: Number"));
+        assert!(kind.contains("y: Number"));
+        assert!(editor.command(crate::Command::Fold, false, false, None));
+        assert!(!editor.display().text.contains("rows"));
+        assert!(editor.command(crate::Command::Unfold, false, false, None));
+        assert!(editor.display().text.contains("rows"));
+        assert!(!editor.display().text.contains("x=0"));
+        editor.move_utf16(source.find("let rows").unwrap(), false);
+        input.key = "]".into();
+        assert!(editor.shortcut(&input));
+        assert!(editor.display().text.contains("x=0"));
+        assert_eq!(editor.source(), source);
+        assert!(!editor.changed());
+
+        editor.move_utf16(at, false);
+        assert!(editor.command(crate::Command::Fold, false, false, None));
+        assert!(editor.command(crate::Command::Delete, false, false, None));
+        assert!(editor.display().text.contains("x=0"));
+        assert_eq!(editor.source(), source);
+
+        assert!(editor.command(crate::Command::Fold, false, false, None));
+        let opener = source.find('[').unwrap();
+        editor.replace_utf16(Some(opener..opener + 1), "");
+        assert!(editor.display().text.contains("x=0"));
     }
 }

@@ -304,10 +304,6 @@ pub(super) fn rate_controls(encoder: VideoEncoder) -> &'static [RateMode] {
         peak_bitrate_min: Some(0),
         ..VBR
     };
-    const VAAPI_VBR: RateMode = RateMode {
-        peak_bitrate_min: Some(50),
-        ..VBR
-    };
     const QP: RateMode = RateMode {
         id: ConstantQp,
         label: "Constant QP",
@@ -332,6 +328,7 @@ pub(super) fn rate_controls(encoder: VideoEncoder) -> &'static [RateMode] {
         target_bitrate: true,
         ..CRF
     };
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     const NVENC_QUALITY: RateMode = RateMode {
         id: VariableBitrateTargetQuality,
         label: "Variable Bitrate with Target Quality",
@@ -371,9 +368,24 @@ pub(super) fn rate_controls(encoder: VideoEncoder) -> &'static [RateMode] {
             },
             LOSSLESS,
         ],
-        encoder if encoder.is_nvenc() => &[QP, CBR, CAPPED_VBR, NVENC_QUALITY, LOSSLESS],
-        encoder if encoder.is_vaapi() => &[QP, CBR, VAAPI_VBR],
-        _ => &[QP, CBR, VBR],
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        VideoEncoder::H264Nvenc | VideoEncoder::H265Nvenc => {
+            &[QP, CBR, CAPPED_VBR, NVENC_QUALITY, LOSSLESS]
+        }
+        #[cfg(target_os = "linux")]
+        VideoEncoder::H264Vaapi | VideoEncoder::H265Vaapi => &[
+            QP,
+            CBR,
+            RateMode {
+                peak_bitrate_min: Some(50),
+                ..VBR
+            },
+        ],
+        #[cfg(target_os = "android")]
+        VideoEncoder::H264MediaCodecHardware
+        | VideoEncoder::H264MediaCodecSoftware
+        | VideoEncoder::H265MediaCodecHardware
+        | VideoEncoder::H265MediaCodecSoftware => &[QP, CBR, VBR],
     }
 }
 
