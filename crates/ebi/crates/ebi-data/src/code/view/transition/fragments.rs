@@ -19,9 +19,8 @@ pub(super) fn prepare(
     let mut work = super::MAX_TRANSITION_ITEMS;
     let leading = typing
         .then(|| split_leading_prefix(from, to, &mut work))
-        .transpose()?
-        .flatten();
-    let (from, to) = leading.as_ref().map_or((from, to), |(a, b)| (a, b));
+        .transpose()?;
+    let (from, to) = leading.as_ref().map_or((from, to), |[a, b]| (a, b));
     let matches = correspondence::matches(from, to, typing);
     // Same-source fold/selection changes already have exact source coordinates.
     // Never match a hidden token to an unrelated visible repeated word.
@@ -126,7 +125,7 @@ fn split_leading_prefix(
     from: &Vector<Token>,
     to: &Vector<Token>,
     work: &mut usize,
-) -> Result<Option<(Vector<Token>, Vector<Token>)>, String> {
+) -> Result<[Vector<Token>; 2], String> {
     fn source_tokens(tokens: &Vector<Token>) -> impl Iterator<Item = (usize, &Token, &str)> {
         tokens.iter().enumerate().filter_map(|(index, token)| {
             if token.is_gutter() {
@@ -155,11 +154,11 @@ fn split_leading_prefix(
                 }
                 Ok::<_, String>(output)
             };
-            return Ok(Some((split(from, i, a)?, split(to, j, b)?)));
+            return Ok([split(from, i, a)?, split(to, j, b)?]);
         }
         break;
     }
-    Ok(None)
+    Ok([from.clone(), to.clone()])
 }
 
 fn expand(tokens: &Vector<Token>, fragments: Vec<Option<Vec<Token>>>) -> Vector<Token> {
