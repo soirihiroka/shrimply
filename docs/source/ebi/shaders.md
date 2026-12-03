@@ -1,14 +1,18 @@
 # GPU shaders
 
 ```ebi-demo-open
-fn<sig> rings(ctx: ShaderContext, sig phase: Number): Color {
+fn<sig> rings(ctx: ShaderContext, sig phase: Number, shadow: Color, tint: Color): Color {
     let aspect = ctx.resolution[0] / ctx.resolution[1]
     let x = aspect * (2 * ctx.u - 1) - 0.26 * cos(phase)
     let y = 2 * ctx.v - 1 - 0.26 * sin(phase)
     let distance = hypot(x, y)
-    let wave = 0.5 + 0.5 * sin(34 * distance - 3 * phase)
-    let light = wave * wave / (1 + 1.8 * distance * distance)
-    return Rgb(0.025 + 0.25 * light, 0.08 + 0.82 * light, 0.17 + 0.79 * light)
+    let wave = 0.5 + 0.5 * cos(20 * distance - 3 * phase)
+    let glow = wave * wave / (1 + 1.15 * distance * distance)
+    return Rgb(
+        lerp(shadow.to_rgb().red, tint.to_rgb().red, glow),
+        lerp(shadow.to_rgb().green, tint.to_rgb().green, glow),
+        lerp(shadow.to_rgb().blue, tint.to_rgb().blue, glow),
+    )
 }
 
 fn<sig> plasma(ctx: ShaderContext, sig phase: Number): Color {
@@ -35,8 +39,8 @@ fn<sig> plasma(ctx: ShaderContext, sig phase: Number): Color {
 mut progress = 0
 sig phase = TAU * progress
 mut ripple_width = 44%
-let panel_size = [512, 384]
-let ripple_shader = rings(phase = phase)
+let panel_size = [1024, 768]
+let ripple_shader = rings(phase = phase, shadow = Color("dark4"), tint = Color("blue1"))
 let plasma_shader = plasma(phase = phase)
 
 let panels = <Box width={100%} height={100%} p-14 gap-10 flex flex-row fill="#11141D">
@@ -64,8 +68,6 @@ let panels = <Box width={100%} height={100%} p-14 gap-10 flex flex-row fill="#11
 </Animation>
 ```
 
-The left panel widens as the radial waves and plasma currents animate. Scrub to the middle to see the widest state.
-
 ## Animate shader inputs
 
 `ShaderTexture` runs a function from `ShaderContext` to `Color` once per texel.
@@ -81,10 +83,10 @@ to `ShaderTexture`.
 
 In the demo, `animate` drives the mutable `progress` binding, and both
 `fn<sig>` shaders bind the derived `phase` signal through a `sig` parameter.
-Ebi samples the signal at the current timeline position and sends the
+The rings also bind two Adwaita colors as constants. Ebi samples the signal at the current timeline position and sends the
 value to the GPU. The animated `Image.src` uses the GPU texture directly.
 
-The demo renders each texture at 512 × 384. Both images use `fit="cover"`
+The demo renders each texture at 1024 × 768. Both images use `fit="cover"`
 to fill their frames with a centered crop as the panel widths change.
 
 Shader inputs support unitless `Number`, `Bool`, `Color`, and fixed-size

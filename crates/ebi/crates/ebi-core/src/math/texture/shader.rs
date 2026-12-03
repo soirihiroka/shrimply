@@ -14,9 +14,14 @@ pub fn install(backend: Backend) {
 pub(crate) fn cost(args: &Arguments) -> Result<Cost, String> {
     let [width, height] = pair(required(args, "size")?)?;
     let output_bytes = super::texture_bytes(width, height)?;
-    let work = required(args, "work")?.number()?.usize()?;
+    let instructions = required(args, "work")?.number()?.usize()?;
+    // WebGPU dispatches groups of texels that execute the same shader in parallel.
+    let groups = checked_product(
+        width.div_ceil(WORKGROUP) as usize,
+        height.div_ceil(WORKGROUP) as usize,
+    )?;
     Ok(Cost {
-        work: checked_product(output_bytes / 4, work.max(1))?,
+        work: checked_product(groups, instructions.max(1))?,
         // GPU output, padded readback, and CPU pixels before and after publication.
         bytes: checked_product(output_bytes, 4)? + 255 * height as usize,
         output_bytes,
