@@ -109,6 +109,7 @@ async function mount({ root, source, base, signal }: {
   const editor = root.querySelector<HTMLCanvasElement>(".ebi-editor canvas")!;
   const menu = root.querySelector<HTMLElement>(".ebi-completions")!;
   const canvas = root.querySelector<HTMLCanvasElement>("[data-preview]")!;
+  const playbar = root.querySelector<HTMLElement>(".ebi-playbar")!;
   const playback = root.querySelector<HTMLButtonElement>("[data-playback]")!;
   const icon = playback.querySelector("path")!;
   const timeline = root.querySelector<HTMLInputElement>(".ebi-timeline")!;
@@ -293,6 +294,12 @@ async function mount({ root, source, base, signal }: {
       startTime = undefined;
       schedule();
     }
+  }, { signal });
+  playbar.addEventListener("keydown", (event) => {
+    if (event.key !== " " || event.target === playback || playback.hidden ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    if (!event.repeat) playback.click();
   }, { signal });
   timeline.addEventListener("input", () => {
     seekTime = timeline.valueAsNumber * 1000;
