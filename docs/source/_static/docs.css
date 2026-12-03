@@ -76,7 +76,7 @@ button {
 }
 .site-header a { color: var(--text); text-decoration: none; }
 .site-brand, .site-header nav { display: flex; align-items: center; gap: .4rem; }
-.site-brand .icon { width: 1.55rem; height: 1.55rem; }
+.site-brand .icon { width: 2.1rem; height: 2.1rem; }
 .site-header nav { margin-inline-start: auto; }
 .site-header nav a { padding: .45rem .65rem; border-radius: 8px; }
 #nav-toggle {
@@ -121,7 +121,6 @@ button {
   color: light-dark(#1a5fb4, #62a0ea);
   cursor: pointer;
 }
-.site-nav summary::-webkit-details-marker { display: none; }
 .icon {
   display: block;
   width: 1rem;
@@ -210,7 +209,9 @@ input[type="search"] {
   cursor: pointer;
 }
 .toc summary { gap: .35rem; }
-.toc summary::-webkit-details-marker, .installation summary::-webkit-details-marker { display: none; }
+.site-nav summary::-webkit-details-marker,
+.toc summary::-webkit-details-marker,
+.installation summary::-webkit-details-marker { display: none; }
 :is(.toc, .installation) details[open] > summary .icon { rotate: 90deg; }
 .toc li { margin-block: .25rem; }
 .toc li[data-level="3"] { padding-inline-start: .65rem; }
@@ -265,9 +266,6 @@ main > ul > li::marker { color: var(--muted); font-weight: 800; }
 .landing {
   --gutter: clamp(1rem, 5vw, 4rem);
   padding: 0 0 4rem;
-  background:
-    radial-gradient(ellipse 28rem 20rem at 30% 11rem, light-dark(#ffeae2, #32232a), transparent),
-    radial-gradient(ellipse 40rem 22rem at 44% 9rem, light-dark(#f2effb, #212333), transparent);
   font-family: "Adwaita Sans", Cantarell, system-ui, sans-serif;
 }
 .landing-hero {

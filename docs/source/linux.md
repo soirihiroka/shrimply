@@ -10,11 +10,12 @@
 
 ## Install and launch
 
-Shrimply provides pre-alpha GTK builds via Flatpak. Install from the
-Shrimply Dev repository:
+Shrimply provides pre-alpha GTK builds via Flatpak. Add the Shrimply Dev
+repository and install the app:
 
 ```console
-$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+$ flatpak remote-add --user --if-not-exists shrimply-prerelease https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakrepo
+$ flatpak install --user shrimply-prerelease dev.shrimply.Shrimply
 $ flatpak run dev.shrimply.Shrimply
 ```
 

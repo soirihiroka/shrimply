@@ -27,7 +27,7 @@ const pages = new Map(await Promise.all(
     const markdown = await Bun.file(source + "/" + file).text();
     const headings: Heading[] = [];
     const codeBlocks: { code: string; language: string }[] = [];
-    let installCommand: string | undefined;
+    let installCommands: string | undefined;
     let obtainium: string | undefined;
     const searchText = Bun.markdown.render(markdown, {
       heading(title, { id, level }) {
@@ -40,9 +40,9 @@ const pages = new Map(await Promise.all(
       td: (text) => text + " ",
       th: (text) => text + " ",
       code(text, info) {
-        if (!installCommand && info?.language === "console" && (id === "linux" || id === "macos")) {
-          const command = text.match(/^\$ (flatpak install|brew install) .+$/m)?.[0];
-          if (command) installCommand = command.slice(2);
+        if (!installCommands && info?.language === "console" && (id === "linux" || id === "macos")) {
+          const commands = text.match(/^\$ (?:flatpak (?:remote-add|install)|brew install) .+$/gm);
+          installCommands = commands?.map((command) => command.slice(2)).join("\n");
         }
         if (info?.language && highlighted.has(info.language)) {
           codeBlocks.push({ code: text, language: info.language });
@@ -148,7 +148,7 @@ const pages = new Map(await Promise.all(
       errors.push(file + " opens more than one demo");
     }
     return [id, {
-      id, title: title.title, headings, searchText, ids, links, html: rendered, installCommand, obtainium,
+      id, title: title.title, headings, searchText, ids, links, html: rendered, installCommands, obtainium,
       demos: codeBlocks.some(({ language }) => demos.has(language)),
     }] as const;
   }),
@@ -180,8 +180,8 @@ for (const id of pages.keys()) {
 }
 if (errors.length) throw new Error(errors.join("\n"));
 
-const flatpak = pages.get("linux")?.installCommand;
-const homebrew = pages.get("macos")?.installCommand;
+const flatpak = pages.get("linux")?.installCommands;
+const homebrew = pages.get("macos")?.installCommands;
 const obtainium = pages.get("android")?.obtainium;
 if (!flatpak || !homebrew || !obtainium) throw new Error("Missing homepage installation instructions in the platform guides");
 
