@@ -1,6 +1,9 @@
 //! Native host adapter for the shared Ebi expression editor.
 use ebi_editor::EditorBuffer;
-use std::ops::{Deref, DerefMut, Range};
+use std::{
+    ops::{Deref, DerefMut, Range},
+    time::Duration,
+};
 
 pub use ebi_editor::Command;
 pub use skia_safe::ColorType;
@@ -70,6 +73,23 @@ impl Editor {
         self.reveal_caret();
     }
 
+    pub fn write_clipboard<E>(
+        &mut self,
+        cut: bool,
+        write: impl FnOnce(&str) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let written = self.buffer.write_clipboard(cut, write)?;
+        if written && cut {
+            self.reveal_caret();
+        }
+        Ok(written)
+    }
+
+    pub fn paste_clipboard(&mut self, value: &str) {
+        self.buffer.paste_clipboard(value);
+        self.reveal_caret();
+    }
+
     pub fn type_text(&mut self, value: &str) {
         self.buffer.type_text(value);
         self.reveal_caret();
@@ -116,19 +136,25 @@ impl Editor {
         handled
     }
 
-    pub fn select_word_at(&mut self, x: f32, y: f32) {
+    pub fn pointer_hold_at(&mut self, x: f32, y: f32) {
         let offset = self.offset_at_utf16(x, y);
-        self.buffer.select_word_utf16(offset);
+        self.buffer.pointer_hold(offset);
         self.reveal_caret();
     }
 
-    pub fn pointer(&mut self, x: f32, y: f32, extend: bool) {
+    pub fn pointer_press_at(&mut self, x: f32, y: f32, time: Duration, extend: bool) {
         if !extend && let Some(index) = self.completion_at(x, y) {
             self.buffer.accept_completion(index);
         } else {
             let offset = self.offset_at_utf16(x, y);
-            self.buffer.move_utf16(offset, extend);
+            self.buffer.pointer_press(offset, [x, y], time, extend);
         }
+        self.reveal_caret();
+    }
+
+    pub fn pointer_drag_at(&mut self, x: f32, y: f32) {
+        let offset = self.offset_at_utf16(x, y);
+        self.buffer.pointer_drag(offset, [x, y]);
         self.reveal_caret();
     }
 

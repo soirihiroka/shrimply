@@ -85,14 +85,15 @@ define_class!(
         fn mouse_down(&self, event: &NSEvent) {
             if let Some(window) = self.window() { window.makeFirstResponder(Some(self)); }
             let point = self.convertPoint_fromView(event.locationInWindow(), None);
-            self.update(|editor| editor.pointer(point.x as f32, point.y as f32,
+            self.update(|editor| editor.pointer_press_at(point.x as f32, point.y as f32,
+                std::time::Duration::from_secs_f64(event.timestamp()),
                 event.modifierFlags().contains(NSEventModifierFlags::Shift)));
         }
 
         #[unsafe(method(mouseDragged:))]
         fn drag(&self, event: &NSEvent) {
             let point = self.convertPoint_fromView(event.locationInWindow(), None);
-            self.update(|editor| editor.pointer(point.x as f32, point.y as f32, true));
+            self.update(|editor| editor.pointer_drag_at(point.x as f32, point.y as f32));
         }
 
         #[unsafe(method(scrollWheel:))]
@@ -307,25 +308,24 @@ impl CodeEditorView {
     }
 
     fn copy(&self, cut: bool) {
-        let selected = self.ivars().editor.borrow().selected_text().to_owned();
-        if selected.is_empty() {
-            return;
-        }
-        let pasteboard = NSPasteboard::generalPasteboard();
-        pasteboard.clearContents();
-        unsafe {
-            pasteboard.setString_forType(&NSString::from_str(&selected), NSPasteboardTypeString);
-        }
-        if cut {
-            self.update(|editor| editor.insert(""));
-        }
+        self.update(|editor| {
+            let _ = editor.write_clipboard(cut, |text| {
+                let pasteboard = NSPasteboard::generalPasteboard();
+                pasteboard.clearContents();
+                unsafe {
+                    pasteboard.setString_forType(&NSString::from_str(text), NSPasteboardTypeString)
+                }
+                .then_some(())
+                .ok_or(())
+            });
+        });
     }
 
     fn paste(&self) {
         if let Some(text) =
             unsafe { NSPasteboard::generalPasteboard().stringForType(NSPasteboardTypeString) }
         {
-            self.update(|editor| editor.insert(&text.to_string()));
+            self.update(|editor| editor.paste_clipboard(&text.to_string()));
         }
     }
 

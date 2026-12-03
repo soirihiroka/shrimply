@@ -149,11 +149,7 @@ pub fn code_editor_surface(
                     update,
                     async move {
                         if let Ok(Some(text)) = clipboard.read_text_future().await {
-                            update(&area, &mut |editor| {
-                                if editor.focused() {
-                                    editor.insert(&text);
-                                }
-                            });
+                            update(&area, &mut |editor| editor.paste_clipboard(&text));
                         }
                     }
                 ));
@@ -161,12 +157,10 @@ pub fn code_editor_surface(
             }
             if control && matches!(key, gdk::Key::c | gdk::Key::x) {
                 update(&area, &mut |editor| {
-                    if !editor.selected_text().is_empty() {
-                        area.clipboard().set_text(editor.selected_text());
-                        if key == gdk::Key::x {
-                            editor.insert("");
-                        }
-                    }
+                    let _ = editor.write_clipboard(key == gdk::Key::x, |text| {
+                        area.clipboard().set_text(text);
+                        Ok::<_, std::convert::Infallible>(())
+                    });
                 });
                 return glib::Propagation::Stop;
             }
@@ -240,7 +234,8 @@ pub fn code_editor_surface(
                 .current_event_state()
                 .contains(gdk::ModifierType::SHIFT_MASK);
             update(&area, &mut |editor| {
-                editor.pointer(x as f32, y as f32, extend)
+                let time = std::time::Duration::from_millis(gesture.current_event_time().into());
+                editor.pointer_press_at(x as f32, y as f32, time, extend)
             });
         }
     ));
@@ -252,11 +247,9 @@ pub fn code_editor_surface(
         #[strong]
         update,
         move |gesture, dx, dy| {
-            if (dx.abs() > 2.0 || dy.abs() > 2.0)
-                && let Some((x, y)) = gesture.start_point()
-            {
+            if let Some((x, y)) = gesture.start_point() {
                 update(&area, &mut |editor| {
-                    editor.pointer((x + dx) as f32, (y + dy) as f32, true)
+                    editor.pointer_drag_at((x + dx) as f32, (y + dy) as f32)
                 });
             }
         }

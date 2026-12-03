@@ -1,25 +1,13 @@
-# Ebi Command-Line Tools
+# Ebi CLI
 
-Run Ebi development tools through `shrimply ebi` (or the standalone
-`ebi` binary—both use the same implementation):
+Use `shrimply ebi` or the standalone `ebi` command.
 
 ```console
-$ shrimply ebi lint scene.ebi --json
-$ shrimply ebi check scene.ebi --deny-warnings
-$ shrimply ebi fmt scene.ebi --write
-$ shrimply ebi duration scene.ebi --json
-$ shrimply ebi inspect scene.ebi
-$ shrimply ebi profile scene.ebi --samples 60 --json
-$ shrimply ebi render scene.ebi --time 500ms --output preview.png
+$ shrimply ebi check scene.ebi
 $ shrimply ebi watch scene.ebi --output preview.png
+$ shrimply ebi render scene.ebi --time 500ms --output frame.png
 $ shrimply ebi video scene.ebi --output animation.mp4
-$ shrimply ebi video indefinite.ebi --duration 10s --output animation.mp4
 ```
-
-Discover commands with `shrimply cli search "ebi"` and inspect schemas with
-`shrimply schema ebi profile`. (For editing reflected parameters on a clip
-inside a `.shrimp` project, see `shrimply ebi get` / `set` in
-[Shrimply Editor and Presenter](editor-and-presenter.md) and [Agent Editing CLI](../integrations/cli.md).)
 
 ## Subcommands
 

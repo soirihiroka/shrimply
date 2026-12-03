@@ -1,15 +1,19 @@
 //! The expression editor’s buffer, history, and completion state shared by native and web hosts.
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 use ebi_lang::{
     core::code::Highlight,
-    editing::{Completion, expression_completion, parse_source},
+    editing::{
+        Completion, CompletionCandidate, expression_completion, function_hover, parse_source,
+    },
     parser::Recovery,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 const INDENT: &str = "  ";
 const MAX_UNDO: usize = 64;
+const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(500);
+const POINTER_SLOP: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
@@ -73,6 +77,22 @@ struct Composition {
     range: Range<usize>,
 }
 
+#[derive(Clone, Copy)]
+struct Press {
+    position: [f32; 2],
+    time: Duration,
+    count: u8,
+    initial: [usize; 2],
+    dragged: bool,
+    extend: bool,
+}
+
+impl Press {
+    fn is_near(self, [x, y]: [f32; 2]) -> bool {
+        (x - self.position[0]).abs() <= POINTER_SLOP && (y - self.position[1]).abs() <= POINTER_SLOP
+    }
+}
+
 pub struct EditorBuffer {
     text: Text,
     names: Vec<String>,
@@ -86,6 +106,7 @@ pub struct EditorBuffer {
     parsed: Option<(Recovery, Vec<Highlight>)>,
     dirty: bool,
     pending_source: Option<String>,
+    press: Option<Press>,
 }
 
 impl EditorBuffer {
@@ -107,6 +128,7 @@ impl EditorBuffer {
             parsed: None,
             dirty: false,
             pending_source: None,
+            press: None,
         }
     }
 
@@ -147,6 +169,7 @@ impl EditorBuffer {
         if !focused {
             self.commit_composition();
             self.completion = None;
+            self.press = None;
         }
         self.focused = focused;
         if !focused && let Some(source) = self.pending_source.take() {
@@ -192,6 +215,28 @@ impl EditorBuffer {
 
     pub fn selected_text(&self) -> &str {
         &self.source()[self.text.selection()]
+    }
+
+    pub fn write_clipboard<E>(
+        &mut self,
+        cut: bool,
+        write: impl FnOnce(&str) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let text = self.selected_text();
+        if text.is_empty() {
+            return Ok(false);
+        }
+        write(text)?;
+        if cut {
+            self.insert("");
+        }
+        Ok(true)
+    }
+
+    pub fn paste_clipboard(&mut self, text: &str) {
+        if self.focused && !text.is_empty() {
+            self.insert(text);
+        }
     }
 
     pub fn insert(&mut self, value: &str) {
@@ -326,6 +371,7 @@ impl EditorBuffer {
         by_word: bool,
         vertical: Option<usize>,
     ) -> bool {
+        self.press = None;
         use Command::*;
         if self.completion.is_some() {
             match command {
@@ -467,18 +513,87 @@ impl EditorBuffer {
         self.set_caret(byte_at_utf16(self.source(), offset), extend);
     }
 
-    pub fn select_word_utf16(&mut self, offset: usize) {
-        let offset = byte_at_utf16(self.source(), offset);
-        let word = self
-            .source()
-            .unicode_word_indices()
-            .find_map(|(start, word)| {
-                let end = start + word.len();
-                (start <= offset && offset <= end).then_some(start..end)
+    pub fn pointer_press(
+        &mut self,
+        offset: usize,
+        position: [f32; 2],
+        time: Duration,
+        extend: bool,
+    ) {
+        let count = self
+            .press
+            .filter(|previous| {
+                !extend
+                    && !previous.extend
+                    && !previous.dragged
+                    && previous.is_near(position)
+                    && time
+                        .checked_sub(previous.time)
+                        .is_some_and(|elapsed| elapsed <= MULTI_CLICK_INTERVAL)
             })
-            .unwrap_or(offset..offset);
-        self.text.anchor = word.start;
-        self.set_caret(word.end, true);
+            .map_or(1, |previous| previous.count % 3 + 1);
+        let offset = byte_at_utf16(self.source(), offset);
+        if count == 1 {
+            self.set_caret(offset, extend);
+        } else {
+            let range = self.pointer_unit(offset, count);
+            self.set_caret(range.start, false);
+            self.set_caret(range.end, true);
+        }
+        self.press = Some(Press {
+            position,
+            time,
+            count,
+            initial: [self.text.anchor, self.text.caret],
+            dragged: false,
+            extend,
+        });
+    }
+
+    pub fn pointer_drag(&mut self, offset: usize, position: [f32; 2]) {
+        let Some(mut press) = self.press else {
+            self.move_utf16(offset, true);
+            return;
+        };
+        if !press.dragged && press.is_near(position) {
+            return;
+        }
+        press.dragged = true;
+        self.press = Some(press);
+        let offset = byte_at_utf16(self.source(), offset);
+        if press.count == 1 {
+            self.set_caret(offset, true);
+            return;
+        }
+        let range = self.pointer_unit(offset, press.count);
+        let [start, end] = press.initial;
+        let (anchor, caret) = if offset < start {
+            (end, range.start)
+        } else {
+            (start, end.max(range.end))
+        };
+        self.set_caret(anchor, false);
+        self.set_caret(caret, true);
+    }
+
+    pub fn pointer_hold(&mut self, offset: usize) {
+        self.press = None;
+        let offset = byte_at_utf16(self.source(), offset);
+        let range = self.pointer_unit(offset, 2);
+        self.set_caret(range.start, false);
+        self.set_caret(range.end, true);
+    }
+
+    fn pointer_unit(&mut self, offset: usize, count: u8) -> Range<usize> {
+        if count == 3 {
+            let mut line = line_at(self.source(), offset);
+            line.end += usize::from(line.end < self.source().len());
+            line
+        } else {
+            let (source, highlights) = self.highlighted_source();
+            delimiter_contents(source, highlights, offset)
+                .unwrap_or_else(|| code_word(source, offset))
+        }
     }
 
     pub fn revision(&self) -> u64 {
@@ -493,7 +608,18 @@ impl EditorBuffer {
         )
     }
 
-    pub fn completion(&self) -> Option<(&[String], usize)> {
+    pub fn hover_utf16(&mut self, offset: usize) -> Option<(String, &'static str)> {
+        self.parse_if_needed();
+        let (recovery, highlights) = self.parsed.as_ref()?;
+        function_hover(
+            self.source(),
+            &recovery.module,
+            highlights,
+            byte_at_utf16(self.source(), offset),
+        )
+    }
+
+    pub fn completion(&self) -> Option<(&[CompletionCandidate], usize)> {
         self.completion
             .as_ref()
             .map(|choice| (choice.candidates.as_slice(), self.selected))
@@ -528,6 +654,7 @@ impl EditorBuffer {
     fn invalidate_syntax(&mut self) {
         self.revision += 1;
         self.parsed = None;
+        self.press = None;
     }
 
     fn parse_if_needed(&mut self) {
@@ -545,14 +672,7 @@ impl EditorBuffer {
     }
 
     fn line(&self) -> Range<usize> {
-        let cursor = self.text.caret;
-        let start = self.source()[..cursor]
-            .rfind('\n')
-            .map_or(0, |start| start + 1);
-        let end = self.source()[cursor..]
-            .find('\n')
-            .map_or(self.source().len(), |end| cursor + end);
-        start..end
+        line_at(self.source(), self.text.caret)
     }
 
     fn neighbor(&self, forward: bool, by_word: bool) -> usize {
@@ -560,17 +680,18 @@ impl EditorBuffer {
         let source = self.source();
         if by_word {
             if forward {
-                source
-                    .unicode_word_indices()
-                    .find_map(|(start, word)| {
-                        let end = start + word.len();
-                        (end > cursor).then_some(end)
-                    })
-                    .unwrap_or(source.len())
+                source[cursor..]
+                    .grapheme_indices(true)
+                    .skip_while(|(_, part)| !identifier(part))
+                    .take_while(|(_, part)| identifier(part))
+                    .last()
+                    .map_or(source.len(), |(start, part)| cursor + start + part.len())
             } else {
-                source
-                    .unicode_word_indices()
-                    .take_while(|(start, _)| *start < cursor)
+                source[..cursor]
+                    .grapheme_indices(true)
+                    .rev()
+                    .skip_while(|(_, part)| !identifier(part))
+                    .take_while(|(_, part)| identifier(part))
                     .last()
                     .map_or(0, |(start, _)| start)
             }
@@ -609,11 +730,11 @@ impl EditorBuffer {
         let Some(completion) = self.completion.take() else {
             return;
         };
-        let Some(name) = completion.candidates.get(index) else {
+        let Some(candidate) = completion.candidates.get(index) else {
             return;
         };
         let before = self.text.clone();
-        self.replace(completion.replacement, name);
+        self.replace(completion.replacement, &candidate.name);
         self.record(before);
     }
 
@@ -663,6 +784,103 @@ impl EditorBuffer {
     }
 }
 
+fn line_at(source: &str, offset: usize) -> Range<usize> {
+    let start = source[..offset].rfind('\n').map_or(0, |index| index + 1);
+    let end = source[offset..]
+        .find('\n')
+        .map_or(source.len(), |index| offset + index);
+    start..end
+}
+
+fn identifier(grapheme: &str) -> bool {
+    grapheme
+        .chars()
+        .next()
+        .is_some_and(|ch| ch == '_' || ch.is_alphanumeric())
+}
+
+fn code_word(source: &str, offset: usize) -> Range<usize> {
+    let before = source[..offset].grapheme_indices(true).rev();
+    let after = source[offset..].graphemes(true);
+    if let Some(next) = after.clone().next()
+        && !identifier(next)
+        && !next.chars().all(char::is_whitespace)
+    {
+        return offset..offset + next.len();
+    }
+    let start = before
+        .take_while(|(_, part)| identifier(part))
+        .last()
+        .map_or(offset, |(start, _)| start);
+    let end = offset
+        + after
+            .take_while(|part| identifier(part))
+            .map(str::len)
+            .sum::<usize>();
+    start..end
+}
+
+fn delimiter_contents(
+    source: &str,
+    highlights: &[Highlight],
+    offset: usize,
+) -> Option<Range<usize>> {
+    let bytes = source.as_bytes();
+    let before = offset.checked_sub(1).and_then(|at| bytes.get(at)).copied();
+    let after = bytes.get(offset).copied();
+    if matches!(before, Some(b'\'' | b'"')) || matches!(after, Some(b'\'' | b'"')) {
+        for span in highlights.iter().filter(|span| {
+            span.kind.as_ref() == "string" && span.start <= offset && offset <= span.end
+        }) {
+            let value = &source[span.start..span.end];
+            let Some(quote) = value.find(['\'', '"']) else {
+                continue;
+            };
+            let rest = &value[quote..];
+            let length = if rest.starts_with("\"\"\"") || rest.starts_with("'''") {
+                3
+            } else {
+                1
+            };
+            if rest.len() < length * 2 || !rest.ends_with(&rest[..length]) {
+                continue;
+            }
+            let range = span.start + quote + length..span.end - length;
+            if offset == range.start || offset == range.end {
+                return Some(range);
+            }
+        }
+    }
+    if !matches!(before, Some(b'(' | b'[' | b'{')) && !matches!(after, Some(b')' | b']' | b'}')) {
+        return None;
+    }
+    let mut openings = Vec::new();
+    let mut spans = highlights.iter().peekable();
+    for (index, ch) in source.char_indices() {
+        if !matches!(ch, '(' | '[' | '{' | ')' | ']' | '}') {
+            continue;
+        }
+        while spans.peek().is_some_and(|span| span.end <= index) {
+            spans.next();
+        }
+        if spans.peek().is_some_and(|span| {
+            span.start <= index && matches!(span.kind.as_ref(), "string" | "comment")
+        }) {
+            continue;
+        }
+        if let Some(close) = closing_delimiter(ch) {
+            openings.push((index, close));
+        } else if let Some((start, expected)) = openings.pop() {
+            if ch != expected {
+                openings.clear();
+            } else if start + 1 == offset || index == offset {
+                return Some(start + 1..index);
+            }
+        }
+    }
+    None
+}
+
 fn closing_delimiter(open: char) -> Option<char> {
     match open {
         '(' => Some(')'),
@@ -691,6 +909,86 @@ fn utf16_at_byte(text: &str, offset: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn press_sequence_selects_code_words_then_the_line() {
+        let mut editor = EditorBuffer::new("obj.member_name(1, 2)\nnext".into(), Vec::new());
+        editor.pointer_press(8, [10., 10.], Duration::ZERO, false);
+        editor.pointer_press(8, [11., 10.], Duration::from_millis(60), false);
+        assert_eq!(editor.selected_text(), "member_name");
+        editor.pointer_press(8, [10., 11.], Duration::from_millis(130), false);
+        assert_eq!(editor.selected_text(), "obj.member_name(1, 2)\n");
+        editor.pointer_press(8, [10., 11.], Duration::from_millis(800), false);
+        assert_eq!(editor.selected_text(), "");
+        editor.pointer_hold(3);
+        assert_eq!(editor.selected_text(), ".");
+    }
+
+    #[test]
+    fn double_click_near_a_delimiter_selects_its_contents() {
+        let source = "paint([1, 2], \"a)b\")";
+        let mut editor = EditorBuffer::new(source.into(), Vec::new());
+        editor.pointer_hold(6);
+        assert_eq!(editor.selected_text(), "[1, 2], \"a)b\"");
+        editor.pointer_hold(7);
+        assert_eq!(editor.selected_text(), "1, 2");
+        editor.pointer_hold(source.find('"').unwrap() + 1);
+        assert_eq!(editor.selected_text(), "a)b");
+    }
+
+    #[test]
+    fn dragging_a_code_word_extends_by_whole_words() {
+        let mut editor = EditorBuffer::new("first.middle_word.last".into(), Vec::new());
+        editor.pointer_press(8, [50., 0.], Duration::ZERO, false);
+        editor.pointer_press(8, [50., 0.], Duration::from_millis(50), false);
+        editor.pointer_drag(1, [10., 0.]);
+        assert_eq!(editor.selected_text(), "first.middle_word");
+        editor.pointer_drag(20, [110., 0.]);
+        assert_eq!(editor.selected_text(), "middle_word.last");
+    }
+
+    #[test]
+    fn failed_clipboard_write_preserves_selection_and_source() {
+        let mut editor = EditorBuffer::new("let label = 1".into(), Vec::new());
+        editor.focus(true);
+        editor.select_utf16(4, 9);
+        assert_eq!(
+            editor.write_clipboard(true, |_| Err("unavailable")),
+            Err("unavailable")
+        );
+        assert_eq!(editor.selected_text(), "label");
+        assert_eq!(
+            editor.write_clipboard(true, |text| {
+                assert_eq!(text, "label");
+                Ok::<_, ()>(())
+            }),
+            Ok(true)
+        );
+        assert_eq!(editor.source(), "let  = 1");
+        editor.paste_clipboard("result");
+        assert_eq!(editor.source(), "let result = 1");
+    }
+
+    #[test]
+    fn hover_uses_the_builtin_and_local_declaration_signatures() {
+        let source =
+            "fn score(amount: Number): Number { return amount * 2 }\nlet x = score(5)\nwait(1s)";
+        let mut editor = EditorBuffer::new(source.into(), Vec::new());
+        assert_eq!(
+            editor
+                .hover_utf16(source.rfind("score").unwrap() + 2)
+                .unwrap()
+                .0,
+            "fn score(amount: Number): Number"
+        );
+        assert!(
+            editor
+                .hover_utf16(source.find("wait").unwrap() + 1)
+                .unwrap()
+                .0
+                .contains("wait(duration")
+        );
+    }
 
     #[test]
     fn completion_and_ime_edits_share_the_buffer_and_undo_history() {

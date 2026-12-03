@@ -1,4 +1,11 @@
-# Functions, Signals, and Lists
+# Functions and lists
+
+Give a function typed inputs and a return type, then call it by name.
+
+```ebi
+fn double(value: Number): Number { return value * 2 }
+let result = double(21)
+```
 
 ## Pure functions and capabilities
 
@@ -14,7 +21,6 @@ fn double(value: Number): Number { return value * 2 + offset }
 mut count = 0
 fn<ref> current_count(): Number { return count }
 fn<mut, ref> increment(): Unit { count = count + 1 }
-fn<sig> twice(sig value: Number): sig Number { return value * 2 }
 fn introduction(): Animation { return wait(2s) }
 ```
 
@@ -45,11 +51,6 @@ Write separate comments above overload clauses to describe their behavior.
 The language server also displays documentation for standard library
 functions, types, constants, and methods.
 
-Rust native declarations carry Markdown in their `documentation` field.
-Host integrations can supply the same text with
-`Interface::documented_function(...)`. Native docs use the same doc tags as
-Ebi function comments.
-
 ## Anonymous functions
 
 Anonymous functions use the same typed parameter and return syntax and can
@@ -64,32 +65,7 @@ let answers = [1, 2, 3].map(fn (value: Number): Number {
 
 ## Signal parameters and returns
 
-Parameters are immutable value snapshots unless marked `sig` or `mut`:
-
-```ebi
-fn<sig> twice(sig value: Number): sig Number {
-    return value * 2
-}
-
-mut count = 1
-let doubled = twice(count)
-let saved = doubled
-count = 2
-assert(doubled == 4)
-assert(saved == 2)
-```
-
-* `sig value: Number` accepts a read-only live input (an ordinary value is
-  lifted to a constant signal).
-* `: sig Number` returns a live signal. A `let` receiving a signal factory
-  directly keeps that signal; a `let` reading an existing signal takes a
-  snapshot. `sig derived = twice(count)` also keeps the live result.
-* `mut value: Number` creates a local mutable copy without mutating the
-  caller's variable.
-* Captured signal expressions must be pure. To return a live collection,
-  qualify the whole return type (`: sig List<Number>`).
-
-See [signal_functions.ebi](https://github.com/soirihiroka/shrimply/blob/main/crates/ebi/examples/signal_functions.ebi).
+See [Signals](signals.md#signals-in-functions) for live parameters and return values.
 
 ## Guarded function clauses
 
@@ -149,8 +125,6 @@ let running = values.scan(0, combine)
 let distinct = values.sort().unique()
 let insertion = distinct.bisect_right(3)
 ```
-
-List methods
 
 | Method | Behavior |
 | --- | --- |

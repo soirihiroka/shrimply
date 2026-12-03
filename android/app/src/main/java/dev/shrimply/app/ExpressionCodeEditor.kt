@@ -1,6 +1,5 @@
 package dev.shrimply.app
 
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
@@ -33,7 +32,8 @@ import java.nio.ByteBuffer
 internal object NativeCodeEditor {
     external fun create(source: String, names: String): Long
     external fun close(id: Long)
-    external fun event(id: Long, event: String, first: Int, second: Int, flags: Int, text: String): String
+    external fun copyToClipboard(id: Long, clipboard: ClipboardManager, cut: Boolean)
+    external fun event(id: Long, event: String, first: Int, second: Int, flags: Int, text: String, time: Long): String
     external fun draw(id: Long, pixels: ByteBuffer, width: Int, height: Int, stride: Int, scale: Float, dark: Boolean)
 }
 
@@ -77,7 +77,7 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
             if (!isEnabled || pointerMoved) return
             requestFocus()
             pointerMoved = true
-            event("word", (event.x / density).toBits(), (event.y / density).toBits())
+            event("hold", (event.x / density).toBits(), (event.y / density).toBits())
             openTextActions()
         }
     })
@@ -94,6 +94,7 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
     private var pixels: ByteBuffer? = null
     private var firstTouchX = 0f
     private var firstTouchY = 0f
+    private var firstTouchTime = 0L
     private var pointerMoved = false
     private var scrolling = false
     private var previousY = 0f
@@ -132,9 +133,9 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         }
     }
 
-    private fun event(op: String, first: Int = 0, second: Int = 0, flags: Int = 0, value: String = ""): Boolean {
+    private fun event(op: String, first: Int = 0, second: Int = 0, flags: Int = 0, value: String = "", time: Long = 0): Boolean {
         if (id == 0L) return false
-        val result = JSONObject(NativeCodeEditor.event(id, op, first, second, flags, value))
+        val result = JSONObject(NativeCodeEditor.event(id, op, first, second, flags, value, time))
         text = result.getString("text")
         start = result.getInt("start")
         end = result.getInt("end")
@@ -188,6 +189,7 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
                 parent.requestDisallowInterceptTouchEvent(true)
                 firstTouchX = x
                 firstTouchY = y
+                firstTouchTime = event.eventTime
                 previousY = y
                 pointerMoved = false
                 scrolling = false
@@ -199,7 +201,7 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
                         kotlin.math.abs(y - firstTouchY) > kotlin.math.abs(x - firstTouchX)
                     if (!scrolling) {
                         requestFocus()
-                        event("pointer", firstTouchX.toBits(), firstTouchY.toBits())
+                        event("press", firstTouchX.toBits(), firstTouchY.toBits(), time = firstTouchTime)
                     }
                 }
                 if (scrolling) {
@@ -208,14 +210,14 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
                     }
                     previousY = y
                 } else if (pointerMoved) {
-                    event("pointer", x.toBits(), y.toBits(), flags = 1)
+                    event("drag", x.toBits(), y.toBits())
                 }
             }
             MotionEvent.ACTION_UP -> {
                 parent.requestDisallowInterceptTouchEvent(false)
                 if (!pointerMoved) {
                     requestFocus()
-                    event("pointer", x.toBits(), y.toBits())
+                    event("press", x.toBits(), y.toBits(), flags = if (event.isShiftPressed) 1 else 0, time = firstTouchTime)
                     performClick()
                     keyboard.showSoftInput(this, 0)
                 }
@@ -313,16 +315,13 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
     }
 
     private fun copy(cut: Boolean): Boolean {
-        if (start < end) {
-            clipboard.setPrimaryClip(ClipData.newPlainText(contentDescription, text.substring(start, end)))
-            if (cut) event("insert", value = "")
-        }
-        return true
+        NativeCodeEditor.copyToClipboard(id, clipboard, cut)
+        return event("query")
     }
 
     private fun paste(): Boolean {
         val value = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)
-        if (value != null) event("insert", value = value.toString())
+        if (value != null) event("paste", value = value.toString())
         return true
     }
 

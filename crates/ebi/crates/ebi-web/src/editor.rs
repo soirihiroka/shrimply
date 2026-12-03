@@ -1,4 +1,5 @@
 use ebi_editor::{Command, EditorBuffer};
+use std::time::Duration;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -33,12 +34,45 @@ impl CodeEditor {
         self.0.move_utf16(offset, extend);
     }
 
-    pub fn select_word(&mut self, offset: usize) {
-        self.0.select_word_utf16(offset);
+    pub fn pointer_press(&mut self, event: web_sys::PointerEvent, offset: usize) {
+        if let Ok(time) = Duration::try_from_secs_f64(event.time_stamp() / 1000.) {
+            self.0.pointer_press(
+                offset,
+                [event.client_x() as f32, event.client_y() as f32],
+                time,
+                event.shift_key(),
+            );
+        }
     }
 
-    pub fn selected_text(&self) -> String {
-        self.0.selected_text().to_owned()
+    pub fn pointer_drag(&mut self, event: web_sys::PointerEvent, offset: usize) {
+        self.0
+            .pointer_drag(offset, [event.client_x() as f32, event.client_y() as f32]);
+    }
+
+    pub fn clipboard(&mut self, event: web_sys::ClipboardEvent) {
+        let Some(data) = event.clipboard_data() else {
+            return;
+        };
+        event.prevent_default();
+        let kind = event.type_();
+        if kind == "paste" {
+            if let Ok(text) = data.get_data("text/plain") {
+                self.0.paste_clipboard(&text);
+            }
+        } else {
+            let _ = self
+                .0
+                .write_clipboard(kind == "cut", |text| data.set_data("text/plain", text));
+        }
+    }
+
+    pub fn hover(&mut self, offset: usize) -> Vec<String> {
+        self.0
+            .hover_utf16(offset)
+            .map_or_else(Vec::new, |(signature, description)| {
+                vec![signature, description.to_owned()]
+            })
     }
 
     pub fn replace(&mut self, start: usize, end: usize, text: &str, typing: bool) {
@@ -79,7 +113,10 @@ impl CodeEditor {
         if let Some((items, selected)) = self.0.completion() {
             result.push(&JsValue::from_f64(selected as f64));
             for item in items {
-                result.push(&JsValue::from_str(item));
+                result.push(&js_sys::Array::of2(
+                    &JsValue::from_str(&item.name),
+                    &JsValue::from_str(item.kind.label()),
+                ));
             }
         }
         result

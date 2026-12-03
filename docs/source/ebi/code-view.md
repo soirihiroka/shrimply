@@ -1,33 +1,28 @@
 # CodeView
 
-Display source with XML. Code is highlighted, never executed:
-
-```ebi
-let code = <CodeView src="test.py" width={600pt} height={320pt}/>
-<Animation>{code}</Animation>
-code.patch(src="test.py.patch", duration=700ms)
+```ebi-demo-open
+bg(Color("#151922"))
+let before = r"def label(count):\n    return f'Items: {count}'"
+let after = r"def label(count):\n    return f'{count:02} items'"
+let view = <CodeView code={before} lang="python" w-340 h-144 font_size={16pt}
+    line_numbers={true} x_align={Align.Center} y_align={Align.Center}/>
+<Animation>{view}</Animation>
+view.range(line=2).select(duration=300ms)
+wait(400ms)
+view.range(line=1, end_line=2).edit(code=after, duration=700ms, animation="typewriter")
+wait(500ms)
+view.range(line=1, end_line=2).edit(code=before, duration=700ms, animation="typewriter")
+view.select(duration=200ms)
 ```
 
-Choose one source: `src="file.py"`, `code={string_or_signal}`, or a literal
-body. `lang` defaults to filename detection; inline source needs an explicit
-language. Outer indentation is removed; braces inside the body stay literal.
+Edit either string, or try `animation="morph"` to move the surviving code into place. CodeView displays the source without running it.
 
-```ebi-demo
-let code = <CodeView lang="python">
-    print(f"Hello {name}!")
-</CodeView>
-<Animation>{code}</Animation>
-```
-
-Files and patches are watched. Text, font, styles and presentation attributes
-accept signals. Fixed dimensions create a scrollable viewport; see
-[Scrolling](scrolling.md) and [Text wrapping](text-wrapping.md).
+Use `src="file.py"`, `code={source}`, or a literal XML body. Give inline source a `lang`. Fixed dimensions let you [scroll](scrolling.md) or [wrap long lines](text-wrapping.md).
 
 ## Patch and edit
 
 `CodeStyle`, `CodeTheme` and `CodeSpan` name the records returned by their
-same-named constructors. `?` marks an optional argument. Timed methods return `Animation` and also
-accept `duration: Duration = 300ms` and `ease: String = "spring"`.
+same-named constructors. Timed methods accept `duration: Duration = 300ms` and `ease: String = "spring"`.
 
 ```ebi-signature
 code.patch(src: String, animation: String = "morph", file?: String, range?: CodeRange): Animation
@@ -116,7 +111,6 @@ code.style(spans?: List<CodeSpan>, theme?: CodeTheme,
 Folds affect one scope independently. A line/regex selection chooses its
 innermost containing scope; unrelated scopes cannot be folded together.
 
-The default appearance uses GNOME SourceView colors and a monospace font.
 `CodeStyle` accepts fill, background, opacity, bold, italic, underline and
 strike; `CodeTheme` applies named capture rules, and `CodeSpan` overrides
 explicit source ranges. Later spans win. `code.select()` clears selection;

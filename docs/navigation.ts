@@ -14,10 +14,18 @@ export const children: Record<string, string[]> = {
     "server/voice-conversion", "server/camera-tracking", "server/video-generation",
   ],
   "ebi/index": [
-    "ebi/quickstart", "ebi/layout-and-animation", "ebi/language",
-    "ebi/scrolling", "ebi/text-wrapping", "ebi/code-view", "ebi/data-and-charts",
-    "ebi/dataframes", "ebi/images-and-textures", "ebi/colors", "ebi/curves",
-    "ebi/functions", "ebi/cli", "ebi/editor-and-presenter", "ebi/editor-setup",
-    "ebi/voxels",
+    "ebi/quickstart", "ebi/language", "ebi/functions", "ebi/signals",
+    "ebi/cli", "ebi/editor-and-presenter", "ebi/editor-setup",
+    "ebi/components", "ebi/data-and-charts",
   ],
+  "ebi/components": [
+    "ebi/layout", "ebi/shapes", "ebi/text-wrapping", "ebi/images-and-textures",
+    "ebi/layout-and-animation", "ebi/curves", "ebi/colors",
+    "ebi/scrolling", "ebi/code-view", "ebi/voxels",
+  ],
+  "ebi/data-and-charts": ["ebi/dataframes", "ebi/charts"],
 };
+
+export function pageTree(id: string): string[] {
+  return [id, ...(children[id] ?? []).flatMap(pageTree)];
+}

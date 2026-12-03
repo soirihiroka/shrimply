@@ -146,7 +146,7 @@ impl Editor {
                 canvas.draw_rrect(shape, &stroke);
                 canvas.save();
                 canvas.clip_rrect(shape, None, true);
-                for (row, name) in candidates[first..first + count].iter().enumerate() {
+                for (row, candidate) in candidates[first..first + count].iter().enumerate() {
                     let top = popup.top + row as f32 * SUGGESTION_HEIGHT;
                     let foreground = if first + row == selected {
                         canvas.draw_rect(
@@ -160,7 +160,7 @@ impl Editor {
                     let style = paragraph_style(foreground.into());
                     let mut builder =
                         FONTS.with(|fonts| ParagraphBuilder::new(&style, fonts.clone()));
-                    builder.add_text(name);
+                    builder.add_text(&candidate.name);
                     let mut label = builder.build();
                     label.layout(f32::INFINITY);
                     label.paint(

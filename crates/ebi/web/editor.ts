@@ -1,16 +1,29 @@
+const completionIcons = {
+  Element: "M6 4 2 8l4 4m4-8 4 4-4 4",
+  Function: "M3 13h2c1 0 1.5-.5 1.8-2l1.4-6C8.5 3.5 9 3 10 3h2M4 7h7",
+  Type: "m8 2 6 6-6 6-6-6Z",
+  Variable: "M4 3 2 8l2 5m8-10 2 5-2 5M6 10l4-4m-4 0 4 4",
+  Constant: "M4 7h8v6H4zM6 7V5a2 2 0 0 1 4 0v2",
+  Keyword: "M4 3h8v11l-4-3-4 3Z",
+  Module: "M2 5h5l1.5 1.5H14v6H2Z",
+};
+type CompletionKind = keyof typeof completionIcons;
+
 export type EditorModel = {
   source: string;
   highlights(): [kind: string, text: string][];
   focus(focused: boolean): void;
   selection(): Uint32Array;
-  selected_text(): string;
+  clipboard(event: ClipboardEvent): void;
+  hover(offset: number): string[];
   move_caret(offset: number, extend: boolean): void;
-  select_word(offset: number): void;
+  pointer_press(event: PointerEvent, offset: number): void;
+  pointer_drag(event: PointerEvent, offset: number): void;
   replace(start: number, end: number, text: string, typing: boolean): void;
   compose(start: number, end: number, text: string, anchor: number, caret: number): void;
   commit_composition(): void;
   command(action: string, extend: boolean, byWord: boolean, vertical?: number): boolean;
-  completions(): [] | [number, ...string[]];
+  completions(): [] | [number, ...[string, CompletionKind][]];
   accept_completion(index: number): void;
   free(): void;
 };
@@ -41,7 +54,28 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   const colors = new Map<string, string>();
   const colorProbe = document.createElement("span");
   colorProbe.hidden = true;
-  canvas.parentElement!.append(colorProbe);
+  const tooltip = document.createElement("div");
+  const signature = document.createElement("code");
+  const documentation = document.createElement("p");
+  tooltip.className = "ebi-hover";
+  tooltip.setAttribute("role", "tooltip");
+  tooltip.hidden = true;
+  tooltip.append(signature, documentation);
+  canvas.parentElement!.append(colorProbe, tooltip);
+  let hoverTimer = 0;
+
+  function hideHover() {
+    clearTimeout(hoverTimer);
+    tooltip.hidden = true;
+  }
+
+  function showNear(popup: HTMLElement, x: number, y: number, line: number) {
+    const below = y + line + 4;
+    popup.style.left = Math.max(0, Math.min(x, canvas.clientWidth - popup.offsetWidth)) + "px";
+    popup.style.top = (below + popup.offsetHeight <= canvas.clientHeight
+      ? below
+      : Math.max(0, y - popup.offsetHeight - 4)) + "px";
+  }
 
   let edit: EditContextBridge | undefined;
   if ("EditContext" in window) {
@@ -150,7 +184,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       if (first < last && last > begin && first <= end) {
         const from = textWidth(line.slice(0, Math.max(0, first - begin)));
         const to = textWidth(line.slice(0, Math.min(line.length, last - begin)));
-        context.fillStyle = theme.matches ? "#344c67" : "#d8e7fa";
+        context.fillStyle = syntaxColor("selection");
         context.fillRect(inset + from - left, y, Math.max(2, to - from), rowHeight);
       }
       let x = inset - left;
@@ -169,7 +203,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     }
     if (maxTop > 0) {
       const track = Math.max(18, height * height / (height + maxTop));
-      context.fillStyle = theme.matches ? "#64676c" : "#b3b5b8";
+      context.fillStyle = syntaxColor("scroll-thumb");
       context.fillRect(width - 4, (height - track) * top / maxTop, 3, track);
     }
 
@@ -184,19 +218,30 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     const [selected, ...items] = model.completions();
     menu.hidden = !focused || selected === undefined;
     if (!menu.hidden) {
+      hideHover();
       const first = Math.max(0, selected! - maxRows + 1);
-      menu.replaceChildren(...items.slice(first, first + maxRows).map((label, row) => {
+      menu.replaceChildren(...items.slice(first, first + maxRows).map(([label, kind], row) => {
         const button = document.createElement("button");
+        const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        const path = document.createElementNS(icon.namespaceURI, "path");
+        const name = document.createElement("span");
+        const category = document.createElement("span");
         button.type = "button";
-        button.textContent = label;
+        button.tabIndex = -1;
         button.dataset.index = String(first + row);
         button.setAttribute("aria-current", String(first + row === selected));
+        icon.setAttribute("viewBox", "0 0 16 16");
+        icon.setAttribute("aria-hidden", "true");
+        path.setAttribute("d", completionIcons[kind]);
+        icon.append(path);
+        name.className = "ebi-completion-name";
+        name.textContent = label;
+        category.className = "ebi-completion-kind";
+        category.textContent = kind;
+        button.append(icon, name, category);
         return button;
       }));
-      menu.style.left = Math.max(0, Math.min(caretX, width - menu.offsetWidth)) + "px";
-      menu.style.top = (caretY + rowHeight + menu.offsetHeight <= height
-        ? caretY + rowHeight
-        : Math.max(0, caretY - menu.offsetHeight)) + "px";
+      showNear(menu, caretX, caretY, rowHeight);
     }
   }
 
@@ -238,6 +283,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   canvas.addEventListener("focus", () => { model.focus(true); draw(); }, options);
   canvas.addEventListener("blur", () => { model.focus(false); draw(); }, options);
   canvas.addEventListener("keydown", (event) => {
+    hideHover();
     if (event.isComposing || composing) return;
     const control = event.ctrlKey || event.metaKey;
     const key = event.key;
@@ -264,19 +310,11 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       replace(key, true);
     }
   }, options);
-  document.addEventListener("paste", (event) => {
-    if (document.activeElement !== canvas) return;
-    const text = event.clipboardData?.getData("text/plain");
-    if (text === undefined) return;
-    event.preventDefault();
-    replace(text);
-  }, options);
-  for (const action of ["copy", "cut"] as const) {
+  for (const action of ["copy", "cut", "paste"] as const) {
     document.addEventListener(action, (event) => {
-      if (document.activeElement !== canvas || !event.clipboardData) return;
-      event.preventDefault();
-      event.clipboardData.setData("text/plain", model.selected_text());
-      if (action === "cut") replace("");
+      if (document.activeElement !== canvas) return;
+      model.clipboard(event);
+      draw(true);
     }, options);
   }
 
@@ -286,19 +324,37 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   }
   canvas.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
+    hideHover();
     event.preventDefault();
     canvas.focus();
     canvas.setPointerCapture(event.pointerId);
-    model.move_caret(pointerOffset(event), event.shiftKey);
+    model.pointer_press(event, pointerOffset(event));
     draw(true);
   }, options);
-  canvas.addEventListener("dblclick", (event) => { model.select_word(pointerOffset(event)); draw(true); }, options);
   canvas.addEventListener("pointermove", (event) => {
-    if (!canvas.hasPointerCapture(event.pointerId)) return;
-    model.move_caret(pointerOffset(event), true);
-    draw(true);
+    if (canvas.hasPointerCapture(event.pointerId)) {
+      model.pointer_drag(event, pointerOffset(event));
+      draw(true);
+      return;
+    }
+    hideHover();
+    if (event.pointerType === "touch" || !menu.hidden) return;
+    const offset = pointerOffset(event);
+    const { row, x } = position(offset);
+    if (event.offsetX < inset - left || event.offsetX > inset - left + textWidth(lines[row])) return;
+    hoverTimer = window.setTimeout(() => {
+      const [label, description] = model.hover(offset);
+      if (!label) return;
+      signature.textContent = label;
+      documentation.textContent = description;
+      documentation.hidden = !description;
+      tooltip.hidden = false;
+      showNear(tooltip, inset + x - left, inset + row * rowHeight - top, rowHeight);
+    }, 420);
   }, options);
+  canvas.addEventListener("pointerleave", hideHover, options);
   canvas.addEventListener("wheel", (event) => {
+    hideHover();
     const oldTop = top;
     const oldLeft = left;
     const unit = event.deltaMode === 1 ? rowHeight : event.deltaMode === 2 ? canvas.clientHeight : 1;
@@ -319,7 +375,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   const observer = new ResizeObserver(() => draw());
   observer.observe(canvas);
   theme.addEventListener("change", () => { colors.clear(); draw(); }, options);
-  signal.addEventListener("abort", () => { observer.disconnect(); colorProbe.remove(); }, { once: true });
+  signal.addEventListener("abort", () => { hideHover(); observer.disconnect(); colorProbe.remove(); }, { once: true });
   draw();
   return draw;
 }

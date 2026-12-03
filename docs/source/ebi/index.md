@@ -1,35 +1,21 @@
 # Ebi
 
-Build visuals with XML, animate them with methods, and drop the `.ebi` file
-onto a Shrimply video track. Saved changes hot-reload automatically.
+Write visuals in Ebi, then render them from the terminal or drop the `.ebi` file onto a Shrimply video track. Edit the examples in these docs and select **Run** to see your changes. The preview uses WebGPU.
 
-Choose **Edit and run** below a runnable example to change it and see the
-result in place. Previews require a browser with WebGPU.
+## Learn Ebi
 
-## Start here
+- [Quickstart](quickstart.md) renders your first animation.
+- [Expressions and types](language.md) covers values, operators, and control flow.
+- [Functions and lists](functions.md) shows how to reuse code and work with collections.
+- [Signals](signals.md) shows how to update several properties from one animated value.
 
-* [Quickstart](quickstart.md)
-* [Layout and animation](layout-and-animation.md)
-* [Language Reference](language.md)
+## Run and edit
 
-## Visuals and data
+- [Command-line tools](cli.md) covers checking, previewing, and exporting scripts.
+- [Shrimply and Presenter](editor-and-presenter.md) covers timeline clips and slide decks.
+- [Editor setup](editor-setup.md) configures completion and diagnostics.
 
-* [Scrolling](scrolling.md)
-* [Text wrapping](text-wrapping.md)
-* [CodeView](code-view.md)
-* [Data, SQLite Queries, and Charts](data-and-charts.md)
-* [DataFrames](dataframes.md)
-* [Images and textures](images-and-textures.md)
-* [Colors](colors.md)
-* [Curves](curves.md)
+## Build a scene
 
-## Reference and tools
-
-* [Functions, Signals, and Lists](functions.md)
-* [Ebi Command-Line Tools](cli.md)
-* [Shrimply Editor and Presenter](editor-and-presenter.md)
-* [Editor Setup (LSP, VS Code, Zed)](editor-setup.md)
-
-## Experimental
-
-* [Voxel scenes](voxels.md)
+- [Components](components.md) covers layout, shapes, text, images, motion, scrolling, code, and voxels.
+- [Data and charts](data-and-charts.md) takes you from files and SQL to DataFrames and animated plots.

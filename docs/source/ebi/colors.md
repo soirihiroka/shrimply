@@ -1,5 +1,23 @@
 # Colors
 
+```ebi-demo-open
+bg(Color("#151922"))
+mut amount = 0
+let warm = Color("orange3")
+let cool = Color("blue3")
+sig sample = warm.mix(other=cool, amount=amount, space="oklch")
+let row = <Box flex flex-row gap-12 x_align={Align.Center} y_align={Align.Center}>
+    <Box w-76 h-76 rounded-lg fill={warm}/>
+    <Box w-124 h-76 rounded-lg fill={sample}/>
+    <Box w-76 h-76 rounded-lg fill={cool}/>
+</Box>
+<Animation>{row}</Animation>
+animate(amount, to=1, duration=1.8s, ease="smootherstep")
+animate(amount, to=0, duration=1.8s, ease="smootherstep")
+```
+
+The center swatch travels between the two fixed colors. Change the mixing space to `"srgb"` or `"oklab"` and compare the midpoint.
+
 ## Constructors
 
 In signatures, `Gamut` abbreviates `"chroma" | "clip" | "error"`.
@@ -44,11 +62,6 @@ color.mix(
 | `"linear-rgb"` | Blend RGB channels in linear light. |
 | `"srgb"` | Blend encoded display RGB channels directly. |
 
-```ebi-demo
-let midpoint = Color("orange3").mix(other=Color("blue3"), amount=0.5)
-<Animation>{Box(width=160pt, height=100pt, fill=midpoint, radius=12pt, x_align=Align.Center, y_align=Align.Center)}</Animation>
-```
-
 For colors outside display sRGB, `gamut="chroma"` reduces chroma while
 preserving lightness and hue, `"clip"` clamps RGB channels, and `"error"`
 fails. The same option applies to OKLab/OKLCH constructors and adjustments.
@@ -84,5 +97,5 @@ color.to_oklab(): {lightness: Number, a: Number, b: Number, alpha: Number}
 color.to_oklch(): {lightness: Number, chroma: Number, hue: Angle, alpha: Number}
 ```
 
-Color operations accept signals; see [Language Reference](language.md). Texture palettes use the
+Color operations accept signals; see [Signals](signals.md). Texture palettes use the
 same mixing rules ([Images and textures](images-and-textures.md)).

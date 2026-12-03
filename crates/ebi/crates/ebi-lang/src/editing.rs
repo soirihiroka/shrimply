@@ -7,7 +7,7 @@ use crate::{
     parser::{Recovery, parse_highlighted},
     prelude,
 };
-use std::{collections::BTreeSet, ops::Range};
+use std::{borrow::Cow, collections::BTreeMap, ops::Range};
 
 pub fn parse_source(source: &str) -> (Recovery, Vec<Highlight>) {
     let (recovery, highlights) =
@@ -26,8 +26,38 @@ pub fn non_code(highlights: &[Highlight], offset: usize) -> bool {
 }
 
 pub struct Completion {
-    pub candidates: Vec<String>,
+    pub candidates: Vec<CompletionCandidate>,
     pub replacement: Range<usize>,
+}
+
+pub struct CompletionCandidate {
+    pub name: String,
+    pub kind: CompletionKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionKind {
+    Element,
+    Function,
+    Type,
+    Variable,
+    Constant,
+    Keyword,
+    Module,
+}
+
+impl CompletionKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Element => "Element",
+            Self::Function => "Function",
+            Self::Type => "Type",
+            Self::Variable => "Variable",
+            Self::Constant => "Constant",
+            Self::Keyword => "Keyword",
+            Self::Module => "Module",
+        }
+    }
 }
 
 /// Supply the host-visible names for a property slot alongside Ebi's scoped declarations.
@@ -73,30 +103,186 @@ pub fn expression_completion<'a>(
     if non_code(highlights, cursor) {
         return None;
     }
-    let candidates: BTreeSet<_> = names
+    use CompletionKind::*;
+    let candidates: BTreeMap<_, _> = names
         .into_iter()
+        .map(|name| (Cow::Borrowed(name), Variable))
+        .chain(
+            prelude::types()
+                .keys()
+                .map(|&name| (Cow::Borrowed(name), Type)),
+        )
         .chain(
             prelude::all_builtins()
                 .filter(|entry| {
                     !entry.name.contains('.') && crate::expression::allows_builtin(entry)
                 })
-                .map(|entry| entry.name),
+                .map(|entry| {
+                    let kind = if matches!(
+                        entry.result,
+                        crate::core::Type::Element | crate::core::Type::VoxelLayout
+                    ) || entry.name == "Animation"
+                    {
+                        Element
+                    } else if prelude::types().contains_key(entry.name) {
+                        Type
+                    } else {
+                        Function
+                    };
+                    (Cow::Borrowed(entry.name), kind)
+                }),
         )
-        .chain([
-            "let", "mut", "fn", "if", "else", "for", "in", "repeat", "return", "match", "case",
-            "and", "or", "not", "true", "false",
-        ])
-        .chain(prelude::types().keys().copied())
-        .chain(prelude::values().keys().copied())
-        .filter(|candidate| candidate.starts_with(prefix))
-        .map(str::to_owned)
-        .chain(visible_names(&recovery.module, source.len(), cursor))
-        .filter(|candidate| candidate.starts_with(prefix) && candidate != &source[start..end])
+        .chain(
+            prelude::values()
+                .keys()
+                .map(|&name| (Cow::Borrowed(name), Constant)),
+        )
+        .chain(
+            [
+                "let", "mut", "sig", "fn", "type", "enum", "import", "as", "if", "else", "for",
+                "in", "repeat", "return", "match", "case", "and", "or", "not", "true", "false",
+            ]
+            .into_iter()
+            .map(|name| (Cow::Borrowed(name), Keyword)),
+        )
+        .chain(
+            collect_symbols(&recovery.module, None, source.len())
+                .into_iter()
+                .filter(|symbol| visible(symbol, cursor))
+                .map(|symbol| {
+                    let kind = match symbol.kind {
+                        2 => Module,
+                        10 | 26 => Type,
+                        12 => Function,
+                        14 => Constant,
+                        _ => Variable,
+                    };
+                    (Cow::Owned(symbol.name), kind)
+                }),
+        )
+        .filter(|(name, _)| name.starts_with(prefix) && name.as_ref() != &source[start..end])
         .collect();
     (!candidates.is_empty()).then(|| Completion {
-        candidates: candidates.into_iter().collect(),
+        candidates: candidates
+            .into_iter()
+            .map(|(name, kind)| CompletionCandidate {
+                name: name.into_owned(),
+                kind,
+            })
+            .collect(),
         replacement: start..end,
     })
+}
+
+pub fn native_signature(
+    builtin: &prelude::Builtin,
+    receiver: bool,
+) -> (String, Vec<(String, String)>) {
+    let parameters = builtin
+        .parameters
+        .iter()
+        .skip(usize::from(receiver))
+        .map(|parameter| {
+            let annotation = if parameter.ty == Type::Unknown {
+                String::new()
+            } else {
+                format!(": {}", parameter.ty)
+            };
+            (
+                parameter.name.to_owned(),
+                format!(
+                    "{}{}{annotation}",
+                    parameter.name,
+                    if parameter.required { "" } else { "?" },
+                ),
+            )
+        })
+        .collect::<Vec<_>>();
+    let name = if receiver {
+        builtin.name.rsplit('.').next().unwrap_or(builtin.name)
+    } else {
+        builtin.name
+    };
+    let result = if builtin.result == Type::Unknown {
+        String::new()
+    } else {
+        format!(": {}", builtin.result)
+    };
+    let capabilities = builtin.capabilities();
+    let prefix = if capabilities.is_pure() {
+        "fn".to_owned()
+    } else {
+        format!("fn<{capabilities}>")
+    };
+    let label = format!(
+        "{prefix} {name}({}){result}",
+        parameters
+            .iter()
+            .map(|(_, label)| label.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    (label, parameters)
+}
+
+pub fn function_hover(
+    source: &str,
+    module: &Module,
+    highlights: &[Highlight],
+    offset: usize,
+) -> Option<(String, &'static str)> {
+    if non_code(highlights, offset) {
+        return None;
+    }
+    let before = source.get(..offset)?;
+    let identifier = |c: char| c == '_' || c.is_alphanumeric();
+    let start = before.trim_end_matches(identifier).len();
+    let end = source.len() - source[offset..].trim_start_matches(identifier).len();
+    let name = source.get(start..end).filter(|word| !word.is_empty())?;
+    if before[..start].trim_end().ends_with('.') {
+        let mut entries = prelude::all_builtins().filter(|entry| {
+            entry
+                .name
+                .rsplit_once('.')
+                .is_some_and(|(_, member)| member == name)
+        });
+        let first = entries.next()?;
+        let mut signature = native_signature(first, true).0;
+        for entry in entries {
+            let overload = native_signature(entry, true).0;
+            if overload != signature {
+                signature.push('\n');
+                signature.push_str(&overload);
+            }
+        }
+        return Some((signature, first.documentation));
+    }
+    let local = collect_symbols(module, None, source.len())
+        .into_iter()
+        .rfind(|symbol| symbol.name == name && visible(symbol, offset));
+    if let Some(symbol) = local {
+        let mut signature = None;
+        for statement in &module.statements {
+            statement.visit(&mut |statement| {
+                if statement.span == symbol.span
+                    && let StatementKind::Function { body, .. } = &statement.kind
+                {
+                    let end = body
+                        .first()
+                        .map_or(statement.span.end, |line| line.span.start);
+                    let header = &source[statement.span.start..end];
+                    if let Some(open) = header.rmatch_indices('{').find_map(|(open, _)| {
+                        (!non_code(highlights, statement.span.start + open)).then_some(open)
+                    }) {
+                        signature = Some(header[..open].trim_end().to_owned());
+                    }
+                }
+            });
+        }
+        return signature.map(|signature| (signature, ""));
+    }
+    let builtin = prelude::builtin(name)?;
+    Some((native_signature(builtin, false).0, builtin.documentation))
 }
 
 pub struct Symbol {
@@ -132,13 +318,6 @@ pub fn symbols(module: &AnalyzedModule, length: usize) -> Vec<Symbol> {
     collect_symbols(&module.ast, Some(module), length)
 }
 
-fn visible_names(ast: &Module, length: usize, offset: usize) -> impl Iterator<Item = String> {
-    collect_symbols(ast, None, length)
-        .into_iter()
-        .filter(move |symbol| visible(symbol, offset))
-        .map(|symbol| symbol.name)
-}
-
 fn collect_symbols(ast: &Module, module: Option<&AnalyzedModule>, length: usize) -> Vec<Symbol> {
     fn block(
         body: &[Statement],
@@ -163,7 +342,7 @@ fn collect_symbols(ast: &Module, module: Option<&AnalyzedModule>, length: usize)
             let (name, kind, forward) = match &statement.kind {
                 StatementKind::Bind { name, kind, .. } => (
                     Some(name),
-                    if *kind == BindingKind::Mut { 13 } else { 14 },
+                    if *kind == BindingKind::Let { 14 } else { 13 },
                     false,
                 ),
                 StatementKind::Function { name, .. } => (Some(name), 12, true),
@@ -323,7 +502,14 @@ mod tests {
         let completion =
             expression_completion(source, cursor, ["kelvin_scale"], true, None).unwrap();
         assert_eq!(&source[completion.replacement], "kelvno");
-        assert_eq!(completion.candidates, ["kelvin", "kelvin_scale"]);
+        assert_eq!(
+            completion
+                .candidates
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            ["kelvin", "kelvin_scale"]
+        );
     }
 
     #[test]

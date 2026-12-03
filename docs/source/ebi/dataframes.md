@@ -1,45 +1,39 @@
 # DataFrames
 
-`DataFrame(rows)` creates an immutable query plan over an existing `List<Record>`. The rows remain in the same persistent, copy-on-write list storage. Chaining a filter, projection, sort, aggregation, or join builds a bounded plan. SQLite executes that plan when `to_list()`, a Series reduction, or `len()` requests values. There is no Python/Pandas dependency and no second Rust row-processing engine.
-
-```ebi
-type Measurement = {case_name: String, before: Number, after: Number}
-let df = DataFrame(read<List<Measurement>>("measurements.csv"))
-let faster = df[df["after"] < df["before"]]
-let ratios = faster.assign({ratio=faster["before"] / faster["after"]})
-let summary = ratios.groupby("case_name").agg({before="mean", after="mean", ratio="mean"})
-let result = summary.to_list()
-let values = ratios["ratio"].to_list()
+```ebi-demo-open
+bg(Color("#151922"))
+type Reading = { label: String, value: Number }
+let readings: List<Reading> = [
+    {label="A", value=3}, {label="B", value=8}, {label="C", value=13}, {label="D", value=21}
+]
+let frame = DataFrame(readings)
+let kept = frame[frame["value"] >= 8]
+let chart = <Histogram values={kept["value"].to_list()} edges={[5, 10, 15, 20, 25]}
+    x_scale={LinearScale(domain=[5,25], range=[-150pt,150pt])}
+    y_scale={LinearScale(domain=[0,2], range=[74pt,-74pt])} fill="blue3"/>
+let caption = <Label position={[0pt, -91pt]}>{len(kept)} readings at or above the cutoff</Label>
+<Animation>{caption}</Animation>
+chart.create(duration=950ms)
+wait(450ms)
+chart.uncreate(duration=950ms)
 ```
 
-The familiar Pandas operations have a deliberately static contract:
+Change the cutoff to include more rows in the plot. A DataFrame lets you filter, sort, group, and join a list of records. Call `.to_list()` when you need the rows or a column for a [chart](charts.md).
 
-| Operation | Result |
+## Work with rows and columns
+
+| Operation | Use it to |
 | --- | --- |
-| `df["value"]` | A typed lazy `Series<T>` |
-| `df[["x", "y"]]`, `df.select(["x", "y"])` | A projection with exactly those fields |
-| `df[df["value"] > 0]` | A lazy row filter |
-| `df.assign(ratio=df["x"] / df["y"])` | A frame with added/replaced columns |
-| `df.drop(columns=["unused"])` | A projection excluding columns |
-| `df.rename(columns={old_name="new_name"})` | A renamed schema |
-| `df.sort_values("value", ascending=false)` | A stable sort; missing values last |
-| `df.head(5)`, `df.tail(5)` | The first/last rows in current logical order |
-| `df.groupby("category").agg({value="sum"})` | Grouped aggregation, group keys sorted, missing keys omitted |
-| `df.groupby("category").mean()` | Mean of compatible numeric non-key columns |
-| `df.merge(other, on="key", how="left")` | A typed inner/left join, with `_x`/`_y` collision suffixes |
-| `df["value"].isna()`, `.fillna(0)` | A missingness mask / filled column |
-| `df.dropna(subset=["value"])` | Rows without missing values in selected columns |
-| `df.to_list()`, `df["value"].to_list()` | A typed materialized row/scalar list |
-| `df["value"].mean()`, `.sum()`, `.count()`, `.min()`, `.max()` | A scalar SQLite reduction |
-| `df.columns` | Column names in canonical schema order |
-| `len(df)`, `len(df["value"])` | The number of rows, computed by SQLite |
+| `df["value"]` | Get a typed column, called a Series. |
+| `df.select(["x", "y"])` | Keep specific columns. |
+| `df[df["value"] > 0]` | Filter rows with a column comparison. |
+| `df.assign(ratio=df["x"] / df["y"])` | Add or replace a column. |
+| `df.sort_values("value", ascending=false)` | Sort rows. |
+| `df.head(5)`, `df.tail(5)` | Keep the first or last rows. |
+| `df.groupby("category").agg({value="sum"})` | Get one result per group. |
+| `df.merge(other, on="id", how="left")` | Join frames on a column. |
+| `df["value"].mean()`, `.sum()`, `.count()`, `.min()`, `.max()` | Summarize a column. |
+| `df["value"].isna()`, `.fillna(0)` | Find or replace missing values. |
+| `df.dropna(subset=["value"])` | Remove rows with missing values in selected columns. |
 
-Column names and schema-changing mappings must be literal strings, so unknown columns, incompatible aggregates, duplicate output names, and invalid joins fail before execution. A Series mask or assigned expression must come from the same row plan. Build expressions from the filtered frame after filtering; unrelated rows are never silently aligned. Use `merge` to combine frames explicitly.
-
-Unlike mutable Pandas objects, methods return new plans and `let` bindings remain immutable. Rows have a stable internal positional order, without a user-defined Pandas index. Column ordering follows Ebi's canonical record schema ordering. Both `groupby("one")` and `groupby(["one", "two"])` are supported. Aggregate operations are `count`, `size`, `mean`, `sum`, `min`, and `max`; `agg` takes one operation per selected column. Join modes are `inner` and `left`, with optional `suffixes=["_left", "_right"]`. These supported operations are Pandas-inspired, not an implementation of the entire Pandas library.
-
-Missing data uses `Option<T>`. Empty numeric sums are zero; empty means and minima/maxima are `None`. `count` ignores missing values; `size` counts rows. Nullable arithmetic stays nullable, while comparisons produce total boolean masks and treat missing operands as false. `isna()` tests missingness explicitly. Division by zero or incompatible SQLite result values produce a source-located error. Series arithmetic supports `+`, `-`, `*`, `/`, `%`, comparisons, and boolean `and`/`or`/`not`. Other operators fail during static checking.
-
-Materialized results share the existing query-result cache. Imported in-memory SQLite snapshots also have a byte/entry-bounded LRU, so different queries over unchanged input tables reuse their imports. Editing source data changes the fingerprint; restoring a code checkpoint preserves its immutable plans. Cache keys include exact limits and warm queries retain the original input cell and instruction costs, so cache reuse cannot bypass a stricter budget. Plan depth, node count, columns, SQL size, cells, pages, and SQLite VM work remain bounded.
-
-Use `shrimply ebi lint` for static diagnostics and `shrimply ebi profile` to measure actual query execution/cache reuse. Materializations inside loops receive performance advice; slow executed queries report `P003`. Native charts consume ordinary typed lists, for example `Histogram(values=df["value"].to_list())`. The direct `query(...)` API remains available and uses the same SQLite executor.
+Operations return a new frame. Use literal column names and build masks from the frame you want to filter. For custom queries, use [SQL](data-and-charts.md#sql-queries).

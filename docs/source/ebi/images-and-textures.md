@@ -1,20 +1,24 @@
 # Images and textures
 
-Display files, URLs or generated pixels with XML:
-
-```ebi
-let image = <Image src="./photo.png" width={300pt}/>
-image.fade_in()
-wait(1s)
+```ebi-demo-open
+bg(Color("#151922"))
+let noise = Noise(seed=42, axes="xy", scale=4, octaves=3).remap(-1, 1, 0, 1)
+let texture = Texture(size=[72,72], field=noise, colors=[Color("blue5"), Color("orange3")])
+let original = <Image src={texture} width={124pt} position={[-90pt,0pt]}/>
+let processed = <Image src={texture.hue(75deg)} width={124pt} position={[90pt,0pt]}/>
+<Animation>{original}{processed}</Animation>
+processed.rotate_to(18deg, duration=850ms, ease="smootherstep")
+processed.rotate_to(-18deg, duration=1.7s, ease="smootherstep")
+processed.rotate_to(0deg, duration=850ms, ease="smootherstep")
 ```
 
-`src` accepts `String | Texture`. One dimension preserves aspect ratio;
-local files are watched. SVG is displayed as native vectors. Remote HTTP/HTTPS
-assets use the shared cache; SVG external resources are not fetched.
+Change the seed, the two palette colors, or the hue adjustment. Both images come from the same texture.
+
+## Load a file
+
+Set `<Image src="./photo.png" width={300pt}/>` to show a file, or pass a `Texture` as the source. Set only one dimension to keep the aspect ratio. Local files reload when saved. SVGs retain their vector shapes.
 
 ## Create pixels
-
-`?` marks an optional argument in these signatures.
 
 ```ebi-signature
 read<Texture>(path: String): Texture
@@ -30,14 +34,6 @@ Texture(
 `field` with `colors`; the default is transparent. A field value 0..1
 indexes the palette. `mask > 0` keeps a pixel; `alpha` multiplies opacity
 by a value clamped to 0..1. See [Colors](colors.md) for interpolation spaces.
-
-```ebi-demo
-let field = Noise(seed=42, axes="xy", scale=4, octaves=3).remap(-1, 1, 0, 1)
-let texture = Texture(size=[64, 64], field=field, colors=[Color("blue5"), Color("orange3")])
-let image = <Image src={texture} width={180pt} x_align={Align.Center} y_align={Align.Center}/>
-image.fade_in()
-wait(1s)
-```
 
 ## Geometry and filters
 

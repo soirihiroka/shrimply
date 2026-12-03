@@ -92,56 +92,8 @@ fn expression_at(module: &Module, offset: usize) -> Option<Expr> {
     });
     best
 }
-pub(crate) fn native_signature(
-    builtin: &prelude::Builtin,
-    receiver: bool,
-) -> (String, Vec<(String, String)>) {
-    let parameters = builtin
-        .parameters
-        .iter()
-        .skip(usize::from(receiver))
-        .map(|parameter| {
-            let annotation = if parameter.ty == Type::Unknown {
-                String::new()
-            } else {
-                format!(": {}", parameter.ty)
-            };
-            (
-                parameter.name.to_owned(),
-                format!(
-                    "{}{}{annotation}",
-                    parameter.name,
-                    if parameter.required { "" } else { "?" },
-                ),
-            )
-        })
-        .collect::<Vec<_>>();
-    let name = if receiver {
-        builtin.name.rsplit('.').next().unwrap_or(builtin.name)
-    } else {
-        builtin.name
-    };
-    let result = if builtin.result == Type::Unknown {
-        String::new()
-    } else {
-        format!(": {}", builtin.result)
-    };
-    let capabilities = builtin.capabilities();
-    let prefix = if capabilities.is_pure() {
-        "fn".to_owned()
-    } else {
-        format!("fn<{capabilities}>")
-    };
-    let label = format!(
-        "{prefix} {name}({}){result}",
-        parameters
-            .iter()
-            .map(|(_, label)| label.as_str())
-            .collect::<Vec<_>>()
-            .join(", "),
-    );
-    (label, parameters)
-}
+pub(crate) use ebi_lang::editing::native_signature;
+
 fn builtin_signature(name: &str) -> Option<(String, Vec<(String, String)>)> {
     prelude::builtin(name).map(|builtin| native_signature(builtin, false))
 }

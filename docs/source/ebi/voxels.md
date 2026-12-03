@@ -1,25 +1,23 @@
 # Voxel scenes
 
-Ebi's experimental voxel renderer is independent of the Skia 2D renderer. It
-uses wgpu and embedded WGSL shaders; no external shader compiler is required.
-Voxel scenes use the existing language, immutable values, signals, reflection,
-animation plans, source watches, and exact timeline sampler.
+```ebi-demo-open
+let ground = VoxelMaterial(color=Color("#446b55"))
+let house = VoxelMaterial(color=Color("#e5a389"))
+let tower = VoxelMaterial(color=Color("#7aabda"))
+let world = VoxelGrid(size=[24,16,24])
+    .fill(min=[1,0,1], max=[23,2,23], material=ground)
+    .fill(min=[4,2,5], max=[12,8,14], material=house)
+    .fill(min=[14,2,11], max=[19,13,17], material=tower)
+mut yaw = 0deg
+let scene = VoxelScene(volume=world, yaw=yaw)
+<Animation>{scene}{animate(yaw, to=360deg, duration=5s, ease="linear")}</Animation>
+```
+
+Change a block's bounds or material. The camera makes a full turn so you can see the result from all sides.
 
 ## Constructing blocks
 
-`VoxelGrid` stores sparse, immutable 8×8×8 bricks. Empty space has no brick
-allocation. Uniform bricks use one material value. Editing a grid returns a new
-grid sharing unchanged storage; previous snapshots remain valid.
-
-```ebi-demo
-let grass = VoxelMaterial(color=Color("green3"))
-let ground = VoxelGrid(size=[32,8,32]).fill(
-    min=[0,0,0], max=[100%,25%,100%], material=grass
-)
-let scene = VoxelScene(volume=ground)
-scene.fade_in()
-wait(2s)
-```
+Use `VoxelGrid(size=[x,y,z])` to create a volume, then `fill` to place blocks. Each edit returns a new grid.
 
 Coordinates use voxel cells. Bounds are minimum-inclusive and maximum-exclusive.
 The axes are +X right, +Y up, and +Z toward the front camera. `fill`, `set`,
@@ -53,7 +51,7 @@ let layout = <VoxelBox
     </VoxelBox>
 </VoxelBox>
 let scene = VoxelScene(layout=layout)
-scene.fade_in()
+<Animation>{scene}</Animation>
 ```
 
 `size` has three components, each a cell count, percentage, or `"auto"`.
@@ -108,7 +106,7 @@ world.assert_disjoint(house_part, tree_part)
 world.assert_within(house_part, world)
 let scene = VoxelScene(layout=world, check_framing=true, frame_margin=2%)
 scene.assert_framed(margin=2%)
-scene.fade_in()
+<Animation>{scene}</Animation>
 ```
 
 `assert_disjoint` tests occupied cells after a bounding-box broad phase, so a
@@ -178,29 +176,11 @@ ebi voxel video base.ebi --mode path-traced --samples 32 --bounces 4 --output /t
 ebi voxel watch base.ebi --time 2s --mode flat --output /tmp/base-preview.png
 ```
 
-Named views are front, back, left, right, top, bottom, and isometric. Inspection
-without an output directory reports metadata without initializing a GPU. With
-an output directory it renders the requested views and writes `scene.json`.
-All views use one sampled animation state. Reports include cameras, layout
-boxes, voxel dimensions, occupied cells, resident bytes, and source location.
-Structural inspection shows the sampled blocks at full opacity, so an entry
-fade does not hide them; the report preserves the actual presentation opacity.
-Picking reports the hit voxel, face normal, material, and spatial distance; it
-uses the same camera convention and cutout rules as rendering.
-
-Flat mode is the default structural preview. Path-traced mode uses bounded
-Monte Carlo diffuse bounces, sunlight, environment lighting, and emissive
-materials. Samples and bounces control its cost; it is not a different scene
-representation. Both modes retain unchanged voxel buffers and textures.
-Watch mode reuses the existing native event watcher and keeps its GPU renderer
-alive across edits. Failed edits preserve the last published PNG.
+Named views include `front`, `back`, `left`, `right`, `top`, `bottom`, and `isometric`. Use `--output` with `inspect` to save views side by side. Use flat mode for quick previews and path-traced mode for rendered lighting. Increase samples to reduce noise or bounces to add indirect light.
 
 ## Procedural fields and reusable assets
 
-`Noise` and `Density` build immutable scalar fields. Composing a field does
-not generate a world or execute a Ebi callback for every cell. Native bulk
-operations evaluate one shared, bounded field program and publish an immutable
-grid. Reusing a subexpression evaluates it once per sample.
+Use `Noise` for terrain or texture variation, and `Instances` to place a reusable asset at several positions.
 
 ```ebi-demo
 let hills = (Noise(seed=42, kind="fbm", scale=24, octaves=4, axes="xz")
@@ -222,7 +202,7 @@ let world = <VoxelBox size={[64,32,64]}>
     {trees}
 </VoxelBox>
 let scene = VoxelScene(layout=world)
-scene.fade_in()
+<Animation>{scene}</Animation>
 wait(2s)
 ```
 
@@ -231,13 +211,7 @@ Noise kinds are `"value"`, `"gradient"`, `"fbm"`, `"ridged"`, and
 the feature size in cells. Defaults are seed 0, fBm, scale 32, four octaves,
 persistence 0.5, and lacunarity 2. Fractal modes support one to eight octaves.
 `axes` accepts `"xy"`, `"xz"`, `"yz"`, or `"xyz"` (the default).
-Planar noise uses a two-dimensional kernel and rotates fractal octaves within
-that plane. Use `axes="xz"` for height maps and climate masks: changing Y
-then cannot change the sampled value. Value, gradient, and cellular modes use
-one base octave; `octaves`, `persistence`, and `lacunarity` control fBm
-and ridged fractals. Seeds are stateless and sample order does not affect them.
-`Distance` returns Euclidean distance from `center` and defaults to all
-three axes; `axes="xz"` creates a horizontal radial mask.
+Use `axes="xz"` for terrain height and climate masks. `Distance(center=..., axes="xz")` gives a radial field in that plane.
 
 `Density(value=...)` creates a constant field. `Density(axis="y")` creates
 a coordinate field, with optional `scale` and `offset`. Fields support
@@ -286,25 +260,7 @@ support surface, so layered flower scatters replace a grass card in the same
 cell instead of stacking plants in the air. Surface painting and point
 selection share this definition of the supporting terrain surface.
 
-`surface_points(step=4, seed=0, jitter=0, density=1, mask=..., max_slope=...)`
-returns cell coordinates immediately above supporting cube columns, ignoring
-cross-card foliage. It scans
-one temporary raster height table and applies all selection natively, rather
-than sampling terrain fields repeatedly in a DSL loop. Density accepts a
-Number or field and is clamped to probability 0..1. A mask must be positive to
-include a point; both fields sample the selected cell center at its top boundary.
-Jitter 0 keeps the tile origin; 1 distributes points throughout each step-sized
-tile, preserving unique, in-bounds columns. Seeds are independent of traversal
-and mask rejection. `max_slope` limits local height rise per horizontal cell,
-using the four adjacent raster columns, so isolated peaks and cliff edges can
-be excluded. The slope test includes the X/Z gradient magnitude. Output is
-bounded to 65,536 candidate points and all field/neighbor work is prepaid.
-`Instances` places one shared asset at each supplied origin
-and returns an absolute layout container. `size` can be inferred from numeric
-positions, but must be explicit for empty or percentage-based positions. Assets
-must fit completely inside it. Rendered instances retain their original asset
-geometry and per-asset material mapping. `place_many` instead explicitly
-composes a grid when a materialized grid is needed.
+Use `surface_points(step=4, seed=0, jitter=0, density=1)` to find positions above the terrain. Set `mask` to restrict placement or `max_slope` to avoid steep spots. Pass the points to `Instances(asset=tree, positions=points, size=world_size)`. Use `place_many` if you need to merge the placements into a single grid.
 
 `Random(seed=...)` is stateless: `rng.number(index, min=0, max=1)`,
 `rng.integer(index, min=..., max=...)`, and
@@ -312,49 +268,14 @@ composes a grid when a materialized grid is needed.
 Ranges include `min` and exclude `max`. Inserting an unrelated random call
 does not move the sequence. Seeds and indices are nonnegative 64-bit integers.
 
-Fields are limited to 128 shared instructions; bulk operations validate work
-budgets before sampling. Hosts and the CLI (`--max-native-work`) bound
-cumulative native preparation work. Surface point lists are limited to 65,536
-entries; an `Instances` group has at most 4,095 children. Use native
-`scatter` for dense ground cover.
+For dense ground cover, use `scatter`.
 
 ## Lighting
 
-The default lighting uses a warm key, a large sun source for soft shadows, and
-a cooler sky fill. Environment illumination is independent of the visible
-background. `--sun-diameter 8deg` controls the angular size;
-`--sun-strength 1.1` and `--environment-strength 1` adjust contrast without
-changing materials. A zero sun diameter produces hard shadows. These are
-artistic studio defaults rather than the physical angular size of Earth's sun.
+Adjust `--sun-strength` or `--environment-strength` to change the lighting, and use `--exposure` to brighten or darken the foreground. Increase `--sun-diameter` for softer shadows.
 
-Shadows and ambient occlusion are independent controls:
-
-* `--shadows auto|off|hard|soft` selects key-light visibility. Automatic mode
-  leaves flat previews unshadowed and enables soft shadows in path tracing.
-  `--shadow-strength` blends visibility and `--shadow-samples` controls its
-  ray count, bounded to eight rays per shading sample.
-* `--ao auto|off|local|ray-traced` selects ambient occlusion. Automatic mode
-  uses inexpensive neighboring-cell AO in flat previews and leaves it off in
-  path tracing, whose indirect light already includes occlusion. Explicit AO
-  can be used for a stylized path-traced image. `--ao-strength`,
-  `--ao-distance` in voxel cells, and `--ao-samples` control it; ray AO is
-  bounded to sixteen rays per primary sample.
-* `--exposure` adjusts foreground brightness in stops, without changing the
-  visible background. Shadow and AO strengths range from zero to one.
-
-AO affects ambient and indirect light, preserving emitted light and direct
-sunlight. Settings validate the combined trace-work budget before rendering.
-The Rust renderer exposes these same settings as typed, grouped structures.
-
-```console
-ebi voxel render base.ebi --time 2s --mode flat --shadows soft --shadow-samples 4 --ao ray-traced --ao-samples 8 --ao-distance 6 --output /tmp/stylized-base.png
-```
-
-The soft-shadow sampler uses one uniformly sampled sun-cone direction per path
-bounce, with the same direction for visibility and surface cosine. Increasing
-the sun diameter does not add shadow rays. See the
-[PBRT cone sampling derivation](https://pbr-book.org/4ed/Sampling_Algorithms/Sampling_Multidimensional_Functions#A.5.4)
-and [Blender's light-size controls](https://docs.blender.org/manual/en/4.4/render/lights/light_object.html).
+- `--shadows off|hard|soft` controls key-light shadows. Flat previews default to no shadows, and path tracing defaults to soft shadows.
+- `--ao off|local|ray-traced` controls ambient occlusion. Use `local` to add contact shading to a flat preview.
 
 ## Physical water, glass, and foliage
 
@@ -372,25 +293,7 @@ let glass = VoxelMaterial(transmission=1, ior=1.5, roughness=0.02)
 let grass = VoxelMaterial(texture=read<Texture>("grass.png"),geometry="cross")
 ```
 
-Water and glass refract the actual scene and apply Fresnel reflection, total
-internal reflection, and Beer absorption through the traveled material depth.
-`attenuation_color` is the transmitted color at `attenuation_distance` cells;
-white causes no absorption. Roughness controls the microfacet distribution.
-Ripples change the coherent surface normal at the sampled timeline time.
-Contiguous cells of one material form a medium rather than separate glass boxes.
-Direct shadow transmission uses a bounded straight-ray approximation; refractive
-caustics are not simulated.
-
-`geometry="cross"` creates two double-sided diagonal cards within each cell.
-Texture holes remain empty for visibility, picking, and shadows. Cards are thin
-cutout surfaces and cannot be combined with volume transmission. Textures require
-opaque or fully transparent pixels; intermediate alpha is rejected with guidance
-to use transmission.
-
-See the physical models in
-[PBRT's dielectric implementation](https://github.com/mmp/pbrt-v4/blob/master/src/pbrt/bxdfs.cpp)
-and the separation of coverage and transmission in
-[KHR_materials_transmission](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_materials_transmission).
+Set `attenuation_color` and `attenuation_distance` to tint light passing through a material. Use `geometry="cross"` for flat foliage cards, and `texture.cutout(threshold=0.5)` to turn filtered alpha into fully opaque or transparent texels.
 
 ## Multiple lights and environment
 
@@ -404,20 +307,7 @@ let sky = Environment(top=Color("#6D9DD8"),horizon=Color("#C5DDE9"),
 let scene = VoxelScene(volume=world,lights=[sun,lamp],environment=sky)
 ```
 
-Up to 32 lights may be supplied. Omitting `lights` preserves the default sun;
-`lights=[]` disables it. Light colors and environment intensities are linear
-radiometric values after color decoding. Point intensity falls with squared
-distance; radius gives a finite emitter and soft shadows. Sun `diameter` is an
-angular diameter. A luminous voxel uses material `emission`; place an explicit
-point light at it to illuminate nearby surfaces efficiently. Give a point inside
-a one-cell bulb a radius of at least 0.9 cells so samples can leave the bulb.
-Opaque emissive geometry still blocks rays normally.
-
-Light constructors and environment fields accept signals. Changing them updates
-small uniforms while retaining terrain and texture allocations. Path tracing
-samples a bounded light distribution per bounce. Flat previews sum every light
-without random light selection; soft visibility samples are evaluated per light,
-so adding a light does not introduce whole-surface brightness speckles.
+Omit `lights` to keep the default sun or pass `lights=[]` to turn it off. Place a point light near an emissive block to light its surroundings. Bind light parameters to signals to animate them.
 
 ## Camera recipes and curves
 
@@ -427,7 +317,7 @@ let targets = Curve(points=[[50%,25%,50%],[45%,30%,50%],[40%,25%,45%]])
 mut progress = 0
 sig shot = Camera(path=route,progress=progress,target=targets.at(progress),fov=50deg)
 let scene = VoxelScene(volume=world,camera=shot)
-scene.fade_in()
+<Animation>{scene}</Animation>
 animate(progress,to=1,duration=6s,ease="smootherstep")
 ```
 
@@ -435,14 +325,12 @@ Coordinates are ordinary fixed-size Lists. Numbers denote cells; percentages
 resolve against each world dimension. `Curve(points=...)` supports 2D and 3D
 Lists, linear or centripetal interpolation, and optional closed paths. Normalized
 `.at(progress)` follows distance along the geometric curve. Open paths hold their
-endpoints; closed paths wrap. The spatial lookup is computed once per world size,
-with two bounded slots for world-space and normalized sampling.
-
+endpoints; closed paths wrap.
 A camera with `path` follows its tangent when no target is supplied; an explicit
 target can be static or driven by its own curve. `look_ahead` chooses a forward
 framing distance. `Camera(position=...,target=...)` defines a direct shot;
 `OrbitCamera(target=...,radius=...,azimuth=...,elevation=...)` defines an orbit.
-Camera recipes are immutable and can be retained as signals.
+Bind the camera to a signal to animate it.
 
 `.pan([right,up])` translates the eye and target in screen space,
 `.offset([x,y,z])` translates in world space, and `.dolly(distance)` moves the eye
@@ -452,16 +340,12 @@ the lens to retain target-plane size. Dolly motion cannot cross the target.
 Camera configuration rejects conflicting legacy fitted-camera arguments such as
 `camera=...` together with `yaw=...`.
 
-Time-based keyframe curves control how animated values change over time; geometric
-curves describe a path through space. This distinction allows independent timing,
-framing, and spatial path edits without rebuilding voxel geometry.
-
 ## Animation and the survival-base example
 
 ```ebi
 mut yaw = 0deg
 let scene = VoxelScene(layout=layout, yaw=yaw)
-scene.fade_in(duration=300ms)
+<Animation>{scene}</Animation>
 animate(yaw, to=180deg, duration=6s, ease="linear")
 ```
 
@@ -479,46 +363,4 @@ output. Mixing it with 2D layers is rejected explicitly.
 
 ## Image reconstruction and sampling
 
-Ray samples are estimates. Low sample counts need image reconstruction to avoid
-visible grain; increasing ray counts alone is expensive. The renderer can filter
-diffuse illumination separately from the original material texture:
-
-```console
-ebi voxel render scene.ebi --mode path-traced --samples 4 --reconstruction spatial --spatial-passes 3 --antialias 4 --output /tmp/scene.png
-ebi voxel video scene.ebi --reconstruction temporal --history-frames 16 --antialias 4 --shadows soft --shadow-samples 1 --output /tmp/scene.mp4
-```
-
-The default is `spatial` with two filter passes and two primary antialiasing
-samples. Deterministic preview lighting skips the filter passes automatically.
-
-`spatial` uses depth, surface normal, and material identity to stop lighting
-filters at geometry boundaries. Textured albedo and final alpha are not blurred.
-Emission, the visible background, and transmission bypass diffuse filtering.
-`off` provides an unfiltered reference; antialiasing can still be requested
-independently. Path tracing uses its existing path samples for primary coverage
-instead of multiplying them by the antialiasing count.
-
-`temporal` additionally reprojects a bounded previous lighting image through
-the previous camera. Surface mismatch, disocclusion, source edits, large lighting
-changes, and timeline seeks reject history. Gradual lighting changes shorten the
-history window, with neighborhood clipping to limit stale illumination. Use
-`spatial` for history-independent frame renders. Integrations can call
-`Renderer::reset_history` explicitly after a discontinuity.
-
-The history length is a sample window, not a collection of retained frames.
-Reconstruction targets are allocated once per image configuration and counted
-in the GPU memory budget before allocation. JSON render statistics expose
-`reconstruction_bytes`, `reconstruction_passes`, `history_frames`,
-`history_reset`, and `history_reactive`.
-
-Texture-array mipmaps are generated once during texture upload. Minification
-uses the primary ray footprint; magnification keeps pixel-art texels sharp.
-Mip colors are averaged in linear light with alpha weighting, preventing dark
-fringes from transparent texels. Visibility tests retain the original cutout
-alpha. Palette-only edits reuse an unchanged texture atlas and its mipmaps.
-
-These techniques use independently implemented GPU passes and standard
-reconstruction principles described in
-[Spatiotemporal Variance-Guided Filtering](https://research.nvidia.com/labs/rtr/publication/schied2017spatiotemporal/).
-Frame reconstruction stays on the GPU, without a GPU-to-CPU-to-GPU round trip.
-Texture mipmaps are prepared once during upload.
+Use `--reconstruction spatial` for individual frames and `temporal` for smoother path-traced playback. Use `off` to see the unfiltered result. Raise `--samples` if the render is noisy.

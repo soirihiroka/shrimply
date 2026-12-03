@@ -1,42 +1,48 @@
-# Text wrapping
+# Text and labels
 
-Text and Label default to HTML's `white-space: normal`. CodeView defaults to `pre`, like `<pre><code>`: source newlines, spaces and tabs are preserved and long lines overflow. Width comes from the element or its parent's content box, after padding and flex sizing. A width signal causes immediate reflow at the sampled width; it does not add a code transition or crossfade.
-
-```ebi-demo
-mut width = 400pt
-mut policy: "normal" | "pre-wrap" | "nowrap" = "normal"
-let text = <Label font_size={18pt}>A paragraph with enough words to wrap.</Label>
-let panel = <Box width={width} white_space={policy}>{text}</Box>
-let code = <CodeView lang="python" w-full whitespace-pre-wrap wrap-anywhere>
-    print("A long string can wrap without changing its source line number")
-</CodeView>
-<Animation>{code}</Animation>
+```ebi-demo-open
+bg(Color("#151922"))
+mut mode: "normal" | "pre-wrap" | "nowrap" | "pre-line" = "normal"
+mut breaking: "normal" | "anywhere" = "normal"
+mut panel_width = 300pt
+let heading = <Label font_size={20pt} fill="blue2" position={[0pt,-90pt]}>{mode} · {breaking}</Label>
+let panel = <Box width={panel_width} height={145pt} p-16 rounded-lg bg-card_bg_dark
+    white_space={mode} overflow_wrap={breaking} overflow-x-hidden
+    x_align={Align.Center} y_align={Align.Center}>
+    <Text font_size={18pt} text={"First   line.\nSecond line with several words.\nAnExtraordinarilyLongWord"} />
+</Box>
+<Animation>{panel}{heading}</Animation>
+animate(panel_width, to=205pt, duration=1s, ease="smootherstep")
+wait(700ms)
+animate(mode, to="pre-wrap", duration=0s)
+wait(1.2s)
+animate(breaking, to="anywhere", duration=0s)
+wait(1.2s)
+animate(mode, to="nowrap", duration=0s)
+wait(1.2s)
+animate(mode, to="pre-line", duration=0s)
+wait(1.2s)
+animate(mode, to="normal", duration=0s)
+animate(breaking, to="normal", duration=0s)
+animate(panel_width, to=300pt, duration=1s, ease="smootherstep")
 ```
 
-`white_space` and `overflow_wrap` are typed string choices, accept signals, and inherit through Box children. Utility attributes lower to those same properties; the language server completes and checks them using the same registry.
+Scrub the preview to compare the same text under different rules. Watch the spaces after *First*, the line break before *Second*, and where the long word breaks. Edit the width or the text to see it reflow.
 
-| Utility | Spaces and tabs | Source newlines | Soft wrapping |
+## Choose a wrapping rule
+
+`Text` and `Label` start with `whitespace-normal`. Apply a utility to the text or its parent `Box`, or bind `white_space={mode}` to change the rule during an animation.
+
+| Utility | Spaces and tabs | Explicit line breaks | Wraps at the box edge |
 | --- | --- | --- | --- |
 | `whitespace-normal` | Collapse | Collapse | Yes |
+| `whitespace-pre-wrap` | Keep | Keep | Yes |
+| `whitespace-pre-line` | Collapse | Keep | Yes |
 | `whitespace-nowrap` | Collapse | Collapse | No |
-| `whitespace-pre` | Preserve | Preserve | No |
-| `whitespace-pre-wrap` | Preserve | Preserve | Yes |
-| `whitespace-pre-line` | Collapse | Preserve | Yes |
+| `whitespace-pre` | Keep | Keep | No |
 
-Collapsible whitespace means ASCII spaces, tabs and segment breaks. Nonbreaking spaces remain nonbreaking. Collapsed leading/trailing spaces are removed; `pre-wrap` retains indentation. Tabs in CodeView use its `tab_size`. `break-spaces` is not supported and produces a diagnostic rather than approximating it.
+Use `wrap-anywhere` or `wrap-break-word` to break a long word that would overflow a fixed width. To clip the overflow, use `overflow-x-hidden`. [CodeView](code-view.md) defaults to `whitespace-pre` and keeps source line numbers when a line wraps.
 
-| Utility | Behavior at a constrained width |
-| --- | --- |
-| `wrap-normal` | Use native Unicode word/line break opportunities; an unbroken word can overflow. |
-| `wrap-break-word` | Also break an otherwise overflowing word at a native grapheme boundary. |
-| `wrap-anywhere` | Permit the same emergency grapheme breaks. |
+## Choose a font
 
-The latter two have the same result at an explicit constrained width. Ebi does not expose CSS `min-content` sizing, where browsers distinguish their intrinsic width contributions. These are wrapping policies, independent of `flex-wrap`, which wraps whole children. `overflow-x-hidden` clips overflow; `overflow-x-auto` can show a scrollbar. Clipping does not enable wrapping.
-
-CodeView keeps its source text and shared syntax tree intact. Soft rows retain original logical line/Unicode-column coordinates; a continuation row does not get an invented line number. With collapsed source newlines, the gutter shows the first source line on that visual row.
-
-See [the width-loop example](https://github.com/soirihiroka/shrimply/blob/main/crates/ebi/examples/text_wrapping.ebi) for narrow/wide cycles under all four wrapping policies:
-
-```console
-$ shrimply ebi video crates/ebi/examples/text_wrapping.ebi --output /tmp/text-wrapping.mp4
-```
+Set `font_size={24pt}` and `font={Font(["Google Sans", "sans-serif"])}` to choose a family with a fallback. Use `Font("assets/typeface.ttf")` to load a font from your project.

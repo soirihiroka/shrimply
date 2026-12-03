@@ -40,7 +40,7 @@ t * 40
 - `sig` creates a live formula in an Ebi scene. When a value it depends on
   changes, the signal uses the new value. Property expressions already run
   at each sample, so use `let` and `mut` in those expressions. See
-  [Bindings and reactivity](../ebi/language.md#bindings-and-reactivity).
+  [Bindings and reactivity](../ebi/signals.md#bindings-and-reactivity).
 
 <div class="code-comparison">
 

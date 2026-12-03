@@ -1,6 +1,8 @@
-# Language Reference
+# Expressions and types
 
 ## Syntax basics
+
+In a signature such as `name?: String`, `?` marks an optional argument.
 
 * Blocks use braces `{ ... }`. Indentation is cosmetic. End a statement
   with a semicolon or a newline where the next token cannot continue it.
@@ -23,52 +25,7 @@
 
 ## Bindings and reactivity
 
-`let` stores an immutable snapshot, `mut` declares a writable cell, and
-`sig` declares a lazily evaluated derived signal:
-
-```ebi
-mut a = 1
-sig b = a * 2
-let saved = b
-a = 2
-assert(b == 4)
-assert(saved == 2)
-```
-
-Element attributes retain expressions that depend on `mut` cells or
-`sig` values, so animating a cell with `animate(cell, to=..., duration=...)`
-updates every dependent property smoothly:
-
-```ebi-demo
-mut phase = 0deg
-sig size = 100pt + sin(phase) * 25pt
-let square = <Box width={size} height={size} radius={size / 6} fill="light1"
-    x_align={Align.Center} y_align={Align.Center}/>
-<Animation>
-    {square}
-    {animate(phase, to=1800deg, duration=10s, ease="linear")}
-    {wait(10s)}
-</Animation>
-```
-
-`Label` and `Text` accept signals for text, font, font size, fill,
-alignment, and transforms (animate `scale` rather than continuously changing
-`font_size` when layout can stay fixed):
-
-```ebi-demo
-mut count = 0
-mut typeface = Font(["sans-serif"])
-let title = <Label font={typeface} font_size={24pt}>Count = {count:.0f}</Label>
-<Animation>
-    {title}
-    {animate(count, to=10, duration=1s, ease="linear")}
-</Animation>
-typeface = Font(["monospace"])
-wait(1s)
-```
-
-Signal expressions must be pure. Dependency cycles and overlapping writers to
-the same cell are errors.
+Use `let` for a snapshot, `mut` for a value you can change, and `sig` for a derived value. See [Signals](signals.md) for an editable example.
 
 ## Strings and formatting
 
@@ -226,5 +183,4 @@ let style = { fill=reflect(Color()), radius=reflect(12pt) }
 * `import "./theme" as theme` imports relative, cycle-checked modules.
   Imported modules never play animations automatically.
 
-See [Functions, Signals, and Lists](functions.md) for function capabilities, anonymous functions, guarded
-clauses, and list methods.
+Continue with [Functions and lists](functions.md).

@@ -7,6 +7,12 @@ mod ffi {
         caret: usize,
     }
 
+    unsafe extern "C++" {
+        include!("code_editor.h");
+        fn write_editor_clipboard(text: &str);
+        fn read_editor_clipboard() -> String;
+    }
+
     extern "Rust" {
         type QtCodeEditor;
         fn new_code_editor() -> Box<QtCodeEditor>;
@@ -14,11 +20,14 @@ mod ffi {
         fn set_names(self: &mut QtCodeEditor, names: &str);
         fn source(self: &QtCodeEditor) -> &str;
         fn selected_text(self: &QtCodeEditor) -> &str;
+        fn copy_to_clipboard(self: &mut QtCodeEditor, cut: bool);
+        fn paste_from_clipboard(self: &mut QtCodeEditor);
         fn selection(self: &QtCodeEditor) -> EditorRange;
         fn focus(self: &mut QtCodeEditor, focused: bool);
         fn changed(self: &mut QtCodeEditor) -> bool;
         fn key(self: &mut QtCodeEditor, key: &str, extend: bool, word: bool) -> bool;
-        fn pointer(self: &mut QtCodeEditor, x: f32, y: f32, extend: bool);
+        fn pointer_press(self: &mut QtCodeEditor, x: f32, y: f32, milliseconds: u64, extend: bool);
+        fn pointer_drag(self: &mut QtCodeEditor, x: f32, y: f32);
         fn scroll(self: &mut QtCodeEditor, delta: f32) -> bool;
         fn type_text(self: &mut QtCodeEditor, value: &str);
         fn insert(self: &mut QtCodeEditor, value: &str, start: i32, length: i32);
@@ -57,6 +66,15 @@ impl QtCodeEditor {
     fn selected_text(&self) -> &str {
         self.0.selected_text()
     }
+    fn copy_to_clipboard(&mut self, cut: bool) {
+        let _ = self.0.write_clipboard(cut, |text| {
+            ffi::write_editor_clipboard(text);
+            Ok::<_, std::convert::Infallible>(())
+        });
+    }
+    fn paste_from_clipboard(&mut self) {
+        self.0.paste_clipboard(&ffi::read_editor_clipboard());
+    }
     fn selection(&self) -> ffi::EditorRange {
         ffi::EditorRange {
             anchor: self.0.anchor_utf16(),
@@ -72,8 +90,12 @@ impl QtCodeEditor {
     fn key(&mut self, key: &str, extend: bool, word: bool) -> bool {
         Command::from_action(key).is_some_and(|command| self.0.command(command, extend, word))
     }
-    fn pointer(&mut self, x: f32, y: f32, extend: bool) {
-        self.0.pointer(x, y, extend);
+    fn pointer_press(&mut self, x: f32, y: f32, milliseconds: u64, extend: bool) {
+        self.0
+            .pointer_press_at(x, y, std::time::Duration::from_millis(milliseconds), extend);
+    }
+    fn pointer_drag(&mut self, x: f32, y: f32) {
+        self.0.pointer_drag_at(x, y);
     }
     fn scroll(&mut self, delta: f32) -> bool {
         self.0.scroll(delta)

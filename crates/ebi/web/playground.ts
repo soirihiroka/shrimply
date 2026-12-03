@@ -16,18 +16,19 @@ type EbiWeb = {
 
 const template = document.createElement("template");
 template.innerHTML = `
+  <canvas data-preview width="640" height="360" role="img" aria-label="Ebi animation preview"></canvas>
+  <input class="ebi-timeline" type="range" min="0" step="any" value="0" aria-label="Animation position" hidden>
   <div class="ebi-controls">
-    <span>Ebi source</span>
+    <span>Source</span>
     <button type="button" data-run disabled>Run</button>
     <button type="button" data-pause disabled>Pause</button>
     <button type="button" data-reset disabled>Reset</button>
   </div>
+  <output role="status">Loading Ebi…</output>
   <div class="ebi-editor">
-    <canvas tabindex="0" role="textbox" aria-label="Ebi source" aria-multiline="true"></canvas>
+    <canvas tabindex="0" role="textbox" aria-label="Source" aria-multiline="true"></canvas>
     <div class="ebi-completions" aria-label="Completions" hidden></div>
   </div>
-  <canvas data-preview width="640" height="360" role="img" aria-label="Ebi animation preview"></canvas>
-  <output role="status">Loading Ebi…</output>
 `;
 
 const modulePath = "main.ebi";
@@ -127,6 +128,7 @@ async function mount({ root, original, draft, signal, save, ready }: {
   const editor = root.querySelector<HTMLCanvasElement>(".ebi-editor canvas")!;
   const menu = root.querySelector<HTMLElement>(".ebi-completions")!;
   const canvas = root.querySelector<HTMLCanvasElement>("[data-preview]")!;
+  const timeline = root.querySelector<HTMLInputElement>(".ebi-timeline")!;
   const status = root.querySelector<HTMLOutputElement>("output")!;
   const run = root.querySelector<HTMLButtonElement>("[data-run]")!;
   const pause = root.querySelector<HTMLButtonElement>("[data-pause]")!;
@@ -147,23 +149,63 @@ async function mount({ root, original, draft, signal, save, ready }: {
   ready?.(editor);
   let player: Preview | undefined;
   let frameRate = defaultFrameRate;
+  let duration = 0;
+  let indefinite = false;
+  let running = false;
+  let startTime: number | undefined;
+  let seekTime: number | undefined;
   let frame = 0;
-  let generation = 0;
   let playing: Promise<void> | undefined;
   let drawing: Promise<void> | undefined;
 
   function stop() {
-    generation++;
+    running = false;
+    seekTime = undefined;
     cancelAnimationFrame(frame);
+    frame = 0;
     pause.disabled = true;
+  }
+
+  function setPosition(time: number) {
+    timeline.valueAsNumber = time / 1000;
+    timeline.style.setProperty("--played", (100 * time / duration) + "%");
+  }
+
+  function schedule() {
+    if (!frame && !drawing && (running || seekTime !== undefined)) {
+      frame = requestAnimationFrame(draw);
+    }
+  }
+
+  async function draw(now: number) {
+    frame = 0;
+    const target = seekTime;
+    seekTime = undefined;
+    if (target !== undefined) startTime = now - target;
+    startTime ??= now;
+    // Sample frame centers to avoid repeating frames near a boundary due to clock jitter.
+    const elapsed = now - startTime + 500 / frameRate;
+    const time = target ?? (indefinite ? elapsed : elapsed % duration);
+    try {
+      drawing = player!.draw_async(time);
+      await drawing;
+      if (seekTime === undefined && !timeline.hidden) setPosition(time);
+    } catch (error) {
+      stop();
+      timeline.hidden = true;
+      status.textContent = describe(error);
+    } finally {
+      drawing = undefined;
+      schedule();
+    }
   }
 
   async function play() {
     stop();
     run.disabled = true;
     reset.disabled = true;
+    timeline.hidden = true;
     status.textContent = "Preparing preview…";
-    const current = generation;
     const input = model.source;
     try {
       if (drawing) await drawing.catch(() => {});
@@ -176,31 +218,19 @@ async function mount({ root, original, draft, signal, save, ready }: {
       const preview = player;
       if (signal.aborted) return;
       preview.set_source(modulePath, encoder.encode(input));
-      const duration = 1000 * await preview.load_with_fonts(modulePath);
-      const indefinite = preview.indefinite;
+      duration = 1000 * await preview.load_with_fonts(modulePath);
+      indefinite = preview.indefinite;
       if (signal.aborted) return;
-      let startTime: number | undefined;
-      // Sample frame centers so repaint timestamp jitter doesn't bounce across frame boundaries.
-      const halfFrame = 500 / frameRate;
-      async function draw(now: number) {
-        startTime ??= now;
-        const elapsed = now - startTime + halfFrame;
-        try {
-          drawing = preview.draw_async(indefinite ? elapsed : duration ? elapsed % duration : 0);
-          await drawing;
-          if (current === generation && (indefinite || duration > 0)) frame = requestAnimationFrame(draw);
-        } catch (error) {
-          if (current === generation) {
-            stop();
-            status.textContent = describe(error);
-          }
-        } finally {
-          drawing = undefined;
-        }
+      running = indefinite || duration > 0;
+      seekTime = 0;
+      if (!indefinite && duration > 0) {
+        timeline.max = String(duration / 1000);
+        setPosition(0);
+        timeline.hidden = false;
       }
       status.textContent = "";
-      pause.disabled = !indefinite && duration === 0;
-      frame = requestAnimationFrame(draw);
+      pause.disabled = !running;
+      schedule();
     } catch (error) {
       if (!signal.aborted) status.textContent = describe(error);
     } finally {
@@ -228,6 +258,11 @@ async function mount({ root, original, draft, signal, save, ready }: {
     return;
   }
   pause.addEventListener("click", stop);
+  timeline.addEventListener("input", () => {
+    seekTime = timeline.valueAsNumber * 1000;
+    setPosition(seekTime);
+    schedule();
+  });
   run.addEventListener("click", () => { playing = play(); });
   playing = play();
 }

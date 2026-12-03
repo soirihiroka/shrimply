@@ -1,15 +1,22 @@
 # Scrolling
 
-Give a `Box` fixed dimensions and `overflow="auto"`. Display it with XML,
-then animate its scroll position:
-
-```ebi-demo
-let viewport = <Box overflow="auto" width={300pt} height={120pt}>
-    <Box width={300pt} height={600pt} fill="light1"/>
+```ebi-demo-open
+bg(Color("#151922"))
+let viewport = <Box w-284 h-154 p-8 gap-8 rounded-lg bg-card_bg_dark
+    overflow="auto" x_align={Align.Center} y_align={Align.Center}>
+    <Box w-252 h-66 rounded-lg bg-blue4 flex items-center justify-center><Label>01 · Start</Label></Box>
+    <Box w-252 h-66 rounded-lg bg-purple4 flex items-center justify-center><Label>02 · Keep going</Label></Box>
+    <Box w-252 h-66 rounded-lg bg-green5 flex items-center justify-center><Label>03 · Almost there</Label></Box>
+    <Box w-252 h-66 rounded-lg bg-orange5 flex items-center justify-center><Label>04 · End</Label></Box>
 </Box>
 <Animation>{viewport}</Animation>
-viewport.scroll_to(y=200pt, duration=1s)
+wait(400ms)
+viewport.scroll_to(y=100%, duration=1.3s, ease="smootherstep")
+wait(400ms)
+viewport.scroll_to(y=0%, duration=1.3s, ease="smootherstep")
 ```
+
+Change the viewport height or scroll to `y=50%`. The percentage is relative to the overflow, so `100%` reaches the end even when you resize the box.
 
 ## Scroll API
 
@@ -23,26 +30,8 @@ view.scroll_to(
 ): Animation
 ```
 
-`?` means optional. Choose one target form: `to`, `x`/`y`, `line`, or
-`range`. Points are content offsets; percentages are a fraction of overflow,
-so `y=100%` reaches the bottom after resizing too. Offsets are clamped.
-`line`/`range` and `align` apply to CodeView; lines start at 1.
-
-Overflow policies: `visible` does not clip; `hidden` clips without a bar;
-`auto` shows a bar when needed; `scroll` always shows it. `overflow_x`
-and `overflow_y` set axes separately. A CodeView with fixed dimensions
-defaults to `auto`.
+Use `to` for both axes, `x` or `y` for a single axis, or `line` or `range` with [CodeView](code-view.md). Line numbers start at 1. Set `overflow="auto"` to show a scrollbar when needed, `"scroll"` to show it always, `"hidden"` to clip without a scrollbar, or `"visible"` to leave content unclipped. Use `overflow_x` and `overflow_y` to control the axes separately.
 
 ## Shared reactive offset
 
-```ebi-demo
-mut offset: List<Length, 2> = [0pt, 0pt]
-let viewport = <Box overflow="auto" width={300pt} height={120pt} scroll={offset}>
-    <Box width={300pt} height={600pt} fill="light1"/>
-</Box>
-<Animation>{viewport}</Animation>
-animate(offset, to=[0pt, 200pt], duration=1s)
-```
-
-A bound `scroll` has one writer: animate its input instead of also calling
-`scroll_to`. See [CodeView](code-view.md) for range selection.
+Set `scroll={offset}` on multiple views to keep them together. Animate `offset` with `animate(...)` to move the group.

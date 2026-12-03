@@ -1,6 +1,7 @@
 use jni::{
     EnvUnowned,
     errors::ThrowRuntimeExAndDefault,
+    jni_sig, jni_str,
     objects::{JByteBuffer, JObject, JString},
     sys::{jboolean, jfloat, jint, jlong},
 };
@@ -45,6 +46,40 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_close(
     EDITORS.with_borrow_mut(|(_, editors)| {
         editors.remove(&id);
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_copyToClipboard<'a>(
+    mut raw: EnvUnowned<'a>,
+    _: JObject<'a>,
+    id: jlong,
+    clipboard: JObject<'a>,
+    cut: jboolean,
+) {
+    raw.with_env(|env| -> jni::errors::Result<()> {
+        EDITORS.with_borrow_mut(|(_, editors)| {
+            if let Some(editor) = editors.get_mut(&id) {
+                editor.write_clipboard(cut, |text| -> jni::errors::Result<()> {
+                    let label = env.new_string("Source")?;
+                    let text = env.new_string(text)?;
+                    let clip = env.call_static_method(
+                        jni_str!("android/content/ClipData"),
+                        jni_str!("newPlainText"),
+                        jni_sig!("(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;"),
+                        &[(&label).into(), (&text).into()],
+                    )?.l()?;
+                    env.call_method(
+                        &clipboard,
+                        jni_str!("setPrimaryClip"),
+                        jni_sig!("(Landroid/content/ClipData;)V"),
+                        &[(&clip).into()],
+                    )?;
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })
+    }).resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[unsafe(no_mangle)]
@@ -94,6 +129,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
     second: jint,
     flags: jint,
     text: JString<'a>,
+    time: jlong,
 ) -> JString<'a> {
     raw.with_env(|env| {
         let event = event.try_to_string(env)?;
@@ -110,6 +146,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
                 "focus" => editor.focus(first != 0),
                 "type" => editor.type_text(&text),
                 "insert" => editor.insert(&text),
+                "paste" => editor.paste_clipboard(&text),
                 "replace" => editor.replace_utf16(Some(range()), &text),
                 "commit" | "compose" => {
                     let start = editor
@@ -137,13 +174,16 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
                 "compose_region" => editor.begin_composition(range()),
                 "finish_compose" => editor.commit_composition(),
                 "selection" => editor.select_utf16(range().start, range().end),
-                "pointer" => editor.pointer(
+                "press" => editor.pointer_press_at(
                     f32::from_bits(first as u32),
                     f32::from_bits(second as u32),
+                    std::time::Duration::from_millis(time.max(0) as u64),
                     flags != 0,
                 ),
-                "word" => editor
-                    .select_word_at(f32::from_bits(first as u32), f32::from_bits(second as u32)),
+                "drag" => editor
+                    .pointer_drag_at(f32::from_bits(first as u32), f32::from_bits(second as u32)),
+                "hold" => editor
+                    .pointer_hold_at(f32::from_bits(first as u32), f32::from_bits(second as u32)),
                 "scroll" => handled = editor.scroll(f32::from_bits(first as u32)),
                 "query" => {}
                 key => {

@@ -1,5 +1,21 @@
 # Curves
 
+```ebi-demo-open
+bg(Color("#151922"))
+let route = Curve(keys=[
+    Keyframe(time=0s, value=-138pt, interpolation="linear"),
+    Keyframe(time=1s, value=0pt),
+    Keyframe(time=2s, value=138pt),
+    Keyframe(time=3s, value=-138pt)
+])
+mut position_x = -138pt
+let track = <Box w-300 h-4 rounded-full bg-dark3 x_align={Align.Center} y_align={Align.Center}/>
+let marker = <Box w-34 h-34 rounded-full fill="green3" position={[position_x,0pt]} x_align={Align.Center} y_align={Align.Center}/>
+<Animation>{track}{marker}{animate(position_x, curve=route)}</Animation>
+```
+
+Change the first key's interpolation to `"hold"`. The dot stays at its first position until the next key. `"linear"` moves at a steady rate, while `"bezier"` eases through the keys.
+
 ## Keyframed values
 
 A `Curve<T>` maps time to a numeric scalar or fixed-size numeric List.
@@ -12,18 +28,6 @@ curve.duration(): Duration
 
 `sample` uses an exact timestamp; `at` uses normalized progress 0..1.
 Values outside the key interval hold the nearest endpoint. Negative times fail.
-
-```ebi-demo
-let movement = Curve(keys=[
-    Keyframe(time=0s, value=0pt),
-    Keyframe(time=1s, value=120pt)
-])
-mut distance = 0pt
-<Animation>
-    {Box(width=40pt, height=40pt, fill=Color("blue3"), radius="full", position=[distance, 0pt])}
-    {animate(distance, curve=movement)}
-</Animation>
-```
 
 `animate` takes either `to=` with a duration or `curve=`. With a curve,
 duration defaults to its last timestamp; an explicit duration retimes it.

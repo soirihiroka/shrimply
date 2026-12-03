@@ -1,32 +1,20 @@
 # Quickstart
 
-Save as `hello.ebi`:
-
-```ebi-demo
-let title = <Label font_size={48pt}>Hello, Ebi</Label>
-title.fade_in()
-wait(1s)
-title.fade_out()
+```ebi-demo-open
+bg(Color("#151922"))
+let title = <Label font_size={42pt} fill="blue2">Hello, Ebi</Label>
+<Animation>{title}</Animation>
+title.scale_to(1.2, duration=900ms, ease="smootherstep")
+title.scale_to(1, duration=900ms, ease="smootherstep")
 ```
 
-Unassigned top-level animations run in order. Drag the file onto a Shrimply
-video track; saving changes updates the preview.
-
-To render from the terminal:
+Change the text or the scale and select **Run**. Save the source as `hello.ebi` and drag it onto a Shrimply video track, or render it from the terminal.
 
 ```console
 $ shrimply ebi check hello.ebi
 $ shrimply ebi video hello.ebi --output hello.mp4
 ```
 
-Output defaults to 1920×1080, 30 FPS and 96 DPI. See [Ebi Command-Line Tools](cli.md) for preview,
-watch and export options.
+To set the title from Shrimply's inspector, put `reflect("Hello, Ebi", label="Title")` in braces inside the `Label`.
 
-To edit the text in Shrimply's inspector, replace the first line with:
-
-```ebi
-let title = <Label>{reflect("Hello, Ebi", label="Title")}</Label>
-```
-
-Next: [Layout and animation](layout-and-animation.md) for composition; [Language Reference](language.md) for values,
-signals and types.
+Next, learn [expressions and types](language.md) or browse the [components](components.md).

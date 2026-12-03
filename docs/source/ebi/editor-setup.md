@@ -1,11 +1,6 @@
 # Editor Setup (LSP, VS Code, Zed)
 
-Ebi includes a built-in Language Server Protocol (LSP) server via
-`shrimply ebi lsp` (with a standalone `ebi-lsp` fallback). It provides
-diagnostics, lint warnings, completion (including XML tags and utility
-attributes), typed hover, signature help, document symbols, inferred type and
-timeline duration inlay hints, semantic tokens, jump to definition (including
-generated read-only standard library declarations), and document formatting.
+Use the Ebi language server for completion, signature help, diagnostics, formatting, and jump to definition in your editor.
 
 ## Prerequisites
 
@@ -21,8 +16,7 @@ When using `shrimply ebi lsp`, hovering a `reflect(...)` input in a saved
 `.ebi` file shows the resolved value for each matching clip in active
 Shrimply project sessions. Projects in ancestor directories are discovered
 automatically, or pass `--project /path/to/project.shrimp` explicitly.
-Unsaved buffers keep static features while withholding runtime values. The
-server never launches a GUI or headless project owner.
+Save the buffer to see live values.
 
 ## VS Code
 
@@ -78,5 +72,4 @@ $ make -C crates/ebi/editors/zed install
 ## Other LSP editors
 
 Any editor with a standard stdio LSP client can run `shrimply ebi lsp` (or
-a standalone `ebi-lsp` built with `make -C crates/ebi lsp-build`). Standard
-output carries only `Content-Length` framed JSON-RPC messages.
+a standalone `ebi-lsp` built with `make -C crates/ebi lsp-build`).

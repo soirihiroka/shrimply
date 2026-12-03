@@ -2,7 +2,7 @@ import { cp, rm } from "node:fs/promises";
 import { basename, posix, resolve, sep } from "node:path";
 import { highlightSource, playground } from "./ebi-web";
 import { highlightSignature } from "./highlight";
-import { children, sections } from "./navigation";
+import { pageTree, sections } from "./navigation";
 import { renderPage, type Heading } from "./page";
 
 const source = import.meta.dir + "/source";
@@ -15,7 +15,8 @@ const adwaita = resolve(import.meta.dir, "../external/adwaita-icon-theme/Adwaita
 const iconRoots = [resolve(import.meta.dir, "../assets/icons") + sep, adwaita + sep];
 const icons = new Map<string, string>();
 const errors: string[] = [];
-const highlighted = new Set(["ebi", "ebi-demo", "ebi-signature", "javascript", "json", "python"]);
+const demos = new Set(["ebi-demo", "ebi-demo-open"]);
+const highlighted = new Set(["ebi", ...demos, "ebi-signature", "javascript", "json", "python"]);
 const codeSelector = [...highlighted].map((language) => "pre > code.language-" + language).join(", ");
 
 const pages = new Map(await Promise.all(
@@ -52,16 +53,14 @@ const pages = new Map(await Promise.all(
     const links: URL[] = [];
     const base = new URL(file, site);
     let codeIndex = 0;
-    let openFirstDemo = id === "ebi/quickstart";
     const html = new HTMLRewriter()
       .on(codeSelector, {
         element(element) {
           const block = codeBlocks[codeIndex++];
           if (!block) throw new Error(file + " contains code outside a Markdown fence");
-          const demo = block.language === "ebi-demo";
+          const demo = demos.has(block.language);
           if (demo) {
-            element.setAttribute("data-ebi-demo", openFirstDemo ? "open" : "");
-            openFirstDemo = false;
+            element.setAttribute("data-ebi-demo", block.language === "ebi-demo-open" ? "open" : "");
           }
           const html = block.language === "ebi-signature" ? highlightSignature(block.code) : highlightSource(block.code, demo ? "ebi" : block.language).map(([kind, text]) => {
             const safe = Bun.escapeHTML(text);
@@ -119,8 +118,13 @@ const pages = new Map(await Promise.all(
 
     const rendered = await html.text();
     if (codeIndex !== codeBlocks.length) throw new Error(file + " contains an unprocessed code fence");
-    const demos = codeBlocks.some(({ language }) => language === "ebi-demo");
-    return [id, { id, title: title.title, headings, searchText, ids, links, html: rendered, demos }] as const;
+    if (codeBlocks.filter(({ language }) => language === "ebi-demo-open").length > 1) {
+      errors.push(file + " opens more than one demo");
+    }
+    return [id, {
+      id, title: title.title, headings, searchText, ids, links, html: rendered,
+      demos: codeBlocks.some(({ language }) => demos.has(language)),
+    }] as const;
   }),
 ));
 
@@ -139,9 +143,7 @@ for (const page of pages.values()) {
   }
 }
 
-const order = ["index", ...sections.flatMap((section) =>
-  section.pages.flatMap((id) => [id, ...(children[id] ?? [])]),
-)];
+const order = ["index", ...sections.flatMap(({ pages }) => pages.flatMap(pageTree))];
 const ordered = new Set(order);
 if (ordered.size !== order.length) errors.push("Navigation lists a page more than once");
 for (const id of order) {

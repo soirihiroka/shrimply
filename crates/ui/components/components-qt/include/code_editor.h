@@ -4,10 +4,13 @@
 #include <QQuickPaintedItem>
 #include <QStringList>
 #include <memory>
+#include "rust/cxx.h"
 
 namespace shrimply {
 
 struct CodeEditorState;
+void write_editor_clipboard(rust::Str text);
+rust::String read_editor_clipboard();
 
 class CodeEditorItem : public QQuickPaintedItem {
     Q_OBJECT
@@ -42,6 +45,7 @@ protected:
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
 

@@ -1,6 +1,6 @@
 import { createComponent, escape, renderToString, ssr } from "@solidjs/web";
 import { posix } from "node:path";
-import { children, sections } from "./navigation";
+import { children, pageTree, sections } from "./navigation";
 
 export type Heading = { id: string; title: string; level: number };
 
@@ -46,18 +46,20 @@ function Layout({ id, title, html, demos, headings, pages, searchIndex, previous
       ${chevron}<span><small>${label}</small>${pageTitle(page)}</span>
     </a>`;
 
+  function navItem(page: string): ReturnType<typeof template> {
+    const subpages = children[page];
+    return subpages ? template`<li class="branch">
+      ${link(page)}
+      <details${pageTree(page).includes(id) ? " open" : ""}>
+        <summary aria-label="Subpages of ${attr(pages.get(page)!.title)}">${chevron}</summary>
+        <ul>${subpages.map(navItem)}</ul>
+      </details>
+    </li>` : template`<li>${link(page)}</li>`;
+  }
+
   const navigation = sections.map((section) => template`
     <p class="nav-caption">${escape(section.title)}</p>
-    <ul>${section.pages.map((page) => {
-      const subpages = children[page];
-      return subpages ? template`<li class="branch">
-        ${link(page)}
-        <details${id === page || subpages.includes(id) ? " open" : ""}>
-          <summary aria-label="Subpages of ${attr(pages.get(page)!.title)}">${chevron}</summary>
-          <ul>${subpages.map((subpage) => template`<li>${link(subpage)}</li>`)}</ul>
-        </details>
-      </li>` : template`<li>${link(page)}</li>`;
-    })}</ul>`);
+    <ul>${section.pages.map(navItem)}</ul>`);
 
   return template`<html lang="en">
 <head>

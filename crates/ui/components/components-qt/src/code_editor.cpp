@@ -6,7 +6,6 @@
 #include <QGuiApplication>
 #include <QInputMethod>
 #include <QInputMethodEvent>
-#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QQuickWindow>
@@ -25,6 +24,15 @@ static rust::Str utf8(const QByteArray &text) {
 
 static QString qstring(rust::Str text) {
     return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
+}
+
+void write_editor_clipboard(rust::Str text) {
+    QGuiApplication::clipboard()->setText(qstring(text));
+}
+
+rust::String read_editor_clipboard() {
+    const auto bytes = QGuiApplication::clipboard()->text().toUtf8();
+    return rust::String(bytes.constData(), bytes.size());
 }
 
 CodeEditorItem::CodeEditorItem(QQuickItem *parent)
@@ -119,16 +127,9 @@ void CodeEditorItem::keyPressEvent(QKeyEvent *event) {
     const auto control = event->modifiers().testFlag(Qt::ControlModifier);
     bool handled = true;
     if (event->matches(QKeySequence::Copy) || event->matches(QKeySequence::Cut)) {
-        const auto selected = qstring(editor.selected_text());
-        if (!selected.isEmpty()) {
-            QGuiApplication::clipboard()->setText(selected);
-            if (event->matches(QKeySequence::Cut)) editor.insert("", 0, 0);
-        }
+        editor.copy_to_clipboard(event->matches(QKeySequence::Cut));
     } else if (event->matches(QKeySequence::Paste)) {
-        const auto *mime = QGuiApplication::clipboard()->mimeData();
-        if (mime && mime->hasText() && !mime->text().isEmpty()) {
-            editor.insert(utf8(mime->text().toUtf8()), 0, 0);
-        }
+        editor.paste_from_clipboard();
     } else if (event->matches(QKeySequence::SelectAll)) {
         editor.key("all", false, false);
     } else if (event->matches(QKeySequence::Undo)) {
@@ -205,14 +206,18 @@ QVariant CodeEditorItem::inputMethodQuery(Qt::InputMethodQuery query) const {
 void CodeEditorItem::mousePressEvent(QMouseEvent *event) {
     forceActiveFocus(Qt::MouseFocusReason);
     auto point = event->position();
-    state_->editor->pointer(point.x(), point.y(), event->modifiers().testFlag(Qt::ShiftModifier));
+    state_->editor->pointer_press(point.x(), point.y(), event->timestamp(), event->modifiers().testFlag(Qt::ShiftModifier));
     refresh();
     event->accept();
 }
 
+void CodeEditorItem::mouseDoubleClickEvent(QMouseEvent *event) {
+    mousePressEvent(event);
+}
+
 void CodeEditorItem::mouseMoveEvent(QMouseEvent *event) {
     auto point = event->position();
-    state_->editor->pointer(point.x(), point.y(), true);
+    state_->editor->pointer_drag(point.x(), point.y());
     refresh();
     event->accept();
 }
