@@ -1,7 +1,6 @@
 # Charts
 
 ```ebi-demo-open
-bg(Color("#151922"))
 let xs = LinearScale(domain=[0, 4], range=[-163pt, 163pt])
 let ys = LinearScale(domain=[0, 8], range=[76pt, -76pt])
 let ticks = [0, 1, 2, 3, 4]
@@ -23,7 +22,6 @@ Change a point's `y` value. The scatter plot and line use the same scales, so th
 ## Show a distribution
 
 ```ebi-demo
-bg(Color("#151922"))
 let xs = LinearScale(domain=[-4, 4], range=[-180pt, 180pt])
 let ys = LinearScale(domain=[0, 0.7], range=[92pt, -92pt])
 let measured = [-2, -1.5, -1, -0.4, 0, 0.2, 0.7, 1, 1.7, 2]

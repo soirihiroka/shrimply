@@ -1,7 +1,6 @@
 # Animation
 
 ```ebi-demo-open
-bg(Color("#151922"))
 let marker = <Box w-58 h-58 rounded-full bg-blue3 position={[-95pt,0pt]} x_align={Align.Center} y_align={Align.Center}/>
 let tile = <Box w-58 h-58 rounded-lg bg-purple3 position={[95pt,0pt]} x_align={Align.Center} y_align={Align.Center}/>
 marker

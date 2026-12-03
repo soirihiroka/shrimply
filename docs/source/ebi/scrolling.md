@@ -1,7 +1,6 @@
 # Scrolling
 
 ```ebi-demo-open
-bg(Color("#151922"))
 let viewport = <Box w-284 h-154 p-8 gap-8 rounded-lg bg-card_bg_dark
     overflow="auto" x_align={Align.Center} y_align={Align.Center}>
     <Box w-252 h-66 rounded-lg bg-blue4 flex items-center justify-center><Text>01 · Start</Text></Box>

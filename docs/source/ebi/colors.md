@@ -1,7 +1,6 @@
 # Colors
 
 ```ebi-demo-open
-bg(Color("window_bg_dark"))
 mut amount = 0
 let warm = Color("orange3")
 let cool = Color("blue3")

@@ -1,7 +1,6 @@
 # Text wrapping
 
 ```ebi-demo-open
-bg(Color("window_bg_dark"))
 let sample = """
 First   line.
 Second line with several words.
@@ -25,7 +24,7 @@ let resize = <Animation flow="sequence">
     {animate(panel_width, to=300pt, duration=1.4s, ease="smootherstep")}
 </Animation>
 
-return <Animation>
+<Animation>
     {resize.repeat(3)}
     <Animation flow="sequence">
         {wait(800ms)}

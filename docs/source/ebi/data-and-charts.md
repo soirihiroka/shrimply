@@ -30,7 +30,6 @@ Use `get` for keys that may be missing and `decode<T>` to convert a value to its
 ## SQL queries
 
 ```ebi-demo-open
-bg(Color("#151922"))
 type Reading = { label: String, amount: Number }
 let rows: List<Reading> = [
     {label="A", amount=8}, {label="B", amount=15}, {label="C", amount=23}

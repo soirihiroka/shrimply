@@ -42,7 +42,6 @@ pause. Ordinary Ebi rendering treats `page()` as zero duration; use
 animate out earlier elements when advancing:
 
 ```ebi
-bg(Color("#121826"))
 let first = <Text font_size={64pt}>First page</Text>
 first
 page()

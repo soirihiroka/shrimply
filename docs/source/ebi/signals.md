@@ -1,7 +1,6 @@
 # Signals
 
 ```ebi-demo-open
-bg(Color("#151922"))
 mut level = 0.25
 sig bar_width = 252pt * level
 let track = <Box w-252 h-10 rounded-full bg-dark3 x_align={Align.Center} position={[0pt, 22pt]}>

@@ -1,7 +1,6 @@
 # DataFrames
 
 ```ebi-demo-open
-bg(Color("#151922"))
 type Reading = { label: String, value: Number }
 let readings: List<Reading> = [
     {label="A", value=3}, {label="B", value=8}, {label="C", value=13}, {label="D", value=21}

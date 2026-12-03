@@ -1,7 +1,6 @@
 # Curves
 
 ```ebi-demo-open
-bg(Color("#151922"))
 let route = Curve(keys=[
     Keyframe(time=0s, value=-138pt, interpolation="linear"),
     Keyframe(time=1s, value=0pt),

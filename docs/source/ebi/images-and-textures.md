@@ -1,7 +1,6 @@
 # Images and textures
 
 ```ebi-demo-open
-bg(Color("#151922"))
 let noise = Noise(seed=42, axes="xy", scale=4, octaves=3).remap(-1, 1, 0, 1)
 let texture = Texture(size=[72,72], field=noise, colors=[Color("blue5"), Color("orange3")])
 let original = <Image src={texture} width={124pt} position={[-90pt,0pt]}/>

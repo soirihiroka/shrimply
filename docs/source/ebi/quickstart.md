@@ -1,7 +1,6 @@
 # Quickstart
 
 ```ebi-demo-open
-bg(Color("#151922"))
 let title = <Text font_size={42pt} fill="blue2">Hello, Ebi</Text>
 title
 title.scale_to(1.2, duration=900ms, ease="smootherstep")

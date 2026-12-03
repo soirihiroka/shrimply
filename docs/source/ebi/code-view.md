@@ -1,7 +1,6 @@
 # CodeView
 
 ```ebi-demo-open
-bg(Color("#151922"))
 let before = r"def label(count):\n    return f'Items: {count}'"
 let after = r"def label(count):\n    return f'{count:02} items'"
 let view = <CodeView code={before} lang="python" w-340 h-144 font_size={16pt}

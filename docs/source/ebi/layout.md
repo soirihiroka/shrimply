@@ -1,7 +1,6 @@
 # Layout
 
 ```ebi-demo-open
-bg(Color("#151922"))
 mut panel_width = 330pt
 let panel = <Box width={panel_width} p-16 gap-8 rounded-xl bg-card_bg_dark
     flex flex-row flex-wrap justify-center items-center x_align={Align.Center} y_align={Align.Center}>
