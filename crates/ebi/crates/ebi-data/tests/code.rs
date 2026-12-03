@@ -140,14 +140,14 @@ fn code_view_benchmark() {
         black_box(cached);
     }
     eprintln!(
-        "CodeView same completed syntax reused across 300 paths: {:?} total, {:?} per view",
+        "Code same completed syntax reused across 300 paths: {:?} total, {:?} per view",
         start.elapsed(),
         start.elapsed() / 300
     );
     cold.sort();
     hot.sort();
     eprintln!(
-        "CodeView Python {} bytes / 300 functions, full parse+highlight+scope median {:?}, incremental median {:?}, ratio {:.3}x",
+        "Code Python {} bytes / 300 functions, full parse+highlight+scope median {:?}, incremental median {:?}, ratio {:.3}x",
         source.len(),
         cold[4],
         hot[4],

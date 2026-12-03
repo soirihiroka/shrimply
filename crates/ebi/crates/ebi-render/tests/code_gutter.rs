@@ -22,7 +22,7 @@ fn scene(source: &str) -> (Renderer, Scene, Options) {
 }
 fn children(state: &ebi_render::FrameState) -> impl Iterator<Item = &Element> {
     let Geometry::Code { children, .. } = state.elements()[0].geometry.as_ref() else {
-        panic!("CodeView")
+        panic!("Code")
     };
     children.iter()
 }
@@ -34,11 +34,11 @@ fn controls(state: &ebi_render::FrameState) -> Vec<&Element> {
 fn source_x(state: &ebi_render::FrameState) -> f64 {
     children(state).find(|element| matches!(element.geometry.as_ref(), Geometry::Text {text,..} if text.as_ref()=="class")).unwrap().position.values[0]
 }
-const SCRIPT: &str = r#"let code=<CodeView lang="python" width={300pt} font_size={12pt}>
+const SCRIPT: &str = r#"let code=<Code lang="python" width={300pt} font_size={12pt}>
 class Queue:
     def push(self, item):
         self.items.append(item)
-</CodeView>
+</Code>
 Animation(children=[code])
 wait(1s)
 code.style(line_numbers=true,scope_indicators=true,duration=1s,ease="linear")
@@ -56,9 +56,9 @@ wait(1s)
 #[test]
 fn gutter_reflow_keeps_unchanged_source_opaque_while_wrap_boundaries_change() {
     let (mut renderer, scene, options) = scene(
-        r#"let code=<CodeView lang="plain" width={110pt} font_size={12pt} whitespace-pre-wrap wrap-anywhere>
+        r#"let code=<Code lang="plain" width={110pt} font_size={12pt} whitespace-pre-wrap wrap-anywhere>
 abcdefghijklmno abcdefghijklmno
-</CodeView>
+</Code>
 Animation(children=[code])
 wait(1s)
 code.style(line_numbers=true,duration=1s,ease="linear")
@@ -197,13 +197,13 @@ fn gutter_visibility_and_scope_rotation_are_timed_and_cached() {
 
 #[test]
 fn wrapped_scope_controls_only_mark_foldable_original_header_lines() {
-    let source = r#"let code=<CodeView lang="python" width={90pt} font_size={12pt} scope_indicators={true} whitespace-pre-wrap wrap-anywhere>
+    let source = r#"let code=<Code lang="python" width={90pt} font_size={12pt} scope_indicators={true} whitespace-pre-wrap wrap-anywhere>
 def long_function_name(argument):
     return "this long string wraps over several visual rows"
 
 def other():
     return 2
-</CodeView>
+</Code>
 Animation(children=[code])
 wait(1s)"#;
     let (mut renderer, scene, options) = scene(source);
@@ -215,12 +215,12 @@ wait(1s)"#;
     );
     assert!(!children(&state).any(|element| element.id.contains("line-number:")));
 
-    let source = r#"let code=<CodeView lang="javascript" scope_indicators={true}>
+    let source = r#"let code=<Code lang="javascript" scope_indicators={true}>
 function one() {
     return 1; } function two() {
     return 2;
 }
-</CodeView>
+</Code>
 Animation(children=[code])
 wait(1s)"#;
     let (mut renderer, scene, options) = self::scene(source);
@@ -243,7 +243,7 @@ fn gutter_benchmark() {
         .collect::<String>();
     for enabled in [false, true] {
         let script = format!(
-            "let code=CodeView(code=r\"\"\"{code}\"\"\",lang=\"python\",width=300pt,font_size=12pt,line_numbers={enabled},scope_indicators={enabled})\nAnimation(children=[code])\ncode.range(name=\"task_0\").fold(duration=1s,ease=\"linear\")\nwait(1s)"
+            "let code=Code(code=r\"\"\"{code}\"\"\",lang=\"python\",width=300pt,font_size=12pt,line_numbers={enabled},scope_indicators={enabled})\nAnimation(children=[code])\ncode.range(name=\"task_0\").fold(duration=1s,ease=\"linear\")\nwait(1s)"
         );
         let (mut renderer, scene, options) = scene(&script);
         let started = Instant::now();
@@ -278,13 +278,13 @@ fn gutter_benchmark() {
 
 #[test]
 fn sibling_folds_are_independent_and_survive_a_parent_fold() {
-    let source = r#"let code=<CodeView lang="python" width={300pt} scope_indicators={true}>
+    let source = r#"let code=<Code lang="python" width={300pt} scope_indicators={true}>
 class Worker:
     def push(self):
         return one_unique
     def pop(self):
         return two_unique
-</CodeView>
+</Code>
 Animation(children=[code])
 let push=code.range(name="Worker.push")
 let pop_range=code.range(name="Worker.pop")
@@ -319,13 +319,13 @@ wait(1s)"#;
 fn folding_keeps_a_shared_boundary_sibling_visible_and_scrolls_to_its_own_header() {
     for wrap in ["", "whitespace-pre-wrap wrap-anywhere"] {
         let source = format!(
-            r#"let code=<CodeView lang="javascript" width={{300pt}} height={{40pt}} font_size={{12pt}} line_height={{18pt}} {wrap}>
+            r#"let code=<Code lang="javascript" width={{300pt}} height={{40pt}} font_size={{12pt}} line_height={{18pt}} {wrap}>
 function one() {{
     return first_unique;
 }} function two() {{
     return second_unique;
 }}
-</CodeView>
+</Code>
 Animation(children=[code])
 let first=code.range(name="one")
 let second=code.range(name="two")

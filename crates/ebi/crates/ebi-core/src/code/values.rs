@@ -444,7 +444,7 @@ pub fn document(value: &Value) -> Result<Arc<Document>, String> {
         Ok(document.clone())
     } else {
         Err(format!(
-            "CodeView source could not be resolved (found {}); use CodeView(src=\"file.py\")",
+            "Code source could not be resolved (found {}); use Code(src=\"file.py\")",
             value.ty()
         ))
     }

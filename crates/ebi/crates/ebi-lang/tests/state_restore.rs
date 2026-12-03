@@ -181,7 +181,7 @@ fn a_short_circuited_helper_lowered_for_later_playback_invalidates_its_checkpoin
     ] {
         let program = |helper| {
             format!(
-                "wait(1s)\n{helper}\nmut active=false\nmut input=3\nsig flag=active and gate(input)\nlet view=CodeView(code=r\"x=1\",lang=\"python\",line_numbers=flag)\nAnimation(children=[view])\nwait(1s)\nactive=true\nwait(1s)\n"
+                "wait(1s)\n{helper}\nmut active=false\nmut input=3\nsig flag=active and gate(input)\nlet view=Code(code=r\"x=1\",lang=\"python\",line_numbers=flag)\nAnimation(children=[view])\nwait(1s)\nactive=true\nwait(1s)\n"
             )
         };
         let mut files = MemorySources::default();

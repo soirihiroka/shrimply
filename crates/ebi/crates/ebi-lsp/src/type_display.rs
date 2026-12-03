@@ -1,7 +1,7 @@
 //! Compact labels and complete hover types share the compiler's structural types.
 use ebi_lang::{AnalyzedModule, core::Type, prelude};
 
-use ebi_lang::editing::type_display::{compact, native_name};
+use ebi_lang::editing::type_display::{compact, expanded, native_name};
 
 /// Source annotations have stricter syntax than display labels (no ellipses or unit hints).
 /// Offer annotations only when the surface grammar can preserve their static capabilities.
@@ -94,58 +94,9 @@ pub(crate) fn annotation(module: &AnalyzedModule, ty: &Type) -> Option<String> {
     }
 }
 
-fn expanded(module: &AnalyzedModule, ty: &Type, depth: usize) -> String {
-    match ty {
-        Type::StringLiteral(_) => ty.to_string(),
-        Type::Overloaded(signatures) => signatures
-            .iter()
-            .map(|signature| Type::Function(signature.clone()).to_string())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Type::Record(fields) => {
-            let indent = "    ".repeat(depth);
-            let child_indent = "    ".repeat(depth + 1);
-            let fields = fields
-                .iter()
-                .map(|(name, ty)| {
-                    format!("{child_indent}{name}: {},", expanded(module, ty, depth + 1))
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            format!("{{\n{fields}\n{indent}}}")
-        }
-        Type::List(inner, length) => match length {
-            ebi_lang::core::ListLength::Unknown => {
-                format!("List<{}>", expanded(module, inner, depth))
-            }
-            ebi_lang::core::ListLength::Exact(length) => {
-                format!("List<{},{}>", expanded(module, inner, depth), length)
-            }
-        },
-        Type::Option(inner) => format!("Option<{}>", expanded(module, inner, depth)),
-        Type::Array(inner) => format!("Array<{}>", expanded(module, inner, depth)),
-        Type::Series(inner) => format!("Series<{}>", expanded(module, inner, depth)),
-        Type::Signal(inner) => format!("sig {}", expanded(module, inner, depth)),
-        Type::DataFrame { row, groups } => {
-            let grouped = if groups.is_empty() {
-                String::new()
-            } else {
-                format!(" grouped by {}", groups.join(", "))
-            };
-            format!("DataFrame<{}>{grouped}", expanded(module, row, depth))
-        }
-        Type::Union(types) => types
-            .iter()
-            .map(|ty| expanded(module, ty, depth))
-            .collect::<Vec<_>>()
-            .join(" | "),
-        _ => compact(&module.checked, ty),
-    }
-}
-
 pub(crate) fn tooltip(module: &AnalyzedModule, ty: &Type) -> String {
     let label = compact(&module.checked, ty);
-    let full = expanded(module, ty, 0);
+    let full = expanded(ty);
     if label == full {
         format!("```ebi\n{full}\n```")
     } else {
@@ -165,12 +116,15 @@ mod tests {
             }),
             checked: Default::default(),
         };
-        let value = "SELECT name FROM users WHERE active = true; ".repeat(20);
-        let ty = Type::StringLiteral(value.clone().into());
-        let label = compact(&module.checked, &ty);
-        assert!(label.chars().count() <= 80);
-        assert!(label.ends_with("…\""));
-        assert!(tooltip(&module, &ty).contains(&value));
+        let literal = r"def label(count):\n    return count";
+        let ty = Type::StringLiteral(literal.into());
+        assert_eq!(compact(&module.checked, &ty), "\"def label(count):…\"");
+        let nested = Type::List(
+            Box::new(Type::Option(Box::new(Type::Series(Box::new(ty))))),
+            ebi_lang::core::ListLength::Exact(1),
+        );
+        assert_eq!(compact(&module.checked, &nested), "List<…,1>");
+        assert!(tooltip(&module, &nested).contains(&nested.to_string()));
         assert_eq!(
             compact(&module.checked, &Type::StringLiteral("left".into())),
             "\"left\""

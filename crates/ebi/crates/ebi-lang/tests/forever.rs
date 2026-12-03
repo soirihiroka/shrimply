@@ -207,13 +207,13 @@ fn explicit_root_return_stops_entry_without_collecting_function_internals() {
 #[test]
 fn inline_code_construction_is_pure_but_used_source_reads_require_ref() {
     let files = sources(
-        "fn panel():Animation{let view=CodeView(code=\"hello\",lang=\"plain\");return Animation(children=[view,view.style(line_numbers=true)])}\nreturn panel()",
+        "fn panel():Animation{let view=Code(code=\"hello\",lang=\"plain\");return Animation(children=[view,view.style(line_numbers=true)])}\nreturn panel()",
     );
     Engine::default()
         .prepare("main.ebi", &files, &BTreeMap::new())
         .unwrap();
     let files = sources(
-        "fn panel():Animation{return Animation(children=[CodeView(src=\"absent.py\")])}\nreturn panel()",
+        "fn panel():Animation{return Animation(children=[Code(src=\"absent.py\")])}\nreturn panel()",
     );
     assert_eq!(
         Engine::default()
@@ -227,7 +227,7 @@ fn inline_code_construction_is_pure_but_used_source_reads_require_ref() {
 #[test]
 fn cropped_code_successor_fails_before_a_visual_jump() {
     let files = sources(
-        "let view=CodeView(code=\"hello\",lang=\"plain\")\nlet first=Animation(children=[view.style(line_numbers=true,duration=3s)],duration=1s)\nreturn Animation(children=[first,view.style(line_numbers=false,duration=1s)],flow=\"sequence\")",
+        "let view=Code(code=\"hello\",lang=\"plain\")\nlet first=Animation(children=[view.style(line_numbers=true,duration=3s)],duration=1s)\nreturn Animation(children=[first,view.style(line_numbers=false,duration=1s)],flow=\"sequence\")",
     );
     let error = Engine::default()
         .prepare("main.ebi", &files, &BTreeMap::new())
@@ -696,7 +696,7 @@ fn unused_pure_callback_pipeline_benchmark() {
 #[test]
 fn inline_code_queries_resolve_after_previous_patch_plans() {
     let mut files = sources(
-        "let view=CodeView(code=\"old\\n\",lang=\"plain\")\nview.patch(src=\"next.txt\",duration=100ms)\nview.range(regex=\"new\").edit(code=\"final\",duration=100ms)",
+        "let view=Code(code=\"old\\n\",lang=\"plain\")\nview.patch(src=\"next.txt\",duration=100ms)\nview.range(regex=\"new\").edit(code=\"final\",duration=100ms)",
     );
     files.insert("next.txt", "new\n");
     let prepared = Engine::default()
@@ -712,7 +712,7 @@ fn inline_code_queries_resolve_after_previous_patch_plans() {
 #[test]
 fn bound_code_ranges_remain_immutable_snapshot_queries() {
     let files = sources(
-        "let view=CodeView(code=\"old\",lang=\"plain\")\nlet absent=view.range(regex=\"new\")\nwait(1s)",
+        "let view=Code(code=\"old\",lang=\"plain\")\nlet absent=view.range(regex=\"new\")\nwait(1s)",
     );
     let error = Engine::default()
         .prepare("main.ebi", &files, &BTreeMap::new())
@@ -723,7 +723,7 @@ fn bound_code_ranges_remain_immutable_snapshot_queries() {
 #[test]
 fn late_code_query_failures_identify_the_actual_selector_action() {
     let mut files = sources(
-        "let view=CodeView(code=\"old\",lang=\"plain\")\nview.patch(src=\"next.txt\",duration=100ms)\nview.range(regex=\"absent\").select(duration=100ms)",
+        "let view=Code(code=\"old\",lang=\"plain\")\nview.patch(src=\"next.txt\",duration=100ms)\nview.range(regex=\"absent\").select(duration=100ms)",
     );
     files.insert("next.txt", "new");
     let error = Engine::default()

@@ -4,7 +4,7 @@ use crate::{Element, Geometry, Unit, Vec2, math, verify};
 pub fn validate(element: &Element, offset: Vec2) -> Result<(), String> {
     if element.geometry.children().is_none() {
         return Err(format!(
-            "{} cannot scroll; use a container or CodeView",
+            "{} cannot scroll; use a container or Code",
             element.id
         ));
     }
@@ -127,7 +127,7 @@ pub fn visible_row(
     let count = document.text.lines().count().max(1);
     if line == 0 || line > count + 1 {
         return Err(format!(
-            "CodeView line {line} is outside its 1..={count} source lines"
+            "Code line {line} is outside its 1..={count} source lines"
         ));
     }
     let mut line = line;

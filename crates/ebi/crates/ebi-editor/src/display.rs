@@ -1,7 +1,10 @@
 use crate::EditorBuffer;
 use ebi_lang::{
     Engine, MemorySources,
-    core::code::{Highlight, normalize_highlights},
+    core::{
+        Type,
+        code::{Highlight, normalize_highlights},
+    },
     editing::{inferred_bindings, recovery_prefix, type_display},
 };
 use std::ops::Range;
@@ -10,7 +13,13 @@ use std::ops::Range;
 pub struct DisplayText {
     pub text: String,
     pub highlights: Vec<Highlight>,
-    inlays: Vec<[usize; 3]>,
+    inlays: Vec<Inlay>,
+}
+
+struct Inlay {
+    source: usize,
+    display: Range<usize>,
+    ty: Type,
 }
 
 #[cfg(test)]
@@ -38,6 +47,21 @@ mod tests {
         );
         assert_eq!(editor.source(), source);
     }
+
+    #[test]
+    fn hovering_a_shortened_inlay_reveals_its_complete_type() {
+        let source = concat!(
+            "# 🌊\n",
+            r#"let code = r"def label(count):\n    return count""#
+        );
+        let mut editor = EditorBuffer::script(source.into());
+        let displayed = &editor.display().text;
+        let start = displayed.find(": \"def label(count):…\"").unwrap();
+        let hint = displayed[..start].encode_utf16().count();
+        let hover = editor.hover_display_utf16(hint + 2).unwrap();
+        assert!(hover.signature.unwrap().contains("return count"));
+        assert_eq!(editor.source(), source);
+    }
 }
 
 impl DisplayText {
@@ -49,23 +73,32 @@ impl DisplayText {
         }
     }
 
-    pub fn source_offset(&self, offset: usize) -> usize {
+    fn preceding_inlay(&self, offset: usize) -> Option<&Inlay> {
         let index = self
             .inlays
-            .partition_point(|&[_, start, _]| start <= offset);
-        index.checked_sub(1).map_or(offset, |index| {
-            let [source, _, end] = self.inlays[index];
-            source + offset.saturating_sub(end)
+            .partition_point(|inlay| inlay.display.start <= offset);
+        self.inlays.get(index.checked_sub(1)?)
+    }
+
+    pub(super) fn inlay_type(&self, offset: usize) -> Option<&Type> {
+        self.preceding_inlay(offset)
+            .filter(|inlay| inlay.display.contains(&offset))
+            .map(|inlay| &inlay.ty)
+    }
+
+    pub fn source_offset(&self, offset: usize) -> usize {
+        self.preceding_inlay(offset).map_or(offset, |inlay| {
+            inlay.source + offset.saturating_sub(inlay.display.end)
         })
     }
 
     pub fn offset(&self, offset: usize, after: bool) -> usize {
         let index = self
             .inlays
-            .partition_point(|&[source, _, _]| source < offset || after && source == offset);
+            .partition_point(|inlay| inlay.source < offset || after && inlay.source == offset);
         index.checked_sub(1).map_or(offset, |index| {
-            let [source, _, end] = self.inlays[index];
-            end + offset - source
+            let inlay = &self.inlays[index];
+            inlay.display.end + offset - inlay.source
         })
     }
 
@@ -128,7 +161,11 @@ impl EditorBuffer {
                     bytes.push((span.end, visual.len() - span.end));
                     let start = source_utf16 + inserted_utf16;
                     inserted_utf16 += label.encode_utf16().count();
-                    inlays.push([source_utf16, start, source_utf16 + inserted_utf16]);
+                    inlays.push(Inlay {
+                        source: source_utf16,
+                        display: start..source_utf16 + inserted_utf16,
+                        ty: ty.clone(),
+                    });
                     prev = span.end;
                 }
             }

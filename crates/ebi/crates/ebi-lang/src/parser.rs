@@ -36,7 +36,6 @@ pub(crate) fn format(
 ) -> Result<String, Diagnostic> {
     let mut parser = Parser::new(source, text, max_steps, false);
     parser.formatting = Some(crate::formatter::Sink::new(options));
-    parser.markup = Some(Vec::new());
     parser.trivia();
     parser.statements(false)?;
     if let Some(error) = parser.failure.or(parser.markup_diagnostic) {
@@ -70,8 +69,6 @@ pub struct MarkupOpening {
     pub element_span: Span,
     pub opening_end: Option<usize>,
     pub closing: Option<Span>,
-    pub closing_indent_is_trivia: bool,
-    pub child_indents: Vec<Span>,
     pub text_body: Option<std::sync::Arc<str>>,
     pub self_closing: bool,
     pub attributes: Vec<MarkupAttribute>,
@@ -500,6 +497,13 @@ impl Parser<'_> {
         )
     }
     fn eat(&mut self, text: &str) -> bool {
+        if !self.eat_token(text) {
+            return false;
+        }
+        self.trivia();
+        true
+    }
+    fn eat_token(&mut self, text: &str) -> bool {
         if !self.is(text) {
             return false;
         }
@@ -533,7 +537,6 @@ impl Parser<'_> {
         };
         self.highlight(self.offset, self.offset + text.len(), kind);
         self.advance(text.len());
-        self.trivia();
         true
     }
     fn expect(&mut self, text: &str) -> Result<(), Diagnostic> {
@@ -562,6 +565,14 @@ impl Parser<'_> {
             .as_bytes()
             .first()
             .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+    }
+    fn eat_collection(&mut self) -> bool {
+        if self.is("{")
+            && let Some(sink) = &mut self.formatting
+        {
+            sink.collection();
+        }
+        self.eat("{")
     }
     fn quoted(&self) -> bool {
         self.rest().starts_with(['\'', '"'])
@@ -837,7 +848,12 @@ impl Parser<'_> {
                 return Err(self.error("unexpected closing block"));
             }
             match self.statement() {
-                Ok(statement) => out.push(statement),
+                Ok(statement) => {
+                    out.push(statement);
+                    if let Some(sink) = &mut self.formatting {
+                        sink.statement_boundary();
+                    }
+                }
                 Err(error) => {
                     if !block {
                         self.recovered = Some(Module {
@@ -928,9 +944,6 @@ impl Parser<'_> {
         };
         let mut args = vec![];
         if !self.eat(")") {
-            if let Some(sink) = &mut self.formatting {
-                sink.start_arguments();
-            }
             loop {
                 let argument_span = self.span();
                 if let (Some(frame), Some(calls)) = (frame, &mut self.pending_calls) {
@@ -968,17 +981,8 @@ impl Parser<'_> {
                 if self.is(")") {
                     break;
                 }
-                if let Some(sink) = &mut self.formatting {
-                    sink.next_argument();
-                }
-            }
-            if let Some(sink) = &mut self.formatting {
-                sink.close_arguments();
             }
             self.expect(")")?;
-            if let Some(sink) = &mut self.formatting {
-                sink.end_arguments();
-            }
         }
         if let (Some(_), Some(calls)) = (frame, &mut self.pending_calls) {
             calls.pop();
@@ -1270,6 +1274,9 @@ impl Parser<'_> {
                     body: self.block()?,
                     span: case_span,
                 });
+                if let Some(sink) = &mut self.formatting {
+                    sink.statement_boundary();
+                }
             }
             StatementKind::Match { value, cases }
         } else {
@@ -1388,7 +1395,7 @@ impl Parser<'_> {
             let value = self.ty()?;
             self.expect(")")?;
             value
-        } else if self.eat("{") {
+        } else if self.eat_collection() {
             let mut fields = vec![];
             while !self.eat("}") {
                 self.skip_lines();
@@ -1442,7 +1449,15 @@ impl Parser<'_> {
                 .into_iter()
                 .find(|operator| self.is(operator))
                 .expect("numeric comparison");
+            if let Some(sink) = &mut self.formatting {
+                sink.role(crate::formatter::Role::Binary);
+            }
             self.expect(operator)?;
+            if (self.is("-") || self.is("+"))
+                && let Some(sink) = &mut self.formatting
+            {
+                sink.role(crate::formatter::Role::Unary);
+            }
             let negative = self.eat("-");
             if !negative {
                 self.eat("+");
@@ -1513,6 +1528,10 @@ impl Parser<'_> {
             return Err(self.error("expression nesting limit exceeded"));
         }
         self.skip_lines();
+        let start = self
+            .formatting
+            .as_ref()
+            .and_then(crate::formatter::Sink::start_expression);
         let span = self.span();
         let left = if self.is("-") || self.is("+") || self.is(Keyword::Not.text()) || self.is("!") {
             let op = ["-", "+", Keyword::Not.text(), "!"]
@@ -1536,6 +1555,9 @@ impl Parser<'_> {
             self.atom()?
         };
         let result = self.expr_tail(left, min, span);
+        if let Some(sink) = &mut self.formatting {
+            sink.end_expression(start);
+        }
         self.depth -= 1;
         result
     }
@@ -1595,6 +1617,7 @@ impl Parser<'_> {
     }
     fn expr_tail(&mut self, mut left: Expr, min: u8, span: Span) -> Result<Expr, Diagnostic> {
         let mut steps = 0usize;
+        let mut links = Vec::new();
         loop {
             steps += 1;
             if steps > 128 {
@@ -1616,7 +1639,15 @@ impl Parser<'_> {
                     break;
                 }
             }
-            if self.eat(".") {
+            if self.is(".") {
+                if let Some(link) = self
+                    .formatting
+                    .as_mut()
+                    .and_then(crate::formatter::Sink::chain_link)
+                {
+                    links.push(link);
+                }
+                self.expect(".")?;
                 self.skip_lines();
                 let start = self.offset;
                 let member = self.name()?;
@@ -1698,14 +1729,17 @@ impl Parser<'_> {
                 };
                 continue;
             }
+            if let Some(sink) = &mut self.formatting {
+                sink.end_chain(&mut links);
+            }
             if min == 0 && self.is("?") {
                 if let Some(sink) = &mut self.formatting {
-                    sink.role(crate::formatter::Role::Binary);
+                    sink.role(crate::formatter::Role::Continuation);
                 }
                 self.expect("?")?;
                 let yes = self.expr(0)?;
                 if let Some(sink) = &mut self.formatting {
-                    sink.role(crate::formatter::Role::Binary);
+                    sink.role(crate::formatter::Role::Continuation);
                 }
                 self.expect(":")?;
                 let no = self.expr(0)?;
@@ -1725,7 +1759,7 @@ impl Parser<'_> {
             }
             let op = op.to_string();
             if let Some(sink) = &mut self.formatting {
-                sink.role(crate::formatter::Role::Binary);
+                sink.role(crate::formatter::Role::Continuation);
             }
             self.expect(&op)?;
             let right = self.expr(if op == "**" {
@@ -1742,6 +1776,9 @@ impl Parser<'_> {
                 },
             };
         }
+        if let Some(sink) = &mut self.formatting {
+            sink.end_chain(&mut links);
+        }
         // A plain string already records its closing quote. Consuming trivia
         // must not make semantic highlighting include a following comment.
         if !matches!(left.kind, ExprKind::String(_)) {
@@ -1753,9 +1790,6 @@ impl Parser<'_> {
         self.expect("(")?;
         let mut parameters = vec![];
         if !self.eat(")") {
-            if let Some(sink) = &mut self.formatting {
-                sink.start_arguments();
-            }
             loop {
                 let kind = if self.eat(Keyword::Sig.text()) {
                     BindingKind::Sig
@@ -1786,22 +1820,11 @@ impl Parser<'_> {
                 if self.is(")") {
                     break;
                 }
-                if let Some(sink) = &mut self.formatting {
-                    sink.next_argument();
-                }
-            }
-            if let Some(sink) = &mut self.formatting {
-                sink.close_arguments();
             }
             self.expect(")")?;
         }
         self.expect(":")?;
         let result = self.ty()?;
-        if !parameters.is_empty()
-            && let Some(sink) = &mut self.formatting
-        {
-            sink.end_arguments();
-        }
         Ok((parameters, result))
     }
     fn function_capabilities(&mut self) -> Result<ebi_core::FnCapabilities, Diagnostic> {
@@ -1868,16 +1891,7 @@ impl Parser<'_> {
             self.trivia();
             ExprKind::Number(value)
         } else if self.is("<") {
-            let start = self.offset;
-            let opening = self.markup.as_ref().map_or(0, Vec::len);
-            if let Some(sink) = &mut self.formatting {
-                sink.pause();
-            }
             let expression = self.markup_expression()?;
-            if let Some(sink) = &mut self.formatting {
-                let openings = &self.markup.as_ref().expect("formatter markup")[opening..];
-                sink.markup(&self.text[start..expression.span.end], start, openings);
-            }
             self.trivia();
             return Ok(expression);
         } else if self.quoted() {
@@ -1932,7 +1946,7 @@ impl Parser<'_> {
                 }
             }
             ExprKind::List(values)
-        } else if self.eat("{") {
+        } else if self.eat_collection() {
             self.skip_lines();
             if self.quoted() || self.is("}") {
                 let mut entries = vec![];

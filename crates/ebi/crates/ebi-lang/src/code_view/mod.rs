@@ -19,6 +19,8 @@ use std::sync::Arc;
 
 use ebi_core::code::values::*;
 
+pub(crate) const NAME: &str = "Code";
+
 pub(crate) fn register(output: &mut Vec<Builtin>, common: Vec<Parameter>) {
     let p = |name, ty, required| Parameter { name, ty, required };
     for operation in Native::CODE_VALUES {
@@ -56,8 +58,9 @@ pub(crate) fn register(output: &mut Vec<Builtin>, common: Vec<Parameter>) {
         ),
     ];
     parameters.extend(common);
+    parameters.push(crate::prelude::corner_radius_parameter());
     output.push(Builtin {
-        name: "CodeView",
+        name: NAME,
         documentation: "Render source code with syntax highlighting, optional line numbers, folding, selections, and animated edits.",
         parameters,
         result: Type::Element,
@@ -75,13 +78,13 @@ fn check_source(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
     let src = actuals.first().is_some_and(|ty| *ty != Type::Unit);
     let code = actuals.get(1).is_some_and(|ty| *ty != Type::Unit);
     if src == code {
-        return Err("provide exactly one CodeView source: src=\"file.py\", code=String, or a literal markup body".into());
+        return Err("provide exactly one Code source: src=\"file.py\", code=String, or a literal markup body".into());
     }
     Ok(builtin.result.clone())
 }
 
 fn check_query(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
-    if builtin.name == "CodeView.range"
+    if builtin.name == "Code.range"
         && !builtin
             .parameters
             .iter()
@@ -90,7 +93,7 @@ fn check_query(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
                 selectors::QUERY_KINDS.contains(&parameter.name) && *ty != Type::Unit
             })
     {
-        return Err("CodeView.range requires name=, level=, line=, character=, or regex=; use view.ranges() to list all syntax ranges".into());
+        return Err("Code.range requires name=, level=, line=, character=, or regex=; use view.ranges() to list all syntax ranges".into());
     }
     Ok(builtin.result.clone())
 }
@@ -121,7 +124,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
         let mut methods = Vec::new();
         for (name, documentation, arguments, result, schedule) in [
             (
-                "Element.edit", "Animate a change to the text or font of a Text or CodeView.",
+                "Element.edit", "Animate a change to the text or font of a Text or Code.",
                 vec![
                     p("text", Type::String, false),
                     p("font", Type::Font, false),
@@ -131,7 +134,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 true,
             ),
             (
-                "CodeView.patch", "Apply a unified diff or replace source from a file, optionally restricting changes to a range. The animation controls how the edit appears.",
+                "Code.patch", "Apply a unified diff or replace source from a file, optionally restricting changes to a range. The animation controls how the edit appears.",
                 vec![
                     p("src", Type::String, true),
                     p("animation", Type::String, false),
@@ -142,7 +145,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 true,
             ),
             (
-                "CodeView.select", "Set the highlighted ranges. Omit ranges to clear the selection.",
+                "Code.select", "Set the highlighted ranges. Omit ranges to clear the selection.",
                 vec![p(
                     "ranges",
                     Type::List(Box::new(range_type()), ebi_core::ListLength::Unknown),
@@ -152,7 +155,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 true,
             ),
             (
-                "CodeView.style", "Schedule changes to presentation settings such as style spans, theme, or line numbers.",
+                "Code.style", "Schedule changes to presentation settings such as style spans, theme, or line numbers.",
                 vec![
                     p(
                         "spans",
@@ -167,25 +170,25 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 true,
             ),
             (
-                "CodeView.fold", "Schedule folding of the syntax scope identified by the range.",
+                "Code.fold", "Schedule folding of the syntax scope identified by the range.",
                 vec![p("range", range_type(), true)],
                 Type::Unit,
                 true,
             ),
             (
-                "CodeView.unfold", "Schedule expansion of the syntax scope identified by the range.",
+                "Code.unfold", "Schedule expansion of the syntax scope identified by the range.",
                 vec![p("range", range_type(), true)],
                 Type::Unit,
                 true,
             ),
             (
-                "CodeView.range", "Find one source range by syntax name or level, source coordinates, regex, or occurrence.",
+                "Code.range", "Find one source range by syntax name or level, source coordinates, regex, or occurrence.",
                 selectors::parameters(false),
                 range_type(),
                 false,
             ),
             (
-                "CodeView.ranges", "Find all source ranges that match a syntax, coordinate, or regex selector.",
+                "Code.ranges", "Find all source ranges that match a syntax, coordinate, or regex selector.",
                 selectors::parameters(true),
                 Type::List(Box::new(range_type()), ebi_core::ListLength::Unknown),
                 false,
@@ -244,12 +247,12 @@ pub(crate) fn methods() -> &'static [Builtin] {
                     ..Default::default()
                 },
                 content: Default::default(),
-                execute: if matches!(name, "CodeView.patch" | "CodeRange.edit") {
+                execute: if matches!(name, "Code.patch" | "CodeRange.edit") {
                     Execution::Source(execute)
                 } else {
                     Execution::Native(execute)
                 },
-                check: if matches!(name, "CodeView.range" | "CodeView.ranges") {
+                check: if matches!(name, "Code.range" | "Code.ranges") {
                     check_query
                 } else if matches!(name, "Element.edit" | "CodeRange.edit") {
                     check_edit
@@ -277,10 +280,10 @@ fn current_document(
     context: &Context<'_>,
 ) -> Result<Arc<ebi_core::code::Document>, String> {
     let Value::Element(view) = view else {
-        return Err("code method requires CodeView".into());
+        return Err("code method requires Code".into());
     };
     let Geometry::Code { document, .. } = view.geometry.as_ref() else {
-        return Err(format!("'{}' is not a CodeView", view.id));
+        return Err(format!("'{}' is not a Code", view.id));
     };
     let document = context
         .animation
@@ -316,7 +319,7 @@ fn sample_document(
             .sample_property(view, Property::Code, *context.cursor)?
         {
             Value::String(text) => text,
-            _ => return Err("CodeView code source must be String".into()),
+            _ => return Err("Code code source must be String".into()),
         }
     } else {
         document.text.clone()
@@ -357,7 +360,7 @@ fn execute(
             if let Some(text) = arguments.remove("text") {
                 arguments.insert("code".into(), text);
             }
-            "CodeView.patch"
+            "Code.patch"
         } else {
             name
         };
@@ -386,18 +389,18 @@ pub(crate) fn execute_effect(
     }
 
     match name {
-        "CodeView" => {
+        NAME => {
             let document = if let Some(value) = args.get("document") {
                 document(value)?
             } else {
                 if args.contains_key("src") {
-                    return Err("CodeView src was not loaded by the source runtime".into());
+                    return Err("Code src was not loaded by the source runtime".into());
                 }
                 let text = args.get("code").ok_or(
-                    r#"CodeView requires src="file.py", code=String, or a literal markup body"#,
+                    r#"Code requires src="file.py", code=String, or a literal markup body"#,
                 )?;
                 let Value::String(text) = text else {
-                    return Err("CodeView code must be String".into());
+                    return Err("Code code must be String".into());
                 };
                 let language = Language::parse(
                     args.get("lang")
@@ -417,19 +420,19 @@ pub(crate) fn execute_effect(
             let font = match args.get("font") {
                 Some(Value::Font(font)) => font.clone(),
                 None => Font::family("monospace", "monospace")?,
-                _ => return Err("CodeView font requires Font".into()),
+                _ => return Err("Code font requires Font".into()),
             };
             let size = crate::native::number(args, "font_size", 24.into())?;
             let mut options = Options::new(font, size);
             options.line_height = crate::native::number(args, "line_height", options.line_height)?;
             options.auto_line_height = !args.contains_key("line_height");
             if size <= 0.into() || options.line_height <= 0.into() {
-                return Err("CodeView font_size and line_height must be positive".into());
+                return Err("Code font_size and line_height must be positive".into());
             }
             if let Some(value) = args.get("tab_size") {
                 options.tab_size = integer(value, "tab_size")?;
                 if !(1..=32).contains(&options.tab_size) {
-                    return Err("CodeView tab_size must be an integer from 1 to 32".into());
+                    return Err("Code tab_size must be an integer from 1 to 32".into());
                 }
             }
             if let Some(value) = args.get("line_numbers") {
@@ -476,6 +479,7 @@ pub(crate) fn execute_effect(
                     .collect::<Vec<_>>(),
             )?;
             let element = Arc::make_mut(&mut root);
+            let radius = element.corner_radius().clone();
             element.geometry = Arc::new(Geometry::Code {
                 document,
                 options,
@@ -484,6 +488,7 @@ pub(crate) fn execute_effect(
                 presentation: None,
                 children: Default::default(),
             });
+            element.set_corner_radius(radius);
             element.layout.x_align = match args.get("x_align") {
                 Some(Value::Variant { tag, .. }) => Align::from_name(tag)?,
                 _ => Align::Center,
@@ -494,9 +499,7 @@ pub(crate) fn execute_effect(
             };
             Ok(Value::Element(root))
         }
-        "CodeView.range" | "CodeView.ranges" => {
-            selectors::query(args, &mut context, name == "CodeView.ranges")
-        }
+        "Code.range" | "Code.ranges" => selectors::query(args, &mut context, name == "Code.ranges"),
         _ => edits::execute(name, args, context),
     }
 }

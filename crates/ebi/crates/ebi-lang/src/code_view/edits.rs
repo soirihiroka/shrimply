@@ -8,12 +8,12 @@ pub(super) fn execute(
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     let Some(Value::Element(view)) = args.get("view") else {
-        return Err("code operation requires view=CodeView(...)".into());
+        return Err("code operation requires view=Code(...)".into());
     };
     let plain = matches!(view.geometry.as_ref(), Geometry::Text { .. });
-    let edit = name == "CodeView.patch";
+    let edit = name == "Code.patch";
     if plain && !edit {
-        return Err(format!("'{name}' requires a CodeView"));
+        return Err(format!("'{name}' requires a Code"));
     }
     math::temporal::writer_end(*context.cursor, context.duration)?;
     let Some(interval) = (math::temporal::Window {
@@ -45,7 +45,7 @@ pub(super) fn execute(
             ),
             _ => {
                 return Err(format!(
-                    "'{name}' cannot edit '{}'; use Text or CodeView",
+                    "'{name}' cannot edit '{}'; use Text or Code",
                     view.id
                 ));
             }
@@ -102,7 +102,7 @@ pub(super) fn execute(
     {
         return Err("edit cannot target signal-controlled text; assign its mutable input".into());
     }
-    if name == "CodeView.style"
+    if name == "Code.style"
         && let Some((argument, _)) =
             ebi_core::code::view::INPUTS
                 .iter()
@@ -116,7 +116,7 @@ pub(super) fn execute(
                 })
     {
         return Err(format!(
-            "CodeView.style cannot also write signal-controlled {argument}; change the corresponding mutable signal input"
+            "Code.style cannot also write signal-controlled {argument}; change the corresponding mutable signal input"
         ));
     }
     let current = sample_document(view, state.document.clone(), &context)?;
@@ -126,7 +126,7 @@ pub(super) fn execute(
     }
     let before = state.snapshot();
     match name {
-        "CodeView.patch" => {
+        "Code.patch" => {
             if !args.contains_key("font") || args.contains_key("code") || args.contains_key("to") {
                 let bytes = args
                     .get("code")
@@ -179,7 +179,7 @@ pub(super) fn execute(
                 Arc::make_mut(&mut state.options).font = font.clone();
             }
         }
-        "CodeView.select" => {
+        "Code.select" => {
             if let Some(value) = args.get("ranges") {
                 context.created.push(value.clone());
             }
@@ -191,7 +191,7 @@ pub(super) fn execute(
             ebi_core::code::view::validate_ranges(&view.id, &state.document, &selection)?;
             state.selection = selection.into();
         }
-        "CodeView.style" => {
+        "Code.style" => {
             let mut options = state.options.as_ref().clone();
             if let Some(value) = args.get("spans") {
                 context.created.push(value.clone());
@@ -218,10 +218,10 @@ pub(super) fn execute(
             )?;
             state.options = Arc::new(options);
         }
-        "CodeView.fold" | "CodeView.unfold" => {
+        "Code.fold" | "Code.unfold" => {
             let selected = range(args.get("range").ok_or("fold/unfold requires range=; select one with view.range(name=...) or view.range(line=...)")?)?;
             let scope = selectors::fold_target(&state.document, &view.id, &selected)?;
-            if name == "CodeView.fold"
+            if name == "Code.fold"
                 && scope.hidden_end_line(&state.document.text)? <= scope.start_line
             {
                 return Err(format!(
@@ -230,7 +230,7 @@ pub(super) fn execute(
                 ));
             }
             let id = scope.id.clone();
-            if name == "CodeView.fold" {
+            if name == "Code.fold" {
                 if !state.folded.contains(&id) {
                     context.created.push(Value::String(id.clone()));
                 }
@@ -287,7 +287,7 @@ pub(super) fn execute(
                 + std::mem::size_of::<(String, Arc<State>)>()
         });
     *context.retained_bytes = context.retained_bytes.checked_sub(metadata)
-        .ok_or("CodeView timeline metadata exceeds the configured retained-data byte budget; reduce changed edits or increase the host budget")?;
+        .ok_or("Code timeline metadata exceeds the configured retained-data byte budget; reduce changed edits or increase the host budget")?;
     state.events.insert(
         start,
         ebi_core::code::view::PresentationEvent {

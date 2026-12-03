@@ -207,7 +207,7 @@ pub(crate) fn execute_effect(
         }
     } else {
         let Geometry::Code { document, .. } = rendered.geometry.as_ref() else {
-            return Err("line= and range= scrolling require CodeView".into());
+            return Err("line= and range= scrolling require Code".into());
         };
         context.charge_work(document.text.len() + document.scopes.len())?;
         let selected = if let Some(value) = args.get("range") {

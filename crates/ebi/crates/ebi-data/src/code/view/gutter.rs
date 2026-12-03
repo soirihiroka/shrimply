@@ -1,4 +1,4 @@
-//! Shared gutter metrics and scope controls for CodeView rows.
+//! Shared gutter metrics and scope controls for Code rows.
 use super::*;
 
 pub(super) struct Gutter {
@@ -70,7 +70,7 @@ impl Gutter {
                 .or_insert(scope);
             if scopes.len() > MAX_CODE_TOKENS {
                 return Err(format!(
-                    "CodeView exceeds {MAX_CODE_TOKENS} scope controls; hide scope_indicators or show a shorter file"
+                    "Code exceeds {MAX_CODE_TOKENS} scope controls; hide scope_indicators or show a shorter file"
                 ));
             }
         }

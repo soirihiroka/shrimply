@@ -349,7 +349,7 @@ impl Editor {
         self.buffer.clamp_utf16(offset)
     }
 
-    pub(super) fn glyph_offset_at_utf16(&mut self, x: f32, y: f32) -> Option<usize> {
+    pub(super) fn display_glyph_offset_at_utf16(&mut self, x: f32, y: f32) -> Option<usize> {
         let (viewport, _) = self.scroll_extents();
         if !Rect::from_wh(viewport[0], viewport[1]).contains(Point::new(x, y)) {
             return None;
@@ -359,16 +359,17 @@ impl Editor {
             .layout
             .as_mut()?
             .get_closest_utf16_glyph_info_at(point)?;
-        glyph.grapheme_layout_bounds.contains(point).then(|| {
-            self.buffer
-                .display()
-                .source_offset(glyph.grapheme_cluster_text_range.start)
-        })
+        glyph
+            .grapheme_layout_bounds
+            .contains(point)
+            .then_some(glyph.grapheme_cluster_text_range.start)
     }
 
     pub fn hover_text(&mut self, x: f32, y: f32) -> Option<String> {
-        let offset = self.glyph_offset_at_utf16(x, y)?;
-        self.buffer.hover_utf16(offset).map(|hover| hover.text())
+        let offset = self.display_glyph_offset_at_utf16(x, y)?;
+        self.buffer
+            .hover_display_utf16(offset)
+            .map(|hover| hover.text())
     }
 
     pub(super) fn layout(&mut self) -> &Paragraph {

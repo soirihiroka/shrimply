@@ -13,7 +13,7 @@ mod fonts;
 mod voxels;
 use voxels::Voxels;
 
-/// Highlight with the native expression editor or CodeView parser, returning UTF-8-safe runs.
+/// Highlight with the native expression editor or Code parser, returning UTF-8-safe runs.
 #[wasm_bindgen]
 pub fn highlight_source(source: &str, language: Option<String>) -> Result<js_sys::Array, JsError> {
     let language = language

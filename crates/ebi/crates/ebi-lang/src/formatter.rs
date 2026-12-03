@@ -1,10 +1,12 @@
 //! Canonical source layout emitted by the existing parser, without a token stream.
-use crate::parser::{Keyword, MarkupOpening};
+use crate::parser::Keyword;
+mod document;
 mod indentation;
+mod markup;
+pub(crate) use document::Doc;
 use ebi_core::Diagnostic;
 pub use indentation::{NewlineEdit, newline_edit, tag_indent_edit};
-use indentation::{leading_indent, line_indent_before};
-use std::collections::BTreeMap;
+pub(crate) use markup::{Body, Tag, simple_text};
 const MAX_FORMATTED_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
@@ -21,7 +23,7 @@ impl Default for FormatOptions {
 impl FormatOptions {
     pub const EDITOR: Self = Self {
         indent_width: 2,
-        line_width: 88,
+        line_width: 80,
         ..Self::DEFAULT
     };
 
@@ -187,278 +189,158 @@ enum Kind {
 pub(crate) enum Role {
     Unary,
     Binary,
+    Continuation,
 }
-#[derive(Clone)]
-struct Arguments {
-    column: usize,
-    breaks: Vec<usize>,
-    closing: usize,
+#[derive(Clone, Copy)]
+struct Delimiter {
+    token: u8,
+    group: Option<usize>,
+    block: bool,
+    interpolation: bool,
+    padding: &'static str,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct State {
     last: Option<Kind>,
     keyword: Option<Keyword>,
-    delimiters: Vec<u8>,
-    arguments: Vec<Arguments>,
+    delimiters: Vec<Delimiter>,
     source_lines: usize,
     force_line: bool,
     suspended: usize,
     role: Option<Role>,
-    column: usize,
-    failed: bool,
+    brace_padding: Option<&'static str>,
+    continuation: bool,
 }
+
 #[derive(Clone)]
 pub(crate) struct Checkpoint {
     length: usize,
     state: Box<State>,
 }
+
+pub(crate) struct ChainLink {
+    start: usize,
+    lines: usize,
+    after_comment: bool,
+}
+
 pub(crate) struct Sink {
-    output: String,
+    docs: Vec<Doc>,
     state: State,
     options: FormatOptions,
 }
+
 impl Sink {
     pub fn new(options: FormatOptions) -> Self {
         Self {
-            output: String::new(),
-            state: State {
-                last: None,
-                keyword: None,
-                delimiters: Vec::new(),
-                arguments: Vec::new(),
-                source_lines: 0,
-                force_line: false,
-                suspended: 0,
-                role: None,
-                column: 0,
-                failed: false,
-            },
+            docs: Vec::new(),
+            state: State::default(),
             options,
         }
     }
+
     pub fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
-            length: self.output.len(),
+            length: self.docs.len(),
             state: Box::new(self.state.clone()),
         }
     }
+
     pub fn restore(&mut self, checkpoint: Checkpoint) {
-        self.output.truncate(checkpoint.length);
+        self.docs.truncate(checkpoint.length);
         self.state = *checkpoint.state;
     }
+
+    pub fn options(&self) -> Option<FormatOptions> {
+        (self.state.suspended == 0).then_some(self.options)
+    }
+
+    pub fn start_expression(&self) -> Option<usize> {
+        self.options().map(|_| self.docs.len())
+    }
+
+    pub fn end_expression(&mut self, start: Option<usize>) {
+        if let Some(start) = start {
+            let leading = self.docs[start..]
+                .iter()
+                .take_while(|doc| doc.is_line())
+                .count();
+            self.group_from(start + leading);
+        }
+    }
+
+    fn group_from(&mut self, start: usize) {
+        if self.docs.len() > start + 1 {
+            let parts = self.docs.split_off(start);
+            self.docs.push(Doc::group(parts));
+        }
+    }
+
+    pub fn chain_link(&mut self) -> Option<ChainLink> {
+        self.options()?;
+        Some(ChainLink {
+            start: self.docs.len(),
+            lines: std::mem::take(&mut self.state.source_lines),
+            after_comment: std::mem::take(&mut self.state.force_line),
+        })
+    }
+
+    pub fn end_chain(&mut self, links: &mut Vec<ChainLink>) {
+        let links = std::mem::take(links);
+        let Some(first) = links.first() else {
+            return;
+        };
+        if links.len() == 1 && first.lines == 0 && !first.after_comment {
+            return;
+        }
+        let depth = self.depth() + 1;
+        let start = first.start;
+        let end = self.docs.len();
+        let mut tail = self.docs.split_off(start).into_iter();
+        let mut parts = Vec::with_capacity(2 * links.len());
+        for (index, link) in links.iter().enumerate() {
+            let next = links.get(index + 1).map_or(end, |next| next.start);
+            let flat = (!link.after_comment && link.lines < 2).then_some("");
+            parts.push(Doc::line(flat, depth, link.lines.max(1)));
+            parts.push(Doc::group(tail.by_ref().take(next - link.start).collect()).nest(1));
+        }
+        self.docs.push(Doc::chain(parts));
+    }
+
     pub fn role(&mut self, role: Role) {
         if self.state.suspended == 0 {
             self.state.role = Some(role);
         }
     }
+
+    pub fn collection(&mut self) {
+        if self.state.suspended == 0 {
+            self.state.brace_padding = Some(" ");
+        }
+    }
+
+    pub fn interpolation(&mut self) {
+        self.state.brace_padding = Some("");
+    }
+
     pub fn pause(&mut self) {
         self.state.suspended += 1;
     }
+
     pub fn literal(&mut self, text: &str) {
-        self.state.suspended = self
-            .state
-            .suspended
-            .checked_sub(1)
-            .expect("active formatter literal");
+        self.state.suspended -= 1;
         if self.state.suspended == 0 {
-            self.emit(text, Kind::Literal);
-        }
-    }
-    pub fn start_arguments(&mut self) {
-        if self.state.suspended == 0 {
-            self.state.arguments.push(Arguments {
-                column: self.state.column,
-                breaks: vec![self.output.len()],
-                closing: self.output.len(),
-            });
+            self.markup(Doc::text(text));
         }
     }
 
-    pub fn next_argument(&mut self) {
-        if self.state.suspended == 0 {
-            self.state
-                .arguments
-                .last_mut()
-                .expect("argument group")
-                .breaks
-                .push(self.output.len());
-        }
-    }
-
-    pub fn end_arguments(&mut self) {
-        if self.state.suspended != 0 {
-            return;
-        }
-        let group = self.state.arguments.pop().expect("argument group");
-        let start = group.breaks[0];
-        if start == group.closing {
-            return;
-        }
-        let mut lines = self.output[start..].split('\n');
-        let first = lines.next().unwrap_or_default().chars().count();
-        let overflow = group.column + first > self.options.line_width
-            || lines.any(|line| line.chars().count() > self.options.line_width);
-        if !overflow {
-            return;
-        }
-        let depth = self.depth();
-        let indent = self.options.indentation(depth + 1);
-        let closing_indent = self.options.indentation(depth);
-        let tail = self.output.split_off(start);
-        let mut cursor = 0;
-        for offset in group.breaks.into_iter().chain([group.closing]) {
-            let offset = offset - start;
-            self.append(&tail[cursor..offset]);
-            let next = tail[offset..].trim_start_matches([' ', '\t']);
-            if !next.starts_with('\n') {
-                self.append("\n");
-                self.append(if start + offset == group.closing {
-                    &closing_indent
-                } else {
-                    &indent
-                });
-            }
-            cursor = tail.len() - next.len();
-        }
-        self.append(&tail[cursor..]);
-        self.state.column = self
-            .output
-            .rsplit('\n')
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .count();
-    }
-
-    pub fn close_arguments(&mut self) {
-        if self.state.suspended == 0 {
-            self.state
-                .arguments
-                .last_mut()
-                .expect("argument group")
-                .closing = self.output.len();
-        }
-    }
-
-    /// Reflow tag attributes without changing literal bodies, quoted values or child expressions.
-    pub fn markup(&mut self, text: &str, start: usize, openings: &[MarkupOpening]) {
-        if self.state.suspended != 1 {
-            self.literal(text);
-            return;
-        }
-        let line = self.output.rsplit('\n').next().unwrap_or_default();
-        let new_line = self.state.source_lines != 0 || self.state.force_line || line.is_empty();
-        let margin = if new_line {
-            self.options.indentation(self.depth())
-        } else {
-            leading_indent(line).to_owned()
-        };
-        let column = if new_line {
-            self.depth() * self.options.indent_width
-        } else {
-            self.state.column + 1
-        };
-        let mut breaks = BTreeMap::<usize, (usize, String)>::new();
-        for tag in openings {
-            let open = tag.element_span.start - start;
-            let close = tag.span.end - start;
-            let end = tag.element_span.end - start;
-            let width = if tag.text_body.is_some() {
-                text[open..end].chars().count()
-            } else {
-                text[open..close].chars().count() + if tag.self_closing { 2 } else { 1 }
-            };
-            let line_start = text[..open].rfind(['\n', '\r']).map_or(0, |end| end + 1);
-            let (prefix, margin) = if let Some((_, (end, indent))) = breaks
-                .range(line_start..=open)
-                .next_back()
-                .filter(|(_, (end, _))| *end <= open)
-            {
-                let indent = indent.trim_start_matches('\n');
-                (
-                    indent.chars().count() + text[*end..open].chars().count(),
-                    indent.to_owned(),
-                )
-            } else if line_start == 0 {
-                (column + text[..open].chars().count(), margin.clone())
-            } else {
-                let line = &text[line_start..open];
-                (line.chars().count(), leading_indent(line).to_owned())
-            };
-            let multiline = text[open..close].contains(['\n', '\r']);
-            let wrap = !multiline
-                && (!tag.attributes.is_empty() || tag.text_body.is_some())
-                && prefix + width > self.options.line_width;
-            let child_indent = format!("{margin}{}", self.options.indentation(1));
-            if wrap {
-                let indent = format!("\n{child_indent}");
-                breaks.extend(tag.attributes.iter().map(|attribute| {
-                    let end = attribute.span.start - start;
-                    (
-                        text[..end].trim_end_matches([' ', '\t']).len(),
-                        (end, indent.clone()),
-                    )
-                }));
-                if let Some(body) = &tag.text_body {
-                    let quoted = ebi_core::template::quote_string(body);
-                    breaks.insert(
-                        text[..close].trim_end_matches([' ', '\t']).len(),
-                        (
-                            end,
-                            format!("\n{child_indent}text={{{quoted}}}\n{margin}/>"),
-                        ),
-                    );
-                    continue;
-                }
-            } else if multiline {
-                for attribute in &tag.attributes {
-                    if let Some(range) = line_indent_before(text, attribute.span.start - start)
-                        && text[range.clone()] != child_indent
-                    {
-                        breaks.insert(range.start, (range.end, child_indent.clone()));
-                    }
-                }
-            }
-            for span in &tag.child_indents {
-                let range = span.start - start..span.end - start;
-                if text[range.clone()] != child_indent {
-                    breaks.insert(range.start, (range.end, child_indent.clone()));
-                }
-            }
-            if multiline || wrap {
-                if let Some(range) = line_indent_before(text, close) {
-                    if text[range.clone()] != margin {
-                        breaks.insert(range.start, (range.end, margin.clone()));
-                    }
-                } else {
-                    breaks.insert(
-                        text[..close].trim_end_matches([' ', '\t']).len(),
-                        (close, format!("\n{margin}")),
-                    );
-                }
-            }
-            if tag.closing_indent_is_trivia
-                && let Some(closing) = tag.closing
-                && let Some(range) = line_indent_before(text, closing.start - start - 2)
-                && text[range.clone()] != margin
-            {
-                breaks.insert(range.start, (range.end, margin));
-            }
-        }
-        if breaks.is_empty() {
-            self.literal(text);
-            return;
-        }
-        let mut value = String::with_capacity(text.len());
-        let mut cursor = 0;
-        for (start, (end, indent)) in breaks {
-            value.push_str(&text[cursor..start]);
-            value.push_str(&indent);
-            cursor = end;
-        }
-        value.push_str(&text[cursor..]);
-        self.literal(&value);
+    pub fn markup(&mut self, doc: Doc) {
+        let space = self.space_before(Kind::Literal);
+        self.gap(space, Kind::Literal);
+        self.docs.push(doc.nest(self.depth()));
+        self.state.last = Some(Kind::Literal);
+        self.state.keyword = None;
     }
 
     pub fn source_line(&mut self) {
@@ -466,23 +348,30 @@ impl Sink {
             self.state.source_lines = (self.state.source_lines + 1).min(2);
         }
     }
+
+    pub fn statement_boundary(&mut self) {
+        if self.state.suspended == 0 {
+            self.state.force_line = true;
+        }
+    }
+
     pub fn comment(&mut self, text: &str) {
         if self.state.suspended != 0 {
             return;
         }
-        self.gap(true);
-        self.append(text);
-        self.state.column += text.chars().count();
+        self.gap(true, Kind::Comment);
+        self.docs.push(Doc::text(text));
         self.state.last = Some(Kind::Comment);
         self.state.force_line = true;
     }
+
     pub fn token(&mut self, text: &str) {
         if self.state.suspended != 0 {
             return;
         }
         let role = self.state.role.take();
         let kind = match (text, role) {
-            (_, Some(Role::Binary)) => Kind::Binary,
+            (_, Some(Role::Binary | Role::Continuation)) => Kind::Binary,
             ("not", Some(Role::Unary)) => Kind::UnaryWord,
             (_, Some(Role::Unary)) => Kind::Unary,
             ("(", _) => Kind::Open(b'('),
@@ -504,103 +393,68 @@ impl Sink {
             (";", _) => Kind::Semicolon,
             _ => Kind::Word,
         };
-        self.emit(text, kind);
-    }
-    fn emit(&mut self, text: &str, kind: Kind) {
-        let previous = self.state.last;
-        if matches!(kind, Kind::Close(_)) {
-            self.state.delimiters.pop();
-        }
-        if kind == Kind::Close(b'{') {
-            if previous == Some(Kind::Open(b'{')) {
-                self.state.force_line = false;
-                self.state.source_lines = 0;
-            } else {
-                self.state.force_line = true;
-            }
-        }
-        if crate::parser::Keyword::from_name(text) == Some(Keyword::Else)
-            && previous == Some(Kind::Close(b'{'))
+        if (matches!(role, Some(Role::Continuation))
+            || crate::parser::Keyword::from_name(text) == Some(Keyword::Else)
+                && self.state.last == Some(Kind::Close(b'{')))
+            && self.state.last != Some(Kind::Comment)
+            && self.state.source_lines <= 1
         {
-            self.state.force_line = false;
             self.state.source_lines = 0;
+            self.state.force_line = false;
         }
-        let space = match kind {
+        let opened = if let Kind::Close(token) = kind {
+            self.state
+                .delimiters
+                .pop()
+                .filter(|frame| frame.token == token)
+        } else {
+            None
+        };
+        let space = self.space_before(kind);
+        self.gap_with_close(space, kind, opened);
+        self.docs.push(Doc::text(text));
+        if let Some(start) = opened.and_then(|frame| frame.group) {
+            self.group_from(start);
+        }
+        if let Kind::Open(token) = kind {
+            let padding = self.state.brace_padding.take();
+            let block = token == b'{' && padding.is_none();
+            let interpolation = token == b'{' && padding == Some("");
+            self.state.delimiters.push(Delimiter {
+                token,
+                group: (token != b'<' && !block && !interpolation).then_some(self.docs.len()),
+                block,
+                interpolation,
+                padding: padding.unwrap_or(""),
+            });
+        }
+        self.state.last = Some(kind);
+        self.state.keyword = Keyword::from_name(text);
+        self.state.force_line = kind == Kind::Semicolon;
+        self.state.continuation = matches!(role, Some(Role::Continuation));
+    }
+
+    fn space_before(&self, kind: Kind) -> bool {
+        let previous = self.state.last;
+        let follows_value = matches!(previous, Some(Kind::Word | Kind::Literal | Kind::Close(_)));
+        let after_separator = matches!(
+            previous,
+            Some(Kind::Binary | Kind::Colon | Kind::Comma | Kind::UnaryWord)
+        );
+        match kind {
             Kind::Close(_)
             | Kind::Comma
             | Kind::Colon
             | Kind::Semicolon
             | Kind::Dot
             | Kind::Open(b'<') => false,
-            Kind::Open(b'(') => {
-                matches!(
-                    previous,
-                    Some(Kind::Binary | Kind::Colon | Kind::Comma | Kind::UnaryWord)
-                ) || self.keyword_space()
-            }
-            Kind::Open(b'[') => {
-                matches!(
-                    previous,
-                    Some(Kind::Binary | Kind::Colon | Kind::Comma | Kind::UnaryWord)
-                ) || self.keyword_space()
-            }
+            Kind::Open(b'(' | b'[') => after_separator || self.keyword_space(),
             Kind::Open(b'{') => !matches!(previous, None | Some(Kind::Open(_) | Kind::Dot)),
             Kind::Binary => true,
-            Kind::Unary => !matches!(
-                previous,
-                None | Some(
-                    Kind::Open(_)
-                        | Kind::Binary
-                        | Kind::Unary
-                        | Kind::Colon
-                        | Kind::Comma
-                        | Kind::Dot
-                )
-            ),
-            _ => matches!(
-                previous,
-                Some(
-                    Kind::Word
-                        | Kind::Literal
-                        | Kind::Close(_)
-                        | Kind::Binary
-                        | Kind::Colon
-                        | Kind::Comma
-                        | Kind::UnaryWord
-                )
-            ),
-        };
-        self.gap(space);
-        self.append(text);
-        self.state.column = if text.contains(['\n', '\r']) {
-            text.rsplit(['\n', '\r'])
-                .next()
-                .unwrap_or("")
-                .chars()
-                .count()
-        } else {
-            self.state.column + text.chars().count()
-        };
-        self.state.last = Some(kind);
-        self.state.keyword = if matches!(kind, Kind::Word | Kind::UnaryWord | Kind::Binary) {
-            Keyword::from_name(text)
-        } else {
-            None
-        };
-        if let Kind::Open(delimiter) = kind {
-            self.state.delimiters.push(delimiter);
-        }
-        if matches!(kind, Kind::Open(b'{') | Kind::Semicolon) {
-            self.state.force_line = true;
-        }
-        if kind == Kind::Comma
-            && (self.state.delimiters.last() == Some(&b'{')
-                || self.state.column >= self.options.line_width
-                    && self.state.delimiters.last() == Some(&b'['))
-        {
-            self.state.force_line = true;
+            _ => follows_value || after_separator,
         }
     }
+
     fn keyword_space(&self) -> bool {
         self.state.keyword.is_some_and(|keyword| {
             !matches!(
@@ -609,54 +463,81 @@ impl Sink {
             )
         })
     }
-    fn gap(&mut self, space: bool) {
-        let lines = self
-            .state
-            .source_lines
-            .max(usize::from(self.state.force_line));
-        if !self.output.is_empty() && lines > 0 {
-            self.append(&"\n".repeat(lines));
-            self.state.column = 0;
-        } else if !self.output.is_empty() && space && self.state.column > 0 {
-            self.append(" ");
-            self.state.column += 1;
-        }
-        if self.state.column == 0 {
-            let depth = self.depth();
-            self.append(&self.options.indentation(depth));
-            self.state.column = depth * self.options.indent_width;
-        }
-        self.state.source_lines = 0;
-        self.state.force_line = false;
+
+    fn gap(&mut self, space: bool, kind: Kind) {
+        self.gap_with_close(space, kind, None);
     }
+
+    fn gap_with_close(&mut self, space: bool, kind: Kind, closing: Option<Delimiter>) {
+        let lines = std::mem::take(&mut self.state.source_lines);
+        let force = std::mem::take(&mut self.state.force_line);
+        let continuation = std::mem::take(&mut self.state.continuation);
+        let depth = self.depth();
+        let previous = self.state.last;
+        let inside = self.state.delimiters.last().copied();
+        let mut line = |flat, depth, count| self.docs.push(Doc::line(flat, depth, count));
+        if closing.is_some_and(|frame| frame.interpolation) {
+            if force {
+                line(None, depth, 1);
+            }
+        } else if let Some(closing) = closing
+            && (closing.block || closing.group.is_some())
+        {
+            if previous != Some(Kind::Open(closing.token)) {
+                line(
+                    (!closing.block && !force).then_some(closing.padding),
+                    depth,
+                    1,
+                );
+            }
+        } else if force {
+            line(None, depth, lines.max(1));
+        } else if let Some(inside) = inside
+            && previous == Some(Kind::Open(inside.token))
+            && (inside.block || inside.group.is_some())
+        {
+            line(
+                (!inside.block && (kind != Kind::Comment || lines == 0)).then_some(inside.padding),
+                depth,
+                1,
+            );
+        } else if lines > 1
+            || lines > 0 && (kind == Kind::Comment || previous == Some(Kind::Comment))
+        {
+            line(None, depth, lines);
+        } else if continuation && kind != Kind::Comment {
+            line(Some(" "), depth + 1, 1);
+        } else if previous == Some(Kind::Comma)
+            && kind != Kind::Comment
+            && let Some(frame) = inside
+            && (frame.group.is_some() || frame.block)
+        {
+            line((!frame.block).then_some(" "), depth, 1);
+        } else if lines > 0
+            && !inside.is_some_and(|frame| frame.group.is_some() || frame.interpolation)
+        {
+            line(None, depth, lines);
+        } else if space && previous.is_some() {
+            self.docs.push(Doc::text(" "));
+        }
+    }
+
     fn depth(&self) -> usize {
         self.state
             .delimiters
             .iter()
-            .filter(|delimiter| **delimiter != b'<')
+            .filter(|frame| frame.token != b'<' && !frame.interpolation)
             .count()
     }
 
-    fn append(&mut self, text: &str) {
-        if self.state.failed {
-            return;
+    pub fn fragment(mut self) -> Doc {
+        if self.state.last == Some(Kind::Comment) {
+            self.docs.push(Doc::line(None, 0, 1));
         }
-        if self.output.len().saturating_add(text.len()) > MAX_FORMATTED_BYTES {
-            self.state.failed = true;
-            return;
-        }
-        self.output.push_str(text);
+        Doc::group(self.docs)
     }
+
     pub fn finish(self) -> Result<String, &'static str> {
-        if self.state.failed {
-            return Err(
-                "formatted source exceeds the 16 MiB output budget; split this source into smaller modules",
-            );
-        }
-        let mut output = self.output;
-        if !output.is_empty() {
-            output.push('\n');
-        }
-        Ok(output)
+        document::print(&self.docs, self.options)
     }
 }

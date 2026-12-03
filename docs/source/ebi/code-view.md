@@ -1,9 +1,9 @@
-# CodeView
+# Code
 
 ```ebi-demo-open
 let before = r"def label(count):\n    return f'Items: {count}'"
 let after = r"def label(count):\n    return f'{count:02} items'"
-let view = <CodeView code={before} lang="python" w-340 h-144 font_size={16pt}
+let view = <Code code={before} lang="python" w-340 h-144 font_size={16pt}
     line_numbers={true} x_align={Align.Center} y_align={Align.Center}/>
 view.range(line=2).select(duration=300ms)
 wait(400ms)
@@ -13,16 +13,16 @@ view.range(line=1, end_line=2).edit(code=before, duration=700ms, animation="type
 view.select(duration=200ms)
 ```
 
-Edit either string, or try `animation="morph"` to move the surviving code into place. CodeView displays the source without running it.
+Edit either string, or try `animation="morph"` to move the surviving code into place. Code displays the source without running it.
 
 Use `src="file.py"`, `code={source}`, or a literal XML body. Give inline source a `lang`. Fixed dimensions let you [scroll](scrolling.md) or [wrap long lines](text-wrapping.md).
 
-A `CodeView` defaults to monospace. `Text` defaults to sans-serif.
+A `Code` defaults to monospace. `Text` defaults to sans-serif.
 
 ## Patch and edit
 
 `CodeStyle`, `CodeTheme` and `CodeSpan` name the records returned by their
-same-named constructors. `Text.edit` and `CodeView.edit` default to `0s`.
+same-named constructors. `Text.edit` and `Code.edit` default to `0s`.
 Other timed methods default to `300ms`. Set `ease` to change the pacing of a
 timed edit. It defaults to `"spring"`.
 
@@ -32,10 +32,10 @@ code.patch(src: String, animation: String = "morph", file?: String, range?: Code
 selection.edit(code?: String, src?: String, animation: String = "morph", file?: String): Animation
 ```
 
-Use `edit(text, font=...)` on a `Text` or `CodeView` to replace its
+Use `edit(text, font=...)` on a `Text` or `Code` to replace its
 content on the timeline. Use `edit(font=...)` to change the font and keep the
 current text. For text driven by a signal, bind the font to a signal to change
-it over time. A `CodeView` highlights the replacement in its current
+it over time. A `Code` highlights the replacement in its current
 language. Use `selection.edit(code=...)` to change only a source range. Pass a
 patch or replacement file as `src`. Specify `file` when the diff contains
 changes for multiple files.

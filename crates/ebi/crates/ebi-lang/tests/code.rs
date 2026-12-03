@@ -29,7 +29,7 @@ fn watched_source_patch_and_disjoint_changes_preserve_unchanged_source() {
     files.insert("sample.py.patch","--- a/sample.py\n+++ b/sample.py\n@@ -1 +1 @@\n-first = 1\n+first = 4\n@@ -3 +3 @@\n-last = 3\n+last = 5\n");
     files.insert(
         "main.ebi",
-        r#"let view=<CodeView src="sample.py" line_numbers={false}/>
+        r#"let view=<Code src="sample.py" line_numbers={false}/>
 Animation(children=[view])
 wait(1s)
 view.patch(src="sample.py.patch", duration=1s)
@@ -56,14 +56,14 @@ wait(1s)"#,
 #[test]
 fn raw_markup_foreign_syntax_is_literal_dedented_and_ast_foldable() {
     let prepared = prepare(
-        r#"let view=<CodeView lang="python" line_numbers={false}>
+        r#"let view=<Code lang="python" line_numbers={false}>
     def main():
         if 1 < 2:
             return f"value {1}"
         return 2
 
     print(main())
-</CodeView>
+</Code>
 Animation(children=[view])
 wait(1s)
 view.fold(range=view.range(line=3),duration=1s)
@@ -110,8 +110,8 @@ if true {
     }
 }
 '''
-let view=CodeView(code=code,lang="ebi")
-let other=CodeView(code=code,lang="ebi")
+let view=Code(code=code,lang="ebi")
+let other=Code(code=code,lang="ebi")
 Animation(children=[view])
 wait(1s)"####,
     )
@@ -170,14 +170,14 @@ wait(1s)"####,
 }
 #[test]
 fn style_selection_and_readable_errors_are_native_methods() {
-    let prepared=prepare(r#"let view=CodeView(code=r"value = 1",lang="python",spans=[CodeSpan(CodeRange(1,1,1,6),CodeStyle(fill=Color("orange3"),bold=true,underline=true))])
+    let prepared=prepare(r#"let view=Code(code=r"value = 1",lang="python",spans=[CodeSpan(CodeRange(1,1,1,6),CodeStyle(fill=Color("orange3"),bold=true,underline=true))])
 Animation(children=[view])
 view.select(ranges=[view.range(regex="value")],duration=1s)
 view.style(theme=CodeTheme(rules=[CodeRule("number",CodeStyle(fill=Color("purple3")))]),duration=1s)
 wait(1s)"#).unwrap();
     assert_eq!(prepared.animation.duration, 3.into());
     let error = prepare(
-        r#"let v=CodeView(code="x=1",lang="python",spans=[CodeSpan(CodeRange(9,1,9,3),CodeStyle())])
+        r#"let v=Code(code="x=1",lang="python",spans=[CodeSpan(CodeRange(9,1,9,3),CodeStyle())])
 Animation(children=[v])
 wait(1s)"#,
     )
@@ -185,30 +185,27 @@ wait(1s)"#,
     assert!(error.message.contains("line 9"), "{error}");
     for (source, expected) in [
         (
-            r#"let v=CodeView(code="x=1",lang="python")
+            r#"let v=Code(code="x=1",lang="python")
 v.fold(range=v.range(name="missing"))"#,
             "matched nothing",
         ),
         (
-            r#"let v=CodeView(code="x=1",lang="python")
+            r#"let v=Code(code="x=1",lang="python")
 v.select(ranges=[CodeRange(1,0,1,1)])"#,
             "1-based",
         ),
         (
-            r#"let v=CodeView(code="x=1",lang="python")
+            r#"let v=Code(code="x=1",lang="python")
 let invalid=v.range(level=0)"#,
             "1-based",
         ),
         (
-            r#"let v=CodeView(code="anything")
+            r#"let v=Code(code="anything")
 v.fold(range=CodeRange(1,1,1,1))"#,
             "no native syntax tree",
         ),
-        (r#"let v=CodeView()"#, "exactly one"),
-        (
-            r#"let v=<CodeView src="missing.py">body</CodeView>"#,
-            "exactly one",
-        ),
+        (r#"let v=Code()"#, "exactly one"),
+        (r#"let v=<Code src="missing.py">body</Code>"#, "exactly one"),
     ] {
         let error = prepare(source).unwrap_err();
         assert!(error.message.contains(expected), "{source}: {error}");
@@ -221,7 +218,7 @@ fn invalid_source_is_renderable_data_with_diagnostics() {
         ("ebi", "let value =\n"),
     ] {
         let source = format!(
-            "let view=CodeView(code=r\"\"\"{text}\"\"\",lang=\"{language}\")\nAnimation(children=[view])\nwait(1s)"
+            "let view=Code(code=r\"\"\"{text}\"\"\",lang=\"{language}\")\nAnimation(children=[view])\nwait(1s)"
         );
         let prepared = prepare(&source).unwrap();
         let Geometry::Code { document, .. } =
@@ -241,7 +238,7 @@ mut size=12pt
 mut numbers=true
 mut typeface=Font(["monospace"])
 sig contents="value = {count:02d}"
-let view=CodeView(code=contents,lang="python",font=typeface,font_size=size,line_numbers=numbers,theme=CodeTheme(rules=[CodeRule("number",CodeStyle(fill=tint))]),spans=[CodeSpan(CodeLines(1),CodeStyle(underline=true))])
+let view=Code(code=contents,lang="python",font=typeface,font_size=size,line_numbers=numbers,theme=CodeTheme(rules=[CodeRule("number",CodeStyle(fill=tint))]),spans=[CodeSpan(CodeLines(1),CodeStyle(underline=true))])
 Animation(children=[view])
 wait(1s)
 animate(count,to=2,duration=0s)
@@ -296,14 +293,14 @@ fn old_document_api_is_removed_and_writer_conflicts_are_explicit() {
         assert!(prepare(source).is_err(), "{source}");
     }
     let error=prepare(r#"mut tint=Color("blue3")
-let view=CodeView(code="x=1",lang="python",theme=CodeTheme(rules=[CodeRule("number",CodeStyle(fill=tint))]))
+let view=Code(code="x=1",lang="python",theme=CodeTheme(rules=[CodeRule("number",CodeStyle(fill=tint))]))
 view.style(theme=CodeTheme())"#).unwrap_err();
     assert!(error.message.contains("signal-controlled theme"), "{error}");
 }
 
 #[test]
 fn gutters_default_hidden_and_timed_style_retains_both_visibility_endpoints() {
-    let source = r#"let view=<CodeView lang="python">print("hello")</CodeView>
+    let source = r#"let view=<Code lang="python">print("hello")</Code>
 Animation(children=[view])
 wait(1s)
 view.style(line_numbers=true,scope_indicators=true,duration=400ms,ease="linear")
@@ -313,7 +310,7 @@ wait(800ms)"#;
     let prepared = prepare(source).unwrap();
     let Geometry::Code { options, .. } = prepared.animation.find("view").unwrap().geometry.as_ref()
     else {
-        panic!("CodeView constructor")
+        panic!("Code constructor")
     };
     assert!(!options.line_numbers && !options.scope_indicators);
     let state = &prepared.animation.code_views["view"];
@@ -349,11 +346,11 @@ wait(800ms)"#;
 
 #[test]
 fn gutter_style_calls_use_the_shared_default_duration_and_reject_invalid_flags() {
-    let prepared = prepare("let view=CodeView(code=r\"x=1\",lang=\"python\")\nview.style(line_numbers=true,scope_indicators=true)").unwrap();
+    let prepared = prepare("let view=Code(code=r\"x=1\",lang=\"python\")\nview.style(line_numbers=true,scope_indicators=true)").unwrap();
     assert_eq!(prepared.animation.duration, Fraction::new(3u64, 10u64));
     for flag in ["line_numbers", "scope_indicators"] {
         let error = prepare(&format!(
-            "let view=CodeView(code=r\"x=1\",lang=\"python\",{flag}=1pt)"
+            "let view=Code(code=r\"x=1\",lang=\"python\",{flag}=1pt)"
         ))
         .unwrap_err();
         assert!(error.message.contains("Bool"), "{error}");
@@ -364,7 +361,7 @@ fn gutter_style_calls_use_the_shared_default_duration_and_reject_invalid_flags()
 fn scope_indicator_signals_retain_types_and_timed_style_has_a_single_writer() {
     let prepared = prepare(
         r#"mut scopes=false
-let view=CodeView(code=r"x=1",lang="python",scope_indicators=scopes)
+let view=Code(code=r"x=1",lang="python",scope_indicators=scopes)
 Animation(children=[view])
 wait(1s)
 animate(scopes,to=true,duration=0s)
@@ -384,7 +381,7 @@ wait(1s)"#,
         );
     }
     for flag in ["line_numbers", "scope_indicators"] {
-        let error = prepare(&format!("mut showing=false\nlet view=CodeView(code=r\"x=1\",lang=\"python\",{flag}=showing)\nview.style({flag}=true,duration=500ms)")).unwrap_err();
+        let error = prepare(&format!("mut showing=false\nlet view=Code(code=r\"x=1\",lang=\"python\",{flag}=showing)\nview.style({flag}=true,duration=500ms)")).unwrap_err();
         assert!(
             error.message.contains(&format!("signal-controlled {flag}")),
             "{error}"
@@ -401,7 +398,7 @@ fn displayed_ebi_has_a_fixed_budget_independent_of_executable_module_limits() {
     files.insert("display.ebi", &displayed);
     files.insert(
         "main.ebi",
-        "let view=<CodeView src=\"display.ebi\"/>\nAnimation(children=[view])\nwait(1s)",
+        "let view=<Code src=\"display.ebi\"/>\nAnimation(children=[view])\nwait(1s)",
     );
     let mut engine = Engine::default();
     engine.limits.max_parse_steps = 256;
@@ -436,10 +433,7 @@ fn large_code_stays_unshaped_until_needed_and_can_be_folded_before_first_layout(
         .map(|index| format!("def large_{index}():\n    first = 1\n    second = 2\n"))
         .collect::<String>();
     files.insert("large.py", &source);
-    files.insert(
-        "unused.ebi",
-        "let view=<CodeView src=\"large.py\"/>\nwait(1s)",
-    );
+    files.insert("unused.ebi", "let view=<Code src=\"large.py\"/>\nwait(1s)");
     let unused = Engine::default()
         .prepare("unused.ebi", &files, &Default::default())
         .unwrap();
@@ -456,14 +450,14 @@ fn large_code_stays_unshaped_until_needed_and_can_be_folded_before_first_layout(
         *pending && children.is_empty(),
         "unused source must not build glyphs"
     );
-    files.insert("main.ebi","let view=<CodeView src=\"large.py\" line_numbers={false}/>\nAnimation(children=[view])\nfor selected in view.ranges() { selected.fold(duration=0s) }\nwait(1s)");
+    files.insert("main.ebi","let view=<Code src=\"large.py\" line_numbers={false}/>\nAnimation(children=[view])\nfor selected in view.ranges() { selected.fold(duration=0s) }\nwait(1s)");
     let prepared = Engine::default()
         .prepare("main.ebi", &files, &Default::default())
         .unwrap();
     assert_eq!(
         prepared.element_sources.len(),
         1,
-        "glyph provenance is resolved through the owning CodeView, not eagerly expanded"
+        "glyph provenance is resolved through the owning Code, not eagerly expanded"
     );
     let sampled = sample(&prepared, 0.into());
     let Geometry::Code {
@@ -486,7 +480,7 @@ fn large_code_stays_unshaped_until_needed_and_can_be_folded_before_first_layout(
 #[test]
 fn no_op_presentations_keep_their_duration_without_events_or_duplicate_retained_payloads() {
     let prepared = prepare(
-        r#"let view=<CodeView lang="python">x = 1</CodeView>
+        r#"let view=<Code lang="python">x = 1</Code>
 Animation(children=[view])
 repeat 200 {
     view.select(duration=1ms)
@@ -501,7 +495,7 @@ wait(1s)"#,
 #[test]
 fn changed_presentation_metadata_and_checkpoint_roots_obey_byte_limits() {
     let mut files = MemorySources::default();
-    let changed = r#"let view=<CodeView lang="python">x = 1</CodeView>
+    let changed = r#"let view=<Code lang="python">x = 1</Code>
 Animation(children=[view])
 let selection=[CodeRange(1,1,1,2)]
 repeat 100 {
@@ -518,7 +512,7 @@ wait(1s)"#;
     // Event storage spends the same retained-data budget as subsequent call
     // arguments, so either check may be the first to reject the next edit.
     assert!(
-        error.message.contains("CodeView timeline metadata")
+        error.message.contains("Code timeline metadata")
             || error.message.contains("generated value byte budget"),
         "{error}"
     );
@@ -548,7 +542,12 @@ fn code_view_benchmark() {
     let mut preparation = Vec::new();
     let mut demanded = Vec::new();
     for index in 0..9 {
-        files.insert("main.ebi",format!("let view=CodeView(src=\"lazy.py\",id=\"bench_{index}\",line_numbers=false)\nwait(1s)"));
+        files.insert(
+            "main.ebi",
+            format!(
+                "let view=Code(src=\"lazy.py\",id=\"bench_{index}\",line_numbers=false)\nwait(1s)"
+            ),
+        );
         let start = Instant::now();
         let prepared = Engine::default()
             .prepare("main.ebi", &files, &Default::default())
@@ -579,7 +578,7 @@ fn code_view_benchmark() {
     preparation.sort();
     demanded.sort();
     eprintln!(
-        "CodeView unused 1000-function source median prepare {:?}; native work deferred until demand {:?}; eager-equivalent {:?}",
+        "Code unused 1000-function source median prepare {:?}; native work deferred until demand {:?}; eager-equivalent {:?}",
         preparation[4],
         demanded[4],
         preparation[4] + demanded[4]

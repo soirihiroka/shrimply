@@ -53,7 +53,7 @@ pub fn parse_css_color(value: &str) -> Option<Color<u8>> {
         let index = names::NAMES
             .binary_search_by_key(&name, |(name, _)| *name)
             .ok()?;
-        return Some(Color::from(names::NAMES[index].1));
+        return Some(names::NAMES[index].1);
     };
     let body = value
         .strip_prefix(function)?

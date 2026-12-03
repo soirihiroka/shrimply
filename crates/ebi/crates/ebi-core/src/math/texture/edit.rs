@@ -328,7 +328,7 @@ pub(super) fn cost(operation: Op, args: &Arguments) -> Result<Cost, String> {
         }
         Op::Grayscale => work = checked_product(count, 4)?,
         Op::Invert => {}
-        Op::Texture | Op::Draw => unreachable!("texture specialized cost"),
+        Op::Texture | Op::Draw | Op::Shader => unreachable!("texture specialized cost"),
     }
     result_cost(out, work, scratch)
 }
@@ -503,7 +503,7 @@ pub(super) fn execute(operation: Op, args: &Arguments) -> Result<Value, String> 
             }
             image::cutout(source, threshold)
         }
-        Op::Texture | Op::Draw => unreachable!("texture specialized execution"),
+        Op::Texture | Op::Draw | Op::Shader => unreachable!("texture specialized execution"),
     };
     publish([output.width(), output.height()], output.into_raw())
 }

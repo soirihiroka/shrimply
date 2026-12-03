@@ -51,9 +51,7 @@ fn parse(token: &str) -> Result<Option<Token>, String> {
                     math::arithmetic("/", value, Fraction::from(100))?,
                 )));
             }
-            if !Color::names().any(|name| name.eq_ignore_ascii_case(value)) {
-                Color::parse(value)?;
-            }
+            Color::parse(value)?;
             return Ok(Some(Token::Color(index, value.into())));
         }
     }
@@ -98,9 +96,7 @@ pub(super) fn completions(prefix: &str) -> Vec<String> {
         .collect();
     for name in STOP_NAMES {
         if prefix.starts_with(&format!("{name}-")) || format!("{name}-").starts_with(prefix) {
-            tokens.extend(
-                Color::names().map(|color| format!("{name}-{}", color.to_ascii_lowercase())),
-            );
+            tokens.extend(Color::names().map(|color| format!("{name}-{color}")));
             tokens
                 .extend([0, 10, 25, 50, 75, 90, 100].map(|position| format!("{name}-{position}%")));
         }

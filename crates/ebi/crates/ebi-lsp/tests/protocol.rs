@@ -12,7 +12,7 @@ fn native_definitions_cover_functions_methods_constants_types_and_both_markup_ta
         "let rows=df[\"n\"].to_list()\n",
         "fn twice(value:Number):Number{return value*2}\n",
         "let doubled=[1,2].map(twice)\n",
-        "let view=<CodeView lang=\"python\">\nx=1\n</CodeView>\n",
+        "let view=<Code lang=\"python\">\nx=1\n</Code>\n",
         "let ranges=view.ranges()\n",
         "view.scroll_to(line=1)\n",
         "let pi=PI\n",
@@ -32,9 +32,9 @@ fn native_definitions_cover_functions_methods_constants_types_and_both_markup_ta
         (0, "width", "Box"),
         (2, "to_list", "DataFrame.to_list"),
         (4, "map", "List.map"),
-        (5, "CodeView", "CodeView"),
-        (7, "CodeView", "CodeView"),
-        (8, "ranges", "CodeView.ranges"),
+        (5, "Code", "Code"),
+        (7, "Code", "Code"),
+        (8, "ranges", "Code.ranges"),
         (9, "scroll_to", "Element.scroll_to"),
         (10, "PI", "PI"),
         (11, "Center", "Align.Center"),
@@ -1361,7 +1361,7 @@ fn utility_completion_never_treats_strings_comments_or_attribute_values_as_attri
         "let value=\"<Box w-\"",
         "# <Box w-",
         "let panel=<Box id=\"w-\" />",
-        "let view=<CodeView lang=\"python\">\n<Box w-\n</CodeView>",
+        "let view=<Code lang=\"python\">\n<Box w-\n</Code>",
     ] {
         let offset = source.find("w-").unwrap() + 2;
         let prefix = &source[..offset];
@@ -1512,7 +1512,7 @@ fn literal_completion_edits_round_trip_ebi_braces_and_control_characters() {
 fn code_ranges_expose_named_types_actions_and_timing_from_the_native_registry() {
     let dir = tempfile::tempdir().unwrap();
     let uri = format!("file://{}", dir.path().join("main.ebi").display());
-    let source = "let code=CodeView(code=r\"def main():\\n    return 1\",lang=\"python\")\nAnimation(children=[code])\nlet section=code.range(name=\"main\")\nsection.fold(duration=400ms)\nwait(1s)\n";
+    let source = "let code=Code(code=r\"def main():\\n    return 1\",lang=\"python\")\nAnimation(children=[code])\nlet section=code.range(name=\"main\")\nsection.fold(duration=400ms)\nwait(1s)\n";
     let mut messages = vec![
         initialize(dir.path()),
         notification(

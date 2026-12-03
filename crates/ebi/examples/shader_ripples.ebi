@@ -1,0 +1,34 @@
+# Two moving wave sources interfere across an RGBA texture.
+fn wave(x: Number, y: Number, phase: Number, center_x: Number, center_y: Number): Number {
+    let distance = hypot(x - center_x, y - center_y)
+    return sin(26 * distance - 3 * phase)
+}
+
+fn ripples(u: Number, v: Number, phase: Number, palette: Color, scale: List<Number, 2>): Color {
+    let x = (2 * u - 1) * scale[0]
+    let y = (2 * v - 1) * scale[1]
+    let orbit_x = 0.58 * cos(phase)
+    let orbit_y = 0.38 * sin(phase)
+    let first = wave(x, y, phase, orbit_x, orbit_y)
+    let second = wave(x, y, phase, -orbit_x, -orbit_y)
+    let interference = 0.5 + 0.25 * (first + second)
+    let ridge = interference * interference * interference
+    let crossing = 0.5 + 0.5 * first * second
+    let halo = 1 / (1 + 0.7 * (x * x + y * y))
+    return Rgb(
+        clamp(0.018 + halo * (0.31 * crossing + 0.48 * ridge * palette.to_rgb().red), 0, 1),
+        clamp(0.026 + halo * (0.12 * crossing + 0.8 * ridge * palette.to_rgb().green), 0, 1),
+        clamp(0.065 + halo * (0.34 * crossing + 0.63 * ridge * palette.to_rgb().blue), 0, 1),
+    )
+}
+
+mut phase = 0
+let cyan = Rgb(0.09, 0.94, 1)
+let interference = <Image width={960pt} height={540pt} src={ShaderTexture(
+    size = [416, 234],
+    shader = ripples,
+    inputs = { phase = phase, palette = cyan, scale = [16 / 9, 1] },
+)}/>
+
+Animation(children = [interference])
+animate(phase, to = TAU, duration = 6s, ease = "linear")

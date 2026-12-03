@@ -4,7 +4,7 @@ use ebi_core::{
 };
 use ebi_lang::{Engine, MemorySources, Preparation, Prepared};
 
-const VIEW: &str = r#"let code=<CodeView lang="python">
+const VIEW: &str = r#"let code=<Code lang="python">
 class WorkQueue:
     def push(self, value):
         if value:
@@ -17,7 +17,7 @@ class WorkQueue:
 class Other:
     def push(self, value):
         return value
-</CodeView>
+</Code>
 Animation(children=[code])
 "#;
 fn prepare(body: &str) -> Result<Prepared, ebi_core::Diagnostic> {
@@ -117,7 +117,7 @@ fn line_character_and_regex_queries_share_unicode_coordinates_and_within_semanti
     let mut files = MemorySources::default();
     files.insert(
         "main.ebi",
-        r#"let code=CodeView(code=r"αβ\nred red\ntail",lang="plain")
+        r#"let code=Code(code=r"αβ\nred red\ntail",lang="plain")
 Animation(children=[code])
 let letter=code.range(character=2)
 let point=code.range(line=2,column=5)
@@ -202,7 +202,7 @@ fn bound_ranges_reject_cross_view_stale_revision_and_unadded_owner_in_full_and_d
         for (body, expected) in [
             (
                 r#"let selected=code.range(name="WorkQueue.push")
-let other=CodeView(code=r"def other():\n    return 1",lang="python")
+let other=Code(code=r"def other():\n    return 1",lang="python")
 Animation(children=[other])
 other.fold(range=selected,duration=0s)"#,
                 "belongs to",
@@ -227,7 +227,7 @@ selected.fold(duration=0s)"#,
     let mut files = MemorySources::default();
     files.insert(
         "main.ebi",
-        "let code=<CodeView lang=\"python\">def f():\n    return 1</CodeView>\nlet selected=code.range(name=\"f\")\nselected.fold()\nAnimation()",
+        "let code=<Code lang=\"python\">def f():\n    return 1</Code>\nlet selected=code.range(name=\"f\")\nselected.fold()\nAnimation()",
     );
     let error = Engine::default()
         .prepare("main.ebi", &files, &Default::default())
@@ -264,9 +264,9 @@ fn folding_a_shared_boundary_without_any_complete_body_line_fails_clearly() {
     let mut files = MemorySources::default();
     files.insert(
         "main.ebi",
-        r#"let code=<CodeView lang="javascript">function one() {
+        r#"let code=<Code lang="javascript">function one() {
 return 1;} function two() {
-return 2;}</CodeView>
+return 2;}</Code>
 Animation(children=[code])
 code.range(name="one").fold(duration=0s)"#,
     );
@@ -282,7 +282,7 @@ code.range(name="one").fold(duration=0s)"#,
 #[test]
 fn regex_empty_matches_advance_and_repeated_suffix_searches_are_work_bounded() {
     let mut files = MemorySources::default();
-    files.insert("main.ebi",format!("let code=CodeView(code=r\"{}\",lang=\"plain\")\nlet found=code.ranges(regex=r\"a{{1000}}z|a\")\nwait(1s)","a".repeat(200)));
+    files.insert("main.ebi",format!("let code=Code(code=r\"{}\",lang=\"plain\")\nlet found=code.ranges(regex=r\"a{{1000}}z|a\")\nwait(1s)","a".repeat(200)));
     let mut engine = Engine::default();
     engine.limits.max_operations = 5_000;
     engine.limits.max_native_work = 5_000;
@@ -297,7 +297,7 @@ fn regex_empty_matches_advance_and_repeated_suffix_searches_are_work_bounded() {
     assert_eq!(prepared.bindings["matches"].list().unwrap().len(), 1);
     files.insert(
         "main.ebi",
-        r#"let code=CodeView(code=r"a\r\nβ",lang="plain")
+        r#"let code=Code(code=r"a\r\nβ",lang="plain")
 let matches=code.ranges(regex=r"")
 wait(1s)"#,
     );
@@ -334,7 +334,7 @@ fn named_single_line_declarations_are_exact_ranges_and_remain_stylable_but_not_f
         ),
     ] {
         let mut files = MemorySources::default();
-        files.insert("main.ebi", format!("let code=CodeView(code=r\"{source}\",lang=\"{language}\")\nAnimation(children=[code])\nlet selected=code.range(name=\"{name}\")\nselected.style(style=CodeStyle(underline=true),duration=0s)\nwait(1s)"));
+        files.insert("main.ebi", format!("let code=Code(code=r\"{source}\",lang=\"{language}\")\nAnimation(children=[code])\nlet selected=code.range(name=\"{name}\")\nselected.style(style=CodeStyle(underline=true),duration=0s)\nwait(1s)"));
         let prepared = Engine::default()
             .prepare("main.ebi", &files, &Default::default())
             .unwrap();
@@ -345,7 +345,7 @@ fn named_single_line_declarations_are_exact_ranges_and_remain_stylable_but_not_f
             "{language}"
         );
         assert_eq!(prepared.animation.code_views["code"].options.spans.len(), 1);
-        files.insert("main.ebi", format!("let code=CodeView(code=r\"{source}\",lang=\"{language}\")\nAnimation(children=[code])\ncode.range(name=\"{name}\").fold(duration=0s)"));
+        files.insert("main.ebi", format!("let code=Code(code=r\"{source}\",lang=\"{language}\")\nAnimation(children=[code])\ncode.range(name=\"{name}\").fold(duration=0s)"));
         let error = Engine::default()
             .prepare("main.ebi", &files, &Default::default())
             .unwrap_err();
@@ -363,7 +363,7 @@ fn range_query_benchmark() {
             .map(|index| format!("def item_{index}():\n    return {index}\n"))
             .collect::<String>(),
     );
-    files.insert("main.ebi", "let code=CodeView(src=\"large.py\")\nlet all=code.ranges()\nlet one=code.range(name=\"item_999\")\nwait(1s)");
+    files.insert("main.ebi", "let code=Code(src=\"large.py\")\nlet all=code.ranges()\nlet one=code.range(name=\"item_999\")\nwait(1s)");
     let mut timings = Vec::new();
     for iteration in 0..9 {
         let start = std::time::Instant::now();
@@ -392,7 +392,7 @@ fn line_character_and_regex_queries_share_unicode_and_crlf_coordinates() {
     files.insert(
         "main.ebi",
         r#"
-let code=<CodeView src="sample.txt" lang="plain"/>
+let code=<Code src="sample.txt" lang="plain"/>
 Animation(children=[code])
 let beta_line=code.range(line=1,column=3,length=1)
 let beta_character=code.range(character=3)

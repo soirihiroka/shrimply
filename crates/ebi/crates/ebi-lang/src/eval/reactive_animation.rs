@@ -545,10 +545,17 @@ impl Runtime<'_, '_> {
                         call.argument(index).map(|value| (parameter.name, value))
                     });
                     if let Some(operation) = ebi_core::code::values::Native::from_name(name) {
-                        let arguments = supplied.map(|(name, value)| {
-                            self.lower_expression(value, env, locals, depth + 1)
-                                .map(|node| (name.to_owned(), node))
-                        }).collect::<Result<BTreeMap<_, _>, _>>()?;
+                        let mut arguments = BTreeMap::new();
+                        for (name, value) in supplied {
+                            if matches!(call.builtin.execute, prelude::Execution::Shader { bake: true }) && name == "shader" {
+                                let callback = self.expression(value, env)?;
+                                let (wgsl, work) = self.shader_program(&callback, expr.span)?;
+                                arguments.insert("wgsl".into(), self.graph_node(Node::Constant(wgsl), expr.span)?);
+                                arguments.insert("work".into(), self.graph_node(Node::Constant(work), expr.span)?);
+                            } else {
+                                arguments.insert(name.to_owned(), self.lower_expression(value, env, locals, depth + 1)?);
+                            }
+                        }
                         return self.graph_node(Node::NativeConfig { operation, arguments }, expr.span);
                     }
                     if name == "str" && args.len() == 1 {

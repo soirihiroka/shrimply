@@ -2,8 +2,8 @@
 let title = <Text position={[0%, -43%]} font_size={28pt}>Source code is animation data.</Text>
 let python_title = <Text font_size={18pt} fill="blue2">Python · parsed patch · scope folding</Text>
 let ebi_title = <Text font_size={18pt} fill="green2">Ebi · native parser · live styles</Text>
-let python_view = <CodeView src="code_view_sample.py" font_size={15pt} />
-let ebi_view = <CodeView src="code_view_sample.ebi" font_size={12pt} />
+let python_view = <Code src="code_view_sample.py" font_size={15pt} />
+let ebi_view = <Code src="code_view_sample.ebi" font_size={12pt} />
 let panels = <Box flex flex-row width={90%} height={70%} gap={50pt} align={Align.Start} x_align={Align.Center} y_align={Align.Center} position={[0%, 3%]}>
     <Box flex flex-col width={45%} height={100%} gap={18pt} align={Align.Start}>
         {python_title}

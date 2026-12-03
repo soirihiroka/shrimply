@@ -14,6 +14,7 @@ mod pure;
 mod reactive;
 mod reactive_animation;
 mod resources;
+mod shader;
 mod signals;
 mod templates;
 use reactive::Binding;

@@ -29,7 +29,7 @@ view.scroll_to(
 ): Animation
 ```
 
-Use `to` for both axes, `x` or `y` for a single axis, or `line` or `range` with [CodeView](code-view.md). Line numbers start at 1. Set `overflow="auto"` to show a scrollbar when needed, `"scroll"` to show it always, `"hidden"` to clip without a scrollbar, or `"visible"` to leave content unclipped. Use `overflow_x` and `overflow_y` to control the axes separately.
+Use `to` for both axes, `x` or `y` for a single axis, or `line` or `range` with [Code](code-view.md). Line numbers start at 1. Set `overflow="auto"` to show a scrollbar when needed, `"scroll"` to show it always, `"hidden"` to clip without a scrollbar, or `"visible"` to leave content unclipped. Use `overflow_x` and `overflow_y` to control the axes separately.
 
 ## Shared reactive offset
 

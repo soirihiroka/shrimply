@@ -40,6 +40,14 @@ pub enum Unit {
 }
 
 impl Unit {
+    pub(crate) fn suffix_list(self) -> String {
+        UNIT_SPELLINGS
+            .iter()
+            .filter_map(|&(suffix, unit, ..)| (unit == self).then_some(suffix))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     fn mixes_seconds(self, other: Self) -> bool {
         matches!(
             (self, other),
@@ -49,12 +57,13 @@ impl Unit {
 }
 
 // Parsing aliases and canonical display spellings share one unit definition.
+// Duration entries follow compound-literal order.
 const UNIT_SPELLINGS: &[(&str, Unit, u64, u64, bool)] = &[
     ("", Unit::Number, 1, 1, true),
     ("pt", Unit::Length, 1, 1, true),
     ("px", Unit::Length, 3, 4, false),
-    ("s", Unit::Duration, 1, 1, true),
     ("m", Unit::Duration, 60, 1, false),
+    ("s", Unit::Duration, 1, 1, true),
     ("ms", Unit::Duration, 1, 1000, false),
     ("deg", Unit::Angle, 1, 1, true),
     ("fps", Unit::Rate, 1, 1, true),
@@ -104,10 +113,10 @@ impl Number {
                     return Err("only durations can combine units; write 4m1s, or separate other values with an operator".into());
                 }
                 if previous_scale.is_some_and(|previous| scale >= previous) {
-                    return Err(
-                        "compound duration units must occur once in decreasing order: m, s, ms"
-                            .into(),
-                    );
+                    return Err(format!(
+                        "compound duration units must occur once in decreasing order: {}",
+                        Unit::Duration.suffix_list()
+                    ));
                 }
                 result = Some(total.binary("+", value)?);
             } else {

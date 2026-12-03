@@ -265,7 +265,7 @@ pub fn range_bounds(
         ..
     } = element.geometry.as_ref()
     else {
-        return Err("source range scrolling requires CodeView".into());
+        return Err("source range scrolling requires Code".into());
     };
     let snapshot = presentation.as_ref().map_or_else(
         || {
@@ -282,7 +282,7 @@ pub fn range_bounds(
         .layout
         .text
         .resolved
-        .ok_or("source range scrolling requires resolved CodeView layout")?;
+        .ok_or("source range scrolling requires resolved Code layout")?;
     let endpoint = endpoint(&element.id, &snapshot, recipe)?;
     let selected_bytes = ebi_core::code::view::resolve_ranges(
         &element.id,
@@ -442,7 +442,7 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
         ..
     } = Arc::make_mut(&mut element.geometry)
     else {
-        unreachable!("pending CodeView descriptor")
+        unreachable!("pending Code descriptor")
     };
     *document = resolved.document.clone();
     *options = resolved.options.clone();

@@ -379,7 +379,7 @@ pub fn completions(element: &str, prefix: &str) -> Vec<Description> {
             values.extend(["full", "25%", "50%", "75%", "100%"].map(str::to_owned));
         }
         if matches!(family.values, Values::Color | Values::Border) {
-            values.extend(Color::names().map(str::to_ascii_lowercase));
+            values.extend(Color::names().map(str::to_owned));
         }
         tokens.extend(
             values

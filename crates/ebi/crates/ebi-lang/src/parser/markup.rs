@@ -1,5 +1,11 @@
 //! Native element notation lowers directly to ordinary, typed constructor calls.
 use super::*;
+use crate::formatter::{Body, Doc, FormatOptions, Sink, Tag, simple_text};
+
+enum Embedded {
+    Attribute(Option<(usize, usize)>),
+    Child,
+}
 
 fn call(name: &str, args: Vec<(Option<String>, Expr)>, span: Span) -> Expr {
     Expr {
@@ -121,6 +127,21 @@ impl Parser<'_> {
     }
 
     pub(super) fn markup_expression(&mut self) -> Result<Expr, Diagnostic> {
+        let formatting = self.formatting.take();
+        let options = formatting.as_ref().and_then(Sink::options);
+        let result = self.markup_node(options);
+        self.formatting = formatting;
+        let (expr, doc) = result?;
+        if let (Some(sink), Some(doc)) = (&mut self.formatting, doc) {
+            sink.markup(doc);
+        }
+        Ok(expr)
+    }
+
+    fn markup_node(
+        &mut self,
+        options: Option<FormatOptions>,
+    ) -> Result<(Expr, Option<Doc>), Diagnostic> {
         self.depth += 1;
         if self.depth > 96 {
             return Err(self.error(
@@ -130,14 +151,57 @@ impl Parser<'_> {
         if let Some(openings) = &self.markup {
             self.markup_stack.push(openings.len());
         }
-        let result = self.markup_element();
+        let result = self.markup_element(options);
         if self.markup.is_some() {
             self.markup_stack.pop();
         }
         self.depth -= 1;
         result
     }
-    fn markup_element(&mut self) -> Result<Expr, Diagnostic> {
+    fn markup_embedded(
+        &mut self,
+        options: Option<FormatOptions>,
+        embedded: Embedded,
+    ) -> Result<(Expr, Option<Doc>), Diagnostic> {
+        self.formatting = options.map(Sink::new);
+        if let Some(sink) = &mut self.formatting {
+            sink.interpolation();
+        }
+        let result = (|| {
+            if !self.eat_token("{") {
+                return Err(self.error("expected markup expression"));
+            }
+            if matches!(embedded, Embedded::Child) {
+                *self
+                    .delimiters
+                    .last_mut()
+                    .expect("open child interpolation") = b'(';
+            }
+            self.trivia();
+            if let Embedded::Attribute(Some((opening, attribute))) = embedded
+                && let Some(openings) = &mut self.markup
+            {
+                openings[opening].attributes[attribute]
+                    .value
+                    .as_mut()
+                    .expect("attribute value metadata")
+                    .start = self.offset;
+            }
+            let expression = self.expr(0)?;
+            self.skip_lines();
+            if !self.eat_token("}") {
+                return Err(self.error("expected '}' after the markup expression"));
+            }
+            Ok(expression)
+        })();
+        let doc = self.formatting.take().map(Sink::fragment);
+        Ok((result?, doc))
+    }
+
+    fn markup_element(
+        &mut self,
+        options: Option<FormatOptions>,
+    ) -> Result<(Expr, Option<Doc>), Diagnostic> {
         let mut span = self.span();
         self.charge();
         self.highlight(self.offset, self.offset + 1, "punctuation");
@@ -161,8 +225,6 @@ impl Parser<'_> {
                 },
                 opening_end: None,
                 closing: None,
-                closing_indent_is_trivia: false,
-                child_indents: vec![],
                 text_body: None,
                 self_closing: false,
                 attributes: vec![],
@@ -176,6 +238,7 @@ impl Parser<'_> {
         tag_span.end = tag_span.start + tag.len();
         self.highlight(tag_span.start, tag_span.end, "tag");
         let constructor = tag.as_str();
+        let mut layout = options.map(|_| Tag::new(self.text, &tag, tag_span.end));
         if let (Some(index), Some(openings)) = (opening, &mut self.markup) {
             openings[index].name = tag.clone();
             openings[index].name_span = tag_span;
@@ -184,7 +247,7 @@ impl Parser<'_> {
         let mut args: Vec<(Option<String>, Expr)> = Vec::new();
         let mut utilities: Vec<(String, Expr)> = Vec::new();
         let mut gradient = crate::utilities::Gradient::default();
-        loop {
+        let opener_end = loop {
             self.trivia();
             self.skip_lines();
             if self.rest().starts_with("/>") {
@@ -197,11 +260,15 @@ impl Parser<'_> {
                     openings[index].element_span.end = self.offset;
                     openings[index].self_closing = true;
                 }
-                return Ok(tagged_call(
-                    constructor,
-                    self.merge_utilities(args, utilities, &gradient)?,
-                    span,
-                    tag_span,
+                let doc = layout.map(|tag| tag.finish(self.offset - 2, None, self.offset));
+                return Ok((
+                    tagged_call(
+                        constructor,
+                        self.merge_utilities(args, utilities, &gradient)?,
+                        span,
+                        tag_span,
+                    ),
+                    doc,
                 ));
             }
             if self.rest().starts_with('>') {
@@ -211,7 +278,7 @@ impl Parser<'_> {
                     openings[index].span.end = self.offset - 1;
                     openings[index].opening_end = Some(self.offset);
                 }
-                break;
+                break self.offset;
             }
             if self.eof() {
                 return Err(self.error(format!(
@@ -231,9 +298,6 @@ impl Parser<'_> {
                 .count();
             let attribute = self.rest()[..count].to_owned();
             self.highlight(self.offset, self.offset + count, "property");
-            if let Some(sink) = &mut self.formatting {
-                sink.token(&attribute);
-            }
             self.charge();
             self.advance(count);
             attribute_span.end = self.offset;
@@ -259,6 +323,9 @@ impl Parser<'_> {
                 None
             };
             if !assigned && !boolean {
+                if let Some(layout) = &mut layout {
+                    layout.attribute(attribute_span.start..attribute_span.end, &attribute, None);
+                }
                 let lowered = gradient
                     .apply(constructor, &attribute, attribute_span)
                     .and_then(|handled| {
@@ -295,6 +362,8 @@ impl Parser<'_> {
             {
                 return Err(self.error(format!("duplicate '{attribute}' attribute on <{tag}>")));
             }
+            let mut value_doc = None;
+            let mut attribute_end = attribute_span.end;
             let mut value = if self.eat("=") {
                 if let (Some(index), Some(attribute), Some(openings)) =
                     (opening, attribute_index, &mut self.markup)
@@ -305,21 +374,25 @@ impl Parser<'_> {
                         ..attribute_span
                     });
                 }
+                let value_start = self.offset;
                 if self.quoted() {
-                    self.string_expression()?
-                } else if self.eat("{") {
-                    if let (Some(index), Some(attribute), Some(openings)) =
-                        (opening, attribute_index, &mut self.markup)
-                    {
-                        openings[index].attributes[attribute]
-                            .value
-                            .as_mut()
-                            .expect("attribute value metadata")
-                            .start = self.offset;
-                    }
-                    let expression = self.expr(0)?;
-                    self.expect("}")?;
-                    expression
+                    let value = self.string_expression()?;
+                    attribute_end = value.span.end;
+                    value_doc = options.map(|_| {
+                        (
+                            value_start,
+                            Doc::text(&self.text[value_start..attribute_end]),
+                        )
+                    });
+                    value
+                } else if self.is("{") {
+                    let (value, doc) = self.markup_embedded(
+                        options,
+                        Embedded::Attribute(opening.zip(attribute_index)),
+                    )?;
+                    attribute_end = self.offset;
+                    value_doc = doc.map(|doc| (value_start, doc));
+                    value
                 } else {
                     return Err(self.error(format!("attribute '{attribute}' requires a quoted string or {{expression}}; write {attribute}={{value}}")));
                 }
@@ -334,6 +407,9 @@ impl Parser<'_> {
                 (opening, attribute_index, &mut self.markup)
             {
                 openings[index].attributes[attribute].value = Some(value.span);
+            }
+            if let Some(layout) = &mut layout {
+                layout.attribute(attribute_span.start..attribute_end, &attribute, value_doc);
             }
             // Constructor metadata owns the type rule. Color-valued string
             // attributes are just the existing Color(...) call, never CSS parsing.
@@ -357,7 +433,7 @@ impl Parser<'_> {
                 value = call("Color", vec![(None, value)], conversion_span);
             }
             args.push((Some(attribute), value));
-        }
+        };
         if let Some(crate::prelude::MarkupContent::Literal { parameter, dedent }) =
             crate::prelude::builtin(constructor).map(|builtin| builtin.content)
         {
@@ -421,11 +497,21 @@ impl Parser<'_> {
             }
             self.advance(closing.len());
             span.end = self.offset;
-            return Ok(tagged_call(
-                constructor,
-                self.merge_utilities(args, utilities, &gradient)?,
-                span,
-                tag_span,
+            let doc = layout.map(|tag| {
+                tag.finish(
+                    opener_end - 1,
+                    Some((opener_end..body_span.end, Body::Verbatim)),
+                    self.offset,
+                )
+            });
+            return Ok((
+                tagged_call(
+                    constructor,
+                    self.merge_utilities(args, utilities, &gradient)?,
+                    span,
+                    tag_span,
+                ),
+                doc,
             ));
         }
         let text_element = crate::prelude::builtin(constructor).is_some_and(|builtin| {
@@ -483,23 +569,24 @@ impl Parser<'_> {
                         "<{tag}> contains text, not nested elements; put labels inside a Box"
                     )));
                 }
-                children.push(self.markup_expression()?);
+                let child_start = self.offset;
+                let (child, doc) = self.markup_node(options)?;
+                if let (Some(layout), Some(doc)) = (&mut layout, doc) {
+                    layout.child(child_start..self.offset, true, doc);
+                }
+                children.push(child);
                 continue;
             }
             if self.rest().starts_with('{') && !self.rest().starts_with("{{") {
                 let expression_span = self.span();
-                self.advance(1);
                 if text_element {
+                    self.advance(1);
                     text.push(self.string_interpolation(expression_span)?);
                 } else {
-                    self.delimiters.push(b'(');
-                    self.trivia();
-                    let expression = self.expr(0)?;
-                    if !self.rest().starts_with('}') {
-                        return Err(self.error("expected '}' after the child expression"));
+                    let (expression, doc) = self.markup_embedded(options, Embedded::Child)?;
+                    if let (Some(layout), Some(doc)) = (&mut layout, doc) {
+                        layout.child(expression_span.start..self.offset, false, doc);
                     }
-                    self.advance(1);
-                    self.delimiters.pop();
                     children.push(expression);
                 }
                 continue;
@@ -554,18 +641,6 @@ impl Parser<'_> {
                     )],
                     literal_span,
                 ));
-            } else {
-                let closing = self.rest().starts_with("</");
-                if let (Some(index), Some(openings)) = (opening, &mut self.markup) {
-                    if closing {
-                        openings[index].closing_indent_is_trivia = true;
-                    } else if let Some(line) = literal.rfind(['\n', '\r']) {
-                        openings[index].child_indents.push(Span {
-                            start: literal_span.start + line + 1,
-                            ..literal_span
-                        });
-                    }
-                }
             }
         }
         span.end = self.offset;
@@ -577,7 +652,7 @@ impl Parser<'_> {
             }
             if !text.is_empty() {
                 let kind = if let [ebi_core::TemplatePart::Text(body)] = text.as_slice() {
-                    if !body.contains(['\n', '\r'])
+                    if simple_text(body)
                         && let (Some(index), Some(openings)) = (opening, &mut self.markup)
                         && let Some(start) = openings[index].opening_end
                         && let Some(end) = openings[index]
@@ -618,11 +693,26 @@ impl Parser<'_> {
                 },
             ));
         }
-        Ok(tagged_call(
-            constructor,
-            self.merge_utilities(args, utilities, &gradient)?,
-            span,
-            tag_span,
+        let body = if text_element {
+            Body::Text
+        } else {
+            Body::Children
+        };
+        let doc = layout.map(|tag| {
+            tag.finish(
+                opener_end - 1,
+                Some((opener_end..body_span.end, body)),
+                self.offset,
+            )
+        });
+        Ok((
+            tagged_call(
+                constructor,
+                self.merge_utilities(args, utilities, &gradient)?,
+                span,
+                tag_span,
+            ),
+            doc,
         ))
     }
 }

@@ -4,6 +4,7 @@ pub mod draw;
 mod edit;
 mod image;
 mod raster;
+pub mod shader;
 use crate::code::values::NativeCost as Cost;
 use crate::{ListLength, Type, Unit, Value, math};
 pub use cache::{CacheStats, cache_stats};
@@ -38,9 +39,10 @@ pub enum Op {
     WithAlpha,
     Cutout,
     Draw,
+    Shader,
 }
 impl Op {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Texture,
         Self::Size,
         Self::Pixel,
@@ -64,6 +66,7 @@ impl Op {
         Self::WithAlpha,
         Self::Cutout,
         Self::Draw,
+        Self::Shader,
     ];
     pub const fn name(self) -> &'static str {
         self.declaration().0
@@ -144,6 +147,10 @@ impl Op {
                 "Texture.draw",
                 "Render scene element content over the texture.",
             ),
+            Self::Shader => (
+                "ShaderTexture",
+                "Run a pure Ebi pixel shader on the GPU and return a Texture.",
+            ),
         }
     }
     pub fn from_name(name: &str) -> Option<Self> {
@@ -153,13 +160,19 @@ impl Op {
     }
     pub fn signature(self) -> (Signature, Type) {
         let num = || Type::Numeric(Unit::Number);
-        let mut args = if self == Self::Texture {
+        let mut args = if matches!(self, Self::Texture | Self::Shader) {
             vec![]
         } else {
             vec![("texture", Type::Texture, true)]
         };
         let space = || choices(math::color::MixSpace::ALL.map(|space| space.name()));
         args.extend(match self {
+            Self::Shader => vec![
+                ("size", pair_type(), true),
+                ("wgsl", Type::String, true),
+                ("work", num(), true),
+                ("inputs", Type::Unknown, false),
+            ],
             Self::Texture => vec![
                 ("size", pair_type(), true),
                 (
@@ -282,6 +295,8 @@ impl Op {
             raster::cost(args)?
         } else if self == Self::Draw {
             draw::cost(args)?
+        } else if self == Self::Shader {
+            shader::cost(args)?
         } else {
             edit::cost(self, args)?
         };
@@ -304,6 +319,8 @@ impl Op {
             raster::execute(args)
         } else if self == Self::Draw {
             draw::execute(args, cost)
+        } else if self == Self::Shader {
+            shader::execute(args, key.as_deref().expect("cached shader"))
         } else {
             edit::execute(self, args)
         }?;

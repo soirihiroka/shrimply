@@ -296,6 +296,17 @@ impl Checker<'_> {
                     ("unwrap", "default", Some(Type::Option(inner))) => inner,
                     _ => &parameter.ty,
                 };
+                if matches!(builtin.execute, prelude::Execution::Shader { .. })
+                    && parameter.name == "shader"
+                {
+                    let ty = self.expression(value, env, None, variables)?;
+                    if !matches!(&ty, Type::Function(signature) if crate::textures::pixel_shader(signature))
+                    {
+                        return Err(self.error("S106", "shader requires a pure function with two leading Number coordinates, optional GPU inputs, and a Color result", value.span));
+                    }
+                    actuals.push(ty);
+                    continue;
+                }
                 let ty = self.expression(value, env, Some(expected), variables)?;
                 let cast = ebi_core::math::cast::Cast::function(name).map(|(cast, _)| cast);
                 let ty = if cast.is_none() {

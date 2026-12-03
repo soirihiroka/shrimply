@@ -74,7 +74,7 @@ editor uses the same buffer through WebAssembly.
 Taffy lays out boxes on desktop and in WebAssembly. Parley uses HarfRust to
 shape text and Skrifa supplies the glyph outlines. Ebi tessellates outlines with
 Lyon and draws them with WebGPU. The HTML player downloads JetBrains Mono for
-default labels, CodeView, and the source editor. The bundle contains zero font
+default labels, Code, and the source editor. The bundle contains zero font
 files.
 
 ```ebi
@@ -100,7 +100,7 @@ The optional third argument selects the viewport frame rate. The playground
 estimates it from browser repaint timing, with 60 FPS as the fallback.
 
 Desktop and browser share Turso queries and DataFrame operations, Tree-sitter
-syntax trees, and CodeView wrapping, scrolling, and transitions. CodeView uses
+syntax trees, and Code wrapping, scrolling, and transitions. Code uses
 the shared paragraph layout and composes ordinary Text, Box, and Line elements
 from source ranges and styles. Both render
 static PNG, JPEG, SVG paths, linear gradients, and 2D texture bakes on the

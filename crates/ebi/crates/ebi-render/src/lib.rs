@@ -15,7 +15,7 @@ use ebi_core::cache::Cache;
 pub use pick::Hit;
 #[cfg(target_arch = "wasm32")]
 pub use texture::TextureBake;
-pub use texture::install_texture_drawing;
+pub use texture::{install_texture_drawing, install_texture_shader};
 use web_time::Instant;
 
 #[derive(Clone, Debug)]
@@ -296,6 +296,7 @@ impl Renderer {
     pub fn prepare(&mut self, animation: Animation) -> Result<Scene, String> {
         #[cfg(not(target_arch = "wasm32"))]
         install_texture_drawing();
+        install_texture_shader();
         self.geometry_hints.retain(|_, hint| hint.alive());
         let live_paths: std::collections::BTreeSet<_> = self
             .geometry_hints

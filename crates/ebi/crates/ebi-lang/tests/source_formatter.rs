@@ -128,6 +128,73 @@ fn wrapping_is_only_inserted_where_the_parser_accepts_continuations() {
 }
 
 #[test]
+fn nested_groups_fit_at_their_final_indentation() {
+    let source =
+        r#"let texture=Texture(size=[72,72],field=noise,colors=[Color("blue5"),Color("orange3")])"#;
+    let options = FormatOptions {
+        indent_width: 2,
+        line_width: 42,
+        ..Default::default()
+    };
+    let format = |source| format_source("main.ebi", source, options, 1_000_000).unwrap();
+    let formatted = format(source);
+    assert_eq!(
+        formatted,
+        concat!(
+            "let texture = Texture(\n",
+            "  size = [72, 72],\n",
+            "  field = noise,\n",
+            "  colors = [\n",
+            "    Color(\"blue5\"),\n",
+            "    Color(\"orange3\")\n",
+            "  ]\n",
+            ")\n",
+        )
+    );
+    assert_eq!(normalized(source), normalized(&formatted));
+    assert_eq!(format(&formatted), formatted);
+
+    let source = concat!(
+        "let noise=Noise(seed=42,axes=\"xy\",scale=4,octaves=3).remap(-1,1,0,1)\n",
+        "let texture=Texture(size=[72,72],field=noise,colors=[Color(\"blue5\"),Color(\"orange3\")])\n",
+    );
+    let formatted = format_source("main.ebi", source, FormatOptions::EDITOR, 1_000_000).unwrap();
+    assert!(formatted.contains("Noise(\n  seed = 42,"), "{formatted}");
+    assert!(formatted.contains(").remap(-1, 1, 0, 1)"), "{formatted}");
+    assert!(
+        formatted.contains("  colors = [Color(\"blue5\"), Color(\"orange3\")]"),
+        "{formatted}"
+    );
+    assert_eq!(normalized(source), normalized(&formatted));
+}
+
+#[test]
+fn method_chains_wrap_together_with_one_continuation_indent() {
+    let source = concat!(
+        "let world=VoxelGrid(size=[24,16,24])\n",
+        ".fill(min=[1,0,1],max=[23,2,23],material=ground)\n",
+        ".fill(min=[4,2,5],max=[12,8,14],material=house)\n",
+        ".fill(min=[14,2,11],max=[19,13,17],material=tower)\n",
+        "let short=first().second(1).third(2)\n",
+    );
+    let format =
+        |source| format_source("main.ebi", source, FormatOptions::EDITOR, 1_000_000).unwrap();
+    let formatted = format(source);
+    assert_eq!(
+        formatted,
+        concat!(
+            "let world = VoxelGrid(size = [24, 16, 24])\n",
+            "  .fill(min = [1, 0, 1], max = [23, 2, 23], material = ground)\n",
+            "  .fill(min = [4, 2, 5], max = [12, 8, 14], material = house)\n",
+            "  .fill(min = [14, 2, 11], max = [19, 13, 17], material = tower)\n",
+            "let short = first().second(1).third(2)\n",
+        )
+    );
+    assert_eq!(normalized(source), normalized(&formatted));
+    assert_eq!(format(&formatted), formatted);
+}
+
+#[test]
 fn long_parameter_lists_calls_and_tag_openings_wrap_at_item_boundaries() {
     let formatted = parity(concat!(
         "fn combine(first_value: Number, second_value: Number, third_value: Number, fourth_value: Number): Number { return first_value }\n",
@@ -152,8 +219,8 @@ fn markup_delimiters_align_with_each_opener_and_preserve_literal_text() {
     assert_eq!(
         formatted,
         concat!(
-            "let box = <Box\n    w-120\n>\n",
-            "    <Box\n        h-80\n    />\n",
+            "let box = <Box w-120>\n",
+            "    <Box h-80 />\n",
             "    <Text>keep this whitespace\n      </Text>\n",
             "</Box>\n",
         ),
@@ -163,8 +230,11 @@ fn markup_delimiters_align_with_each_opener_and_preserve_literal_text() {
         "<Box children={{[<Text text=\"{}\"/>]}}/>",
         "long text ".repeat(12),
     ));
-    assert!(nested.contains("\n    children={[<Text\n        text="));
-    assert!(nested.contains("\n    />]}\n/>"));
+    assert!(
+        nested.contains("\n    children={[\n        <Text\n            text="),
+        "{nested}"
+    );
+    assert!(nested.contains("\n        />\n    ]}\n/>"), "{nested}");
 }
 
 #[test]
@@ -193,7 +263,28 @@ fn all_repository_examples_preserve_the_canonical_ast() {
     for entry in std::fs::read_dir(root).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().and_then(|extension| extension.to_str()) == Some("ebi") {
-            parity(&std::fs::read_to_string(path).unwrap());
+            let source = std::fs::read_to_string(&path).unwrap();
+            let expected = normalized(&source);
+            for options in [
+                FormatOptions::default(),
+                FormatOptions::EDITOR,
+                FormatOptions {
+                    line_width: 38,
+                    use_tabs: true,
+                    ..FormatOptions::EDITOR
+                },
+            ] {
+                let format =
+                    |text| format_source(path.to_str().unwrap(), text, options, 1_000_000).unwrap();
+                let formatted = format(&source);
+                assert_eq!(
+                    normalized(&formatted),
+                    expected,
+                    "{}\n{formatted}",
+                    path.display()
+                );
+                assert_eq!(format(&formatted), formatted, "{}", path.display());
+            }
         }
     }
 }
@@ -286,7 +377,10 @@ fn editor_formats_long_text_and_xml_children_and_keeps_caret_positions() {
         formatted.contains(r#"  text={"Hello World"}"#),
         "{formatted}"
     );
-    assert!(formatted.contains("<Box>\n  <Box>\n    {title}\n  </Box>\n</Box>"));
+    assert!(
+        formatted.contains("<Box>\n  <Box>{title}</Box>\n</Box>"),
+        "{formatted}"
+    );
     assert_eq!(
         offsets,
         [

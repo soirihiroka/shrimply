@@ -116,13 +116,11 @@ pub(crate) fn prepared_path(
                 path.add_circle(point(0., 0.), to_f64(*radius)? as f32, Winding::Positive);
                 path.build()
             }
-            Geometry::Box { radius, .. } => {
+            Geometry::Box { .. } => {
                 let edges = ebi_core::scrolling::viewport(element)?;
-                let width = element.layout.width.expect("validated Box width").value;
-                let height = element.layout.height.expect("validated Box height").value;
                 rounded_rect(
                     rect(edges.map(|value| value as f32)),
-                    to_f64(radius.resolve(width, height))? as f32,
+                    to_f64(element.resolved_corner_radius()?)? as f32,
                 )
             }
             Geometry::Line { end, .. } => points([[0., 0.], end.values], false),

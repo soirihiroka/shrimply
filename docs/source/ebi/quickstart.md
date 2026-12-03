@@ -9,8 +9,8 @@ let seed = 51
 fn launch_position(rng: Random): List<Percent, 2> {
     let side = rng.choose(0, [-1, 1])
     let x = rng.integer(1, min = 30, max = 55) * 1%
-    let y = rng.integer(2, min = 76, max = 105) * 1%
-    return [side * x, y]
+    let offscreen_y = 120%
+    return [side * x, offscreen_y]
 }
 
 let blue_rng = Random(seed)
@@ -25,11 +25,9 @@ let blue = <Box position={blue_start} w-126 h-126 rounded-full fill="blue2" x_al
 let orange = <Box position={orange_start} w-150 h-84 rounded-2 fill="orange2" rotation={-24deg} x_align={Align.Center} y_align={Align.Center}/>
 let violet = <Box position={violet_start} w-114 h-66 rounded-2 fill="purple2" rotation={24deg} x_align={Align.Center} y_align={Align.Center}/>
 let green = <Box position={green_start} w-96 h-96 rounded-full fill="green2" x_align={Align.Center} y_align={Align.Center}/>
-# Show the shapes before the title so they stay behind it.
-blue
-orange
-violet
-green
+# Place the shapes behind the title and keep them hidden until they launch.
+let shapes = [blue, orange, violet, green]
+shapes.fade_out(duration = 0s)
 
 title.write(duration = 800ms)
 wait(550ms)
@@ -53,7 +51,6 @@ let longest_flight = 880ms
 let stagger = 80ms
 
 fn toss(shape: Element, start: List<Percent, 2>, rng: Random, delay: Duration): Animation {
-    let bottom = 120%
     let flight = rng.integer(3, min = 720, max = longest_flight / 1ms) * 1ms
     let end_x = -start[0] * rng.integer(4, min = 7, max = 11) / 10
     let apex = rng.number(5, min = -32%, max = -15%)
@@ -61,21 +58,26 @@ fn toss(shape: Element, start: List<Percent, 2>, rng: Random, delay: Duration): 
     # Short time handles leave more of the flight near the apex.
     let distance = end_x - start[0]
     let handle_time = flight / 16
+    let lift = (apex - start[1]) * 4 / 3
     let path = Curve(keys = [
         Keyframe(time = 0s, value = start, tangents = "manual",
             handle_out = {
                 time = handle_time,
-                value = [distance / 4, (apex - start[1]) * 4 / 3]
+                value = [distance / 4, lift]
             }),
-        Keyframe(time = flight, value = [end_x, bottom], tangents = "manual",
+        Keyframe(time = flight, value = [end_x, start[1]], tangents = "manual",
             handle_in = {
                 time = -handle_time,
-                value = [-distance / 8, (apex - bottom) * 4 / 3]
+                value = [-distance / 8, lift]
             })
     ])
     return <Animation offset={delay}>
+        {shape.fade_in(duration = 0s)}
         {shape.move_to(path)}
         {shape.rotate_to(turn, duration = flight, ease = "linear")}
+        <Animation offset={flight}>
+            {shape.fade_out(duration = 0s)}
+        </Animation>
     </Animation>
 }
 

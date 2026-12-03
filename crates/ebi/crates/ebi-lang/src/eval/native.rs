@@ -94,10 +94,13 @@ impl Runtime<'_, '_> {
             let value = self.read_media_resource(src, span)?;
             args.insert("asset".into(), value);
         }
-        if matches!(name, "CodeView" | "CodeView.patch" | "CodeRange.edit")
-            && let Some(src) = args.get("src")
+        let is_code = name == crate::code_view::NAME;
+        if matches!(
+            name,
+            crate::code_view::NAME | "Code.patch" | "CodeRange.edit"
+        ) && let Some(src) = args.get("src")
         {
-            let language = if name == "CodeView" {
+            let language = if is_code {
                 let language = args
                     .get("lang")
                     .map(Value::string)
@@ -114,14 +117,11 @@ impl Runtime<'_, '_> {
                 &Type::Code(language),
                 span,
             )?;
-            args.insert(
-                if name == "CodeView" { "document" } else { "to" }.into(),
-                document,
-            );
+            args.insert(if is_code { "document" } else { "to" }.into(), document);
         }
         for parameter in builtin.parameters.iter().filter(|parameter| {
             builtin.result == Type::Element
-                && name != "CodeView"
+                && !is_code
                 && parameter.name == "font"
                 && parameter.ty == Type::Font
                 && !parameter.required
@@ -273,11 +273,21 @@ impl Runtime<'_, '_> {
             }
             return Ok(Value::Unit);
         }
-        let (prelude::Execution::Native(evaluate)
-        | prelude::Execution::Source(evaluate)
-        | prelude::Execution::Access(evaluate)) = builtin.execute
-        else {
-            unreachable!("registered host operation was handled above")
+        let evaluate = match builtin.execute {
+            prelude::Execution::Native(evaluate)
+            | prelude::Execution::Source(evaluate)
+            | prelude::Execution::Access(evaluate) => evaluate,
+            prelude::Execution::Shader { bake } => {
+                let callback = args.remove("shader").expect("checked shader callback");
+                let (wgsl, work) = self.shader_program(&callback, span)?;
+                if !bake {
+                    return Ok(wgsl);
+                }
+                args.insert("wgsl".into(), wgsl);
+                args.insert("work".into(), work);
+                crate::native::configuration
+            }
+            _ => unreachable!("registered host operation was handled above"),
         };
         if name == "Text" {
             let resource = format!("{}:{}", self.module, span.line);

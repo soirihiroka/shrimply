@@ -19,7 +19,7 @@ export const children: Record<string, string[]> = {
     "ebi/components", "ebi/data-and-charts",
   ],
   "ebi/components": [
-    "ebi/layout", "ebi/shapes", "ebi/text-wrapping", "ebi/images-and-textures",
+    "ebi/layout", "ebi/shapes", "ebi/text-wrapping", "ebi/images-and-textures", "ebi/shaders",
     "ebi/layout-and-animation", "ebi/curves", "ebi/colors",
     "ebi/scrolling", "ebi/code-view", "ebi/voxels",
   ],

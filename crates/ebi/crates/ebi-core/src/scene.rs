@@ -86,6 +86,28 @@ impl From<Fraction> for CornerRadius {
     }
 }
 impl CornerRadius {
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        if let Value::String(text) = value {
+            return if text.as_ref() == "full" {
+                Ok(Self::Pill)
+            } else {
+                Err("radius accepts a Length or \"full\"".into())
+            };
+        }
+        let number = value.number()?;
+        if number.unit != crate::Unit::Length
+            || !math::finite(&number.value)
+            || number.value < Fraction::zero()
+        {
+            return Err("radius requires a finite nonnegative Length".into());
+        }
+        Ok(Self::Fixed(number.value))
+    }
+
+    pub fn is_zero(&self) -> bool {
+        matches!(self, Self::Fixed(radius) if radius.is_zero())
+    }
+
     pub fn resolve(&self, width: Fraction, height: Fraction) -> Fraction {
         match self {
             Self::Fixed(radius) => *radius,
@@ -185,6 +207,8 @@ pub struct Layout {
     pub width: Option<crate::Number>,
     pub height: Option<crate::Number>,
     pub padding: Fraction,
+    #[serde(default, skip_serializing_if = "CornerRadius::is_zero")]
+    pub corner_radius: CornerRadius,
     pub justify: Justify,
     pub align: Align,
     pub wrap: bool,
@@ -604,6 +628,54 @@ impl Animation {
 }
 
 impl Element {
+    pub fn corner_radius(&self) -> &CornerRadius {
+        match self.geometry.as_ref() {
+            Geometry::Box { radius, .. } => radius,
+            _ => &self.layout.corner_radius,
+        }
+    }
+
+    pub fn set_corner_radius(&mut self, value: CornerRadius) {
+        if matches!(self.geometry.as_ref(), Geometry::Box { .. }) {
+            let Geometry::Box { radius, .. } = Arc::make_mut(&mut self.geometry) else {
+                unreachable!("checked Box geometry")
+            };
+            *radius = value;
+        } else {
+            self.layout.corner_radius = value;
+        }
+    }
+
+    pub fn resolved_corner_radius(&self) -> Result<Fraction, String> {
+        let radius = self.corner_radius();
+        if let CornerRadius::Fixed(value) = radius {
+            return Ok(*value);
+        }
+        let dimension = |value: Option<crate::Number>| {
+            value
+                .filter(|number| number.unit == crate::Unit::Length)
+                .map(|number| number.value)
+                .ok_or("a pill radius needs resolved dimensions")
+        };
+        if self
+            .layout
+            .width
+            .into_iter()
+            .chain(self.layout.height)
+            .any(|number| number.unit == crate::Unit::Percent)
+        {
+            return Err("a relative pill's radius depends on its parent and is resolved during layout; provide an explicit fixed radius when reading .radius in source".into());
+        }
+        let (width, height) = match self.geometry.as_ref() {
+            Geometry::Media { width, height, .. } => (*width, *height),
+            _ => (
+                dimension(self.layout.width)?,
+                dimension(self.layout.height)?,
+            ),
+        };
+        Ok(radius.resolve(width, height))
+    }
+
     pub fn property(&self, property: Property) -> Result<Value, String> {
         if crate::voxel::input_type(property).is_some() {
             return crate::voxel::property(self.geometry.as_ref(), property);
@@ -615,23 +687,6 @@ impl Element {
             && crate::code::view::input_type(property).is_some()
         {
             return crate::code::view::property(self.geometry.as_ref(), property);
-        }
-        if property == Property::Radius
-            && matches!(
-                self.geometry.as_ref(),
-                Geometry::Box {
-                    radius: CornerRadius::Pill,
-                    ..
-                }
-            )
-            && self
-                .layout
-                .width
-                .into_iter()
-                .chain(self.layout.height)
-                .any(|number| number.unit == crate::Unit::Percent)
-        {
-            return Err("a relative pill's radius depends on its parent and is resolved during layout; provide an explicit fixed radius when reading .radius in source".into());
         }
         if let Some(number) = match property {
             Property::Width => self.layout.width,
@@ -755,7 +810,7 @@ impl Element {
             Property::Radius | Property::Width | Property::Height => {
                 let value = match (property, self.geometry.as_ref()) {
                     (Property::Radius, Geometry::Circle { radius }) => *radius,
-                    (Property::Radius, Geometry::Box {radius,..})=>radius.resolve(self.layout.width.ok_or("Box radius needs resolved width")?.value,self.layout.height.ok_or("Box radius needs resolved height")?.value),
+                    (Property::Radius, Geometry::Box { .. } | Geometry::Media { .. } | Geometry::Code { .. }) => self.resolved_corner_radius()?,
                     (Property::Width, Geometry::Media { width, .. }) => *width,
                     (Property::Width, Geometry::Line { width, .. } | Geometry::Polyline { width, .. }) => *width,
                     (Property::Height, Geometry::Media { height, .. }) => *height,
@@ -793,7 +848,7 @@ impl Element {
             | Property::CodeTabSize
             | Property::CodeLineNumbers
             | Property::CodeScopeIndicators => {
-                return Err(format!("{} is not a CodeView", self.id));
+                return Err(format!("{} is not a Code", self.id));
             }
         })
     }
@@ -845,7 +900,7 @@ impl Element {
             | Property::CodeTabSize
             | Property::CodeLineNumbers
             | Property::CodeScopeIndicators => {
-                return Err(format!("{} is not a CodeView", self.id));
+                return Err(format!("{} is not a Code", self.id));
             }
             Property::WhiteSpace => {
                 self.layout.text.white_space =
@@ -1050,6 +1105,14 @@ impl Element {
             Property::Fill => {
                 self.fill = crate::Paint::from_value(&value)?;
             }
+            Property::Radius
+                if matches!(
+                    self.geometry.as_ref(),
+                    Geometry::Box { .. } | Geometry::Media { .. } | Geometry::Code { .. }
+                ) =>
+            {
+                self.set_corner_radius(CornerRadius::from_value(&value)?);
+            }
             Property::Radius | Property::Width | Property::Height => {
                 let number = value.number()?;
                 let positive = !matches!(self.geometry.as_ref(), Geometry::Box { .. })
@@ -1074,10 +1137,7 @@ impl Element {
                     ));
                 }
                 if property == Property::Radius
-                    && !matches!(
-                        self.geometry.as_ref(),
-                        Geometry::Circle { .. } | Geometry::Box { .. }
-                    )
+                    && !matches!(self.geometry.as_ref(), Geometry::Circle { .. })
                 {
                     return Err(format!(
                         "{} does not have a Radius geometry property",
@@ -1112,9 +1172,6 @@ impl Element {
                                 Fraction::new(u64::from(asset.height), u64::from(asset.width)),
                             )?;
                         }
-                    }
-                    (Property::Radius, Geometry::Box { radius, .. }) => {
-                        *radius = CornerRadius::Fixed(number.value)
                     }
                     (
                         Property::Width,

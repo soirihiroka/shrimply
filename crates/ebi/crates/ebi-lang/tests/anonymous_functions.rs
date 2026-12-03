@@ -203,11 +203,11 @@ fn write_only_captures_and_animated_cells_share_the_lexical_store() {
 
 #[test]
 fn anonymous_function_scopes_are_available_to_the_native_code_view() {
-    let prepared=run("let view=CodeView(code=r'''let double=fn(value:Number):Number {\n return value*2\n}''',lang=\"ebi\")\nAnimation(children=[view])").unwrap();
+    let prepared=run("let view=Code(code=r'''let double=fn(value:Number):Number {\n return value*2\n}''',lang=\"ebi\")\nAnimation(children=[view])").unwrap();
     let ebi_core::Geometry::Code { document, .. } =
         prepared.animation.find("view").unwrap().geometry.as_ref()
     else {
-        panic!("CodeView")
+        panic!("Code")
     };
     assert!(document.diagnostics.is_empty());
     assert!(

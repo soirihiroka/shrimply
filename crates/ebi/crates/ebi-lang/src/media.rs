@@ -13,6 +13,7 @@ pub(crate) fn register(output: &mut Vec<Builtin>) {
         required: true,
     }];
     parameters.extend(crate::prelude::element_parameters());
+    parameters.push(crate::prelude::corner_radius_parameter());
     output.push(Builtin {
         name: "Image",
         documentation: "Render an image resource or texture as a scene element.",

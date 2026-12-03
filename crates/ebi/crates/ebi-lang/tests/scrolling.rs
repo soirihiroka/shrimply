@@ -95,7 +95,7 @@ animate(offset,to=[0pt, 40pt],duration=1s,ease="linear")
         [0., 20.]
     );
     let code = prepare(
-        r#"let view=CodeView(code=r"""a=1
+        r#"let view=Code(code=r"""a=1
 b=2
 c=3
 d=4
@@ -136,7 +136,7 @@ fn invalid_viewports_and_ambiguous_scroll_targets_fail_with_helpful_errors() {
         ),
         (
             "let v=Box(overflow=\"auto\",width=10pt,height=10pt,children=[])\nv.scroll_to(line=2)",
-            "require CodeView",
+            "require Code",
         ),
     ] {
         let error = prepare(source).unwrap_err();
@@ -146,7 +146,7 @@ fn invalid_viewports_and_ambiguous_scroll_targets_fail_with_helpful_errors() {
 
 #[test]
 fn bound_code_ranges_scroll_their_visible_interval_and_reject_stale_or_cross_view_sources() {
-    const VIEW: &str = r#"let view=<CodeView lang="python" width={100pt} height={40pt} font_size={10pt} line_height={12pt}>
+    const VIEW: &str = r#"let view=<Code lang="python" width={100pt} height={40pt} font_size={10pt} line_height={12pt}>
 a=1
 b=2
 c=3
@@ -159,7 +159,7 @@ f=6
 g=7
 h=8
 i=9
-</CodeView>
+</Code>
 Animation(children=[view])
 let selected=view.range(name="target")
 "#;
@@ -180,7 +180,7 @@ let selected=view.range(name="target")
             "stale",
         ),
         (
-            "let other=CodeView(code=\"x=1\",lang=\"python\",width=100pt,height=40pt)\nother.scroll_to(range=selected)",
+            "let other=Code(code=\"x=1\",lang=\"python\",width=100pt,height=40pt)\nother.scroll_to(range=selected)",
             "belongs to",
         ),
         ("view.scroll_to(scope=\"target\")", "scope"),
@@ -222,7 +222,7 @@ fn source_range_scroll_targets_follow_native_wrap_rows_blank_lines_and_fold_head
     let tail = "tail\n".repeat(12);
     let view = |content: &str, language: &str| {
         format!(
-            "let view=<CodeView lang=\"{language}\" width={{100pt}} height={{40pt}} font_size={{12pt}} line_height={{18pt}} whitespace-pre-wrap wrap-anywhere>\n{content}</CodeView>\nAnimation(children=[view])\n"
+            "let view=<Code lang=\"{language}\" width={{100pt}} height={{40pt}} font_size={{12pt}} line_height={{18pt}} whitespace-pre-wrap wrap-anywhere>\n{content}</Code>\nAnimation(children=[view])\n"
         )
     };
     let source = view(&format!("{prefix}\nTARGET\n{tail}"), "plain");
@@ -256,7 +256,7 @@ fn source_range_scroll_targets_follow_native_wrap_rows_blank_lines_and_fold_head
 fn scrolling_collapsed_source_whitespace_uses_its_native_visible_row() {
     for mode in ["normal", "pre-line"] {
         let source = format!(
-            r#"let view=<CodeView code={{r"    hello          world    "}} lang="plain" width={{50pt}} height={{20pt}} whitespace-{mode}/>
+            r#"let view=<Code code={{r"    hello          world    "}} lang="plain" width={{50pt}} height={{20pt}} whitespace-{mode}/>
 Animation(children=[view])
 view.range(character=2).scroll_to(duration=100ms)
 view.range(character=12).scroll_to(duration=100ms)
@@ -329,7 +329,7 @@ fn heterogeneous_flow_uses_intrinsic_paint_and_explicit_leaf_boxes() {
     let prepared=prepare(r#"let dot_shape=<Box width={40pt} height={40pt} padding={4pt} rounded-full fill="light1" x_align={Align.Center} y_align={Align.Center}/>
 let label=<Text font_size={12pt} padding={4pt}>Label</Text>
 let rect=<Box width={40pt} height={40pt} fill="light1" x_align={Align.Center} y_align={Align.Center}/>
-let code=<CodeView lang="python" font_size={10pt}>value = 1</CodeView>
+let code=<Code lang="python" font_size={10pt}>value = 1</Code>
 let xs=LinearScale(domain=[0, 1],range=[0pt, 40pt])
 let ys=LinearScale(domain=[0, 1],range=[0pt, 40pt])
 let plot=Scatter(data=[{x=0.5,y=0.5}],x_scale=xs,y_scale=ys,radius=2pt)

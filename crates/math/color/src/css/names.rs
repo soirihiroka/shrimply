@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: LGPL-2.0-or-later
-// Generated from Pango 1.58.0 pango/pango-color-table.h. See NOTICE and LICENSE.
-pub(super) const NAMES: &[(&str, [u8; 3])] = &[
+// Opaque entries from Pango 1.58.0 pango/pango-color-table.h. See NOTICE and LICENSE.
+use crate::Color;
+
+macro_rules! named_colors {
+    ($(($name:literal, [$r:literal, $g:literal, $b:literal] $(, $a:literal)?)),* $(,)?) => {
+        &[$(($name, Color::new($r, $g, $b, named_colors!(@alpha $($a)?)))),*]
+    };
+    (@alpha $a:literal) => { $a };
+    (@alpha) => { u8::MAX };
+}
+
+pub(super) const NAMES: &[(&str, Color<u8>)] = named_colors![
     ("aliceblue", [240, 248, 255]),
     ("antiquewhite", [250, 235, 215]),
     ("antiquewhite1", [255, 239, 219]),
@@ -643,6 +653,7 @@ pub(super) const NAMES: &[(&str, [u8; 3])] = &[
     ("tomato2", [238, 92, 66]),
     ("tomato3", [205, 79, 57]),
     ("tomato4", [139, 54, 38]),
+    ("transparent", [0, 0, 0], 0),
     ("turquoise", [64, 224, 208]),
     ("turquoise1", [0, 245, 255]),
     ("turquoise2", [0, 229, 238]),

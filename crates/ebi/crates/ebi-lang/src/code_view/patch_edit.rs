@@ -27,7 +27,7 @@ pub(super) fn apply(
                 || !changed.text.starts_with(prefix)
                 || !changed.text.ends_with(suffix)
             {
-                return Err("patch changes text outside the selected CodeRange; select the affected range or apply the patch to the whole CodeView".into());
+                return Err("patch changes text outside the selected CodeRange; select the affected range or apply the patch to the whole Code".into());
             }
         }
         return Ok(changed);

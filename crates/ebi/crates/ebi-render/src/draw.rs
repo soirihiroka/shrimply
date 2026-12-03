@@ -11,6 +11,23 @@ use std::sync::Arc;
 pub(crate) struct Clip {
     pub inverse: Affine2,
     pub bounds: Rect,
+    pub radius: f32,
+}
+
+impl Clip {
+    pub(crate) fn contains(&self, point: Point) -> bool {
+        let local = self.inverse.transform_point2(point);
+        let min = Point::from_array(self.bounds.min.to_array());
+        let max = Point::from_array(self.bounds.max.to_array());
+        if !local.cmpge(min).all() || !local.cmple(max).all() {
+            return false;
+        }
+        if self.radius == 0. {
+            return true;
+        }
+        let inset = Point::splat(self.radius);
+        local.distance_squared(local.clamp(min + inset, max - inset)) <= self.radius * self.radius
+    }
 }
 
 pub(crate) struct Brush {
@@ -184,10 +201,15 @@ impl Context {
     }
 
     pub(crate) fn clipped(&self, bounds: Rect) -> Self {
+        self.clipped_rounded(bounds, 0.)
+    }
+
+    fn clipped_rounded(&self, bounds: Rect, radius: f32) -> Self {
         let mut context = self.clone();
         Arc::make_mut(&mut context.clips).push(Clip {
             inverse: self.transform.inverse(),
             bounds,
+            radius: radius.min(bounds.width().min(bounds.height()) / 2.).max(0.),
         });
         context
     }
@@ -560,12 +582,34 @@ impl Drawing<'_> {
             context.clone()
         };
         let hit = context.hit(element, bounds);
-        match ebi_data::media::prepare(asset, ebi_data::Limits::default())?.as_ref() {
-            Prepared::Bitmap(image) => self.image(&context, image.clone(), bounds, opacity, hit),
-            Prepared::Svg(svg) => {
-                crate::svg::draw(self, &context.clipped(bounds), svg, bounds, opacity, hit)
-            }
-        }
+        let radius = to_f64(element.resolved_corner_radius()?)? as f32;
+        let image = ebi_data::media::prepare(asset, ebi_data::Limits::default())?;
+        let content = if radius > 0. || matches!(image.as_ref(), Prepared::Svg(_)) {
+            context.clipped_rounded(bounds, radius)
+        } else {
+            context.clone()
+        };
+        let draw = |drawing: &mut Self, opacity, hit| match image.as_ref() {
+            Prepared::Bitmap(image) => drawing.image(&content, image.clone(), bounds, opacity, hit),
+            Prepared::Svg(svg) => crate::svg::draw(drawing, &content, svg, bounds, opacity, hit),
+        };
+        let Some(stroke) = &element.stroke else {
+            return draw(self, opacity, hit);
+        };
+        self.layer(&context, opacity, |drawing| {
+            draw(drawing, 1., hit.clone())?;
+            drawing.path(
+                &context,
+                Shape::new(
+                    bounds,
+                    &geometry::rounded_rect(bounds, radius),
+                    &stroke.paint,
+                    Some(to_f64(stroke.width)? as f32),
+                    1.,
+                ),
+                Some(hit),
+            )
+        })
     }
 
     pub(crate) fn image(
@@ -694,19 +738,29 @@ impl Drawing<'_> {
                         drawing.shape(&local, element, reveal, 1.)?;
                     }
                     let mut content = local.clone();
-                    let viewport = if element.layout.clips() {
+                    let round_code = matches!(element.geometry.as_ref(), Geometry::Code { .. })
+                        && !element.corner_radius().is_zero();
+                    let viewport = if element.layout.clips() || round_code {
                         let viewport = ebi_core::scrolling::viewport(element)?;
                         let mut bounds = rect(viewport.map(|value| value as f32));
-                        if !element.layout.overflow_x.clips() {
+                        if !round_code && !element.layout.overflow_x.clips() {
                             bounds.min.x = f32::MIN;
                             bounds.max.x = f32::MAX;
                         }
-                        if !element.layout.overflow_y.clips() {
+                        if !round_code && !element.layout.overflow_y.clips() {
                             bounds.min.y = f32::MIN;
                             bounds.max.y = f32::MAX;
                         }
-                        content = content.clipped(bounds);
-                        Some(viewport)
+                        let radius = if round_code
+                            || element.layout.overflow_x.clips()
+                                && element.layout.overflow_y.clips()
+                        {
+                            to_f64(element.resolved_corner_radius()?)? as f32
+                        } else {
+                            0.
+                        };
+                        content = content.clipped_rounded(bounds, radius);
+                        element.layout.clips().then_some(viewport)
                     } else {
                         None
                     };

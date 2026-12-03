@@ -119,8 +119,8 @@ fn text_and_code_edits_share_typewriter_frames_and_keep_reveal() {
     for (constructor, value) in [
         ("Text(font=Font([\"monospace\"]),text=\"Hello\")", "Text"),
         (
-            "CodeView(lang=\"plain\",code=\"Hello\",font=Font([\"monospace\"]))",
-            "CodeView",
+            "Code(lang=\"plain\",code=\"Hello\",font=Font([\"monospace\"]))",
+            "Code",
         ),
     ] {
         files.insert(

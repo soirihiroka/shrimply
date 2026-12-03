@@ -105,10 +105,10 @@ wait(1s)
 const CODE: &str = r#"
 mut width=150pt
 mut numbers=true
-let code=<CodeView lang="python" whitespace-pre-wrap wrap-anywhere width={100%} line_numbers={numbers} font_size={12pt} line_height={18pt}>
+let code=<Code lang="python" whitespace-pre-wrap wrap-anywhere width={100%} line_numbers={numbers} font_size={12pt} line_height={18pt}>
     def example():
         return "A long string that wraps onto multiple visual rows without changing source lines"
-</CodeView>
+</Code>
 let panel=<Box width={width}>{code}</Box>
 Animation(children=[panel])
 wait(1s)
@@ -173,8 +173,8 @@ fn code_soft_rows_keep_logical_gutter_numbers_and_share_the_source_tree() {
 fn collapsed_code_newlines_map_to_the_original_logical_lines() {
     let (mut renderer, scene, options) = prepare(
         r#"
-let code=<CodeView lang="plain" whitespace-normal w-500 font_size={12pt} line_numbers={true}>first
-second</CodeView>
+let code=<Code lang="plain" whitespace-normal w-500 font_size={12pt} line_numbers={true}>first
+second</Code>
 Animation(children=[code])
 wait(1s)
 "#,
@@ -197,7 +197,7 @@ wait(1s)
 #[test]
 fn native_soft_wrap_never_splits_combining_character_clusters() {
     let source = format!(
-        r#"let code=<CodeView lang="plain" whitespace-pre-wrap wrap-anywhere w-60 line_numbers={{false}} font_size={{12pt}}>{}</CodeView>
+        r#"let code=<Code lang="plain" whitespace-pre-wrap wrap-anywhere w-60 line_numbers={{false}} font_size={{12pt}}>{}</Code>
 Animation(children=[code])
 wait(1s)"#,
         "e\u{301}".repeat(30)
@@ -273,7 +273,7 @@ wait(1s)
 fn rtl_code_words_use_their_visual_left_edge_and_do_not_overlap() {
     let (mut renderer, scene, options) = prepare(
         r#"
-let code=<CodeView lang="plain" whitespace-pre-wrap w-200 line_numbers={false} font_size={20pt}>مرحبا بالعالم</CodeView>
+let code=<Code lang="plain" whitespace-pre-wrap w-200 line_numbers={false} font_size={20pt}>مرحبا بالعالم</Code>
 Animation(children=[code])
 wait(1s)
 "#,
@@ -298,7 +298,7 @@ wait(1s)
 #[test]
 fn trailing_blank_source_lines_keep_their_gutter_numbers_after_wrapping() {
     let (mut renderer, scene, options) = prepare(
-        "let code = r\"\"\"one\ntwo\n\n\"\"\"\nlet plain=CodeView(code=code,lang=\"plain\",width=200pt,line_numbers=true)\nlet wrapped=CodeView(code=code,lang=\"plain\",width=200pt,white_space=\"pre-wrap\",line_numbers=true)\nAnimation(children=[plain])\nAnimation(children=[wrapped])\nwait(1s)",
+        "let code = r\"\"\"one\ntwo\n\n\"\"\"\nlet plain=Code(code=code,lang=\"plain\",width=200pt,line_numbers=true)\nlet wrapped=Code(code=code,lang=\"plain\",width=200pt,white_space=\"pre-wrap\",line_numbers=true)\nAnimation(children=[plain])\nAnimation(children=[wrapped])\nwait(1s)",
     );
     let state = renderer.frame_state(&scene, 0.into(), &options).unwrap();
     let labels = |element: &ebi_core::Element| {
@@ -323,10 +323,10 @@ fn trailing_blank_source_lines_keep_their_gutter_numbers_after_wrapping() {
 fn generated_code_glyphs_are_already_resolved_and_keep_their_native_styles() {
     let (_renderer, scene, _options) = prepare(
         r#"
-let code=<CodeView lang="python" whitespace-pre-wrap wrap-anywhere w-150 font_size={12pt}>
+let code=<Code lang="python" whitespace-pre-wrap wrap-anywhere w-150 font_size={12pt}>
     def example():
         return "A long message with several wrapped words"
-</CodeView>
+</Code>
 Animation(children=[code])
 wait(1s)
 "#,
@@ -374,7 +374,7 @@ wait(1s)
 fn codeview_frame_pipeline_benchmark() {
     let code=(0..100).map(|index|format!("def function_{index}():\n    return \"A long line of source text with several word boundaries\"\n")).collect::<String>();
     let source = format!(
-        "mut width=180pt\nlet code=CodeView(code=r\"\"\"{code}\"\"\",lang=\"python\",white_space=\"pre-wrap\",overflow_wrap=\"anywhere\",width=width)\nAnimation(children=[code])\nanimate(width,to=300pt,duration=3s,ease=\"linear\")\nwait(1s)"
+        "mut width=180pt\nlet code=Code(code=r\"\"\"{code}\"\"\",lang=\"python\",white_space=\"pre-wrap\",overflow_wrap=\"anywhere\",width=width)\nAnimation(children=[code])\nanimate(width,to=300pt,duration=3s,ease=\"linear\")\nwait(1s)"
     );
     let (mut renderer, scene, options) = prepare(&source);
     for time in [0, 1, 2, 3] {

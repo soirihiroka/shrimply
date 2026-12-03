@@ -146,7 +146,7 @@ pub fn prepare_layout(
 ) -> Result<Prepared, String> {
     if options.spans.len() > MAX_CODE_SPANS || selection.len() > MAX_CODE_SPANS {
         return Err(format!(
-            "CodeView supports at most {MAX_CODE_SPANS} style/selection ranges"
+            "Code supports at most {MAX_CODE_SPANS} style/selection ranges"
         ));
     }
     let text = document.source()?;
@@ -345,7 +345,7 @@ pub fn prepare_layout(
     let mut add = |word: &str, line, column, style: &Style, tag| -> Result<(), String> {
         if commands.len() >= MAX_CODE_TOKENS {
             return Err(format!(
-                "CodeView exceeds {MAX_CODE_TOKENS} source layout runs; fold scopes or show a shorter file"
+                "Code exceeds {MAX_CODE_TOKENS} source layout runs; fold scopes or show a shorter file"
             ));
         }
         commands.push(Command {
@@ -786,7 +786,7 @@ fn draw_flow(
     };
     if rows.len() > MAX_CODE_TOKENS {
         return Err(format!(
-            "CodeView exceeds {MAX_CODE_TOKENS} visual rows; fold scopes or show a shorter file"
+            "Code exceeds {MAX_CODE_TOKENS} visual rows; fold scopes or show a shorter file"
         ));
     }
     let line_height = math::to_f64(options.line_height)?;
@@ -856,7 +856,7 @@ fn draw_flow(
                 .iter()
                 .map(|(_, x, _)| *x)
                 .min_by(f64::total_cmp)
-                .ok_or("CodeView layout omitted a source character")?;
+                .ok_or("Code layout omitted a source character")?;
             let position = [left + x, row as f64 * line_height + size];
             let token = if at == piece.start
                 && at + word.len() == piece.end
@@ -884,7 +884,7 @@ fn draw_flow(
         }
         if tokens.len() > MAX_CODE_TOKENS {
             return Err(format!(
-                "CodeView exceeds {MAX_CODE_TOKENS} displayed tokens; fold scopes or show a shorter file"
+                "Code exceeds {MAX_CODE_TOKENS} displayed tokens; fold scopes or show a shorter file"
             ));
         }
     }

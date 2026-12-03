@@ -155,7 +155,7 @@ impl Serialize for CatalogEntry<'_> {
 }
 
 /// Source trees/style recipes are preparation metadata. Only the native visual
-/// children and normal element properties identify a drawable CodeView frame.
+/// children and normal element properties identify a drawable Code frame.
 struct VisualElement<'a>(&'a Element, &'a Signatures);
 #[derive(Serialize)]
 enum VisualGeometry<'a> {

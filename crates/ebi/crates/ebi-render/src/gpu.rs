@@ -79,6 +79,7 @@ pub struct GpuRenderer {
     sampler: wgpu::Sampler,
     white: Arc<wgpu::BindGroup>,
     images: Cache<u64, wgpu::BindGroup>,
+    shaders: Cache<String, wgpu::ComputePipeline>,
     multisample: Option<([u32; 2], wgpu::TextureView)>,
 }
 
@@ -167,6 +168,7 @@ impl GpuRenderer {
             sampler,
             white,
             images: Cache::new(128 * 1024 * 1024, 256),
+            shaders: Cache::new(4 * 1024 * 1024, 32),
             multisample: None,
         }
     }
@@ -455,7 +457,7 @@ impl FrameData {
                     clip.inverse.matrix2.x_axis.x,
                     clip.inverse.matrix2.y_axis.x,
                     translation.x,
-                    0.,
+                    clip.radius,
                 ],
                 y_axis: [
                     clip.inverse.matrix2.x_axis.y,
@@ -616,5 +618,8 @@ fn bind_image(
 }
 
 mod readback;
+mod shader;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use readback::read_frame;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use shader::bake_shader;

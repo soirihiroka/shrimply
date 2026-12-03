@@ -84,7 +84,7 @@ pub fn static_values(ty: &Type, parameter: &str, color_constructor: bool) -> Vec
         return Easing::names().map(str::to_owned).collect();
     }
     if color_constructor || ty.accepts(&Type::Color) && !ty.accepts(&Type::String) {
-        return Color::names().map(str::to_ascii_lowercase).collect();
+        return Color::names().map(str::to_owned).collect();
     }
     ty.string_literal_choices()
         .into_iter()

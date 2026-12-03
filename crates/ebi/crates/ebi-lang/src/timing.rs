@@ -53,18 +53,11 @@ impl<'a> BuiltinCall<'a> {
         if index == 0 && self.receiver.is_some() {
             return self.receiver;
         }
-        let name = self.builtin.parameters.get(index)?.name;
-        self.args
-            .iter()
-            .find(|(label, _)| label.as_deref() == Some(name))
-            .map(|(_, value)| value)
-            .or_else(|| {
-                self.args
-                    .iter()
-                    .filter(|(label, _)| label.is_none())
-                    .nth(index.checked_sub(usize::from(self.receiver.is_some()))?)
-                    .map(|(_, value)| value)
-            })
+        argument(
+            self.args,
+            index.checked_sub(usize::from(self.receiver.is_some()))?,
+            self.builtin.parameters.get(index)?.name,
+        )
     }
     pub(crate) fn capabilities(
         &self,
@@ -79,6 +72,19 @@ impl<'a> BuiltinCall<'a> {
         self.builtin.capabilities_for_arguments(actuals)
     }
 }
+
+/// Look up a parameter of an already checked call by name or positional index.
+pub(crate) fn argument<'a>(
+    args: &'a [(Option<String>, Expr)],
+    index: usize,
+    name: &str,
+) -> Option<&'a Expr> {
+    args.iter()
+        .find(|(label, _)| label.as_deref() == Some(name))
+        .or_else(|| args.iter().filter(|(label, _)| label.is_none()).nth(index))
+        .map(|(_, value)| value)
+}
+
 pub(crate) fn builtin_call<'a>(
     callee: &'a Expr,
     args: &'a [(Option<String>, Expr)],

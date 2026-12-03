@@ -3,6 +3,7 @@ use crate::{
     core::{ListLength, Type},
     prelude,
 };
+use std::borrow::Cow;
 
 fn name<'a>(checked: &'a CheckedModule, ty: &Type) -> Option<&'a str> {
     checked
@@ -40,45 +41,121 @@ pub fn native_name(ty: &Type) -> Option<&'static str> {
         })
 }
 
+fn wrapper(ty: &Type) -> Option<(&'static str, &Type, Cow<'static, str>)> {
+    let (prefix, inner) = match ty {
+        Type::List(inner, ListLength::Exact(length)) => {
+            return Some(("List<", inner, format!(",{length}>").into()));
+        }
+        Type::List(inner, ListLength::Unknown) => ("List<", inner),
+        Type::Option(inner) => ("Option<", inner),
+        Type::Array(inner) => ("Array<", inner),
+        Type::Curve(inner) => ("Curve<", inner),
+        Type::Series(inner) => ("Series<", inner),
+        Type::Signal(inner) => return Some(("sig ", inner, "".into())),
+        Type::DataFrame { row, .. } => ("DataFrame<", row),
+        _ => return None,
+    };
+    Some((prefix, inner, ">".into()))
+}
+
 pub fn compact(checked: &CheckedModule, ty: &Type) -> String {
+    const MAX_TYPE_LABEL: usize = 43 - ": ".len();
+    let abbreviate = |label: String| {
+        if label.chars().count() <= MAX_TYPE_LABEL {
+            label
+        } else {
+            format!("{label:.width$}…", width = MAX_TYPE_LABEL - 1)
+        }
+    };
     if let Some(name) = name(checked, ty) {
-        return name.to_owned();
+        return abbreviate(name.to_owned());
+    }
+    if let Some((prefix, inner, suffix)) = wrapper(ty) {
+        let label = compact(checked, inner);
+        let inner = if prefix.len() + label.chars().count() + suffix.len() <= MAX_TYPE_LABEL {
+            label.as_str()
+        } else {
+            "…"
+        };
+        return format!("{prefix}{inner}{suffix}");
     }
     match ty {
         Type::StringLiteral(value) => {
-            const MAX_LITERAL_LABEL: usize = 80;
+            const MAX_LITERAL_LABEL: usize = 20;
             let mut characters = value.chars();
-            let prefix: String = characters.by_ref().take(MAX_LITERAL_LABEL).collect();
-            let truncated = characters.next().is_some();
-            let quoted = format!("{prefix:?}");
-            if truncated || quoted.chars().count() > MAX_LITERAL_LABEL {
-                format!(
-                    "{}…\"",
-                    quoted
-                        .chars()
-                        .take(MAX_LITERAL_LABEL - 2)
-                        .collect::<String>()
-                )
-            } else {
-                quoted
+            let mut prefix: String = characters.by_ref().take(MAX_LITERAL_LABEL).collect();
+            let mut quoted = format!("{prefix:?}");
+            if characters.next().is_some() || quoted.chars().count() > MAX_LITERAL_LABEL {
+                while quoted.chars().count() >= MAX_LITERAL_LABEL {
+                    prefix.pop();
+                    quoted = format!("{prefix:?}");
+                }
+                quoted.insert(quoted.len() - 1, '…');
             }
+            quoted
         }
         Type::Record(_) => "{…}".into(),
         Type::Overloaded(signatures) => format!("fn ({} clauses)", signatures.len()),
-        Type::List(inner, length) => match length {
-            ListLength::Unknown => format!("List<{}>", compact(checked, inner)),
-            ListLength::Exact(length) => {
-                format!("List<{},{}>", compact(checked, inner), length)
+        Type::Union(types) => {
+            let mut label = String::new();
+            for (index, ty) in types.iter().enumerate() {
+                let part = compact(checked, ty);
+                let prefix = if index == 0 { "" } else { " | " };
+                let reserve = if index + 1 < types.len() {
+                    " | …"
+                } else {
+                    ""
+                };
+                label.push_str(prefix);
+                if label.chars().count() + part.chars().count() + reserve.chars().count()
+                    > MAX_TYPE_LABEL
+                {
+                    label.push('…');
+                    break;
+                }
+                label.push_str(&part);
             }
-        },
-        Type::Option(inner) => format!("Option<{}>", compact(checked, inner)),
-        Type::Array(inner) => format!("Array<{}>", compact(checked, inner)),
-        Type::Series(inner) => format!("Series<{}>", compact(checked, inner)),
-        Type::Signal(inner) => format!("sig {}", compact(checked, inner)),
-        Type::DataFrame { row, .. } => format!("DataFrame<{}>", compact(checked, row)),
+            label
+        }
+        _ => abbreviate(ty.to_string()),
+    }
+}
+
+/// Complete type for hover, including structure omitted by the inline label.
+pub fn expanded(ty: &Type) -> String {
+    expand(ty, 0)
+}
+
+fn expand(ty: &Type, depth: usize) -> String {
+    if let Some((prefix, inner, suffix)) = wrapper(ty) {
+        let mut label = format!("{prefix}{}{suffix}", expand(inner, depth));
+        if let Type::DataFrame { groups, .. } = ty
+            && !groups.is_empty()
+        {
+            label.push_str(" grouped by ");
+            label.push_str(&groups.join(", "));
+        }
+        return label;
+    }
+    match ty {
+        Type::Overloaded(signatures) => signatures
+            .iter()
+            .map(|signature| Type::Function(signature.clone()).to_string())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Type::Record(fields) => {
+            let indent = "    ".repeat(depth);
+            let child_indent = "    ".repeat(depth + 1);
+            let fields = fields
+                .iter()
+                .map(|(name, ty)| format!("{child_indent}{name}: {},", expand(ty, depth + 1)))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("{{\n{fields}\n{indent}}}")
+        }
         Type::Union(types) => types
             .iter()
-            .map(|ty| compact(checked, ty))
+            .map(|ty| expand(ty, depth))
             .collect::<Vec<_>>()
             .join(" | "),
         _ => ty.to_string(),

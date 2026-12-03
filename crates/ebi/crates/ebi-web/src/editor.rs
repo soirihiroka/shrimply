@@ -180,7 +180,7 @@ impl CodeEditor {
         };
         let request: Option<popup::Request> = serde_json::from_str(json).map_err(json_error)?;
         if let Some(request) = request
-            && let Some(hover) = self.0.hover_utf16(request.offset)
+            && let Some(hover) = self.0.hover_display_utf16(request.offset)
         {
             popup.show(request, hover)
         } else {

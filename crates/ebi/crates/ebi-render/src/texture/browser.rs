@@ -13,8 +13,12 @@ struct Key {
 
 pub struct TextureBake {
     key: Key,
-    content: Arc<Element>,
-    work: usize,
+    job: Job,
+}
+
+enum Job {
+    Draw { content: Arc<Element>, work: usize },
+    Shader { wgsl: String, inputs: Vec<f32> },
 }
 
 thread_local! {
@@ -43,7 +47,6 @@ impl TextureBake {
         queue: &wgpu::Queue,
         renderer: &mut Option<GpuRenderer>,
     ) -> Result<(), String> {
-        let recording = record(&self.content, self.key.size, self.work)?;
         let gpu = renderer.get_or_insert_with(|| {
             GpuRenderer::new(
                 device.clone(),
@@ -51,7 +54,13 @@ impl TextureBake {
                 wgpu::TextureFormat::Rgba8Unorm,
             )
         });
-        let pixels = gpu.read_rgba(&recording).await?;
+        let pixels = match self.job {
+            Job::Draw { content, work } => {
+                let recording = record(&content, self.key.size, work)?;
+                gpu.read_rgba(&recording).await?
+            }
+            Job::Shader { wgsl, inputs } => gpu.shader_rgba(&wgsl, self.key.size, &inputs).await?,
+        };
         let bytes = pixels.len();
         PIXELS.with_borrow_mut(|cache| cache.insert(self.key, Arc::new(pixels), bytes));
         Ok(())
@@ -69,18 +78,40 @@ pub(super) fn rasterize(
         size,
         epoch: ebi_data::font::system_font_epoch(),
     };
+    request(key, || Job::Draw {
+        content: content.clone(),
+        work,
+    })
+}
+
+pub(super) fn bake_shader(
+    wgsl: &str,
+    size: [u32; 2],
+    inputs: &[f32],
+    proof: &str,
+) -> Result<Vec<u8>, String> {
+    let key = Key {
+        proof: proof.to_owned(),
+        size,
+        epoch: None,
+    };
+    request(key, || Job::Shader {
+        wgsl: wgsl.to_owned(),
+        inputs: inputs.to_vec(),
+    })
+}
+
+fn request(key: Key, job: impl FnOnce() -> Job) -> Result<Vec<u8>, String> {
     if let Some(pixels) = PIXELS.with_borrow_mut(|cache| cache.get(&key)) {
         return Ok(pixels.as_ref().clone());
     }
     PENDING.with_borrow_mut(|pending| {
         let Some(pending) = pending.as_mut() else {
-            return Err("Texture.draw requires asynchronous WebGPU playback in the browser".into());
+            return Err(
+                "Texture baking requires asynchronous WebGPU playback in the browser".into(),
+            );
         };
-        pending.get_or_insert_with(|| TextureBake {
-            key,
-            content: content.clone(),
-            work,
-        });
-        Err("Texture.draw is waiting for WebGPU readback".into())
+        pending.get_or_insert_with(|| TextureBake { key, job: job() });
+        Err("Texture bake is waiting for WebGPU readback".into())
     })
 }

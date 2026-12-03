@@ -258,7 +258,7 @@ fn folding_invalid_constants_preserves_short_circuit_laziness() {
     let p = prepare(
         r#"mut enabled=false
 sig numbers=enabled and Color("no-such-color")==Color("blue3")
-let code=CodeView(code="x",lang="plain",line_numbers=numbers)
+let code=Code(code="x",lang="plain",line_numbers=numbers)
 code.fade_in(duration=0s)
 wait(1s)
 Animation()"#,

@@ -325,12 +325,12 @@ impl Document {
         if matches!(self.content, Content::Source) {
             Ok(&self.text)
         } else {
-            Err("a patch is a change document, not a complete source file; create CodeView(src=...base source...) and call view.patch(src=...patch file...)".into())
+            Err("a patch is a change document, not a complete source file; create Code(src=...base source...) and call view.patch(src=...patch file...)".into())
         }
     }
     pub fn apply(&self, patch: &Self, file: Option<&str>) -> Result<Self, String> {
         let Content::Patch(changes) = &patch.content else {
-            return Err("CodeView.patch requires a unified .patch/.diff change file".into());
+            return Err("Code.patch requires a unified .patch/.diff change file".into());
         };
         let selected = changes
             .select(file.or_else(|| (!self.path.is_empty()).then_some(self.path.as_ref())))?;

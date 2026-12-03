@@ -13,10 +13,10 @@ let prose = <Text font_size={20pt}>
 let panel = <Box width={panel_width} p-20 rounded-lg bg-card_bg_dark white_space={whitespace} overflow_wrap={overflow_wrap} overflow-x-hidden x_align={Align.Center} position={[0%, 20%]}>
     {prose}
 </Box>
-let code = <CodeView lang="python" whitespace-pre-wrap wrap-anywhere width={panel_width} line_numbers={true} font_size={15pt} line_height={22pt} position={[0%, 27%]}>
+let code = <Code lang="python" whitespace-pre-wrap wrap-anywhere width={panel_width} line_numbers={true} font_size={15pt} line_height={22pt} position={[0%, 27%]}>
     def greet(name):
         return f"A long message for {name}: code wraps without adding source line numbers."
-</CodeView>
+</Code>
 Animation(children=[title])
 Animation(children=[mode])
 Animation(children=[panel])

@@ -230,10 +230,10 @@ fn generated_code_glyphs_keep_their_constructor_owner_after_patch_and_fold() {
     let mut files = MemorySources::default();
     files.insert(
         "main.ebi",
-        r#"let view=<CodeView lang="python">
+        r#"let view=<Code lang="python">
     def example():
         return 1
-</CodeView>
+</Code>
 Animation(children=[view])
 view.patch(src="example.py.patch",duration=500ms)
 view.range(name="example").fold(duration=200ms)
@@ -264,7 +264,7 @@ view.range(name="example").fold(duration=200ms)
     // Lazily generated children intentionally inherit this owner in preview inspection.
     assert_eq!(
         prepared.source_line(&prepared.element_sources["view"].creation),
-        Some("let view=<CodeView lang=\"python\">")
+        Some("let view=<Code lang=\"python\">")
     );
 }
 

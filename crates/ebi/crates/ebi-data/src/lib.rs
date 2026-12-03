@@ -44,7 +44,7 @@ pub fn resolve_pending(
             && requires_resolution(element)
         {
             return Err(
-                "CodeView layout requires native text support, which is unavailable in this build"
+                "Code layout requires native text support, which is unavailable in this build"
                     .into(),
             );
         }

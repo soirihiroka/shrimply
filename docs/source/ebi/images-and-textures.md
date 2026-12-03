@@ -17,6 +17,15 @@ Change the seed, the two palette colors, or the hue adjustment. Both images come
 
 Set `<Image src="./photo.png" width={300pt}/>` to show a file, or pass a `Texture` as the source. Set only one dimension to keep the aspect ratio. Local files reload when saved. SVGs retain their vector shapes.
 
+Size and style an image using Ebi markup attributes and utilities.
+
+```ebi
+<Image src={texture} width={60%} rounded-lg border-1 border-light4 opacity={0.9}/>
+```
+
+Rounding clips the image itself, including textures and SVGs. Set an explicit
+`radius` in points or use `rounded-full` for a pill-shaped image.
+
 ## Create pixels
 
 ```ebi-signature
@@ -33,6 +42,8 @@ Texture(
 `field` with `colors`; the default is transparent. A field value 0..1
 indexes the palette. `mask > 0` keeps a pixel; `alpha` multiplies opacity
 by a value clamped to 0..1. See [Colors](colors.md) for interpolation spaces.
+
+Generate procedural textures from a pure Ebi function and animate its inputs on the timeline. [GPU shaders](shaders.md)
 
 ## Geometry and filters
 

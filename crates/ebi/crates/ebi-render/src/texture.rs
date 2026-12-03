@@ -17,6 +17,14 @@ pub fn install_texture_drawing() {
         },
     });
 }
+
+pub fn install_texture_shader() {
+    #[cfg(not(target_arch = "wasm32"))]
+    let backend = crate::gpu::bake_shader;
+    #[cfg(target_arch = "wasm32")]
+    let backend = browser::bake_shader;
+    ebi_core::math::texture::shader::install(backend);
+}
 #[cfg(not(target_arch = "wasm32"))]
 fn rasterize(
     content: &Arc<Element>,

@@ -5,7 +5,7 @@ mut stage = "Scroll through the source"
 let heading = <Text font_size={28pt} position={[0%, -43%]}>Code, inside a box.</Text>
 let subtitle = <Text font_size={14pt} fill="light4" position={[0%, -36%]}>Native syntax trees · animated scopes · optional line numbers</Text>
 
-let code = <CodeView lang="python" font_size={15pt} line_height={24pt} width={100%}>
+let code = <Code lang="python" font_size={15pt} line_height={24pt} width={100%}>
     from collections import deque
     from dataclasses import dataclass
 
@@ -54,7 +54,7 @@ let code = <CodeView lang="python" font_size={15pt} line_height={24pt} width={10
 
     if __name__ == "__main__":
         main()
-</CodeView>
+</Code>
 
 let panel = <Box w-84% h-70% p-24 gap-16 rounded-xl bg-card_bg_dark position={[8%, 20%]}>
     <Box flex flex-row gap-12 h-28 items-center>

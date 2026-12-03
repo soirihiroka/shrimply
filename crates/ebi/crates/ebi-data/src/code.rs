@@ -25,7 +25,10 @@ pub fn range_bounds(
     #[cfg(all(not(feature = "native-text"), not(target_arch = "wasm32")))]
     {
         let _ = (element, selected);
-        Err("CodeView range scrolling requires native text layout, which is unavailable in this build".into())
+        Err(
+            "Code range scrolling requires native text layout, which is unavailable in this build"
+                .into(),
+        )
     }
 }
 const MAX_SYNTAX_DEPTH: usize = 256;

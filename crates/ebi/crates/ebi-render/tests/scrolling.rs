@@ -66,7 +66,7 @@ fn offscreen_code_glyphs_do_not_prepare_native_paths() {
         .map(|index| format!("value_{index} = {index}\n"))
         .collect();
     let script = format!(
-        "let view=CodeView(code=r\"\"\"{text}\"\"\",lang=\"python\",width=140pt,height=60pt,font_size=12pt,line_height=18pt,line_numbers=false)\nAnimation(children=[view])\nview.scroll_to(to=[0%, 100%],duration=1s,ease=\"linear\")\nwait(1s)\n"
+        "let view=Code(code=r\"\"\"{text}\"\"\",lang=\"python\",width=140pt,height=60pt,font_size=12pt,line_height=18pt,line_numbers=false)\nAnimation(children=[view])\nview.scroll_to(to=[0%, 100%],duration=1s,ease=\"linear\")\nwait(1s)\n"
     );
     let mut renderer = Renderer::default();
     let scene = renderer.prepare(animation(&script)).unwrap();
@@ -144,7 +144,7 @@ fn scroll_benchmark() {
         .map(|index| format!("value_{index} = {index}\n"))
         .collect();
     let code = format!(
-        "let view=CodeView(code=r\"\"\"{source}\"\"\",lang=\"python\",width=140pt,height=60pt,font_size=12pt,line_height=18pt,line_numbers=false)\nAnimation(children=[view])\nview.scroll_to(to=[0%, 100%],duration=1s,ease=\"linear\")\nwait(1s)\n"
+        "let view=Code(code=r\"\"\"{source}\"\"\",lang=\"python\",width=140pt,height=60pt,font_size=12pt,line_height=18pt,line_numbers=false)\nAnimation(children=[view])\nview.scroll_to(to=[0%, 100%],duration=1s,ease=\"linear\")\nwait(1s)\n"
     );
     for (name, source) in [("shapes", SOURCE), ("1000 code rows", code.as_str())] {
         let mut renderer = Renderer::default();

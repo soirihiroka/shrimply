@@ -179,7 +179,9 @@ impl Editor {
             return;
         }
         if modifiers.control {
-            pointer.glyph_offset = self.glyph_offset_at_utf16(x, y);
+            pointer.glyph_offset = self
+                .display_glyph_offset_at_utf16(x, y)
+                .map(|offset| self.buffer.display().source_offset(offset));
         }
         pointer.offset = self.offset_at_utf16(x, y);
         self.buffer.pointer_down(pointer);

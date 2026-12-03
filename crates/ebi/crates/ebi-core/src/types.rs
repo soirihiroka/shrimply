@@ -831,18 +831,14 @@ impl std::fmt::Display for Type {
             Self::Curve(t) => write!(f, "Curve<{t}>"),
             Self::Sql => write!(f, "Sql"),
             Self::SqlIdent => write!(f, "SqlIdent"),
-            Self::Numeric(unit) => write!(
-                f,
-                "{}",
-                match unit {
-                    Unit::Number => "Number",
-                    Unit::Length => "Length (pt)",
-                    Unit::Duration => "Duration (s or ms)",
-                    Unit::Angle => "Angle (deg)",
-                    Unit::Rate => "Rate (fps)",
-                    Unit::Percent => "Percent (%)",
-                }
-            ),
+            Self::Numeric(unit) => match unit {
+                Unit::Number => f.write_str("Number"),
+                Unit::Length => f.write_str("Length (pt)"),
+                Unit::Duration => write!(f, "Duration ({})", unit.suffix_list()),
+                Unit::Angle => f.write_str("Angle (deg)"),
+                Unit::Rate => f.write_str("Rate (fps)"),
+                Unit::Percent => f.write_str("Percent (%)"),
+            },
             Self::Fraction => write!(f, "Fraction"),
             Self::RefinedNumeric(domain) => {
                 if domain.integer && domain.unit == Unit::Number {
@@ -964,13 +960,18 @@ impl Color {
     pub fn rgba8(&self) -> Result<[u8; 4], String> {
         Ok(shrimply_math_color::Color::<u8>::from_srgba(self.srgba()?).to_array())
     }
-    /// Adwaita and named picker colors accepted by `Color::parse`.
+    /// Unique, lowercase names from the color tables used by `Color::parse`.
     pub fn names() -> impl Iterator<Item = &'static str> {
-        shrimply_math_color::Color::ADWAITA
-            .iter()
-            .map(|(name, _)| *name)
-            .chain(shrimply_math_color::css_color_names())
-            .chain(["transparent"])
+        static NAMES: std::sync::LazyLock<std::collections::BTreeSet<String>> =
+            std::sync::LazyLock::new(|| {
+                shrimply_math_color::Color::ADWAITA
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .chain(shrimply_math_color::css_color_names())
+                    .map(str::to_ascii_lowercase)
+                    .collect()
+            });
+        NAMES.iter().map(String::as_str)
     }
     pub fn parse(text: &str) -> Result<Self, String> {
         if let Some((_, color)) = shrimply_math_color::Color::ADWAITA
@@ -984,9 +985,6 @@ impl Color {
                 .map(|channel| Fraction::new(u64::from(channel), 255u64));
             channels[3] = crate::math::decimal(&color.a.to_string())?;
             return Ok(Self(channels));
-        }
-        if text.trim().eq_ignore_ascii_case("transparent") {
-            return Ok(Self([Fraction::from(0); 4]));
         }
         let color=shrimply_math_color::parse_css_color(text).ok_or_else(||format!(
             "unknown color '{text}'; use an Adwaita name such as 'blue3', a CSS color name/hex/rgb/hsl string, or a typed Rgb/Hsl/Oklab/Oklch constructor"

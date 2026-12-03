@@ -231,7 +231,7 @@ pub(super) fn shape(
         .map(to_f64)
         .transpose()?;
     // Parley shapes tabs as missing glyphs. Plain text uses eight-column tab
-    // stops. CodeView measures its own tab widths before calling the same layout.
+    // stops. Code measures its own tab widths before calling the same layout.
     const TEXT_TAB_SIZE: usize = 8;
     let expanded;
     let displayed = if text.contains('\t') {

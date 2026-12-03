@@ -665,7 +665,7 @@ fn native_ebi_inspection_maps_lazy_code_glyphs_to_their_constructor_owner() {
         r#"bg(Color("transparent"))
 mut count=1
 sig source="x = {count}"
-let view=CodeView(code=source,lang="python",font_size=12pt,line_numbers=false)
+let view=Code(code=source,lang="python",font_size=12pt,line_numbers=false)
 Animation(children=[view])
 wait(1s)
 animate(count,to=2,duration=0s)
@@ -717,7 +717,7 @@ wait(1s)
     assert_eq!(hit.creation.as_ref().unwrap().line, 4);
     assert_eq!(
         hit.creation.as_ref().unwrap().line_text.as_ref(),
-        r#"let view=CodeView(code=source,lang="python",font_size=12pt,line_numbers=false)"#
+        r#"let view=Code(code=source,lang="python",font_size=12pt,line_numbers=false)"#
     );
 }
 

@@ -11,6 +11,13 @@ pub struct Parameter {
 pub(crate) fn parameter(name: &'static str, ty: Type, required: bool) -> Parameter {
     Parameter { name, ty, required }
 }
+pub(crate) fn corner_radius_parameter() -> Parameter {
+    parameter(
+        "radius",
+        Type::union([Type::Numeric(Dimension::Length), Type::String]).expect("corner radius"),
+        false,
+    )
+}
 pub(crate) type Evaluator = for<'a> fn(
     &str,
     &imbl::OrdMap<String, ebi_core::Value>,
@@ -27,6 +34,9 @@ pub(crate) enum Execution {
     Access(Evaluator),
     /// Higher-order list operations call declared functions through the runtime.
     List,
+    Shader {
+        bake: bool,
+    },
     CellAnimation,
     Read,
     Font,
@@ -291,11 +301,7 @@ fn build_builtins() -> Vec<Builtin> {
             List(Box::new(Element), ebi_core::ListLength::Unknown),
             false,
         ),
-        p(
-            "radius",
-            Type::union([length.clone(), String]).expect("corner radius"),
-            false,
-        ),
+        corner_radius_parameter(),
     ]);
     add(
         "Box",

@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[test]
 fn native_font_changes_invalidate_future_states_even_with_initially_empty_text() {
     let mut files = MemorySources::default();
-    files.insert("main.ebi", "mut content=\"\"\nlet label=Text(content)\nlet code=CodeView(code=content,lang=\"plain\")\nAnimation(children=[label])\nAnimation(children=[code])\nwait(1s)\ncontent=\"Lazy native fonts\"\nwait(1s)");
+    files.insert("main.ebi", "mut content=\"\"\nlet label=Text(content)\nlet code=Code(code=content,lang=\"plain\")\nAnimation(children=[label])\nAnimation(children=[code])\nwait(1s)\ncontent=\"Lazy native fonts\"\nwait(1s)");
     let animation = Engine::default()
         .prepare("main.ebi", &files, &Default::default())
         .unwrap()
@@ -46,7 +46,7 @@ fn state_cache_byte_limits_include_folded_source_and_font_assets() {
     font.resize(8 * 1024, 0);
     files.insert("font.ttf", font);
     for source in [
-        "let code=CodeView(src=\"source.py\",width=200pt,height=100pt,line_numbers=false)\nAnimation(children=[code])\ncode.range(name=\"example\").fold(duration=0s)\nwait(1s)",
+        "let code=Code(src=\"source.py\",width=200pt,height=100pt,line_numbers=false)\nAnimation(children=[code])\ncode.range(name=\"example\").fold(duration=0s)\nwait(1s)",
         "let label=Text(\"\",font=Font(\"font.ttf\"))\nAnimation(children=[label])\nwait(1s)",
     ] {
         files.insert("main.ebi", format!("{}\nAnimation()", source));
@@ -80,7 +80,7 @@ fn native_endpoint_benchmark() {
         .collect::<String>();
     let mut files = MemorySources::default();
     files.insert("source.py", source);
-    files.insert("main.ebi", "let code=CodeView(src=\"source.py\",width=600pt,height=320pt,line_numbers=false)\nAnimation(children=[code])\nwait(1s)\ncode.range(name=\"function_0\").fold(duration=1s,ease=\"linear\")\nwait(1s)");
+    files.insert("main.ebi", "let code=Code(src=\"source.py\",width=600pt,height=320pt,line_numbers=false)\nAnimation(children=[code])\nwait(1s)\ncode.range(name=\"function_0\").fold(duration=1s,ease=\"linear\")\nwait(1s)");
     let animation = Engine::new(Viewport {
         width: 1280,
         height: 720,
@@ -124,7 +124,7 @@ fn native_endpoint_benchmark() {
         }
         runs.sort();
         eprintln!(
-            "CodeView 300 functions / 60 native endpoint samples, shared snapshot identities={reuse_roots}: median {:?}",
+            "Code 300 functions / 60 native endpoint samples, shared snapshot identities={reuse_roots}: median {:?}",
             runs[1]
         );
     }
@@ -146,7 +146,7 @@ fn native_endpoint_benchmark() {
         );
     }
     eprintln!(
-        "CodeView 300 functions / 30 fold states: {cold:?}; cached reverse {:?}",
+        "Code 300 functions / 30 fold states: {cold:?}; cached reverse {:?}",
         started.elapsed()
     );
 }

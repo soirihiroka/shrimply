@@ -59,9 +59,9 @@ fn apply_ascii_edit(source: &str, item: &Value) -> String {
 #[test]
 fn applying_value_completions_preserves_quotes_braces_and_tag_delimiters() {
     for (marked, label) in [
-        ("let x=<CodeView line_numbers=§/>", "true"),
-        ("let x=<CodeView line_numbers={§}/>", "true"),
-        ("let x=<CodeView line_numbers={tr§}/>", "true"),
+        ("let x=<Code line_numbers=§/>", "true"),
+        ("let x=<Code line_numbers={§}/>", "true"),
+        ("let x=<Code line_numbers={tr§}/>", "true"),
         ("let x=<Box x_align={§}/>", "Align.Center"),
         ("let x=<Box fill=\"§\"/>", "\"blue3\""),
     ] {
@@ -115,9 +115,9 @@ fn closing_tags_select_the_innermost_scope_and_preserve_existing_brackets() {
         ("let x=<Box><Text>hello</Text></B§", "Box", "Box>"),
         ("let x=<Box><Text>hello</Te§xt></Box>", "Text", "Text"),
         (
-            "let x=<CodeView lang=\"python\">print(a < b)\n</Co§",
-            "CodeView",
-            "CodeView>",
+            "let x=<Code lang=\"python\">print(a < b)\n</Co§",
+            "Code",
+            "Code>",
         ),
     ] {
         let (_, items) = complete(source, true);
@@ -160,9 +160,9 @@ fn typed_attribute_values_cover_colors_literals_booleans_and_enums() {
     );
     let (_, items) = complete("let x=<Box overflow=\"a§uto\"/>", true);
     assert_eq!(item(&items, "\"auto\"")["textEdit"]["newText"], "\"auto\"");
-    let (_, items) = complete("let x=<CodeView line_numbers=§/>", true);
+    let (_, items) = complete("let x=<Code line_numbers=§/>", true);
     assert_eq!(item(&items, "true")["textEdit"]["newText"], "{true}");
-    let (_, items) = complete("let x=<CodeView line_numbers={§}/>", true);
+    let (_, items) = complete("let x=<Code line_numbers={§}/>", true);
     assert_eq!(item(&items, "true")["textEdit"]["newText"], "true");
     let (_, items) = complete("let x=<Box x_align={§}/>", true);
     assert_eq!(
@@ -217,7 +217,7 @@ fn strings_comments_comparisons_and_generics_are_not_xml() {
     for source in [
         "let text=r\"<§Box>\"",
         "# <§",
-        "let x=<CodeView lang=\"python\">print(<§)",
+        "let x=<Code lang=\"python\">print(<§)",
     ] {
         let (_, items) = complete(source, true);
         assert!(items.is_empty(), "{source}: {items:?}");

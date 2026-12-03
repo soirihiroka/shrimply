@@ -1564,7 +1564,7 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
         | Property::CodeLineHeight
         | Property::CodeTabSize
         | Property::CodeLineNumbers
-        | Property::CodeScopeIndicators => unreachable!("CodeView properties validated above"),
+        | Property::CodeScopeIndicators => unreachable!("Code properties validated above"),
         Property::Overflow | Property::OverflowX | Property::OverflowY => {
             crate::Overflow::ty().accepts(ty)
         }

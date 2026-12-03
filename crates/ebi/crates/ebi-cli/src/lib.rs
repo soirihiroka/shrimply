@@ -260,7 +260,7 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
             "--time" => {
                 let time = Number::parse(value)?;
                 if time.unit != ebi_core::Unit::Duration {
-                    return Err("--time requires a duration with s or ms suffix".into());
+                    return Err("--time requires a duration, such as 1m2s or 500ms".into());
                 }
                 args.time = Some(time.value);
             }

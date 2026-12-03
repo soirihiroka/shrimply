@@ -95,9 +95,7 @@ fn owner_revision_and_scope_checks_fail_before_a_range_can_target_another_source
     }));
     selection.validate_for("code", &document).unwrap();
     let wrong = selection.validate_for("other", &document).unwrap_err();
-    assert!(
-        wrong.contains("belongs to CodeView") && wrong.contains("code") && wrong.contains("other")
-    );
+    assert!(wrong.contains("belongs to Code") && wrong.contains("code") && wrong.contains("other"));
     let mut changed = document.clone();
     changed.text = "fn other() {}".into();
     assert!(

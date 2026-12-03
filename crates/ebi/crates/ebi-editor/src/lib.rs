@@ -866,8 +866,27 @@ impl EditorBuffer {
     }
 
     pub fn hover_utf16(&mut self, offset: usize) -> Option<Hover<'_>> {
+        self.hover_at(offset, false)
+    }
+
+    pub fn hover_display_utf16(&mut self, offset: usize) -> Option<Hover<'_>> {
+        self.hover_at(offset, true)
+    }
+
+    fn hover_at(&mut self, mut offset: usize, displayed: bool) -> Option<Hover<'_>> {
         if self.completion.is_some() || self.mouse.is_some() || self.touch.is_some() {
             return None;
+        }
+        if displayed {
+            let display = self.display();
+            if let Some(ty) = display.inlay_type(offset) {
+                return Some(Hover {
+                    diagnostic: None,
+                    signature: Some(ebi_lang::editing::type_display::expanded(ty)),
+                    documentation: "",
+                });
+            }
+            offset = display.source_offset(offset);
         }
         self.parse_if_needed();
         let (recovery, highlights) = self.parsed.as_ref()?;
@@ -1426,6 +1445,7 @@ mod tests {
     fn completion_uses_markup_utilities_and_registered_animation_choices() {
         for (source, expected) in [
             ("<Box bg-bl", "bg-blue3"),
+            ("<Box bg-trans", "bg-transparent"),
             ("<Text fill=\"bl", "\"blue3\""),
             ("Color(\"bl", "\"blue3\""),
             (

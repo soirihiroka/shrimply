@@ -56,12 +56,19 @@ pub(crate) fn configuration(
     args: &imbl::OrdMap<String, Value>,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
-    #[cfg(all(feature = "media", not(target_arch = "wasm32")))]
-    if name == "Texture.draw" {
-        ebi_render::install_texture_drawing();
-    }
     let native = ebi_core::code::values::Native::from_name(name)
         .expect("registered native value constructor");
+    #[cfg(feature = "media")]
+    match native {
+        ebi_core::code::values::Native::Texture(math::texture::Op::Shader) => {
+            ebi_render::install_texture_shader();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        ebi_core::code::values::Native::Texture(math::texture::Op::Draw) => {
+            ebi_render::install_texture_drawing();
+        }
+        _ => {}
+    }
     native.evaluate(args,|cost|{
         let bytes=cost.bytes.max(cost.output_bytes);
         if bytes>context.limits.data.max_bytes{return Err(format!("{name} requires {bytes} construction or retained bytes, exceeding the host byte budget {}",context.limits.data.max_bytes));}
@@ -415,19 +422,6 @@ pub(crate) fn make_element(
         args.get(name)
             .ok_or_else(|| format!("missing argument '{name}'"))
     };
-    let radius = || -> Result<CornerRadius, String> {
-        match args.get("radius") {
-            Some(Value::String(value)) if value.as_ref() == "full" => Ok(CornerRadius::Pill),
-            Some(Value::String(_)) => Err("radius accepts a Length or \"full\"".into()),
-            _ => {
-                let radius = number(args, "radius", Fraction::from(0))?;
-                if !math::finite(&radius) || radius < Fraction::from(0) {
-                    return Err("radius must be finite and nonnegative".into());
-                }
-                Ok(radius.into())
-            }
-        }
-    };
     let geometry = match name {
         "Circle" => Geometry::Circle {
             radius: positive(args, "radius", Fraction::from(32))?,
@@ -449,7 +443,7 @@ pub(crate) fn make_element(
                 })
                 .transpose()?
                 .unwrap_or_default(),
-            radius: radius()?,
+            radius: CornerRadius::default(),
         },
         "Line" => {
             let end = required("end")?.vec2()?;
@@ -625,6 +619,7 @@ pub(crate) fn make_element_with_geometry(
         flex_basis: args.get("flex_basis").map(Value::number).transpose()?,
         gap: number(args, "gap", Fraction::from(0))?,
         padding: number(args, "padding", Fraction::from(0))?,
+        corner_radius: CornerRadius::default(),
         justify,
         align,
         wrap: args
@@ -702,7 +697,7 @@ pub(crate) fn make_element_with_geometry(
             })
         })
         .transpose()?;
-    Ok(Value::Element(std::sync::Arc::new(Element {
+    let mut element = Element {
         id,
         geometry: geometry.into(),
         position,
@@ -714,7 +709,15 @@ pub(crate) fn make_element_with_geometry(
         reveal: Reveal::default(),
         horizontal: HorizontalTransform::default(),
         layout,
-    })))
+    };
+    if matches!(
+        element.geometry.as_ref(),
+        Geometry::Box { .. } | Geometry::Media { .. }
+    ) && let Some(radius) = args.get("radius")
+    {
+        element.set_corner_radius(CornerRadius::from_value(radius)?);
+    }
+    Ok(Value::Element(Arc::new(element)))
 }
 
 /// Native composites share the same Box representation as authored containers.

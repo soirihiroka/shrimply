@@ -172,11 +172,12 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
 
   function showHover(hit: Hit, retry = true) {
     hoverTimer = 0;
-    const { row, x } = position(hit.offset, hit);
+    const { row, visual } = hit;
+    const x = textWidth(displayed.slice(rows[row].start, visual));
     const y = inset + row * rowHeight - scroller.scrollTop;
     const top = editor.getBoundingClientRect().y;
     const presented = model.hover(JSON.stringify({
-      offset: hit.offset,
+      offset: visual,
       anchor: [inset + x - scroller.scrollLeft, y, y + rowHeight],
       width: editor.clientWidth,
       vertical: [-top, innerHeight - top],
@@ -602,11 +603,11 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       return;
     }
     const glyph = event.pointerType === "touch" ? undefined : glyphAt(row, x, true);
-    if (glyph && hovered?.offset === glyph.offset) {
+    if (glyph && hovered?.visual === glyph.visual) {
       keepHover();
       return;
     }
-    if (glyph && pendingHover?.offset === glyph.offset) return;
+    if (glyph && pendingHover?.visual === glyph.visual) return;
     leaveHover();
     if (glyph) {
       pendingHover = glyph;

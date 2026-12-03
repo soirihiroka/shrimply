@@ -1,4 +1,4 @@
-//! Immutable CodeView snapshots, reactive inputs and bounded presentation events.
+//! Immutable Code snapshots, reactive inputs and bounded presentation events.
 use super::Document;
 use crate::{
     Color, Element, Font, Fraction, Geometry, Number, Property, Type, Unit, Value, Vec2, math,
@@ -92,7 +92,7 @@ pub fn source_revision(document: &Document) -> Arc<str> {
     .into()
 }
 
-/// Canonical Unicode source coordinates for CodeView queries, edits and styles.
+/// Canonical Unicode source coordinates for Code queries, edits and styles.
 /// LF advances a source line; CRLF is one newline and a lone CR remains a
 /// scalar on its line, matching native syntax-tree byte/row coordinates.
 pub struct SourceIndex<'a> {
@@ -137,7 +137,7 @@ impl<'a> SourceIndex<'a> {
             )
             .ok_or_else(|| {
                 format!(
-                    "source line {line} exceeds this CodeView's {} lines",
+                    "source line {line} exceeds this Code's {} lines",
                     self.lines.len()
                 )
             })
@@ -299,7 +299,7 @@ pub fn resolve_ranges(
     for origin in ranges.iter().filter_map(|range| range.origin.as_ref()) {
         if origin.owner.as_ref() != owner {
             return Err(format!(
-                "this code range belongs to CodeView {:?}, not {owner:?}; query the target CodeView for its own range",
+                "this code range belongs to Code {:?}, not {owner:?}; query the target Code for its own range",
                 origin.owner
             ));
         }
@@ -330,17 +330,17 @@ pub fn resolve_ranges(
             && Some(&origin.revision) != revision.as_ref()
         {
             return Err(format!(
-                "this code range is stale for CodeView {owner:?}; its source changed after the range was queried. Query the range again before editing, folding or selecting"
+                "this code range is stale for Code {owner:?}; its source changed after the range was queried. Query the range again before editing, folding or selecting"
             ));
         }
         let bytes = lines.resolve(range)?;
         if let Some(origin) = &range.origin
             && let Some(id) = &origin.scope_id
         {
-            let scope=scopes.as_ref().and_then(|scopes|scopes.get(id.as_ref())).ok_or_else(||format!("scope {id:?} no longer exists in CodeView {owner:?}; query the current syntax tree again"))?;
+            let scope=scopes.as_ref().and_then(|scopes|scopes.get(id.as_ref())).ok_or_else(||format!("scope {id:?} no longer exists in Code {owner:?}; query the current syntax tree again"))?;
             if bytes != (scope.start_byte..scope.end_byte) {
                 return Err(format!(
-                    "range coordinates no longer match scope {id:?} in CodeView {owner:?}; use the exact range returned by the scope query"
+                    "range coordinates no longer match scope {id:?} in Code {owner:?}; use the exact range returned by the scope query"
                 ));
             }
         }
@@ -602,7 +602,7 @@ impl State {
             return Ok(None);
         };
         if event.end < event.start {
-            return Err("CodeView presentation ends before it starts".into());
+            return Err("Code presentation ends before it starts".into());
         }
         let (start, end) = event.interpolation.unwrap_or((event.start, event.end));
         let time = time.min(event.end);
@@ -655,7 +655,7 @@ pub fn property(geometry: &Geometry, property: Property) -> Result<Value, String
         document, options, ..
     } = geometry
     else {
-        return Err("code property requires CodeView".into());
+        return Err("code property requires Code".into());
     };
     Ok(match property {
         Property::Code => Value::String(document.text.clone()),
@@ -676,7 +676,7 @@ pub fn property(geometry: &Geometry, property: Property) -> Result<Value, String
         Property::CodeTabSize => Value::Number(Number::scalar(options.tab_size as i64)),
         Property::CodeLineNumbers => Value::Bool(options.line_numbers),
         Property::CodeScopeIndicators => Value::Bool(options.scope_indicators),
-        _ => return Err("unknown CodeView input property".into()),
+        _ => return Err("unknown Code input property".into()),
     })
 }
 enum Input {
@@ -696,14 +696,14 @@ impl Input {
         Ok(match property {
             Property::Code => {
                 let Value::String(text) = value else {
-                    return Err("CodeView code requires String".into());
+                    return Err("Code code requires String".into());
                 };
                 Self::Text(text)
             }
             Property::CodeLanguage => Self::Language(super::Language::parse(value.string()?)?),
             Property::Font => {
                 let Value::Font(font) = value else {
-                    return Err("CodeView font requires Font".into());
+                    return Err("Code font requires Font".into());
                 };
                 font.validate()?;
                 Self::Font(font)
@@ -714,9 +714,7 @@ impl Input {
                     || !math::finite(&value.value)
                     || value.value <= 0.into()
                 {
-                    return Err(
-                        "CodeView font_size/line_height requires finite positive Length".into(),
-                    );
+                    return Err("Code font_size/line_height requires finite positive Length".into());
                 }
                 if property == Property::FontSize {
                     Self::Size(value.value)
@@ -727,7 +725,7 @@ impl Input {
             Property::CodeTabSize => {
                 let value = value.number()?.usize()?;
                 if !(1..=32).contains(&value) {
-                    return Err("CodeView tab_size must be an integer from 1 to 32".into());
+                    return Err("Code tab_size must be an integer from 1 to 32".into());
                 }
                 Self::TabSize(value)
             }
@@ -735,7 +733,7 @@ impl Input {
             Property::CodeScopeIndicators => Self::ScopeIndicators(value.boolean()?),
             Property::CodeTheme => Self::Theme(Arc::new(super::values::theme(&value)?)),
             Property::CodeSpans => Self::Spans(super::values::spans(&value)?),
-            _ => return Err("unknown CodeView input property".into()),
+            _ => return Err("unknown Code input property".into()),
         })
     }
     fn apply(
@@ -819,7 +817,7 @@ pub fn set(geometry: &mut Geometry, property: Property, value: Value) -> Result<
         ..
     } = geometry
     else {
-        return Err("code input requires CodeView".into());
+        return Err("code input requires Code".into());
     };
     let changed = input.apply(document, options)?;
     *pending |= changed || presentation.is_some();

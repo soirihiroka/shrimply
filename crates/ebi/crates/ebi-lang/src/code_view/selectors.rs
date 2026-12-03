@@ -76,7 +76,7 @@ fn argument(args: &imbl::OrdMap<String, Value>, name: &str) -> Result<Option<usi
 fn syntax_ready(document: &Document) -> Result<(), String> {
     if !document.syntax_parsed || !document.syntax.is_present() {
         return Err(format!(
-            "{} has no native syntax tree; choose a registered CodeView language before querying or folding syntax ranges",
+            "{} has no native syntax tree; choose a registered Code language before querying or folding syntax ranges",
             document.language.name()
         ));
     }
@@ -105,9 +105,9 @@ pub(super) fn query(
     context: &mut Context<'_>,
     plural: bool,
 ) -> Result<Value, String> {
-    let view = args.get("view").ok_or("range query requires a CodeView")?;
+    let view = args.get("view").ok_or("range query requires a Code")?;
     let Value::Element(element) = view else {
-        return Err("range query requires a CodeView".into());
+        return Err("range query requires a Code".into());
     };
     let document = syntax::parse(current_document(view, context)?.as_ref().clone())?;
     context.charge_work(document.text.len().saturating_add(document.scopes.len()))?;
@@ -341,7 +341,7 @@ pub(super) fn fold_target<'a>(
             .iter()
             .find(|scope| scope.id == *id)
             .ok_or_else(|| {
-                "selected syntax range no longer exists; select it again from the current CodeView"
+                "selected syntax range no longer exists; select it again from the current Code"
                     .to_string()
             })?
     } else {
@@ -386,7 +386,7 @@ pub(super) fn action(
         query_args.insert(
             "view".into(),
             args.get("view")
-                .ok_or("inline source query requires its CodeView")?
+                .ok_or("inline source query requires its Code")?
                 .clone(),
         );
         queried = query(&query_args, &mut context, false)?;
@@ -396,21 +396,21 @@ pub(super) fn action(
     };
     let selected = range(value)?;
     let origin = selected.origin.as_ref().ok_or("range animations need an owner; select with view.range(...) and include the view in Animation(children=[view, ...])")?;
-    let view = context.animation.find(&origin.owner).ok_or_else(|| format!("CodeView '{}' is not mounted; include the view in Animation(children=[view, ...]) before its range animations", origin.owner))?.clone();
+    let view = context.animation.find(&origin.owner).ok_or_else(|| format!("Code '{}' is not mounted; include the view in Animation(children=[view, ...]) before its range animations", origin.owner))?.clone();
     let owner = Value::Element(Arc::new(view));
     let mut normalized = args.clone();
     normalized.remove("query");
     normalized.insert("range".into(), value.clone());
     normalized.insert("view".into(), owner);
     let operation = match name {
-        "CodeRange.fold" => "CodeView.fold",
-        "CodeRange.unfold" => "CodeView.unfold",
+        "CodeRange.fold" => "Code.fold",
+        "CodeRange.unfold" => "Code.unfold",
         "CodeRange.select" => {
             normalized.insert(
                 "ranges".into(),
                 Value::List(List::typed(range_type(), vec![value.clone()])),
             );
-            "CodeView.select"
+            "Code.select"
         }
         "CodeRange.style" => {
             let update = style(
@@ -431,7 +431,7 @@ pub(super) fn action(
                     };
                     Some(options)
                 })
-                .ok_or("range owner is not a CodeView")?;
+                .ok_or("range owner is not a Code")?;
             let mut overrides = options.spans.clone();
             let mut merged = ebi_core::code::view::Style::default();
             for span in overrides.iter().filter(|span| span.range == selected) {
@@ -444,9 +444,9 @@ pub(super) fn action(
                 style: merged,
             });
             normalized.insert("spans".into(), spans_value(&overrides));
-            "CodeView.style"
+            "Code.style"
         }
-        "CodeRange.edit" => "CodeView.patch",
+        "CodeRange.edit" => "Code.patch",
         "CodeRange.scroll_to" => "Element.scroll_to",
         _ => return Err(format!("unknown range action '{name}'")),
     };

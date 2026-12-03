@@ -14,7 +14,7 @@ fn folding_and_line_number_replay_reuses_states_recordings_and_syntax() {
         "main.ebi",
         format!(
             r#"mut numbers=true
-let code=CodeView(code=r"""{text}""",lang="python",line_numbers=numbers,width=220pt,font_size=12pt)
+let code=Code(code=r"""{text}""",lang="python",line_numbers=numbers,width=220pt,font_size=12pt)
 let pane=<Box w-240 h-100 overflow-y-scroll>{{code}}</Box>
 Animation(children=[pane])
 wait(1s)
@@ -39,7 +39,7 @@ wait(1s)
     .unwrap()
     .animation;
     let Geometry::Code { document, .. } = animation.find("code").unwrap().geometry.as_ref() else {
-        panic!("CodeView")
+        panic!("Code")
     };
     let original = document.clone();
     let mut renderer = Renderer::default();
@@ -64,7 +64,7 @@ wait(1s)
             ..
         } = code.geometry.as_ref()
         else {
-            panic!("CodeView")
+            panic!("Code")
         };
         assert!(
             original.syntax.shares_tree(&document.syntax),

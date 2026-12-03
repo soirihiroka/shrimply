@@ -13,7 +13,7 @@ fn files(script: &str) -> MemorySources {
 #[test]
 fn a_range_edit_checks_actual_diff_changes_and_preserves_other_scopes() {
     let files = files(
-        r#"let view=<CodeView src="test.py" />
+        r#"let view=<Code src="test.py" />
 Animation(children=[view])
 let selected=view.range(name="one")
 selected.style(style=CodeStyle(background=Color("blue5")),duration=100ms)
@@ -44,7 +44,7 @@ wait(1s)"#,
 #[test]
 fn a_range_patch_cannot_change_a_sibling_scope() {
     let files = files(
-        r#"let view=<CodeView src="test.py" />
+        r#"let view=<Code src="test.py" />
 Animation(children=[view])
 view.range(name="one").edit(src="outside.patch",duration=400ms)"#,
     );
@@ -60,8 +60,8 @@ fn regex_and_character_edits_use_the_same_unicode_range_representation() {
     // compare character and regex selection over the same Unicode source.
     let files = files(
         r#"let contents=r"éλz"
-let view=CodeView(code=contents,lang="plain")
-let regex_view=CodeView(code=contents,lang="plain")
+let view=Code(code=contents,lang="plain")
+let regex_view=Code(code=contents,lang="plain")
 Animation(children=[view,regex_view])
 let character=view.range(character=2)
 assert(character.start_column==2)
@@ -89,7 +89,7 @@ wait(1s)"#,
 #[test]
 fn an_old_selection_fails_cleanly_after_editing_its_source() {
     let files = files(
-        r#"let view=<CodeView src="test.py" />
+        r#"let view=<Code src="test.py" />
 Animation(children=[view])
 let selected=view.range(name="one")
 selected.edit(src="inside.patch",duration=100ms)
@@ -107,7 +107,7 @@ selected.fold(duration=100ms)"#,
 #[test]
 fn named_one_line_ranges_edit_one_sibling_without_touching_the_same_line_neighbor() {
     let files = files(
-        r#"let view=<CodeView lang="javascript">function one() { return 1; } function two() { return 2; }</CodeView>
+        r#"let view=<Code lang="javascript">function one() { return 1; } function two() { return 2; }</Code>
 Animation(children=[view])
 view.range(name="one").edit(code=r"function one() { return 3; }",duration=100ms)
 wait(1s)"#,

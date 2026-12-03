@@ -27,12 +27,7 @@ fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Option<&Hit> {
 fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<&Hit> {
     let hit = draw.hit.as_deref()?;
     for clip in draw.clips.iter() {
-        let local = clip.inverse.transform_point2(point);
-        if local.x < clip.bounds.min.x
-            || local.x > clip.bounds.max.x
-            || local.y < clip.bounds.min.y
-            || local.y > clip.bounds.max.y
-        {
+        if !clip.contains(point) {
             return None;
         }
     }

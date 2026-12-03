@@ -1,6 +1,6 @@
 # A fixed native viewport; the source and its syntax tree remain shared while it scrolls.
 let title = <Text font_size={28pt} position={[0%, -37%]}>Scroll to the code that matters.</Text>
-let code = <CodeView src="./code_view_sample.ebi" width={78%} height={55%}
+let code = <Code src="./code_view_sample.ebi" width={78%} height={55%}
     font_size={20pt} position={[0%, 5%]} />
 let caption = <Text font_size={14pt} position={[0%, 40%]} fill="light4">Clipped native paths · bounded offsets · cached reverse playback</Text>
 Animation(children=[title])
