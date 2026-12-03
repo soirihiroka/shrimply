@@ -357,7 +357,7 @@ fn sample_document(
 fn execute(
     name: &str,
     args: &imbl::OrdMap<String, Value>,
-    context: Context<'_>,
+    mut context: Context<'_>,
 ) -> Result<Value, String> {
     let builtin = crate::prelude::builtin(name).expect("registered code operation");
     if builtin.result == Type::Animation {
@@ -366,6 +366,7 @@ fn execute(
         if name == "Code.patch"
             && let Some(Value::String(patch)) = arguments.remove("patch")
         {
+            context.charge_work(patch.len())?;
             let document =
                 ebi_core::code::Document::read_shared("inline.patch", patch, Language::Auto)?;
             arguments.insert("to".into(), Value::Code(Arc::new(document)));
