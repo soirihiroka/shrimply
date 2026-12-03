@@ -1153,7 +1153,7 @@ pub(crate) fn semantic_tokens(workspace: &Workspace, uri: &str) -> Result<Value,
         let kind = match span.kind.as_ref() {
             "type" => 1,
             "function" | "tag" => 2,
-            "property" => 5,
+            "property" | "property.argument" => 5,
             "string" => 6,
             "number" => 7,
             "keyword" => 8,

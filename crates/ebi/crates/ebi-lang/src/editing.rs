@@ -358,6 +358,70 @@ fn format_native_signature(
     (label, parameters)
 }
 
+fn parameter_hint(name: &str, ty: impl std::fmt::Display, optional: bool) -> String {
+    let optional = if optional { " (optional)" } else { "" };
+    format!("{name}: {ty}{optional}")
+}
+
+fn native_parameter_hover(
+    builtin: &prelude::Builtin,
+    parameter: &prelude::Parameter,
+) -> (String, &'static str) {
+    let documentation = builtin
+        .documentation
+        .lines()
+        .find_map(|line| {
+            let (name, help) = line
+                .trim()
+                .strip_prefix("@param ")?
+                .split_once(char::is_whitespace)?;
+            (name == parameter.name).then(|| help.trim())
+        })
+        .unwrap_or_else(|| {
+            builtin
+                .documentation
+                .split("\n@param")
+                .next()
+                .unwrap_or_default()
+        });
+    (
+        parameter_hint(parameter.name, &parameter.ty, !parameter.required),
+        documentation,
+    )
+}
+
+fn local_parameter_hover(
+    source: &str,
+    recovery: &Recovery,
+    declaration: &Statement,
+    name: Option<&str>,
+    index: usize,
+) -> Option<(String, &'static str)> {
+    let StatementKind::Function { parameters, .. } = &declaration.kind else {
+        return None;
+    };
+    let parameter = match name {
+        Some(name) => parameters.iter().find(|parameter| parameter.name == name),
+        None => parameters.get(index),
+    }?;
+    let start = parameter.type_span.start;
+    let mut end = parameter.type_span.end;
+    for comment in recovery.module.comments.iter().rev() {
+        if comment.end > end {
+            continue;
+        }
+        if comment.start < start || !source[comment.end..end].trim().is_empty() {
+            break;
+        }
+        end = comment.start;
+    }
+    let ty = source.get(start..end)?.trim();
+    Some((
+        parameter_hint(&parameter.name, ty, parameter.default.is_some()),
+        "",
+    ))
+}
+
 pub fn function_hover(
     source: &str,
     recovery: &Recovery,
@@ -370,35 +434,93 @@ pub fn function_hover(
             .attributes
             .iter()
             .find(|attribute| attribute.span == span && !attribute.utility)
-        && let Some(builtin) = prelude::builtin(&opening.name)
-        && let Some(parameter) = builtin
-            .parameters
-            .iter()
-            .find(|parameter| parameter.name == attribute.name)
     {
-        let documentation = builtin
-            .documentation
-            .lines()
-            .find_map(|line| {
-                let (name, help) = line
-                    .trim()
-                    .strip_prefix("@param ")?
-                    .split_once(char::is_whitespace)?;
-                (name == parameter.name).then(|| help.trim())
-            })
-            .unwrap_or_else(|| {
-                builtin
-                    .documentation
-                    .split("\n@param")
-                    .next()
-                    .unwrap_or_default()
-            });
-        let optional = if parameter.required { "" } else { "?" };
-        return Some((
-            format!("{}{optional}: {}", parameter.name, parameter.ty),
-            documentation,
+        if let Some(builtin) = prelude::builtin(&opening.name) {
+            let parameter = builtin
+                .parameters
+                .iter()
+                .find(|parameter| parameter.name == attribute.name)?;
+            return Some(native_parameter_hover(builtin, parameter));
+        }
+        let symbol = visible_symbol(source, recovery, &opening.name, opening.name_span.start)?;
+        let declaration = function_declaration(recovery, &symbol)?;
+        return local_parameter_hover(source, recovery, declaration, Some(&attribute.name), 0);
+    }
+    let label = highlights
+        .partition_point(|span| span.start <= offset)
+        .checked_sub(1)
+        .and_then(|index| highlights.get(index))
+        .filter(|span| offset < span.end && span.kind.as_ref() == "property.argument");
+    if label.is_none() {
+        if let Some(hover) = symbol_hover(source, recovery, highlights, offset) {
+            return Some(hover);
+        }
+        if recovery
+            .module
+            .comments
+            .iter()
+            .any(|span| span.start <= offset && offset < span.end)
+        {
+            return None;
+        }
+        if recovery
+            .diagnostic
+            .as_ref()
+            .is_some_and(|error| offset > error.span.end)
+        {
+            return None;
+        }
+    }
+    let argument = contextual::call_argument_at(source, recovery, offset, label)?;
+    if let Some((builtin, receiver)) = contextual::native_callee(source, recovery, argument.callee)
+    {
+        return Some(native_parameter_hover(
+            builtin,
+            argument.native_parameter(builtin, receiver)?,
         ));
     }
+    let declaration = match &argument.callee.kind {
+        ExprKind::Function(declaration) => declaration,
+        ExprKind::Name(name) => {
+            let symbol = visible_symbol(source, recovery, name, argument.callee.span.start)?;
+            function_declaration(recovery, &symbol)?
+        }
+        _ => return None,
+    };
+    local_parameter_hover(source, recovery, declaration, argument.name, argument.index)
+}
+
+fn visible_symbol(source: &str, recovery: &Recovery, name: &str, offset: usize) -> Option<Symbol> {
+    collect_symbols(&recovery.module, None, source.len())
+        .into_iter()
+        .rfind(|symbol| symbol.name == name && visible(symbol, offset))
+}
+
+fn function_declaration<'a>(recovery: &'a Recovery, symbol: &Symbol) -> Option<&'a Statement> {
+    let mut declaration = None;
+    for statement in &recovery.module.statements {
+        statement.visit(&mut |statement| {
+            if statement.span == symbol.span && statement.name_span == Some(symbol.selection) {
+                declaration = match &statement.kind {
+                    StatementKind::Function { .. } => Some(statement),
+                    StatementKind::Bind { value, .. } => match &value.kind {
+                        ExprKind::Function(declaration) => Some(declaration.as_ref()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+            }
+        });
+    }
+    declaration
+}
+
+fn symbol_hover(
+    source: &str,
+    recovery: &Recovery,
+    highlights: &[Highlight],
+    offset: usize,
+) -> Option<(String, &'static str)> {
     if non_code(highlights, offset) {
         return None;
     }
@@ -436,29 +558,22 @@ pub fn function_hover(
         }
         return Some((signature, first.documentation));
     }
-    let local = collect_symbols(&recovery.module, None, source.len())
-        .into_iter()
-        .rfind(|symbol| symbol.name == name && visible(symbol, offset));
-    if let Some(symbol) = local {
-        let mut signature = None;
-        for statement in &recovery.module.statements {
-            statement.visit(&mut |statement| {
-                if statement.span == symbol.span
-                    && let StatementKind::Function { body, .. } = &statement.kind
-                {
-                    let end = body
-                        .first()
-                        .map_or(statement.span.end, |line| line.span.start);
-                    let header = &source[statement.span.start..end];
-                    if let Some(open) = header.rmatch_indices('{').find_map(|(open, _)| {
-                        (!non_code(highlights, statement.span.start + open)).then_some(open)
-                    }) {
-                        signature = Some(header[..open].trim_end().to_owned());
-                    }
-                }
-            });
+    if let Some(symbol) = visible_symbol(source, recovery, name, offset) {
+        if symbol.kind != SymbolKind::Function {
+            return None;
         }
-        return signature.map(|signature| (signature, ""));
+        let statement = function_declaration(recovery, &symbol)?;
+        let StatementKind::Function { body, .. } = &statement.kind else {
+            return None;
+        };
+        let end = body
+            .first()
+            .map_or(statement.span.end, |line| line.span.start);
+        let header = &source[statement.span.start..end];
+        let open = header.rmatch_indices('{').find_map(|(open, _)| {
+            (!non_code(highlights, statement.span.start + open)).then_some(open)
+        })?;
+        return Some((header[..open].trim_end().to_owned(), ""));
     }
     if let Some(builtin) = prelude::builtin(name) {
         Some((

@@ -954,6 +954,11 @@ impl Parser<'_> {
                     let ExprKind::Name(name) = candidate.kind else {
                         return Err(self.error("named argument label must be a name"));
                     };
+                    self.highlight(
+                        candidate.span.start,
+                        candidate.span.start + name.len(),
+                        "property.argument",
+                    );
                     let argument_span = self.span();
                     if let (Some(frame), Some(calls)) = (frame, &mut self.pending_calls) {
                         calls[frame].argument_name = Some(name.clone());
@@ -1817,7 +1822,12 @@ impl Parser<'_> {
                 let mut location = None;
                 let name = self.declared_name(&mut location)?;
                 self.expect(":")?;
+                let type_span = self.span();
                 let ty = self.ty()?;
+                let type_span = Span {
+                    end: self.offset,
+                    ..type_span
+                };
                 let default = if self.eat("=") {
                     Some(self.expr(0)?)
                 } else {
@@ -1828,6 +1838,7 @@ impl Parser<'_> {
                     name,
                     name_span: location.expect("parsed parameter identifier"),
                     ty,
+                    type_span,
                     default,
                 });
                 if !self.eat(",") {
