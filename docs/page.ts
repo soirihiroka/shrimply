@@ -30,14 +30,16 @@ async function icon(path: string) {
 }
 
 const adwaita = "../external/adwaita-icon-theme/Adwaita/symbolic/";
-const [chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, docsIcon] = await Promise.all([
+const [chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon, docsIcon, discussionIcon] = await Promise.all([
   icon(adwaita + "ui/pan-end-symbolic.svg"),
   icon(adwaita + "actions/system-search-symbolic.svg"),
   icon("../assets/icons/pencil-symbolic.svg"),
   icon("../assets/icons/dev.shrimply.Shrimply-symbolic.svg"),
   icon(adwaita + "actions/sidebar-show-symbolic.svg"),
   icon("../assets/icons/code-symbolic.svg"),
-  icon(adwaita + "legacy/help-browser-symbolic.svg"),
+  icon(adwaita + "actions/document-save-symbolic.svg"),
+  icon(adwaita + "mimetypes/text-x-generic-symbolic.svg"),
+  icon(adwaita + "actions/chat-message-new-symbolic.svg"),
 ]);
 
 function SiteHeader({ docsUrl }: { docsUrl?: typeof hostedDocsUrl }) {
@@ -104,8 +106,8 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
         <h1 id="landing-title"><em>shimple</em> yet <em>powerful</em></h1>
         <p>${escape(description)}</p>
         <div class="hero-actions">
-          <a class="action-link primary" href="#install">Install</a>
-          <a class="action-link" href="${discussion}">Discussion</a>
+          <a class="action-link primary" href="#install">${installIcon}Install</a>
+          <a class="action-link" href="${hostedDocsUrl("")}">${docsIcon}Documentation</a>
         </div>
       </div>
       <div class="hero-preview">
@@ -116,17 +118,19 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
     <section class="landing-install" id="install" aria-labelledby="install-title">
       <h2 id="install-title">Install Shrimply</h2>
       <p>Shrimply is in pre-alpha.</p>
-      <div class="installation">
-        ${platforms.map(({ id, name, steps }) => template`<details name="install" id="install-${id}">
-          <summary>${name}${chevron}</summary>
-          ${steps}
-          ${id === "ios" ? "" : template`<a href="${hostedDocsUrl(id + ".html")}">${name} guide</a>`}
-        </details>`)}
-      </div>
+      <fieldset class="installation" aria-label="Installation platform">
+        ${platforms.map(({ id, name, steps }) => template`
+          <input type="radio" name="install-platform" id="install-${id}" aria-controls="install-${id}-instructions"${id === "linux" ? " checked" : ""}>
+          <label for="install-${id}" id="install-${id}-label">${name}</label>
+          <section class="install-panel" id="install-${id}-instructions" aria-labelledby="install-${id}-label">
+            ${steps}
+            ${id === "ios" ? "" : template`<a href="${hostedDocsUrl(id + ".html")}">${name} guide</a>`}
+          </section>`)}
+      </fieldset>
     </section>
     <nav class="landing-links" aria-label="Project links">
-      <a class="landing-card" href="${repository}">${sourceIcon}View source on GitHub${chevron}</a>
-      <a class="landing-card" href="${hostedDocsUrl("")}">${docsIcon}Read documentation${chevron}</a>
+      <a class="landing-card" href="${repository}">View source on GitHub${sourceIcon}</a>
+      <a class="landing-card" href="${discussion}">Discussion${discussionIcon}</a>
     </nav>
   </main>
   <footer class="landing-footer">

@@ -205,18 +205,17 @@ button {
   padding: .25rem var(--gutter) 0;
   font-size: .8rem;
 }
-.toc summary, .installation summary {
+.toc summary {
   display: flex;
   align-items: center;
+  gap: .35rem;
   list-style: none;
   font-weight: 700;
   cursor: pointer;
 }
-.toc summary { gap: .35rem; }
 .site-nav summary::-webkit-details-marker,
-.toc summary::-webkit-details-marker,
-.installation summary::-webkit-details-marker { display: none; }
-:is(.toc, .installation) details[open] > summary .icon { rotate: 90deg; }
+.toc summary::-webkit-details-marker { display: none; }
+.toc details[open] > summary .icon { rotate: 90deg; }
 .toc li { margin-block: .25rem; }
 .toc li[data-level="3"] { padding-inline-start: .65rem; }
 .toc li[data-level="4"] { padding-inline-start: 1.3rem; }
@@ -247,8 +246,9 @@ main > ul > li::marker { color: var(--muted); font-weight: 800; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: .45rem;
   min-height: 2.65rem;
-  padding: .55rem 1.2rem;
+  padding: .55rem .95rem;
   border-radius: 999px;
   background: color-mix(in srgb, var(--text) 10%, transparent);
   color: var(--text);
@@ -262,6 +262,7 @@ main > ul > li::marker { color: var(--muted); font-weight: 800; }
 }
 .action-link.primary:hover { background: #1a5fb4; }
 
+body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh; }
 .landing, .landing-footer nav {
   max-width: 79rem;
   margin-inline: auto;
@@ -274,19 +275,16 @@ main > ul > li::marker { color: var(--muted); font-weight: 800; }
   font-family: "Adwaita Sans", Cantarell, system-ui, sans-serif;
 }
 .landing-hero {
+  --hero-inset: clamp(1.4rem, 3.2vw, 3rem);
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   align-items: center;
   gap: clamp(1rem, 3vw, 2.5rem);
   overflow: hidden;
-  border: 1px solid var(--border);
   border-radius: 1rem;
   background: var(--surface);
 }
-.hero-intro {
-  padding: clamp(1.4rem, 3.2vw, 3rem);
-  text-align: center;
-}
+.hero-intro { padding: var(--hero-inset); }
 .landing-hero h1 {
   margin: 0;
   padding: 0;
@@ -295,71 +293,132 @@ main > ul > li::marker { color: var(--muted); font-weight: 800; }
   letter-spacing: -.035em;
 }
 .landing-hero h1 em { color: light-dark(#c64600, #ffa348); font-style: normal; }
-.landing-hero p { max-width: 37ch; margin: .85rem auto 1.2rem; }
-.hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .65rem; }
+.landing-hero p { max-width: 37ch; margin: .85rem 0 1.2rem; }
+.hero-actions { display: flex; flex-wrap: wrap; gap: .65rem; }
 .hero-icon {
   display: block;
   width: clamp(4rem, 8vw, 6rem);
-  margin: 0 auto .75rem;
+  margin-block-end: .75rem;
 }
 .hero-preview {
-  aspect-ratio: 12 / 5;
-  align-self: end;
-  margin-inline-end: clamp(1rem, 2vw, 2rem);
+  position: relative;
+  align-self: stretch;
+  margin: var(--hero-inset) var(--hero-inset) 0 0;
   overflow: hidden;
 }
-.landing-screenshot { display: block; width: 100%; }
+.landing-screenshot {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: calc(100% + 1.5rem);
+  object-fit: cover;
+  object-position: left top;
+}
 .landing-install { scroll-margin-top: 1rem; }
 .landing-install h2 { margin: 0; color: var(--text); font-size: 1.55rem; }
 .landing-install > p { margin: .35rem 0 1rem; color: var(--muted); }
 .installation {
-  border: 1px solid var(--border);
+  --switcher-height: 2.65rem;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(min-content, 1fr));
+  row-gap: .7rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.installation::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: -1;
+  height: var(--switcher-height);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 8%, var(--page));
+}
+.installation input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.installation label {
+  display: grid;
+  grid-row: 1;
+  place-items: center;
+  min-height: calc(var(--switcher-height) - .4rem);
+  margin: .2rem;
+  padding-inline: .2rem;
+  border-radius: 999px;
+  font-size: clamp(.7rem, 2.5vw, .95rem);
+  font-weight: 700;
+  cursor: pointer;
+}
+.installation label:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.installation input:checked + label { background: light-dark(#fff, rgb(255 255 255 / 20%)); }
+.installation input:focus-visible + label { outline: 2px solid var(--link); outline-offset: -2px; }
+.install-panel {
+  display: none;
+  grid-area: 2 / 1 / 3 / -1;
+  gap: .8rem;
+  padding: 1rem;
   border-radius: 12px;
   background: var(--surface);
-  text-align: start;
 }
-.installation details + details { border-block-start: 1px solid var(--border); }
-.installation details { padding: 0 .9rem; }
-.installation summary { justify-content: space-between; padding-block: .65rem; }
-.installation summary .icon { color: var(--muted); }
-.installation p, .installation pre { margin: 0 0 .65rem; }
-.installation pre { background: var(--page); white-space: pre-wrap; overflow-wrap: anywhere; }
-.installation details > a { display: inline-block; margin-block-end: .65rem; font-size: .85rem; }
+.installation input:checked + label + .install-panel { display: grid; }
+.install-panel :is(p, pre) { margin: 0; }
+.install-panel pre { background: var(--page); white-space: pre-wrap; overflow-wrap: anywhere; }
+.install-panel > a { justify-self: start; font-size: .85rem; }
 .landing-links {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1rem;
 }
 .landing-card:any-link {
+  --card-color: light-dark(#dc8add, #613583);
   display: flex;
   align-items: center;
-  gap: .75rem;
-  padding: 1.2rem 1rem;
-  border: 1px solid var(--border);
+  gap: 1rem;
+  min-height: 10rem;
+  padding: clamp(1.15rem, 3vw, 2rem);
   border-radius: 12px;
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface), var(--card-color) 32%);
   color: var(--text);
+  font-size: clamp(1.2rem, 2.2vw, 1.5rem);
   font-weight: 700;
+  line-height: 1.2;
   text-decoration: none;
 }
-.landing-card:hover { background: color-mix(in srgb, var(--surface), var(--text) 8%); }
-.landing-card .icon { flex-shrink: 0; }
-.landing-card .icon:last-child { margin-inline-start: auto; color: var(--muted); }
-.landing-footer { background: var(--surface); border-block-start: 1px solid var(--border); }
+.landing-card + .landing-card { --card-color: light-dark(#99c1f1, #1a5fb4); }
+.landing-card:hover { background: color-mix(in srgb, var(--surface), var(--card-color) 45%); }
+.landing-card .icon {
+  flex: none;
+  width: 2.5rem;
+  height: 2.5rem;
+  margin-inline-start: auto;
+}
+.landing-footer {
+  margin-block-start: auto;
+  background: var(--surface);
+  border-block-start: 1px solid var(--border);
+}
 .landing-footer nav {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
   gap: 1.5rem;
-  padding-block: 1.7rem;
+  padding-block: clamp(2rem, 4vw, 3rem);
   font-size: .9rem;
 }
 .landing-footer h2 { margin: 0 0 .55rem; color: var(--text); font-size: 1rem; }
 .landing-footer ul { display: grid; gap: .35rem; margin: 0; padding: 0; list-style: none; }
 .landing-footer a { color: var(--muted); text-decoration: none; }
 .landing-footer a:hover { text-decoration: underline; }
-@media (width < 52rem) {
+@media (width < 56rem) {
   .landing-hero { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .hero-preview { margin-inline: 1rem; }
+  .hero-preview { aspect-ratio: 12 / 5; margin: 0 var(--hero-inset); }
+  .landing-screenshot { height: auto; }
 }
 @media (width < 40rem) {
   .landing-links { grid-template-columns: minmax(0, 1fr); }

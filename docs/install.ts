@@ -8,4 +8,5 @@ const system = ([
   [/Linux/i.test(platform) && !/CrOS|Chrome OS/i.test(platform), "linux"],
 ] as const).find(([matches]) => matches)?.[1];
 
-if (system) document.getElementById("install-" + system)?.setAttribute("open", "");
+const selected = document.querySelector<HTMLInputElement>("#install-" + system);
+if (selected) selected.checked = true;
