@@ -117,6 +117,7 @@ foreach ($option in @(
     "--enable-libmp3lame",
     "--enable-libopus",
     "--enable-libvorbis",
+    "--enable-libvpx",
     "--enable-libx264",
     "--enable-libx265",
     "--enable-cuda",
@@ -128,7 +129,7 @@ foreach ($option in @(
     Assert-Contains $version ([regex]::Escape($option)) "configure option $option"
 }
 $encoders = Invoke-PinnedFfmpeg "encoders" @("-hide_banner", "-encoders")
-foreach ($encoder in @("aac", "libmp3lame", "libopus", "libvorbis", "h264_nvenc", "hevc_nvenc", "libx264", "libx265")) {
+foreach ($encoder in @("aac", "libmp3lame", "libopus", "libvorbis", "libvpx", "libvpx-vp9", "h264_nvenc", "hevc_nvenc", "libx264", "libx265")) {
     Assert-Contains $encoders "(?m)\b$encoder\b" "encoder $encoder"
 }
 

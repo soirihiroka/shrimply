@@ -17,6 +17,7 @@
 #include <QWheelEvent>
 #include <cmath>
 #include <optional>
+#include <utility>
 
 namespace shrimply {
 
@@ -41,10 +42,18 @@ static bool formatShortcut(QKeyEvent *event) {
     return event->matches(QKeySequence::Save);
 }
 
-static QByteArray pointerJson(QPointF point, double time, bool extend, int id = 0, bool touch = false) {
+static QByteArray pointerJson(QPointF point, double time,
+    Qt::KeyboardModifiers modifiers = {}, int id = 0, bool touch = false) {
+    bool control = modifiers.testFlag(Qt::ControlModifier);
+    bool meta = modifiers.testFlag(Qt::MetaModifier);
+#ifdef Q_OS_MACOS
+    std::swap(control, meta);
+    control = control || meta;
+#endif
     return QJsonDocument(QJsonObject{
         {"id", id}, {"x", point.x()}, {"y", point.y()}, {"time", time},
-        {"touch", touch}, {"extend", extend},
+        {"touch", touch}, {"control", control}, {"meta", meta},
+        {"shift", modifiers.testFlag(Qt::ShiftModifier)}, {"alt", modifiers.testFlag(Qt::AltModifier)},
     }).toJson(QJsonDocument::Compact);
 }
 
@@ -75,7 +84,7 @@ bool CodeEditorItem::dark() const { return dark_; }
 
 QString CodeEditorItem::hoverText() {
     if (!state_->hover) return {};
-    const auto reply = state_->editor->hover(utf8(pointerJson(*state_->hover, 0, false)));
+    const auto reply = state_->editor->hover(utf8(pointerJson(*state_->hover, 0)));
     const auto json = QByteArray::fromRawData(reply.data(), static_cast<qsizetype>(reply.size()));
     return QJsonDocument::fromJson(json).object().value("text").toString();
 }
@@ -262,8 +271,7 @@ QVariant CodeEditorItem::inputMethodQuery(Qt::InputMethodQuery query) const {
 
 void CodeEditorItem::mousePressEvent(QMouseEvent *event) {
     forceActiveFocus(Qt::MouseFocusReason);
-    state_->editor->pointer_down(utf8(pointerJson(event->position(), event->timestamp(),
-        event->modifiers().testFlag(Qt::ShiftModifier))));
+    state_->editor->pointer_down(utf8(pointerJson(event->position(), event->timestamp(), event->modifiers())));
     refresh();
     event->accept();
 }
@@ -274,24 +282,24 @@ void CodeEditorItem::mouseDoubleClickEvent(QMouseEvent *event) {
 
 void CodeEditorItem::mouseMoveEvent(QMouseEvent *event) {
     if (!(event->buttons() & Qt::LeftButton)) return;
-    state_->editor->pointer_move(utf8(pointerJson(event->position(), event->timestamp(), false)));
+    state_->editor->pointer_move(utf8(pointerJson(event->position(), event->timestamp(), event->modifiers())));
     refresh();
     event->accept();
 }
 
 void CodeEditorItem::mouseReleaseEvent(QMouseEvent *event) {
-    state_->editor->pointer_up(utf8(pointerJson(event->position(), event->timestamp(), false)));
+    state_->editor->pointer_up(utf8(pointerJson(event->position(), event->timestamp(), event->modifiers())));
     emit hoverTextChanged();
     event->accept();
 }
 
 void CodeEditorItem::mouseUngrabEvent() {
-    state_->editor->pointer_cancel(utf8(pointerJson({}, 0, false)));
+    state_->editor->pointer_cancel(utf8(pointerJson({}, 0)));
 }
 
 void CodeEditorItem::touchUngrabEvent() {
     if (state_->touch) {
-        state_->editor->pointer_cancel(utf8(pointerJson({}, 0, false, *state_->touch, true)));
+        state_->editor->pointer_cancel(utf8(pointerJson({}, 0, {}, *state_->touch, true)));
         state_->touch.reset();
     }
 }
@@ -304,7 +312,7 @@ void CodeEditorItem::touchEvent(QTouchEvent *event) {
         return;
     }
     const auto &point = points.first();
-    const auto json = pointerJson(point.position(), event->timestamp(), false, point.id(), true);
+    const auto json = pointerJson(point.position(), event->timestamp(), event->modifiers(), point.id(), true);
     if (event->type() == QEvent::TouchBegin) {
         state_->touch = point.id();
         state_->editor->pointer_down(utf8(json));
@@ -328,7 +336,7 @@ void CodeEditorItem::touchEvent(QTouchEvent *event) {
 
 void CodeEditorItem::wheelEvent(QWheelEvent *event) {
     const auto delta = event->pixelDelta().isNull() ? QPointF(event->angleDelta()) / 4.0 : QPointF(event->pixelDelta());
-    const bool scrolled = state_->editor->scroll(utf8(pointerJson(-delta, event->timestamp(), false)));
+    const bool scrolled = state_->editor->scroll(utf8(pointerJson(-delta, event->timestamp(), event->modifiers())));
     event->setAccepted(scrolled);
     if (scrolled) refresh();
 }

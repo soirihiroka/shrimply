@@ -94,9 +94,11 @@ fn settings(
         },
         rate_control: ExportRateControl::VariableBitrate,
         constant_qp: 20,
+        crf: 20,
         bitrate_kbps: options.video_bitrate,
         max_bitrate_kbps: options.video_bitrate,
         target_quality: 20,
+        format_options: Default::default(),
         keyframe_interval_seconds: 0,
         preset: ExportPreset::P6,
         tuning: ExportTuning::HighQuality,
@@ -111,6 +113,7 @@ fn settings(
         audio_encoder: options.audio_encoder,
         audio_sample_rate: options.audio_sample_rate,
         audio_bitrate_kbps: options.audio_bitrate,
+        opus_bitrate_mode: Default::default(),
         maximum_temporal_decoders: preferences.temporal_decoder_pool_size as usize,
         gpu_host_memory_gib: preferences.gpu_host_memory_gib,
     }
@@ -138,6 +141,7 @@ fn settings(
             u8::MAX
         },
         rate_control: VideoToolboxRateControl::AverageBitrate,
+        format_options: Default::default(),
         profile: if encoder.codec() == ExportVideoCodec::H264 {
             VideoToolboxProfile::H264Baseline
         } else {
@@ -156,6 +160,7 @@ fn settings(
         audio_encoder: options.audio_encoder,
         audio_sample_rate: options.audio_sample_rate,
         audio_bitrate_kbps: options.audio_bitrate,
+        opus_bitrate_mode: Default::default(),
         maximum_temporal_decoders: preferences.temporal_decoder_pool_size as usize,
     }
 }

@@ -1,87 +1,7 @@
 //! Compact labels and complete hover types share the compiler's structural types.
 use ebi_lang::{AnalyzedModule, core::Type, prelude};
 
-fn name<'a>(module: &'a AnalyzedModule, ty: &Type) -> Option<&'a str> {
-    module
-        .checked
-        .schemas
-        .iter()
-        .find(|(name, schema)| !name.contains('.') && *schema == ty)
-        .map(|(name, _)| name.as_str())
-        .or_else(|| native_name(ty))
-}
-
-fn native_name(ty: &Type) -> Option<&'static str> {
-    prelude::types()
-        .iter()
-        .filter_map(|(name, definition)| match &definition.definition {
-            prelude::TypeDefinition::Plain(schema)
-                if matches!(schema, Type::Record(_)) && schema == ty =>
-            {
-                Some(*name)
-            }
-            _ => None,
-        })
-        // Prefer the structural constructor over convenience factories
-        // returning the same record (CodeRange rather than CodeLines).
-        .max_by_key(|name| {
-            let Type::Record(fields) = ty else {
-                return 0;
-            };
-            prelude::builtin(name).map_or(0, |builtin| {
-                builtin
-                    .parameters
-                    .iter()
-                    .filter(|parameter| fields.contains_key(parameter.name))
-                    .count()
-            })
-        })
-}
-
-pub(crate) fn compact(module: &AnalyzedModule, ty: &Type) -> String {
-    if let Some(name) = name(module, ty) {
-        return name.to_owned();
-    }
-    match ty {
-        Type::StringLiteral(value) => {
-            const MAX_LITERAL_LABEL: usize = 80;
-            let mut characters = value.chars();
-            let prefix: String = characters.by_ref().take(MAX_LITERAL_LABEL).collect();
-            let truncated = characters.next().is_some();
-            let quoted = format!("{prefix:?}");
-            if truncated || quoted.chars().count() > MAX_LITERAL_LABEL {
-                format!(
-                    "{}…\"",
-                    quoted
-                        .chars()
-                        .take(MAX_LITERAL_LABEL - 2)
-                        .collect::<String>()
-                )
-            } else {
-                quoted
-            }
-        }
-        Type::Record(_) => "{…}".into(),
-        Type::Overloaded(signatures) => format!("fn ({} clauses)", signatures.len()),
-        Type::List(inner, length) => match length {
-            ebi_lang::core::ListLength::Unknown => format!("List<{}>", compact(module, inner)),
-            ebi_lang::core::ListLength::Exact(length) => {
-                format!("List<{},{}>", compact(module, inner), length)
-            }
-        },
-        Type::Option(inner) => format!("Option<{}>", compact(module, inner)),
-        Type::Array(inner) => format!("Array<{}>", compact(module, inner)),
-        Type::Series(inner) => format!("Series<{}>", compact(module, inner)),
-        Type::Signal(inner) => format!("sig {}", compact(module, inner)),
-        Type::DataFrame { row, .. } => format!("DataFrame<{}>", compact(module, row)),
-        Type::Union(types) => types
-            .iter()
-            .map(|ty| compact(module, ty))
-            .collect::<Vec<_>>()
-            .join(" | "),
-        _ => ty.to_string(),
-    }
-}
+use ebi_lang::editing::type_display::{compact, native_name};
 
 /// Source annotations have stricter syntax than display labels (no ellipses or unit hints).
 /// Offer annotations only when the surface grammar can preserve their static capabilities.
@@ -219,12 +139,12 @@ fn expanded(module: &AnalyzedModule, ty: &Type, depth: usize) -> String {
             .map(|ty| expanded(module, ty, depth))
             .collect::<Vec<_>>()
             .join(" | "),
-        _ => compact(module, ty),
+        _ => compact(&module.checked, ty),
     }
 }
 
 pub(crate) fn tooltip(module: &AnalyzedModule, ty: &Type) -> String {
-    let label = compact(module, ty);
+    let label = compact(&module.checked, ty);
     let full = expanded(module, ty, 0);
     if label == full {
         format!("```ebi\n{full}\n```")
@@ -247,12 +167,12 @@ mod tests {
         };
         let value = "SELECT name FROM users WHERE active = true; ".repeat(20);
         let ty = Type::StringLiteral(value.clone().into());
-        let label = compact(&module, &ty);
+        let label = compact(&module.checked, &ty);
         assert!(label.chars().count() <= 80);
         assert!(label.ends_with("…\""));
         assert!(tooltip(&module, &ty).contains(&value));
         assert_eq!(
-            compact(&module, &Type::StringLiteral("left".into())),
+            compact(&module.checked, &Type::StringLiteral("left".into())),
             "\"left\""
         );
     }

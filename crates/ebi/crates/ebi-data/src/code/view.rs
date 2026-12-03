@@ -136,7 +136,7 @@ pub fn prepare(
         },
     )
 }
-pub(super) fn prepare_layout(
+pub fn prepare_layout(
     id: &str,
     document: &Document,
     options: &Options,

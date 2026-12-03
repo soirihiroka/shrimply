@@ -13,7 +13,7 @@ use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSObjectProtocol,
     NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString,
 };
-use shrimply_code_editor_ffi::{Command, Editor, Pointer};
+use shrimply_code_editor_ffi::{Command, Editor, Modifiers, Pointer};
 use shrimply_surface_metal_skia::Renderer;
 use std::{cell::RefCell, ops::Range};
 
@@ -98,27 +98,17 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             if let Some(window) = self.window() { window.makeFirstResponder(Some(self)); }
-            let point = self.convertPoint_fromView(event.locationInWindow(), None);
-            self.update(|editor| editor.pointer_down(Pointer {
-                x: point.x as f32,
-                y: point.y as f32,
-                time: event.timestamp() * 1000.0,
-                extend: event.modifierFlags().contains(NSEventModifierFlags::Shift),
-                ..Pointer::default()
-            }));
+            self.update(|editor| editor.pointer_down(self.pointer(event)));
         }
 
         #[unsafe(method(mouseDragged:))]
         fn drag(&self, event: &NSEvent) {
-            let point = self.convertPoint_fromView(event.locationInWindow(), None);
-            self.update(|editor| {
-                editor.pointer_move(Pointer { x: point.x as f32, y: point.y as f32, ..Pointer::default() });
-            });
+            self.update(|editor| { editor.pointer_move(self.pointer(event)); });
         }
 
         #[unsafe(method(mouseUp:))]
-        fn mouse_up(&self, _: &NSEvent) {
-            self.ivars().editor.borrow_mut().pointer_up(Pointer::default());
+        fn mouse_up(&self, event: &NSEvent) {
+            self.ivars().editor.borrow_mut().pointer_up(self.pointer(event));
         }
 
         #[unsafe(method(scrollWheel:))]
@@ -393,6 +383,24 @@ impl CodeEditorView {
             unsafe { NSPasteboard::generalPasteboard().stringForType(NSPasteboardTypeString) }
         {
             self.update(|editor| editor.paste_clipboard(&text.to_string()));
+        }
+    }
+
+    fn pointer(&self, event: &NSEvent) -> Pointer {
+        let point = self.convertPoint_fromView(event.locationInWindow(), None);
+        let flags = event.modifierFlags();
+        Pointer {
+            x: point.x as f32,
+            y: point.y as f32,
+            time: event.timestamp() * 1000.0,
+            modifiers: Modifiers {
+                control: flags
+                    .intersects(NSEventModifierFlags::Control | NSEventModifierFlags::Command),
+                shift: flags.contains(NSEventModifierFlags::Shift),
+                alt: flags.contains(NSEventModifierFlags::Option),
+                meta: flags.contains(NSEventModifierFlags::Command),
+            },
+            ..Pointer::default()
         }
     }
 

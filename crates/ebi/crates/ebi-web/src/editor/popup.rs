@@ -1,8 +1,14 @@
 use crate::{Player, acquire_frame, validate_surface_size};
-use ebi_core::{Color, Element, Font, Fraction, Geometry, Layout, Number, Unit, Vec2};
+use ebi_core::{
+    Color, Element, Font, Fraction, Geometry, Layout, Number, Unit, Vec2,
+    code::{Document, Language, view},
+    text::{OverflowWrap, Recipe, WhiteSpace},
+};
 use ebi_editor::{Hover, LintSeverity};
+use ebi_lang::parser::signature_highlights;
 use ebi_render::{GpuRenderer, Options, Renderer, wgpu};
 use serde::Deserialize;
+use std::sync::Arc;
 use wasm_bindgen::JsError;
 use web_sys::HtmlCanvasElement;
 
@@ -62,71 +68,49 @@ impl Popup {
         let color = |light, dark| {
             Color::parse(if request.dark { dark } else { light }).expect("popup palette")
         };
-        let foreground = color("#202023", "#ffffff");
         let background = color("#ffffff", "#36363a");
         let muted = color("#646469", "#b7b7be");
+        let mut labels = Vec::new();
+        let mut content_width: f64 = 0.0;
+        let pad = f64::from(PAD);
+        let mut content_y = pad;
+        let text_width = width.min(480) - PAD * 2;
+        let header_height = if let Some(signature) = &hover.signature {
+            let prepared = signature_layout(signature, text_width, request.dark)?;
+            let [width, height] = prepared.size;
+            content_width = width + pad;
+            for token in prepared.tokens {
+                let mut run = (*token.element).clone();
+                let Geometry::Text { bounds, .. } = run.geometry.as_ref() else {
+                    unreachable!()
+                };
+                run.position = token.position;
+                run.position.values[0] += pad * 1.5 - bounds.min.values[0];
+                run.position.values[1] += content_y + pad * 0.5 - bounds.min.values[1];
+                labels.push(run);
+            }
+            let height = height + pad;
+            content_y += height + GAP;
+            Some(height)
+        } else {
+            None
+        };
         let diagnostic = hover.diagnostic.map(|mark| {
             let fill = match mark.severity {
                 LintSeverity::Error => color("#c01c28", "#ff7b63"),
                 LintSeverity::Warning => color("#985c00", "#f6d32d"),
                 LintSeverity::Unused => muted.clone(),
             };
-            (mark.message.as_str(), "sans-serif", fill)
+            (mark.message.as_str(), fill)
         });
-        let sections = [
-            diagnostic,
-            hover
-                .signature
-                .as_deref()
-                .map(|text| (text, "monospace", foreground)),
-            (!hover.documentation.is_empty()).then_some((hover.documentation, "sans-serif", muted)),
-        ];
-        let mut labels = Vec::new();
-        let mut content_width: f64 = 0.0;
-        let pad = f64::from(PAD);
-        let mut content_y = pad;
-        for (index, (text, family, fill)) in sections.into_iter().flatten().enumerate() {
-            let empty = Vec2::zero(Unit::Length);
-            let mut label = element(
-                index.to_string(),
-                Geometry::Text {
-                    text: text.into(),
-                    font: Font::from(vec![family.to_owned()]),
-                    size: 13.into(),
-                    outline: Default::default(),
-                    bounds: ebi_core::verify::Bounds {
-                        min: empty,
-                        max: empty,
-                    },
-                    pending: true,
-                    edit: None,
-                },
-                fill,
-            );
-            label.layout.text.white_space = Some(ebi_core::text::WhiteSpace::PreWrap);
-            label.layout.text.overflow_wrap = Some(ebi_core::text::OverflowWrap::Anywhere);
-            label.layout.text.width = Some(Fraction::from(width.min(480) - PAD * 2));
-            if let Err(error) = ebi_data::font::resolve_pending(&mut label) {
-                if text.is_ascii() {
-                    return Err(JsError::new(&error));
-                }
-                if let Geometry::Text { text, pending, .. } =
-                    std::sync::Arc::make_mut(&mut label.geometry)
-                {
-                    let mut escaped = String::with_capacity(text.len());
-                    for character in text.chars() {
-                        if character.is_ascii() {
-                            escaped.push(character);
-                        } else {
-                            escaped.extend(character.escape_unicode());
-                        }
-                    }
-                    *text = escaped.into();
-                    *pending = true;
-                }
-                ebi_data::font::resolve_pending(&mut label)
-                    .map_err(|error| JsError::new(&error))?;
-            }
+        let documentation = (!hover.documentation.is_empty())
+            .then_some((hover.documentation, color("#343438", "#dedee2")));
+        for (index, (text, fill)) in [diagnostic, documentation]
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let mut label = text_label(index, text, fill, text_width)?;
             let Geometry::Text { bounds, .. } = label.geometry.as_ref() else {
                 unreachable!()
             };
@@ -138,6 +122,17 @@ impl Popup {
         let width = f64::from(width);
         let box_width = (content_width + 2.0 * pad).ceil().min(width);
         let box_height = (content_y - GAP + pad).ceil().min(height);
+        if let Some(height) = header_height {
+            let mut header = panel(
+                "signature",
+                box_width - 2.0 * pad,
+                height,
+                5,
+                color("#f2f2f5", "#2b2b30"),
+            );
+            header.position.values = [pad, pad];
+            labels.insert(0, header);
+        }
         let [x, top, bottom] = request.anchor;
         let left = x.clamp(0.0, width - box_width);
         let top = if bottom + GAP + box_height <= viewport_bottom {
@@ -147,16 +142,7 @@ impl Popup {
         } else {
             viewport_bottom - box_height
         };
-        let mut panel = element(
-            "popup".into(),
-            Geometry::Box {
-                children: Default::default(),
-                radius: Fraction::from(8).into(),
-            },
-            background,
-        );
-        panel.layout.width = Some(length(box_width));
-        panel.layout.height = Some(length(box_height));
+        let mut panel = panel("popup", box_width, box_height, 8, background);
         panel.stroke = Some(ebi_core::paint::Stroke {
             paint: color("#cdcdcf", "#57575c").into(),
             width: 1.into(),
@@ -225,6 +211,111 @@ impl Popup {
         self.queue.present(texture);
         Ok(true)
     }
+}
+
+fn signature_layout(
+    signature: &str,
+    width: u32,
+    dark: bool,
+) -> Result<ebi_data::code::view::Prepared, JsError> {
+    let mut document = Document::read("signature.ebi", signature, Language::Ebi)
+        .map_err(|error| JsError::new(&error))?;
+    document.syntax_parsed = true;
+    document.highlights = signature_highlights(signature).into();
+    let styles = [
+        ("text", "#202023", "#ffffff"),
+        ("keyword", "#813d9c", "#dc8add"),
+        ("operator", "#813d9c", "#dc8add"),
+        ("function", "#1a5fb4", "#99c1f1"),
+        ("variable", "#176c64", "#95ddd0"),
+        ("type", "#9b366e", "#f1a7cf"),
+        ("string", "#187247", "#8ff0a4"),
+        ("number", "#984900", "#ffbe6f"),
+    ];
+    let mut options = view::Options::new(Font::from(vec!["monospace".into()]), 13.into());
+    Arc::make_mut(&mut options.theme).styles = styles
+        .into_iter()
+        .map(|(name, light, dark_color)| {
+            let fill =
+                Color::parse(if dark { dark_color } else { light }).expect("signature palette");
+            (
+                name.into(),
+                view::Style {
+                    fill: Some(fill),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    ebi_data::code::view::prepare_layout(
+        "editor-signature",
+        &document,
+        &options,
+        &Default::default(),
+        &[],
+        Recipe {
+            white_space: WhiteSpace::PreWrap,
+            overflow_wrap: OverflowWrap::Anywhere,
+            width: Some(Fraction::from(width.saturating_sub(10).max(1))),
+        },
+    )
+    .map_err(|error| JsError::new(&error))
+}
+
+fn text_label(index: usize, text: &str, fill: Color, width: u32) -> Result<Element, JsError> {
+    let empty = Vec2::zero(Unit::Length);
+    let mut label = element(
+        format!("label-{index}"),
+        Geometry::Text {
+            text: text.into(),
+            font: Font::from(vec!["sans-serif".into()]),
+            size: 13.into(),
+            outline: Default::default(),
+            bounds: ebi_core::verify::Bounds {
+                min: empty,
+                max: empty,
+            },
+            pending: true,
+            edit: None,
+        },
+        fill,
+    );
+    label.layout.text.white_space = Some(WhiteSpace::PreWrap);
+    label.layout.text.overflow_wrap = Some(OverflowWrap::Anywhere);
+    label.layout.text.width = Some(Fraction::from(width));
+    if let Err(error) = ebi_data::font::resolve_pending(&mut label) {
+        if text.is_ascii() {
+            return Err(JsError::new(&error));
+        }
+        if let Geometry::Text { text, pending, .. } = Arc::make_mut(&mut label.geometry) {
+            let mut escaped = String::with_capacity(text.len());
+            for character in text.chars() {
+                if character.is_ascii() {
+                    escaped.push(character);
+                } else {
+                    escaped.extend(character.escape_unicode());
+                }
+            }
+            *text = escaped.into();
+            *pending = true;
+        }
+        ebi_data::font::resolve_pending(&mut label).map_err(|error| JsError::new(&error))?;
+    }
+    Ok(label)
+}
+
+fn panel(id: &str, width: f64, height: f64, radius: u32, fill: Color) -> Element {
+    let mut element = element(
+        id.into(),
+        Geometry::Box {
+            children: Default::default(),
+            radius: Fraction::from(radius).into(),
+        },
+        fill,
+    );
+    element.layout.width = Some(length(width));
+    element.layout.height = Some(length(height));
+    element
 }
 
 fn element(id: String, geometry: Geometry, fill: Color) -> Element {

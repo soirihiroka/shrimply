@@ -14,9 +14,11 @@ use ebi_lang::{
 use unicode_segmentation::UnicodeSegmentation;
 
 mod context;
+mod display;
+pub use display::DisplayText;
 mod pointer;
 pub use context::{CaretHighlights, ScopeGuide};
-pub use pointer::{Pointer, PointerMove};
+pub use pointer::{Modifiers, Pointer, PointerMove};
 
 const MAX_UNDO: usize = 64;
 const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(500);
@@ -152,6 +154,7 @@ pub struct EditorBuffer {
     parsed: Option<(Recovery, Vec<Highlight>)>,
     context: Option<context::Context>,
     presentation: Option<Presentation>,
+    display: Option<DisplayText>,
     preview_error: Option<DiagnosticMark>,
     dirty: bool,
     pending_source: Option<String>,
@@ -181,6 +184,7 @@ impl EditorBuffer {
             parsed: None,
             context: None,
             presentation: None,
+            display: None,
             preview_error: None,
             dirty: false,
             pending_source: None,
@@ -264,13 +268,27 @@ impl EditorBuffer {
     pub fn visual_line_ends<E>(
         &self,
         width: f64,
-        mut measure: impl FnMut(&str) -> Result<f64, E>,
+        measure: impl FnMut(&str) -> Result<f64, E>,
     ) -> Result<Vec<usize>, E> {
+        self.measure_rows(self.source(), width, measure)
+    }
+
+    pub fn display_line_ends<E>(&mut self, width: f64, measure: impl FnMut(&str) -> Result<f64, E>) -> Result<Vec<usize>, E> {
         let width = if self.word_wrap { width } else { f64::INFINITY };
+        measure_rows(&self.display().text, width, measure)
+    }
+
+    fn measure_rows<E>(&self, source: &str, width: f64, measure: impl FnMut(&str) -> Result<f64, E>) -> Result<Vec<usize>, E> {
+        let width = if self.word_wrap { width } else { f64::INFINITY };
+        measure_rows(source, width, measure)
+    }
+}
+
+fn measure_rows<E>(source: &str, width: f64, mut measure: impl FnMut(&str) -> Result<f64, E>) -> Result<Vec<usize>, E> {
         let mut ends = Vec::new();
         let mut widths = HashMap::new();
         let mut offset = 0;
-        for line in self.source().split('\n') {
+        for line in source.split('\n') {
             let mut edges = vec![(offset, 0.0, false)];
             let mut x = 0.0;
             for grapheme in line.graphemes(true) {
@@ -308,8 +326,9 @@ impl EditorBuffer {
             offset += 1;
         }
         Ok(ends)
-    }
+}
 
+impl EditorBuffer {
     pub fn caret_grapheme_utf16_len(&self) -> usize {
         self.source()[self.text.caret..]
             .graphemes(true)
@@ -851,7 +870,7 @@ impl EditorBuffer {
         let (recovery, highlights) = self.parsed.as_ref()?;
         let (signature, documentation) = function_hover(
             self.source(),
-            &recovery.module,
+            recovery,
             highlights,
             byte_at_utf16(self.source(), offset),
         )
@@ -909,6 +928,7 @@ impl EditorBuffer {
         self.parsed = None;
         self.context = None;
         self.presentation = None;
+        self.display = None;
         self.preview_error = None;
         self.press = None;
     }
@@ -1210,8 +1230,7 @@ mod tests {
 
     #[test]
     fn hover_uses_the_builtin_and_local_declaration_signatures() {
-        let source =
-            "fn score(amount: Number): Number { return amount * 2 }\nlet x = score(5)\nwait(1s)";
+        let source = "fn score(amount: Number): Number { return amount * 2 }\nlet x = score(5)\nwait(1s)\nlet alignment = Align. # center the element\n  Center";
         let mut editor = EditorBuffer::new(source.into(), Vec::new());
         assert_eq!(
             editor
@@ -1228,6 +1247,14 @@ mod tests {
                 .signature
                 .unwrap()
                 .contains("wait(duration")
+        );
+        assert_eq!(
+            editor
+                .hover_utf16(source.rfind("Center").unwrap())
+                .unwrap()
+                .signature
+                .as_deref(),
+            Some("Align.Center")
         );
     }
 

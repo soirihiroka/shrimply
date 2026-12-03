@@ -82,8 +82,10 @@ pub fn configure(
         container: common.container,
         fps: common.fps,
         background_alpha: common.background_alpha,
+        format_options: common.format_options,
         rate_control: common.rate_control,
         constant_qp: common.constant_qp,
+        crf: common.crf,
         bitrate_kbps: common.bitrate_kbps,
         max_bitrate_kbps: common.max_bitrate_kbps,
         target_quality: common.target_quality,
@@ -101,6 +103,7 @@ pub fn configure(
         audio_encoder: common.audio_encoder,
         audio_sample_rate: common.audio_sample_rate,
         audio_bitrate_kbps: common.audio_bitrate_kbps,
+        opus_bitrate_mode: common.opus_bitrate_mode,
         maximum_temporal_decoders: resources.maximum_temporal_decoders,
         gpu_host_memory_gib: resources.gpu_host_memory_gib,
     }
@@ -114,8 +117,10 @@ pub struct ExportSettings {
     pub container: ExportContainer,
     pub fps: Fraction,
     pub background_alpha: u8,
+    pub format_options: core::settings::FormatOptions,
     pub rate_control: ExportRateControl,
     pub constant_qp: u32,
+    pub crf: u32,
     pub bitrate_kbps: u32,
     pub max_bitrate_kbps: u32,
     pub target_quality: u32,
@@ -133,6 +138,7 @@ pub struct ExportSettings {
     pub audio_encoder: ExportAudioEncoder,
     pub audio_sample_rate: u32,
     pub audio_bitrate_kbps: u32,
+    pub opus_bitrate_mode: shrimply_export_core::audio::OpusBitrateMode,
     pub maximum_temporal_decoders: usize,
     pub gpu_host_memory_gib: Fraction,
 }
@@ -153,8 +159,10 @@ where
         container: settings.container,
         fps: settings.fps,
         background_alpha: settings.background_alpha,
+        format_options: settings.format_options,
         rate_control: settings.rate_control,
         constant_qp: settings.constant_qp,
+        crf: settings.crf,
         bitrate_kbps: settings.bitrate_kbps,
         max_bitrate_kbps: settings.max_bitrate_kbps,
         target_quality: settings.target_quality,
@@ -165,6 +173,7 @@ where
         audio_encoder: settings.audio_encoder,
         audio_sample_rate: settings.audio_sample_rate,
         audio_bitrate_kbps: settings.audio_bitrate_kbps,
+        opus_bitrate_mode: settings.opus_bitrate_mode,
     };
     #[cfg(target_os = "linux")]
     if intel_backend_selected() {
@@ -377,7 +386,9 @@ fn video_options(settings: &ExportSettings) -> ffmpeg::Dictionary<'static> {
     ) {
         options.set("multipass", multipass_name(settings.multipass));
     }
-    options.set("profile", profile_name(settings));
+    if settings.video_encoder.codec() != ExportVideoCodec::Av1 {
+        options.set("profile", profile_name(settings));
+    }
     options.set("rc", rate_control_name(settings.rate_control));
     options.set("bf", &settings.b_frames.to_string());
     options.set(
@@ -404,6 +415,7 @@ fn video_options(settings: &ExportSettings) -> ffmpeg::Dictionary<'static> {
         }
         ExportRateControl::Lossless => options.set("qp", "0"),
         ExportRateControl::ConstantBitrate | ExportRateControl::VariableBitrate => {}
+        ExportRateControl::ConstantQuality => unreachable!("NVENC does not use CRF"),
     }
     options
 }
@@ -456,6 +468,7 @@ fn rate_control_name(rate_control: ExportRateControl) -> &'static str {
             "vbr"
         }
         ExportRateControl::Lossless => "constqp",
+        ExportRateControl::ConstantQuality => unreachable!("NVENC does not use CRF"),
     }
 }
 

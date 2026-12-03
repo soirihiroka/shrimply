@@ -10,6 +10,7 @@ use crate::{
 use std::{borrow::Cow, collections::BTreeMap, ops::Range};
 
 mod contextual;
+pub mod type_display;
 pub(crate) use contextual::easing_literal_error;
 pub use contextual::{
     markup_attribute_span, markup_opening_at, static_values, utility_completions,
@@ -19,6 +20,37 @@ pub fn parse_source(source: &str) -> (Recovery, Vec<Highlight>) {
     let (recovery, highlights) =
         parse_highlighted("editor", source, Limits::default().max_parse_steps);
     (recovery, normalize_highlights(&highlights, source))
+}
+
+/// Collect inferred, unannotated declaration names from the compiler's checked bindings.
+pub fn inferred_bindings<'a>(module: &Module, checked: &'a crate::CheckedModule) -> Vec<(Span, &'a Type)> {
+    let mut bindings = Vec::new();
+    for statement in &module.statements {
+        statement.visit(&mut |statement| {
+            if let StatementKind::Bind { annotation: None, .. } = statement.kind
+                && let Some(span) = statement.name_span
+                && let Some(ty) = checked.binding_types.get(&statement.span.start)
+            {
+                bindings.push((span, ty));
+            }
+        });
+    }
+    bindings.sort_unstable_by_key(|(span, _)| span.end);
+    bindings
+}
+
+/// The completed source prefix usable by either editor when full analysis fails.
+pub fn recovery_prefix(recovery: &Recovery, diagnostic: &crate::core::Diagnostic, entry: &str) -> usize {
+    if recovery.diagnostic.is_some() {
+        recovery.prefix_end
+    } else if diagnostic.source == entry {
+        recovery.module.statements.iter()
+            .take_while(|statement| statement.span.end <= diagnostic.span.start)
+            .last()
+            .map_or(0, |statement| statement.span.end)
+    } else {
+        0
+    }
 }
 
 /// Lightweight editor advice for buffers that have not been checked as a whole module.
@@ -308,7 +340,7 @@ pub fn native_signature(
 
 pub fn function_hover(
     source: &str,
-    module: &Module,
+    recovery: &Recovery,
     highlights: &[Highlight],
     offset: usize,
 ) -> Option<(String, &'static str)> {
@@ -320,7 +352,18 @@ pub fn function_hover(
     let start = before.trim_end_matches(identifier).len();
     let end = source.len() - source[offset..].trim_start_matches(identifier).len();
     let name = source.get(start..end).filter(|word| !word.is_empty())?;
-    if before[..start].trim_end().ends_with('.') {
+    let member = recovery
+        .member_references
+        .iter()
+        .find(|member| member.start == start);
+    if let Some(member) = member
+        && let Some((_, description)) = prelude::types()
+            .get(member.qualifier.as_str())
+            .and_then(|entry| entry.variant(name))
+    {
+        return Some((format!("{}.{name}", member.qualifier), description));
+    }
+    if member.is_some() || before[..start].trim_end().ends_with('.') {
         let mut entries = prelude::all_builtins().filter(|entry| {
             entry
                 .name
@@ -338,12 +381,12 @@ pub fn function_hover(
         }
         return Some((signature, first.documentation));
     }
-    let local = collect_symbols(module, None, source.len())
+    let local = collect_symbols(&recovery.module, None, source.len())
         .into_iter()
         .rfind(|symbol| symbol.name == name && visible(symbol, offset));
     if let Some(symbol) = local {
         let mut signature = None;
-        for statement in &module.statements {
+        for statement in &recovery.module.statements {
             statement.visit(&mut |statement| {
                 if statement.span == symbol.span
                     && let StatementKind::Function { body, .. } = &statement.kind
@@ -362,8 +405,18 @@ pub fn function_hover(
         }
         return signature.map(|signature| (signature, ""));
     }
-    let builtin = prelude::builtin(name)?;
-    Some((native_signature(builtin, false).0, builtin.documentation))
+    if let Some(builtin) = prelude::builtin(name) {
+        Some((native_signature(builtin, false).0, builtin.documentation))
+    } else if let Some(entry) = prelude::types().get(name) {
+        let kind = if entry.variants.is_empty() {
+            "type"
+        } else {
+            "enum"
+        };
+        Some((format!("{kind} {name}"), entry.documentation))
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -591,76 +644,179 @@ pub fn visible(symbol: &Symbol, offset: usize) -> bool {
         && (symbol.forward || symbol.span.start <= offset)
 }
 
-/// Group declaration and reference ranges by lexical binding in a recovered source buffer.
-pub fn binding_occurrences(
+/// Source ranges that share a symbol, with a definition when it lives in this buffer.
+#[derive(Default)]
+pub struct SymbolOccurrences {
+    pub definition: Option<Range<usize>>,
+    pub ranges: Vec<Range<usize>>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ExtraSymbol<'a> {
+    External(&'a str),
+    Variant(usize, &'a str),
+    NativeVariant(&'a str, &'a str),
+}
+
+fn extra_group<'a>(
+    extras: &mut BTreeMap<ExtraSymbol<'a>, usize>,
+    groups: &mut Vec<SymbolOccurrences>,
+    key: ExtraSymbol<'a>,
+) -> usize {
+    *extras.entry(key).or_insert_with(|| {
+        groups.push(SymbolOccurrences::default());
+        groups.len() - 1
+    })
+}
+
+pub fn symbol_occurrences(
     source: &str,
-    module: &Module,
+    recovery: &Recovery,
     inputs: &[String],
-) -> Vec<Vec<Range<usize>>> {
-    let symbols = collect_symbols(module, None, source.len());
-    let mut groups = Vec::new();
-    let mut bindings = BTreeMap::<&str, Vec<(&Symbol, usize)>>::new();
-    for symbol in &symbols {
-        if !matches!(symbol.kind, SymbolKind::Variable | SymbolKind::Constant) {
-            continue;
-        }
+) -> Vec<SymbolOccurrences> {
+    use crate::parser::DeclarationKind;
+    let module = &recovery.module;
+    let mut symbols = collect_symbols(module, None, source.len());
+    symbols.extend(
+        recovery
+            .declarations
+            .iter()
+            .filter(|declaration| declaration.kind == DeclarationKind::TypeParameter)
+            .map(|declaration| Symbol {
+                name: declaration.name.clone(),
+                selection: declaration.span,
+                span: declaration.span,
+                scope: declaration.scope,
+                ty: None,
+                kind: SymbolKind::TypeParameter,
+                forward: true,
+                root: false,
+            }),
+    );
+    let mut bindings = BTreeMap::<&str, Vec<usize>>::new();
+    let mut groups: Vec<_> = symbols
+        .iter()
+        .enumerate()
+        .map(|(index, symbol)| {
+            bindings.entry(&symbol.name).or_default().push(index);
+            let range = symbol.selection.start..symbol.selection.end;
+            let definition =
+                (source.get(range.clone()) == Some(symbol.name.as_str())).then_some(range);
+            SymbolOccurrences {
+                ranges: definition.iter().cloned().collect(),
+                definition,
+            }
+        })
+        .collect();
+    let resolve = |name: &str, offset: usize, type_only: bool| {
         bindings
-            .entry(&symbol.name)
-            .or_default()
-            .push((symbol, groups.len()));
-        let range = symbol.selection.start..symbol.selection.end;
-        groups.push(
-            (source.get(range.clone()) == Some(symbol.name.as_str()))
-                .then_some(range)
-                .into_iter()
-                .collect::<Vec<_>>(),
-        );
-    }
-    let mut external = BTreeMap::<&str, usize>::new();
-    let mut reference = |name: &str, span: Span| {
-        let range = span.start..span.start + name.len();
-        if source.get(range.clone()) != Some(name) {
-            return;
+            .get(name)?
+            .iter()
+            .copied()
+            .filter(|&index| {
+                let symbol = &symbols[index];
+                let is_type = matches!(
+                    symbol.kind,
+                    SymbolKind::Enum | SymbolKind::TypeAlias | SymbolKind::TypeParameter
+                );
+                (!type_only || is_type)
+                    && visible(symbol, offset)
+                    && (symbol.forward || symbol.span.end <= offset)
+            })
+            .max_by_key(|&index| {
+                let symbol = &symbols[index];
+                (symbol.scope.start, symbol.selection.start)
+            })
+    };
+    let mut extras = BTreeMap::new();
+    for declaration in &recovery.declarations {
+        if let DeclarationKind::EnumVariant(qualifier) = &declaration.kind
+            && let Some(owner) = resolve(qualifier, declaration.span.start, true)
+        {
+            let index = extra_group(
+                &mut extras,
+                &mut groups,
+                ExtraSymbol::Variant(owner, &declaration.name),
+            );
+            let range = declaration.span.start..declaration.span.end;
+            groups[index].definition = Some(range.clone());
+            groups[index].ranges.push(range);
         }
-        let group = bindings.get(name).and_then(|candidates| {
-            candidates
-                .iter()
-                .filter(|(symbol, _)| {
-                    visible(symbol, span.start) && (symbol.forward || symbol.span.end <= span.start)
-                })
-                .max_by_key(|(symbol, _)| (symbol.scope.start, symbol.selection.start))
-                .map(|(_, group)| *group)
-        });
+    }
+
+    #[derive(Clone, Copy)]
+    enum Use<'a> {
+        Name(&'a str, bool),
+        Member(&'a str, &'a str),
+    }
+    let mut record = |reference: Use<'_>, start: usize| {
+        let name = match reference {
+            Use::Name(name, _) | Use::Member(_, name) => name,
+        };
+        let range = start..start + name.len();
+        let Some(token) = source.get(range.clone()).filter(|token| *token == name) else {
+            return;
+        };
+        let group = match reference {
+            Use::Name(name, type_only) => resolve(name, start, type_only).or_else(|| {
+                let known = prelude::types().contains_key(name)
+                    || !type_only
+                        && (prelude::builtin(name).is_some()
+                            || prelude::values().contains_key(name)
+                            || inputs.iter().any(|input| input == name));
+                known.then(|| extra_group(&mut extras, &mut groups, ExtraSymbol::External(token)))
+            }),
+            Use::Member(qualifier, name) => {
+                if let Some(owner) = resolve(qualifier, start, false) {
+                    extras.get(&ExtraSymbol::Variant(owner, name)).copied()
+                } else if let Some((enum_name, enumeration)) =
+                    prelude::types().get_key_value(qualifier)
+                {
+                    enumeration.variant(name).map(|(variant, _)| {
+                        extra_group(
+                            &mut extras,
+                            &mut groups,
+                            ExtraSymbol::NativeVariant(enum_name, variant),
+                        )
+                    })
+                } else {
+                    None
+                }
+            }
+        };
         if let Some(group) = group {
-            groups[group].push(range);
-        } else if let Some(input) = inputs.iter().find(|input| input.as_str() == name) {
-            let group = *external.entry(input).or_insert_with(|| {
-                groups.push(Vec::new());
-                groups.len() - 1
-            });
-            groups[group].push(range);
+            groups[group].ranges.push(range);
         }
     };
-    let assignment = |statement: &Statement, reference: &mut dyn FnMut(&str, Span)| {
+    let assignment = |statement: &Statement, record: &mut dyn FnMut(Use<'_>, usize)| {
         if let StatementKind::Assign { name, .. } = &statement.kind
             && let Some(span) = statement.name_span
         {
-            reference(name, span);
+            record(Use::Name(name, false), span.start);
         }
     };
+    for reference in &recovery.type_references {
+        record(Use::Name(&reference.name, true), reference.span.start);
+    }
+    for reference in &recovery.member_references {
+        record(
+            Use::Member(&reference.qualifier, &reference.name),
+            reference.start,
+        );
+    }
     for statement in &module.statements {
-        statement.visit(&mut |statement| assignment(statement, &mut reference));
+        statement.visit(&mut |statement| assignment(statement, &mut record));
         statement.visit_all_expressions(&mut |expression| match &expression.kind {
-            ExprKind::Name(name) => reference(name, expression.span),
+            ExprKind::Name(name) => record(Use::Name(name, false), expression.span.start),
             ExprKind::Function(declaration) => {
-                declaration.visit(&mut |statement| assignment(statement, &mut reference));
+                declaration.visit(&mut |statement| assignment(statement, &mut record));
             }
             _ => {}
         });
     }
     for group in &mut groups {
-        group.sort_unstable_by_key(|range| range.start);
-        group.dedup();
+        group.ranges.sort_unstable_by_key(|range| range.start);
+        group.ranges.dedup();
     }
     groups
 }

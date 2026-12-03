@@ -15,6 +15,8 @@ val licenseAssets = tasks.register<Sync>("licenseAssets") {
         "vendor/rhubarb-lip-sync/LICENSE" to "Rhubarb-Lip-Sync.txt",
         "vendor/vision/LICENSE" to "OpenCV-Vision.txt",
         "vendor/rubberband/COPYING" to "Rubber-Band.txt",
+        "vendor/libvpx/LICENSE" to "libvpx.txt",
+        "vendor/libvpx/PATENTS" to "libvpx-PATENTS.txt",
         "crates/math/color/src/css/LICENSE" to "GTK-Pango-Color.txt",
         "crates/math/color/src/css/NOTICE" to "GTK-Pango-Color-NOTICE.txt",
     ).forEach { (source, name) ->

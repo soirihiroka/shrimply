@@ -20,8 +20,16 @@ impl CodeEditor {
     }
 
     pub fn highlights(&mut self) -> js_sys::Array {
-        let (source, highlights, _) = self.0.presentation();
-        super::highlight_runs(source, highlights)
+        let display = self.0.display();
+        super::highlight_runs(&display.text, &display.highlights)
+    }
+
+    pub fn display_offset(&mut self, offset: usize, after: bool) -> usize {
+        self.0.display().offset(offset, after)
+    }
+
+    pub fn source_offset(&mut self, offset: usize) -> usize {
+        self.0.display().source_offset(offset)
     }
 
     pub fn diagnostics(&mut self) -> js_sys::Array {
@@ -53,12 +61,12 @@ impl CodeEditor {
     }
 
     pub fn visual_line_ends(
-        &self,
+        &mut self,
         width: f64,
         measure: &js_sys::Function,
     ) -> Result<Vec<u32>, JsValue> {
         self.0
-            .visual_line_ends(width, |grapheme| {
+            .display_line_ends(width, |grapheme| {
                 measure
                     .call1(&JsValue::UNDEFINED, &JsValue::from_str(grapheme))?
                     .as_f64()
@@ -66,6 +74,35 @@ impl CodeEditor {
                     .ok_or_else(|| JsValue::from_str("Invalid editor glyph width"))
             })
             .map(|ends| ends.into_iter().map(|end| end as u32).collect())
+    }
+
+    pub fn scrollbars(&self, json: &str) -> Result<String, JsError> {
+        use ebi_core::{Overflow, math::scroll};
+
+        let ([width, height], range, offset): ([f64; 2], [f64; 2], [f64; 2]) =
+            serde_json::from_str(json).map_err(json_error)?;
+        let pt = scroll::CSS_PIXEL_PT;
+        let bars = scroll::bars(
+            [0., 0., width * pt, height * pt],
+            range.map(|px| px * pt),
+            offset.map(|px| px * pt),
+            [Overflow::Auto; 2],
+        );
+        let tracks: Vec<_> = bars
+            .into_iter()
+            .map(|bar| {
+                let axis = bar.axis;
+                let track = bar.track[axis];
+                (
+                    axis,
+                    track / pt,
+                    (bar.track[axis + 2] - track) / pt,
+                    (bar.thumb[axis] - track) / pt,
+                    (bar.thumb[axis + 2] - bar.thumb[axis]) / pt,
+                )
+            })
+            .collect();
+        serde_json::to_string(&tracks).map_err(json_error)
     }
 
     pub fn focus(&mut self, focused: bool) {

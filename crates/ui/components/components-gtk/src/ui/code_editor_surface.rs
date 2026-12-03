@@ -1,6 +1,6 @@
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use shrimply_code_editor_ffi::{Command, Editor, Pointer};
+use shrimply_code_editor_ffi::{Command, Editor, Modifiers, Pointer};
 use shrimply_components_skia::canvas::UVec2;
 use shrimply_surface_gl_skia::TimelineRenderer;
 use std::{
@@ -9,6 +9,7 @@ use std::{
 };
 
 fn pointer(controller: &impl IsA<gtk::EventController>, x: f64, y: f64) -> Pointer {
+    let state = controller.current_event_state();
     Pointer {
         x: x as f32,
         y: y as f32,
@@ -16,9 +17,12 @@ fn pointer(controller: &impl IsA<gtk::EventController>, x: f64, y: f64) -> Point
         touch: controller
             .current_event_device()
             .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen),
-        extend: controller
-            .current_event_state()
-            .contains(gdk::ModifierType::SHIFT_MASK),
+        modifiers: Modifiers {
+            control: state.contains(gdk::ModifierType::CONTROL_MASK),
+            shift: state.contains(gdk::ModifierType::SHIFT_MASK),
+            alt: state.contains(gdk::ModifierType::ALT_MASK),
+            meta: state.intersects(gdk::ModifierType::META_MASK | gdk::ModifierType::SUPER_MASK),
+        },
         ..Pointer::default()
     }
 }

@@ -35,11 +35,19 @@ Layout and timed spans are dropped.
 Vertical text in ASS, and rotated text in VTT, is written horizontally.
 Overlapping captions stay as separate cues.
 
-## Video and GIF
+## Video and animation
 
-Choose **MP4** or **MKV** for H.264 or H.265, **WebM** for VP9, or **GIF**
-for an animated image. Opus at 192 kbps is the default for standalone audio
-and video soundtracks. MP4 and MKV also offer AAC.
+Choose a **File type** first. The export form shows the video and audio
+codecs available for that container. MP4 supports VP9 and AV1 alongside H.264
+and H.265. WebM supports VP8, VP9, and AV1. AV1 requires an available encoder.
+MOV adds ProRes, PNG, and QuickTime Animation. AVI supports FFV1 among its
+codec choices. Opus defaults to 192 kbps where the container supports it.
+MOV and AVI default to PCM audio.
+
+Use **Transparent background** with VP8 or VP9 in WebM and MKV, FFV1 in MP4,
+MOV, MKV, and AVI, PNG or ProRes 4444 and 4444 XQ in MOV, MKV, and AVI, and
+QuickTime Animation in MOV. APNG preserves partial transparency and can loop.
+GIF has controls for background alpha, palette size, and looping.
 
 For H.264 and H.265, the export form lists the encoder with the format and
 defaults to hardware when available. Choose **H.264 (x264 CPU)** or **H.265 (x265 CPU)**
@@ -47,6 +55,13 @@ to use software encoding. **GIF (Software)** always uses the CPU encoder.
 Android also lists **MediaCodec HW** and **MediaCodec CPU** for each codec
 the device provides. All paths use the editor's renderer for compositing. See [Linux](../linux.md), [macOS](../macos.md), or [Windows](../windows.md) for system
 requirements.
+
+The selected encoder determines its rate controls. x264 and x265 offer both
+Constant QP and CRF. NVENC offers Constant QP and Target Quality for VBR.
+VP8 uses a target bitrate in constrained-quality mode. VP9 offers CRF with
+no target bitrate. Opus offers VBR, constrained VBR, and CBR. MP3 lists the
+bitrates it can encode at the offered sample rates. PCM and FLAC have no
+target bitrate setting.
 
 ## Command-line rendering
 
@@ -78,18 +93,20 @@ Rendering requires the same GPU and media support as editor export.
 Options:
 
 * `-o PATH` or `--output PATH`: required destination. Its extension selects
-  MP4, Matroska (`.mkv`), or GIF.
-* `--container mp4|mkv|gif`: select the container explicitly. If the output
+  MP4, MOV, Matroska (`.mkv`), WebM, AVI, GIF, or APNG.
+* `--container mp4|mov|mkv|webm|avi|gif|apng`: select the container explicitly. If the output
   has no extension, append the matching extension. Conflicting extensions fail.
-* `--codec h264|h265|h264-cpu|h265-cpu|gif`: select a video format.
-  `h264` and `h265` prefer hardware when available. GIF requires a GIF container.
+* `--codec CODEC`: select an available codec, such as `h264`, `h265`, `vp8`,
+  `vp9`, `av1`, `prores`, `png`, `qtrle`, or `ffv1`. `h264` and `h265`
+  prefer hardware when available. `h264-cpu` and `h265-cpu` select software.
 * `--fps RATE`: override the output frame rate with an integer, decimal,
   or fraction such as `30000/1001`.
 * `--video-bitrate KBPS`: set the video bitrate using bitrate-based encoding.
-* `--audio-encoder shrimply-aac|aac|opus`: select the audio encoder
-  (defaults to `opus`). macOS also accepts `audiotoolbox-aac`.
+* `--audio-encoder CODEC`: select an audio codec allowed by the container.
+  Choices include `opus`, `shrimply-aac`, `aac`, `pcm`, `flac`, `mp3`, and
+  `vorbis`. macOS also accepts `audiotoolbox-aac`.
 * `--audio-bitrate KBPS` and `--audio-sample-rate HZ`: set audio encoding
-  parameters. GIF ignores audio parameters.
+  parameters. GIF and APNG have no audio track.
 * `--overwrite`: allow replacing an existing output file. Otherwise the
   command fails if the destination already exists. The project and source
   assets cannot be used as output destinations.

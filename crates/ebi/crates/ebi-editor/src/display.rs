@@ -1,0 +1,97 @@
+use crate::EditorBuffer;
+use ebi_lang::{
+    Engine, MemorySources,
+    core::code::{Highlight, normalize_highlights},
+    editing::{inferred_bindings, recovery_prefix, type_display},
+};
+use std::ops::Range;
+
+/// Virtual text drawn by editor hosts. Its inlays never enter the source buffer.
+pub struct DisplayText {
+    pub text: String,
+    pub highlights: Vec<Highlight>,
+    inlays: Vec<[usize; 3]>,
+}
+
+impl DisplayText {
+    pub fn source_offset(&self, offset: usize) -> usize {
+        let index = self.inlays.partition_point(|&[_, start, _]| start <= offset);
+        index.checked_sub(1).map_or(offset, |index| {
+            let [source, _, end] = self.inlays[index];
+            source + offset.saturating_sub(end)
+        })
+    }
+
+    pub fn offset(&self, offset: usize, after: bool) -> usize {
+        let index = self.inlays.partition_point(|&[source, _, _]| source < offset || after && source == offset);
+        index.checked_sub(1).map_or(offset, |index| {
+            let [source, _, end] = self.inlays[index];
+            end + offset - source
+        })
+    }
+
+    pub fn range(&self, source: Range<usize>) -> Range<usize> {
+        if source.is_empty() {
+            let offset = self.offset(source.start, false);
+            return offset..offset;
+        }
+        self.offset(source.start, true)..self.offset(source.end, false)
+    }
+}
+
+impl EditorBuffer {
+    pub fn display(&mut self) -> &DisplayText {
+        if self.display.is_none() {
+            self.presentation();
+            let (recovery, _) = self.parsed.as_ref().expect("editor syntax");
+            let source = &self.text.source;
+            let highlights = &self.presentation.as_ref().expect("editor presentation").highlights;
+            const ENTRY: &str = "editor.ebi";
+            let mut engine = Engine::new(Default::default());
+            let mut sources = MemorySources::default();
+            sources.insert(ENTRY, source);
+            let checked = engine.lint(ENTRY, &sources).or_else(|diagnostic| {
+                let end = recovery_prefix(recovery, &diagnostic, ENTRY);
+                if end == 0 {
+                    return Err(diagnostic);
+                }
+                sources.insert(ENTRY, &source[..end]);
+                engine.lint(ENTRY, &sources)
+            }).ok().and_then(|mut report| report.modules.remove(ENTRY));
+            let mut visual = String::with_capacity(source.len());
+            let mut prev = 0;
+            let mut source_utf16 = 0;
+            let mut inserted_utf16 = 0;
+            let mut inlays = vec![];
+            let mut bytes = vec![];
+            let mut styled = vec![];
+            if let Some(module) = &checked {
+                for (span, ty) in inferred_bindings(&module.ast, &module.checked) {
+                    let label = format!(": {}", type_display::compact(&module.checked, ty));
+                    let chunk = &source[prev..span.end];
+                    visual.push_str(chunk);
+                    source_utf16 += chunk.encode_utf16().count();
+                    let start = visual.len();
+                    visual.push_str(&label);
+                    styled.push(Highlight { start, end: visual.len(), kind: "inlay".into() });
+                    bytes.push((span.end, visual.len() - span.end));
+                    let start = source_utf16 + inserted_utf16;
+                    inserted_utf16 += label.encode_utf16().count();
+                    inlays.push([source_utf16, start, source_utf16 + inserted_utf16]);
+                    prev = span.end;
+                }
+            }
+            visual.push_str(&source[prev..]);
+            let offset = |byte, after| {
+                let index = bytes.partition_point(|&(at, _)| at < byte || after && at == byte);
+                byte + index.checked_sub(1).map_or(0, |index| bytes[index].1)
+            };
+            styled.extend(highlights.iter().map(|mark| Highlight {
+                start: offset(mark.start, true), end: offset(mark.end, false), kind: mark.kind.clone(),
+            }));
+            let highlights = normalize_highlights(&styled, &visual);
+            self.display = Some(DisplayText { text: visual, highlights, inlays });
+        }
+        self.display.as_ref().expect("editor display")
+    }
+}

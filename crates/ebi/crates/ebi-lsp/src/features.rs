@@ -1084,21 +1084,17 @@ pub(crate) fn inlay_hints(
         return Ok(json!([]));
     };
     let mut hints = BTreeMap::new();
-    for statement in &module.ast.statements {
-        statement.visit(&mut |statement| {
-            if let StatementKind::Bind {annotation:None,..}=&statement.kind
-                && let Some(span)=statement.name_span
-                && let Some(ty)=module.checked.binding_types.get(&statement.span.start)
-                && span.end>=start&&span.end<=end {
-                let position = document.position(span.end);
-                let mut hint = json!({"position":position,"label":format!(": {}",crate::type_display::compact(module,ty)),"kind":1,"paddingRight":false,
-                    "tooltip":{"kind":"markdown","value":crate::type_display::tooltip(module,ty)}});
-                if let Some(annotation) = crate::type_display::annotation(module,ty) {
-                    hint["textEdits"] = json!([{"range":{"start":position,"end":position},"newText":format!(": {annotation}")}]);
-                }
-                hints.insert((span.end,0),hint);
-            }
-        });
+    for (span, ty) in ebi_lang::editing::inferred_bindings(&module.ast, &module.checked) {
+        if span.end < start || span.end > end {
+            continue;
+        }
+        let position = document.position(span.end);
+        let mut hint = json!({"position":position,"label":format!(": {}",ebi_lang::editing::type_display::compact(&module.checked,ty)),"kind":1,"paddingRight":false,
+            "tooltip":{"kind":"markdown","value":crate::type_display::tooltip(module,ty)}});
+        if let Some(annotation) = crate::type_display::annotation(module,ty) {
+            hint["textEdits"] = json!([{"range":{"start":position,"end":position},"newText":format!(": {annotation}")}]);
+        }
+        hints.insert((span.end,0),hint);
     }
     let program_end = document.text.trim_end().len();
     let program_position = document.position(program_end);

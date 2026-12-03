@@ -56,6 +56,7 @@ pub struct ExportSettings {
     pub container: ExportContainer,
     pub fps: Fraction,
     pub background_alpha: u8,
+    pub format_options: core::settings::FormatOptions,
     pub rate_control: VideoToolboxRateControl,
     pub profile: VideoToolboxProfile,
     pub bitrate_kbps: u32,
@@ -71,6 +72,7 @@ pub struct ExportSettings {
     pub audio_encoder: ExportAudioEncoder,
     pub audio_sample_rate: u32,
     pub audio_bitrate_kbps: u32,
+    pub opus_bitrate_mode: shrimply_export_core::audio::OpusBitrateMode,
 }
 
 pub fn export_project<F>(
@@ -89,11 +91,13 @@ where
         container: settings.container,
         fps: settings.fps,
         background_alpha: settings.background_alpha,
+        format_options: settings.format_options,
         rate_control: match settings.rate_control {
             VideoToolboxRateControl::AverageBitrate => core::ExportRateControl::VariableBitrate,
             VideoToolboxRateControl::ConstantBitrate => core::ExportRateControl::ConstantBitrate,
         },
         constant_qp: 0,
+        crf: 0,
         bitrate_kbps: settings.bitrate_kbps,
         max_bitrate_kbps: 0,
         target_quality: 0,
@@ -104,6 +108,7 @@ where
         audio_encoder: settings.audio_encoder,
         audio_sample_rate: settings.audio_sample_rate,
         audio_bitrate_kbps: settings.audio_bitrate_kbps,
+        opus_bitrate_mode: settings.opus_bitrate_mode,
     };
     core::export_project(
         project,
@@ -130,6 +135,7 @@ pub fn export_configured(
         container: common.container,
         fps: common.fps,
         background_alpha: common.background_alpha,
+        format_options: common.format_options,
         rate_control: if common.rate_control == core::ExportRateControl::ConstantBitrate {
             VideoToolboxRateControl::ConstantBitrate
         } else {
@@ -163,6 +169,7 @@ pub fn export_configured(
         audio_encoder: common.audio_encoder,
         audio_sample_rate: common.audio_sample_rate,
         audio_bitrate_kbps: common.audio_bitrate_kbps,
+        opus_bitrate_mode: common.opus_bitrate_mode,
     };
     core::export_project(
         project,

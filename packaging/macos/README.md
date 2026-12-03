@@ -18,6 +18,6 @@ See Apple's [Icon Composer guide](https://developer.apple.com/documentation/xcod
 
 AppKit build, check and release targets build FFmpeg under `target/macos-ffmpeg`.
 They use the installed Homebrew FFmpeg's codec and filter choices and enable
-Vorbis with Homebrew `libvorbis`. The local
+Vorbis and VP8/VP9 with Homebrew `libvorbis` and `libvpx`. The local
 patch requires a hardware VideoToolbox decoder when creating each decompression
 session, including HEVC and ProRes. An unsupported stream fails to open.

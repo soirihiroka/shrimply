@@ -829,6 +829,13 @@ pub struct TypeDeclaration {
 }
 
 impl TypeDeclaration {
+    pub(crate) fn variant(&self, name: &str) -> Option<(&'static str, &'static str)> {
+        self.variants
+            .iter()
+            .copied()
+            .find(|(variant, _)| *variant == name)
+    }
+
     fn new(definition: TypeDefinition, documentation: &'static str) -> Self {
         Self {
             definition,
@@ -951,10 +958,8 @@ pub fn documentation(name: &str) -> Option<&'static str> {
     if let Some((parent, variant)) = name.split_once('.') {
         return types()
             .get(parent)?
-            .variants
-            .iter()
-            .find(|(name, _)| *name == variant)
-            .map(|(_, documentation)| *documentation);
+            .variant(variant)
+            .map(|(_, documentation)| documentation);
     }
     types()
         .get(name)

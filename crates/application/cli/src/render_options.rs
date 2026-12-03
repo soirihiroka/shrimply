@@ -1,14 +1,12 @@
 use shrimply_editing_api::protocol::RenderProjectRequest;
-use shrimply_export_core::video::settings::VideoEncoder;
+use shrimply_export_core::video::settings::{
+    DEFAULT_AUDIO_BITRATE_KBPS, DEFAULT_AUDIO_SAMPLE_RATE, DEFAULT_VIDEO_BITRATE_KBPS, VideoEncoder,
+};
 use shrimply_export_core::video::{
     ExportAudioEncoder, ExportContainer, extension_for_container, video_frame_rate, video_time_base,
 };
 use shrimply_math_core::{Fraction, fraction_new};
 use std::path::PathBuf;
-
-const DEFAULT_VIDEO_BITRATE: u32 = 10_000;
-const DEFAULT_AUDIO_BITRATE: u32 = 192;
-const DEFAULT_AUDIO_SAMPLE_RATE: u32 = 48_000;
 
 pub struct Options {
     pub project: PathBuf,
@@ -60,9 +58,8 @@ pub fn from_request(
             inferred
         }
         None => {
-            let container = explicit_container.ok_or(
-                "use an .mp4, .mkv, .webm, or .gif output extension, or specify container",
-            )?;
+            let container = explicit_container
+                .ok_or("Use a supported video file extension or specify a container")?;
             output.set_extension(extension_for_container(container));
             container
         }
@@ -70,7 +67,10 @@ pub fn from_request(
     let format = request.codec.unwrap_or_else(|| {
         match container {
             ExportContainer::Mp4 | ExportContainer::Mkv => "h265",
+            ExportContainer::Mov => "prores",
             ExportContainer::Webm => "vp9",
+            ExportContainer::Avi => "ffv1",
+            ExportContainer::Apng => "apng",
             ExportContainer::Gif => "gif",
         }
         .into()
@@ -92,8 +92,8 @@ pub fn from_request(
             Ok(rate)
         })
         .transpose()?;
-    let video_bitrate = request.video_bitrate.unwrap_or(DEFAULT_VIDEO_BITRATE);
-    let audio_bitrate = request.audio_bitrate.unwrap_or(DEFAULT_AUDIO_BITRATE);
+    let video_bitrate = request.video_bitrate.unwrap_or(DEFAULT_VIDEO_BITRATE_KBPS);
+    let audio_bitrate = request.audio_bitrate.unwrap_or(DEFAULT_AUDIO_BITRATE_KBPS);
     let audio_sample_rate = request
         .audio_sample_rate
         .unwrap_or(DEFAULT_AUDIO_SAMPLE_RATE);
@@ -109,10 +109,18 @@ pub fn from_request(
         }
     }
     let audio_encoder = match request.audio_encoder.as_deref() {
-        None => ExportAudioEncoder::default(),
+        None => container
+            .audio_codecs()
+            .first()
+            .copied()
+            .unwrap_or_default(),
         Some("aac") => ExportAudioEncoder::Aac,
         Some("shrimply-aac") => ExportAudioEncoder::ShrimplyAac,
         Some("opus") => ExportAudioEncoder::Opus,
+        Some("pcm") => ExportAudioEncoder::Pcm,
+        Some("flac") => ExportAudioEncoder::Flac,
+        Some("mp3") => ExportAudioEncoder::Mp3,
+        Some("vorbis") => ExportAudioEncoder::Vorbis,
         #[cfg(target_os = "macos")]
         Some("audiotoolbox-aac") => ExportAudioEncoder::AudioToolboxAac,
         Some(name) => return Err(format!("unsupported audio encoder: {name}")),
@@ -125,8 +133,9 @@ pub fn from_request(
         fps,
         video_bitrate,
         audio_encoder,
-        include_audio: container != ExportContainer::Gif && request.include_audio.unwrap_or(true),
-        include_subtitles: container != ExportContainer::Gif
+        include_audio: !container.audio_codecs().is_empty()
+            && request.include_audio.unwrap_or(true),
+        include_subtitles: container.subtitle_codec().is_some()
             && request.include_subtitles.unwrap_or(false),
         audio_bitrate,
         audio_sample_rate,
@@ -136,11 +145,8 @@ pub fn from_request(
 }
 
 fn parse_container(value: &str) -> Result<ExportContainer, String> {
-    match value {
-        "mp4" => Ok(ExportContainer::Mp4),
-        "mkv" => Ok(ExportContainer::Mkv),
-        "webm" => Ok(ExportContainer::Webm),
-        "gif" => Ok(ExportContainer::Gif),
-        _ => Err("container/output extension must be mp4, mkv, webm, or gif".into()),
-    }
+    ExportContainer::ALL
+        .into_iter()
+        .find(|container| extension_for_container(*container) == value)
+        .ok_or_else(|| format!("Unsupported video container: {value}"))
 }

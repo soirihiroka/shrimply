@@ -6,6 +6,15 @@ const TOUCH_SLOP: f32 = 8.0;
 const TOUCH_HOLD: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Modifiers {
+    pub control: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub meta: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
 pub struct Pointer {
     pub id: i32,
     pub x: f32,
@@ -14,10 +23,12 @@ pub struct Pointer {
     pub touch: bool,
     #[serde(default)]
     pub time: f64,
-    #[serde(default)]
-    pub extend: bool,
+    #[serde(flatten)]
+    pub modifiers: Modifiers,
     #[serde(default)]
     pub offset: usize,
+    #[serde(default)]
+    pub glyph_offset: Option<usize>,
 }
 
 impl Pointer {
@@ -72,12 +83,21 @@ impl EditorBuffer {
             });
             return false;
         }
+        if pointer.modifiers.control
+            && let Some(offset) = pointer.glyph_offset
+            && let Some(definition) = self.definition_at_utf16(offset)
+        {
+            self.mouse = None;
+            self.press = None;
+            self.move_utf16(definition, false);
+            return true;
+        }
         self.mouse = Some(pointer.id);
         self.pointer_press(
             pointer.offset,
             pointer.position(),
             pointer.time(),
-            pointer.extend,
+            pointer.modifiers.shift,
         );
         true
     }
@@ -204,5 +224,24 @@ mod tests {
         editor.pointer_cancel(touch);
         assert!(!editor.pointer_up(touch));
         assert_eq!(editor.anchor_utf16()..editor.caret_utf16(), 6..12);
+    }
+    #[test]
+    fn forwards_all_modifiers_and_control_click_jumps_without_starting_selection() {
+        let source = "let total = 1\nlet result = total + 1";
+        let mut editor = EditorBuffer::script(source.into());
+        let occurrence = source.rfind("total").unwrap();
+        let pointer = Pointer::from_json(&format!(
+            r#"{{"id":1,"x":0,"y":0,"offset":{occurrence},"glyph_offset":{occurrence},"control":true,"alt":true,"shift":true,"meta":true}}"#,
+        )).unwrap();
+        assert!(
+            pointer.modifiers.control
+                && pointer.modifiers.alt
+                && pointer.modifiers.shift
+                && pointer.modifiers.meta
+        );
+        assert!(editor.pointer_down(pointer));
+        assert_eq!(editor.caret_utf16(), source.find("total").unwrap());
+        assert!(editor.selection_utf16().is_empty());
+        assert!(matches!(editor.pointer_move(pointer), PointerMove::Ignored));
     }
 }

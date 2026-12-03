@@ -4,7 +4,7 @@ use crate::Overflow;
 // libadwaita's idle overlay indicator: 3px thumb, 4px cross-axis margins,
 // 9px along-axis margins and a 40px minimum thumb (CSS pixels at 96 DPI).
 // https://github.com/GNOME/libadwaita/blob/main/src/stylesheet/widgets/_scrolling.scss
-const CSS_PIXEL_PT: f64 = 3. / 4.;
+pub const CSS_PIXEL_PT: f64 = 3. / 4.;
 pub const THICKNESS: f64 = 3. * CSS_PIXEL_PT;
 const CROSS_MARGIN: f64 = 4. * CSS_PIXEL_PT;
 const END_MARGIN: f64 = 9. * CSS_PIXEL_PT;
@@ -14,6 +14,7 @@ const MIN_THUMB: f64 = 40. * CSS_PIXEL_PT;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scrollbar {
+    pub axis: usize,
     pub track: [f64; 4],
     pub thumb: [f64; 4],
 }
@@ -61,7 +62,7 @@ pub fn bars(
         let mut thumb = track;
         thumb[axis] = thumb_start;
         thumb[axis + 2] = thumb_start + thumb_length;
-        bars.push(Scrollbar { track, thumb });
+        bars.push(Scrollbar { axis, track, thumb });
     }
     bars
 }

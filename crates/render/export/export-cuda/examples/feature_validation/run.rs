@@ -786,8 +786,10 @@ fn validate(
         container: ExportContainer::Mp4,
         fps: project.fps,
         background_alpha: u8::MAX,
+        format_options: Default::default(),
         rate_control: ExportRateControl::ConstantQp,
         constant_qp: 20,
+        crf: 20,
         bitrate_kbps: 10_000,
         max_bitrate_kbps: 10_000,
         target_quality: 20,
@@ -805,6 +807,7 @@ fn validate(
         audio_encoder: ExportAudioEncoder::Aac,
         audio_sample_rate: 48_000,
         audio_bitrate_kbps: 192,
+        opus_bitrate_mode: Default::default(),
         maximum_temporal_decoders: 4,
         gpu_host_memory_gib: fraction_new(2, 1),
     };

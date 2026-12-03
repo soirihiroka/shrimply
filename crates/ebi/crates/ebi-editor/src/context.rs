@@ -2,7 +2,7 @@
 use crate::{EditorBuffer, line_at};
 use ebi_lang::{
     core::code::Highlight,
-    editing::{binding_occurrences, closing_delimiter},
+    editing::{SymbolOccurrences, closing_delimiter, symbol_occurrences},
     parser::Recovery,
 };
 use serde::Serialize;
@@ -28,22 +28,38 @@ pub(super) struct Context {
     guides: Vec<ScopeGuide>,
     brackets: Vec<[Range<usize>; 2]>,
     bracket_index: Vec<(Range<usize>, usize)>,
-    occurrences: Vec<Vec<Range<usize>>>,
+    code_brackets: usize,
+    occurrences: Vec<SymbolOccurrences>,
     occurrence_index: Vec<(Range<usize>, usize)>,
 }
 
 impl EditorBuffer {
-    pub fn caret_highlights(&mut self) -> CaretHighlights<'_> {
+    fn context(&mut self) -> &Context {
         self.parse_if_needed();
         let source = &self.text.source;
+        let names = &self.names;
+        let (recovery, highlights) = self.parsed.as_ref().expect("editor syntax");
+        self.context
+            .get_or_insert_with(|| Context::new(source, recovery, highlights, names))
+    }
+
+    pub fn definition_at_utf16(&mut self, offset: usize) -> Option<usize> {
+        let context = self.context();
+        let (range, index) = group_at(&context.occurrence_index, offset)?;
+        if !range.contains(&offset) {
+            return None;
+        }
+        context.occurrences[*index]
+            .definition
+            .as_ref()
+            .map(|range| range.start)
+    }
+
+    pub fn caret_highlights(&mut self) -> CaretHighlights<'_> {
         let caret = self.caret_utf16();
         let focused = self.focused;
         let selection = self.selection_utf16();
-        let names = &self.names;
-        let (recovery, highlights) = self.parsed.as_ref().expect("editor syntax");
-        let context = self
-            .context
-            .get_or_insert_with(|| Context::new(source, recovery, highlights, names));
+        let context = self.context();
         let active_guide = focused
             .then(|| {
                 context
@@ -55,15 +71,24 @@ impl EditorBuffer {
                     .map(|(index, _)| index)
             })
             .flatten();
-        let brackets = if focused && selection.is_empty() {
-            group_at(&context.bracket_index, caret).map(|(_, index)| &context.brackets[*index])
+        let brackets = if focused {
+            group_at(&context.bracket_index, caret)
+                .map(|(_, index)| &context.brackets[*index])
+                .or_else(|| {
+                    context.brackets[..context.code_brackets]
+                        .iter()
+                        .filter(|[open, close]| open.end <= caret && caret <= close.start)
+                        .min_by_key(|[open, close]| close.end - open.start)
+                })
         } else {
             None
         };
         let occurrences = if focused {
             group_at(&context.occurrence_index, selection.start)
                 .filter(|(range, _)| selection.is_empty() || *range == selection)
-                .map_or(&[][..], |(_, index)| context.occurrences[*index].as_slice())
+                .map_or(&[][..], |(_, index)| {
+                    context.occurrences[*index].ranges.as_slice()
+                })
         } else {
             &[]
         };
@@ -100,6 +125,7 @@ impl Context {
             .into_iter()
             .map(|[open, close]| [open..open + 1, close..close + 1])
             .collect();
+        let code_brackets = pairs.len();
         pairs.extend(recovery.markup.iter().filter_map(|tag| {
             let close = tag.closing?;
             (source.get(close.start..close.end) == Some(tag.name.as_str())).then_some([
@@ -133,17 +159,21 @@ impl Context {
             })
             .collect();
         let brackets: Vec<_> = pairs.into_iter().map(|pair| pair.map(range)).collect();
-        let occurrences: Vec<_> = binding_occurrences(source, &recovery.module, names)
+        let occurrences: Vec<_> = symbol_occurrences(source, recovery, names)
             .into_iter()
-            .filter(|group| group.len() > 1)
-            .map(|group| group.into_iter().map(range).collect::<Vec<_>>())
+            .filter(|group| !group.ranges.is_empty())
+            .map(|group| SymbolOccurrences {
+                definition: group.definition.map(range),
+                ranges: group.ranges.into_iter().map(range).collect(),
+            })
             .collect();
         let bracket_index = range_index(brackets.iter().map(|pair| pair.as_slice()));
-        let occurrence_index = range_index(occurrences.iter().map(Vec::as_slice));
+        let occurrence_index = range_index(occurrences.iter().map(|group| group.ranges.as_slice()));
         Self {
             guides,
             brackets,
             bracket_index,
+            code_brackets,
             occurrences,
             occurrence_index,
         }
@@ -264,6 +294,65 @@ mod tests {
             Some(&[open..open + 1, close..close + 1])
         );
         buffer.move_utf16(source.find("x]").unwrap() + 1, false);
-        assert_eq!(buffer.caret_highlights().brackets, None);
+        assert_eq!(
+            buffer.caret_highlights().brackets,
+            Some(&[open..open + 1, close..close + 1])
+        );
+    }
+    #[test]
+    fn highlights_enum_qualifiers_variants_and_enclosing_attribute_braces() {
+        let source = "<Box x_align={Align.Center} y_align={Align.Center} align={Align.Start}/>";
+        let mut buffer = EditorBuffer::script(source.into());
+        buffer.focus(true);
+        let open = source.find('{').unwrap();
+        let close = source.find('}').unwrap();
+        buffer.move_utf16(source.find("Align").unwrap() + 2, false);
+        let highlights = buffer.caret_highlights();
+        assert_eq!(
+            highlights
+                .occurrences
+                .iter()
+                .map(|range| &source[range.clone()])
+                .collect::<Vec<_>>(),
+            ["Align"; 3]
+        );
+        assert_eq!(
+            highlights.brackets,
+            Some(&[open..open + 1, close..close + 1])
+        );
+        let member = source.find("Center").unwrap();
+        buffer.move_utf16(member + 2, false);
+        let highlights = buffer.caret_highlights();
+        assert_eq!(
+            highlights
+                .occurrences
+                .iter()
+                .map(|range| &source[range.clone()])
+                .collect::<Vec<_>>(),
+            ["Center"; 2]
+        );
+        assert_eq!(buffer.definition_at_utf16(member), None);
+    }
+
+    #[test]
+    fn definitions_resolve_functions_parameters_and_local_enum_members() {
+        let source = "enum Choice { First, Second }\nfn identity(value: Choice): Choice { return value }\nlet chosen = identity(Choice. # select a variant\n  First)\n";
+        let mut buffer = EditorBuffer::script(source.into());
+        assert_eq!(
+            buffer.definition_at_utf16(source.rfind("identity").unwrap()),
+            source.find("identity")
+        );
+        assert_eq!(
+            buffer.definition_at_utf16(source.rfind("First").unwrap()),
+            source.find("First")
+        );
+        assert_eq!(
+            buffer.definition_at_utf16(source.rfind("Choice").unwrap()),
+            source.find("Choice")
+        );
+        assert_eq!(
+            buffer.definition_at_utf16(source.rfind("value").unwrap()),
+            source.find("value")
+        );
     }
 }

@@ -328,22 +328,7 @@ impl Workspace {
                 // signatures during ordinary unfinished edits, without inventing
                 // tokens, stale ranges, or an independent parser/checker.
                 let recovery = document.parse_syntax();
-                let prefix_end = if recovery.diagnostic.is_some() {
-                    recovery.prefix_end
-                } else if diagnostic.source == entry {
-                    // Type errors also leave preceding declarations usable. The
-                    // complete root statement containing the error is excluded;
-                    // its enclosing function/block must never acquire fake types.
-                    recovery
-                        .module
-                        .statements
-                        .iter()
-                        .take_while(|statement| statement.span.end <= diagnostic.span.start)
-                        .last()
-                        .map_or(0, |statement| statement.span.end)
-                } else {
-                    0
-                };
+                let prefix_end = ebi_lang::editing::recovery_prefix(&recovery, &diagnostic, &entry);
                 let recovered_types = if prefix_end > 0 {
                     let prefix = Prefix {
                         sources: &sources,

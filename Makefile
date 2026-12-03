@@ -153,6 +153,7 @@ FEDORA_PACKAGES := \
 	opus-devel \
 	lame-devel \
 	libvorbis-devel \
+	libvpx-devel \
 	libdav1d-devel \
 	x264-devel \
 	x265-devel \
@@ -246,6 +247,8 @@ build: appkit-ffmpeg appkit-icon
 	cp "$(APPKIT_ICON_DIR)/Assets.car" "$(APPKIT_ICON_DIR)/Shrimply.icns" "$(APPKIT_APP)/Contents/Resources/"
 	cp vendor/vision/LICENSE "$(APPKIT_APP)/Contents/Resources/licenses/OpenCV-Vision.txt"
 	cp vendor/rubberband/COPYING "$(APPKIT_APP)/Contents/Resources/licenses/Rubber-Band.txt"
+	cp vendor/libvpx/LICENSE "$(APPKIT_APP)/Contents/Resources/licenses/libvpx.txt"
+	cp vendor/libvpx/PATENTS "$(APPKIT_APP)/Contents/Resources/licenses/libvpx-PATENTS.txt"
 	cp crates/math/color/src/css/LICENSE "$(APPKIT_APP)/Contents/Resources/licenses/GTK-Pango-Color.txt"
 	cp crates/math/color/src/css/NOTICE "$(APPKIT_APP)/Contents/Resources/licenses/GTK-Pango-Color-NOTICE.txt"
 

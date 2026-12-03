@@ -24,7 +24,6 @@ pub mod settings;
 use settings::VideoEncoder;
 mod software;
 mod subtitles;
-mod vp9;
 
 pub use software::rgba_to_yuv;
 
@@ -33,7 +32,14 @@ pub use software::rgba_to_yuv;
 pub enum ExportVideoCodec {
     H264,
     H265,
+    Vp8,
     Vp9,
+    Av1,
+    ProRes,
+    Png,
+    Animation,
+    Ffv1,
+    Apng,
     Gif,
 }
 
@@ -41,30 +47,144 @@ pub enum ExportVideoCodec {
 #[serde(rename_all = "snake_case")]
 pub enum ExportContainer {
     Mp4,
+    Mov,
     Mkv,
     Webm,
+    Avi,
+    Apng,
     Gif,
 }
 
-impl ExportContainer {
-    pub const ALL: [Self; 4] = [Self::Mp4, Self::Webm, Self::Mkv, Self::Gif];
+struct Container {
+    label: &'static str,
+    extension: &'static str,
+    muxer: &'static str,
+    mime: &'static str,
+    video: &'static [ExportVideoCodec],
+    audio: &'static [ExportAudioEncoder],
+    subtitles: Option<ffmpeg::codec::Id>,
+}
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Mp4 => "MP4",
-            Self::Mkv => "MKV",
-            Self::Webm => "WebM",
-            Self::Gif => "GIF",
+impl ExportContainer {
+    pub const ALL: [Self; 7] = [
+        Self::Mp4,
+        Self::Mov,
+        Self::Webm,
+        Self::Mkv,
+        Self::Avi,
+        Self::Gif,
+        Self::Apng,
+    ];
+
+    fn container(self) -> Container {
+        use ExportAudioEncoder::*;
+        use ExportVideoCodec::*;
+        use ffmpeg::codec::Id;
+        let (label, extension, muxer, mime, video, audio, subtitles): (
+            _,
+            _,
+            _,
+            _,
+            &'static [ExportVideoCodec],
+            &'static [ExportAudioEncoder],
+            Option<Id>,
+        ) = match self {
+            Self::Mp4 => (
+                "MP4",
+                "mp4",
+                "mp4",
+                "video/mp4",
+                &[H264, H265, Vp9, Av1, Ffv1],
+                &[
+                    Opus,
+                    ShrimplyAac,
+                    Aac,
+                    #[cfg(target_os = "macos")]
+                    AudioToolboxAac,
+                    Pcm,
+                ],
+                Some(Id::MOV_TEXT),
+            ),
+            Self::Mov => (
+                "MOV",
+                "mov",
+                "mov",
+                "video/quicktime",
+                &[H264, H265, ProRes, Png, Animation, Ffv1],
+                &[
+                    Pcm,
+                    ShrimplyAac,
+                    Aac,
+                    #[cfg(target_os = "macos")]
+                    AudioToolboxAac,
+                ],
+                Some(Id::MOV_TEXT),
+            ),
+            Self::Mkv => (
+                "MKV",
+                "mkv",
+                "matroska",
+                "video/x-matroska",
+                &[H264, H265, Vp8, Vp9, Av1, ProRes, Png, Ffv1],
+                &[
+                    Opus,
+                    ShrimplyAac,
+                    Aac,
+                    #[cfg(target_os = "macos")]
+                    AudioToolboxAac,
+                    Pcm,
+                    Flac,
+                    Mp3,
+                    Vorbis,
+                ],
+                Some(Id::SUBRIP),
+            ),
+            Self::Webm => (
+                "WebM",
+                "webm",
+                "webm",
+                "video/webm",
+                &[Vp8, Vp9, Av1],
+                &[Opus, Vorbis],
+                Some(Id::WEBVTT),
+            ),
+            Self::Avi => (
+                "AVI",
+                "avi",
+                "avi",
+                "video/x-msvideo",
+                &[Ffv1, H264, H265, Vp8, Vp9, Av1, Png, ProRes],
+                &[Pcm, Mp3, Aac, ShrimplyAac, Flac],
+                None,
+            ),
+            Self::Gif => ("GIF", "gif", "gif", "image/gif", &[Gif], &[], None),
+            Self::Apng => ("APNG", "apng", "apng", "image/apng", &[Apng], &[], None),
+        };
+        Container {
+            label,
+            extension,
+            muxer,
+            mime,
+            video,
+            audio,
+            subtitles,
         }
     }
 
+    pub fn label(self) -> &'static str {
+        self.container().label
+    }
+
     pub fn accepts(self, codec: ExportVideoCodec) -> bool {
-        use ExportVideoCodec::*;
-        match self {
-            Self::Mp4 | Self::Mkv => matches!(codec, H264 | H265),
-            Self::Webm => codec == Vp9,
-            Self::Gif => codec == Gif,
-        }
+        self.container().video.contains(&codec)
+    }
+
+    pub fn audio_codecs(self) -> &'static [ExportAudioEncoder] {
+        self.container().audio
+    }
+
+    pub fn subtitle_codec(self) -> Option<ffmpeg::codec::Id> {
+        self.container().subtitles
     }
 }
 
@@ -72,22 +192,14 @@ impl ExportContainer {
 #[serde(rename_all = "snake_case")]
 pub enum ExportRateControl {
     ConstantQp,
+    ConstantQuality,
     ConstantBitrate,
     VariableBitrate,
     VariableBitrateTargetQuality,
     Lossless,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExportAudioEncoder {
-    ShrimplyAac,
-    Aac,
-    #[cfg(target_os = "macos")]
-    AudioToolboxAac,
-    #[default]
-    Opus,
-}
+pub use crate::audio::Codec as ExportAudioEncoder;
 
 #[derive(Clone, Debug)]
 pub struct ExportSettings {
@@ -97,8 +209,10 @@ pub struct ExportSettings {
     pub container: ExportContainer,
     pub fps: Fraction,
     pub background_alpha: u8,
+    pub format_options: settings::FormatOptions,
     pub rate_control: ExportRateControl,
     pub constant_qp: u32,
+    pub crf: u32,
     pub bitrate_kbps: u32,
     pub max_bitrate_kbps: u32,
     pub target_quality: u32,
@@ -109,6 +223,7 @@ pub struct ExportSettings {
     pub audio_encoder: ExportAudioEncoder,
     pub audio_sample_rate: u32,
     pub audio_bitrate_kbps: u32,
+    pub opus_bitrate_mode: crate::audio::OpusBitrateMode,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -333,7 +448,7 @@ where
     .entered();
     tracing::info!("video export started");
 
-    let format = container_name(settings.container);
+    let format = settings.container.container().muxer;
     let global_header = crate::output::needs_global_header(format)?;
     let staging_directory = crate::output::destination_directory(&settings.path);
     let gif = settings.container == ExportContainer::Gif;
@@ -356,7 +471,7 @@ where
         } else {
             None
         };
-        let output = open_output(stream, temporary.as_deref(), settings.container)?;
+        let output = open_output(stream, temporary.as_deref(), settings)?;
         Ok::<_, String>((output, temporary))
     };
     let commit = |temporary: Option<tempfile::TempPath>| {
@@ -383,16 +498,12 @@ where
             check_cancelled(cancelled)?;
             render_backend.prepare(project, settings, cancelled)?;
             check_cancelled(cancelled)?;
-            let mut encoder = if settings.video_encoder == VideoEncoder::Vp9 {
-                VideoSession::Vp9(Box::new(vp9::Encoder::new(project, settings)?))
+            let mut encoder = if gif {
+                open_gif_encoder(project, settings, global_header)?
+            } else if software {
+                software::open(project, settings, global_header)?
             } else {
-                VideoSession::Native(if gif {
-                    open_gif_encoder(project, settings, global_header)?
-                } else if software {
-                    software::open(project, settings, global_header)?
-                } else {
-                    render_backend.open_video_encoder(project, settings, global_header)?
-                })
+                render_backend.open_video_encoder(project, settings, global_header)?
             };
             let encoder_label = settings.video_encoder.format().ffmpeg.to_owned();
             let (destination, temporary) = if remux {
@@ -402,7 +513,7 @@ where
                 )
             } else {
                 let (mut output, temporary) = open(video_stream)?;
-                let index = add_video_stream(&mut output, encoder.context(), settings, None)?;
+                let index = add_video_stream(&mut output, encoder.as_ref(), settings, None)?;
                 (mux::VideoDestination::Direct(output, index), temporary)
             };
             // MediaCodec can provide global headers with the first real packet.
@@ -411,7 +522,7 @@ where
                 ExportVideoCodec::H264 | ExportVideoCodec::H265
             );
             let wait_for_header =
-                h26x && unsafe { (*encoder.context().as_ptr()).extradata_size == 0 };
+                h26x && unsafe { (*encoder.as_ref().as_ptr()).extradata_size == 0 };
             let mut output = mux::Muxer::new(
                 destination,
                 wait_for_header,
@@ -466,7 +577,12 @@ where
             [],
             move |context: &TaskContext<'_, progress::Work>| {
                 check_cancelled(cancelled)?;
-                let encoder = open_audio_encoder(settings, global_header)?;
+                let encoder = settings.audio_encoder.open(
+                    settings.audio_sample_rate,
+                    settings.audio_bitrate_kbps,
+                    settings.opus_bitrate_mode,
+                    global_header,
+                )?;
                 let mut audio = crate::audio::AudioPackets::new(encoder, project, assets);
                 let mut writer = packets::PacketWriter::new(staging_directory)?;
                 let mut rate = progress::Rate::new();
@@ -522,7 +638,7 @@ where
                 let (mut output, temporary) = open(remux_stream)?;
                 let video_index = add_video_stream(
                     &mut output,
-                    video_encoder.context(),
+                    video_encoder.as_ref(),
                     settings,
                     header.as_deref(),
                 )?;
@@ -539,7 +655,7 @@ where
                 }
                 tracks.push(mux::StagedTrack {
                     index: video_index,
-                    time_base: video_encoder.context().time_base(),
+                    time_base: video_encoder.time_base(),
                     packets: video_packets,
                 });
                 if let Some(subtitles) = subtitles {
@@ -589,18 +705,49 @@ where
 fn open_output(
     stream: Option<OpenStream<'_>>,
     temporary: Option<&Path>,
-    container: ExportContainer,
+    settings: &ExportSettings,
 ) -> Result<ffmpeg::format::context::Output, String> {
-    let format = container_name(container);
-    let Some(open) = stream else {
-        return ffmpeg::format::output_as(temporary.expect("temporary export file"), format)
-            .map_err(|error| error.to_string());
+    let container = settings.container;
+    let format = container.container().muxer;
+    let (mut output, seekable) = if let Some(open) = stream {
+        let mut stream = open()?;
+        let seekable = unsafe { (*stream.as_mut_ptr()).seekable } != 0;
+        let output = ffmpeg::format::output_to_stream(stream, None, Some(format))
+            .map_err(|error| error.to_string())?;
+        (output, seekable)
+    } else {
+        let output = ffmpeg::format::output_as(temporary.expect("temporary export file"), format)
+            .map_err(|error| error.to_string())?;
+        (output, true)
     };
-    let mut stream = open()?;
-    let seekable = unsafe { (*stream.as_mut_ptr()).seekable } != 0;
-    let mut output = ffmpeg::format::output_to_stream(stream, None, Some(format))
-        .map_err(|error| error.to_string())?;
-    if !seekable && container == ExportContainer::Mp4 {
+    let animation_repeat = match container {
+        ExportContainer::Gif => Some((
+            c"loop",
+            if settings.format_options.loop_animation {
+                0
+            } else {
+                -1
+            },
+        )),
+        ExportContainer::Apng => Some((
+            c"plays",
+            if settings.format_options.loop_animation {
+                0
+            } else {
+                1
+            },
+        )),
+        _ => None,
+    };
+    if let Some((option, repeat)) = animation_repeat {
+        ffmpeg_check(
+            unsafe {
+                sys::av_opt_set_int((*output.as_mut_ptr()).priv_data, option.as_ptr(), repeat, 0)
+            },
+            "Configure animation looping",
+        )?;
+    }
+    if !seekable && matches!(container, ExportContainer::Mp4 | ExportContainer::Mov) {
         // Delay the first fragment's header so it can account for
         // video decode lead and audio encoder priming in the edit lists.
         ffmpeg_check(
@@ -630,8 +777,10 @@ fn add_video_stream(
     if let Some(header) = header {
         mux::set_video_header(&mut stream, header)?;
     }
-    if settings.container == ExportContainer::Mp4
-        && settings.video_encoder.codec() == ExportVideoCodec::H265
+    if matches!(
+        settings.container,
+        ExportContainer::Mp4 | ExportContainer::Mov
+    ) && settings.video_encoder.codec() == ExportVideoCodec::H265
     {
         // FFmpeg defaults to `hev1`; `hvc1` is required for reliable QuickTime playback.
         unsafe {
@@ -646,30 +795,11 @@ fn add_video_stream(
 }
 
 pub fn extension_for_container(container: ExportContainer) -> &'static str {
-    match container {
-        ExportContainer::Mp4 => "mp4",
-        ExportContainer::Mkv => "mkv",
-        ExportContainer::Webm => "webm",
-        ExportContainer::Gif => "gif",
-    }
+    container.container().extension
 }
 
 pub fn mime_type(container: ExportContainer) -> &'static str {
-    match container {
-        ExportContainer::Mp4 => "video/mp4",
-        ExportContainer::Mkv => "video/x-matroska",
-        ExportContainer::Webm => "video/webm",
-        ExportContainer::Gif => "image/gif",
-    }
-}
-
-fn container_name(container: ExportContainer) -> &'static str {
-    match container {
-        ExportContainer::Mp4 => "mp4",
-        ExportContainer::Mkv => "matroska",
-        ExportContainer::Webm => "webm",
-        ExportContainer::Gif => "gif",
-    }
+    container.container().mime
 }
 
 pub fn export_duration(project: &Project) -> Time {
@@ -692,11 +822,22 @@ fn validate_settings(project: &Project, settings: &ExportSettings) -> Result<(),
     if project.canvas_size.width == 0 || project.canvas_size.height == 0 {
         return Err("Project canvas size must be larger than zero".to_string());
     }
-    if settings.video_encoder != VideoEncoder::Gif
-        && (!project.canvas_size.width.is_multiple_of(2)
-            || !project.canvas_size.height.is_multiple_of(2))
+    if !matches!(
+        settings.video_encoder.codec(),
+        ExportVideoCodec::Gif
+            | ExportVideoCodec::Png
+            | ExportVideoCodec::Animation
+            | ExportVideoCodec::Ffv1
+            | ExportVideoCodec::Apng
+    ) && (!project.canvas_size.width.is_multiple_of(2)
+        || !project.canvas_size.height.is_multiple_of(2))
     {
         return Err("This video codec requires an even canvas width and height".to_string());
+    }
+    if settings.container == ExportContainer::Gif
+        && !(2..=256).contains(&settings.format_options.gif_palette_colors)
+    {
+        return Err("GIF palette must contain between 2 and 256 colors".into());
     }
     if settings.include_audio && settings.audio_sample_rate == 0 {
         return Err("Audio sample rate must be larger than zero".to_string());
@@ -710,10 +851,15 @@ fn validate_settings(project: &Project, settings: &ExportSettings) -> Result<(),
         return Err("The video codec is incompatible with this container".into());
     }
     if settings.include_audio
-        && settings.container == ExportContainer::Webm
-        && settings.audio_encoder != ExportAudioEncoder::Opus
+        && !settings
+            .container
+            .audio_codecs()
+            .contains(&settings.audio_encoder)
     {
-        return Err("This WebM export requires Opus audio".into());
+        return Err("The audio codec is incompatible with this container".into());
+    }
+    if settings.include_subtitles && settings.container.subtitle_codec().is_none() {
+        return Err("This container cannot include subtitle tracks".into());
     }
     Ok(())
 }
@@ -749,7 +895,14 @@ pub fn configure_video_encoder(
     encoder.set_format(pixel);
     encoder.set_gop(video_gop(settings));
     encoder.set_max_b_frames(settings.b_frames as usize);
-    encoder.set_bit_rate(settings.bitrate_kbps as usize * 1_000);
+    let bitrate = if settings::bitrate_control(settings.video_encoder, settings.rate_control)
+        .is_some_and(|control| control.target_bitrate)
+    {
+        settings.bitrate_kbps as usize * 1_000
+    } else {
+        0
+    };
+    encoder.set_bit_rate(bitrate);
     unsafe {
         set_bt709_video_metadata(encoder.as_mut_ptr());
         if global_header {
@@ -795,49 +948,12 @@ pub(crate) fn probe_encoder(
     Ok(encoder)
 }
 
-fn open_audio_encoder(
-    settings: &ExportSettings,
-    global_header: bool,
-) -> Result<crate::audio::Encoder, String> {
-    let bitrate = settings
-        .audio_bitrate_kbps
-        .checked_mul(1_000)
-        .ok_or("Audio bitrate out of range")?;
-    let Some((name, format)) = ffmpeg_audio_encoder(settings.audio_encoder) else {
-        return crate::audio::Encoder::shrimply(settings.audio_sample_rate, bitrate);
-    };
-    let codec = ffmpeg::codec::encoder::find_by_name(name)
-        .ok_or_else(|| format!("FFmpeg encoder {name} was not found"))?;
-    crate::audio::open_encoder(
-        codec,
-        settings.audio_sample_rate,
-        format,
-        Some(bitrate as usize),
-        global_header,
-    )
-    .map(crate::audio::Encoder::Ffmpeg)
-}
-
-enum VideoSession {
-    Native(ffmpeg::codec::encoder::video::Encoder),
-    Vp9(Box<vp9::Encoder>),
-}
-
-impl VideoSession {
-    fn context(&self) -> &ffmpeg::codec::Context {
-        match self {
-            Self::Native(encoder) => encoder.as_ref(),
-            Self::Vp9(encoder) => encoder.metadata.as_ref(),
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn encode_video_packets<B: VideoBackend>(
     project: &Project,
     settings: &ExportSettings,
     backend: &mut B,
-    encoder: &mut VideoSession,
+    encoder: &mut ffmpeg::codec::encoder::video::Encoder,
     output: &mut mux::Muxer,
     total: u64,
     cancelled: &AtomicBool,
@@ -866,17 +982,23 @@ fn encode_video_packets<B: VideoBackend>(
         let RenderedFrame { mut frame, timing } = if settings.video_encoder == VideoEncoder::Gif {
             let rendered = backend.render_rgba_frame(project, settings, position, cancelled)?;
             RenderedFrame {
-                frame: rgba_to_gif_frame(&rendered.frame)?,
+                frame: rgba_to_gif_frame(
+                    &rendered.frame,
+                    settings.format_options.gif_palette_colors,
+                )?,
                 timing: rendered.timing,
             }
         } else if settings.video_encoder.is_software() {
             let mut rendered = backend.render_rgba_frame(project, settings, position, cancelled)?;
-            let color = if settings.video_encoder == VideoEncoder::Vp9 {
-                ffmpeg::color::Space::BT470BG
-            } else {
-                ffmpeg::color::Space::BT709
-            };
-            rendered.frame = rgba_to_yuv(&mut scaler, &rendered.frame, Pixel::YUV420P, color)?;
+            let pixel = encoder.format();
+            if pixel != Pixel::RGBA {
+                rendered.frame = rgba_to_yuv(
+                    &mut scaler,
+                    &rendered.frame,
+                    pixel,
+                    ffmpeg::color::Space::BT709,
+                )?;
+            }
             rendered
         } else {
             backend.render_video_frame(project, settings, position, cancelled)?
@@ -885,25 +1007,11 @@ fn encode_video_packets<B: VideoBackend>(
         frame.set_pts(Some(frame_index as i64));
         unsafe { (*frame.as_mut_ptr()).duration = 1 };
         let encoder_send_started = Instant::now();
-        let (encoder_send_ns, packet_started, packets_received) = match encoder {
-            VideoSession::Native(encoder) => {
-                let drained = send_video_frame(encoder, output, Some(&frame), cancelled)?;
-                let encoder_send_ns = encoder_send_started.elapsed().as_nanos();
-                let packet_started = Instant::now();
-                (
-                    encoder_send_ns,
-                    packet_started,
-                    drained + receive_video_packets(encoder, output, cancelled, false, |_| Ok(()))?,
-                )
-            }
-            VideoSession::Vp9(encoder) => {
-                let packet = encoder.frame(&frame)?;
-                let encoder_send_ns = encoder_send_started.elapsed().as_nanos();
-                let packet_started = Instant::now();
-                output.write_video(packet, encoder.metadata.as_ref())?;
-                (encoder_send_ns, packet_started, 1)
-            }
-        };
+        let drained = send_video_frame(encoder, output, Some(&frame), cancelled)?;
+        let encoder_send_ns = encoder_send_started.elapsed().as_nanos();
+        let packet_started = Instant::now();
+        let packets_received =
+            drained + receive_video_packets(encoder, output, cancelled, false, |_| Ok(()))?;
         let current_frame = frame_index + 1;
         encoded += packets_received as u64;
         report(current_frame, encoded.min(current_frame))?;
@@ -929,19 +1037,17 @@ fn encode_video_packets<B: VideoBackend>(
         });
     }
     crate::ensure_assets_current(assets)?;
-    match encoder {
-        VideoSession::Native(encoder) => {
-            encoded += send_video_frame(encoder, output, None, cancelled)? as u64;
-            receive_video_packets(encoder, output, cancelled, true, |drained| {
-                report(total, (encoded + drained as u64).min(total))
-            })?;
-        }
-        VideoSession::Vp9(encoder) => encoder.finish()?,
-    }
+    encoded += send_video_frame(encoder, output, None, cancelled)? as u64;
+    receive_video_packets(encoder, output, cancelled, true, |drained| {
+        report(total, (encoded + drained as u64).min(total))
+    })?;
     Ok(benchmarks)
 }
 
-pub fn rgba_to_gif_frame(source: &ffmpeg::frame::Video) -> Result<ffmpeg::frame::Video, String> {
+pub fn rgba_to_gif_frame(
+    source: &ffmpeg::frame::Video,
+    palette_colors: u16,
+) -> Result<ffmpeg::frame::Video, String> {
     if source.format() != Pixel::RGBA {
         return Err("GIF conversion requires an RGBA frame".to_string());
     }
@@ -952,7 +1058,7 @@ pub fn rgba_to_gif_frame(source: &ffmpeg::frame::Video) -> Result<ffmpeg::frame:
     for row in source.data(0).chunks_exact(source.stride(0)).take(height) {
         rgba.extend_from_slice(&row[..row_bytes]);
     }
-    let quantized = shrimply_math_color::quantize_gif_rgba(&rgba, width, height);
+    let quantized = shrimply_math_color::quantize_gif_rgba(&rgba, width, height, palette_colors);
     let mut frame = ffmpeg::frame::Video::new(Pixel::PAL8, source.width(), source.height());
     let destination_stride = frame.stride(0);
     for (source_row, destination_row) in quantized
@@ -1064,34 +1170,6 @@ fn receive_video_packets(
             Err(error) => return Err(format!("Receive encoded video: {error}")),
         }
     }
-}
-
-pub fn available_audio_encoders() -> impl Iterator<Item = (ExportAudioEncoder, &'static str)> {
-    [
-        (ExportAudioEncoder::ShrimplyAac, "Shrimply AAC"),
-        #[cfg(target_os = "macos")]
-        (ExportAudioEncoder::AudioToolboxAac, "AudioToolbox AAC"),
-        (ExportAudioEncoder::Aac, "AAC"),
-        (ExportAudioEncoder::Opus, "Opus"),
-    ]
-    .into_iter()
-    .filter(|(encoder, _)| {
-        ffmpeg_audio_encoder(*encoder)
-            .is_none_or(|(name, _)| ffmpeg::codec::encoder::find_by_name(name).is_some())
-    })
-}
-
-fn ffmpeg_audio_encoder(
-    encoder: ExportAudioEncoder,
-) -> Option<(&'static str, ffmpeg::format::Sample)> {
-    use ffmpeg::format::{Sample, sample::Type};
-    Some(match encoder {
-        ExportAudioEncoder::ShrimplyAac => return None,
-        ExportAudioEncoder::Aac => ("aac", Sample::F32(Type::Planar)),
-        #[cfg(target_os = "macos")]
-        ExportAudioEncoder::AudioToolboxAac => ("aac_at", Sample::I16(Type::Packed)),
-        ExportAudioEncoder::Opus => ("libopus", Sample::F32(Type::Packed)),
-    })
 }
 
 pub fn video_time_base(fps: Fraction) -> Result<ffmpeg::Rational, String> {

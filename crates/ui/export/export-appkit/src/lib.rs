@@ -58,7 +58,7 @@ impl Dialog {
             .iter()
             .zip(schema["fields"].as_array().expect("export fields"))
         {
-            if field["visible"] != true {
+            if field["visible"] != true || field["enabled"] != true {
                 continue;
             }
             let id = field["id"].as_str().expect("field id");
@@ -103,8 +103,10 @@ impl Dialog {
             frame.origin.y = 60.0 + f64::from(row_index) * ROW_HEIGHT;
             row.setFrame(frame);
             row_index += 1;
+            let enabled = field["enabled"] == true;
             match control {
                 Control::Choice(control) => {
+                    control.setEnabled(enabled);
                     let choices = field["choices"].as_array().expect("choices");
                     control.removeAllItems();
                     let labels: Vec<_> = choices
@@ -121,6 +123,7 @@ impl Dialog {
                     }
                 }
                 Control::Number(control, formatter) => {
+                    control.setEnabled(enabled);
                     let range = field["range"].as_array().expect("export range");
                     formatter.setMinimum(Some(&NSNumber::numberWithUnsignedLongLong(
                         range[0].as_u64().expect("minimum"),
@@ -138,6 +141,7 @@ impl Dialog {
                     );
                 }
                 Control::Toggle(control) => {
+                    control.setEnabled(enabled);
                     control.setState(if field["value"] == true {
                         NSControlStateValueOn
                     } else {

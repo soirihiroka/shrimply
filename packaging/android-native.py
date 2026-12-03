@@ -19,6 +19,8 @@ OGG_VERSION = "1.3.6"
 OGG_SHA256 = "5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061"
 VORBIS_VERSION = "1.3.7"
 VORBIS_SHA256 = "b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b"
+VPX_VERSION = "1.15.2"
+VPX_SHA256 = "26fcd3db88045dee380e581862a6ef106f49b74b6396ee95c2993a260b4636aa"
 PANGO_VERSION = "1.58.2"
 PANGO_SHA256 = "342385b6ca3b7c73455d7c80a13b7dbe4489e00bc3bd4c5bd6ed4dce421e374a"
 WRAPDB_REVISION = "cc81edad31940dce5d9595905529a5899a4319b4"
@@ -192,13 +194,22 @@ def build_media(args, sources, root, compiler):
     identity = hashlib.sha256(Path(__file__).read_bytes() + ffmpeg.name.encode() + (ndk / "source.properties").read_bytes()).hexdigest()
     if stamp.exists() and stamp.read_text() == identity and all(
         (prefix / "lib" / name).is_file()
-        for name in ("libavcodec.a", "libopus.a", "libmp3lame.a", "libogg.a", "libvorbis.a", "libvorbisenc.a", "libx264.a", "libx265.a")
+        for name in ("libavcodec.a", "libopus.a", "libmp3lame.a", "libogg.a", "libvorbis.a", "libvorbisenc.a", "libvpx.a", "libx264.a", "libx265.a")
     ):
         print(f"Android media dependencies are current: {prefix}", flush=True)
         return
     opus = source(sources, f"opus-{OPUS_VERSION}", f"https://downloads.xiph.org/releases/opus/opus-{OPUS_VERSION}.tar.gz", OPUS_SHA256)
     cmake_build(args, root, "opus", opus, ["-DOPUS_BUILD_TESTING=OFF", "-DOPUS_BUILD_PROGRAMS=OFF"])
     build_audio_encoders(args, sources, root, compiler)
+    vpx = source(sources, f"libvpx-{VPX_VERSION}", f"https://codeload.github.com/webmproject/libvpx/tar.gz/refs/tags/v{VPX_VERSION}", VPX_SHA256)
+    vpx_build = root / f"libvpx-{VPX_VERSION}"
+    vpx_build.mkdir(exist_ok=True)
+    vpx_arch = "arm64" if arch == "aarch64" else arch
+    subprocess.run([str(vpx / "configure"), f"--target={vpx_arch}-android-gcc", f"--prefix={prefix}",
+                    "--enable-pic", "--disable-examples", "--disable-tools", "--disable-docs", "--disable-unit-tests"],
+                   cwd=vpx_build, env=dict(os.environ, CC=str(compiler), CXX=f"{compiler}++", AR=str(toolchain / "llvm-ar"),
+                                           STRIP=str(toolchain / "llvm-strip")), check=True)
+    subprocess.run(["make", f"-j{args.jobs}", "install"], cwd=vpx_build, check=True)
     x264_name = f"x264-{X264_REVISION}"
     x264 = source(sources, x264_name, f"https://code.videolan.org/videolan/x264/-/archive/{X264_REVISION}/{x264_name}.tar.gz", X264_SHA256)
     x264_build = root / x264_name
@@ -233,7 +244,7 @@ def build_media(args, sources, root, compiler):
         f"--nm={toolchain}/llvm-nm", f"--ranlib={toolchain}/llvm-ranlib",
         f"--strip={toolchain}/llvm-strip", "--enable-pic", "--enable-static", "--disable-shared",
         "--disable-autodetect", "--disable-programs", "--disable-doc", "--disable-stripping",
-        "--enable-mediacodec", "--enable-jni", "--enable-libopus", "--enable-libmp3lame", "--enable-libvorbis", "--enable-debug=2",
+        "--enable-mediacodec", "--enable-jni", "--enable-libopus", "--enable-libmp3lame", "--enable-libvorbis", "--enable-libvpx", "--enable-debug=2",
         "--enable-gpl", "--enable-libx264", "--enable-libx265",
         "--pkg-config-flags=--static",
         f"--extra-ldflags=-L{prefix}/lib -Wl,-z,max-page-size=16384",

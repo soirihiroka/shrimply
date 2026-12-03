@@ -68,6 +68,7 @@
               source = builtins.path { path = src + "/external/ffmpeg"; name = "ffmpeg"; };
               codec = (prev.ffmpeg.override {
                 inherit source;
+                withVpx = true;
                 version = final.lib.removeSuffix "\n" (builtins.readFile (source + "/RELEASE"));
               }).overrideAttrs (old: {
                 # The pinned nixpkgs recipe still configures the removed OpenGL output.

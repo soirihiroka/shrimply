@@ -18,6 +18,7 @@
         "swresample",
         "swscale",
         "vorbis",
+        "vpx",
         "x264",
         "x265"
       ]

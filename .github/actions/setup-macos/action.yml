@@ -27,6 +27,7 @@ runs:
           ffmpeg \
           librsvg \
           libvorbis \
+          libvpx \
           llvm@22 \
           pkgconf \
           poppler \
@@ -64,7 +65,7 @@ runs:
         native_hash="$({
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-build-version
-          brew list --versions ffmpeg librsvg llvm@22 pkgconf poppler libvorbis libogg \
+          brew list --versions ffmpeg librsvg llvm@22 pkgconf poppler libvorbis libogg libvpx \
             cairo freetype glib pango $(brew deps --installed ffmpeg) | LC_ALL=C sort
           printf '%s\n' "$MACOSX_DEPLOYMENT_TARGET" "$ffmpeg_revision"
         } | shasum -a 256 | cut -d ' ' -f 1)"

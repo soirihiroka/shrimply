@@ -41,7 +41,7 @@ internal fun MediaExportSettings(timeline: TimelineSession, projectPath: String,
                     Text(group.getString("label"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     description.getJSONArray("fields").objects().filter { it.getString("group") == group.getString("label") && it.getBoolean("visible") }.forEach { field -> key(field.getString("id")) {
                         val id = field.getString("id")
-                        val fieldEnabled = enabled && !loading
+                        val fieldEnabled = enabled && !loading && field.getBoolean("enabled")
                         val label = field.getString("label")
                         when (field.getString("widget")) {
                             "choice" -> {

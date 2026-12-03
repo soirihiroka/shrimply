@@ -180,7 +180,10 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         .put("y", (event.y / density).toDouble())
         .put("touch", event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER)
         .put("time", event.eventTime)
-        .put("extend", event.metaState and KeyEvent.META_SHIFT_ON != 0)
+        .put("shift", event.metaState and KeyEvent.META_SHIFT_ON != 0)
+        .put("control", event.metaState and KeyEvent.META_CTRL_ON != 0)
+        .put("alt", event.metaState and KeyEvent.META_ALT_ON != 0)
+        .put("meta", event.metaState and KeyEvent.META_META_ON != 0)
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isEnabled) return false

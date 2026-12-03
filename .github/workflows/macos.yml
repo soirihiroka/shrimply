@@ -74,6 +74,8 @@ jobs:
           install -m 644 vendor/rhubarb-lip-sync/LICENSE "${contents}/Resources/licenses/Rhubarb-Lip-Sync.txt"
           install -m 644 vendor/vision/LICENSE "${contents}/Resources/licenses/OpenCV-Vision.txt"
           install -m 644 vendor/rubberband/COPYING "${contents}/Resources/licenses/Rubber-Band.txt"
+          install -m 644 vendor/libvpx/LICENSE "${contents}/Resources/licenses/libvpx.txt"
+          install -m 644 vendor/libvpx/PATENTS "${contents}/Resources/licenses/libvpx-PATENTS.txt"
           install -m 644 crates/math/color/src/css/LICENSE "${contents}/Resources/licenses/GTK-Pango-Color.txt"
           install -m 644 crates/math/color/src/css/NOTICE "${contents}/Resources/licenses/GTK-Pango-Color-NOTICE.txt"
           install -m 755 "$(command -v uv)" "${contents}/MacOS/uv"

@@ -89,6 +89,13 @@ pub struct TypeReference {
     pub span: Span,
 }
 
+#[derive(Clone, Debug)]
+pub struct MemberReference {
+    pub qualifier: String,
+    pub name: String,
+    pub start: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeclarationKind {
     TypeParameter,
@@ -113,6 +120,7 @@ pub struct Recovery {
     pub pending_calls: Vec<PendingCall>,
     pub markup: Vec<MarkupOpening>,
     pub type_references: Vec<TypeReference>,
+    pub member_references: Vec<MemberReference>,
     pub declarations: Vec<Declaration>,
     pub prefix_end: usize,
 }
@@ -129,6 +137,48 @@ pub fn parse_highlighted(
 ) -> (Recovery, Vec<ebi_core::code::Highlight>) {
     parse_recovering_highlighted(source, text, max_steps, true)
 }
+
+/// Token colors for displayed signatures, including optional parameters in native signatures.
+pub fn signature_highlights(text: &str) -> Vec<ebi_core::code::Highlight> {
+    let mut parser = Parser::new(
+        "signature",
+        text,
+        crate::Limits::default().max_parse_steps,
+        false,
+    );
+    parser.highlights = Some(Vec::new());
+    let mut after_fn = false;
+    while !parser.eof() && parser.failure.is_none() {
+        parser.trivia();
+        let start = parser.offset;
+        let Some(character) = parser.rest().chars().next() else {
+            break;
+        };
+        if parser.quoted() {
+            let _ = parser.string_expression();
+        } else if parser.name_start() {
+            let name = parser.name().expect("signature identifier");
+            if after_fn {
+                parser.highlight(start, start + name.len(), "function");
+            } else if character.is_ascii_uppercase() {
+                parser.highlight(start, start + name.len(), "type");
+            }
+            after_fn = name == "fn";
+            continue;
+        } else if character.is_ascii_digit() {
+            let _ = parser.atom();
+        }
+        after_fn = false;
+        if parser.offset == start {
+            let end = start + character.len_utf8();
+            if "?|&=+-*".contains(character) {
+                parser.highlight(start, end, "operator");
+            }
+            parser.advance(character.len_utf8());
+        }
+    }
+    ebi_core::code::normalize_highlights(&parser.highlights.unwrap_or_default(), text)
+}
 fn parse_recovering_highlighted(
     source: &str,
     text: &str,
@@ -138,6 +188,7 @@ fn parse_recovering_highlighted(
     let mut parser = Parser::new(source, text, max_steps, true);
     parser.highlights = highlighted.then(Vec::new);
     parser.type_references = highlighted.then(Vec::new);
+    parser.member_references = highlighted.then(Vec::new);
     parser.declarations = highlighted.then(Vec::new);
     parser.trivia();
     let result = parser.statements(false);
@@ -198,6 +249,7 @@ fn parse_recovering_highlighted(
             pending_calls,
             markup,
             type_references: parser.type_references.take().unwrap_or_default(),
+            member_references: parser.member_references.take().unwrap_or_default(),
             declarations: parser.declarations.take().unwrap_or_default(),
             prefix_end,
         },
@@ -217,6 +269,7 @@ struct Mark {
     markup: usize,
     markup_diagnostic: Option<Diagnostic>,
     type_references: usize,
+    member_references: usize,
     declarations: usize,
 }
 struct Parser<'a> {
@@ -235,6 +288,7 @@ struct Parser<'a> {
     markup_stack: Vec<usize>,
     markup_diagnostic: Option<Diagnostic>,
     type_references: Option<Vec<TypeReference>>,
+    member_references: Option<Vec<MemberReference>>,
     declarations: Option<Vec<Declaration>>,
     formatting: Option<crate::formatter::Sink>,
     comments: Vec<Span>,
@@ -258,6 +312,7 @@ impl<'a> Parser<'a> {
             markup_stack: Vec::new(),
             markup_diagnostic: None,
             type_references: None,
+            member_references: None,
             declarations: None,
             formatting: None,
             comments: vec![],
@@ -288,6 +343,7 @@ impl Parser<'_> {
             markup: self.markup.as_ref().map_or(0, Vec::len),
             markup_diagnostic: self.markup_diagnostic.clone(),
             type_references: self.type_references.as_ref().map_or(0, Vec::len),
+            member_references: self.member_references.as_ref().map_or(0, Vec::len),
             declarations: self.declarations.as_ref().map_or(0, Vec::len),
             formatting: self
                 .formatting
@@ -307,6 +363,9 @@ impl Parser<'_> {
         }
         if let Some(references) = &mut self.type_references {
             references.truncate(mark.type_references);
+        }
+        if let Some(references) = &mut self.member_references {
+            references.truncate(mark.member_references);
         }
         if let Some(declarations) = &mut self.declarations {
             declarations.truncate(mark.declarations);
@@ -1557,7 +1616,17 @@ impl Parser<'_> {
             }
             if self.eat(".") {
                 self.skip_lines();
+                let start = self.offset;
                 let member = self.name()?;
+                if let Some(references) = &mut self.member_references
+                    && let ExprKind::Name(qualifier) = &left.kind
+                {
+                    references.push(MemberReference {
+                        qualifier: qualifier.clone(),
+                        name: member.clone(),
+                        start,
+                    });
+                }
                 left = Expr {
                     cache_id: crate::ast::next_expr_identity(),
                     kind: ExprKind::Member(Box::new(left), member),

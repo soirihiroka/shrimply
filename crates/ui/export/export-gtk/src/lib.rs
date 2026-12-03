@@ -75,6 +75,7 @@ pub fn open_export_page(
                     .and_then(|(_, row)| row.upgrade())
                 {
                     row.set_visible(field["visible"].as_bool().expect("field visibility"));
+                    row.set_sensitive(field["enabled"] == true);
                     if let Some(combo) = row.downcast_ref::<adw::ComboRow>() {
                         let next = field["choices"].as_array().expect("combo choices");
                         let id = field["id"].as_str().expect("field id");

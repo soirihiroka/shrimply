@@ -57,7 +57,7 @@ fn encoder_name(encoder: VideoEncoder) -> Option<&'static str> {
     match format.codec {
         ExportVideoCodec::H264 => names[0].as_deref(),
         ExportVideoCodec::H265 => names[1].as_deref(),
-        ExportVideoCodec::Vp9 | ExportVideoCodec::Gif => None,
+        _ => None,
     }
 }
 
@@ -367,15 +367,45 @@ pub fn export_project<F>(
 where
     F: FnMut(core::ExportProgress) + Send,
 {
+    let seek_required = matches!(
+        settings.container,
+        core::ExportContainer::Avi | core::ExportContainer::Apng
+    );
+    let cache_path = settings.path.clone();
     let stream_cancelled = cancelled.clone();
+    let mut staged = None;
     core::export_project_to(
         project,
         settings,
         Backend::new(maximum_temporal_decoders),
-        Some(&mut || open_document_stream(open()?, stream_cancelled.clone())),
+        Some(&mut || {
+            let (writer, seekable) = document_writer(open()?, stream_cancelled.clone())
+                .map_err(|error| format!("Open export stream: {error}"))?;
+            if !seekable && seek_required {
+                let file = tempfile::tempfile_in(
+                    cache_path
+                        .parent()
+                        .ok_or("Missing export cache directory")?,
+                )
+                .map_err(|error| format!("Prepare seekable export: {error}"))?;
+                staged = Some((file.try_clone().map_err(|error| error.to_string())?, writer));
+                StreamIo::from_write_seek(file)
+            } else if seekable {
+                StreamIo::from_write_seek(writer)
+            } else {
+                StreamIo::from_write(writer)
+            }
+            .map_err(|error| format!("Open export stream: {error}"))
+        }),
         cancelled,
         progress,
-    )
+    )?;
+    if let Some((mut file, mut destination)) = staged {
+        file.rewind()
+            .and_then(|()| io::copy(&mut file, &mut destination))
+            .map_err(|error| format!("Copy finished export: {error}"))?;
+    }
+    Ok(())
 }
 
 pub fn open_document_stream(file: File, cancelled: Arc<AtomicBool>) -> Result<StreamIo, String> {

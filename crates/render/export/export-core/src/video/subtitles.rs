@@ -44,12 +44,9 @@ pub(super) fn stage(
 ) -> Result<Vec<Track>, String> {
     use ffmpeg::codec::Id;
 
-    let codec = match container {
-        ExportContainer::Mp4 => Id::MOV_TEXT,
-        ExportContainer::Mkv => Id::SUBRIP,
-        ExportContainer::Webm => Id::WEBVTT,
-        ExportContainer::Gif => return Err("GIF cannot contain subtitle tracks".into()),
-    };
+    let codec = container
+        .subtitle_codec()
+        .ok_or("This container cannot include subtitle tracks")?;
     let enabled = project.caption_tracks.iter().filter(|track| track.enabled);
     let total = enabled.clone().count() as u64;
     let mut tracks = Vec::new();

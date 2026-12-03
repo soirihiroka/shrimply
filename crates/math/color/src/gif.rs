@@ -4,7 +4,6 @@ use super::Color;
 
 pub const GIF_ALPHA_THRESHOLD: u8 = 128;
 const GIF_PALETTE_SIZE: usize = 256;
-const GIF_OPAQUE_COLORS: usize = GIF_PALETTE_SIZE - 1;
 const GIF_HISTOGRAM_BITS: usize = 5;
 const GIF_HISTOGRAM_LEVELS: usize = 1 << GIF_HISTOGRAM_BITS;
 const GIF_HISTOGRAM_SIZE: usize =
@@ -96,8 +95,14 @@ impl PaletteBox {
     }
 }
 
-pub fn quantize_gif_rgba(rgba: &[u8], width: usize, height: usize) -> GifQuantization {
+pub fn quantize_gif_rgba(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    palette_size: u16,
+) -> GifQuantization {
     assert_eq!(rgba.len(), width * height * 4, "GIF RGBA buffer size");
+    assert!((2..=GIF_PALETTE_SIZE).contains(&usize::from(palette_size)));
     let mut histogram = vec![HistogramEntry::default(); GIF_HISTOGRAM_SIZE];
     for pixel in rgba.as_chunks::<4>().0 {
         if pixel[3] < GIF_ALPHA_THRESHOLD {
@@ -116,7 +121,7 @@ pub fn quantize_gif_rgba(rgba: &[u8], width: usize, height: usize) -> GifQuantiz
     } else {
         vec![PaletteBox { entries }]
     };
-    while boxes.len() < GIF_OPAQUE_COLORS {
+    while boxes.len() < usize::from(palette_size) - 1 {
         let Some(index) = boxes
             .iter()
             .enumerate()

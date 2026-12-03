@@ -1,9 +1,12 @@
-import { editorInset as inset, editorRowHeight as rowHeight } from "./playground-markup";
+import { editorHeight, editorInset as inset, editorRowHeight as rowHeight } from "./playground-markup";
 const graphemes = new Intl.Segmenter();
+const isMac = navigator.platform.startsWith("Mac");
 const minDiagnosticWidth = 2;
+const editorFont = "14px ui-monospace, monospace";
+const controlPressed = ({ ctrlKey, metaKey }: KeyboardEvent | PointerEvent) => ctrlKey || (isMac && metaKey);
 type Run = [kind: string, text: string];
 type VisualRow = { start: number; end: number; hardBreak: boolean; runs: Run[] };
-type Hit = { row: number; offset: number };
+type Hit = { row: number; offset: number; visual?: number };
 type Severity = "error" | "warning" | "unused";
 type Diagnostic = [start: number, end: number, kind: Severity];
 type TextRange = { start: number; end: number };
@@ -30,6 +33,9 @@ export type EditorModel = {
   word_wrap: boolean;
   highlights(): Run[];
   diagnostics(): Diagnostic[];
+  display_offset(offset: number, after: boolean): number;
+  source_offset(offset: number): number;
+  scrollbars(json: string): string;
   caret_highlights(): string;
   visual_line_ends(width: number, measure: (text: string) => number): Uint32Array;
   focus(focused: boolean): void;
@@ -71,8 +77,31 @@ type TextUpdate = Event & {
 
 export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, model: EditorModel, signal: AbortSignal, onSourceChange: (source: string) => void) {
   const context = canvas.getContext("2d")!;
-  const scroller = canvas.parentElement!;
+  const viewport = canvas.parentElement!;
+  const scroller = viewport.parentElement!;
   const editor = scroller.parentElement!;
+  const popup = editor.querySelector<HTMLCanvasElement>(".ebi-hover")!;
+  const options = { signal };
+  const scrollOffsets = ["scrollLeft", "scrollTop"] as const;
+  let restoreFocus: { id: number; input: HTMLInputElement } | undefined;
+  const scrollbars = Array.from(viewport.querySelectorAll<HTMLElement>(".ebi-scrollbar"), (track, axis) => {
+    const input = track.querySelector("input")!;
+    input.addEventListener("input", () => { scroller[scrollOffsets[axis]] = input.valueAsNumber; }, options);
+    input.addEventListener("pointerdown", event => {
+      if (event.button === 0 && event.pointerType !== "touch" && document.activeElement === canvas) {
+        restoreFocus = { id: event.pointerId, input };
+      }
+    }, options);
+    return { track, input };
+  });
+  for (const type of ["pointerup", "pointercancel"] as const) {
+    window.addEventListener(type, event => {
+      if (restoreFocus?.id !== event.pointerId) return;
+      if (document.activeElement === restoreFocus.input) canvas.focus({ preventScroll: true });
+      restoreFocus = undefined;
+    }, options);
+  }
+  let scrollbarGeometry = "";
   const theme = matchMedia("(prefers-color-scheme: dark)");
   const maxRows = 5;
   const colors = new Map<string, string>();
@@ -80,15 +109,63 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   colorProbe.hidden = true;
   editor.append(colorProbe);
   let hoverTimer = 0;
+  let dismissTimer = 0;
+  let pendingHover: Hit | undefined;
   let caretHighlights: CaretHighlights | undefined;
   let highlightSelection = "";
   let hovered: Hit | undefined;
 
-  function hideHover() {
+  function updateScrollbars(width: number, height: number) {
+    const range = [scroller.scrollWidth - width, scroller.scrollHeight - height];
+    const offset = scrollOffsets.map(key => scroller[key]);
+    const geometry = JSON.stringify([[width, height], range, offset]);
+    if (geometry === scrollbarGeometry) return;
+    const bars: [axis: number, start: number, length: number, thumbStart: number, thumbLength: number][] = JSON.parse(model.scrollbars(geometry));
+    scrollbarGeometry = geometry;
+    for (const [axis, { track, input }] of scrollbars.entries()) {
+      const bar = bars.find(([direction]) => direction === axis);
+      track.hidden = !bar;
+      if (!bar) continue;
+      const [, start, length, thumbStart, thumbLength] = bar;
+      track.style.setProperty("--track-start", `${start}px`);
+      track.style.setProperty("--track-length", `${length}px`);
+      track.style.setProperty("--thumb-start", `${thumbStart}px`);
+      track.style.setProperty("--thumb-length", `${thumbLength}px`);
+      input.max = String(range[axis]);
+      input.valueAsNumber = offset[axis];
+    }
+  }
+
+  function cancelPendingHover() {
     clearTimeout(hoverTimer);
     hoverTimer = 0;
+    pendingHover = undefined;
+  }
+
+  function dismissHover() {
     if (hovered && !signal.aborted) model.hover("null");
     hovered = undefined;
+  }
+
+  function hideHover() {
+    keepHover();
+    dismissHover();
+  }
+
+  function leaveHover() {
+    cancelPendingHover();
+    if (hovered && !dismissTimer) {
+      dismissTimer = window.setTimeout(() => {
+        dismissTimer = 0;
+        dismissHover();
+      }, 180);
+    }
+  }
+
+  function keepHover() {
+    cancelPendingHover();
+    clearTimeout(dismissTimer);
+    dismissTimer = 0;
   }
 
   function showHover(hit: Hit, retry = true) {
@@ -104,9 +181,23 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       scale: devicePixelRatio,
       dark: theme.matches,
     }));
-    if (!presented && retry) requestAnimationFrame(() => {
-      if (hovered === hit && !signal.aborted) showHover(hit, false);
-    });
+    if (presented) {
+      keepHover();
+      hovered = popup.hidden ? undefined : hit;
+      return;
+    }
+    hovered = undefined;
+    pendingHover = retry ? hit : undefined;
+    if (retry) {
+      requestAnimationFrame(() => {
+        if (pendingHover === hit && !signal.aborted) showHover(hit, false);
+      });
+    }
+  }
+
+  function refreshHover() {
+    draw();
+    if (hovered && !dismissTimer && !pendingHover) showHover(hovered);
   }
 
   function showNear(popup: HTMLElement, x: number, y: number, line: number) {
@@ -127,6 +218,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   let composing = false;
   let committedSource = model.source;
   let source = "";
+  let displayed = "";
   let layoutWidth = 0;
   let wordWrap = true;
   let rows: VisualRow[] = [];
@@ -145,28 +237,31 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       caretHit = undefined;
       diagnostics = model.diagnostics();
       let offset = 0;
+      displayed = "";
       const styles = model.highlights().map(([kind, text]) => {
         const start = offset;
         offset += text.length;
+        displayed += text;
         return { kind, start, end: offset };
       });
       let start = 0;
       let style = 0;
       rows = Array.from(model.visual_line_ends(Math.max(1, width - 2 * inset), textWidth), (end) => {
-        const hardBreak = source[end] === "\n";
+        const hardBreak = displayed[end] === "\n";
         const row: VisualRow = { start, end, hardBreak, runs: [] };
         while (styles[style]?.end <= start) style++;
         for (let i = style; styles[i]?.start < end; i++) {
           const span = styles[i];
-          row.runs.push([span.kind, source.slice(Math.max(start, span.start), Math.min(end, span.end))]);
+          row.runs.push([span.kind, displayed.slice(Math.max(start, span.start), Math.min(end, span.end))]);
         }
         start = end + Number(hardBreak);
         return row;
       });
       const contentWidth = rows.reduce((max, { start, end }) =>
-        Math.max(max, textWidth(source.slice(start, end))), 0);
+        Math.max(max, textWidth(displayed.slice(start, end))), 0);
       scroller.style.setProperty("--ebi-content-width", Math.ceil(2 * inset + contentWidth) + "px");
       scroller.style.setProperty("--ebi-content-height", 2 * inset + rows.length * rowHeight + "px");
+      editor.style.setProperty("--ebi-editor-height", editorHeight(rows.length) + "px");
     }
     if (!composing && source !== committedSource) {
       committedSource = source;
@@ -187,37 +282,43 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   }
 
   function position(offset: number, hint?: Hit) {
-    let row = rows.findLastIndex(({ start }) => start <= offset);
-    if (hint?.offset === offset && hint.row === row - 1 && rows[hint.row].end === offset) row--;
-    return { row, x: textWidth(source.slice(rows[row].start, offset)) };
+    const visual = model.display_offset(offset, false);
+    let row = rows.findLastIndex(({ start }) => start <= visual);
+    if (hint?.visual === visual && hint.row === row - 1 && rows[hint.row].end === visual) row--;
+    return { row, x: textWidth(displayed.slice(rows[row].start, visual)) };
   }
 
   function offsetAt(row: number, x: number, glyph = false) {
     const index = Math.min(rows.length - 1, Math.max(0, row));
     const { start, end } = rows[index];
     let previous = 0;
-    for (const { segment, index: offset } of graphemes.segment(source.slice(start, end))) {
+    let visual = end;
+    for (const { segment, index: offset } of graphemes.segment(displayed.slice(start, end))) {
       const next = previous + textWidth(segment);
-      if (x < (glyph ? next : (previous + next) / 2)) return { row: index, offset: start + offset };
+      if (x < (glyph ? next : (previous + next) / 2)) {
+        visual = start + offset;
+        break;
+      }
       previous = next;
     }
-    return { row: index, offset: end };
+    return { row: index, offset: model.source_offset(visual), visual };
   }
 
   function draw(reveal = false) {
     const width = scroller.clientWidth;
+    if (signal.aborted || !width) return;
+    context.font = editorFont;
+    syncText(width);
     const height = scroller.clientHeight;
-    if (canvas.clientHeight !== height) canvas.style.height = height + "px";
-    if (signal.aborted || !width || !height) return;
+    if (!height) return;
     const ratio = devicePixelRatio;
     if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
       canvas.width = Math.round(width * ratio);
       canvas.height = Math.round(height * ratio);
     }
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    context.font = "14px ui-monospace, monospace";
+    context.font = editorFont;
     context.textBaseline = "middle";
-    syncText(width);
     context.clearRect(0, 0, width, height);
 
     const [anchor, cursor] = model.selection();
@@ -236,6 +337,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     }
     const top = scroller.scrollTop;
     const scrollLeft = scroller.scrollLeft;
+    updateScrollbars(width, height);
     const focused = document.activeElement === canvas;
     const highlightState = `${anchor}/${cursor}/${focused}`;
     if (!caretHighlights || highlightSelection !== highlightState) {
@@ -247,49 +349,64 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       context.fillRect(0, inset + caret.row * rowHeight - top, width, rowHeight);
     }
 
-    const firstRow = Math.max(0, Math.floor(top / rowHeight));
-    const lastRow = Math.min(rows.length, firstRow + Math.ceil(height / rowHeight) + 1);
+    const firstRow = Math.max(0, Math.floor((top - inset) / rowHeight));
+    const lastRow = Math.min(rows.length, Math.ceil((top + height - inset) / rowHeight));
     for (const [index, { indent, body }] of caretHighlights.guides.entries()) {
-      if (body.end <= rows[firstRow]?.start || body.start > rows[lastRow - 1]?.end) continue;
+      if (model.display_offset(body.end, false) <= rows[firstRow]?.start || model.display_offset(body.start, true) > rows[lastRow - 1]?.end) continue;
       const first = position(body.start).row;
       const last = position(body.end - 1).row;
       const x = inset + textWidth(source.slice(indent.start, indent.end)) - scrollLeft;
       context.fillStyle = syntaxColor(index === caretHighlights.active_guide ? "active-guide" : "guide");
       context.fillRect(x, inset + first * rowHeight - top, 1, (last - first + 1) * rowHeight);
     }
-    const underlines = diagnostics.filter(([, , kind]) => kind !== "unused");
+    const visibleRange = ({ start, end }: TextRange) => ({
+      start: model.display_offset(start, true), end: model.display_offset(end, false),
+    });
+    const selection = first === last ? undefined : visibleRange({ start: first, end: last });
+    const highlights = [
+      [caretHighlights.occurrences.map(visibleRange), false],
+      [(caretHighlights.brackets ?? []).map(visibleRange), true],
+    ] as const;
+    const underlines = diagnostics.filter(([, , kind]) => kind !== "unused").map(([start, end, kind]) =>
+      [model.display_offset(start, true), model.display_offset(end, false), kind] as const);
+
     for (let i = firstRow; i < lastRow; i++) {
       const y = inset + i * rowHeight - top;
       const { start, end, hardBreak, runs } = rows[i];
-      for (const [ranges, outline] of [[caretHighlights.occurrences, false], [caretHighlights.brackets ?? [], true]] as const) {
+      for (const [ranges, outline] of highlights) {
         context.fillStyle = syntaxColor("occurrence");
         context.strokeStyle = syntaxColor("bracket");
         context.lineWidth = 1;
         for (const range of ranges) {
           if (range.start >= end || range.end <= start) continue;
-          const left = textWidth(source.slice(start, Math.max(start, range.start)));
-          const right = textWidth(source.slice(start, Math.min(end, range.end)));
+          const left = textWidth(displayed.slice(start, Math.max(start, range.start)));
+          const right = textWidth(displayed.slice(start, Math.min(end, range.end)));
           const x = inset + left - scrollLeft;
           if (outline) context.strokeRect(x + 0.5, y + 1.5, Math.max(1, right - left - 1), rowHeight - 3);
           else context.fillRect(x, y, right - left, rowHeight);
         }
       }
-      if (first < last && last > start && (first < end || hardBreak && first === end)) {
-        const from = textWidth(source.slice(start, Math.max(first, start)));
-        const to = textWidth(source.slice(start, Math.min(last, end)));
+      if (selection && selection.end > start && (selection.start < end || hardBreak && selection.start === end)) {
+        const from = textWidth(displayed.slice(start, Math.max(selection.start, start)));
+        const to = textWidth(displayed.slice(start, Math.min(selection.end, end)));
         context.fillStyle = syntaxColor("selection");
         context.fillRect(inset + from - scrollLeft, y, Math.max(2, to - from), rowHeight);
       }
       let x = inset - scrollLeft;
       for (const [kind, text] of runs) {
+        const advance = textWidth(text);
+        if (kind === "inlay") {
+          context.fillStyle = syntaxColor("inlay-bg");
+          context.fillRect(x, y + 3, advance, rowHeight - 6);
+        }
         context.fillStyle = syntaxColor(kind);
         context.fillText(text.replaceAll("\t", "    "), x, y + rowHeight / 2);
-        x += textWidth(text);
+        x += advance;
       }
       for (const [from, to, kind] of underlines) {
         if (from >= end && !(hardBreak && from === end) || to <= start) continue;
-        const left = textWidth(source.slice(start, Math.max(start, from)));
-        const right = textWidth(source.slice(start, Math.min(end, to)));
+        const left = textWidth(displayed.slice(start, Math.max(start, from)));
+        const right = textWidth(displayed.slice(start, Math.min(end, to)));
         context.fillStyle = syntaxColor(kind);
         context.fillRect(inset + left - scrollLeft, y + rowHeight - 2, Math.max(minDiagnosticWidth, right - left), 1.5);
       }
@@ -346,7 +463,6 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     draw(true);
   }
 
-  const options = { signal };
   edit?.addEventListener("textupdate", (event) => {
     const update = event as TextUpdate;
     if (composing) {
@@ -379,7 +495,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   canvas.addEventListener("blur", () => { model.focus(false); draw(); }, options);
   canvas.addEventListener("keydown", (event) => {
     hideHover();
-    const control = event.ctrlKey || event.metaKey;
+    const control = controlPressed(event);
     const key = event.key;
     const format = control && !event.altKey && !event.shiftKey && key.toLowerCase() === "s";
     if (format) event.preventDefault();
@@ -431,28 +547,39 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     const { row, x } = pointerPosition(event);
     return offsetAt(row, x);
   }
-  function pointerInput(event: PointerEvent, hit?: Hit) {
+  function glyphAt(row: number, x: number, allowLineEnd = false) {
+    const line = rows[row];
+    if (!line || x < 0) return;
+    const padding = allowLineEnd && line.hardBreak ? minDiagnosticWidth : 0;
+    if (x < textWidth(displayed.slice(line.start, line.end)) + padding) return offsetAt(row, x, true);
+  }
+  function pointerInput(event: PointerEvent, hit?: Hit, glyphOffset?: number) {
     return JSON.stringify({
       id: event.pointerId,
       x: event.clientX,
       y: event.clientY,
       touch: event.pointerType === "touch",
       time: event.timeStamp,
-      extend: event.shiftKey,
+      shift: event.shiftKey,
+      control: controlPressed(event),
+      alt: event.altKey,
+      meta: event.metaKey,
       offset: hit?.offset,
+      glyph_offset: glyphOffset,
     });
   }
   function revealPointer(hit: Hit) {
     canvas.focus();
-    caretHit = hit;
+    caretHit = model.selection()[1] === hit.offset ? hit : undefined;
     draw(true);
   }
   canvas.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || !event.isPrimary) return;
     hideHover();
     event.preventDefault();
-    const hit = pointerHit(event);
-    if (model.pointer_down(pointerInput(event, hit))) {
+    const { row, x } = pointerPosition(event);
+    const hit = offsetAt(row, x);
+    if (model.pointer_down(pointerInput(event, hit, glyphAt(row, x)?.offset))) {
       canvas.setPointerCapture(event.pointerId);
       revealPointer(hit);
     }
@@ -465,16 +592,17 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       draw(true);
       return;
     }
-    const line = rows[row];
-    if (event.pointerType === "touch" || !line || x < 0 || x >= textWidth(source.slice(line.start, line.end)) + (line.hardBreak ? minDiagnosticWidth : 0)) {
-      hideHover();
+    const glyph = event.pointerType === "touch" ? undefined : glyphAt(row, x, true);
+    if (glyph && hovered?.offset === glyph.offset) {
+      keepHover();
       return;
     }
-    const glyph = offsetAt(row, x, true);
-    if (hovered?.offset === glyph.offset) return;
-    hideHover();
-    hovered = glyph;
-    hoverTimer = window.setTimeout(() => showHover(glyph), 420);
+    if (glyph && pendingHover?.offset === glyph.offset) return;
+    leaveHover();
+    if (glyph) {
+      pendingHover = glyph;
+      hoverTimer = window.setTimeout(() => showHover(glyph), 420);
+    }
   }, options);
   canvas.addEventListener("pointerup", (event) => {
     const hit = pointerHit(event);
@@ -489,7 +617,9 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     const hit = pointerHit(event);
     if (model.pointer_long_press(pointerInput(event, hit))) revealPointer(hit);
   }, options);
-  canvas.addEventListener("pointerleave", hideHover, options);
+  canvas.addEventListener("pointerleave", leaveHover, options);
+  popup.addEventListener("pointerenter", keepHover, options);
+  popup.addEventListener("pointerleave", leaveHover, options);
   scroller.addEventListener("scroll", () => {
     hideHover();
     draw();
@@ -507,15 +637,13 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   observer.observe(scroller);
   theme.addEventListener("change", () => {
     colors.clear();
-    draw();
-    if (hovered && !hoverTimer) showHover(hovered);
+    refreshHover();
   }, options);
   signal.addEventListener("abort", () => { hideHover(); observer.disconnect(); colorProbe.remove(); }, { once: true });
   draw();
   return (error?: { range: [number, number]; message: string }) => {
     model.set_preview_error(JSON.stringify(error ? [{ start: error.range[0], end: error.range[1] }, error.message] : null));
     diagnostics = model.diagnostics();
-    draw();
-    if (hovered && !hoverTimer) showHover(hovered);
+    refreshHover();
   };
 }

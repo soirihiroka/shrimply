@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-pub use ebi_editor::{Command, Pointer};
+pub use ebi_editor::{Command, Modifiers, Pointer};
 pub use skia_safe::ColorType;
 
 mod paint;
@@ -148,7 +148,10 @@ impl Editor {
             x,
             y,
             time: time.as_secs_f64() * 1000.0,
-            extend,
+            modifiers: Modifiers {
+                shift: extend,
+                ..Modifiers::default()
+            },
             ..Pointer::default()
         });
     }
@@ -167,9 +170,14 @@ impl Editor {
             self.buffer.pointer_down(pointer);
             return;
         }
-        let Pointer { x, y, extend, .. } = pointer;
-        if !extend && self.pointer_controls(x, y, true) {
+        let Pointer {
+            x, y, modifiers, ..
+        } = pointer;
+        if !modifiers.shift && self.pointer_controls(x, y, true) {
             return;
+        }
+        if modifiers.control {
+            pointer.glyph_offset = self.glyph_offset_at_utf16(x, y);
         }
         pointer.offset = self.offset_at_utf16(x, y);
         self.buffer.pointer_down(pointer);

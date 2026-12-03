@@ -24,6 +24,7 @@ $requiredNotices = @(
     "nv-codec-headers.txt",
     "libogg.txt",
     "libvorbis.txt",
+    "libvpx.txt",
     "mp3lame.txt",
     "opus.txt",
     "ffmpeg-build-configuration.txt",

@@ -80,6 +80,7 @@ foreach ($license in @(
     @{ Package = "ffnvcodec"; Name = "nv-codec-headers.txt" },
     @{ Package = "libogg"; Name = "libogg.txt" },
     @{ Package = "libvorbis"; Name = "libvorbis.txt" },
+    @{ Package = "libvpx"; Name = "libvpx.txt" },
     @{ Package = "mp3lame"; Name = "mp3lame.txt" },
     @{ Package = "opus"; Name = "opus.txt" },
     @{ Package = "x264"; Name = "x264.txt" },

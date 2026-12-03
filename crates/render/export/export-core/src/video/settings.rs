@@ -9,12 +9,15 @@ pub use shrimply_project_document::project::frame_rate_choices as frame_rates;
 use std::path::PathBuf;
 
 pub const DEFAULT_VIDEO_BITRATE_KBPS: u32 = 10_000;
-pub const DEFAULT_AUDIO_BITRATE_KBPS: u32 = 192;
-pub const DEFAULT_AUDIO_SAMPLE_RATE: u32 = 48_000;
+pub use crate::audio::{
+    DEFAULT_BITRATE_KBPS as DEFAULT_AUDIO_BITRATE_KBPS,
+    DEFAULT_SAMPLE_RATE as DEFAULT_AUDIO_SAMPLE_RATE,
+};
 pub const DEFAULT_CONSTANT_QP: u32 = 20;
 pub const MAX_CONSTANT_QP: u32 = 51;
 
 mod form;
+pub(crate) use form::normalize;
 pub use form::schema as schema_for;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, strum::EnumIter)]
@@ -32,6 +35,8 @@ pub enum VideoEncoder {
     H264MediaCodecSoftware,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     H265Nvenc,
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    Av1Nvenc,
     #[cfg(target_os = "linux")]
     H265Vaapi,
     #[cfg(target_os = "macos")]
@@ -41,7 +46,14 @@ pub enum VideoEncoder {
     X265,
     #[cfg(target_os = "android")]
     H265MediaCodecSoftware,
+    Vp8,
     Vp9,
+    Av1,
+    ProRes,
+    Png,
+    Animation,
+    Ffv1,
+    Apng,
     Gif,
 }
 
@@ -139,7 +151,16 @@ impl VideoEncoder {
                 "hevc_mediacodec",
                 false,
             ),
-            Self::Vp9 => (Vp9, "vp9", "VP9 (CPU)", "rusty_vp9", false),
+            Self::Vp8 => (Vp8, "vp8", "VP8 (CPU)", "libvpx", false),
+            Self::Vp9 => (Vp9, "vp9", "VP9 (CPU)", "libvpx-vp9", false),
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            Self::Av1Nvenc => (Av1, "av1-nvenc", "AV1 (NVIDIA NVENC)", "av1_nvenc", true),
+            Self::Av1 => (Av1, "av1-cpu", "AV1 (CPU)", "libaom-av1", false),
+            Self::ProRes => (ProRes, "prores", "Apple ProRes", "prores_ks", false),
+            Self::Png => (Png, "png", "PNG", "png", false),
+            Self::Animation => (Animation, "qtrle", "QuickTime Animation", "qtrle", false),
+            Self::Ffv1 => (Ffv1, "ffv1", "FFV1", "ffv1", false),
+            Self::Apng => (Apng, "apng", "Animated PNG", "apng", false),
             Self::Gif => (Gif, "gif", "GIF (Software)", "gif", false),
         };
         Format {
@@ -156,13 +177,13 @@ impl VideoEncoder {
     }
 
     pub fn is_software(self) -> bool {
-        matches!(self, Self::X264 | Self::X265 | Self::Vp9)
+        !self.format().hardware && !self.is_mediacodec() && self != Self::Gif
     }
 
     pub fn is_nvenc(self) -> bool {
         match self {
             #[cfg(any(target_os = "linux", target_os = "windows"))]
-            Self::H264Nvenc | Self::H265Nvenc => true,
+            Self::H264Nvenc | Self::H265Nvenc | Self::Av1Nvenc => true,
             _ => false,
         }
     }
@@ -191,6 +212,7 @@ impl VideoEncoder {
         match value {
             "h264" => Some(ExportVideoCodec::H264),
             "h265" => Some(ExportVideoCodec::H265),
+            "av1" => Some(ExportVideoCodec::Av1),
             value => Self::iter()
                 .find(|encoder| encoder.format().value == value)
                 .map(Self::codec),
@@ -205,14 +227,12 @@ impl Encoders {
         use strum::IntoEnumIterator;
         Self(
             VideoEncoder::iter()
-                .filter(|encoder| {
-                    matches!(
-                        encoder,
-                        VideoEncoder::X264
-                            | VideoEncoder::X265
-                            | VideoEncoder::Vp9
-                            | VideoEncoder::Gif
-                    ) || supported(*encoder)
+                .filter(|encoder| match encoder {
+                    VideoEncoder::Gif => true,
+                    encoder if encoder.is_software() => {
+                        ffmpeg_next::codec::encoder::find_by_name(encoder.format().ffmpeg).is_some()
+                    }
+                    encoder => supported(*encoder),
                 })
                 .collect(),
         )
@@ -243,6 +263,11 @@ impl Encoders {
         match value {
             "h264" => Some(self.preferred(ExportVideoCodec::H264)),
             "h265" => Some(self.preferred(ExportVideoCodec::H265)),
+            "av1" => self
+                .0
+                .iter()
+                .any(|encoder| encoder.codec() == ExportVideoCodec::Av1)
+                .then(|| self.preferred(ExportVideoCodec::Av1)),
             value => self
                 .0
                 .iter()
@@ -252,87 +277,198 @@ impl Encoders {
     }
 }
 
-pub fn rate_controls(encoder: VideoEncoder) -> &'static [(ExportRateControl, &'static str)] {
-    const MODES: &[(ExportRateControl, &str)] = &[
-        (ExportRateControl::ConstantQp, "Constant QP"),
-        (ExportRateControl::ConstantBitrate, "Constant Bitrate"),
-        (ExportRateControl::VariableBitrate, "Variable Bitrate"),
-        (
-            ExportRateControl::VariableBitrateTargetQuality,
-            "Variable Bitrate with Target Quality",
-        ),
-        (ExportRateControl::Lossless, "Lossless"),
-    ];
-    #[cfg(target_os = "macos")]
-    if matches!(
-        encoder,
-        VideoEncoder::H264VideoToolbox | VideoEncoder::H265VideoToolbox
-    ) {
-        return &MODES[1..3];
-    }
-    if encoder == VideoEncoder::Vp9 {
-        const VP9_MODES: &[(ExportRateControl, &str)] = &[MODES[0], MODES[2]];
-        VP9_MODES
-    } else if encoder.is_nvenc() {
-        MODES
-    } else if matches!(encoder, VideoEncoder::X264 | VideoEncoder::X265) {
-        const SOFTWARE_MODES: &[(ExportRateControl, &str)] = &[
-            MODES[0],
-            MODES[1],
-            MODES[2],
-            (
-                ExportRateControl::VariableBitrateTargetQuality,
-                "Constant Quality (CRF)",
-            ),
-            MODES[4],
-        ];
-        SOFTWARE_MODES
-    } else {
-        &MODES[..3]
+#[derive(Clone, Copy)]
+pub(super) struct RateMode {
+    pub id: ExportRateControl,
+    pub label: &'static str,
+    pub target_bitrate: bool,
+    pub peak_bitrate_min: Option<u32>,
+    pub quality: Option<(&'static str, [u32; 2])>,
+}
+
+pub(super) fn rate_controls(encoder: VideoEncoder) -> &'static [RateMode] {
+    use ExportRateControl::*;
+    const CBR: RateMode = RateMode {
+        id: ConstantBitrate,
+        label: "Constant Bitrate (CBR)",
+        target_bitrate: true,
+        peak_bitrate_min: None,
+        quality: None,
+    };
+    const VBR: RateMode = RateMode {
+        id: VariableBitrate,
+        label: "Variable Bitrate (VBR)",
+        ..CBR
+    };
+    const CAPPED_VBR: RateMode = RateMode {
+        peak_bitrate_min: Some(0),
+        ..VBR
+    };
+    const VAAPI_VBR: RateMode = RateMode {
+        peak_bitrate_min: Some(50),
+        ..VBR
+    };
+    const QP: RateMode = RateMode {
+        id: ConstantQp,
+        label: "Constant QP",
+        target_bitrate: false,
+        quality: Some(("constant_qp", [0, MAX_CONSTANT_QP])),
+        ..CBR
+    };
+    const CRF: RateMode = RateMode {
+        id: ConstantQuality,
+        label: "Constant Quality (CRF)",
+        quality: Some(("crf", [0, 63])),
+        ..QP
+    };
+    const X26X_CRF: RateMode = RateMode {
+        peak_bitrate_min: Some(0),
+        quality: Some(("crf", [0, 51])),
+        ..CRF
+    };
+    const CONSTRAINED_QUALITY: RateMode = RateMode {
+        id: VariableBitrateTargetQuality,
+        label: "Constrained Quality (CQ)",
+        target_bitrate: true,
+        ..CRF
+    };
+    const NVENC_QUALITY: RateMode = RateMode {
+        id: VariableBitrateTargetQuality,
+        label: "Variable Bitrate with Target Quality",
+        peak_bitrate_min: Some(0),
+        quality: Some(("target_quality", [1, MAX_CONSTANT_QP])),
+        ..QP
+    };
+    const LOSSLESS: RateMode = RateMode {
+        id: Lossless,
+        label: "Lossless encoding (YUV 4:2:0)",
+        quality: None,
+        ..QP
+    };
+    match encoder {
+        VideoEncoder::Gif
+        | VideoEncoder::Apng
+        | VideoEncoder::ProRes
+        | VideoEncoder::Png
+        | VideoEncoder::Animation
+        | VideoEncoder::Ffv1 => &[],
+        VideoEncoder::X264 | VideoEncoder::X265 => &[QP, CBR, CAPPED_VBR, X26X_CRF, LOSSLESS],
+        VideoEncoder::Vp8 => &[VBR, CBR, CONSTRAINED_QUALITY],
+        VideoEncoder::Vp9 | VideoEncoder::Av1 => &[CRF, VBR, CBR, CONSTRAINED_QUALITY],
+        #[cfg(target_os = "macos")]
+        VideoEncoder::H264VideoToolbox | VideoEncoder::H265VideoToolbox => &[CBR, CAPPED_VBR],
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        VideoEncoder::Av1Nvenc => &[
+            RateMode {
+                quality: Some(("constant_qp", [0, 255])),
+                ..QP
+            },
+            CBR,
+            CAPPED_VBR,
+            RateMode {
+                quality: Some(("target_quality", [1, 63])),
+                ..NVENC_QUALITY
+            },
+            LOSSLESS,
+        ],
+        encoder if encoder.is_nvenc() => &[QP, CBR, CAPPED_VBR, NVENC_QUALITY, LOSSLESS],
+        encoder if encoder.is_vaapi() => &[QP, CBR, VAAPI_VBR],
+        _ => &[QP, CBR, VBR],
     }
 }
 
-fn bitrate_fields(encoder: VideoEncoder, mode: ExportRateControl) -> (bool, bool) {
-    use ExportRateControl::*;
-    let target = matches!(mode, ConstantBitrate | VariableBitrate);
-    let peak = matches!(mode, VariableBitrate | VariableBitrateTargetQuality)
-        && !encoder.is_mediacodec()
-        && !matches!(encoder, VideoEncoder::Vp9 | VideoEncoder::Gif);
-    (target, peak)
+pub(super) fn bitrate_control(
+    encoder: VideoEncoder,
+    mode: ExportRateControl,
+) -> Option<&'static RateMode> {
+    rate_controls(encoder)
+        .iter()
+        .find(|control| control.id == mode)
 }
 
 pub fn validate_rate_control(settings: &ExportSettings) -> Result<(), String> {
     let encoder = settings.video_encoder;
-    let mode = settings.rate_control;
-    if encoder == VideoEncoder::Gif {
+    if rate_controls(encoder).is_empty() {
         return Ok(());
     }
-    if !rate_controls(encoder)
-        .iter()
-        .any(|(value, _)| *value == mode)
-    {
-        return Err("The selected rate control is not supported by this encoder".into());
+    let control = bitrate_control(encoder, settings.rate_control)
+        .ok_or("The selected rate control is not supported by this encoder")?;
+    if let Some((field, [min, max])) = control.quality {
+        let (label, value) = match field {
+            "constant_qp" => ("Constant QP", settings.constant_qp),
+            "crf" => ("CRF", settings.crf),
+            "target_quality" => ("Target quality", settings.target_quality),
+            _ => unreachable!("known rate control field"),
+        };
+        if !(min..=max).contains(&value) {
+            return Err(format!("{label} must be between {min} and {max}"));
+        }
     }
-    if mode == ExportRateControl::ConstantQp && settings.constant_qp > MAX_CONSTANT_QP {
-        return Err("Constant QP must be between 0 and 51".into());
-    }
-    if mode == ExportRateControl::VariableBitrateTargetQuality
-        && !(1..=MAX_CONSTANT_QP).contains(&settings.target_quality)
-    {
-        return Err("Target quality must be between 1 and 51".into());
-    }
-    let (target, peak) = bitrate_fields(encoder, mode);
-    if target && settings.bitrate_kbps == 0 {
+    if control.target_bitrate && settings.bitrate_kbps == 0 {
         return Err("Video bitrate must be larger than zero".into());
     }
-    if target
-        && peak
-        && settings.max_bitrate_kbps != 0
-        && settings.max_bitrate_kbps < settings.bitrate_kbps
-    {
-        return Err("Maximum video bitrate must not be below the target bitrate".into());
+    if let Some(min) = control.peak_bitrate_min {
+        let max = settings.max_bitrate_kbps;
+        if max < min || (control.target_bitrate && max != 0 && max < settings.bitrate_kbps) {
+            return Err("Maximum video bitrate is too low for this rate control".into());
+        }
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProResProfile {
+    Proxy,
+    Lt,
+    Standard,
+    #[default]
+    Hq,
+    Rgba,
+    RgbaXq,
+}
+
+impl ProResProfile {
+    pub(super) fn has_alpha(self) -> bool {
+        matches!(self, Self::Rgba | Self::RgbaXq)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default)]
+pub struct FormatOptions {
+    pub prores_profile: ProResProfile,
+    pub loop_animation: bool,
+    pub gif_palette_colors: u16,
+}
+
+impl Default for FormatOptions {
+    fn default() -> Self {
+        Self {
+            prores_profile: ProResProfile::default(),
+            loop_animation: true,
+            gif_palette_colors: 256,
+        }
+    }
+}
+
+pub(super) fn transparency(
+    container: ExportContainer,
+    codec: ExportVideoCodec,
+    profile: ProResProfile,
+) -> bool {
+    match codec {
+        ExportVideoCodec::Gif
+        | ExportVideoCodec::Png
+        | ExportVideoCodec::Animation
+        | ExportVideoCodec::Ffv1
+        | ExportVideoCodec::Apng => true,
+        ExportVideoCodec::ProRes => profile.has_alpha(),
+        ExportVideoCodec::Vp8 | ExportVideoCodec::Vp9 => {
+            matches!(container, ExportContainer::Webm | ExportContainer::Mkv)
+        }
+        _ => false,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -426,8 +562,10 @@ struct Input {
     container: Option<ExportContainer>,
     fps: Option<String>,
     background_alpha: Option<u8>,
+    transparent_background: Option<bool>,
     rate_control: Option<ExportRateControl>,
     constant_qp: Option<u32>,
+    crf: Option<u32>,
     bitrate_kbps: Option<u32>,
     max_bitrate_kbps: Option<u32>,
     target_quality: Option<u32>,
@@ -438,6 +576,9 @@ struct Input {
     audio_encoder: Option<ExportAudioEncoder>,
     audio_sample_rate: Option<u32>,
     audio_bitrate_kbps: Option<u32>,
+    opus_bitrate_mode: Option<crate::audio::OpusBitrateMode>,
+    #[serde(flatten)]
+    format_options: FormatOptions,
 }
 
 pub fn parse_configuration(
@@ -446,14 +587,21 @@ pub fn parse_configuration(
     request: &Value,
     encoders: &Encoders,
 ) -> Result<Configuration, String> {
-    let (video_encoder, values) = form::normalize(project, encoders, request)?;
+    let values = normalize(project, encoders, request)?;
+    if values["kind"] != "video" {
+        return Err("Expected a video file type".into());
+    }
+    let video_encoder = values["video_codec"]
+        .as_str()
+        .and_then(|value| encoders.resolve(value))
+        .ok_or("The selected video encoder is unavailable")?;
     let input: Input = serde_json::from_value(values.clone())
         .map_err(|error| format!("Invalid export settings: {error}"))?;
     let encoder: EncoderOptions = serde_json::from_value(values)
         .map_err(|error| format!("Invalid encoder settings: {error}"))?;
     let codec = video_encoder.codec();
     let rate_control = input.rate_control.unwrap_or(ExportRateControl::ConstantQp);
-    let (_, has_peak) = bitrate_fields(video_encoder, rate_control);
+    let control = bitrate_control(video_encoder, rate_control);
     let settings = ExportSettings {
         path,
         overwrite: false,
@@ -468,13 +616,23 @@ pub fn parse_configuration(
         })?,
         background_alpha: if codec == ExportVideoCodec::Gif {
             input.background_alpha.unwrap_or(0)
+        } else if input.transparent_background == Some(true)
+            && transparency(
+                input.container.unwrap_or(ExportContainer::Mp4),
+                codec,
+                input.format_options.prores_profile,
+            )
+        {
+            0
         } else {
             u8::MAX
         },
+        format_options: input.format_options,
         rate_control,
         constant_qp: input.constant_qp.unwrap_or(DEFAULT_CONSTANT_QP),
+        crf: input.crf.unwrap_or(DEFAULT_CONSTANT_QP),
         bitrate_kbps: input.bitrate_kbps.unwrap_or(DEFAULT_VIDEO_BITRATE_KBPS),
-        max_bitrate_kbps: if has_peak {
+        max_bitrate_kbps: if control.is_some_and(|mode| mode.peak_bitrate_min.is_some()) {
             input.max_bitrate_kbps.unwrap_or_default()
         } else {
             0
@@ -490,6 +648,7 @@ pub fn parse_configuration(
         audio_bitrate_kbps: input
             .audio_bitrate_kbps
             .unwrap_or(DEFAULT_AUDIO_BITRATE_KBPS),
+        opus_bitrate_mode: input.opus_bitrate_mode.unwrap_or_default(),
     };
     super::validate_settings(project, &settings)?;
     if settings.video_encoder.format().hardware

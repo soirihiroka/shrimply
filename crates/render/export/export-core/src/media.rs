@@ -20,7 +20,7 @@ use std::{
 
 pub enum Request {
     Video(Configuration),
-    Audio(audio::Format),
+    Audio(audio::ExportSettings),
     Subtitles(captions::ExportSettings),
 }
 
@@ -30,14 +30,26 @@ impl Request {
             "video" => settings::parse_configuration(project, PathBuf::new(), values, encoders)
                 .map(Self::Video),
             "audio" => {
-                let Some(extension) = values.get("audio_format") else {
-                    return Ok(Self::Audio(audio::Format::default()));
+                let format = if let Some(extension) = values.get("audio_format") {
+                    audio::Format::ALL
+                        .into_iter()
+                        .find(|format| extension == format.extension())
+                        .ok_or("Unknown audio format")?
+                } else {
+                    audio::Format::default()
                 };
-                audio::Format::ALL
-                    .into_iter()
-                    .find(|format| extension == format.extension())
-                    .map(Self::Audio)
-                    .ok_or_else(|| "Unknown audio format".into())
+                let values = settings::normalize(project, encoders, values)?;
+                Ok(Self::Audio(audio::ExportSettings {
+                    format,
+                    codec: serde_json::from_value(values["audio_encoder"].clone())
+                        .map_err(|_| "No audio encoder is available for this file type")?,
+                    sample_rate: serde_json::from_value(values["audio_sample_rate"].clone())
+                        .map_err(|_| "Invalid audio sample rate")?,
+                    bitrate_kbps: serde_json::from_value(values["audio_bitrate_kbps"].clone())
+                        .map_err(|_| "Invalid audio bitrate")?,
+                    opus_bitrate_mode: serde_json::from_value(values["opus_bitrate_mode"].clone())
+                        .map_err(|_| "Invalid Opus bitrate mode")?,
+                }))
             }
             "captions" => {
                 if captions::exportable_tracks(project).next().is_none() {
@@ -73,7 +85,7 @@ impl Request {
             Self::Video(configuration) => {
                 video::extension_for_container(configuration.common.container)
             }
-            Self::Audio(format) => format.extension(),
+            Self::Audio(settings) => settings.format.extension(),
             Self::Subtitles(settings) => settings.format.extension(),
         }
     }

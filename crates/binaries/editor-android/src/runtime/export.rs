@@ -26,7 +26,7 @@ pub(super) struct Export {
 enum Operation {
     Video(video::ExportSettings),
     Captions(captions::ExportSettings),
-    Audio(audio::Format),
+    Audio(audio::ExportSettings),
 }
 
 impl Operation {
@@ -82,7 +82,11 @@ impl Operation {
                 settings.format.mime_type(),
                 settings.mode == ExportMode::Separate,
             ),
-            Self::Audio(format) => (format.extension(), format.mime_type(), false),
+            Self::Audio(settings) => (
+                settings.format.extension(),
+                settings.format.mime_type(),
+                false,
+            ),
         }
     }
 
@@ -275,7 +279,7 @@ impl Runtime {
                     shrimply_player_core::snapshot(&self.player).revision,
                     request,
                 )?;
-            (project, Operation::Audio(format))
+            (project, Operation::Audio(format.into()))
         } else {
             self.backend.save()?;
             let project = self
