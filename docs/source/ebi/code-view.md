@@ -139,7 +139,7 @@ chains resolve when their animation is placed.
 selection.fold(): Animation
 selection.unfold(): Animation
 selection.select(): Animation
-selection.scroll_to(align: String = "nearest"): Animation
+selection.scroll_to(align: "nearest" | "start" | "center" | "end" = "nearest"): Animation
 selection.style(style: CodeStyle): Animation
 code.select(ranges?: List<CodeRange>): Animation
 code.style(spans?: List<CodeSpan>, theme?: CodeTheme,

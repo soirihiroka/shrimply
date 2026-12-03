@@ -385,7 +385,7 @@ pub fn charge_with_budget(
                 std::mem::size_of_val(value.layout.text.cursors.as_ref()),
             )?;
         }
-        for cursor in &value.layout.text.cursor_elements {
+        for cursor in value.layout.text.cursor_elements.iter() {
             element(cursor, bytes, items, depth - 1, fonts)?;
         }
         if let crate::Paint::LinearGradient { stops, .. } = &value.fill {

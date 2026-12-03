@@ -29,7 +29,7 @@ jobs:
             timeout: 60
             command: >-
               nix develop .#gtk --accept-flake-config --command bash -e -c
-              'export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/usr/lib/x86_64-linux-gnu"; make -C crates/ebi code-transition-check literal-type-check lsp-check && make docs-check && make -C crates/ebi code-view-render-check code-patch-check'
+              'make -C crates/ebi code-transition-check literal-type-check lsp-check && make docs-check'
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
@@ -107,15 +107,6 @@ jobs:
         with:
           bun-version-file: docs/package.json
 
-      - name: Configure software Vulkan
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools
-          driver=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)
-          test -n "$driver"
-          echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
-          VK_DRIVER_FILES="$driver" vulkaninfo --summary
-
       - name: Check
         run: ${{ matrix.command }}
 
@@ -149,3 +140,11 @@ jobs:
           path: docs/build/
           if-no-files-found: error
           retention-days: 1
+
+      - name: Verify rendering with Nix software Vulkan
+        run: |
+          mesa=$(nix build --no-link --print-out-paths github:NixOS/nixpkgs/dc5d91f840324650bac8c379428c7037a416959a#mesa)
+          VK_DRIVER_FILES=$(find "$mesa/share/vulkan/icd.d" -name 'lvp_icd*.json' -print -quit)
+          test -n "$VK_DRIVER_FILES"
+          export VK_DRIVER_FILES
+          nix develop .#gtk --accept-flake-config --command make -C crates/ebi code-view-render-check code-patch-check

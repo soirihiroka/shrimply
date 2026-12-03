@@ -191,7 +191,7 @@ pub struct Layout {
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub cursors: std::sync::Arc<[Cursor]>,
     #[serde(skip)]
-    pub cursor_elements: imbl::Vector<Element>,
+    pub cursor_elements: std::sync::Arc<[Element]>,
     /// Constraint supplied by the layout pass, never authored or retained across revisions.
     #[serde(skip)]
     pub width: Option<Fraction>,

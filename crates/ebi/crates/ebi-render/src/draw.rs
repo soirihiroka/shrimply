@@ -731,7 +731,7 @@ impl Drawing<'_> {
                             drawing.shape(&local, element, reveal, text_opacity)?;
                         }
                     }
-                    for cursor in cursors {
+                    for cursor in cursors.iter() {
                         drawing.element(&local, cursor, reveal)?;
                     }
                     Ok(())
