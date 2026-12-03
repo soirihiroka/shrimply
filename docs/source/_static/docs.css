@@ -148,16 +148,14 @@ button {
   text-transform: uppercase;
 }
 
-input[type="search"] {
-  width: 100%;
-  padding: .35rem .8rem;
-  border: 1px solid var(--border);
-  border-radius: 2rem;
-  background: var(--surface);
-  color: var(--text);
+.nav-caption:first-child { margin-block-start: 0; }
+
+.header-search {
+  position: relative;
+  flex: 0 1 12rem;
+  min-width: 9rem;
 }
-.sidebar-search { position: relative; }
-.sidebar-search .icon {
+.header-search .icon {
   position: absolute;
   inset-inline-start: 1rem;
   top: 50%;
@@ -165,12 +163,18 @@ input[type="search"] {
   color: var(--muted);
   pointer-events: none;
 }
-.sidebar-search input {
+.header-search input {
+  width: 100%;
   padding: .48rem .8rem .48rem 2.5rem;
-  border-color: transparent;
+  border: 1px solid transparent;
+  border-radius: 2rem;
   background: color-mix(in srgb, var(--text) 7%, var(--surface));
+  color: var(--text);
+  font-weight: 400;
 }
-.search-form { display: flex; gap: .65rem; }
+@media (width < 34rem) {
+  .header-search { flex-basis: 100%; }
+}
 #search-results { padding-inline-start: 1.5rem; }
 #search-results p { margin-top: .25rem; color: var(--muted); }
 
@@ -239,9 +243,6 @@ main li + li { margin-top: .3em; }
 main > ul { list-style-type: circle; margin-block-end: 2.8rem; padding-inline-start: 2.2rem; }
 main > ul > li + li { margin-block-start: .9rem; }
 main > ul > li::marker { color: var(--muted); font-weight: 800; }
-.home h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.home-logo { display: block; margin: .45rem auto 1.35rem; }
-
 .action-link:any-link {
   display: inline-flex;
   align-items: center;

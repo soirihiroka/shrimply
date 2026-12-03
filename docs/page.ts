@@ -39,6 +39,7 @@ const [chevron, magnifier, pencil, appIcon, sidebarIcon] = await Promise.all([
 
 function SiteHeader({ docsUrl }: { docsUrl?: typeof hostedDocsUrl }) {
   const docs = docsUrl?.("index.html") ?? hostedDocsUrl("");
+  const search = (docsUrl ?? hostedDocsUrl)("search.html");
   return template`<header class="site-header">
     ${docsUrl ? template`<button id="nav-toggle" type="button" aria-label="Documentation menu"
       aria-controls="sidebar" aria-expanded="false" hidden>${sidebarIcon}</button>` : ""}
@@ -49,6 +50,10 @@ function SiteHeader({ docsUrl }: { docsUrl?: typeof hostedDocsUrl }) {
       <a href="${attr(docs)}"${docsUrl ? ' aria-current="true"' : ""}>Docs</a>
       <a href="${repository}">GitHub</a>
     </nav>
+    <form class="header-search" action="${attr(search)}" role="search">
+      ${magnifier}
+      <input type="search" name="q" aria-label="Search documentation" placeholder="Search" enterkeyhint="search" required>
+    </form>
   </header>`;
 }
 
@@ -76,6 +81,7 @@ function SiteDocument({ title, docsUrl = hostedDocsUrl, head, children }: Docume
 type Installation = { flatpak: string; homebrew: string; obtainium: string };
 
 function Landing({ flatpak, homebrew, obtainium }: Installation) {
+  const description = "A modern cross-platform, open-source nonlinear video editor for complex workflows.";
   const platforms = [
     { id: "linux", name: "Linux", steps: template`<pre><code>${escape(flatpak)}</code></pre>` },
     { id: "macos", name: "macOS", steps: template`<pre><code>${escape(homebrew)}</code></pre>` },
@@ -85,16 +91,15 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
   ];
   return createComponent(SiteDocument, {
     title: "Shrimply",
-    head: template`<meta name="description" content="An open-source, cross-platform video editor.">
+    head: template`<meta name="description" content="${attr(description)}">
       <script defer src="${hostedDocsUrl("_static/install.js")}"></script>`,
     children: template`${createComponent(SiteHeader, {})}
   <main class="landing">
     <section class="landing-hero" aria-labelledby="landing-title">
       <img class="hero-icon" src="${hostedDocsUrl("_static/shrimply.svg")}" width="128" height="128" alt="">
       <div>
-        <h1 id="landing-title">A <em>shimple</em> yet <em>powerful</em><br>
-          open‑source video editor</h1>
-        <p>Cut video, mix audio, and time captions on one timeline.</p>
+        <h1 id="landing-title"><em>shimple</em> yet <em>powerful</em></h1>
+        <p>${escape(description)}</p>
         <div class="hero-actions">
           <a class="action-link primary" href="#install">Install</a>
           <a class="action-link" href="${hostedDocsUrl("")}">Docs</a>
@@ -164,10 +169,6 @@ function Layout({ id, title, html, demos, headings, pages, searchIndex, previous
     ${createComponent(SiteHeader, { docsUrl: url })}
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-content">
-        <form class="sidebar-search" action="${pageUrl("search")}" role="search">
-          ${magnifier}
-          <input type="search" name="q" aria-label="Search documentation" placeholder="Search" required>
-        </form>
         <nav class="site-nav" aria-label="Documentation">${navigation}</nav>
       </div>
     </aside>
@@ -184,16 +185,12 @@ function Layout({ id, title, html, demos, headings, pages, searchIndex, previous
         </nav>
       </details>
     </aside>` : ""}
-    <main id="main" tabindex="-1" data-page="${attr(id)}" class="${home ? "home" : ""}">
+    <main id="main" tabindex="-1" data-page="${attr(id)}">
       ${search ? template`<h1>Search</h1>
-        <form class="search-form" action="${pageUrl("search")}" role="search">
-          <input type="search" name="q" aria-label="Search documentation" placeholder="Search documentation" required>
-          <button type="submit">Search</button>
-        </form>
         <p id="search-status" role="status"></p>
         <ol id="search-results"></ol>
         <script type="application/json" id="search-index">${searchIndex}</script>` : ssr(html!)}
-      ${previous || next ? template`<nav class="related" aria-label="Adjacent pages">
+      ${!home && (previous || next) ? template`<nav class="related" aria-label="Adjacent pages">
         ${previous ? pager("prev", previous, "Previous") : ""}
         ${next ? pager("next", next, "Next") : ""}
       </nav>` : ""}

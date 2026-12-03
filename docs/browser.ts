@@ -6,6 +6,8 @@ import { mountPlaygrounds } from "../crates/ebi/web/playground";
 const root = new URL("../", (document.currentScript as HTMLScriptElement).src);
 const playground = new URL("_ebi/", root);
 const menu = document.querySelector<HTMLButtonElement>("#nav-toggle")!;
+const searchForm = document.querySelector<HTMLFormElement>(".header-search")!;
+const searchInput = searchForm.querySelector<HTMLInputElement>('input[type="search"]')!;
 menu.hidden = false;
 menu.addEventListener("click", () => {
   menu.ariaExpanded = String(menu.ariaExpanded !== "true");
@@ -41,13 +43,11 @@ function initToc(content: HTMLElement, signal: AbortSignal) {
 }
 
 function initSearch(content: HTMLElement, search: string) {
-  const form = content.querySelector<HTMLFormElement>(".search-form");
-  if (!form) return;
-  const input = form.querySelector<HTMLInputElement>('input[type="search"]')!;
-  const results = document.querySelector<HTMLOListElement>("#search-results")!;
-  const status = document.querySelector<HTMLElement>("#search-status")!;
+  const results = content.querySelector<HTMLOListElement>("#search-results");
+  if (!results) return;
+  const status = content.querySelector<HTMLElement>("#search-status")!;
   const term = new URLSearchParams(search).get("q")?.trim() ?? "";
-  input.value = term;
+  searchInput.value = term;
   if (term) renderSearchResults(term, results, status);
 }
 
@@ -174,12 +174,10 @@ if (root.protocol === "http:" || root.protocol === "https:") {
         activate(search);
         content.querySelector("main")!.focus({ preventScroll: true });
       });
-      document.addEventListener("submit", (event) => {
-        const form = event.target;
-        if (!(form instanceof HTMLFormElement) || !form.matches(".sidebar-search, .search-form")) return;
+      searchForm.addEventListener("submit", (event) => {
         event.preventDefault();
-        const url = new URL(form.action);
-        url.searchParams.set("q", String(new FormData(form).get("q") ?? ""));
+        const url = new URL(searchForm.action);
+        url.searchParams.set("q", searchInput.value);
         navigate(url.pathname + url.search, { resolve: false });
       });
       return null;
