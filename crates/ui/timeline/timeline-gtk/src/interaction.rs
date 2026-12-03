@@ -9,7 +9,6 @@ use gtk::glib;
 use gtk::{gdk, gio};
 
 use crate::desktop_open;
-use crate::export;
 use crate::player_state::SharedPlayerState;
 use crate::preferences::store as preferences_store;
 use crate::project::{Project, Time};
