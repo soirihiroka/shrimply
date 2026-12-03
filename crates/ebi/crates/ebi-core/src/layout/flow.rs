@@ -23,6 +23,7 @@ struct Key {
 pub(super) struct Item {
     pub position: [f64; 2],
     pub size: [f64; 2],
+    main_size: f64,
 }
 pub(super) struct Plan {
     pub items: Arc<[Item]>,
@@ -37,16 +38,25 @@ pub(super) fn positions(
     width: Width,
     height: Option<f64>,
     direction: Direction,
+    previous: Option<&Plan>,
 ) -> Result<Positions, String> {
+    let main_axis = usize::from(direction == Direction::Column);
     let sizes = children
         .iter()
-        .map(|child| {
+        .enumerate()
+        .map(|(index, child)| -> Result<_, String> {
             if child.layout.position_mode == crate::PositionMode::Absolute {
                 // Its paint is resolved independently; none of its dimensions
                 // may invalidate the sibling flow plan.
-                Ok((0., 0.))
+                Ok([0.; 2])
             } else {
-                super::extent(child)
+                let (width, height) = super::frame_extent(child, true)?;
+                let mut size = [width, height];
+                // Cross-axis remeasurement keeps the original flex basis.
+                if let Some(plan) = previous {
+                    size[main_axis] = plan.items[index].main_size;
+                }
+                Ok(size)
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -64,7 +74,7 @@ pub(super) fn positions(
         sizes: sizes
             .iter()
             .zip(children.iter())
-            .map(|((w, h), child)| -> Result<SizeKey, String> {
+            .map(|([w, h], child)| -> Result<SizeKey, String> {
                 let grow = to_f64(child.layout.flex_grow)?;
                 let shrink = to_f64(child.layout.flex_shrink)?;
                 if grow < 0. || shrink < 0. {
@@ -114,7 +124,7 @@ pub(super) fn positions(
     let nodes = sizes
         .iter()
         .zip(children.iter())
-        .map(|((w, h), child)| {
+        .map(|([w, h], child)| {
             let flex = style.flex && child.layout.position_mode != crate::PositionMode::Absolute;
             tree.new_leaf(Style {
                 position: if child.layout.position_mode == crate::PositionMode::Absolute {
@@ -242,14 +252,19 @@ pub(super) fn positions(
     ];
     let items = nodes
         .iter()
-        .map(|node| {
+        .zip(sizes)
+        .map(|(node, input_size)| {
             let layout = tree.layout(*node).map_err(|error| error.to_string())?;
             let position = [f64::from(layout.location.x), f64::from(layout.location.y)];
             let size = [f64::from(layout.size.width), f64::from(layout.size.height)];
             if position.iter().chain(size.iter()).any(|v| !v.is_finite()) {
                 return Err("Taffy layout overflow".to_string());
             }
-            Ok(Item { position, size })
+            Ok(Item {
+                position,
+                size,
+                main_size: input_size[main_axis],
+            })
         })
         .collect::<Result<Vec<_>, String>>()?;
     let positions = Arc::new(Plan {
@@ -300,7 +315,7 @@ mod tests {
             ..Default::default()
         };
         let width = Width::fixed(100.);
-        let first = positions(&children, &style, width, None, Direction::Column).unwrap();
+        let first = positions(&children, &style, width, None, Direction::Column, None).unwrap();
         let overlay = children.front_mut().unwrap();
         overlay.geometry = Arc::new(crate::Geometry::Circle { radius: 20.into() });
         overlay.layout.flex_grow = 2.into();
@@ -309,10 +324,10 @@ mod tests {
             value: 80.into(),
             unit: crate::Unit::Length,
         });
-        let resized = positions(&children, &style, width, None, Direction::Column).unwrap();
+        let resized = positions(&children, &style, width, None, Direction::Column, None).unwrap();
         assert!(Arc::ptr_eq(&first, &resized));
         children.front_mut().unwrap().layout.position_mode = crate::PositionMode::Relative;
-        let flowed = positions(&children, &style, width, None, Direction::Column).unwrap();
+        let flowed = positions(&children, &style, width, None, Direction::Column, None).unwrap();
         assert!(!Arc::ptr_eq(&first, &flowed));
         assert_eq!(first.size[1], 0.);
         assert!(flowed.size[1] > 0.);

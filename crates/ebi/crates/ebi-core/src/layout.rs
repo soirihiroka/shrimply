@@ -93,7 +93,7 @@ impl Animation {
                 time,
                 &Default::default(),
             )?;
-            resolve_with_lists(&mut element, width, height, &measured)?;
+            resolve_with_lists(&mut element, width, height, false, &measured)?;
             elements.push(element);
         }
         Ok(elements)
@@ -111,7 +111,7 @@ pub fn resolve(element: &mut Element, parent_width: f64, parent_height: f64) -> 
         0.into(),
         &Default::default(),
     )?;
-    resolve_with_lists(element, parent_width, parent_height, &measured)
+    resolve_with_lists(element, parent_width, parent_height, false, &measured)
 }
 #[derive(Default)]
 struct Measurement<'a> {
@@ -290,7 +290,8 @@ fn measure_boxes(
                 limit: width,
                 fit: fit_width,
             };
-            let mut plan = flow::positions(children, &element.layout, width, height, direction)?;
+            let mut plan =
+                flow::positions(children, &element.layout, width, height, direction, None)?;
             let used_width = Width::fixed(plan.size[0]);
             let available_width = Width::fixed((used_width.limit - 2. * padding).max(0.));
             if fit_width {
@@ -333,8 +334,14 @@ fn measure_boxes(
                     replan |= !absolute && is_percentage(child.layout.flex_basis);
                 }
                 if replan {
-                    plan =
-                        flow::positions(children, &element.layout, used_width, height, direction)?;
+                    plan = flow::positions(
+                        children,
+                        &element.layout,
+                        used_width,
+                        height,
+                        direction,
+                        None,
+                    )?;
                 }
             }
             if element.layout.flex {
@@ -344,10 +351,13 @@ fn measure_boxes(
                     if child.layout.position_mode == crate::PositionMode::Absolute {
                         continue;
                     }
-                    let natural = extent(child)?;
-                    if [natural.0, natural.1].iter().zip(item.size).any(|(a, b)| {
-                        (a - b).abs() > f64::from(f32::EPSILON) * a.abs().max(b.abs()).max(1.)
-                    }) {
+                    let needs_layout = |child: &Element| -> Result<bool, String> {
+                        let (width, height) = frame_extent(child, true)?;
+                        Ok([width, height].into_iter().zip(item.size).any(|(a, b)| {
+                            (a - b).abs() > f64::from(f32::EPSILON) * a.abs().max(b.abs()).max(1.)
+                        }))
+                    };
+                    if needs_layout(child)? {
                         measured.restore(child);
                         let inputs = measured
                             .inputs
@@ -374,12 +384,19 @@ fn measure_boxes(
                             time,
                             &element.layout.text,
                         )?;
-                        changed = true;
+                        // Preserve the flex allocation when remeasurement fits it.
+                        changed |= needs_layout(child)?;
                     }
                 }
                 if changed {
-                    plan =
-                        flow::positions(children, &element.layout, used_width, height, direction)?;
+                    plan = flow::positions(
+                        children,
+                        &element.layout,
+                        used_width,
+                        height,
+                        direction,
+                        Some(&plan),
+                    )?;
                 }
             }
             for child in exiting.iter_mut() {
@@ -441,6 +458,7 @@ fn resolve_with_lists(
     element: &mut Element,
     parent_width: f64,
     parent_height: f64,
+    in_flow: bool,
     measured: &Measurement<'_>,
 ) -> Result<(), String> {
     resolve_dimensions(element, parent_width, parent_height)?;
@@ -472,7 +490,7 @@ fn resolve_with_lists(
     }
     // The layout box can exceed intrinsic paint bounds without stretching a
     // leaf shape. Padding belongs inside containers and outside intrinsic leaves.
-    let (own_min, own_max) = frame_bounds(element, Some([parent_width, parent_height]))?;
+    let (own_min, own_max) = frame_bounds(element, Some([parent_width, parent_height]), in_flow)?;
     for (axis, parent) in [parent_width, parent_height].into_iter().enumerate() {
         let anchor = if axis == 0 {
             element.layout.x_align
@@ -539,6 +557,7 @@ fn resolve_with_lists(
                         Width::fixed(width),
                         Some(height),
                         direction,
+                        None,
                     )?
                 })
             } else {
@@ -570,21 +589,16 @@ fn resolve_with_lists(
                     child.opacity = crate::math::visual_product(child.opacity, visibility)?;
                     let scale = animated[index].scale;
                     if scale != Fraction::from(1) {
-                        let before = extent(child)?;
-                        child.scale = crate::math::visual_product(child.scale, scale)?;
-                        let after = extent(child)?;
                         if !absolute {
-                            position[0] = calc(
-                                "+",
-                                position[0],
-                                calc("/", calc("-", before.0, after.0)?, 2.)?,
-                            )?;
-                            position[1] = calc(
-                                "+",
-                                position[1],
-                                calc("/", calc("-", before.1, after.1)?, 2.)?,
-                            )?;
+                            let (low, high) = frame_bounds(child, Some([width, height]), false)?;
+                            let shrink = calc("-", 1., to_f64(scale)?)?;
+                            for axis in 0..2 {
+                                let center = calc("+", low[axis] / 2., high[axis] / 2.)?;
+                                position[axis] =
+                                    calc("+", position[axis], calc("*", center, shrink)?)?;
+                            }
                         }
+                        child.scale = crate::math::visual_product(child.scale, scale)?;
                     }
                 }
                 if !absolute {
@@ -595,7 +609,7 @@ fn resolve_with_lists(
                     child.layout.x_align = crate::Align::Start;
                     child.layout.y_align = crate::Align::Start;
                 }
-                resolve_with_lists(child, width, height, measured)?;
+                resolve_with_lists(child, width, height, !absolute, measured)?;
             }
         } else {
             let padding = to_f64(element.layout.padding)?;
@@ -604,6 +618,7 @@ fn resolve_with_lists(
                     child,
                     (width - 2. * padding).max(0.),
                     (height - 2. * padding).max(0.),
+                    false,
                     measured,
                 )?;
                 child.position.values[0] = calc("+", child.position.values[0], padding)?;
@@ -621,8 +636,8 @@ fn resolve_with_lists(
 fn frame_bounds(
     element: &Element,
     parent: Option<[f64; 2]>,
+    in_flow: bool,
 ) -> Result<([f64; 2], [f64; 2]), String> {
-    let scale = to_f64(element.scale)?;
     if matches!(
         element.geometry.as_ref(),
         Geometry::Code { .. } | Geometry::Box { .. }
@@ -636,9 +651,13 @@ fn frame_bounds(
                 .map(|number| to_f64(number.value))
                 .transpose()?
                 .or_else(|| parent.map(|parent| parent[axis]))
-                .ok_or("flow child Box requires resolved dimensions")?
-                * scale;
+                .ok_or("flow child Box requires resolved dimensions")?;
         }
+        // Flow places the layout box. Its border and transform affect paint.
+        if in_flow {
+            return Ok(([0.; 2], size));
+        }
+        let scale = to_f64(element.scale)?;
         let half_stroke = element
             .stroke
             .as_ref()
@@ -653,12 +672,14 @@ fn frame_bounds(
         return Ok((
             [-half_stroke; 2],
             [
-                calc("+", size[0], half_stroke)?,
-                calc("+", size[1], half_stroke)?,
+                calc("+", calc("*", size[0], scale)?, half_stroke)?,
+                calc("+", calc("*", size[1], scale)?, half_stroke)?,
             ],
         ));
     }
-    let rotation = if parent.is_none()
+    let scale = if in_flow { 1. } else { to_f64(element.scale)? };
+    let rotation = if !in_flow
+        && parent.is_none()
         && !matches!(
             element.geometry.as_ref(),
             Geometry::Circle { .. } | Geometry::Media { .. }
@@ -667,7 +688,8 @@ fn frame_bounds(
     } else {
         Fraction::from(0)
     };
-    let bounds = crate::verify::bounds_at(element, Vec2::zero(crate::Unit::Length), rotation)?;
+    let bounds =
+        crate::verify::bounds_at(element, Vec2::zero(crate::Unit::Length), rotation, scale)?;
     let mut low = bounds.min.values;
     let mut high = bounds.max.values;
     let padding = if element.geometry.children().is_none() {
@@ -692,7 +714,11 @@ fn frame_bounds(
 }
 
 pub fn extent(element: &Element) -> Result<(f64, f64), String> {
-    let (low, high) = frame_bounds(element, None)?;
+    frame_extent(element, false)
+}
+
+fn frame_extent(element: &Element, in_flow: bool) -> Result<(f64, f64), String> {
+    let (low, high) = frame_bounds(element, None, in_flow)?;
     Ok((calc("-", high[0], low[0])?, calc("-", high[1], low[1])?))
 }
 
@@ -735,6 +761,7 @@ fn list_positions(
             Width::fixed(width),
             Some(height),
             direction,
+            None,
         )?;
         Ok::<_, String>(positions)
     };

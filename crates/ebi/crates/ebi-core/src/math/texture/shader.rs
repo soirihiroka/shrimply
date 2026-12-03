@@ -11,15 +11,17 @@ pub fn install(backend: Backend) {
     BACKEND.get_or_init(|| backend);
 }
 
+pub fn workgroups(size: [u32; 2]) -> [u32; 2] {
+    size.map(|side| side.div_ceil(WORKGROUP))
+}
+
 pub(crate) fn cost(args: &Arguments) -> Result<Cost, String> {
-    let [width, height] = pair(required(args, "size")?)?;
+    let size @ [width, height] = pair(required(args, "size")?)?;
     let output_bytes = super::texture_bytes(width, height)?;
     let instructions = required(args, "work")?.number()?.usize()?;
     // WebGPU dispatches groups of texels that execute the same shader in parallel.
-    let groups = checked_product(
-        width.div_ceil(WORKGROUP) as usize,
-        height.div_ceil(WORKGROUP) as usize,
-    )?;
+    let [columns, rows] = workgroups(size);
+    let groups = checked_product(columns as usize, rows as usize)?;
     Ok(Cost {
         work: checked_product(groups, instructions.max(1))?,
         // GPU output, padded readback, and CPU pixels before and after publication.

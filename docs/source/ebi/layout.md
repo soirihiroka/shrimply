@@ -31,6 +31,8 @@ A `Box` is transparent by default and stacks its children vertically. A plain `B
 
 ## Size and place elements
 
-Use `w-240`, `h-100`, `w-full`, or `h-full` for sizes. Numbers in utilities are points. Use `width={60%}` to size relative to the parent. Explicit attributes override utilities.
+Use `w-240` or `h-100` to set a size in points. Like Tailwind, `w-full` is shorthand for `width={100%}`. It uses the parent's content width after padding, or the canvas width for a top-level element. In a flex row it can shrink to share space with siblings. Use `shrink-0` when the item must keep its full width.
+
+Use `width={60%}` for other percentages or `h-full` to fill a parent's set height. Explicit attributes override utilities.
 
 Use `x_align={Align.Center}` or `y_align={Align.End}` to align the element itself. `position={[x, y]}` offsets it. A child with `absolute` can overlay siblings without taking up space in the flow. For a clipped, scrollable box, see [Scrolling](scrolling.md).

@@ -61,6 +61,7 @@ pub struct Scene {
     key: String,
     times: SampleTimes,
     layer_times: Vec<SampleTimes>,
+    shader_images: bool,
 }
 impl Scene {
     pub fn animation(&self) -> &Animation {
@@ -342,6 +343,7 @@ impl Renderer {
         let animation = Arc::new(animation);
         self.previous = Some((key.clone(), animation.clone()));
         Ok(Scene {
+            shader_images: animation.reactive.has_shader_images(),
             animation,
             key,
             times,
@@ -530,7 +532,7 @@ fn state_key(
 ) -> Result<StateKey, String> {
     Ok(StateKey {
         scene: scene.key.clone(),
-        shader_images,
+        shader_images: shader_images && scene.shader_images,
         root: None,
         font_epoch: ebi_data::font::system_font_epoch(),
         time: scene.times.canonical(time)?,

@@ -646,6 +646,26 @@ impl ReactiveGraph {
         self.metadata_bytes = bytes;
         Ok(())
     }
+    fn shader_arguments(
+        &self,
+        node: NodeId,
+    ) -> Option<&std::collections::BTreeMap<String, NodeId>> {
+        match &self.nodes.get(node)?.operation {
+            Node::NativeConfig {
+                operation: crate::code::values::Native::Texture(crate::math::texture::Op::Shader),
+                arguments,
+            } => Some(arguments),
+            _ => None,
+        }
+    }
+
+    pub fn has_shader_images(&self) -> bool {
+        self.bindings
+            .values()
+            .filter_map(|properties| properties.get(&Property::Texture))
+            .any(|&node| self.shader_arguments(node).is_some())
+    }
+
     pub fn sampler(&self, time: Fraction) -> Result<Sampler<'_>, String> {
         check_time(time)?;
         Ok(Sampler {
@@ -1321,19 +1341,14 @@ impl Sampler<'_> {
         &mut self,
         id: NodeId,
     ) -> Result<Option<std::sync::Arc<crate::media::Asset>>, String> {
-        use crate::math::texture::{Op, shader};
+        use crate::math::texture::shader;
         if !self.use_shader_images {
             return Ok(None);
         }
         if let Some(image) = self.shader_images.get(&id) {
             return Ok(Some(image.clone()));
         }
-        let graph = self.graph;
-        let Node::NativeConfig {
-            operation: crate::code::values::Native::Texture(Op::Shader),
-            arguments,
-        } = &graph.nodes[id].operation
-        else {
+        let Some(arguments) = self.graph.shader_arguments(id) else {
             return Ok(None);
         };
         let args = self.native_arguments(arguments)?;

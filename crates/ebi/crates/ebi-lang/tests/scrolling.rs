@@ -503,6 +503,83 @@ wait(1s)"#,
 }
 
 #[test]
+fn full_width_uses_parent_content_width_and_shrinks_in_a_flex_row() {
+    let prepared = prepare(
+        r#"let texture = Texture(size=[2, 1], fill=Color("blue3"))
+let frame = <Box w-full flex-col p-12 gap-4 overflow-x-auto>
+    <Box w-full h-20 border-4 border-blue3/>
+    <Box width={100%} h-20/>
+    <Box w-full flex-row p-8 gap-4>
+        <Box w-full border-2 border-blue3><Box w-full h-20/></Box>
+        <Box w-40 h-20 shrink-0/>
+    </Box>
+    <Box w-full flex-row>
+        <Box w-full h-20 flex_shrink={0.25}/>
+        <Box w-full h-20 flex_shrink={0.25}/>
+    </Box>
+    <Image w-full src={texture} scale={0.5}/>
+    <Box w-full flex-row>
+        <Box w-full><Image w-full src={texture}/></Box>
+        <Box w-full h-20 flex_basis={100%}/>
+    </Box>
+</Box>
+frame
+wait(1s)"#,
+    )
+    .unwrap();
+    for width in [200u64, 320] {
+        let laid = prepared
+            .animation
+            .layout(0.into(), width.into(), 160.into())
+            .unwrap();
+        let frame = &laid[0];
+        let children = frame.geometry.children().unwrap();
+        for child in children.iter().take(4) {
+            assert_eq!(child.layout.width.unwrap().value, (width - 24).into());
+            assert_eq!(child.position.values[0], 12.);
+        }
+        let row = children[2].geometry.children().unwrap();
+        let nested = &row[0].geometry.children().unwrap()[0];
+        for item in [&row[0], nested] {
+            assert_eq!(item.layout.width.unwrap().value, (width - 84).into());
+        }
+        assert_eq!(row[1].layout.width.unwrap().value, 40.into());
+        let fractional_row = children[3].geometry.children().unwrap();
+        let allocated = (width - 24) * 3 / 4;
+        for item in fractional_row {
+            assert_eq!(item.layout.width.unwrap().value, allocated.into());
+        }
+        assert_eq!(fractional_row[1].position.values[0], allocated as f64);
+        let ebi_core::Geometry::Media {
+            width: rendered_width,
+            height,
+            ..
+        } = children[4].geometry.as_ref()
+        else {
+            panic!("expected image");
+        };
+        assert_eq!(*rendered_width, (width - 24).into());
+        assert_eq!(*height, ((width - 24) / 2).into());
+        let fitted_row = children[5].geometry.children().unwrap();
+        let half_width = (width - 24) / 2;
+        for item in fitted_row {
+            assert_eq!(item.layout.width.unwrap().value, half_width.into());
+        }
+        let fitted_image = &fitted_row[0].geometry.children().unwrap()[0];
+        assert_eq!(fitted_image.layout.width.unwrap().value, half_width.into());
+        assert_eq!(
+            children[5].layout.height.unwrap().value,
+            (half_width / 2).into()
+        );
+        assert_eq!(
+            ebi_core::scrolling::range(frame).unwrap()[0],
+            (allocated * 2 - (width - 24)) as f64,
+            "only the intentionally overflowing row should scroll"
+        );
+    }
+}
+
+#[test]
 fn box_dimension_signals_accept_zero_and_keep_a_zero_sized_clip() {
     let prepared = prepare(
         r#"mut height=20pt

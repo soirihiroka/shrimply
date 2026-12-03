@@ -68,26 +68,19 @@ let panels = <Box width={100%} height={100%} p-14 gap-10 flex flex-row fill="#11
 </Animation>
 ```
 
-## Animate shader inputs
+## Shader inputs
 
-`ShaderTexture` runs a function from `ShaderContext` to `Color` once per texel.
-The shader takes `ctx: ShaderContext`. Read `ctx.u` and `ctx.v` for the
-normalized texel-center coordinates, measured from the top-left. They are
-also available as `ctx.uv[0]` and `ctx.uv[1]`. `ctx.resolution` holds the
-texture width and height in pixels, and `ctx.dpi` holds the Ebi viewport DPI.
+`ShaderTexture` calls a function that takes `ctx: ShaderContext` and returns
+a `Color` for each texel. `ctx.u` and `ctx.v` are normalized coordinates
+from the top-left. `ctx.uv` contains both. `ctx.resolution` gives the texture
+size in pixels, and `ctx.dpi` gives the viewport DPI.
 
-A named partial call such as `plasma(phase = phase)` checks `phase` against
-the declared parameter and returns a function whose remaining parameter
-is `ShaderContext`. Bind each extra parameter before passing the function
-to `ShaderTexture`.
+Bind extra parameters by name, as in `plasma(phase = phase)`. Ebi checks
+each argument against its parameter type. A bound `sig` parameter stays
+live. Ebi samples it each frame and updates the texture on the GPU.
 
-In the demo, `animate` drives the mutable `progress` binding, and both
-`fn<sig>` shaders bind the derived `phase` signal through a `sig` parameter.
-The rings also bind two Adwaita colors as constants. Ebi samples the signal at the current timeline position and sends the
-value to the GPU. The animated `Image.src` uses the GPU texture directly.
-
-The demo renders each texture at 1024 × 768. Both images use `fit="cover"`
-to fill their frames with a centered crop as the panel widths change.
+`size` sets the texture resolution. Set `fit="cover"` on `Image` for a
+centered crop.
 
 Shader inputs support unitless `Number`, `Bool`, `Color`, and fixed-size
 numeric lists. Shader bodies support arithmetic, comparisons, `let`,
@@ -99,7 +92,7 @@ computations use 32-bit floats. Return normalized finite color channels.
 
 `shader_wgsl(shader = ripple_shader)` returns the generated compute source without
 starting a GPU pass. A WebGPU host can bind an RGBA8 storage texture at group
-0 binding 0 and dispatch over its dimensions in 8×8 workgroups. Binding 1 is a read-only buffer
+0 binding 0 and dispatch in 8×8 workgroups. Binding 1 is a read-only buffer
 of packed 32-bit floats. Start with the DPI, followed by the bound arguments
 at the offsets named in the generated source. Boolean values use 0 or 1 and
 colors use straight sRGBA channels.

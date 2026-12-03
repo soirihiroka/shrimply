@@ -374,13 +374,19 @@ pub fn bounds(element: &Element) -> Result<Bounds, String> {
     if element.horizontal.scale != Fraction::from(1) {
         return Err("horizontal stretch bounds require renderer evidence".into());
     }
-    bounds_at(element, element.position, element.rotation)
+    bounds_at(
+        element,
+        element.position,
+        element.rotation,
+        to_f64(element.scale)?,
+    )
 }
 
 pub(crate) fn bounds_at(
     element: &Element,
     position: Vec2,
     rotation: Fraction,
+    scale: f64,
 ) -> Result<Bounds, String> {
     if rotation != Fraction::from(0) {
         return Err("rotated bounds require renderer evidence".into());
@@ -573,28 +579,12 @@ pub(crate) fn bounds_at(
             max.values[axis] = calc("+", max.values[axis], half)?;
         }
     }
-    let x1 = calc(
-        "+",
-        calc("*", min.values[0], to_f64(element.scale)?)?,
-        position.values[0],
-    )?;
-    let x2 = calc(
-        "+",
-        calc("*", max.values[0], to_f64(element.scale)?)?,
-        position.values[0],
-    )?;
-    let y1 = calc(
-        "+",
-        calc("*", min.values[1], to_f64(element.scale)?)?,
-        position.values[1],
-    )?;
-    let y2 = calc(
-        "+",
-        calc("*", max.values[1], to_f64(element.scale)?)?,
-        position.values[1],
-    )?;
+    let x1 = calc("+", calc("*", min.values[0], scale)?, position.values[0])?;
+    let x2 = calc("+", calc("*", max.values[0], scale)?, position.values[0])?;
+    let y1 = calc("+", calc("*", min.values[1], scale)?, position.values[1])?;
+    let y2 = calc("+", calc("*", max.values[1], scale)?, position.values[1])?;
     let values = [x1, x2, y1, y2];
-    if element.scale != Fraction::from(0)
+    if scale != 0.
         && ((min.values[0] != max.values[0] && x1 == x2)
             || (min.values[1] != max.values[1] && y1 == y2))
     {

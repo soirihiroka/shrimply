@@ -1,5 +1,5 @@
 use super::{readback, *};
-use ebi_core::math::texture::shader::{Image, WORKGROUP};
+use ebi_core::math::texture::shader::{Image, workgroups};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct TargetKey {
@@ -10,6 +10,7 @@ pub(super) struct TargetKey {
 
 pub(super) struct Target {
     pipeline: Arc<wgpu::ComputePipeline>,
+    groups: [u32; 2],
     texture: wgpu::Texture,
     compute: wgpu::BindGroup,
     image: Arc<wgpu::BindGroup>,
@@ -49,11 +50,14 @@ impl GpuRenderer {
         inputs: &[f32],
     ) -> Result<Target, String> {
         let limits = self.device.limits();
-        if size.into_iter().any(|side| {
-            side == 0
-                || side > limits.max_texture_dimension_2d
-                || side.div_ceil(WORKGROUP) > limits.max_compute_workgroups_per_dimension
-        }) {
+        let groups = workgroups(size);
+        if size
+            .into_iter()
+            .any(|side| side == 0 || side > limits.max_texture_dimension_2d)
+            || groups
+                .into_iter()
+                .any(|count| count > limits.max_compute_workgroups_per_dimension)
+        {
             return Err("shader texture dimensions exceed WebGPU limits".into());
         }
         let texture = texture(
@@ -97,6 +101,7 @@ impl GpuRenderer {
         ));
         Ok(Target {
             pipeline,
+            groups,
             texture,
             compute,
             image,
@@ -112,11 +117,8 @@ impl GpuRenderer {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&target.pipeline);
         pass.set_bind_group(0, &target.compute, &[]);
-        pass.dispatch_workgroups(
-            target.texture.width().div_ceil(WORKGROUP),
-            target.texture.height().div_ceil(WORKGROUP),
-            1,
-        );
+        let [columns, rows] = target.groups;
+        pass.dispatch_workgroups(columns, rows, 1);
     }
 
     pub(super) fn render_shader(
