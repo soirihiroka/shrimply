@@ -8,9 +8,9 @@ let replacement = "04"
 mut row = 1
 mut column = 1
 mut cursor_shape: "block" | "bar" = "block"
-sig cursors = [TextCursor(row, column, shape=cursor_shape)]
+sig cursors: List<TextCursor> = [TextCursor(row, column, shape=cursor_shape)]
 fn highlight(radius: Length): CodeTheme {
-    return CodeTheme(selection=Color("#3584e470"), selection_radius=radius)
+    return CodeTheme(selection=Color("#3584e470"), inactive_opacity=0.65, selection_radius=radius)
 }
 
 let view = <Code lang="python" width={84%} h-134 font_size={13pt} line_height={18pt}
@@ -24,36 +24,36 @@ let view = <Code lang="python" width={84%} h-134 font_size={13pt} line_height={1
         label = summarize(items)
         return f"Total: {label}"
 </Code>
-let keys = <Text font={Font(["monospace"])} font_size={14pt} fill="blue2"
+let command_hint = <Text font={Font(["monospace"])} font_size={14pt} fill="blue2"
     position={[0pt, 81pt]} x_align={Align.Center} y_align={Align.Center}>NORMAL</Text>
 view
-keys
+command_hint
 wait(450ms)
-keys.edit("3Gf0v")
+command_hint.edit("3Gf0v")
 row = 3
 column = 21
 view.range(regex="0", within=view.range(name="summarize")).select(duration=250ms, ease="smooth")
 wait(350ms)
-keys.edit("l")
+command_hint.edit("l")
 column = 22
 view.range(regex=pattern).select(duration=250ms, ease="smooth")
 view.style(theme=highlight(7pt), duration=500ms, ease="smooth")
 wait(400ms)
-keys.edit("<Esc>")
+command_hint.edit("<Esc>")
 view.select(duration=200ms)
-keys.edit(":%s/" + pattern + "/" + replacement + "/")
+command_hint.edit(":%s/" + pattern + "/" + replacement + "/")
 view.range(regex=pattern).select(duration=250ms, ease="smooth")
 wait(650ms)
 cursor_shape = "bar"
 view.range(regex=pattern).edit(code=replacement, duration=750ms, animation=effect)
 wait(400ms)
 cursor_shape = "block"
-keys.edit("5Gzc")
+command_hint.edit("5Gzc")
 row = 5
 column = 1
 view.range(name="report").fold(duration=500ms, ease="smooth")
 wait(650ms)
-keys.edit("zo")
+command_hint.edit("zo")
 view.range(name="report").unfold(duration=500ms, ease="smooth")
 wait(900ms)
 ```
