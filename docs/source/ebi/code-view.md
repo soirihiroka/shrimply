@@ -4,14 +4,14 @@
 let change = r"""--- a/label.py
 +++ b/label.py
 @@ -2 +2 @@
--    return f'Items: {count}'
-+    return f'{count:02} items'
+-    return f'{n}'
++    return f'{n:02}'
 """
 
-let view = <Code lang="python" width={84%} h-112 font_size={14pt}
+let view = <Code lang="python" width={84%} h-112 font_size={14pt} whitespace-pre-wrap
     line_numbers={true} x_align={Align.Center} y_align={Align.Center}>
-    def label(count):
-        return f'Items: {count}'
+    def label(n):
+        return f'{n}'
 </Code>
 view
 wait(700ms)
