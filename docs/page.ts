@@ -29,17 +29,19 @@ async function icon(path: string) {
 }
 
 const adwaita = "../external/adwaita-icon-theme/Adwaita/symbolic/";
-const [chevron, magnifier, pencil, appIcon] = await Promise.all([
+const [chevron, magnifier, pencil, appIcon, sidebarIcon] = await Promise.all([
   icon(adwaita + "ui/pan-end-symbolic.svg"),
   icon(adwaita + "actions/system-search-symbolic.svg"),
   icon("../assets/icons/pencil-symbolic.svg"),
   icon("../assets/icons/dev.shrimply.Shrimply-symbolic.svg"),
+  icon(adwaita + "actions/sidebar-show-symbolic.svg"),
 ]);
 
 function SiteHeader({ docsUrl }: { docsUrl?: typeof hostedDocsUrl }) {
   const docs = docsUrl?.("index.html") ?? hostedDocsUrl("");
   return template`<header class="site-header">
-    ${docsUrl ? template`<button id="nav-toggle" type="button" aria-controls="sidebar" aria-expanded="false" hidden>Menu</button>` : ""}
+    ${docsUrl ? template`<button id="nav-toggle" type="button" aria-label="Documentation menu"
+      aria-controls="sidebar" aria-expanded="false" hidden>${sidebarIcon}</button>` : ""}
     <a class="site-brand" href="/"${docsUrl ? "" : ' aria-current="page"'}>
       ${appIcon}Shrimply
     </a>
@@ -83,21 +85,20 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
   ];
   return createComponent(SiteDocument, {
     title: "Shrimply",
-    head: template`<meta name="description" content="A cross-platform video editor.">
+    head: template`<meta name="description" content="An open-source, cross-platform video editor.">
       <script defer src="${hostedDocsUrl("_static/install.js")}"></script>`,
     children: template`${createComponent(SiteHeader, {})}
   <main class="landing">
     <section class="landing-hero" aria-labelledby="landing-title">
+      <img class="hero-icon" src="${hostedDocsUrl("_static/shrimply.svg")}" width="128" height="128" alt="">
       <div>
-        <h1 id="landing-title">A <span>Shimple</span><br>Yet Powerful<br>Video Editor</h1>
+        <h1 id="landing-title">A <span>shimple</span> yet <span>powerful</span> open-source video editor</h1>
         <p>Cut video, mix audio, and time captions on one timeline.</p>
         <div class="hero-actions">
           <a class="action-link primary" href="#install">Install</a>
           <a class="action-link" href="${hostedDocsUrl("")}">Docs</a>
         </div>
       </div>
-      <img class="hero-screenshot" src="${hostedDocsUrl("img/editor-overview.png")}" width="1150" height="791"
-        alt="Shrimply editor showing a preview, inspector, and multitrack timeline">
     </section>
     <section class="landing-install" id="install" aria-labelledby="install-title">
       <h2 id="install-title">Install Shrimply</h2>
@@ -173,7 +174,7 @@ function Layout({ id, title, html, demos, headings, pages, searchIndex, previous
     </div>`}
     ${!home && headings.length ? template`<aside class="toc">
       <details open>
-        <summary>On this page</summary>
+        <summary>On this page${chevron}</summary>
         <nav aria-label="On this page">
           <ul>${headings.map(({ id, title, level }) => template`<li data-level="${level}"><a href="#${attr(encodeURIComponent(id))}">${escape(title)}</a></li>`)}</ul>
         </nav>
