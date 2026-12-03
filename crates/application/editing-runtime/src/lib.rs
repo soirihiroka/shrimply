@@ -38,7 +38,7 @@ use shrimply_project_document::project::{
     SequenceScopeId, TrackRef, VideoItemContent, caption_languages, fraction_denominator,
     fraction_numerator,
 };
-use shrimply_project_service::ProjectClient;
+use shrimply_project_service::{ProjectClient, RequestError};
 use shrimply_rpc::editing::{
     self as editing_rpc,
     editing_service_server::{EditingService, EditingServiceServer},
@@ -575,55 +575,49 @@ impl EditingService for EditingRpc {
     ) -> Result<Response<Self::WaveformsStream>, Status> {
         let request = request.into_inner();
         self.verify_path(&request.path)?;
-        // Attached editors can request peaks while their edit is still being published.
-        let inputs = tokio::time::timeout(Duration::from_secs(25), async {
-            loop {
-                let (send, receive) = oneshot::channel();
-                self.waveform_sender
-                    .send(send)
+        let updates: Self::WaveformsStream = if let Some((client, id)) = &self.waveform_source {
+            let shared = tokio::time::timeout(
+                Duration::from_secs(3),
+                client.waveforms(*id, request.inputs),
+            )
+            .await
+            .map_err(|_| Status::deadline_exceeded("project server waveform request timed out"))?
+            .map_err(|error| match error {
+                RequestError::Rpc(status) => *status,
+                error => Status::failed_precondition(error.to_string()),
+            })?;
+            Box::pin(stream::try_unfold(shared, |mut shared| async {
+                let update = tokio::time::timeout(Duration::from_secs(30), shared.message())
                     .await
-                    .map_err(|_| Status::unavailable("editing service is closing"))?;
-                let inputs = receive
-                    .await
-                    .map_err(|_| Status::unavailable("editing service is closing"))?;
-                if inputs.signature() == request.inputs {
-                    break Ok::<_, Status>(inputs);
-                }
-                tokio::time::sleep(CANCELLATION_POLL_INTERVAL).await;
-            }
-        })
-        .await
-        .map_err(|_| Status::aborted("waveform inputs changed before the edit was published"))??;
-        let shared = match &self.waveform_source {
-            Some((client, id))
-                if !inputs.items.is_empty() && inputs.supports_shared_generation() =>
-            {
-                tokio::time::timeout(
-                    Duration::from_secs(3),
-                    client.waveforms(*id, request.inputs),
-                )
-                .await
-                .ok()
-                .and_then(Result::ok)
-            }
-            _ => None,
-        };
-        let cache = self.waveform_cache.clone();
-        let local = stream::once(async move { waveform::stream(inputs, cache) }).flatten();
-        let updates = stream::unfold((shared, Box::pin(local)), |mut state| async {
-            if let Some(shared) = &mut state.0 {
-                match tokio::time::timeout(Duration::from_secs(30), shared.message()).await {
-                    Ok(Ok(Some(update))) => return Some((Ok(update), state)),
-                    Ok(Ok(None)) => return None,
-                    Ok(Err(error)) => {
-                        tracing::debug!(%error, "Shared waveform stream disconnected")
+                    .map_err(|_| {
+                        Status::deadline_exceeded("project server waveform stream timed out")
+                    })??;
+                Ok(update.map(|update| (update, shared)))
+            }))
+        } else {
+            // Attached editors can request peaks before their edit reaches the service.
+            let inputs = tokio::time::timeout(Duration::from_secs(25), async {
+                loop {
+                    let (send, receive) = oneshot::channel();
+                    self.waveform_sender
+                        .send(send)
+                        .await
+                        .map_err(|_| Status::unavailable("editing service is closing"))?;
+                    let inputs = receive
+                        .await
+                        .map_err(|_| Status::unavailable("editing service is closing"))?;
+                    if inputs.signature() == request.inputs {
+                        break Ok::<_, Status>(inputs);
                     }
-                    Err(_) => tracing::debug!("Shared waveform stream timed out"),
+                    tokio::time::sleep(CANCELLATION_POLL_INTERVAL).await;
                 }
-                state.0 = None;
-            }
-            state.1.next().await.map(|update| (update, state))
-        });
+            })
+            .await
+            .map_err(|_| {
+                Status::aborted("waveform inputs changed before the edit was published")
+            })??;
+            Box::pin(waveform::stream(inputs, self.waveform_cache.clone()))
+        };
         Ok(Response::new(Box::pin(
             updates.take_until(self.shutdown.clone().cancelled_owned()),
         )))

@@ -76,11 +76,12 @@ jobs:
             --env SHRIMPLY_PROJECT_SERVER_USERNAME --env SHRIMPLY_PROJECT_SERVER_PASSWORD \
             --publish "127.0.0.1::${port}/tcp" \
             "$SERVER_IMAGE:dev"
-          trap 'docker logs project-server-smoke; docker rm --force project-server-smoke' EXIT
+          response="$(mktemp)"
+          trap 'rm -f "$response"; docker logs project-server-smoke; docker rm --force project-server-smoke' EXIT
           endpoint="http://$(docker port project-server-smoke "${port}/tcp")/v1"
-          curl --fail --silent --show-error --max-time 3 --retry 20 --retry-connrefused --retry-delay 1 \
-            "${endpoint}" \
-            | python3 -c 'import json, sys; info = json.load(sys.stdin); assert info["protocol"] == 4 and info["version"] == sys.argv[1] and info["name"] == "project-server-smoke" and info["git_hash"] == sys.argv[2]' "${expected}" "$GITHUB_SHA"
+          curl --fail --silent --show-error --max-time 3 --retry 20 --retry-all-errors --retry-delay 1 \
+            --output "$response" "$endpoint"
+          python3 -c 'import json, sys; info = json.load(sys.stdin); assert info["protocol"] == 4 and info["version"] == sys.argv[1] and info["name"] == "project-server-smoke" and info["git_hash"] == sys.argv[2]' "${expected}" "$GITHUB_SHA" < "$response"
 
       - name: Export Dev image
         shell: bash
