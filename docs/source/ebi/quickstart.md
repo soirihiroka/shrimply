@@ -50,7 +50,7 @@ fn toss(start: List<Percent, 2>, end_x: Percent, apex: Percent, flight: Duration
                 }),
             Keyframe(time = flight, value = [end_x, bottom], tangents = "manual",
                 handle_in = {
-                    time =-handle_time,
+                    time = -handle_time,
                     value = [-distance / 8, (apex - bottom) * 4 / 3]
                 })
         ])
