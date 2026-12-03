@@ -83,11 +83,14 @@ mod tests {
         let at = source.find("x=0").unwrap();
         editor.move_utf16(at, false);
         let mut input = crate::KeyInput {
-            key: "BracketLeft".into(),
+            key: "[".into(),
             modifiers: crate::Modifiers::default(),
         };
         assert!(!editor.shortcut(&input));
         input.modifiers.control = true;
+        input.modifiers.alt = true;
+        assert!(!editor.shortcut(&input));
+        input.modifiers.alt = false;
         assert!(editor.shortcut(&input));
         let display = editor.display();
         let hint = display.text.find("List<{…},2>").unwrap();

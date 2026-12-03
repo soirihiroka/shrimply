@@ -539,7 +539,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     const format = control && !event.altKey && !event.shiftKey && key.toLowerCase() === "s";
     if (format) event.preventDefault();
     if (event.isComposing || composing) return;
-    if (model.shortcut(JSON.stringify({ key: event.code || event.key, ...modifiers(event) }))) {
+    if (model.shortcut(JSON.stringify({ key, ...modifiers(event) }))) {
       event.preventDefault();
       draw(true);
       return;

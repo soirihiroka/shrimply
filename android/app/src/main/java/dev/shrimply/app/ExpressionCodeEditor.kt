@@ -254,9 +254,9 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
 
     override fun onKeyDown(keyCode: Int, key: KeyEvent): Boolean {
         if (!isEnabled) return false
-        val unmodified = key.getUnicodeChar(0)
-        if (unmodified > 0 && Character.isValidCodePoint(unmodified)) {
-            val input = JSONObject().put("key", String(Character.toChars(unmodified)))
+        val character = key.getUnicodeChar(key.metaState and (KeyEvent.META_CTRL_MASK or KeyEvent.META_META_MASK).inv())
+        if (character > 0 && Character.isValidCodePoint(character)) {
+            val input = JSONObject().put("key", String(Character.toChars(character)))
                 .put("control", key.isCtrlPressed).put("shift", key.isShiftPressed)
                 .put("alt", key.isAltPressed).put("meta", key.isMetaPressed)
             if (event("shortcut", key = input)) return true

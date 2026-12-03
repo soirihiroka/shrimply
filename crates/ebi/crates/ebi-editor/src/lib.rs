@@ -81,12 +81,12 @@ impl Command {
     }
 
     pub fn from_key(input: &KeyInput) -> Option<Self> {
-        if !input.modifiers.control {
+        if !input.modifiers.control || input.modifiers.alt {
             return None;
         }
         match input.key.as_str() {
-            "[" | "{" | "BracketLeft" => Some(Self::Fold),
-            "]" | "}" | "BracketRight" => Some(Self::Unfold),
+            "[" | "{" => Some(Self::Fold),
+            "]" | "}" => Some(Self::Unfold),
             _ => None,
         }
     }
