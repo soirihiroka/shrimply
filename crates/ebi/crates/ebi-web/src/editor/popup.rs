@@ -9,8 +9,8 @@ use ebi_lang::parser::signature_highlights;
 use ebi_render::{GpuRenderer, Options, Renderer, wgpu};
 use serde::Deserialize;
 use std::sync::Arc;
-use wasm_bindgen::JsError;
-use web_sys::HtmlCanvasElement;
+use wasm_bindgen::{JsCast, JsError};
+use web_sys::{HtmlCanvasElement, HtmlElement};
 
 #[derive(Deserialize)]
 pub(super) struct Request {
@@ -23,20 +23,27 @@ pub(super) struct Request {
 }
 
 pub(super) struct Popup {
-    canvas: HtmlCanvasElement,
+    host: HtmlElement,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     configuration: wgpu::SurfaceConfiguration,
     renderer: Renderer,
     gpu: Option<GpuRenderer>,
+    labels: Vec<Element>,
+    size: [u32; 2],
+    offset: Option<usize>,
 }
 
 impl Popup {
     pub fn new(canvas: HtmlCanvasElement, player: &Player) -> Result<Self, JsError> {
+        let host = canvas
+            .parent_element()
+            .and_then(|element| element.dyn_into::<HtmlElement>().ok())
+            .ok_or_else(|| JsError::new("The editor popup needs a scroll container"))?;
         let surface = player
             ._instance
-            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
             .map_err(|error| JsError::new(&format!("Create editor popup surface: {error}")))?;
         let device = player.device.clone();
         let queue = player.queue.clone();
@@ -45,13 +52,16 @@ impl Popup {
         configuration.height = 1;
         surface.configure(&device, &configuration);
         Ok(Self {
-            canvas,
+            host,
             surface,
             device,
             queue,
             configuration,
             renderer: Renderer::default(),
             gpu: None,
+            labels: Vec::new(),
+            size: [1, 1],
+            offset: None,
         })
     }
 
@@ -121,7 +131,8 @@ impl Popup {
         }
         let width = f64::from(width);
         let box_width = (content_width + 2.0 * pad).ceil().min(width);
-        let box_height = (content_y - GAP + pad).ceil().min(height);
+        let content_height = (content_y - GAP + pad).ceil();
+        let box_height = content_height.min(height).min(320.0);
         if let Some(height) = header_height {
             let mut header = panel(
                 "signature",
@@ -148,22 +159,29 @@ impl Popup {
             width: 1.into(),
         });
         labels.insert(0, panel);
-        let [pixels_x, pixels_y] =
-            [box_width, box_height].map(|length| (length * request.scale).round() as u32);
-        validate_surface_size(&self.device, pixels_x, pixels_y)?;
-        let _ = self.canvas.set_attribute(
+        let overflow = content_height - box_height;
+        let _ = self.host.set_attribute(
             "style",
-            &format!("left:{left}px;top:{top}px;width:{box_width}px;height:{box_height}px"),
+            &format!("left:{left}px;top:{top}px;width:{box_width}px;height:{box_height}px;--hover-overflow:{overflow}px"),
         );
+        self.host.set_hidden(false);
+        if self.offset != Some(request.offset) {
+            self.host.set_scroll_top(0);
+        }
+        let [pixels_x, pixels_y] = [f64::from(self.host.client_width()), box_height]
+            .map(|length| (length * request.scale).round() as u32);
+        validate_surface_size(&self.device, pixels_x, pixels_y)?;
         if (pixels_x, pixels_y) != (self.configuration.width, self.configuration.height) {
             self.configuration.width = pixels_x;
             self.configuration.height = pixels_y;
             self.surface.configure(&self.device, &self.configuration);
         }
-        self.canvas.set_hidden(false);
-        match self.draw(&labels, [box_width as u32, box_height as u32]) {
+        self.labels = labels;
+        self.size = [box_width as u32, box_height as u32];
+        self.offset = Some(request.offset);
+        match self.scroll() {
             Ok(true) => {
-                let _ = self.canvas.set_attribute("aria-label", &hover.text());
+                let _ = self.host.set_attribute("aria-label", &hover.text());
                 Ok(true)
             }
             result => {
@@ -173,9 +191,22 @@ impl Popup {
         }
     }
 
-    pub fn hide(&self) {
-        self.canvas.set_hidden(true);
-        let _ = self.canvas.remove_attribute("aria-label");
+    pub fn hide(&mut self) {
+        self.host.set_hidden(true);
+        self.offset = None;
+        let _ = self.host.remove_attribute("aria-label");
+    }
+
+    pub fn scroll(&mut self) -> Result<bool, JsError> {
+        if self.host.hidden() {
+            return Ok(true);
+        }
+        let scroll = f64::from(self.host.scroll_top());
+        let mut labels = self.labels.clone();
+        for label in labels.iter_mut().skip(1) {
+            label.position.values[1] -= scroll;
+        }
+        self.draw(&labels, self.size)
     }
 
     fn draw(&mut self, elements: &[Element], size: [u32; 2]) -> Result<bool, JsError> {

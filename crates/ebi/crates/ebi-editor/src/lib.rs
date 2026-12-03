@@ -273,59 +273,71 @@ impl EditorBuffer {
         self.measure_rows(self.source(), width, measure)
     }
 
-    pub fn display_line_ends<E>(&mut self, width: f64, measure: impl FnMut(&str) -> Result<f64, E>) -> Result<Vec<usize>, E> {
+    pub fn display_line_ends<E>(
+        &mut self,
+        width: f64,
+        measure: impl FnMut(&str) -> Result<f64, E>,
+    ) -> Result<Vec<usize>, E> {
         let width = if self.word_wrap { width } else { f64::INFINITY };
         measure_rows(&self.display().text, width, measure)
     }
 
-    fn measure_rows<E>(&self, source: &str, width: f64, measure: impl FnMut(&str) -> Result<f64, E>) -> Result<Vec<usize>, E> {
+    fn measure_rows<E>(
+        &self,
+        source: &str,
+        width: f64,
+        measure: impl FnMut(&str) -> Result<f64, E>,
+    ) -> Result<Vec<usize>, E> {
         let width = if self.word_wrap { width } else { f64::INFINITY };
         measure_rows(source, width, measure)
     }
 }
 
-fn measure_rows<E>(source: &str, width: f64, mut measure: impl FnMut(&str) -> Result<f64, E>) -> Result<Vec<usize>, E> {
-        let mut ends = Vec::new();
-        let mut widths = HashMap::new();
-        let mut offset = 0;
-        for line in source.split('\n') {
-            let mut edges = vec![(offset, 0.0, false)];
-            let mut x = 0.0;
-            for grapheme in line.graphemes(true) {
-                let advance = match widths.entry(grapheme) {
-                    std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        *entry.insert(measure(grapheme)?)
-                    }
-                };
-                x += advance;
-                offset += grapheme.encode_utf16().count();
-                edges.push((offset, x, grapheme.chars().all(char::is_whitespace)));
-            }
-            let last = edges.len() - 1;
-            let mut first = 0;
-            loop {
-                let mut next = first;
-                let mut word_end = first;
-                while next < last && (next == first || edges[next + 1].1 - edges[first].1 <= width)
-                {
-                    next += 1;
-                    if edges[next].2 {
-                        word_end = next;
-                    }
+fn measure_rows<E>(
+    source: &str,
+    width: f64,
+    mut measure: impl FnMut(&str) -> Result<f64, E>,
+) -> Result<Vec<usize>, E> {
+    let mut ends = Vec::new();
+    let mut widths = HashMap::new();
+    let mut offset = 0;
+    for line in source.split('\n') {
+        let mut edges = vec![(offset, 0.0, false)];
+        let mut x = 0.0;
+        for grapheme in line.graphemes(true) {
+            let advance = match widths.entry(grapheme) {
+                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    *entry.insert(measure(grapheme)?)
                 }
-                if next < last && word_end > first {
-                    next = word_end;
-                }
-                ends.push(edges[next].0);
-                if next == last {
-                    break;
-                }
-                first = next;
-            }
-            offset += 1;
+            };
+            x += advance;
+            offset += grapheme.encode_utf16().count();
+            edges.push((offset, x, grapheme.chars().all(char::is_whitespace)));
         }
-        Ok(ends)
+        let last = edges.len() - 1;
+        let mut first = 0;
+        loop {
+            let mut next = first;
+            let mut word_end = first;
+            while next < last && (next == first || edges[next + 1].1 - edges[first].1 <= width) {
+                next += 1;
+                if edges[next].2 {
+                    word_end = next;
+                }
+            }
+            if next < last && word_end > first {
+                next = word_end;
+            }
+            ends.push(edges[next].0);
+            if next == last {
+                break;
+            }
+            first = next;
+        }
+        offset += 1;
+    }
+    Ok(ends)
 }
 
 impl EditorBuffer {

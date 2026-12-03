@@ -1,6 +1,6 @@
 use super::Editor;
 use ebi_core::code::Highlight;
-use ebi_editor::{CaretHighlights, LintSeverity};
+use ebi_editor::{CaretHighlights, DisplayText, LintSeverity};
 use shrimply_components_skia::{Axis, Scrollbar, ScrollbarState, draw_scrollbar};
 use shrimply_cross_ui_theme::{DARK, LIGHT, Theme};
 use skia_safe::{
@@ -24,6 +24,7 @@ fn paint(color: shrimply_math_color::Color) -> Paint {
 fn draw_context(
     canvas: &Canvas,
     layout: &Paragraph,
+    display: &DisplayText,
     highlights: CaretHighlights<'_>,
     origin: (f32, f32),
     theme: Theme,
@@ -31,13 +32,15 @@ fn draw_context(
     let line_at =
         |offset| layout.get_line_metrics_at(layout.get_line_number_at_utf16_offset(offset)?);
     for (index, guide) in highlights.guides.iter().enumerate() {
-        let (Some(first), Some(last)) = (line_at(guide.body.start), line_at(guide.body.end - 1))
-        else {
+        let (Some(first), Some(last)) = (
+            line_at(display.offset(guide.body.start, true)),
+            line_at(display.offset(guide.body.end - 1, true)),
+        ) else {
             continue;
         };
         let x = layout
             .get_rects_for_range(
-                guide.indent.clone(),
+                display.range(guide.indent.clone()),
                 RectHeightStyle::Tight,
                 RectWidthStyle::Tight,
             )
@@ -61,19 +64,21 @@ fn draw_context(
     }
     let fill = paint(theme.accent_bg.alpha_multiply(0.24));
     for range in highlights.occurrences {
-        for item in
-            layout.get_rects_for_range(range.clone(), RectHeightStyle::Max, RectWidthStyle::Tight)
-        {
+        for item in layout.get_rects_for_range(
+            display.range(range.clone()),
+            RectHeightStyle::Max,
+            RectWidthStyle::Tight,
+        ) {
             canvas.draw_rect(item.rect.with_offset(origin), &fill);
         }
     }
     if let Some(pair) = highlights.brackets {
-        let mut outline = paint(theme.view_fg.alpha_multiply(0.55));
+        let mut outline = paint(theme.accent_bg.alpha_multiply(0.85));
         outline.set_style(skia_safe::paint::Style::Stroke);
         outline.set_stroke_width(1.0);
         for range in pair {
             for item in layout.get_rects_for_range(
-                range.clone(),
+                display.range(range.clone()),
                 RectHeightStyle::Max,
                 RectWidthStyle::Tight,
             ) {
@@ -124,11 +129,15 @@ fn code_paragraph(source: &str, highlights: &[Highlight], width: f32, palette: T
             "string" => palette.accent_green_standalone,
             "comment" => palette.accent_slate_standalone,
             "unused" => palette.view_fg.alpha_multiply(0.45),
+            "inlay" => palette.view_fg.alpha_multiply(0.65),
             _ => continue,
         };
         builder.add_text(&source[offset..span.start]);
         let mut syntax = style.text_style().clone();
         syntax.set_color(skia_safe::Color::from(color));
+        if span.kind.as_ref() == "inlay" {
+            syntax.set_background_paint(&paint(palette.view_fg.alpha_multiply(0.07)));
+        }
         builder.push_style(&syntax);
         builder.add_text(&source[span.start..span.end]);
         builder.pop();
@@ -210,16 +219,13 @@ impl Editor {
                 &paint(theme.view_fg.alpha_multiply(0.045)),
             );
         }
-        draw_context(
-            canvas,
-            layout,
-            self.buffer.caret_highlights(),
-            origin,
-            theme,
-        );
-        for item in
-            layout.get_rects_for_range(selection, RectHeightStyle::Max, RectWidthStyle::Tight)
-        {
+        let (display, highlights) = self.buffer.display_context();
+        draw_context(canvas, layout, display, highlights, origin, theme);
+        for item in layout.get_rects_for_range(
+            display.range(selection),
+            RectHeightStyle::Max,
+            RectWidthStyle::Tight,
+        ) {
             canvas.draw_rect(
                 item.rect.with_offset(origin),
                 &paint(theme.accent_bg.alpha_multiply(0.32)),
@@ -227,9 +233,11 @@ impl Editor {
         }
         layout.paint(canvas, origin);
         for (range, color) in marks {
-            for item in
-                layout.get_rects_for_range(range, RectHeightStyle::Tight, RectWidthStyle::Tight)
-            {
+            for item in layout.get_rects_for_range(
+                display.range(range),
+                RectHeightStyle::Tight,
+                RectWidthStyle::Tight,
+            ) {
                 let rect = item.rect.with_offset(origin);
                 canvas.draw_line(
                     (rect.left, rect.bottom),
@@ -239,9 +247,11 @@ impl Editor {
             }
         }
         if let Some(range) = composition {
-            for item in
-                layout.get_rects_for_range(range, RectHeightStyle::Tight, RectWidthStyle::Tight)
-            {
+            for item in layout.get_rects_for_range(
+                display.range(range),
+                RectHeightStyle::Tight,
+                RectWidthStyle::Tight,
+            ) {
                 let rect = item.rect.with_offset(origin);
                 canvas.draw_line(
                     (rect.left, rect.bottom),
@@ -298,6 +308,7 @@ impl Editor {
 
     pub fn caret_rect(&mut self) -> Rect {
         let index = self.buffer.caret_utf16();
+        let index = self.buffer.display().offset(index, false);
         let len = self.buffer.caret_grapheme_utf16_len();
         let [scroll_x, scroll_y] = self.scroll;
         let layout = self.layout();
@@ -325,8 +336,11 @@ impl Editor {
             (y + self.scroll[1] - INSET).max(0.0),
         );
         let result = self.layout().get_glyph_position_at_coordinate(point);
-        self.buffer
-            .clamp_utf16(usize::try_from(result.position).unwrap_or_default())
+        let offset = self
+            .buffer
+            .display()
+            .source_offset(usize::try_from(result.position).unwrap_or_default());
+        self.buffer.clamp_utf16(offset)
     }
 
     pub(super) fn glyph_offset_at_utf16(&mut self, x: f32, y: f32) -> Option<usize> {
@@ -339,10 +353,11 @@ impl Editor {
             .layout
             .as_mut()?
             .get_closest_utf16_glyph_info_at(point)?;
-        glyph
-            .grapheme_layout_bounds
-            .contains(point)
-            .then_some(glyph.grapheme_cluster_text_range.start)
+        glyph.grapheme_layout_bounds.contains(point).then(|| {
+            self.buffer
+                .display()
+                .source_offset(glyph.grapheme_cluster_text_range.start)
+        })
     }
 
     pub fn hover_text(&mut self, x: f32, y: f32) -> Option<String> {
@@ -359,8 +374,13 @@ impl Editor {
             } else {
                 f32::INFINITY
             };
-            let (source, highlights, _) = self.buffer.presentation();
-            self.layout = Some(code_paragraph(source, highlights, width, palette));
+            let display = self.buffer.display();
+            self.layout = Some(code_paragraph(
+                &display.text,
+                &display.highlights,
+                width,
+                palette,
+            ));
             self.layout_revision = revision;
         }
         self.layout.as_ref().expect("editor layout")

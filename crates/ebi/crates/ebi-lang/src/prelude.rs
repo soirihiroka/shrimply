@@ -353,7 +353,12 @@ fn build_builtins() -> Vec<Builtin> {
     params.push(p("font_weight", Numeric(Dimension::Number), false));
     add(
         "Text",
-        "Render styled text with font, wrapping, and layout options.",
+        concat!(
+            "Render styled text with font, wrapping, and layout options.\n",
+            "@param font Font used to draw the text. Use Font with a file path or an ordered list of font families.\n",
+            "@param font_size Size of the glyphs in points.\n",
+            "@param font_weight Weight from 1 to 1000. Regular is 400 and bold is 700."
+        ),
         params,
         Element,
         false,

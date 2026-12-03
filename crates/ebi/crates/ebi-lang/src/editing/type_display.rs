@@ -1,4 +1,8 @@
-use crate::{CheckedModule, core::{ListLength, Type, Unit}, prelude};
+use crate::{
+    CheckedModule,
+    core::{ListLength, Type, Unit},
+    prelude,
+};
 
 fn name<'a>(checked: &'a CheckedModule, ty: &Type) -> Option<&'a str> {
     checked
@@ -87,4 +91,3 @@ pub fn compact(checked: &CheckedModule, ty: &Type) -> String {
         _ => ty.to_string(),
     }
 }
-

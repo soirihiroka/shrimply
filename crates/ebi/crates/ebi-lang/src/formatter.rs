@@ -21,6 +21,7 @@ impl Default for FormatOptions {
 impl FormatOptions {
     pub const EDITOR: Self = Self {
         indent_width: 2,
+        line_width: 88,
         ..Self::DEFAULT
     };
 
@@ -297,7 +298,13 @@ impl Sink {
         for tag in openings {
             let open = tag.element_span.start - start;
             let close = tag.span.end - start;
-            let width = text[open..close].chars().count() + if tag.self_closing { 2 } else { 1 };
+            let end = tag.element_span.end - start;
+            let width = text[open..end]
+                .split(['\n', '\r'])
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .count();
             let line_start = text[..open].rfind(['\n', '\r']).map_or(0, |end| end + 1);
             let (prefix, margin) = if let Some((_, (end, indent))) = breaks
                 .range(line_start..=open)
@@ -319,8 +326,9 @@ impl Sink {
             let wrap = !multiline
                 && !tag.attributes.is_empty()
                 && prefix + width > self.options.line_width;
+            let child_indent = format!("{margin}{}", self.options.indentation(1));
             if wrap {
-                let indent = format!("\n{margin}{}", self.options.indentation(1));
+                let indent = format!("\n{child_indent}");
                 breaks.extend(tag.attributes.iter().map(|attribute| {
                     let end = attribute.span.start - start;
                     (
@@ -328,6 +336,31 @@ impl Sink {
                         (end, indent.clone()),
                     )
                 }));
+                if let Some(body) = &tag.text_body {
+                    let quoted = ebi_core::template::quote_string(body);
+                    breaks.insert(
+                        text[..close].trim_end_matches([' ', '\t']).len(),
+                        (
+                            end,
+                            format!("\n{child_indent}text={{{quoted}}}\n{margin}/>"),
+                        ),
+                    );
+                    continue;
+                }
+            } else if multiline {
+                for attribute in &tag.attributes {
+                    if let Some(range) = line_indent_before(text, attribute.span.start - start)
+                        && text[range.clone()] != child_indent
+                    {
+                        breaks.insert(range.start, (range.end, child_indent.clone()));
+                    }
+                }
+            }
+            for span in &tag.child_indents {
+                let range = span.start - start..span.end - start;
+                if text[range.clone()] != child_indent {
+                    breaks.insert(range.start, (range.end, child_indent.clone()));
+                }
             }
             if multiline || wrap {
                 if let Some(range) = line_indent_before(text, close) {

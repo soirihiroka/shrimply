@@ -1091,10 +1091,10 @@ pub(crate) fn inlay_hints(
         let position = document.position(span.end);
         let mut hint = json!({"position":position,"label":format!(": {}",ebi_lang::editing::type_display::compact(&module.checked,ty)),"kind":1,"paddingRight":false,
             "tooltip":{"kind":"markdown","value":crate::type_display::tooltip(module,ty)}});
-        if let Some(annotation) = crate::type_display::annotation(module,ty) {
+        if let Some(annotation) = crate::type_display::annotation(module, ty) {
             hint["textEdits"] = json!([{"range":{"start":position,"end":position},"newText":format!(": {annotation}")}]);
         }
-        hints.insert((span.end,0),hint);
+        hints.insert((span.end, 0), hint);
     }
     let program_end = document.text.trim_end().len();
     let program_position = document.position(program_end);

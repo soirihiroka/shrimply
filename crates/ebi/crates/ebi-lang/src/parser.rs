@@ -71,6 +71,8 @@ pub struct MarkupOpening {
     pub opening_end: Option<usize>,
     pub closing: Option<Span>,
     pub closing_indent_is_trivia: bool,
+    pub child_indents: Vec<Span>,
+    pub text_body: Option<std::sync::Arc<str>>,
     pub self_closing: bool,
     pub attributes: Vec<MarkupAttribute>,
 }

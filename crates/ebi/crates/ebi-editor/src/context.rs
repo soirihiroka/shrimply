@@ -1,5 +1,5 @@
 //! Caret-relative decorations in source coordinates for the editor renderers.
-use crate::{EditorBuffer, line_at};
+use crate::{DisplayText, EditorBuffer, line_at};
 use ebi_lang::{
     core::code::Highlight,
     editing::{SymbolOccurrences, closing_delimiter, symbol_occurrences},
@@ -56,10 +56,24 @@ impl EditorBuffer {
     }
 
     pub fn caret_highlights(&mut self) -> CaretHighlights<'_> {
+        self.context();
+        self.highlights_at_caret()
+    }
+
+    pub fn display_context(&mut self) -> (&DisplayText, CaretHighlights<'_>) {
+        self.display();
+        self.context();
+        (
+            self.display.as_ref().expect("editor display"),
+            self.highlights_at_caret(),
+        )
+    }
+
+    fn highlights_at_caret(&self) -> CaretHighlights<'_> {
         let caret = self.caret_utf16();
         let focused = self.focused;
         let selection = self.selection_utf16();
-        let context = self.context();
+        let context = self.context.as_ref().expect("editor context");
         let active_guide = focused
             .then(|| {
                 context

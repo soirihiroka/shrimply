@@ -23,11 +23,16 @@ pub fn parse_source(source: &str) -> (Recovery, Vec<Highlight>) {
 }
 
 /// Collect inferred, unannotated declaration names from the compiler's checked bindings.
-pub fn inferred_bindings<'a>(module: &Module, checked: &'a crate::CheckedModule) -> Vec<(Span, &'a Type)> {
+pub fn inferred_bindings<'a>(
+    module: &Module,
+    checked: &'a crate::CheckedModule,
+) -> Vec<(Span, &'a Type)> {
     let mut bindings = Vec::new();
     for statement in &module.statements {
         statement.visit(&mut |statement| {
-            if let StatementKind::Bind { annotation: None, .. } = statement.kind
+            if let StatementKind::Bind {
+                annotation: None, ..
+            } = statement.kind
                 && let Some(span) = statement.name_span
                 && let Some(ty) = checked.binding_types.get(&statement.span.start)
             {
@@ -40,11 +45,18 @@ pub fn inferred_bindings<'a>(module: &Module, checked: &'a crate::CheckedModule)
 }
 
 /// The completed source prefix usable by either editor when full analysis fails.
-pub fn recovery_prefix(recovery: &Recovery, diagnostic: &crate::core::Diagnostic, entry: &str) -> usize {
+pub fn recovery_prefix(
+    recovery: &Recovery,
+    diagnostic: &crate::core::Diagnostic,
+    entry: &str,
+) -> usize {
     if recovery.diagnostic.is_some() {
         recovery.prefix_end
     } else if diagnostic.source == entry {
-        recovery.module.statements.iter()
+        recovery
+            .module
+            .statements
+            .iter()
             .take_while(|statement| statement.span.end <= diagnostic.span.start)
             .last()
             .map_or(0, |statement| statement.span.end)
@@ -291,6 +303,14 @@ pub fn native_signature(
     builtin: &prelude::Builtin,
     receiver: bool,
 ) -> (String, Vec<(String, String)>) {
+    format_native_signature(builtin, receiver, false)
+}
+
+fn format_native_signature(
+    builtin: &prelude::Builtin,
+    receiver: bool,
+    hover: bool,
+) -> (String, Vec<(String, String)>) {
     let parameters = builtin
         .parameters
         .iter()
@@ -327,14 +347,16 @@ pub fn native_signature(
     } else {
         format!("fn<{capabilities}>")
     };
-    let label = format!(
-        "{prefix} {name}({}){result}",
-        parameters
-            .iter()
-            .map(|(_, label)| label.as_str())
-            .collect::<Vec<_>>()
-            .join(", "),
-    );
+    let args = parameters
+        .iter()
+        .map(|(_, label)| label.as_str())
+        .collect::<Vec<_>>();
+    let inline = format!("{prefix} {name}({}){result}", args.join(", "));
+    let label = if hover && args.len() > 1 && inline.chars().count() > 72 {
+        format!("{prefix} {name}(\n  {}\n){result}", args.join(",\n  "))
+    } else {
+        inline
+    };
     (label, parameters)
 }
 
@@ -344,6 +366,41 @@ pub fn function_hover(
     highlights: &[Highlight],
     offset: usize,
 ) -> Option<(String, &'static str)> {
+    if let Some(opening) = markup_opening_at(&recovery.markup, offset)
+        && let Some(span) = markup_attribute_span(opening, offset)
+        && let Some(attribute) = opening
+            .attributes
+            .iter()
+            .find(|attribute| attribute.span == span && !attribute.utility)
+        && let Some(builtin) = prelude::builtin(&opening.name)
+        && let Some(parameter) = builtin
+            .parameters
+            .iter()
+            .find(|parameter| parameter.name == attribute.name)
+    {
+        let documentation = builtin
+            .documentation
+            .lines()
+            .find_map(|line| {
+                let (name, help) = line
+                    .trim()
+                    .strip_prefix("@param ")?
+                    .split_once(char::is_whitespace)?;
+                (name == parameter.name).then(|| help.trim())
+            })
+            .unwrap_or_else(|| {
+                builtin
+                    .documentation
+                    .split("\n@param")
+                    .next()
+                    .unwrap_or_default()
+            });
+        let optional = if parameter.required { "" } else { "?" };
+        return Some((
+            format!("{}{optional}: {}", parameter.name, parameter.ty),
+            documentation,
+        ));
+    }
     if non_code(highlights, offset) {
         return None;
     }
@@ -371,9 +428,9 @@ pub fn function_hover(
                 .is_some_and(|(_, member)| member == name)
         });
         let first = entries.next()?;
-        let mut signature = native_signature(first, true).0;
+        let mut signature = format_native_signature(first, true, true).0;
         for entry in entries {
-            let overload = native_signature(entry, true).0;
+            let overload = format_native_signature(entry, true, true).0;
             if overload != signature {
                 signature.push('\n');
                 signature.push_str(&overload);
@@ -406,7 +463,14 @@ pub fn function_hover(
         return signature.map(|signature| (signature, ""));
     }
     if let Some(builtin) = prelude::builtin(name) {
-        Some((native_signature(builtin, false).0, builtin.documentation))
+        Some((
+            format_native_signature(builtin, false, true).0,
+            builtin
+                .documentation
+                .split("\n@param")
+                .next()
+                .unwrap_or_default(),
+        ))
     } else if let Some(entry) = prelude::types().get(name) {
         let kind = if entry.variants.is_empty() {
             "type"

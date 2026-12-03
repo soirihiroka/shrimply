@@ -43,6 +43,7 @@ export type EditorModel = {
   clipboard(event: ClipboardEvent): void;
   attach_popup(canvas: HTMLCanvasElement, player: unknown): void;
   hover(json: string): boolean;
+  scroll_popup(): boolean;
   set_preview_error(json: string): void;
   move_caret(offset: number, extend: boolean): void;
   pointer_down(json: string): boolean;
@@ -80,7 +81,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   const viewport = canvas.parentElement!;
   const scroller = viewport.parentElement!;
   const editor = scroller.parentElement!;
-  const popup = editor.querySelector<HTMLCanvasElement>(".ebi-hover")!;
+  const popup = editor.querySelector<HTMLElement>(".ebi-hover")!;
   const options = { signal };
   const scrollOffsets = ["scrollLeft", "scrollTop"] as const;
   let restoreFocus: { id: number; input: HTMLInputElement } | undefined;
@@ -620,6 +621,12 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   canvas.addEventListener("pointerleave", leaveHover, options);
   popup.addEventListener("pointerenter", keepHover, options);
   popup.addEventListener("pointerleave", leaveHover, options);
+  popup.addEventListener("scroll", () => {
+    keepHover();
+    if (!model.scroll_popup()) requestAnimationFrame(() => {
+      if (!signal.aborted && !popup.hidden) model.scroll_popup();
+    });
+  }, options);
   scroller.addEventListener("scroll", () => {
     hideHover();
     draw();

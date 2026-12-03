@@ -162,6 +162,8 @@ impl Parser<'_> {
                 opening_end: None,
                 closing: None,
                 closing_indent_is_trivia: false,
+                child_indents: vec![],
+                text_body: None,
                 self_closing: false,
                 attributes: vec![],
             });
@@ -552,10 +554,18 @@ impl Parser<'_> {
                     )],
                     literal_span,
                 ));
-            } else if self.rest().starts_with("</")
-                && let (Some(index), Some(openings)) = (opening, &mut self.markup)
-            {
-                openings[index].closing_indent_is_trivia = true;
+            } else {
+                let closing = self.rest().starts_with("</");
+                if let (Some(index), Some(openings)) = (opening, &mut self.markup) {
+                    if closing {
+                        openings[index].closing_indent_is_trivia = true;
+                    } else if let Some(line) = literal.rfind(['\n', '\r']) {
+                        openings[index].child_indents.push(Span {
+                            start: literal_span.start + line + 1,
+                            ..literal_span
+                        });
+                    }
+                }
             }
         }
         span.end = self.offset;
@@ -566,6 +576,12 @@ impl Parser<'_> {
                 )));
             }
             if !text.is_empty() {
+                if let [ebi_core::TemplatePart::Text(body)] = text.as_slice()
+                    && !body.contains(['\n', '\r'])
+                    && let (Some(index), Some(openings)) = (opening, &mut self.markup)
+                {
+                    openings[index].text_body = Some(body.clone());
+                }
                 args.push((
                     Some("text".into()),
                     Expr {

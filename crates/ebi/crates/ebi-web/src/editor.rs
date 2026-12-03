@@ -11,6 +11,13 @@ pub struct CodeEditor(EditorBuffer, Option<Popup>);
 impl CodeEditor {
     #[wasm_bindgen(constructor)]
     pub fn new(source: String) -> Self {
+        let source = ebi_lang::formatter::format_source(
+            "editor.ebi",
+            &source,
+            ebi_lang::formatter::FormatOptions::EDITOR,
+            ebi_lang::Limits::default().max_parse_steps,
+        )
+        .unwrap_or(source);
         Self(EditorBuffer::script(source), None)
     }
 
@@ -186,6 +193,10 @@ impl CodeEditor {
         self.0
             .set_preview_error(serde_json::from_str(json).map_err(json_error)?);
         Ok(())
+    }
+
+    pub fn scroll_popup(&mut self) -> Result<bool, JsError> {
+        self.1.as_mut().map_or(Ok(true), Popup::scroll)
     }
 
     pub fn replace(&mut self, start: usize, end: usize, text: &str, typing: bool) {

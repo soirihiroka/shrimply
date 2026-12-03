@@ -47,7 +47,9 @@
 .ebi-editor .syntax-guide { color: color-mix(in srgb, var(--ebi-text) 18%, transparent); }
 .ebi-editor .syntax-active-guide { color: color-mix(in srgb, var(--ebi-text) 42%, transparent); }
 .ebi-editor .syntax-occurrence { color: color-mix(in srgb, var(--ebi-accent) 24%, transparent); }
-.ebi-editor .syntax-bracket { color: color-mix(in srgb, var(--ebi-text) 55%, transparent); }
+.ebi-editor .syntax-bracket { color: color-mix(in srgb, var(--ebi-accent) 85%, transparent); }
+.ebi-editor .syntax-inlay { color: var(--ebi-muted); }
+.ebi-editor .syntax-inlay-bg { color: color-mix(in srgb, var(--ebi-text) 7%, transparent); }
 .ebi-editor .syntax-unused { color: color-mix(in srgb, currentColor 45%, transparent); }
 .ebi-editor .syntax-warning { color: light-dark(#985c00, #f6d32d); }
 .ebi-editor .syntax-error { color: light-dark(#c01c28, #ff7b63); }
@@ -154,8 +156,15 @@
 .ebi-hover {
   position: absolute;
   z-index: 2;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border-radius: 8px;
+  background: var(--ebi-popover);
   filter: drop-shadow(0 1px 2px rgb(0 0 0 / 22%)) drop-shadow(0 8px 16px rgb(0 0 0 / 28%));
 }
+.ebi-hover::after { content: ""; display: block; height: var(--hover-overflow, 0px); }
+.ebi-hover canvas { position: sticky; top: 0; display: block; width: 100%; height: 100%; }
 .ebi-completions button {
   display: flex;
   align-items: center;
