@@ -2,52 +2,24 @@
 
 ## Run Shrimply
 
-Shrimply is currently pre-alpha software. See your platform's page for system
-requirements and installation:
-
-* [Linux](linux.md)
-* [macOS](macos.md)
-* [Windows](windows.md)
-* [Android](android.md)
-* Build from source: [Development](development.md)
+Install on [Linux](linux.md), [macOS](macos.md), [Windows](windows.md), or
+[Android](android.md), or [build from source](development.md).
 
 ## Create a project
 
-Start Shrimply without a project path to open the launcher. Select
-<span class="guilabel">Create Project</span>, then choose a name, canvas width, canvas height,
-and frame rate. A new project is a `.shrimp` file and starts with a caption
-track, a video track, and an audio track.
+In the launcher, select <span class="guilabel">Create Project</span>. Set a name,
+canvas size, and frame rate.
 
 ## Open a project
 
-Select <span class="guilabel">Open Project</span> to open a `.shrimp`, `.sjson` (or legacy
-`.json`), `.otio`, or `.kdenlive` project.
-
-On Linux, double-click a `.shrimp` file to open it. If a file manager already
-has a different default, use <span class="guilabel">Open With</span> and pick Shrimply or
-Shrimply Qt.
+Select <span class="guilabel">Open Project</span> to open a `.shrimp`, `.sjson`,
+legacy `.json`, `.otio`, or `.kdenlive` project.
 
 ## Build a timeline
 
-Open the application menu and choose New Track to add a
-caption, video, audio, or comment track. Drop or paste media onto a compatible
-track, then select a clip to edit it in the inspector.
-
-Essential shortcuts:
-
-* <kbd>Space</kbd>: play or pause
-* <kbd>S</kbd>: split every clip at the playhead
-* <kbd>D</kbd>: delete the selection
-* <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>: undo / redo
-
-In the GTK app, press <kbd>Ctrl</kbd>+<kbd>?</kbd> (or open **Keyboard Shortcuts** from the
-application menu) to browse all shortcuts. See [Editor and Timeline](guides/editor.md) for
-timeline editing tools, [Media](guides/media.md) for supported formats, and
-[Modifiers, Keyframes, and Transitions](guides/modifiers.md) for keyframes, effects, and transitions.
+Use **New Track** to add a track, then drop or paste media into it. Select a clip to
+edit it in the inspector. See [Editor and Timeline](guides/editor.md) for tools and shortcuts.
 
 ## Save and export
 
-Use Save or Save As to write the project.
-Select <span class="guilabel">Export</span> to render a video or GIF, export captions, or write
-project data. See [Export](guides/export.md) for formats, encoders, and command-line
-rendering.
+Use **Save** to write the project. Select [**Export**](guides/export.md) to render a video.

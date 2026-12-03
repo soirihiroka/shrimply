@@ -29,19 +29,19 @@ async function icon(path: string) {
 }
 
 const adwaita = "../external/adwaita-icon-theme/Adwaita/symbolic/";
-const [chevron, magnifier, pencil] = await Promise.all([
+const [chevron, magnifier, pencil, appIcon] = await Promise.all([
   icon(adwaita + "ui/pan-end-symbolic.svg"),
   icon(adwaita + "actions/system-search-symbolic.svg"),
   icon("../assets/icons/pencil-symbolic.svg"),
+  icon("../assets/icons/dev.shrimply.Shrimply-symbolic.svg"),
 ]);
 
 function SiteHeader({ docsUrl }: { docsUrl?: typeof hostedDocsUrl }) {
-  const logo = (docsUrl ?? hostedDocsUrl)("_static/shrimply.svg");
   const docs = docsUrl?.("index.html") ?? hostedDocsUrl("");
   return template`<header class="site-header">
     ${docsUrl ? template`<button id="nav-toggle" type="button" aria-controls="sidebar" aria-expanded="false" hidden>Menu</button>` : ""}
     <a class="site-brand" href="/"${docsUrl ? "" : ' aria-current="page"'}>
-      <img src="${attr(logo)}" width="28" height="28" alt="">Shrimply
+      ${appIcon}Shrimply
     </a>
     <nav aria-label="Main navigation">
       <a href="${attr(docs)}"${docsUrl ? ' aria-current="true"' : ""}>Docs</a>
@@ -79,6 +79,7 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
     { id: "macos", name: "macOS", steps: template`<pre><code>${escape(homebrew)}</code></pre>` },
     { id: "windows", name: "Windows", steps: template`<p>Get the Windows ZIP from <a href="${repository}/releases">GitHub Releases</a>, extract it, and run <code>shrimply.exe</code>.</p>` },
     { id: "android", name: "Android", steps: template`<p>Install <a href="https://obtainium.imranr.dev">Obtainium</a>, then <a href="${attr(obtainium)}">add Shrimply</a>.</p>` },
+    { id: "ios", name: "iOS", steps: template`<p>Coming soon.</p>` },
   ];
   return createComponent(SiteDocument, {
     title: "Shrimply",
@@ -86,17 +87,28 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
       <script defer src="${hostedDocsUrl("_static/install.js")}"></script>`,
     children: template`${createComponent(SiteHeader, {})}
   <main class="landing">
-    <img class="home-logo" src="${hostedDocsUrl("_static/shrimply.svg")}" alt="" width="96" height="96">
-    <h1>Shrimply</h1>
-    <p>A cross-platform video editor in pre-alpha.</p>
-    <h2 id="install-title">Install Shrimply</h2>
-    <section class="installation" aria-labelledby="install-title">
-      ${platforms.map(({ id, name, steps }) => template`<details name="install" id="install-${id}">
-        <summary>${name}</summary>
-        ${steps}
-        <a href="${hostedDocsUrl(id + ".html")}">${name} guide</a>
-      </details>`)}
-      <details name="install" id="install-ios"><summary>iOS</summary><p>Coming soon.</p></details>
+    <section class="landing-hero" aria-labelledby="landing-title">
+      <div>
+        <h1 id="landing-title">A <span>Shimple</span><br>Yet Powerful<br>Video Editor</h1>
+        <p>Cut video, mix audio, and time captions on one timeline.</p>
+        <div class="hero-actions">
+          <a class="action-link primary" href="#install">Install</a>
+          <a class="action-link" href="${hostedDocsUrl("")}">Docs</a>
+        </div>
+      </div>
+      <img class="hero-screenshot" src="${hostedDocsUrl("img/editor-overview.png")}" width="1150" height="791"
+        alt="Shrimply editor showing a preview, inspector, and multitrack timeline">
+    </section>
+    <section class="landing-install" id="install" aria-labelledby="install-title">
+      <h2 id="install-title">Install Shrimply</h2>
+      <p>Shrimply is in pre-alpha.</p>
+      <div class="installation">
+        ${platforms.map(({ id, name, steps }) => template`<details name="install" id="install-${id}">
+          <summary>${name}${chevron}</summary>
+          ${steps}
+          ${id === "ios" ? "" : template`<a href="${hostedDocsUrl(id + ".html")}">${name} guide</a>`}
+        </details>`)}
+      </div>
     </section>
   </main>`,
   });
