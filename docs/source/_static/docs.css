@@ -127,7 +127,8 @@ button {
   height: 1rem;
 }
 .icon svg { display: block; width: 100%; height: 100%; }
-.icon path { fill: currentColor; }
+.icon path:not([fill="none"]) { fill: currentColor; }
+.icon path[stroke]:not([stroke="none"]) { stroke: currentColor; }
 .site-nav summary .icon { rotate: 90deg; }
 .site-nav details[open] > summary .icon { rotate: -90deg; }
 .site-nav a {

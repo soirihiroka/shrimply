@@ -38,7 +38,7 @@ const [chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon
   icon(adwaita + "actions/sidebar-show-symbolic.svg"),
   icon("../assets/icons/code-symbolic.svg"),
   icon(adwaita + "actions/document-save-symbolic.svg"),
-  icon(adwaita + "mimetypes/text-x-generic-symbolic.svg"),
+  icon("../assets/icons/book-symbolic.svg"),
   icon(adwaita + "actions/chat-message-new-symbolic.svg"),
 ]);
 
