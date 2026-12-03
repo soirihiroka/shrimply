@@ -85,8 +85,16 @@ impl EditorBuffer {
         }
         if pointer.modifiers.control
             && let Some(offset) = pointer.glyph_offset
-            && let Some(definition) = self.definition_at_utf16(offset)
+            && let Some(definition) = self.definition_at_glyph(offset)
         {
+            // A jump must reveal a declaration hidden inside a folded region.
+            let target = crate::byte_at_utf16(self.source(), definition);
+            let before = self.folds.len();
+            self.folds.retain(|fold| !fold.contains(&target));
+            if self.folds.len() != before {
+                self.display = None;
+                self.revision += 1;
+            }
             self.mouse = None;
             self.press = None;
             self.move_utf16(definition, false);
@@ -230,8 +238,17 @@ mod tests {
         let source = "let total = 1\nlet result = total + 1";
         let mut editor = EditorBuffer::script(source.into());
         let occurrence = source.rfind("total").unwrap();
+        let glyph = editor.display().offset(occurrence, true);
+        assert_eq!(
+            editor.definition_link(glyph),
+            Some(glyph..glyph + "total".len())
+        );
+        let inlay = editor
+            .display()
+            .offset(source.find("total").unwrap() + "total".len(), false);
+        assert!(editor.definition_link(inlay).is_none());
         let pointer = Pointer::from_json(&format!(
-            r#"{{"id":1,"x":0,"y":0,"offset":{occurrence},"glyph_offset":{occurrence},"control":true,"alt":true,"shift":true,"meta":true}}"#,
+            r#"{{"id":1,"x":0,"y":0,"offset":{occurrence},"glyph_offset":{glyph},"control":true,"alt":true,"shift":true,"meta":true}}"#,
         )).unwrap();
         assert!(
             pointer.modifiers.control

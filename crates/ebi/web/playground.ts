@@ -107,7 +107,6 @@ async function mount({ root, source, base, signal }: {
   signal: AbortSignal;
 }) {
   const editor = root.querySelector<HTMLCanvasElement>(".ebi-editor canvas")!;
-  const popup = root.querySelector<HTMLCanvasElement>(".ebi-hover canvas")!;
   const menu = root.querySelector<HTMLElement>(".ebi-completions")!;
   const canvas = root.querySelector<HTMLCanvasElement>("[data-preview]")!;
   const playback = root.querySelector<HTMLButtonElement>("[data-playback]")!;
@@ -196,7 +195,6 @@ async function mount({ root, source, base, signal }: {
         frameRate = await refreshRate;
         if (signal.aborted) return;
         player = await ebi.Player.create(canvas, undefined, frameRate);
-        if (!signal.aborted) model.attach_popup(popup, player);
       }
       if (signal.aborted) return;
       showSourceError();

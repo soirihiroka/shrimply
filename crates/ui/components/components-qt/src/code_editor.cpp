@@ -42,19 +42,39 @@ static bool formatShortcut(QKeyEvent *event) {
     return event->matches(QKeySequence::Save);
 }
 
-static QByteArray pointerJson(QPointF point, double time,
-    Qt::KeyboardModifiers modifiers = {}, int id = 0, bool touch = false) {
-    bool control = modifiers.testFlag(Qt::ControlModifier);
+static bool definitionControl(Qt::KeyboardModifiers modifiers) {
+#ifdef Q_OS_MACOS
+    if (modifiers.testFlag(Qt::MetaModifier)) return true;
+#endif
+    return modifiers.testFlag(Qt::ControlModifier);
+}
+
+static QJsonObject modifierJson(Qt::KeyboardModifiers modifiers) {
     bool meta = modifiers.testFlag(Qt::MetaModifier);
 #ifdef Q_OS_MACOS
-    std::swap(control, meta);
-    control = control || meta;
+    meta = modifiers.testFlag(Qt::ControlModifier);
 #endif
-    return QJsonDocument(QJsonObject{
-        {"id", id}, {"x", point.x()}, {"y", point.y()}, {"time", time},
-        {"touch", touch}, {"control", control}, {"meta", meta},
+    return {
+        {"control", definitionControl(modifiers)}, {"meta", meta},
         {"shift", modifiers.testFlag(Qt::ShiftModifier)}, {"alt", modifiers.testFlag(Qt::AltModifier)},
-    }).toJson(QJsonDocument::Compact);
+    };
+}
+
+static QByteArray keyJson(QKeyEvent *event) {
+    auto input = modifierJson(event->modifiers());
+    input.insert("key", QKeySequence(event->key()).toString(QKeySequence::PortableText));
+    return QJsonDocument(input).toJson(QJsonDocument::Compact);
+}
+
+static QByteArray pointerJson(QPointF point, double time,
+    Qt::KeyboardModifiers modifiers = {}, int id = 0, bool touch = false) {
+    auto input = modifierJson(modifiers);
+    input.insert("id", id);
+    input.insert("x", point.x());
+    input.insert("y", point.y());
+    input.insert("time", time);
+    input.insert("touch", touch);
+    return QJsonDocument(input).toJson(QJsonDocument::Compact);
 }
 
 void write_editor_clipboard(rust::Str text) {
@@ -93,11 +113,13 @@ void CodeEditorItem::hoverEnterEvent(QHoverEvent *event) { hoverMoveEvent(event)
 
 void CodeEditorItem::hoverMoveEvent(QHoverEvent *event) {
     state_->hover = event->position();
+    if (state_->editor->pointer_move(utf8(pointerJson(*state_->hover, event->timestamp(), event->modifiers())))) refresh();
     emit hoverTextChanged();
 }
 
 void CodeEditorItem::hoverLeaveEvent(QHoverEvent *) {
     state_->hover.reset();
+    if (state_->editor->pointer_leave()) refresh();
     emit hoverTextChanged();
 }
 
@@ -175,21 +197,26 @@ void CodeEditorItem::commit() {
 }
 
 bool CodeEditorItem::event(QEvent *event) {
-    if (event->type() == QEvent::ShortcutOverride && hasActiveFocus()
-        && formatShortcut(static_cast<QKeyEvent *>(event))) {
-        event->accept();
-        return true;
+    if (event->type() == QEvent::ShortcutOverride && hasActiveFocus()) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (formatShortcut(key) || state_->editor->shortcut(utf8(keyJson(key)), true)) {
+            event->accept();
+            return true;
+        }
     }
     return QQuickPaintedItem::event(event);
 }
 
 void CodeEditorItem::keyPressEvent(QKeyEvent *event) {
     auto &editor = *state_->editor;
+    if (editor.set_definition_control(definitionControl(event->modifiers()))) refresh();
     const auto extend = event->modifiers().testFlag(Qt::ShiftModifier);
     const auto control = event->modifiers().testFlag(Qt::ControlModifier);
     bool handled = true;
     if (formatShortcut(event)) {
         handled = editor.key("format", false, false);
+    } else if (editor.shortcut(utf8(keyJson(event)), false)) {
+        handled = true;
     } else if (event->matches(QKeySequence::Copy) || event->matches(QKeySequence::Cut)) {
         editor.copy_to_clipboard(event->matches(QKeySequence::Cut));
     } else if (event->matches(QKeySequence::Paste)) {
@@ -232,6 +259,11 @@ void CodeEditorItem::keyPressEvent(QKeyEvent *event) {
     }
     event->setAccepted(handled);
     if (handled) refresh();
+}
+
+void CodeEditorItem::keyReleaseEvent(QKeyEvent *event) {
+    if (state_->editor->set_definition_control(definitionControl(event->modifiers()))) refresh();
+    QQuickPaintedItem::keyReleaseEvent(event);
 }
 
 void CodeEditorItem::inputMethodEvent(QInputMethodEvent *event) {

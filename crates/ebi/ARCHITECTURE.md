@@ -97,11 +97,13 @@ WebGPU readback. Desktop PNG and video export also use readback.
 
 ## Headless Rust API
 
+This example uses the documented CLI scene from the repository root.
+
 ```rust
 use std::collections::BTreeMap;
 use ebi_lang::{Engine, FileSources, Reload, Session};
 
-let sources = FileSources::new("examples").unwrap();
+let sources = FileSources::new("docs/source/ebi/scenes").unwrap();
 let mut engine = Engine::default();
 let prepared = engine.prepare("hello.ebi", &sources, &BTreeMap::new()).unwrap();
 assert!(!prepared.animation.layers.is_empty());

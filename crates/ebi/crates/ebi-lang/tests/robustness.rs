@@ -2,6 +2,8 @@ use ebi_core::{Fraction, Number, Type, Value};
 use ebi_lang::{Engine, FileSources, MemorySources, Reload, Session, Sources};
 use std::collections::BTreeMap;
 
+const GUIDE_SCENES: &str = "../../../../docs/source/ebi/scenes";
+
 fn run(text: &str) -> Result<ebi_lang::Prepared, ebi_core::Diagnostic> {
     let mut files = MemorySources::default();
     files.insert("main.ebi", format!("{}\nAnimation()", text));
@@ -214,15 +216,14 @@ fn source_changes_during_prepare_discard_revision() {
     );
 }
 #[test]
-fn all_shipped_examples_prepare() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+fn all_guide_scenes_prepare() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GUIDE_SCENES);
     let sources = FileSources::new(&root).unwrap();
-    let mut examples =
-        std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.ends_with(".ebi") && name != "theme.ebi")
-            .collect::<Vec<_>>();
+    let mut examples = std::fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".ebi") && name != "theme.ebi")
+        .collect::<Vec<_>>();
     examples.sort();
     for path in &examples {
         let p = Engine::default()
@@ -234,7 +235,7 @@ fn all_shipped_examples_prepare() {
 
 #[test]
 fn demo_labels_change_at_their_placed_timeline_boundaries() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GUIDE_SCENES);
     let sources = FileSources::new(root).unwrap();
     for (path, id, samples) in [
         (

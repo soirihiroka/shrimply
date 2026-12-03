@@ -7,19 +7,32 @@ use ebi_lang::{
     },
     editing::{inferred_bindings, recovery_prefix, type_display},
 };
-use std::ops::Range;
+use std::{cmp::Reverse, ops::Range};
 
 /// Virtual text drawn by editor hosts. Its inlays never enter the source buffer.
 pub struct DisplayText {
     pub text: String,
     pub highlights: Vec<Highlight>,
-    inlays: Vec<Inlay>,
+    edits: Vec<Projection>,
 }
 
-struct Inlay {
-    source: usize,
+struct Projection {
+    source: Range<usize>,
     display: Range<usize>,
-    ty: Type,
+    ty: Option<Type>,
+}
+
+fn project(edits: &[Projection], offset: usize, after: bool) -> usize {
+    let index = edits
+        .partition_point(|edit| edit.source.start < offset || after && edit.source.start == offset);
+    index.checked_sub(1).map_or(offset, |index| {
+        let edit = &edits[index];
+        if offset < edit.source.end {
+            edit.display.start
+        } else {
+            edit.display.end + offset - edit.source.end
+        }
+    })
 }
 
 #[cfg(test)]
@@ -62,6 +75,57 @@ mod tests {
         assert!(hover.signature.unwrap().contains("return count"));
         assert_eq!(editor.source(), source);
     }
+
+    #[test]
+    fn folding_keeps_source_offsets_and_inlay_hover_across_nested_levels() {
+        let source = "fn demo(): Number {\n    let rows = [\n        { x=0, y=2 },\n        { x=1, y=4 },\n    ]\n    return 1\n}\n";
+        let mut editor = EditorBuffer::script(source.into());
+        let at = source.find("x=0").unwrap();
+        editor.move_utf16(at, false);
+        let mut input = crate::KeyInput {
+            key: "[".into(),
+            modifiers: crate::Modifiers::default(),
+        };
+        assert!(!editor.shortcut(&input));
+        input.modifiers.control = true;
+        input.modifiers.alt = true;
+        assert!(!editor.shortcut(&input));
+        input.modifiers.alt = false;
+        assert!(editor.shortcut(&input));
+        let display = editor.display();
+        let hint = display.text.find("List<{…},2>").unwrap();
+        let offset = display.text[..hint].encode_utf16().count();
+        assert!(!display.text.contains("x=0"));
+        let kind = editor
+            .hover_display_utf16(offset)
+            .unwrap()
+            .signature
+            .unwrap();
+        assert!(kind.contains("x: Number"));
+        assert!(kind.contains("y: Number"));
+        assert!(editor.command(crate::Command::Fold, false, false, None));
+        assert!(!editor.display().text.contains("rows"));
+        assert!(editor.command(crate::Command::Unfold, false, false, None));
+        assert!(editor.display().text.contains("rows"));
+        assert!(!editor.display().text.contains("x=0"));
+        editor.move_utf16(source.find("let rows").unwrap(), false);
+        input.key = "]".into();
+        assert!(editor.shortcut(&input));
+        assert!(editor.display().text.contains("x=0"));
+        assert_eq!(editor.source(), source);
+        assert!(!editor.changed());
+
+        editor.move_utf16(at, false);
+        assert!(editor.command(crate::Command::Fold, false, false, None));
+        assert!(editor.command(crate::Command::Delete, false, false, None));
+        assert!(editor.display().text.contains("x=0"));
+        assert_eq!(editor.source(), source);
+
+        assert!(editor.command(crate::Command::Fold, false, false, None));
+        let opener = source.find('[').unwrap();
+        editor.replace_utf16(Some(opener..opener + 1), "");
+        assert!(editor.display().text.contains("x=0"));
+    }
 }
 
 impl DisplayText {
@@ -73,33 +137,38 @@ impl DisplayText {
         }
     }
 
-    fn preceding_inlay(&self, offset: usize) -> Option<&Inlay> {
+    fn preceding_edit(&self, offset: usize) -> Option<&Projection> {
         let index = self
-            .inlays
-            .partition_point(|inlay| inlay.display.start <= offset);
-        self.inlays.get(index.checked_sub(1)?)
+            .edits
+            .partition_point(|edit| edit.display.start <= offset);
+        self.edits.get(index.checked_sub(1)?)
     }
 
     pub(super) fn inlay_type(&self, offset: usize) -> Option<&Type> {
-        self.preceding_inlay(offset)
-            .filter(|inlay| inlay.display.contains(&offset))
-            .map(|inlay| &inlay.ty)
+        self.preceding_edit(offset)
+            .filter(|edit| edit.display.contains(&offset))?
+            .ty
+            .as_ref()
+    }
+
+    pub(super) fn glyph_source_offset(&self, offset: usize) -> Option<usize> {
+        self.preceding_edit(offset)
+            .is_none_or(|edit| !edit.display.contains(&offset))
+            .then(|| self.source_offset(offset))
     }
 
     pub fn source_offset(&self, offset: usize) -> usize {
-        self.preceding_inlay(offset).map_or(offset, |inlay| {
-            inlay.source + offset.saturating_sub(inlay.display.end)
+        self.preceding_edit(offset).map_or(offset, |edit| {
+            if offset < edit.display.end {
+                edit.source.start
+            } else {
+                edit.source.end + offset - edit.display.end
+            }
         })
     }
 
     pub fn offset(&self, offset: usize, after: bool) -> usize {
-        let index = self
-            .inlays
-            .partition_point(|inlay| inlay.source < offset || after && inlay.source == offset);
-        index.checked_sub(1).map_or(offset, |index| {
-            let inlay = &self.inlays[index];
-            inlay.display.end + offset - inlay.source
-        })
+        project(&self.edits, offset, after)
     }
 
     pub fn range(&self, source: Range<usize>) -> Range<usize> {
@@ -107,7 +176,8 @@ impl DisplayText {
             let offset = self.offset(source.start, false);
             return offset..offset;
         }
-        self.offset(source.start, true)..self.offset(source.end, false)
+        let start = self.offset(source.start, true);
+        start..self.offset(source.end, false).max(start)
     }
 }
 
@@ -141,49 +211,67 @@ impl EditorBuffer {
             let mut visual = String::with_capacity(source.len());
             let mut prev = 0;
             let mut source_utf16 = 0;
-            let mut inserted_utf16 = 0;
-            let mut inlays = vec![];
+            let mut display_utf16 = 0;
+            let mut projections = vec![];
             let mut bytes = vec![];
             let mut styled = vec![];
+            let mut edits: Vec<_> = self
+                .folds
+                .iter()
+                .cloned()
+                .map(|range| (range, " …".into(), None))
+                .collect();
             if let Some(module) = &checked {
                 for (span, ty) in inferred_bindings(&module.ast, &module.checked) {
                     let label = format!(": {}", type_display::compact(&module.checked, ty));
-                    let chunk = &source[prev..span.end];
-                    visual.push_str(chunk);
-                    source_utf16 += chunk.encode_utf16().count();
-                    let start = visual.len();
-                    visual.push_str(&label);
-                    styled.push(Highlight {
-                        start,
-                        end: visual.len(),
-                        kind: "inlay".into(),
-                    });
-                    bytes.push((span.end, visual.len() - span.end));
-                    let start = source_utf16 + inserted_utf16;
-                    inserted_utf16 += label.encode_utf16().count();
-                    inlays.push(Inlay {
-                        source: source_utf16,
-                        display: start..source_utf16 + inserted_utf16,
-                        ty: ty.clone(),
-                    });
-                    prev = span.end;
+                    edits.push((span.end..span.end, label, Some(ty.clone())));
                 }
             }
+            edits.sort_by_key(|(range, _, _)| (range.start, Reverse(range.end)));
+            for (range, label, ty) in edits {
+                if range.start < prev {
+                    continue;
+                }
+                let chunk = &source[prev..range.start];
+                visual.push_str(chunk);
+                let chunk_utf16 = chunk.encode_utf16().count();
+                source_utf16 += chunk_utf16;
+                display_utf16 += chunk_utf16;
+                let start = visual.len();
+                visual.push_str(&label);
+                let end = visual.len();
+                styled.push(Highlight {
+                    start,
+                    end,
+                    kind: "inlay".into(),
+                });
+                prev = range.end;
+                let hidden = source[range.clone()].encode_utf16().count();
+                let inserted = label.encode_utf16().count();
+                bytes.push(Projection {
+                    source: range,
+                    display: start..end,
+                    ty: None,
+                });
+                projections.push(Projection {
+                    source: source_utf16..source_utf16 + hidden,
+                    display: display_utf16..display_utf16 + inserted,
+                    ty,
+                });
+                source_utf16 += hidden;
+                display_utf16 += inserted;
+            }
             visual.push_str(&source[prev..]);
-            let offset = |byte, after| {
-                let index = bytes.partition_point(|&(at, _)| at < byte || after && at == byte);
-                byte + index.checked_sub(1).map_or(0, |index| bytes[index].1)
-            };
             styled.extend(highlights.iter().map(|mark| Highlight {
-                start: offset(mark.start, true),
-                end: offset(mark.end, false),
+                start: project(&bytes, mark.start, true),
+                end: project(&bytes, mark.end, false),
                 kind: mark.kind.clone(),
             }));
             let highlights = normalize_highlights(&styled, &visual);
             self.display = Some(DisplayText {
                 text: visual,
                 highlights,
-                inlays,
+                edits: projections,
             });
         }
         self.display.as_ref().expect("editor display")

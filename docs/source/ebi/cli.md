@@ -33,11 +33,15 @@ $ shrimply ebi video scene.ebi --output animation.mp4
 
 ## Reflected input overrides
 
-Pass typed JSON values to `reflect(...)` inputs with `--set`:
+Pass typed JSON values to `reflect(...)` inputs with `--set`. Save this example as `scene.ebi`.
+
+```ebi
+let seconds = reflect(2)
+wait(seconds * 1s)
+```
 
 ```console
-$ shrimply ebi check examples/hello.ebi --set hello.ebi::repetitions=4
-$ shrimply ebi check examples/data.ebi --set data.ebi::bar_color='"#FF8800"'
+$ shrimply ebi check scene.ebi --set scene.ebi::seconds=4
 ```
 
 ## Defaults, flags, and exit codes

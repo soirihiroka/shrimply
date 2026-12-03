@@ -35,7 +35,7 @@ export function playgroundMarkup(source: string) {
         </div>`).join("")}
       </div>
     </div>
-    <div class="ebi-hover" role="tooltip" hidden><canvas width="1" height="1"></canvas></div>
+    <div class="ebi-hover" role="tooltip" hidden></div>
     <div class="ebi-completions" aria-label="Completions" hidden></div>
   </div>`;
 }

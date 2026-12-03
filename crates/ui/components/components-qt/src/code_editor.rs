@@ -1,4 +1,4 @@
-use shrimply_code_editor_ffi::{ColorType, Command, Editor, Pointer};
+use shrimply_code_editor_ffi::{ColorType, Command, Editor, KeyInput, Pointer};
 
 #[cxx::bridge(namespace = "shrimply")]
 mod ffi {
@@ -26,10 +26,13 @@ mod ffi {
         fn focus(self: &mut QtCodeEditor, focused: bool);
         fn changed(self: &mut QtCodeEditor) -> bool;
         fn key(self: &mut QtCodeEditor, key: &str, extend: bool, word: bool) -> bool;
+        fn shortcut(self: &mut QtCodeEditor, json: &str, probe: bool) -> bool;
         fn pointer_down(self: &mut QtCodeEditor, json: &str);
         fn pointer_move(self: &mut QtCodeEditor, json: &str) -> bool;
         fn pointer_up(self: &mut QtCodeEditor, json: &str) -> bool;
         fn pointer_cancel(self: &mut QtCodeEditor, json: &str);
+        fn pointer_leave(self: &mut QtCodeEditor) -> bool;
+        fn set_definition_control(self: &mut QtCodeEditor, control: bool) -> bool;
         fn hover(self: &mut QtCodeEditor, json: &str) -> String;
         fn scroll(self: &mut QtCodeEditor, json: &str) -> bool;
         fn type_text(self: &mut QtCodeEditor, value: &str);
@@ -56,6 +59,25 @@ fn new_code_editor() -> Box<QtCodeEditor> {
 }
 
 impl QtCodeEditor {
+    fn shortcut(&mut self, json: &str, probe: bool) -> bool {
+        let Ok(input) = serde_json::from_str::<KeyInput>(json) else {
+            return false;
+        };
+        if probe {
+            Command::from_key(&input).is_some()
+        } else {
+            self.0.shortcut(&input)
+        }
+    }
+
+    fn pointer_leave(&mut self) -> bool {
+        self.0.pointer_leave()
+    }
+
+    fn set_definition_control(&mut self, control: bool) -> bool {
+        self.0.set_definition_control(control)
+    }
+
     fn hover(&mut self, json: &str) -> String {
         let text = Pointer::from_json(json)
             .ok()

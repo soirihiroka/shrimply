@@ -123,12 +123,14 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         }
     }
 
-    private fun event(op: String, first: Int = 0, second: Int = 0, flags: Int = 0, value: String = "", pointer: JSONObject? = null): Boolean {
+    private fun event(op: String, first: Int = 0, second: Int = 0, flags: Int = 0, value: String = "", pointer: JSONObject? = null, key: JSONObject? = null): Boolean {
         if (id == 0L) return false
         val input = JSONObject().put("op", op).put("first", first).put("second", second)
             .put("flags", flags).put("text", value)
         if (pointer != null) input.put("pointer", pointer)
+        if (key != null) input.put("key", key)
         val result = JSONObject(NativeCodeEditor.event(id, input.toString()))
+        if (key != null && !result.optBoolean("handled")) return false
         text = result.getString("text")
         start = result.getInt("start")
         end = result.getInt("end")
@@ -225,10 +227,15 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         else super.onResolvePointerIcon(event, pointerIndex)
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
-        val text = if (id != 0L && event.actionMasked != MotionEvent.ACTION_HOVER_EXIT) {
-            val input = JSONObject().put("op", "hover").put("pointer", pointer(event))
-            JSONObject(NativeCodeEditor.event(id, input.toString())).opt("text") as? String
-        } else null
+        if (id == 0L) return super.onHoverEvent(event)
+        val input = if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
+            JSONObject().put("op", "hover_leave")
+        } else {
+            JSONObject().put("op", "hover").put("pointer", pointer(event))
+        }
+        val reply = JSONObject(NativeCodeEditor.event(id, input.toString()))
+        if (reply.optBoolean("redraw")) invalidate()
+        val text = reply.opt("text") as? String
         if (text != tooltipText) {
             tooltipText = null
             if (text != null) tooltipText = text
@@ -247,6 +254,13 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
 
     override fun onKeyDown(keyCode: Int, key: KeyEvent): Boolean {
         if (!isEnabled) return false
+        val character = key.getUnicodeChar(key.metaState and (KeyEvent.META_CTRL_MASK or KeyEvent.META_META_MASK).inv())
+        if (character > 0 && Character.isValidCodePoint(character)) {
+            val input = JSONObject().put("key", String(Character.toChars(character)))
+                .put("control", key.isCtrlPressed).put("shift", key.isShiftPressed)
+                .put("alt", key.isAltPressed).put("meta", key.isMetaPressed)
+            if (event("shortcut", key = input)) return true
+        }
         if (key.isCtrlPressed) {
             when (keyCode) {
                 KeyEvent.KEYCODE_C -> return copy(false)

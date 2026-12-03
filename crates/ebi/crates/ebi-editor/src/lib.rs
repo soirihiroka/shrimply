@@ -20,6 +20,13 @@ mod pointer;
 pub use context::{CaretHighlights, ScopeGuide};
 pub use pointer::{Modifiers, Pointer, PointerMove};
 
+#[derive(serde::Deserialize)]
+pub struct KeyInput {
+    pub key: String,
+    #[serde(flatten)]
+    pub modifiers: Modifiers,
+}
+
 const MAX_UNDO: usize = 64;
 const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(500);
 const POINTER_SLOP: f32 = 5.0;
@@ -44,6 +51,8 @@ pub enum Command {
     Dismiss,
     ToggleComment,
     ToggleWordWrap,
+    Fold,
+    Unfold,
 }
 
 impl Command {
@@ -69,6 +78,17 @@ impl Command {
             "toggle-wrap" => Self::ToggleWordWrap,
             _ => return None,
         })
+    }
+
+    pub fn from_key(input: &KeyInput) -> Option<Self> {
+        if !input.modifiers.control || input.modifiers.alt {
+            return None;
+        }
+        match input.key.as_str() {
+            "[" | "{" => Some(Self::Fold),
+            "]" | "}" => Some(Self::Unfold),
+            _ => None,
+        }
     }
 }
 
@@ -155,6 +175,7 @@ pub struct EditorBuffer {
     context: Option<context::Context>,
     presentation: Option<Presentation>,
     display: Option<DisplayText>,
+    folds: Vec<Range<usize>>,
     preview_error: Option<DiagnosticMark>,
     dirty: bool,
     pending_source: Option<String>,
@@ -185,6 +206,7 @@ impl EditorBuffer {
             context: None,
             presentation: None,
             display: None,
+            folds: Vec::new(),
             preview_error: None,
             dirty: false,
             pending_source: None,
@@ -591,6 +613,7 @@ impl EditorBuffer {
         match command {
             Complete => self.request_completion(false),
             ToggleWordWrap => self.word_wrap = !self.word_wrap,
+            Fold | Unfold => return self.fold(matches!(command, Fold)),
             Format => self.format_buffer(),
             Dismiss => return false,
             SelectAll => {
@@ -623,6 +646,11 @@ impl EditorBuffer {
                 } else {
                     self.neighbor(forward, by_word)
                 };
+                let caret = self
+                    .folds
+                    .iter()
+                    .find(|fold| fold.contains(&caret))
+                    .map_or(caret, |fold| if forward { fold.end } else { fold.start });
                 self.set_caret(caret, extend);
             }
             Up | Down => {
@@ -642,6 +670,16 @@ impl EditorBuffer {
             Backspace | Delete => {
                 let mut range = self.text.selection();
                 if range.is_empty() {
+                    if self.folds.iter().any(|fold| {
+                        range.start
+                            == if matches!(command, Delete) {
+                                fold.start
+                            } else {
+                                fold.end
+                            }
+                    }) {
+                        return self.fold(false);
+                    }
                     let neighbor = self.neighbor(matches!(command, Delete), by_word);
                     let caret = range.start;
                     range = caret.min(neighbor)..caret.max(neighbor);
@@ -665,6 +703,14 @@ impl EditorBuffer {
             Tab => self.insert(&FormatOptions::EDITOR.indentation(1)),
             ToggleComment => self.toggle_comment(),
         }
+        true
+    }
+
+    pub fn shortcut(&mut self, input: &KeyInput) -> bool {
+        let Some(command) = Command::from_key(input) else {
+            return false;
+        };
+        self.command(command, false, false, None);
         true
     }
 
@@ -939,10 +985,21 @@ impl EditorBuffer {
     }
 
     fn replace(&mut self, range: Range<usize>, value: &str) {
+        let mut folds = std::mem::take(&mut self.folds);
+        folds.retain_mut(|fold| {
+            if range.end <= fold.start {
+                let shift = |offset: usize| offset - range.len() + value.len();
+                *fold = shift(fold.start)..shift(fold.end);
+                true
+            } else {
+                range.start >= fold.end
+            }
+        });
         self.text.caret = range.start + value.len();
         self.text.anchor = self.text.caret;
         self.text.source.replace_range(range, value);
         self.invalidate_syntax();
+        self.restore_folds(folds);
     }
 
     fn invalidate_syntax(&mut self) {
@@ -951,6 +1008,7 @@ impl EditorBuffer {
         self.context = None;
         self.presentation = None;
         self.display = None;
+        self.folds.clear();
         self.preview_error = None;
         self.press = None;
     }

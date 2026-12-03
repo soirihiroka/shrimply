@@ -51,7 +51,8 @@
 
 - Focus on your task. Never revert changes made by other agents or users unless explicitly requested.
 - Use the ignored root `LOCAL.md` for agent coordination:
-  - Read it at task start and before editing shared files (create it locally if absent; never commit it).
+  - Create it locally if absent and keep it uncommitted.
+  - At task start and before editing shared files, use `head -n 25 LOCAL.md` for standing instructions and `tail -n 30 LOCAL.md` for recent updates. Use `rg` to find relevant older entries.
   - Append dated task ownership, progress, requests, and replies.
   - Preserve other agents' entries and check pending requests before finishing.
 - If you edited files, spawn a review agent before you stop to look for duplicated logic and code that can be removed.

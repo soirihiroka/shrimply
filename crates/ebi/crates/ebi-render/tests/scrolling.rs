@@ -82,7 +82,7 @@ fn rotating_a_box_keeps_its_center_and_updates_scroll_bounds() {
     let scene = renderer
         .prepare(animation(
             r#"
-let tile = Box(width=60pt, height=20pt, radius=4pt, fill=Color("light1"), position=[10pt, 38pt])
+let tile = Box(width=60%, height=20pt, radius=4pt, fill=Color("light1"), position_mode="absolute", position=[10pt, 38pt])
 let view = Box(width=100pt, height=60pt, overflow_y="hidden", scroll=[0pt, 0pt], children=[tile])
 view
 tile.rotate_to(90deg, duration=1s, ease="linear")
@@ -102,7 +102,8 @@ tile.rotate_to(90deg, duration=1s, ease="linear")
         let bounds = ebi_core::verify::bounds(tile).unwrap();
         for (axis, center) in [40., 48.].into_iter().enumerate() {
             assert!(
-                ((bounds.min.values[axis] + bounds.max.values[axis]) / 2. - center).abs() < 1e-9
+                ((bounds.min.values[axis] + bounds.max.values[axis]) / 2. - center).abs() < 1e-9,
+                "unexpected bounds {bounds:?} at {time}"
             );
         }
         for point in [[40., 48.], long_axis] {

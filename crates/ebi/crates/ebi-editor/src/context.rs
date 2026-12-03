@@ -31,6 +31,7 @@ pub(super) struct Context {
     code_brackets: usize,
     occurrences: Vec<SymbolOccurrences>,
     occurrence_index: Vec<(Range<usize>, usize)>,
+    fold_regions: Vec<Range<usize>>,
 }
 
 impl EditorBuffer {
@@ -44,6 +45,21 @@ impl EditorBuffer {
     }
 
     pub fn definition_at_utf16(&mut self, offset: usize) -> Option<usize> {
+        self.definition(offset).map(|(_, target)| target)
+    }
+
+    pub fn definition_link(&mut self, displayed: usize) -> Option<Range<usize>> {
+        let offset = self.display().glyph_source_offset(displayed)?;
+        let (range, _) = self.definition(offset)?;
+        Some(self.display().range(range))
+    }
+
+    pub(super) fn definition_at_glyph(&mut self, displayed: usize) -> Option<usize> {
+        let offset = self.display().glyph_source_offset(displayed)?;
+        self.definition_at_utf16(offset)
+    }
+
+    fn definition(&mut self, offset: usize) -> Option<(Range<usize>, usize)> {
         let context = self.context();
         let (range, index) = group_at(&context.occurrence_index, offset)?;
         if !range.contains(&offset) {
@@ -52,7 +68,61 @@ impl EditorBuffer {
         context.occurrences[*index]
             .definition
             .as_ref()
-            .map(|range| range.start)
+            .map(|target| (range.clone(), target.start))
+    }
+
+    pub(super) fn fold(&mut self, collapse: bool) -> bool {
+        self.context();
+        let caret = self.text.caret;
+        let line = line_at(self.source(), caret);
+        let at_caret = |region: &&Range<usize>| {
+            line.contains(&region.start) || region.start == line.end || region.contains(&caret)
+        };
+        if collapse {
+            let context = self.context.as_ref().expect("editor context");
+            let Some(region) = context
+                .fold_regions
+                .iter()
+                .filter(at_caret)
+                .filter(|region| {
+                    !self
+                        .folds
+                        .iter()
+                        .any(|fold| fold.start <= region.start && region.end <= fold.end)
+                })
+                .min_by_key(|region| region.len())
+                .cloned()
+            else {
+                return false;
+            };
+            if region.contains(&caret) {
+                self.set_caret(region.start, false);
+            }
+            self.folds.push(region);
+        } else {
+            let Some(region) = self
+                .folds
+                .iter()
+                .filter(|region| at_caret(region) || region.end == caret)
+                .max_by_key(|region| region.len())
+                .cloned()
+            else {
+                return false;
+            };
+            self.folds.retain(|fold| *fold != region);
+        }
+        self.completion = None;
+        self.display = None;
+        self.revision += 1;
+        true
+    }
+
+    pub(super) fn restore_folds(&mut self, mut folds: Vec<Range<usize>>) {
+        if !folds.is_empty() {
+            let regions = &self.context().fold_regions;
+            folds.retain(|fold| regions.contains(fold));
+            self.folds = folds;
+        }
     }
 
     pub fn caret_highlights(&mut self) -> CaretHighlights<'_> {
@@ -147,6 +217,14 @@ impl Context {
                 close.start..close.end,
             ])
         }));
+        let fold_regions = pairs
+            .iter()
+            .filter_map(|[open, close]| {
+                let start = line_at(source, open.start).end;
+                let closing_line = line_at(source, close.start).start;
+                (start + 1 < closing_line).then(|| start..closing_line - 1)
+            })
+            .collect();
         let guides = pairs
             .iter()
             .filter_map(|[open, close]| {
@@ -190,6 +268,7 @@ impl Context {
             code_brackets,
             occurrences,
             occurrence_index,
+            fold_regions,
         }
     }
 }

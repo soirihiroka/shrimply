@@ -575,7 +575,7 @@ endef
 web: web-bindings web-assets
 web-assets:
 	bun build web/playground.ts --target browser --format iife --outdir "$(WEB_OUTPUT)"
-	cp web/index.html web/playground.css web/syntax.css examples/hello.ebi "$(WEB_OUTPUT)/"
+	cp web/index.html web/playground.css web/syntax.css ../../docs/source/ebi/scenes/hello.ebi "$(WEB_OUTPUT)/"
 web-bindings:
 	$(call web_cargo,build --locked --profile "$(WEB_PROFILE)" --target-dir "$(WEB_TARGET_DIR)")
 	mkdir -p "$(WEB_OUTPUT)"

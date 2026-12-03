@@ -17,6 +17,8 @@ animate(panel_width, to=330pt, duration=900ms)
 
 As the `Box` narrows, `flex-wrap` moves the third card to the next row. Change the gap, padding, or minimum animated width to try another layout.
 
+Use [Animation](layout-and-animation.md) to lay out when actions play. Its gap and padding use durations.
+
 ## Arrange children
 
 A `Box` is transparent by default and stacks its children vertically. A plain `Box` fills the available width and takes its height from its children. Use `flex-row` for horizontal flow or `flex-col` for vertical flex flow. A flex box without a width fits its contents within the available width. Add `w-full` to fill that space.

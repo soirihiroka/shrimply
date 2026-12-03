@@ -278,8 +278,9 @@ fn invalid_source_fails_before_any_replacement_can_be_published() {
 }
 
 #[test]
-fn all_repository_examples_preserve_the_canonical_ast() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+fn all_guide_scenes_preserve_the_canonical_ast() {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../docs/source/ebi/scenes");
     for entry in std::fs::read_dir(root).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().and_then(|extension| extension.to_str()) == Some("ebi") {

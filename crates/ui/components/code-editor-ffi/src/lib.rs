@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-pub use ebi_editor::{Command, Modifiers, Pointer};
+pub use ebi_editor::{Command, KeyInput, Modifiers, Pointer};
 pub use skia_safe::ColorType;
 
 mod paint;
@@ -15,6 +15,7 @@ pub struct Editor {
     buffer: EditorBuffer,
     scroll: [f32; 2],
     scroll_press: Option<(usize, f32, f64)>,
+    hover_pointer: Option<Pointer>,
     layout: Option<skia_safe::textlayout::Paragraph>,
     layout_revision: u64,
     width: f32,
@@ -42,6 +43,7 @@ impl Editor {
             buffer: EditorBuffer::new(source, names),
             scroll: [0.0; 2],
             scroll_press: None,
+            hover_pointer: None,
             layout: None,
             layout_revision: 0,
             width: 0.0,
@@ -60,6 +62,9 @@ impl Editor {
 
     pub fn focus(&mut self, focused: bool) {
         self.scroll_press = None;
+        if !focused {
+            self.hover_pointer = None;
+        }
         let revision = self.buffer.revision();
         self.buffer.focus(focused);
         if self.buffer.revision() != revision {
@@ -145,6 +150,14 @@ impl Editor {
         handled
     }
 
+    pub fn shortcut(&mut self, input: &KeyInput) -> bool {
+        let handled = self.buffer.shortcut(input);
+        if handled {
+            self.reveal_caret();
+        }
+        handled
+    }
+
     pub fn pointer_press_at(&mut self, x: f32, y: f32, time: Duration, extend: bool) {
         self.pointer_down(Pointer {
             x,
@@ -168,6 +181,7 @@ impl Editor {
 
     pub fn pointer_down(&mut self, mut pointer: Pointer) {
         self.scroll_press = None;
+        self.hover_pointer = None;
         if pointer.touch {
             self.buffer.pointer_down(pointer);
             return;
@@ -179,9 +193,7 @@ impl Editor {
             return;
         }
         if modifiers.control {
-            pointer.glyph_offset = self
-                .display_glyph_offset_at_utf16(x, y)
-                .map(|offset| self.buffer.display().source_offset(offset));
+            pointer.glyph_offset = self.display_glyph_offset_at_utf16(x, y);
         }
         pointer.offset = self.offset_at_utf16(x, y);
         self.buffer.pointer_down(pointer);
@@ -210,6 +222,11 @@ impl Editor {
     }
 
     pub fn pointer_move(&mut self, mut pointer: Pointer) -> bool {
+        let redraw_link = self
+            .hover_pointer
+            .is_some_and(|pointer| pointer.modifiers.control)
+            || pointer.modifiers.control;
+        self.hover_pointer = (!pointer.touch).then_some(pointer);
         if !pointer.touch {
             if let Some((axis, start, value)) = self.scroll_press {
                 if let Some(scrollbar) = self.scrollbars()[axis]
@@ -228,12 +245,25 @@ impl Editor {
         match self.buffer.pointer_move(pointer) {
             PointerMove::Scroll { dx, dy } => self.scroll(dx, dy),
             PointerMove::Selection => {
+                self.hover_pointer = None;
                 self.reveal_caret();
                 true
             }
             PointerMove::Pending => true,
-            PointerMove::Ignored => false,
+            PointerMove::Ignored => redraw_link,
         }
+    }
+
+    pub fn pointer_leave(&mut self) -> bool {
+        self.hover_pointer
+            .take()
+            .is_some_and(|pointer| pointer.modifiers.control)
+    }
+
+    pub fn set_definition_control(&mut self, control: bool) -> bool {
+        self.hover_pointer.as_mut().is_some_and(|pointer| {
+            std::mem::replace(&mut pointer.modifiers.control, control) != control
+        })
     }
 
     pub fn pointer_up(&mut self, mut pointer: Pointer) -> bool {
@@ -255,6 +285,7 @@ impl Editor {
 
     pub fn pointer_cancel(&mut self, pointer: Pointer) {
         self.scroll_press = None;
+        self.hover_pointer = None;
         self.buffer.pointer_cancel(pointer);
     }
 
