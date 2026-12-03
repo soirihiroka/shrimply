@@ -6,9 +6,6 @@ let triangle = <Polygon points={[[0pt,-40pt], [43pt,32pt], [-43pt,32pt]]} fill="
 let trail = <Polyline position={[130pt,0pt]} points={[[-34pt,22pt], [0pt,-26pt], [34pt,12pt]]} width={6pt} fill="blue2"/>
 let guide = <Line position={[0pt, 65pt]} end={[344pt, 0pt]} width={1pt} fill="light5"/>
 guide
-marker
-triangle
-trail
 <Animation>
     {marker.shift([0pt, -38pt], duration=1s)}
     {triangle.rotate_to(180deg, duration=1s)}

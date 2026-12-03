@@ -5,7 +5,6 @@ let before = r"def label(count):\n    return f'Items: {count}'"
 let after = r"def label(count):\n    return f'{count:02} items'"
 let view = <CodeView code={before} lang="python" w-340 h-144 font_size={16pt}
     line_numbers={true} x_align={Align.Center} y_align={Align.Center}/>
-view
 view.range(line=2).select(duration=300ms)
 wait(400ms)
 view.range(line=1, end_line=2).edit(code=after, duration=700ms, animation="typewriter")
