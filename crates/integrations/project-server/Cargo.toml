@@ -15,7 +15,7 @@ rmp-serde.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-shrimply-audio-engine.workspace = true
+shrimply-audio-engine = { path = "../../media/audio/audio-engine", default-features = false }
 shrimply-project-document.workspace = true
 shrimply-project-protocol.workspace = true
 shrimply-project-types.workspace = true

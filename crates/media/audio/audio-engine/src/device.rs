@@ -6,9 +6,7 @@ use shrimply_math_core::Fraction;
 
 use shrimply_project_document::project::{Project, Time};
 
-pub use shrimply_project_document::project;
-
-use shrimply_math_media as math;
+use super::{CHANNELS, project, runtime::AudioRuntime, worker::AudioCommand};
 
 /// Initialize the application resources used by CPAL's native AAudio host.
 ///
@@ -33,25 +31,6 @@ pub unsafe fn initialize_android_context(
     );
 }
 
-pub mod beat;
-mod beat_cache;
-mod beat_math;
-mod effects;
-mod host;
-pub mod modifier_cache;
-mod opus_cache;
-mod output;
-pub mod pneuma;
-pub mod recording;
-mod runtime;
-pub mod streaming;
-pub mod waveform;
-mod worker;
-
-use runtime::AudioRuntime;
-use worker::AudioCommand;
-
-const CHANNELS: usize = 2;
 const SCRUB_PREVIEW_MS: u64 = 120;
 
 #[derive(Default)]
@@ -68,7 +47,7 @@ impl AudioLevels {
             .map(|peak| f32::from_bits(peak.swap(0, Ordering::Relaxed)))
     }
 
-    fn record(&self, left: f32, right: f32) {
+    pub(super) fn record(&self, left: f32, right: f32) {
         for (peak, sample) in self.peaks.iter().zip([left, right]) {
             let sample = sample.abs();
             if sample.is_finite() {

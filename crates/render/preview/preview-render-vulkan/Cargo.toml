@@ -6,7 +6,7 @@ edition = "2024"
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 shrimply-render-vulkan = { workspace = true, default-features = true }
 shrimply-visual-frame.workspace = true
-shrimply-render-core.workspace = true
+shrimply-render-core = { workspace = true, features = ["shaders"] }
 shrimply-profiling.workspace = true
 shrimply-preview-render-core.workspace = true
 shrimply-visual-core.workspace = true

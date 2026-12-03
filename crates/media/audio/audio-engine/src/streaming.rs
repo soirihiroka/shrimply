@@ -1007,15 +1007,10 @@ impl AudioDecoderSession {
             timeline_start_frame.saturating_add(frame_count as u64),
             self.sample_rate,
         );
-        if !range_stays_inside_source(item, timeline_start, timeline_end) {
+        let Some((source_start_time, source_end_time)) =
+            contiguous_source_range(item, timeline_start, timeline_end)
+        else {
             return self.decode_repeated_item_frames(item, timeline_start_frame, frame_count);
-        }
-
-        let Some(source_start_time) = audio_source_time_at(item, timeline_start) else {
-            return Ok(vec![0.0; frame_count * CHANNELS]);
-        };
-        let Some(source_end_time) = audio_source_time_at(item, timeline_end) else {
-            return Ok(vec![0.0; frame_count * CHANNELS]);
         };
         let source_start = source_start_time.as_sample_frame(self.sample_rate);
         let source_end = source_end_time.as_sample_frame(self.sample_rate);
@@ -1452,7 +1447,11 @@ fn is_default_speed(playback_speed: Fraction) -> bool {
     fraction_numerator(playback_speed) == 1 && fraction_denominator(playback_speed) == 1
 }
 
-fn range_stays_inside_source(item: &AudioItem, timeline_start: Time, timeline_end: Time) -> bool {
+fn contiguous_source_range(
+    item: &AudioItem,
+    timeline_start: Time,
+    timeline_end: Time,
+) -> Option<(Time, Time)> {
     let start = item.time_offset.saturating_add(scaled_time_delta(
         timeline_start.saturating_sub(item.start),
         item.playback_speed,
@@ -1461,15 +1460,17 @@ fn range_stays_inside_source(item: &AudioItem, timeline_start: Time, timeline_en
         timeline_end.saturating_sub(item.start),
         item.playback_speed,
     ));
-    start >= Time::ZERO
-        && start <= item.source_duration
+    // The exclusive end may equal the source duration without wrapping.
+    (start >= Time::ZERO
+        && start < item.source_duration
         && end >= Time::ZERO
         && end <= item.source_duration
         && if playback_speed_is_negative(item.playback_speed) {
             start >= end
         } else {
             start <= end
-        }
+        })
+    .then_some((start, end))
 }
 
 fn trim_or_pad_samples(mut samples: Vec<f32>, output_frames: usize) -> Vec<f32> {

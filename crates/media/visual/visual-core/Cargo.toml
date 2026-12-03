@@ -19,7 +19,7 @@ shrimply-property-model = { workspace = true }
 shrimply-background = { workspace = true }
 uuid.workspace = true
 shrimply-math-media = { workspace = true }
-shrimply-render-core = { workspace = true }
+shrimply-render-core = { workspace = true, features = ["shaders"] }
 shrimply-project-evaluation = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, default-features = true }
 shrimply-math-color = { workspace = true }

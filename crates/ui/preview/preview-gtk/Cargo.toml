@@ -23,7 +23,7 @@ shrimply-preview-render-core = { workspace = true }
 shrimply-preview-interaction-skia = { workspace = true }
 shrimply-preview-runtime-cuda = { workspace = true }
 shrimply-playback-performance = { workspace = true }
-shrimply-render-core = { workspace = true }
+shrimply-render-core = { workspace = true, features = ["shaders"] }
 shrimply-components-skia = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-editor-state = { workspace = true }

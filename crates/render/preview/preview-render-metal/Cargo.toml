@@ -13,7 +13,7 @@ shrimply-preview-render-core = { workspace = true }
 shrimply-preview-provider-skia = { workspace = true }
 shrimply-render-metal = { workspace = true }
 shrimply-visual-frame.workspace = true
-shrimply-render-core = { workspace = true }
+shrimply-render-core = { workspace = true, features = ["shaders"] }
 shrimply-visual-core = { workspace = true }
 shrimply-affine-l1-stabilization.workspace = true
 shrimply-project-document = { workspace = true, default-features = true }

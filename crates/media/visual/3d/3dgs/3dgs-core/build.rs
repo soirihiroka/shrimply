@@ -1,8 +1,16 @@
+#[cfg(feature = "shaders")]
 use std::{env, fs, path::PathBuf};
 
+#[cfg(feature = "shaders")]
 use serde_json::Value;
 
 fn main() {
+    #[cfg(feature = "shaders")]
+    compile_shaders();
+}
+
+#[cfg(feature = "shaders")]
+fn compile_shaders() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../../../../gpu/slang/slang-build/compiler.cpp");
     println!("cargo:rerun-if-changed=shaders");

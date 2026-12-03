@@ -18,6 +18,7 @@ pub fn inverse_affine(matrix: glam::Mat3) -> Option<glam::Mat3> {
 }
 
 /// The generic sampler reduces exactly to one source texel for these layers.
+#[cfg(feature = "shaders")]
 pub fn aligned_rgba_layer(p: &crate::Nv12LayerParams, width: u32, height: u32) -> bool {
     matches!(
         p.kind,
@@ -39,6 +40,7 @@ pub fn aligned_rgba_layer(p: &crate::Nv12LayerParams, width: u32, height: u32) -
 }
 
 /// Ordinary image quads; custom addressing, filters and motion keep the general sampler.
+#[cfg(feature = "shaders")]
 pub fn rgba_quad(p: &crate::Nv12LayerParams) -> Option<(Mat3, [f32; 4])> {
     use crate::{LayerBlendMode, LayerKind, TextureAddressMode, VideoSampleMethod};
     if p.source_width == 0
@@ -99,6 +101,7 @@ pub fn shape_alpha_mask_feather_half_width(size: glam::Vec2, feather: f32) -> f3
 }
 
 #[inline(always)]
+#[cfg(feature = "shaders")]
 pub fn shape_alpha_mask_amount(point: glam::Vec2, params: &crate::ShapeAlphaMaskParams) -> f32 {
     let center = params.center;
     let size = params.size;
@@ -174,6 +177,7 @@ pub fn point_in_polygon(point: glam::Vec2, vertices: &[glam::Vec2]) -> bool {
 }
 
 #[inline(always)]
+#[cfg(feature = "shaders")]
 fn polygon_signed_distance(
     point: glam::Vec2,
     vertices: *const glam::Vec2,

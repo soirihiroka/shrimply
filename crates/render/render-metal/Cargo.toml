@@ -11,7 +11,7 @@ objc2-core-video.workspace = true
 objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-metal.workspace = true
-shrimply-render-core = { workspace = true }
+shrimply-render-core = { workspace = true, features = ["shaders"] }
 skia-safe = { workspace = true, features = ["metal"] }
 tracing.workspace = true
 

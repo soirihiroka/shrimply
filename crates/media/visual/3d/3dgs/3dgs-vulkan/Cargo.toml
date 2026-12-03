@@ -7,5 +7,5 @@ edition = "2024"
 ash.workspace = true
 rayon.workspace = true
 shrimply-asset.workspace = true
-shrimply-3dgs-core.workspace = true
+shrimply-3dgs-core = { workspace = true, features = ["shaders"] }
 tracing.workspace = true

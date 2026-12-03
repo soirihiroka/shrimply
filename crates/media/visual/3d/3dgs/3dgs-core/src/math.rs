@@ -1,8 +1,12 @@
+#[cfg(feature = "shaders")]
 use glam::{Mat4, Vec3};
 
+#[cfg(feature = "shaders")]
 use crate::{Error, GaussianCloud, Projection, RenderParams, shader};
 
+#[cfg(feature = "shaders")]
 const MIN_CAMERA_DISTANCE: f32 = 0.001;
+#[cfg(feature = "shaders")]
 const MAX_CAMERA_DISTANCE: f32 = 1_000_000.0;
 const SH_C0: f32 = 0.282_094_8;
 
@@ -19,6 +23,7 @@ pub(crate) fn point_cloud_sh_dc(color: [f32; 3]) -> [f32; 3] {
     color.map(|channel| (channel - 0.5) / SH_C0)
 }
 
+#[cfg(feature = "shaders")]
 impl RenderParams {
     pub fn uniforms(
         &self,

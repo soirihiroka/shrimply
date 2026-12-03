@@ -20,7 +20,7 @@ use tokio::sync::{Semaphore, mpsc as async_mpsc};
 use tonic::Status;
 use uuid::Uuid;
 
-const CACHE_VERSION: i64 = 16;
+const CACHE_VERSION: i64 = 17;
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
 const CHUNK_NANOS: i128 = 3_000_000_000;
@@ -173,7 +173,7 @@ pub fn stream(
         let worker = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let cancellation = updates.clone();
-            load_project_waveforms(
+            generate(
                 inputs,
                 &cache_directory,
                 move || cancellation.is_closed(),
@@ -197,7 +197,8 @@ pub fn stream(
     })
 }
 
-fn load_project_waveforms(
+/// Generate clip peaks on the calling thread and its scoped workers.
+pub fn generate(
     inputs: Inputs,
     cache_directory: &Path,
     is_cancelled: impl Fn() -> bool + Clone + Send + Sync + 'static,

@@ -12,7 +12,7 @@ shrimply-drawing-skia.workspace = true
 shrimply-pdf = { workspace = true }
 shrimply-paint-skia = { workspace = true }
 shrimply-audio-engine = { workspace = true }
-shrimply-render-core = { workspace = true }
+shrimply-render-core = { workspace = true, features = ["shaders"] }
 ffmpeg-next.workspace = true
 shrimply-video-decoder.workspace = true
 shrimply-video-recording.workspace = true

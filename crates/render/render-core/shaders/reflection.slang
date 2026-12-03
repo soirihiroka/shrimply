@@ -24,5 +24,7 @@ import abi;
     uniform TransparentFillMaskParams transparent_fill,
     [RustType("shrimply_math_color::LayerBlendMode")]
     uniform LayerBlendMode layer_blend_mode,
+    [RustType("shrimply_render_core::VideoSampleMethod")]
+    uniform VideoSampleMethod video_sample_method,
     uniform ImageDescriptor image, uniform ConvolutionTerm convolution_term,
     uniform ConvolutionParams convolution, uniform AlphaParams alpha) {}

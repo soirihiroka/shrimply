@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 build = "build.rs"
 
+[features]
+shaders = ["dep:serde_json", "dep:shrimply-slang-build", "dep:shrimply-render-core"]
+
 [dependencies]
 glam.workspace = true
 rayon.workspace = true
@@ -11,9 +14,9 @@ serde = { workspace = true, features = ["derive"] }
 shrimply-asset = { workspace = true }
 shrimply-3d-control-core = { workspace = true }
 shrimply-property-model = { workspace = true }
-shrimply-render-core = { workspace = true }
+shrimply-render-core = { workspace = true, optional = true }
 shrimply-transform-3d = { workspace = true }
 
 [build-dependencies]
-serde_json.workspace = true
-shrimply-slang-build = { workspace = true }
+serde_json = { workspace = true, optional = true }
+shrimply-slang-build = { workspace = true, optional = true }

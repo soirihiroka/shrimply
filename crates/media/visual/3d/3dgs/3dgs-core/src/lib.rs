@@ -30,7 +30,9 @@ pub struct GaussianScene {
     pub camera: Camera3d,
 }
 
+#[cfg(feature = "shaders")]
 include!(concat!(env!("OUT_DIR"), "/slang_bindings.rs"));
+#[cfg(feature = "shaders")]
 pub use gaussian as shader;
 
 #[derive(Debug)]
@@ -135,6 +137,7 @@ impl RenderParams {
     }
 }
 
+#[cfg(feature = "shaders")]
 impl shader::GaussianSource {
     pub fn from_gaussian(gaussian: &Gaussian) -> Self {
         Self {

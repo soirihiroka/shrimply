@@ -35,4 +35,4 @@ shrimply-render-vulkan = { workspace = true, default-features = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libloading.workspace = true
-shrimply-render-core.workspace = true
+shrimply-render-core = { workspace = true, features = ["shaders"] }

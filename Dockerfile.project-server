@@ -3,8 +3,8 @@ FROM alpine:edge AS base
 FROM base AS builder
 WORKDIR /src
 
-RUN apk add --no-cache alsa-lib-dev build-base ca-certificates clang-dev cmake curl \
-    ffmpeg-dev linux-headers nasm pipewire-dev pkgconf python3
+RUN apk add --no-cache build-base ca-certificates clang-dev cmake curl \
+    ffmpeg-dev linux-headers nasm pkgconf python3
 
 ENV PATH="/root/.cargo/bin:${PATH}"
 COPY rust-toolchain.toml ./
@@ -70,7 +70,7 @@ install -s target/release/shrimply-project-server /usr/local/bin/shrimply-projec
 SH
 
 FROM base AS runtime
-RUN apk add --no-cache alsa-lib ffmpeg-libs libgcc libstdc++ pipewire-libs \
+RUN apk add --no-cache ffmpeg-libs libgcc libstdc++ \
     && install -d -o 10001 -g 10001 /data
 COPY --from=builder /usr/local/bin/shrimply-project-server /usr/local/bin/shrimply-project-server
 USER 10001:10001
