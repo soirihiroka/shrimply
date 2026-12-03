@@ -85,6 +85,7 @@ mod portable {
             Source::Encoded(bytes) => encoded(bytes, asset.fingerprint(), limits),
             Source::Texture(image) => Ok(Arc::new(Prepared::Bitmap(image.clone()))),
             Source::Shader(image) => Ok(Arc::new(Prepared::Shader(image.clone()))),
+            Source::Kernel(_) => Err("an unsized shader requires Image layout".into()),
         }
     }
 

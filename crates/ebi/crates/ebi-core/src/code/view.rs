@@ -361,9 +361,16 @@ pub struct Override {
 pub struct Theme {
     pub styles: BTreeMap<String, Style>,
     pub selection: Color,
+    #[serde(default = "selection_radius")]
+    pub selection_radius: Fraction,
     pub inactive_opacity: Fraction,
     pub line_number: Color,
 }
+
+fn selection_radius() -> Fraction {
+    3.into()
+}
+
 impl Default for Theme {
     fn default() -> Self {
         // GtkSourceView's Adwaita-dark semantic colors. See docs/source/ebi/code-view.md.
@@ -391,7 +398,8 @@ impl Default for Theme {
             .into_iter()
             .map(|(name, value)| (name.into(), value))
             .collect(),
-            selection: Color::parse("#3584e4").expect("Adwaita selection"),
+            selection: Color::parse("#3584e455").expect("Adwaita selection"),
+            selection_radius: selection_radius(),
             inactive_opacity: Fraction::new(3u64, 10u64),
             line_number: Color::parse("#5e5e5e").expect("Adwaita line number"),
         }
@@ -488,6 +496,9 @@ impl Token {
     pub fn is_gutter(&self) -> bool {
         self.key.starts_with("line-number:") || self.key.starts_with("scope-indicator:")
     }
+    pub fn is_selection(&self) -> bool {
+        self.key.starts_with("selection:")
+    }
 }
 /// Immutable source and presentation settings at one scheduled operation boundary.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -506,15 +517,26 @@ pub enum PatchAnimation {
     Typewriter,
 }
 impl PatchAnimation {
+    const OPTIONS: [(&'static str, Self); 3] = [
+        ("morph", Self::Morph),
+        ("fade", Self::Fade),
+        ("typewriter", Self::Typewriter),
+    ];
+
+    pub fn ty() -> crate::Type {
+        crate::Type::string_choices(Self::OPTIONS.map(|(name, _)| name))
+    }
+
     pub fn parse(name: &str) -> Result<Self, String> {
-        match name {
-            "morph" => Ok(Self::Morph),
-            "fade" => Ok(Self::Fade),
-            "typewriter" => Ok(Self::Typewriter),
-            _ => Err(format!(
-                "unknown text edit animation '{name}'; use morph, fade, or typewriter"
-            )),
-        }
+        Self::OPTIONS
+            .into_iter()
+            .find_map(|(choice, animation)| (name == choice).then_some(animation))
+            .ok_or_else(|| {
+                format!(
+                    "unknown text edit animation '{name}'; use {}",
+                    Self::OPTIONS.map(|(choice, _)| choice).join(", ")
+                )
+            })
     }
 }
 
@@ -637,7 +659,8 @@ pub const INPUTS: &[(&str, Property)] = &[
 ];
 pub fn input_type(property: Property) -> Option<Type> {
     Some(match property {
-        Property::Code | Property::CodeLanguage => Type::String,
+        Property::Code => Type::String,
+        Property::CodeLanguage => super::Language::ty(),
         Property::CodeTheme => super::values::theme_type(),
         Property::CodeSpans => Type::List(
             Box::new(super::values::span_type()),

@@ -5,6 +5,18 @@ pub fn element_size(
     width: Option<Number>,
     height: Option<Number>,
 ) -> Result<[Fraction; 2], String> {
+    if source == [0, 0] {
+        let (Some(width), Some(height)) = (width, height) else {
+            return Err("Image with a layout-sized shader requires width and height".into());
+        };
+        return Ok([width, height].map(|dimension| {
+            if dimension.unit == crate::Unit::Length {
+                dimension.value
+            } else {
+                Fraction::from(0)
+            }
+        }));
+    }
     let fixed_width = width
         .filter(|number| number.unit == crate::Unit::Length)
         .map(|number| number.value);

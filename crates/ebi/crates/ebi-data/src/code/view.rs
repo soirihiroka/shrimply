@@ -41,6 +41,7 @@ fn run(font: &Font, size: Fraction, text: &str, style: &Style) -> Result<Run, St
 
 pub struct Prepared {
     pub tokens: imbl::Vector<Token>,
+    cursors: imbl::Vector<Element>,
     pub size: [f64; 2],
     rows: Vec<SourceRow>,
 }
@@ -50,7 +51,7 @@ struct SourceRow {
     top: f64,
     bottom: f64,
 }
-fn element(
+pub(crate) fn element(
     id: String,
     geometry: Arc<Geometry>,
     position: [f64; 2],
@@ -114,6 +115,7 @@ struct Command {
     column: usize,
     style: Style,
     tag: &'static str,
+    selected: bool,
 }
 
 pub fn prepare(
@@ -143,6 +145,18 @@ pub fn prepare_layout(
     folded: &imbl::OrdSet<Arc<str>>,
     selection: &[Range],
     recipe: ebi_core::text::Recipe,
+) -> Result<Prepared, String> {
+    prepare_with_cursors(id, document, options, folded, selection, recipe, &[])
+}
+
+fn prepare_with_cursors(
+    id: &str,
+    document: &Document,
+    options: &Options,
+    folded: &imbl::OrdSet<Arc<str>>,
+    selection: &[Range],
+    recipe: ebi_core::text::Recipe,
+    cursors: &[ebi_core::text::Cursor],
 ) -> Result<Prepared, String> {
     if options.spans.len() > MAX_CODE_SPANS || selection.len() > MAX_CODE_SPANS {
         return Err(format!(
@@ -181,14 +195,19 @@ pub fn prepare_layout(
             }
         }
         for (index, bounds) in resolved.iter().take(options.spans.len()).enumerate() {
-            events.push((bounds.start, true, 1, index));
-            events.push((bounds.end, false, 1, index));
+            if !bounds.is_empty() {
+                events.push((bounds.start, true, 1, index));
+                events.push((bounds.end, false, 1, index));
+            }
         }
         for (index, bounds) in resolved.iter().skip(options.spans.len()).enumerate() {
-            events.push((bounds.start, true, 2, index));
-            events.push((bounds.end, false, 2, index));
+            if !bounds.is_empty() {
+                events.push((bounds.start, true, 2, index));
+                events.push((bounds.end, false, 2, index));
+            }
         }
     }
+    let has_selection = events.iter().any(|event| event.2 == 2);
     events.sort_unstable();
     let mut active_highlights = BTreeSet::new();
     let mut active_spans = BTreeSet::new();
@@ -326,7 +345,7 @@ pub fn prepare_layout(
         Ok((token, advance))
     };
     if let Some(flow) = cached_flow {
-        return draw_flow(&flow, options, recipe, gutter.left, space, &mut glyph);
+        return draw_flow(id, &flow, options, recipe, &gutter, cursors, &mut glyph);
     }
     let mut hidden_until = 0usize;
     let mut collapses = BTreeMap::new();
@@ -342,7 +361,7 @@ pub fn prepare_layout(
             .or_insert(end);
     }
     let mut commands = Vec::new();
-    let mut add = |word: &str, line, column, style: &Style, tag| -> Result<(), String> {
+    let mut add = |word: &str, line, column, style: &Style, tag, selected| -> Result<(), String> {
         if commands.len() >= MAX_CODE_TOKENS {
             return Err(format!(
                 "Code exceeds {MAX_CODE_TOKENS} source layout runs; fold scopes or show a shorter file"
@@ -354,6 +373,7 @@ pub fn prepare_layout(
             column,
             style: style.clone(),
             tag,
+            selected,
         });
         Ok(())
     };
@@ -370,7 +390,7 @@ pub fn prepare_layout(
         let mut at = start;
         let mut column = 1;
         let content_end = start + content.len();
-        while at < content_end {
+        loop {
             while let Some(&(_, enter, kind, index)) =
                 events.get(event_at).filter(|event| event.0 <= at)
             {
@@ -405,6 +425,9 @@ pub fn prepare_layout(
                 }
                 event_at += 1;
             }
+            if at >= content_end {
+                break;
+            }
             let next_event = events
                 .get(event_at)
                 .map_or(content_end, |event| event.0.min(content_end));
@@ -423,17 +446,14 @@ pub fn prepare_layout(
             for index in &active_spans {
                 style.overlay(&options.spans[*index].style);
             }
-            if !selection.is_empty() {
-                if active_selection.is_empty() {
-                    style.opacity = Some(math::visual_product(
-                        style.opacity.unwrap_or(1.into()),
-                        options.theme.inactive_opacity,
-                    )?);
-                } else {
-                    let mut background = options.theme.selection.clone();
-                    background.0[3] = Fraction::new(1u64, 3u64);
-                    style.background = Some(background);
-                }
+            let selected = !active_selection.is_empty();
+            if selected {
+                style.background = None;
+            } else if has_selection {
+                style.opacity = Some(math::visual_product(
+                    style.opacity.unwrap_or(1.into()),
+                    options.theme.inactive_opacity,
+                )?);
             }
             let fragment = &text[at..stop];
             let first = fragment.chars().next().expect("fragment");
@@ -469,6 +489,7 @@ pub fn prepare_layout(
                 } else {
                     "token"
                 },
+                selected,
             )?;
             column += word.chars().count();
             at += count;
@@ -476,9 +497,16 @@ pub fn prepare_layout(
         if let Some(&last) = collapses.get(&line) {
             hidden_until = last;
             let style = options.theme.style("comment");
-            add("  …", line, column, &style, "fold")?;
+            add("  …", line, column, &style, "fold", false)?;
         }
-        add("\n", line, column, &Style::default(), "newline")?;
+        add(
+            "\n",
+            line,
+            column,
+            &Style::default(),
+            "newline",
+            content_end < end && !active_selection.is_empty(),
+        )?;
     }
     let mut flow = prepare_flow(
         &commands,
@@ -499,7 +527,7 @@ pub fn prepare_layout(
         flow.indicators.retain(|line, _| visible.contains(line));
     }
     let flow = resolver::flow(&flow_key, Some(flow))?.expect("stored source flow");
-    draw_flow(&flow, options, recipe, gutter.left, space, &mut glyph)
+    draw_flow(id, &flow, options, recipe, &gutter, cursors, &mut glyph)
 }
 
 /// Measure code with the shared paragraph layout while retaining logical source coordinates.
@@ -533,6 +561,7 @@ struct Piece {
     column: usize,
     style: Arc<Style>,
     tag: &'static str,
+    selected: bool,
     template: Option<Token>,
 }
 pub(super) struct Flow {
@@ -656,6 +685,7 @@ fn prepare_flow(
                     column: source_column,
                     style: Arc::new(command.style.clone()),
                     tag: command.tag,
+                    selected: command.selected,
                     template: None,
                 });
                 paint_source = Some(source_index);
@@ -759,20 +789,24 @@ fn prepare_flow(
     })
 }
 fn draw_flow(
+    id: &str,
     flow: &Flow,
     options: &Options,
     recipe: ebi_core::text::Recipe,
-    left: f64,
-    space: f64,
+    gutter: &gutter::Gutter,
+    cursors: &[ebi_core::text::Cursor],
     glyph: &mut impl FnMut(&str, usize, usize, Placement, &Style, &str) -> Result<(Token, f64), String>,
 ) -> Result<Prepared, String> {
     let mut tokens = imbl::Vector::new();
+    let mut highlights = imbl::Vector::new();
+    let (left, space) = (gutter.left, gutter.space);
     let text = flow.source.text();
     let pieces = &flow.pieces;
     let layout::Flow {
         characters,
         rows,
         advance,
+        layout,
     } = flow.source.layout(options, recipe, left, space)?;
     let source_column = |piece: &Piece, at: usize| {
         let index = flow.columns.partition_point(|(offset, _)| *offset < at);
@@ -811,6 +845,74 @@ fn draw_flow(
             |piece| piece.line,
         );
         let row_pieces = &pieces[piece_index..pieces.partition_point(|piece| piece.start < end)];
+        let mut ranges = Vec::new();
+        for piece in row_pieces.iter().filter(|piece| piece.selected) {
+            let at = characters.partition_point(|(index, _, _)| *index < piece.start.max(start));
+            let until = characters.partition_point(|(index, _, _)| *index < piece.end.min(end));
+            ranges.extend(
+                characters[at..until]
+                    .iter()
+                    .filter_map(|&(_, x, end)| (end > x).then_some((x, end))),
+            );
+        }
+        if row_pieces
+            .last()
+            .is_some_and(|piece| piece.selected && piece.tag == "newline")
+        {
+            let at = characters.partition_point(|(index, _, _)| *index < start);
+            let until = characters.partition_point(|(index, _, _)| *index < end);
+            let x = characters[at..until]
+                .iter()
+                .map(|&(_, _, end)| end)
+                .fold(0., f64::max);
+            ranges.push((x, x + space));
+        }
+        ranges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f64, f64)> = Vec::new();
+        for (start, end) in ranges {
+            if let Some((_, right)) = merged.last_mut().filter(|(_, right)| start <= *right) {
+                *right = right.max(end);
+            } else {
+                merged.push((start, end));
+            }
+        }
+        for (start, end) in merged {
+            let position = [left + start, row as f64 * line_height];
+            let width = math::from_f64(end - start)?;
+            let key: Arc<str> =
+                format!("selection:{row}:{start}:{end}:{}", options.line_height).into();
+            let color = &options.theme.selection;
+            let mut background = element(
+                format!("{id}/@live/{key}"),
+                Arc::new(Geometry::Box {
+                    radius: options.theme.selection_radius.into(),
+                    children: imbl::Vector::new(),
+                }),
+                position,
+                color.clone(),
+                1.into(),
+            );
+            background.layout.width = Some(Number {
+                value: width,
+                unit: Unit::Length,
+            });
+            background.layout.height = Some(Number {
+                value: options.line_height,
+                unit: Unit::Length,
+            });
+            highlights.push_back(Token {
+                revision: flow.revision,
+                key,
+                style: Arc::new(Style {
+                    fill: Some(color.clone()),
+                    ..Default::default()
+                }),
+                position: background.position,
+                element: Arc::new(background),
+                line,
+                column: 1,
+            });
+        }
         let start_position = row_pieces.first().map_or((line, 1), |piece| {
             (piece.line, source_column(piece, start.max(piece.start)))
         });
@@ -836,10 +938,7 @@ fn draw_flow(
                 tokens.push_back(positioned(template, [0., row as f64 * line_height + size]));
             }
         }
-        for piece in pieces[piece_index..]
-            .iter()
-            .take_while(|piece| piece.start < end)
-        {
+        for piece in row_pieces {
             let at = piece.start.max(start);
             let until = piece.end.min(end);
             let word = text[at..until].trim_end_matches(['\n', '\r']);
@@ -882,7 +981,7 @@ fn draw_flow(
             };
             tokens.push_back(token);
         }
-        if tokens.len() > MAX_CODE_TOKENS {
+        if tokens.len() + highlights.len() > MAX_CODE_TOKENS {
             return Err(format!(
                 "Code exceeds {MAX_CODE_TOKENS} displayed tokens; fold scopes or show a shorter file"
             ));
@@ -902,8 +1001,53 @@ fn draw_flow(
     if let Some(last) = source_rows.last_mut() {
         last.end = last.end.max(flow.source_end);
     }
+    let mut cursor_elements = imbl::Vector::new();
+    if !cursors.is_empty() {
+        let mut source = ebi_core::code::view::SourceIndex::new(flow.document.source()?);
+        for (index, cursor) in cursors.iter().enumerate() {
+            if source.at(cursor.line, cursor.column).is_err() {
+                continue;
+            }
+            let start = pieces.partition_point(|piece| piece.line < cursor.line);
+            let end = pieces.partition_point(|piece| piece.line <= cursor.line);
+            let byte = if let (Some(first), Some(last)) = (
+                pieces.get(start).filter(|_| start < end),
+                pieces.get(end.saturating_sub(1)),
+            ) {
+                let start = flow
+                    .columns
+                    .partition_point(|(offset, _)| *offset < first.start);
+                let end = flow
+                    .columns
+                    .partition_point(|(offset, _)| *offset < last.end);
+                let index =
+                    flow.columns[start..end].partition_point(|(_, column)| *column < cursor.column);
+                flow.columns[start..end]
+                    .get(index)
+                    .map_or(last.end, |&(byte, _)| byte)
+            } else if (cursor.line, cursor.column) == flow.source_end
+                && cursor.line >= flow.last_line
+            {
+                text.len()
+            } else {
+                continue;
+            };
+            let row = rows
+                .partition_point(|&start| start <= byte)
+                .saturating_sub(1);
+            cursor_elements.push_back(crate::font::portable::caret_element(
+                &layout,
+                cursor,
+                (id, index),
+                byte,
+                Some((left, row as f64 * line_height, line_height)),
+            )?);
+        }
+    }
+    highlights.append(tokens);
     Ok(Prepared {
-        tokens,
+        tokens: highlights,
+        cursors: cursor_elements,
         rows: source_rows,
         size: [
             (left + advance).max(space),

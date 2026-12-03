@@ -165,7 +165,7 @@ impl Command {
                         + draw.image.as_ref().map_or(0, |image| match image {
                             Image::Bitmap(image) => image.pixels().len(),
                             Image::Shader(image) => {
-                                image.wgsl.len() + std::mem::size_of_val(image.inputs.as_slice())
+                                image.kernel.bytes()
                             }
                         })
                         + draw.hit.as_ref().map_or(0, |hit| {
@@ -602,8 +602,23 @@ impl Drawing<'_> {
         };
         let hit = context.hit(element, bounds);
         let radius = to_f64(element.resolved_corner_radius()?)? as f32;
-        let image = ebi_data::media::prepare(asset, ebi_data::Limits::default())?;
-        let fitted = if *fit == media::Fit::Cover {
+        let kernel = match asset.source() {
+            media::Source::Kernel(kernel) => Some(kernel),
+            _ => None,
+        };
+        let image = if let Some(kernel) = kernel {
+            let transform = context.transform.matrix2;
+            let size = [
+                bounds.width() * transform.x_axis.length(),
+                bounds.height() * transform.y_axis.length(),
+            ].map(|length| length.round().max(1.) as u32);
+            let image = kernel.image(size)?;
+            self.charge(image.work())?;
+            Arc::new(Prepared::Shader(Arc::new(image)))
+        } else {
+            ebi_data::media::prepare(asset, ebi_data::Limits::default())?
+        };
+        let fitted = if *fit == media::Fit::Cover && kernel.is_none() {
             let source = match image.as_ref() {
                 Prepared::Svg(tree) => [tree.size().width(), tree.size().height()],
                 _ => [asset.width as f32, asset.height as f32],
@@ -701,38 +716,45 @@ impl Drawing<'_> {
         let opacity = to_f64(element.opacity)? as f32;
         match element.geometry.as_ref() {
             Geometry::Text {
-                edit: Some(edit),
-                pending: false,
-                ..
-            } => {
-                self.layer(&local, opacity, |drawing| {
-                    for fragment in &edit.fragments {
-                        drawing.element(&local, fragment, reveal)?;
-                    }
-                    Ok(())
-                })?;
-            }
-            Geometry::Text {
+                edit,
                 bounds,
                 pending: false,
                 ..
             } => {
-                let border = element
-                    .stroke
-                    .as_ref()
-                    .map(|stroke| to_f64(stroke.width))
-                    .transpose()?
-                    .unwrap_or(0.) as f32
-                    / 2.
-                    + 1.;
-                let bounds = rect([
-                    bounds.min.values[0] as f32 - border,
-                    bounds.min.values[1] as f32 - border,
-                    bounds.max.values[0] as f32 + border,
-                    bounds.max.values[1] as f32 + border,
-                ]);
-                if local.visible(bounds) {
-                    self.shape(&local, element, reveal, opacity)?;
+                let cursors = &element.layout.text.cursor_elements;
+                let draw = |drawing: &mut Self, text_opacity| -> Result<(), String> {
+                    if let Some(edit) = edit {
+                        for fragment in &edit.fragments {
+                            drawing.element(&local, fragment, reveal)?;
+                        }
+                    } else {
+                        let border = element
+                            .stroke
+                            .as_ref()
+                            .map(|stroke| to_f64(stroke.width))
+                            .transpose()?
+                            .unwrap_or(0.) as f32
+                            / 2.
+                            + 1.;
+                        let bounds = rect([
+                            bounds.min.values[0] as f32 - border,
+                            bounds.min.values[1] as f32 - border,
+                            bounds.max.values[0] as f32 + border,
+                            bounds.max.values[1] as f32 + border,
+                        ]);
+                        if local.visible(bounds) {
+                            drawing.shape(&local, element, reveal, text_opacity)?;
+                        }
+                    }
+                    for cursor in cursors.iter() {
+                        drawing.element(&local, cursor, reveal)?;
+                    }
+                    Ok(())
+                };
+                if edit.is_some() || !cursors.is_empty() {
+                    self.layer(&local, opacity, |drawing| draw(drawing, 1.))?;
+                } else {
+                    draw(self, opacity)?;
                 }
             }
             Geometry::Media { .. } => self.media(&local, element, reveal, opacity)?,

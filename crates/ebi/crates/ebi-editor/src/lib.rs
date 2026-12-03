@@ -1339,6 +1339,33 @@ mod tests {
     }
 
     #[test]
+    fn hover_describes_arguments_from_their_parameters() {
+        let source = r#"fn score(amount: Number, bonus: Number = 1): Number { return amount + bonus }
+fn Caption(message: String = ""): Element { return <Text text={message} /> }
+let size = [16, 16]
+let result = score(bonus = 2, amount = 5)
+let callback = fn(input: Number): Number { return input }
+let answer = callback(input = 5)
+wait(1s)
+<Image height={100%} src={ShaderTexture(size = size)} />
+<Caption message="Hello" />"#;
+        let mut editor = EditorBuffer::script(source.into());
+        for (at, expected) in [
+            ("bonus = 2", "bonus: Number (optional)"),
+            ("amount = 5", "amount: Number"),
+            ("input = 5", "input: Number"),
+            ("1s)", "duration: Duration"),
+            ("height={", "height: Length(pt) | Percent(%) (optional)"),
+            ("size = size", "size: List<Number,2>"),
+            ("message=\"Hello\"", "message: String (optional)"),
+        ] {
+            let hover = editor.hover_utf16(source.find(at).unwrap()).unwrap();
+            let signature = hover.signature.as_deref().unwrap();
+            assert!(signature.starts_with(expected), "{signature}");
+        }
+    }
+
+    #[test]
     fn hover_reports_diagnostics_at_utf16_offsets_and_clears_preview_errors_after_edits() {
         let source = "# 🌊\nlet badName = 1";
         let start = "# 🌊\nlet ".encode_utf16().count();

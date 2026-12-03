@@ -21,6 +21,7 @@ pub enum Type {
     RefinedNumeric(crate::math::domain::NumericDomain),
     Fraction,
     Texture,
+    Shader,
     Random,
     Color,
     Element,
@@ -518,6 +519,15 @@ impl Type {
             _ => Ok(Self::Union(alternatives)),
         }
     }
+    pub fn string_choices(values: impl IntoIterator<Item = impl Into<Arc<str>>>) -> Self {
+        Self::union(
+            values
+                .into_iter()
+                .map(|value| Self::StringLiteral(value.into())),
+        )
+        .expect("nonempty string choices")
+    }
+
     /// Literal branches remain useful to editors inside mixed numeric/enum unions.
     pub fn string_literal_choices(&self) -> Vec<&str> {
         let mut values = Vec::new();
@@ -851,6 +861,7 @@ impl std::fmt::Display for Type {
                 Ok(())
             }
             Self::Texture => write!(f, "Texture"),
+            Self::Shader => write!(f, "Shader"),
             Self::Random => write!(f, "Random"),
             Self::Color => write!(f, "Color"),
             Self::Element => write!(f, "Element"),
@@ -1013,6 +1024,7 @@ pub enum Value {
     Number(Number),
     Fraction(Fraction),
     Texture(Arc<crate::math::texture::Texture>),
+    Shader(Arc<crate::math::texture::shader::Kernel>),
     Curve(Arc<crate::curve::Curve>),
     Random(u64),
     Color(Color),
@@ -1063,6 +1075,7 @@ impl Value {
             Self::Number(n) => Type::Numeric(n.unit),
             Self::Fraction(_) => Type::Fraction,
             Self::Texture(_) => Type::Texture,
+            Self::Shader(_) => Type::Shader,
             Self::Curve(curve) => Type::Curve(Box::new(curve.value_type())),
             Self::Random(_) => Type::Random,
             Self::Color(_) => Type::Color,

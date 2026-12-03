@@ -656,6 +656,7 @@ pub(super) fn property_name(name: &str) -> Option<Property> {
         "width" => Property::Width,
         "height" => Property::Height,
         "text" => Property::Text,
+        "cursors" => Property::TextCursors,
         "font" => Property::Font,
         "font_size" => Property::FontSize,
         "font_weight" => Property::FontWeight,

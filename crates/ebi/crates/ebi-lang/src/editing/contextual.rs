@@ -1,7 +1,7 @@
 use super::{Completion, CompletionCandidate, CompletionKind, collect_symbols, visible};
 use crate::{
     ast::{Expr, ExprKind, StatementKind, TypeExpr},
-    core::{Color, Easing, Span, Type, template::quote_string},
+    core::{Color, Span, Type, code::Highlight, template::quote_string},
     parser::{MarkupOpening, Recovery},
     prelude, utilities,
 };
@@ -79,10 +79,7 @@ pub fn utility_completions(
 }
 
 /// String choices from the same metadata used to check and evaluate the argument.
-pub fn static_values(ty: &Type, parameter: &str, color_constructor: bool) -> Vec<String> {
-    if parameter == "ease" {
-        return Easing::names().map(str::to_owned).collect();
-    }
+pub fn static_values(ty: &Type, color_constructor: bool) -> Vec<String> {
     if color_constructor || ty.accepts(&Type::Color) && !ty.accepts(&Type::String) {
         return Color::names().map(str::to_owned).collect();
     }
@@ -171,13 +168,85 @@ pub(super) fn native_callee(
     }
 }
 
-pub(crate) fn easing_literal_error(parameter: &str, expression: &Expr) -> Option<String> {
-    if parameter == "ease"
-        && let ExprKind::String(easing) = &expression.kind
-    {
-        return Easing::parse(easing).err();
+pub(super) struct CallArgument<'a> {
+    pub callee: &'a Expr,
+    pub index: usize,
+    pub name: Option<&'a str>,
+    value: Span,
+}
+
+impl CallArgument<'_> {
+    pub fn native_parameter<'a>(
+        &self,
+        builtin: &'a prelude::Builtin,
+        receiver: bool,
+    ) -> Option<&'a prelude::Parameter> {
+        let mut parameters = builtin.parameters.iter().skip(usize::from(receiver));
+        match self.name {
+            Some(name) => parameters.find(|parameter| parameter.name == name),
+            None => parameters.nth(self.index),
+        }
     }
-    None
+}
+
+pub(super) fn call_argument_at<'a>(
+    source: &str,
+    recovery: &'a Recovery,
+    cursor: usize,
+    label: Option<&Highlight>,
+) -> Option<CallArgument<'a>> {
+    let mut call = None;
+    let matches_label = |start: usize, value: Span, name: Option<&str>| {
+        label.is_some_and(|label| {
+            start <= label.start
+                && label.end <= value.start
+                && source.get(label.start..label.end) == name
+        })
+    };
+    for statement in &recovery.module.statements {
+        statement.visit_all_expressions(&mut |expr| {
+            if let ExprKind::Call { callee, args, .. } = &expr.kind {
+                let mut start = callee.span.end;
+                for (index, (name, argument)) in args.iter().enumerate() {
+                    let name = name.as_deref();
+                    let value = argument.span;
+                    if (label.is_none() && contains(value, cursor))
+                        || matches_label(start, value, name)
+                    {
+                        call = Some(CallArgument {
+                            callee,
+                            index,
+                            name,
+                            value,
+                        });
+                        break;
+                    }
+                    start = value.end;
+                }
+            }
+        });
+    }
+    call.or_else(|| {
+        recovery.pending_calls.iter().rev().find_map(|call| {
+            let mut value = call.argument_span?;
+            let name = call.argument_name.as_deref();
+            let matches = if label.is_some() {
+                matches_label(call.callee.span.end, value, name)
+            } else {
+                cursor >= value.start
+            };
+            if !matches {
+                return None;
+            }
+            value.end = value.start.max(cursor);
+            Some(CallArgument {
+                callee: &call.callee,
+                index: call.argument,
+                name,
+                value,
+            })
+        })
+    })
 }
 
 fn quoted_choices(
@@ -267,7 +336,7 @@ pub(super) fn completion(
                 .find(|parameter| parameter.name == attribute.name)
             {
                 let span = attribute.value?;
-                let values = static_values(&parameter.ty, parameter.name, false);
+                let values = static_values(&parameter.ty, false);
                 if !values.is_empty() && source[span.start..].starts_with(['"', '\'']) {
                     return Some(quoted_choices(source, cursor, span, values, automatic));
                 }
@@ -310,48 +379,17 @@ pub(super) fn completion(
         }
     }
 
-    let mut call = None;
-    for statement in &recovery.module.statements {
-        statement.visit_all_expressions(&mut |expr| {
-            if let ExprKind::Call { callee, args, .. } = &expr.kind {
-                for (index, (name, argument)) in args.iter().enumerate() {
-                    if contains(argument.span, cursor) {
-                        call = Some((callee.as_ref(), index, name.as_deref(), argument.span));
-                    }
-                }
-            }
-        });
-    }
-    let call = call.or_else(|| {
-        recovery.pending_calls.iter().rev().find_map(|call| {
-            let mut span = call.argument_span?;
-            if cursor < span.start {
-                return None;
-            }
-            span.end = cursor;
-            Some((
-                &call.callee,
-                call.argument,
-                call.argument_name.as_deref(),
-                span,
-            ))
-        })
-    });
-    if let Some((callee, index, name, span)) = call
-        && let Some((builtin, receiver)) = native_callee(source, recovery, callee)
+    if let Some(argument) = call_argument_at(source, recovery, cursor, None)
+        && let Some((builtin, receiver)) = native_callee(source, recovery, argument.callee)
+        && let Some(parameter) = argument.native_parameter(builtin, receiver)
     {
-        let mut parameters = builtin.parameters.iter().skip(usize::from(receiver));
-        if let Some(parameter) = match name {
-            Some(name) => parameters.find(|parameter| parameter.name == name),
-            None => parameters.nth(index),
-        } {
-            let values = static_values(&parameter.ty, parameter.name, builtin.name == "Color");
-            if !values.is_empty()
-                && (source[span.start..].starts_with(['"', '\'']) || !automatic)
-                && let Some(completion) = quoted_choices(source, cursor, span, values, automatic)
-            {
-                return Some(Some(completion));
-            }
+        let span = argument.value;
+        let values = static_values(&parameter.ty, builtin.name == "Color");
+        if !values.is_empty()
+            && (source[span.start..].starts_with(['"', '\'']) || !automatic)
+            && let Some(completion) = quoted_choices(source, cursor, span, values, automatic)
+        {
+            return Some(Some(completion));
         }
     }
 

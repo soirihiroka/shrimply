@@ -226,46 +226,15 @@ pub(super) fn shape(
     if let Some(entry) = cache.lock().expect("font shape cache poisoned").get(&key) {
         return Ok(entry.1.clone());
     }
-    let width = recipe
-        .and_then(|recipe| recipe.width)
-        .map(to_f64)
-        .transpose()?;
-    // Parley shapes tabs as missing glyphs. Plain text uses eight-column tab
-    // stops. Code measures its own tab widths before calling the same layout.
-    const TEXT_TAB_SIZE: usize = 8;
-    let expanded;
-    let displayed = if text.contains('\t') {
-        let mut line_column = 0;
-        let mut output = String::with_capacity(text.len());
-        for character in text.chars() {
-            if character == '\t' {
-                let columns = ebi_core::text::tab_columns(TEXT_TAB_SIZE, line_column);
-                if output.len() + columns > max_bytes {
-                    return Err("tab expansion exceeds the text byte budget".into());
-                }
-                output.extend(std::iter::repeat_n(' ', columns));
-                line_column += columns;
-            } else {
-                output.push(character);
-                if matches!(character, '\n' | '\r') {
-                    line_column = 0;
-                } else {
-                    line_column += 1;
-                }
-            }
-        }
-        expanded = output;
-        &expanded
-    } else {
-        text
-    };
-    let weight = FontWeight::new(to_f64(weight)? as f32);
-    let shape = outlines(&layout(font, displayed, size, width, recipe, |builder| {
-        builder.push_default(StyleProperty::FontWeight(weight));
-        if italic {
-            builder.push_default(StyleProperty::FontStyle(FontStyle::Italic));
-        }
-    })?)?;
+    let shape = outlines(&paragraph_layout(
+        font,
+        text,
+        size,
+        weight,
+        italic,
+        recipe,
+        &mut [],
+    )?)?;
     let retained = text.len()
         + std::mem::size_of_val(shape.outline.as_slice())
         + match font {
@@ -278,6 +247,69 @@ pub(super) fn shape(
     }
     cache.insert(key, Arc::new((font.clone(), shape.clone())), retained);
     Ok(shape)
+}
+
+fn paragraph_layout(
+    font: &Font,
+    text: &str,
+    size: Fraction,
+    weight: Fraction,
+    italic: bool,
+    recipe: Option<Recipe>,
+    carets: &mut [usize],
+) -> Result<Layout<()>, String> {
+    let max_bytes = crate::Limits::default().max_bytes;
+    let width = recipe
+        .and_then(|recipe| recipe.width)
+        .map(to_f64)
+        .transpose()?;
+    // Parley shapes tabs as missing glyphs. Plain text uses eight-column tab
+    // stops. Code measures its own tab widths before calling the same layout.
+    const TEXT_TAB_SIZE: usize = 8;
+    let expanded;
+    let displayed = if text.contains('\t') {
+        let mut line_column = 0;
+        let mut output = String::with_capacity(text.len());
+        let mut tabs = Vec::new();
+        for (offset, character) in text.char_indices() {
+            if character == '\t' {
+                let columns = ebi_core::text::tab_columns(TEXT_TAB_SIZE, line_column);
+                if output.len() + columns > max_bytes {
+                    return Err("tab expansion exceeds the text byte budget".into());
+                }
+                if !carets.is_empty() {
+                    tabs.push((offset, columns - 1));
+                }
+                output.extend(std::iter::repeat_n(' ', columns));
+                line_column += columns;
+            } else {
+                output.push(character);
+                if matches!(character, '\n' | '\r') {
+                    line_column = 0;
+                } else {
+                    line_column += 1;
+                }
+            }
+        }
+        for caret in carets {
+            *caret += tabs
+                .iter()
+                .take_while(|(at, _)| *at < *caret)
+                .map(|(_, extra)| *extra)
+                .sum::<usize>();
+        }
+        expanded = output;
+        &expanded
+    } else {
+        text
+    };
+    let weight = FontWeight::new(to_f64(weight)? as f32);
+    layout(font, displayed, size, width, recipe, |builder| {
+        builder.push_default(StyleProperty::FontWeight(weight));
+        if italic {
+            builder.push_default(StyleProperty::FontStyle(FontStyle::Italic));
+        }
+    })
 }
 
 pub(crate) fn layout(
@@ -345,11 +377,73 @@ pub(crate) fn layout(
     })
 }
 
-fn outlines(layout: &Layout<()>) -> Result<Arc<ShapedText>, String> {
-    let baseline = layout
+pub(crate) fn caret_element(
+    layout: &Layout<()>,
+    cursor: &ebi_core::text::Cursor,
+    (id, index): (&str, usize),
+    offset: usize,
+    row: Option<(f64, f64, f64)>,
+) -> Result<Element, String> {
+    use ebi_core::{Geometry, Number, Unit, math, text::CursorShape};
+    use parley::{Affinity, Cursor};
+    let caret = Cursor::from_byte_index(layout, offset, Affinity::Downstream);
+    let bounds = caret.geometry(layout, 0.);
+    let (left, top, height) = row.unwrap_or((
+        0.,
+        bounds.y0 - f64::from(first_baseline(layout)),
+        bounds.y1 - bounds.y0,
+    ));
+    let cluster = caret.downstream_cluster(layout);
+    let width = match cursor.width {
+        Some(width) => width,
+        None if cursor.shape == CursorShape::Bar => 2.into(),
+        None => {
+            let advance = cluster.as_ref().map(|cluster| f64::from(cluster.advance()));
+            math::from_f64(
+                advance
+                    .filter(|width| *width > 0.)
+                    .unwrap_or(height / 2.)
+                    .max(1.),
+            )?
+        }
+    };
+    let x = match cursor.shape {
+        CursorShape::Bar => bounds.x0 - math::to_f64(width)? / 2.,
+        CursorShape::Block if cluster.is_some_and(|cluster| cluster.is_rtl()) => {
+            bounds.x0 - math::to_f64(width)?
+        }
+        CursorShape::Block => bounds.x0,
+    };
+    let mut element = crate::code::view::element(
+        format!("{id}/@cursor/{index}"),
+        Arc::new(Geometry::Box {
+            children: Default::default(),
+            radius: cursor.radius.into(),
+        }),
+        [left + x, top],
+        cursor.color.clone(),
+        1.into(),
+    );
+    element.layout.width = Some(Number {
+        value: width,
+        unit: Unit::Length,
+    });
+    element.layout.height = Some(Number {
+        value: math::from_f64(height.max(1.))?,
+        unit: Unit::Length,
+    });
+    Ok(element)
+}
+
+fn first_baseline(layout: &Layout<()>) -> f32 {
+    layout
         .lines()
         .next()
-        .map_or(0., |line| line.metrics().baseline);
+        .map_or(0., |line| line.metrics().baseline)
+}
+
+fn outlines(layout: &Layout<()>) -> Result<Arc<ShapedText>, String> {
+    let baseline = first_baseline(layout);
     let advance = f64::from(layout.full_width());
     let mut pen = Pen {
         outline: Vec::new(),
@@ -516,17 +610,62 @@ pub(crate) fn resolve_text(element: &mut Element) -> Result<f64, String> {
     else {
         return Err("native text resolution requires Text geometry".into());
     };
-    let normalized = normalized_text(text, recipe.white_space)?;
-    let shaped = shape(
-        font,
-        &normalized,
-        *size,
-        element.layout.text.font_weight(),
-        false,
-        Some(recipe),
-    )
-    .map_err(|error| format!("Text '{}': {error}", element.id))?;
-    element.layout.text.resolved = Some(recipe);
+    let style = &mut element.layout.text;
+    let weight = style.font_weight();
+    let (shaped, cursor_elements) = if style.cursors.is_empty() {
+        let normalized = normalized_text(text, recipe.white_space)?;
+        (
+            shape(font, &normalized, *size, weight, false, Some(recipe))?,
+            Default::default(),
+        )
+    } else {
+        let mut source = ebi_core::code::view::SourceIndex::new(text);
+        let mut locations: Vec<_> = style
+            .cursors
+            .iter()
+            .enumerate()
+            .filter_map(|(index, cursor)| {
+                let at = source.at(cursor.line, cursor.column).ok()?;
+                Some((at, index))
+            })
+            .collect();
+        locations.sort_unstable();
+        let mut next = 0;
+        let mut offsets = Vec::with_capacity(locations.len());
+        let displayed =
+            ebi_core::text::normalize_with(text, recipe.white_space, |original, byte| {
+                while locations.get(next).is_some_and(|(at, _)| *at <= original) {
+                    offsets.push(byte);
+                    next += 1;
+                }
+            });
+        offsets.resize(locations.len(), displayed.len());
+        let layout = paragraph_layout(
+            font,
+            &displayed,
+            *size,
+            weight,
+            false,
+            Some(recipe),
+            &mut offsets,
+        )?;
+        let cursors = locations
+            .into_iter()
+            .zip(offsets)
+            .map(|((_, index), offset)| {
+                caret_element(
+                    &layout,
+                    &style.cursors[index],
+                    (&element.id, index),
+                    offset,
+                    None,
+                )
+            })
+            .collect::<Result<_, _>>()?;
+        (outlines(&layout)?, cursors)
+    };
+    style.resolved = Some(recipe);
+    style.cursor_elements = cursor_elements;
     *current = bounds(&shaped);
     *outline = shaped.outline.clone();
     *pending = false;

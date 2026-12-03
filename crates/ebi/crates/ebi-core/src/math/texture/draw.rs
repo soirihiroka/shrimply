@@ -78,21 +78,21 @@ fn inspect(root: &Element) -> Result<Summary, String> {
                     return Err("Texture.draw cannot bound SVG decoding memory; use a bitmap Image or native vector elements instead".into());
                 }
                 let pixels = checked_product(asset.width as usize, asset.height as usize)?;
-                let bytes =
-                    match asset.source() {
-                        crate::media::Source::Encoded(bytes) => {
-                            checked_product(pixels, ENCODED_IMAGE_WORKING_BYTES_PER_PIXEL)?
-                                .checked_add(bytes.len())
-                                .ok_or("Texture.draw image byte overflow")?
-                        }
-                        crate::media::Source::Texture(_) => {
-                            checked_product(pixels, RGBA_BYTES_PER_PIXEL)?
-                        }
-                        crate::media::Source::Shader(_) => return Err(
-                            "Texture.draw needs an authored element, not a sampled shader image"
-                                .into(),
-                        ),
-                    };
+                let bytes = match asset.source() {
+                    crate::media::Source::Encoded(bytes) => {
+                        checked_product(pixels, ENCODED_IMAGE_WORKING_BYTES_PER_PIXEL)?
+                            .checked_add(bytes.len())
+                            .ok_or("Texture.draw image byte overflow")?
+                    }
+                    crate::media::Source::Texture(_) => {
+                        checked_product(pixels, RGBA_BYTES_PER_PIXEL)?
+                    }
+                    crate::media::Source::Shader(_) | crate::media::Source::Kernel(_) => {
+                        return Err(
+                            "Texture.draw requires shader textures with an explicit size".into(),
+                        );
+                    }
+                };
                 media_bytes = media_bytes
                     .checked_add(bytes)
                     .ok_or("Texture.draw image byte overflow")?;

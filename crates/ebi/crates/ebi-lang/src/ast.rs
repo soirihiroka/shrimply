@@ -24,6 +24,8 @@ pub struct Parameter {
     pub name: String,
     pub name_span: Span,
     pub ty: TypeExpr,
+    #[serde(default)]
+    pub type_span: Span,
     pub default: Option<Expr>,
 }
 

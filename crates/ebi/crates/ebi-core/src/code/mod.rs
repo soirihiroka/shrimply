@@ -79,14 +79,33 @@ pub enum Language {
     Sql,
 }
 impl Language {
+    const ALIASES: [(&'static str, Self); 11] = [
+        ("py", Self::Python),
+        ("rs", Self::Rust),
+        ("jsx", Self::JavaScript),
+        ("js", Self::JavaScript),
+        ("ts", Self::TypeScript),
+        ("c++", Self::Cpp),
+        ("shell", Self::Bash),
+        ("zsh", Self::Bash),
+        ("sh", Self::Bash),
+        ("yml", Self::Yaml),
+        ("text", Self::Plain),
+    ];
+
+    pub fn ty() -> crate::Type {
+        crate::Type::string_choices(
+            Self::ALL
+                .iter()
+                .flat_map(|(name, _)| [name.to_ascii_lowercase(), (*name).into()])
+                .chain(Self::ALIASES.map(|(alias, _)| alias.to_owned())),
+        )
+    }
+
     pub fn parse(name: &str) -> Result<Self, String> {
-        Self::ALL.iter().find(|(registered, _)| registered.eq_ignore_ascii_case(name.trim()))
+        Self::ALL.iter().chain(&Self::ALIASES)
+            .find(|(registered, _)| registered.eq_ignore_ascii_case(name.trim()))
             .map(|(_, language)| *language)
-            .or_else(|| match name.trim().to_ascii_lowercase().as_str() {
-                "py"=>Some(Self::Python),"rs"=>Some(Self::Rust),"jsx"|"js" => Some(Self::JavaScript), "ts" => Some(Self::TypeScript),
-                "tsx" => Some(Self::Tsx), "c++" => Some(Self::Cpp), "shell"|"zsh"|"sh" => Some(Self::Bash), "yml"=>Some(Self::Yaml),
-                "text" => Some(Self::Plain), _ => None,
-            })
             .ok_or_else(|| format!("unknown code language '{name}'; use auto, python, ebi, rust, javascript, typescript, tsx, c, cpp, json, yaml, toml, bash, sql, or plain"))
     }
     pub const ALL: &'static [(&'static str, Self)] = &[

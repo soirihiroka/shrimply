@@ -663,7 +663,10 @@ impl ReactiveGraph {
         self.bindings
             .values()
             .filter_map(|properties| properties.get(&Property::Texture))
-            .any(|&node| self.shader_arguments(node).is_some())
+            .any(|&node| {
+                self.shader_arguments(node)
+                    .is_some_and(|args| args.contains_key("size"))
+            })
     }
 
     pub fn sampler(&self, time: Fraction) -> Result<Sampler<'_>, String> {
@@ -1348,7 +1351,11 @@ impl Sampler<'_> {
         if let Some(image) = self.shader_images.get(&id) {
             return Ok(Some(image.clone()));
         }
-        let Some(arguments) = self.graph.shader_arguments(id) else {
+        let Some(arguments) = self
+            .graph
+            .shader_arguments(id)
+            .filter(|args| args.contains_key("size"))
+        else {
             return Ok(None);
         };
         let args = self.native_arguments(arguments)?;
@@ -1526,6 +1533,7 @@ fn leaf_type(value: &Value) -> Result<Type, String> {
         | Value::Curve(_)
         | Value::Random(_)
         | Value::Texture(_)
+        | Value::Shader(_)
         | Value::List(_)
         | Value::Record(_)
         | Value::Some(_)
@@ -1595,7 +1603,9 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
             Some(Unit::Length | Unit::Percent)
         ),
         Property::Fill => crate::Paint::ty().accepts(ty),
-        Property::Texture => crate::Type::Texture.accepts(ty),
+        Property::Texture => Type::union([Type::Texture, Type::Shader])
+            .expect("Image texture sources")
+            .accepts(ty),
         Property::Code
         | Property::CodeLanguage
         | Property::CodeTheme
@@ -1609,6 +1619,7 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
         }
         Property::PositionMode => crate::PositionMode::ty().accepts(ty),
         Property::Text => Type::String.accepts(ty),
+        Property::TextCursors => crate::text::Cursor::list_type().accepts(ty),
         Property::WhiteSpace => crate::text::WhiteSpace::ty().accepts(ty),
         Property::OverflowWrap => crate::text::OverflowWrap::ty().accepts(ty),
         Property::Font => *ty == Type::Font,

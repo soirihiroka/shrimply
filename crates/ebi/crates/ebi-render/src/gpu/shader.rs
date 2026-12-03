@@ -128,24 +128,25 @@ impl GpuRenderer {
         slot: usize,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
         let key = TargetKey {
-            program: ebi_core::digest(image.wgsl.as_bytes()),
+            program: ebi_core::digest(image.kernel.wgsl.as_bytes()),
             size: image.size,
             slot,
         };
         let target = if let Some(target) = self.shader_targets.get(&key) {
             target
         } else {
-            let pipeline = self.shader_pipeline(&key.program, &image.wgsl);
-            let target = Arc::new(self.shader_target(pipeline, image.size, &image.inputs)?);
+            let pipeline = self.shader_pipeline(&key.program, &image.kernel.wgsl);
+            let target =
+                Arc::new(self.shader_target(pipeline, image.size, &image.kernel.inputs)?);
             let bytes = ebi_core::math::texture::texture_bytes(image.size[0], image.size[1])?;
             self.shader_targets.insert(
                 key,
                 target.clone(),
-                bytes + std::mem::size_of_val(image.inputs.as_slice()),
+                bytes + std::mem::size_of_val(image.kernel.inputs.as_slice()),
             );
             target
         };
-        self.encode_shader(encoder, &target, &image.inputs);
+        self.encode_shader(encoder, &target, &image.kernel.inputs);
         Ok(target.image.clone())
     }
 

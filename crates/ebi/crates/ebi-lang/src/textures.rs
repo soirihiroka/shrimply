@@ -15,7 +15,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
         (
             Op::Shader.name(),
             Op::Shader.documentation(),
-            Type::Texture,
+            Type::union([Type::Texture, Type::Shader]).expect("shader outputs"),
             true,
         ),
         (
@@ -30,7 +30,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
             parameters.push(parameter(
                 "size",
                 Type::List(Box::new(number.clone()), ListLength::Exact(2)),
-                true,
+                false,
             ));
         }
         parameters.push(parameter(
@@ -55,7 +55,14 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
             parameters,
             result,
             execute: Execution::Shader { bake },
-            check: crate::native_types::fixed,
+            check: |builtin, actual| match builtin.execute {
+                Execution::Shader { bake: true } => {
+                    Ok(ebi_core::math::texture::shader::output_type(
+                        actual.first() != Some(&Type::Unit),
+                    ))
+                }
+                _ => Ok(builtin.result.clone()),
+            },
             state_effect: false,
             timing: Default::default(),
             content: Default::default(),

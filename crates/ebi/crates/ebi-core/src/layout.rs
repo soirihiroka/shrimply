@@ -861,6 +861,7 @@ fn resolve_dimensions(
         height,
         ..
     } = element.geometry.as_ref()
+        && !matches!(asset.source(), crate::media::Source::Kernel(_))
     {
         let wanted = if element.layout.width.is_some() && element.layout.height.is_none() {
             let [width, height] =

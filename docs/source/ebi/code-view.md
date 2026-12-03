@@ -1,29 +1,81 @@
 # Code
 
 ```ebi-demo-open
-let change = r"""--- a/label.py
-+++ b/label.py
-@@ -2 +2 @@
--    return f'{n}'
-+    return f'{n:02}'
-"""
+type PreviewEdit = "morph" | "typewriter"
+let effect: PreviewEdit = "typewriter"
+let pattern = r"0[0-9]"
+let replacement = "04"
+mut row = 1
+mut column = 1
+mut cursor_shape: "block" | "bar" = "block"
+sig cursors = [TextCursor(row, column, shape=cursor_shape)]
+fn highlight(radius: Length): CodeTheme {
+    return CodeTheme(selection=Color("#3584e470"), selection_radius=radius)
+}
 
-let view = <Code lang="python" width={84%} h-112 font_size={14pt} whitespace-pre-wrap
-    line_numbers={true} x_align={Align.Center} y_align={Align.Center}>
-    def label(n):
-        return f'{n}'
+let view = <Code lang="python" width={84%} h-134 font_size={13pt} line_height={18pt}
+    theme={highlight(0pt)} cursors={cursors} line_numbers={true} scope_indicators={true}
+    position={[0pt, -14pt]} x_align={Align.Center} y_align={Align.Center}>
+    def summarize(items):
+        total = sum(items)
+        return f"{total:02}"
+
+    def report(items):
+        label = summarize(items)
+        return f"Total: {label}"
 </Code>
+let keys = <Text font={Font(["monospace"])} font_size={14pt} fill="blue2"
+    position={[0pt, 81pt]} x_align={Align.Center} y_align={Align.Center}>NORMAL</Text>
 view
-wait(700ms)
-view.patch(patch=change, duration=900ms, animation="morph")
+keys
+wait(450ms)
+keys.edit("3Gf0v")
+row = 3
+column = 21
+view.range(regex="0", within=view.range(name="summarize")).select(duration=250ms, ease="smooth")
+wait(350ms)
+keys.edit("l")
+column = 22
+view.range(regex=pattern).select(duration=250ms, ease="smooth")
+view.style(theme=highlight(7pt), duration=500ms, ease="smooth")
+wait(400ms)
+keys.edit("<Esc>")
+view.select(duration=200ms)
+keys.edit(":%s/" + pattern + "/" + replacement + "/")
+view.range(regex=pattern).select(duration=250ms, ease="smooth")
+wait(650ms)
+cursor_shape = "bar"
+view.range(regex=pattern).edit(code=replacement, duration=750ms, animation=effect)
+wait(400ms)
+cursor_shape = "block"
+keys.edit("5Gzc")
+row = 5
+column = 1
+view.range(name="report").fold(duration=500ms, ease="smooth")
+wait(650ms)
+keys.edit("zo")
+view.range(name="report").unfold(duration=500ms, ease="smooth")
 wait(900ms)
 ```
 
-Edit the line beginning with `+` in the diff, or try `animation="typewriter"`. Code displays the Python source without running it.
+The preview follows a Vim editing sequence. `v` starts a characterwise selection,
+`l` extends it, `:%s` replaces the regex match, and `zc` and `zo` close and open the
+`report` fold. Change `replacement` or try `effect = "morph"` in the source.
 
 Give inline source a `lang` and pass it as `code={source}` or as a literal XML body. Fixed dimensions let you [scroll](scrolling.md) or [wrap long lines](text-wrapping.md).
 
 A `Code` defaults to monospace. `Text` defaults to sans-serif.
+
+Both accept a list of cursors. Lines and columns start at 1. A `"bar"` cursor
+marks an insertion point. A `"block"` cursor covers the next character by
+default. Set `color`, `width`, or `radius` to customize either shape.
+
+```ebi
+<Text cursors={[
+    TextCursor(1, 1, shape="block", color=Color("#62a0ea66")),
+    TextCursor(1, 6, width=2pt, radius=1pt),
+]}>Ready</Text>
+```
 
 ## Patch and edit
 
@@ -33,9 +85,9 @@ Other timed methods default to `300ms`. Set `ease` to change the pacing of a
 timed edit. It defaults to `"spring"`.
 
 ```ebi-signature
-view.edit(text?: String, font?: Font, animation: String = "morph"): Animation
-code.patch(patch: String, animation: String = "morph", file?: String, range?: CodeRange): Animation
-selection.edit(code: String, animation: String = "morph"): Animation
+view.edit(text?: String, font?: Font, animation: EditAnimation = "morph"): Animation
+code.patch(patch: String, animation: EditAnimation = "morph", file?: String, range?: CodeRange): Animation
+selection.edit(code: String, animation: EditAnimation = "morph"): Animation
 ```
 
 Use `edit(text, font=...)` on a `Text` or `Code` to replace its
@@ -48,7 +100,9 @@ contains changes for multiple files.
 
 * `morph` moves surviving text; only inserted/removed text fades.
 * `fade` crossfades the old/new source.
-* `typewriter` backspaces removed text, then types inserted text.
+* `typewriter` keeps the shared prefix of a changed run, backspaces to the first difference, then types the replacement.
+
+`EditAnimation` is `"morph" | "fade" | "typewriter"`. Timed methods take an `Easing` such as `"linear"` or `"smooth"`.
 
 ## Select a range
 
@@ -85,7 +139,7 @@ chains resolve when their animation is placed.
 selection.fold(): Animation
 selection.unfold(): Animation
 selection.select(): Animation
-selection.scroll_to(align: String = "nearest"): Animation
+selection.scroll_to(align: "nearest" | "start" | "center" | "end" = "nearest"): Animation
 selection.style(style: CodeStyle): Animation
 code.select(ranges?: List<CodeRange>): Animation
 code.style(spans?: List<CodeSpan>, theme?: CodeTheme,
@@ -99,6 +153,11 @@ innermost containing scope; unrelated scopes cannot be folded together.
 strike; `CodeTheme` applies named capture rules, and `CodeSpan` overrides
 explicit source ranges. Later spans win. `code.select()` clears selection;
 `code.style(spans=[])` clears span overrides.
+
+Set `selection` on `CodeTheme` to control the highlight color and alpha,
+and `selection_radius` to control its corner radius. Use
+`code.style(theme=..., duration=...)` to animate either change while a range
+is selected. Set `inactive_opacity=1` to keep the surrounding code at full opacity.
 
 Line numbers and scope indicators default to hidden. Animate them with
 `code.style(line_numbers=true, scope_indicators=true)`. Scope chevrons rotate

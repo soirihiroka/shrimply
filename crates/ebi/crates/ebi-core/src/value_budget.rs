@@ -378,6 +378,16 @@ pub fn charge_with_budget(
         }
         fonts.observe_depth(depth);
         take(bytes, items, std::mem::size_of_val(value) + value.id.len())?;
+        if !value.layout.text.cursors.is_empty() {
+            take(
+                bytes,
+                items,
+                std::mem::size_of_val(value.layout.text.cursors.as_ref()),
+            )?;
+        }
+        for cursor in value.layout.text.cursor_elements.iter() {
+            element(cursor, bytes, items, depth - 1, fonts)?;
+        }
         if let crate::Paint::LinearGradient { stops, .. } = &value.fill {
             *bytes = bytes
                 .checked_sub(std::mem::size_of_val(stops.as_ref()))
@@ -469,10 +479,9 @@ pub fn charge_with_budget(
                         crate::media::Source::Shader(shader) => take(
                             bytes,
                             items,
-                            std::mem::size_of_val(shader.as_ref())
-                                + shader.wgsl.len()
-                                + std::mem::size_of_val(shader.inputs.as_slice()),
+                            std::mem::size_of_val(shader.as_ref()) + shader.kernel.bytes(),
                         )?,
+                        crate::media::Source::Kernel(kernel) => take(bytes, items, kernel.bytes())?,
                     }
                     fonts.media.insert(id, Arc::downgrade(asset));
                 }
@@ -532,6 +541,7 @@ pub fn charge_with_budget(
         take(bytes, items, std::mem::size_of_val(value))?;
         match value {
             Value::Texture(texture) => charge_texture(texture, bytes, items, fonts)?,
+            Value::Shader(kernel) => take(bytes, items, kernel.bytes())?,
             Value::Curve(curve) => {
                 let id = Arc::as_ptr(curve) as usize;
                 fonts.shared();

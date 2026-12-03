@@ -3,6 +3,7 @@ use super::super::float_arithmetic as calc;
 
 pub const MAX_POINTS: usize = 16_384;
 pub const MAX_BINS: usize = 4_096;
+pub const INTERPOLATIONS: [&str; 2] = ["linear", "monotone"];
 const NORMAL_FACTOR: f64 = 0.398_942_280_401_432_7;
 const SILVERMAN_FACTOR: f64 = 0.9;
 
@@ -13,13 +14,21 @@ pub enum Normalization {
     Density,
 }
 impl Normalization {
+    const MODES: [(&'static str, Self); 3] = [
+        ("count", Self::Count),
+        ("probability", Self::Probability),
+        ("density", Self::Density),
+    ];
+
+    pub fn ty() -> crate::Type {
+        crate::Type::string_choices(Self::MODES.map(|(name, _)| name))
+    }
+
     pub fn parse(name: &str) -> Result<Self, String> {
-        match name {
-            "count" => Ok(Self::Count),
-            "probability" => Ok(Self::Probability),
-            "density" => Ok(Self::Density),
-            _ => Err("normalization must be count, probability, or density".into()),
-        }
+        Self::MODES
+            .into_iter()
+            .find_map(|(mode, value)| (mode == name).then_some(value))
+            .ok_or_else(|| "normalization must be count, probability, or density".into())
     }
 }
 

@@ -360,7 +360,9 @@ impl Renderer {
                     .into_iter()
                     .all(|dimension| dimension.is_some_and(|number| number.unit == Unit::Length)),
                 Geometry::Media { asset, .. } => {
-                    ebi_data::media::prepare(asset, ebi_data::Limits::default())?;
+                    if matches!(asset.source(), ebi_core::media::Source::Encoded(_)) {
+                        ebi_data::media::prepare(asset, ebi_data::Limits::default())?;
+                    }
                     false
                 }
                 Geometry::Code { .. } => false,

@@ -1,7 +1,7 @@
 //! Hit-test the same tessellated commands passed to WebGPU.
 use crate::{
     Options, Renderer, Scene,
-    draw::{Command, Primitive},
+    draw::{Command, Image, Primitive},
 };
 use ebi_core::Fraction;
 use glam::Vec2;
@@ -16,12 +16,46 @@ pub struct Hit {
     pub quad: [[f32; 2]; 4],
 }
 
-fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Option<&Hit> {
-    commands.iter().rev().find_map(|command| match command {
-        Command::Replay(recording) => hit(&recording.commands, point, tolerance),
-        Command::Layer { commands, .. } => hit(commands, point, tolerance),
-        Command::Draw(draw) => pick_primitive(draw, point, tolerance),
-    })
+fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Result<Option<&Hit>, String> {
+    for command in commands.iter().rev() {
+        let candidate = match command {
+            Command::Replay(recording) => hit(&recording.commands, point, tolerance)?,
+            Command::Layer { commands, .. } => hit(commands, point, tolerance)?,
+            Command::Draw(draw) => {
+                let Some(candidate) = pick_primitive(draw, point, tolerance) else {
+                    continue;
+                };
+                let pixels;
+                let image = match &draw.image {
+                    Some(Image::Bitmap(image)) => image.as_ref(),
+                    Some(Image::Shader(image)) => {
+                        pixels = image.pixels()?;
+                        pixels.as_ref()
+                    }
+                    None => return Ok(Some(candidate)),
+                };
+                let local = draw.transform.inverse().transform_point2(point);
+                let x = (local.x - draw.bounds.min.x) / draw.bounds.width() * image.width() as f32;
+                let y =
+                    (local.y - draw.bounds.min.y) / draw.bounds.height() * image.height() as f32;
+                if x >= 0.
+                    && y >= 0.
+                    && x < image.width() as f32
+                    && y < image.height() as f32
+                    && image.pixels()[(y as usize * image.width() as usize + x as usize) * 4 + 3]
+                        != 0
+                {
+                    Some(candidate)
+                } else {
+                    None
+                }
+            }
+        };
+        if candidate.is_some() {
+            return Ok(candidate);
+        }
+    }
+    Ok(None)
 }
 
 fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<&Hit> {
@@ -34,18 +68,6 @@ fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<&Hit>
     let local = draw.transform.inverse().transform_point2(point);
     if draw.brush.alpha(local) * draw.opacity <= 0. {
         return None;
-    }
-    if let Some(crate::draw::Image::Bitmap(image)) = &draw.image {
-        let x = (local.x - draw.bounds.min.x) / draw.bounds.width() * image.width() as f32;
-        let y = (local.y - draw.bounds.min.y) / draw.bounds.height() * image.height() as f32;
-        if x < 0.
-            || y < 0.
-            || x >= image.width() as f32
-            || y >= image.height() as f32
-            || image.pixels()[(y as usize * image.width() as usize + x as usize) * 4 + 3] == 0
-        {
-            return None;
-        }
     }
     let tolerance = if draw.stroke_hit { tolerance } else { 0. };
     for triangle in draw.mesh.indices.as_chunks::<3>().0 {
@@ -99,6 +121,6 @@ impl Renderer {
             return Ok(None);
         }
         let recording = self.record(scene, time, options)?;
-        Ok(hit(&recording.commands, Vec2::from_array(point), tolerance).cloned())
+        Ok(hit(&recording.commands, Vec2::from_array(point), tolerance)?.cloned())
     }
 }

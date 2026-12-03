@@ -426,6 +426,7 @@ pub enum Property {
     CodeLineNumbers,
     CodeScopeIndicators,
     FontWeight,
+    TextCursors,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -468,6 +469,10 @@ impl Easing {
 
     pub fn names() -> impl Iterator<Item = &'static str> {
         Self::OPTIONS.iter().map(|(name, _)| *name)
+    }
+
+    pub fn ty() -> crate::Type {
+        crate::Type::string_choices(Self::names())
     }
 
     pub fn parse(name: &str) -> Result<Self, String> {
@@ -699,6 +704,15 @@ impl Element {
             return Ok(Value::Number(number));
         }
         Ok(match property {
+            Property::TextCursors => Value::List(crate::List::typed(
+                crate::text::Cursor::ty(),
+                self.layout
+                    .text
+                    .cursors
+                    .iter()
+                    .map(crate::text::Cursor::value)
+                    .collect(),
+            )),
             Property::Position => {
                 Value::from_vector(self.position.values.to_vec(), self.position.unit)?
             }
@@ -850,6 +864,10 @@ impl Element {
             return crate::code::view::set(Arc::make_mut(&mut self.geometry), property, value);
         }
         match property {
+            Property::TextCursors => {
+                self.layout.text.cursors = crate::text::Cursor::list(&value)?;
+                self.layout.text.resolved = None;
+            }
             Property::XAlign | Property::YAlign => {
                 use crate::NativeEnum;
                 let Value::Variant { ty, tag, fields } = value else {
@@ -884,14 +902,23 @@ impl Element {
                     Some(crate::text::OverflowWrap::parse(value.string()?)?);
             }
             Property::Texture => {
-                let Value::Texture(texture) = value else {
-                    return Err("Image src requires a Texture value during retained playback; source paths are resolved during preparation".into());
+                let asset = match value {
+                    Value::Shader(kernel) => crate::media::Asset::from_kernel(kernel),
+                    Value::Texture(texture) => {
+                        if matches!(self.geometry.as_ref(), Geometry::Media { asset, .. } if matches!(asset.source(), crate::media::Source::Texture(current) if Arc::ptr_eq(current, &texture)))
+                        {
+                            return Ok(());
+                        }
+                        crate::media::Asset::from_texture(texture)
+                    }
+                    _ => {
+                        return Err(
+                            "Image src requires a Texture or Shader during retained playback"
+                                .into(),
+                        );
+                    }
                 };
-                if matches!(self.geometry.as_ref(), Geometry::Media { asset, .. } if matches!(asset.source(), crate::media::Source::Texture(current) if Arc::ptr_eq(current, &texture)))
-                {
-                    return Ok(());
-                }
-                self.set_image_asset(Arc::new(crate::media::Asset::from_texture(texture)))?;
+                self.set_image_asset(Arc::new(asset))?;
             }
             Property::Text => {
                 let Value::String(text) = value else {

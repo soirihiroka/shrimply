@@ -29,6 +29,7 @@ pub enum Native {
     Texture(crate::math::texture::Op),
     String(crate::math::string::Op),
     Len,
+    TextCursor,
 }
 impl Native {
     pub const CODE_VALUES: &'static [Self] = &[
@@ -38,6 +39,7 @@ impl Native {
         Self::CodeRange,
         Self::CodeLines,
         Self::CodeTheme,
+        Self::TextCursor,
     ];
     pub fn from_name(name: &str) -> Option<Self> {
         if let Some(operation) = crate::math::string::Op::from_name(name) {
@@ -100,6 +102,10 @@ impl Native {
                 "CodeTheme",
                 "Configure syntax capture styles, selection paint, dimming, and line-number styles.",
             ),
+            Self::TextCursor => (
+                "TextCursor",
+                "Style a cursor at a 1-based line and column in Text or Code.",
+            ),
         }
     }
     pub fn signature(self) -> (Vec<(&'static str, Type, bool)>, Type) {
@@ -144,6 +150,7 @@ impl Native {
                 vec![("start", num.clone(), true), ("end", num, false)],
                 range_type(),
             ),
+            Self::TextCursor => (crate::text::Cursor::parameters(), crate::text::Cursor::ty()),
             Self::CodeTheme => (
                 vec![
                     (
@@ -154,6 +161,7 @@ impl Native {
                     ("selection", Type::Color, false),
                     ("inactive_opacity", num, false),
                     ("line_number", Type::Color, false),
+                    ("selection_radius", Type::Numeric(Unit::Length), false),
                 ],
                 theme_type(),
             ),
@@ -236,6 +244,7 @@ impl Native {
                 .ok_or_else(|| format!("{} missing '{name}'", self.name()))
         };
         match self.name() {
+            "TextCursor" => Ok(crate::text::Cursor::from_fields(args)?.value()),
             "Color" => Ok(Value::Color(crate::Color::parse(
                 args.get("value")
                     .map(Value::string)
@@ -323,6 +332,15 @@ impl Native {
                     );
                 }
                 fields.insert(
+                    "selection_radius".into(),
+                    args.get("selection_radius")
+                        .cloned()
+                        .unwrap_or(Value::Number(Number {
+                            value: defaults.selection_radius,
+                            unit: Unit::Length,
+                        })),
+                );
+                fields.insert(
                     "inactive_opacity".into(),
                     args.get("inactive_opacity")
                         .cloned()
@@ -389,6 +407,7 @@ pub fn theme_type() -> Type {
             Type::List(Box::new(rule_type()), crate::ListLength::Unknown),
         ),
         ("selection", Type::Color),
+        ("selection_radius", Type::Numeric(Unit::Length)),
         ("inactive_opacity", Type::Numeric(Unit::Number)),
         ("line_number", Type::Color),
     ])
@@ -587,6 +606,13 @@ pub fn theme(value: &Value) -> Result<Theme, String> {
     if let Some(value) = f.get("inactive_opacity") {
         theme.inactive_opacity = value.number()?.value;
     }
+    if let Some(value) = f.get("selection_radius") {
+        let radius = value.number()?;
+        if radius.unit != Unit::Length || radius.value < 0.into() {
+            return Err("CodeTheme selection_radius must be a nonnegative length".into());
+        }
+        theme.selection_radius = radius.value;
+    }
     if theme.inactive_opacity < 0.into() || theme.inactive_opacity > 1.into() {
         return Err("CodeTheme inactive_opacity must be in [0,1]".into());
     }
@@ -650,6 +676,13 @@ pub fn theme_value(theme: &Theme) -> Value {
         [
             ("rules", rules),
             ("selection", Value::Color(theme.selection.clone())),
+            (
+                "selection_radius",
+                Value::Number(Number {
+                    value: theme.selection_radius,
+                    unit: Unit::Length,
+                }),
+            ),
             ("line_number", Value::Color(theme.line_number.clone())),
             (
                 "inactive_opacity",

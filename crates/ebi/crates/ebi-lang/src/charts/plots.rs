@@ -139,7 +139,11 @@ pub(super) fn builtins(common: &[Parameter]) -> Vec<Builtin> {
                                     list(record([("x", num.clone()), ("y", num.clone())])),
                                     true,
                                 ),
-                                p("interpolation", Type::String, false),
+                                p(
+                                    "interpolation",
+                                    Type::string_choices(plot::INTERPOLATIONS),
+                                    false,
+                                ),
                                 p("subdivisions", num.clone(), false),
                             ]);
                             if matches!(kind, Kind::Area) {
@@ -165,7 +169,7 @@ pub(super) fn builtins(common: &[Parameter]) -> Vec<Builtin> {
                             p("values", list(num.clone()), true),
                             p("bins", num.clone(), false),
                             p("edges", list(num.clone()), false),
-                            p("normalization", Type::String, false),
+                            p("normalization", Normalization::ty(), false),
                             p("gap", num.clone(), false),
                         ]),
                         Kind::Density | Kind::Normal => {

@@ -22,6 +22,7 @@ pub enum Source {
     /// Render-only sampling state. Prepared and serialized scenes use ordinary media.
     #[serde(skip)]
     Shader(Arc<crate::math::texture::shader::Image>),
+    Kernel(Arc<crate::math::texture::shader::Kernel>),
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Asset {
@@ -61,16 +62,21 @@ impl Asset {
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
     }
-    pub(crate) fn from_shader(shader: Arc<crate::math::texture::shader::Image>) -> Self {
-        let [width, height] = shader.size;
-        let mut key = shader.wgsl.as_bytes().to_vec();
-        key.extend(width.to_le_bytes());
-        key.extend(height.to_le_bytes());
-        key.extend(shader.inputs.iter().flat_map(|value| value.to_le_bytes()));
+    pub fn from_kernel(kernel: Arc<crate::math::texture::shader::Kernel>) -> Self {
         Self {
             kind: Kind::Bitmap,
+            fingerprint: kernel.fingerprint([0, 0]),
+            source: Source::Kernel(kernel),
+            width: 0,
+            height: 0,
+        }
+    }
+    pub(crate) fn from_shader(shader: Arc<crate::math::texture::shader::Image>) -> Self {
+        let [width, height] = shader.size;
+        Self {
+            kind: Kind::Bitmap,
+            fingerprint: shader.kernel.fingerprint(shader.size),
             source: Source::Shader(shader),
-            fingerprint: crate::digest(&key),
             width,
             height,
         }
@@ -100,6 +106,14 @@ impl<'de> Deserialize<'de> for Asset {
                     ));
                 }
                 Ok(Self::from_texture(texture))
+            }
+            super::media::Source::Kernel(kernel) => {
+                if source.kind != Kind::Bitmap || source.width != 0 || source.height != 0 {
+                    return Err(serde::de::Error::custom(
+                        "an unsized shader has no intrinsic dimensions",
+                    ));
+                }
+                Ok(Self::from_kernel(kernel))
             }
             super::media::Source::Shader(_) => unreachable!("renderer-only shader"),
         }

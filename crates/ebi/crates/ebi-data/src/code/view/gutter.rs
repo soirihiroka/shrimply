@@ -6,7 +6,7 @@ pub(super) struct Gutter {
     pub number_width: f64,
     pub left: f64,
     scope_x: f64,
-    space: f64,
+    pub space: f64,
 }
 impl Gutter {
     pub fn new(options: &Options, lines: usize, space: f64) -> Result<Self, String> {

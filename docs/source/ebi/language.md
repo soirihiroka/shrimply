@@ -120,13 +120,17 @@ Generic functions and aliases support defaults (`<T = Data>`) and constraints
 (`<T: Numeric>`). Enums support payloads and exhaustive `match` with
 `case Variant(binding) { ... }`.
 
-String literal unions define closed choices:
+String literal unions define closed choices. Use a type alias to reuse a set of choices across parameters and bindings:
 
 ```ebi
 type Variant = "before" | "after"
 fn select_variant(variant: Variant): Variant { return variant }
 let selected = select_variant("before")
 ```
+
+The standard library provides `Easing` and `EditAnimation` for timing and
+text edits. You can also define a narrower alias such as
+`type AnimationType = "morph" | "typewriter"`.
 
 ## Match statements
 

@@ -37,6 +37,28 @@ wait(1s)
         "runtime strings retain one primitive representation"
     );
 }
+
+#[test]
+fn edit_and_easing_accept_literal_aliases_and_reject_generic_text() {
+    run(r#"
+type AnimationType = "morph" | "typewriter"
+let effect: AnimationType = "typewriter"
+let easing: Easing = "linear"
+let view = Code(code="prefix_1", lang="plain")
+Animation(children=[view])
+view.edit("prefix_2", duration=1s, ease=easing, animation=effect)
+"#);
+    for (name, value) in [("animation", "typewriter"), ("ease", "linear")] {
+        let source = format!(
+            "let choice: String = {value:?}\nlet view = Code(code=\"abc\",lang=\"plain\")\nview.edit(\"abd\",{name}=choice)"
+        );
+        let error = Engine::default()
+            .prepare("main.ebi", &files(&source), &BTreeMap::new())
+            .unwrap_err();
+        assert_eq!(error.code, "S106", "{error}");
+        assert!(error.message.contains(value), "{error}");
+    }
+}
 #[test]
 fn bad_literals_and_unquoted_choices_have_actionable_diagnostics() {
     for source in [

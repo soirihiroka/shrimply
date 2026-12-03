@@ -9,7 +9,7 @@ use std::sync::Arc;
 pub(crate) fn register(output: &mut Vec<Builtin>) {
     let mut parameters = vec![Parameter {
         name: "src",
-        ty: Type::union([Type::String, Type::Texture]).expect("image source types"),
+        ty: Type::union([Type::String, Type::Texture, Type::Shader]).expect("image source types"),
         required: true,
     }];
     parameters.extend(crate::prelude::element_parameters());
@@ -62,6 +62,7 @@ fn execute(
 ) -> Result<Value, String> {
     let asset = match args.get("src") {
         Some(Value::Texture(texture)) => Arc::new(media::Asset::from_texture(texture.clone())),
+        Some(Value::Shader(kernel)) => Arc::new(media::Asset::from_kernel(kernel.clone())),
         _ => {
             let Some(Value::Element(source)) = args.get("asset") else {
                 return Err(

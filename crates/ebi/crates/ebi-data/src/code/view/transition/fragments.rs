@@ -1,7 +1,7 @@
 //! Sub-token edit identity, prepared once with the transition plan. Native runs
 //! stay intact everywhere except the changed tokens, preserving ligatures and
 //! avoiding the per-character draw overhead of globally splitting the document.
-use super::{at, boundaries, correspondence, identify, prefix, text};
+use super::{at, boundaries, common_graphemes, correspondence, identify, prefix, text};
 use ebi_core::{Geometry, code::view::Token};
 use imbl::Vector;
 use std::{
@@ -11,8 +11,18 @@ use std::{
 
 type Prepared = (Vector<Token>, Vector<Token>, Vec<Option<usize>>);
 
-pub(super) fn prepare(from: &Vector<Token>, to: &Vector<Token>) -> Result<Prepared, String> {
-    let matches = correspondence::matches(from, to);
+pub(super) fn prepare(
+    from: &Vector<Token>,
+    to: &Vector<Token>,
+    typing: bool,
+) -> Result<Prepared, String> {
+    let mut work = super::MAX_TRANSITION_ITEMS;
+    let leading = typing
+        .then(|| split_leading_prefix(from, to, &mut work))
+        .transpose()?
+        .flatten();
+    let (from, to) = leading.as_ref().map_or((from, to), |(a, b)| (a, b));
+    let matches = correspondence::matches(from, to, typing);
     // Same-source fold/selection changes already have exact source coordinates.
     // Never match a hidden token to an unrelated visible repeated word.
     if from
@@ -25,7 +35,7 @@ pub(super) fn prepare(from: &Vector<Token>, to: &Vector<Token>) -> Result<Prepar
         }) {
             return Ok((from.clone(), to.clone(), matches));
         }
-        return reflow(from, to);
+        return reflow(from, to, typing);
     }
     let mut retained = vec![false; from.len()];
     for previous in matches.iter().flatten() {
@@ -48,7 +58,7 @@ pub(super) fn prepare(from: &Vector<Token>, to: &Vector<Token>) -> Result<Prepar
         let old_end = matches.get(cursor).copied().flatten().unwrap_or(from.len());
         // Only pair an equally sized, ordered replacement span bounded by
         // unchanged context. Moved/ambiguous blocks retain the ordinary diff.
-        if old_end < old_start || old_end - old_start != cursor - start {
+        if old_end < old_start || !typing && old_end - old_start != cursor - start {
             continue;
         }
         for (new, old) in (start..cursor).zip(old_start..old_end) {
@@ -60,7 +70,6 @@ pub(super) fn prepare(from: &Vector<Token>, to: &Vector<Token>) -> Result<Prepar
     let mut old_parts = vec![None; from.len()];
     let mut new_parts = vec![None; to.len()];
     let mut split = false;
-    let mut work = super::MAX_TRANSITION_ITEMS;
     for (new, old) in replacements.into_iter().enumerate() {
         let Some(old) = old else {
             continue;
@@ -85,14 +94,9 @@ pub(super) fn prepare(from: &Vector<Token>, to: &Vector<Token>) -> Result<Prepar
         let b_ends = boundaries(b);
         let a_starts: Vec<_> = std::iter::once(0).chain(a_ends.iter().copied()).collect();
         let b_starts: Vec<_> = std::iter::once(0).chain(b_ends.iter().copied()).collect();
-        let mut head = 0;
-        while head < a_ends.len().min(b_ends.len())
-            && a[a_starts[head]..a_ends[head]] == b[b_starts[head]..b_ends[head]]
-        {
-            head += 1;
-        }
+        let head = common_graphemes(a, b);
         let mut tail = 0;
-        while tail < a_ends.len().min(b_ends.len()) - head {
+        while !typing && tail < a_ends.len().min(b_ends.len()) - head {
             let ai = a_ends.len() - 1 - tail;
             let bi = b_ends.len() - 1 - tail;
             if a[a_starts[ai]..a_ends[ai]] != b[b_starts[bi]..b_ends[bi]] {
@@ -114,8 +118,48 @@ pub(super) fn prepare(from: &Vector<Token>, to: &Vector<Token>) -> Result<Prepar
     }
     let from = expand(from, old_parts);
     let to = expand(to, new_parts);
-    let matches = correspondence::matches(&from, &to);
+    let matches = correspondence::matches(&from, &to, typing);
     Ok((from, to, matches))
+}
+
+fn split_leading_prefix(
+    from: &Vector<Token>,
+    to: &Vector<Token>,
+    work: &mut usize,
+) -> Result<Option<(Vector<Token>, Vector<Token>)>, String> {
+    fn source_tokens(tokens: &Vector<Token>) -> impl Iterator<Item = (usize, &Token, &str)> {
+        tokens.iter().enumerate().filter_map(|(index, token)| {
+            if token.is_gutter() {
+                return None;
+            }
+            Some((index, token, text(&token.element)?))
+        })
+    }
+    for ((i, old, a), (j, new, b)) in source_tokens(from).zip(source_tokens(to)) {
+        if (old.line, old.column) != (new.line, new.column)
+            || old.key.split(':').next() != new.key.split(':').next()
+        {
+            break;
+        }
+        if a == b {
+            continue;
+        }
+        let head = common_graphemes(a, b);
+        if head != 0 {
+            let mut split = |tokens: &Vector<Token>, index, word: &str| {
+                let cut = boundaries(word)[head - 1];
+                let mut output = tokens.clone();
+                if cut < word.len() {
+                    let fragments = parts(&tokens[index], &[0, cut, word.len()], work)?;
+                    replace(&mut output, index, fragments);
+                }
+                Ok::<_, String>(output)
+            };
+            return Ok(Some((split(from, i, a)?, split(to, j, b)?)));
+        }
+        break;
+    }
+    Ok(None)
 }
 
 fn expand(tokens: &Vector<Token>, fragments: Vec<Option<Vec<Token>>>) -> Vector<Token> {
@@ -124,16 +168,20 @@ fn expand(tokens: &Vector<Token>, fragments: Vec<Option<Vec<Token>>>) -> Vector<
     let mut expanded = tokens.clone();
     for (index, parts) in fragments.into_iter().enumerate().rev() {
         if let Some(parts) = parts {
-            expanded.remove(index);
-            for part in parts.into_iter().rev() {
-                expanded.insert(index, part);
-            }
+            replace(&mut expanded, index, parts);
         }
     }
     expanded
 }
 
-fn reflow(from: &Vector<Token>, to: &Vector<Token>) -> Result<Prepared, String> {
+fn replace(tokens: &mut Vector<Token>, index: usize, parts: Vec<Token>) {
+    tokens.remove(index);
+    for part in parts.into_iter().rev() {
+        tokens.insert(index, part);
+    }
+}
+
+fn reflow(from: &Vector<Token>, to: &Vector<Token>, typing: bool) -> Result<Prepared, String> {
     let mut boundaries: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for token in from.iter().chain(to) {
         if token.key.split(':').next() != Some("token") {
@@ -185,7 +233,7 @@ fn reflow(from: &Vector<Token>, to: &Vector<Token>) -> Result<Prepared, String> 
     };
     let from = split(from)?;
     let to = split(to)?;
-    let matches = correspondence::matches(&from, &to);
+    let matches = correspondence::matches(&from, &to, typing);
     Ok((from, to, matches))
 }
 

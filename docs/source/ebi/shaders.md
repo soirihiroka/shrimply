@@ -37,22 +37,15 @@ fn<sig> plasma(ctx: ShaderContext, sig phase: Number): Color {
 mut progress = 0
 sig phase = TAU * progress
 mut ripple_width = 44%
-let panel_size = [1024, 768]
 let ripple_shader = rings(phase = phase, shadow = Color("dark4"), tint = Color("blue1"))
 let plasma_shader = plasma(phase = phase)
 
 let panels = <Box width={100%} height={100%} p-14 gap-10 flex flex-row fill="#11141D">
     <Box width={ripple_width} height={100%} p-8 rounded-lg fill="#202638">
-        <Image width={100%} height={100%} fit="cover" rounded src={ShaderTexture(
-            size = panel_size,
-            shader = ripple_shader,
-        )}/>
+        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = ripple_shader)}/>
     </Box>
     <Box width={96% - ripple_width} height={100%} p-8 rounded-lg fill="#302331">
-        <Image width={100%} height={100%} fit="cover" rounded src={ShaderTexture(
-            size = panel_size,
-            shader = plasma_shader,
-        )}/>
+        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = plasma_shader)}/>
     </Box>
 </Box>
 
@@ -78,8 +71,9 @@ Bind extra parameters by name, as in `plasma(phase = phase)`. Ebi checks
 each argument against its parameter type. A bound `sig` parameter stays
 live. Ebi samples it each frame and updates the texture on the GPU.
 
-`size` sets the texture resolution. Set `fit="cover"` on `Image` for a
-centered crop.
+Omit `size` to render at the image frame's pixel dimensions. Set the image's
+width and height in the layout. Pass `size` when you need a fixed-resolution
+`Texture` for pixel operations.
 
 Shader inputs support unitless `Number`, `Bool`, `Color`, and fixed-size
 numeric lists. Shader bodies support arithmetic, comparisons, `let`,

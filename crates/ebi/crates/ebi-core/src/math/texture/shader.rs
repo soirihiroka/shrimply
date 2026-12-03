@@ -11,14 +11,24 @@ pub fn install(backend: Backend) {
     BACKEND.get_or_init(|| backend);
 }
 
+pub fn output_type(sized: bool) -> Type {
+    if sized { Type::Texture } else { Type::Shader }
+}
+
 pub fn workgroups(size: [u32; 2]) -> [u32; 2] {
     size.map(|side| side.div_ceil(WORKGROUP))
 }
 
 pub(crate) fn cost(args: &Arguments) -> Result<Cost, String> {
-    let size @ [width, height] = pair(required(args, "size")?)?;
+    sized_cost(pair(required(args, "size")?)?, instructions(args)?)
+}
+
+fn instructions(args: &Arguments) -> Result<usize, String> {
+    required(args, "work")?.number()?.usize()
+}
+
+fn sized_cost(size @ [width, height]: [u32; 2], instructions: usize) -> Result<Cost, String> {
     let output_bytes = super::texture_bytes(width, height)?;
-    let instructions = required(args, "work")?.number()?.usize()?;
     // WebGPU dispatches groups of texels that execute the same shader in parallel.
     let [columns, rows] = workgroups(size);
     let groups = checked_product(columns as usize, rows as usize)?;
@@ -30,16 +40,65 @@ pub(crate) fn cost(args: &Arguments) -> Result<Cost, String> {
     })
 }
 
-/// An immutable texture dispatch for a renderer, without any GPU handles or pixels.
+/// A compiled shader and its sampled arguments, independent of the output size.
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Kernel {
+    pub wgsl: Arc<str>,
+    pub inputs: Vec<f32>,
+    work: usize,
+}
+
+impl Kernel {
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.wgsl.len()
+            + std::mem::size_of_val(self.inputs.as_slice())
+    }
+
+    pub(crate) fn fingerprint(&self, size: [u32; 2]) -> String {
+        let mut key = self.wgsl.as_bytes().to_vec();
+        key.extend(size.into_iter().flat_map(u32::to_le_bytes));
+        key.extend(self.work.to_le_bytes());
+        key.extend(self.inputs.iter().flat_map(|value| value.to_le_bytes()));
+        crate::digest(&key)
+    }
+
+    pub fn image(self: &Arc<Self>, size: [u32; 2]) -> Result<Image, String> {
+        let cost = sized_cost(size, self.work)?;
+        if cost.work > MAX_WORK {
+            return Err(format!(
+                "shader requires {} work units, exceeding the texture work budget {MAX_WORK}",
+                cost.work
+            ));
+        }
+        Ok(Image {
+            kernel: self.clone(),
+            size,
+            work: cost.work,
+        })
+    }
+}
+
+/// An immutable dispatch at a concrete texture size.
 #[derive(Debug, PartialEq)]
 pub struct Image {
-    pub wgsl: Arc<str>,
+    pub kernel: Arc<Kernel>,
     pub size: [u32; 2],
-    pub inputs: Vec<f32>,
+    work: usize,
+}
+
+impl Image {
+    pub fn work(&self) -> usize {
+        self.work
+    }
 }
 
 pub(crate) fn image(args: &Arguments) -> Result<Image, String> {
     let size = pair(required(args, "size")?)?;
+    Arc::new(kernel(args)?).image(size)
+}
+
+pub(crate) fn kernel(args: &Arguments) -> Result<Kernel, String> {
     let Value::String(wgsl) = required(args, "wgsl")? else {
         return Err("shader source must be a String".into());
     };
@@ -68,22 +127,38 @@ pub(crate) fn image(args: &Arguments) -> Result<Image, String> {
             }
         }
     }
-    Ok(Image {
+    Ok(Kernel {
         wgsl: wgsl.clone(),
-        size,
         inputs,
+        work: instructions(args)?,
     })
 }
 
+impl Image {
+    fn readback(&self, key: &str) -> Result<Value, String> {
+        let backend = BACKEND
+            .get()
+            .ok_or("ShaderTexture requires the Ebi WebGPU renderer")?;
+        publish(
+            self.size,
+            backend(&self.kernel.wgsl, self.size, &self.kernel.inputs, key)?,
+        )
+    }
+
+    pub fn pixels(&self) -> Result<Arc<Texture>, String> {
+        let key = self.kernel.fingerprint(self.size);
+        if let Some(texture) = super::cache::get(&key) {
+            return Ok(texture);
+        }
+        let Value::Texture(texture) = self.readback(&key)? else {
+            unreachable!("shader readback publishes a texture")
+        };
+        Ok(super::cache::publish(key, texture))
+    }
+}
+
 pub(super) fn execute(args: &Arguments, key: &str) -> Result<Value, String> {
-    let backend = BACKEND
-        .get()
-        .ok_or("ShaderTexture requires the Ebi WebGPU renderer")?;
-    let image = image(args)?;
-    publish(
-        image.size,
-        backend(&image.wgsl, image.size, &image.inputs, key)?,
-    )
+    image(args)?.readback(key)
 }
 
 pub fn scalar(number: crate::Number) -> Result<f32, String> {

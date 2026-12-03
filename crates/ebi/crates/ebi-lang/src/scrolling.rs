@@ -57,7 +57,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 },
                 Parameter {
                     name: "align",
-                    ty: Type::String,
+                    ty: alignment_type(),
                     required: false,
                 },
             ],
@@ -79,7 +79,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
             },
             Parameter {
                 name: "ease",
-                ty: Type::String,
+                ty: ebi_core::Easing::ty(),
                 required: false,
             },
         ]);
@@ -87,6 +87,10 @@ pub(crate) fn methods() -> &'static [Builtin] {
         vec![method]
     })
 }
+pub(crate) fn alignment_type() -> Type {
+    Type::string_choices(["nearest", "start", "center", "end"])
+}
+
 pub(crate) fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
     let supported = Type::Element.accepts(receiver);
     methods().iter().filter(move |_| supported)

@@ -146,9 +146,11 @@ pub fn validate(format: &str, ty: &Type, conversion: Option<&str>) -> Result<(),
     }
 }
 
+pub const CONVERSIONS: [&str; 3] = ["s", "r", "a"];
+
 fn conversion_options(conversion: Option<&str>) -> Result<(), String> {
     if let Some(conversion) = conversion
-        && !matches!(conversion, "s" | "r" | "a")
+        && !CONVERSIONS.contains(&conversion)
     {
         return Err(format!(
             "unknown conversion '!{conversion}'; use !s, !r, or !a"
