@@ -4,10 +4,6 @@
 
 Shrimply is a simple yet powerful cross-platform video editor.
 
-<a class="action-link" href="https://yapioca.com/thread/oxB4ibobSf-GU8BdisXgIg/">Discuss on Yapioca</a>
-
-![Shrimply editor showing the inspector, video preview, and multitrack timeline](img/editor-overview.png)
-
 ## Start here
 
 * [Getting started](getting-started.md)

@@ -92,14 +92,18 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
     <section class="landing-hero" aria-labelledby="landing-title">
       <img class="hero-icon" src="${hostedDocsUrl("_static/shrimply.svg")}" width="128" height="128" alt="">
       <div>
-        <h1 id="landing-title">A <span>shimple</span> yet <span>powerful</span> open-source video editor</h1>
+        <h1 id="landing-title">A <em>shimple</em> yet <em>powerful</em><br>
+          open‑source video editor</h1>
         <p>Cut video, mix audio, and time captions on one timeline.</p>
         <div class="hero-actions">
           <a class="action-link primary" href="#install">Install</a>
           <a class="action-link" href="${hostedDocsUrl("")}">Docs</a>
+          <a class="action-link" href="https://yapioca.com/thread/oxB4ibobSf-GU8BdisXgIg/">Discussion</a>
         </div>
       </div>
     </section>
+    <img class="landing-screenshot" src="${hostedDocsUrl("img/editor-overview.png")}" width="1150" height="791"
+      alt="Shrimply editor showing the inspector, video preview, and multitrack timeline">
     <section class="landing-install" id="install" aria-labelledby="install-title">
       <h2 id="install-title">Install Shrimply</h2>
       <p>Shrimply is in pre-alpha.</p>
