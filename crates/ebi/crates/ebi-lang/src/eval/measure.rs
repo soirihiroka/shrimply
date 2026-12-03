@@ -74,10 +74,7 @@ impl Runtime<'_, '_> {
         self.measure_slot_budget(children.len(), expression.span)?;
         let mut animations = Vec::with_capacity(children.len());
         for child in children {
-            let visual = self
-                .measure_type(child, env)
-                .is_some_and(|ty| ty.contains_element() && !ty.contains_animation());
-            if visual && !self.expression_mutates(child) {
+            if self.measure_visual_slot(child, env) {
                 // Preserve the real zero-time temporal slot: sequence gaps and
                 // space-between sizing still depend on the number of children.
                 animations.push(zero.clone());
@@ -89,6 +86,13 @@ impl Runtime<'_, '_> {
             Type::Animation,
             animations,
         )))
+    }
+    pub(super) fn measure_visual_slot(&self, expression: &Expr, env: &Env) -> bool {
+        self.measure_only
+            && self
+                .measure_type(expression, env)
+                .is_some_and(|ty| ty.contains_element() && !ty.contains_animation())
+            && !self.expression_mutates(expression)
     }
     fn measure_slot_budget(&mut self, count: usize, span: Span) -> Result<(), Diagnostic> {
         // Vec construction and persistent-list publication can overlap.

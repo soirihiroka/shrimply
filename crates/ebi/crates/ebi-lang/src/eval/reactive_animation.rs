@@ -314,16 +314,7 @@ impl Runtime<'_, '_> {
             if properties.is_empty() {
                 continue;
             }
-            self.signal_observations.push((false, observed.clone()));
-            let result = if self.expression_mutates(expr) {
-                Err(self.error("S140","retained properties require pure expressions; snapshot scheduling or mutating helper results with let first",expr.span))
-            } else {
-                self.lower_expression(expr, env, &BTreeMap::new(), 0)
-            };
-            self.signal_observations
-                .pop()
-                .expect("active retained argument observations");
-            let node = result?;
+            let node = self.lower_retained_argument(expr, observed, env)?;
             for property in properties {
                 self.animation
                     .reactive
@@ -332,6 +323,39 @@ impl Runtime<'_, '_> {
             }
         }
         Ok(())
+    }
+    pub(super) fn retain_background_signal(
+        &mut self,
+        color: &Expr,
+        observed: &ObservedSignals,
+        env: &Env,
+    ) -> Result<(), Diagnostic> {
+        let node = if observed.is_empty() && !self.signal_in(color, env) {
+            None
+        } else {
+            Some(self.lower_retained_argument(color, observed, env)?)
+        };
+        self.animation
+            .reactive
+            .set_background(node)
+            .map_err(|error| self.error("S140", error, color.span))
+    }
+    fn lower_retained_argument(
+        &mut self,
+        expr: &Expr,
+        observed: &ObservedSignals,
+        env: &Env,
+    ) -> Result<NodeId, Diagnostic> {
+        self.signal_observations.push((false, observed.clone()));
+        let result = if self.expression_mutates(expr) {
+            Err(self.error("S140","retained properties require pure expressions; snapshot scheduling or mutating helper results with let first",expr.span))
+        } else {
+            self.lower_expression(expr, env, &BTreeMap::new(), 0)
+        };
+        self.signal_observations
+            .pop()
+            .expect("active retained argument observations");
+        result
     }
     fn graph_node(&mut self, node: Node, span: Span) -> Result<NodeId, Diagnostic> {
         self.animation

@@ -81,6 +81,7 @@ pub struct ReactiveGraph {
     nodes: Vector<Expression>,
     pub(crate) cells: OrdMap<CellId, CellChannel>,
     pub(crate) bindings: OrdMap<String, OrdMap<Property, NodeId>>,
+    pub(crate) background: Option<NodeId>,
     #[serde(skip)]
     track_count: usize,
     #[serde(skip)]
@@ -95,6 +96,7 @@ impl Default for ReactiveGraph {
             nodes: Vector::new(),
             cells: OrdMap::new(),
             bindings: OrdMap::new(),
+            background: None,
             track_count: 0,
             binding_count: 0,
             metadata_bytes: 0,
@@ -107,6 +109,8 @@ struct GraphData {
     nodes: Vector<Expression>,
     cells: OrdMap<CellId, CellChannel>,
     bindings: OrdMap<String, OrdMap<Property, NodeId>>,
+    #[serde(default)]
+    background: Option<NodeId>,
     native_byte_limit: Option<usize>,
 }
 impl TryFrom<GraphData> for ReactiveGraph {
@@ -120,12 +124,14 @@ impl TryFrom<GraphData> for ReactiveGraph {
             nodes: data.nodes,
             cells: data.cells,
             bindings: data.bindings,
+            background: None,
             track_count: 0,
             binding_count: 0,
             metadata_bytes: 0,
             native_byte_limit: MAX_REACTIVE_BYTES,
         };
         graph.set_native_byte_limit(native_byte_limit)?;
+        graph.set_background(data.background)?;
         (graph.track_count, graph.binding_count, graph.metadata_bytes) =
             graph.validated_counts()?;
         Ok(graph)
@@ -173,6 +179,13 @@ impl ReactiveGraph {
     }
     pub fn node_type(&self, id: NodeId) -> Option<&Type> {
         self.nodes.get(id).map(|node| &node.ty)
+    }
+    pub fn set_background(&mut self, node: Option<NodeId>) -> Result<(), String> {
+        if node.is_some_and(|node| self.node_type(node) != Some(&Type::Color)) {
+            return Err("retained background requires a Color expression".into());
+        }
+        self.background = node;
+        Ok(())
     }
     /// Conservative leaf-cell dependencies for preparation-time property getters.
     /// A bounded walk avoids duplicating dependency sets on every retained node.
@@ -1029,7 +1042,11 @@ impl ReactiveGraph {
         next: &Self,
         birth: impl FnMut(&str) -> Option<Fraction>,
     ) -> Option<Fraction> {
-        let mut earliest = None;
+        let mut earliest = match (self.background, next.background) {
+            (Some(a), Some(b)) => self.node_changed_from(next, a, b, &mut Default::default()),
+            (None, None) => None,
+            _ => Some(Fraction::from(0)),
+        };
         self.visit_changed_bindings(next, birth, |_, _, time| {
             earliest = earlier(earliest, Some(time))
         });

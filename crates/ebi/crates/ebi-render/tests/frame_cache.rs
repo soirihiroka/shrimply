@@ -188,6 +188,40 @@ fn inserting_motion_into_an_old_hold_never_reuses_that_hold_at_changed_times() {
 }
 
 #[test]
+fn reactive_background_changes_frames_without_animated_layers() {
+    let source = |target| {
+        animation(&format!(
+            r#"
+mut amount = 0
+sig tint = Color("red3").mix(other=Color("blue3"), amount=amount)
+bg(tint)
+wait(1s)
+animate(amount, to={target}, duration=1s, ease="linear")
+"#,
+        ))
+    };
+    let mut renderer = Renderer::default();
+    let original = renderer.prepare(source(1)).unwrap();
+    let options = Options::for_animation(original.animation());
+    let initial = renderer.record(&original, time(15), &options).unwrap();
+    let midway = renderer.record(&original, time(45), &options).unwrap();
+    assert_ne!(
+        initial.rasterize(false).unwrap().rgba,
+        midway.rasterize(false).unwrap().rgba
+    );
+
+    let edited = renderer.prepare(source(0)).unwrap();
+    assert!(Arc::ptr_eq(
+        &initial,
+        &renderer.record(&edited, time(15), &options).unwrap()
+    ));
+    assert_eq!(
+        initial.rasterize(false).unwrap().rgba,
+        renderer.render(&edited, time(45), &options).unwrap().rgba
+    );
+}
+
+#[test]
 fn birth_paint_order_background_and_geometry_changes_invalidate_cached_frames() {
     let base = animation(
         "Animation(children=[Box(id=\"a\", width=2*(32pt), height=2*(32pt), radius=\"full\", fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)])\nwait(1s)\nAnimation(children=[Box(id=\"b\", width=64pt, height=64pt, fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)])\nwait(1s)",

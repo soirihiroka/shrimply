@@ -266,6 +266,9 @@ fn clocks(animation: &Animation, layered: bool) -> Vec<SampleTimes> {
     let count = if layered { animation.layers.len() } else { 1 };
     let mut events: Vec<ClockEvents> = (0..count).map(|_| ClockEvents::default()).collect();
     let mut nodes = vec![Vec::new(); count];
+    if !layered {
+        nodes[0].extend(animation.reactive.background);
+    }
     let mut elements = BTreeMap::new();
     let mut views = BTreeMap::new();
     animation.list_views.visit_reachable(

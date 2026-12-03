@@ -807,7 +807,16 @@ impl<'a, 's> Runtime<'a, 's> {
                     self.assign(name, value, env, statement.span)?
                 }
                 StatementKind::Expr(expr) => {
-                    let value = self.expression(expr, env)?;
+                    let value = if self.root_active
+                        && self.depth == 0
+                        && self.measure_visual_slot(expr, env)
+                    {
+                        Value::Animation(Arc::new(ebi_core::plan::Animation::new(
+                            ebi_core::plan::Node::Hold(Some(Fraction::from(0))),
+                        )))
+                    } else {
+                        self.expression(expr, env)?
+                    };
                     if self.root_active && self.depth == 0 {
                         match value {
                             Value::Animation(plan) => self.collect_plan(plan, expr.span)?,
@@ -1480,8 +1489,10 @@ impl<'a, 's> Runtime<'a, 's> {
                     if let Some(receiver) = receiver {
                         evaluated.push((None, receiver));
                     }
-                    let retaining = prelude::builtin(&name)
-                        .is_some_and(|builtin| builtin.result == Type::Element);
+                    let background = self.host.is_none() && name == "bg";
+                    let retaining = background
+                        || prelude::builtin(&name)
+                            .is_some_and(|builtin| builtin.result == Type::Element);
                     let mut observed = Vec::with_capacity(if retaining { args.len() } else { 0 });
                     for (label, argument) in args {
                         let value = if retaining {
@@ -1502,7 +1513,9 @@ impl<'a, 's> Runtime<'a, 's> {
                     }
                     self.infer_constructor_id(&name, args, &mut evaluated, expr.span);
                     let value = self.native(&name, evaluated, expr.span)?;
-                    if retaining {
+                    if background {
+                        self.retain_background_signal(&args[0].1, &observed[0], env)?;
+                    } else if retaining {
                         self.retain_constructor_signals(
                             &name, &value, args, &observed, env, expr.span,
                         )?;

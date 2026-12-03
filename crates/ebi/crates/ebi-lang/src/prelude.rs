@@ -362,7 +362,7 @@ fn build_builtins() -> Vec<Builtin> {
     );
     add(
         "bg",
-        "Set the scene background color.",
+        "Set the scene background color. Accepts a color signal.",
         vec![p("color", Color, true)],
         Unit,
         true,

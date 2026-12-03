@@ -1175,6 +1175,17 @@ impl Animation {
     pub fn sample(&self, time: Fraction) -> Result<Vec<Element>, String> {
         self.sample_with(time, |_, _| Ok(()))
     }
+
+    pub fn sample_background(&self, time: Fraction) -> Result<Color, String> {
+        let Some(node) = self.reactive.background else {
+            return Ok(self.background.clone());
+        };
+        let Value::Color(color) = self.reactive.sampler(time)?.value(node)? else {
+            return Err("retained background must sample a Color".into());
+        };
+        Ok(color)
+    }
+
     /// Sample the canonical state once, resolving native descriptors in the same traversal.
     pub fn sample_with(
         &self,

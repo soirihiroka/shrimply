@@ -19,7 +19,7 @@ The dot and tile move together inside each `Animation`. Change the first opening
 
 ## Build elements
 
-Use XML to create and group visual elements. Put an element on its own line in the script to show it at that point. You can write the XML directly or use a name you bound with `let`. See [Layout](layout.md) for sizes, alignment, and child placement.
+Use XML to create and group visual elements. An element method such as `title.scale_to(...)` shows its target when the action begins. To show an element directly, put its name or XML on its own line in the script. This also works for elements whose attributes follow signals. See [Layout](layout.md) for sizes, alignment, and child placement.
 
 ## Animate in order
 

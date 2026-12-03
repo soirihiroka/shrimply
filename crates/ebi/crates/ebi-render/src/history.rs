@@ -145,7 +145,8 @@ impl Renderer {
             to_f64(options.logical_width)? as f32,
             to_f64(options.logical_height)? as f32,
         ]);
-        drawing.background(&context, bounds, &scene.animation.background)?;
+        let background = scene.animation.sample_background(key.state.time)?;
+        drawing.background(&context, bounds, &background)?;
         for (&root, element) in state.roots.iter().zip(&state.elements) {
             if let Some(layer_key) = Self::layer_key(scene, &key.state, root)? {
                 let mut record_key = key.clone();
