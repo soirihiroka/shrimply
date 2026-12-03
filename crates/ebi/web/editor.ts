@@ -31,6 +31,7 @@ type CompletionKind = keyof typeof completionIcons;
 export type EditorModel = {
   source: string;
   word_wrap: boolean;
+  revision: bigint;
   highlights(): Run[];
   diagnostics(): Diagnostic[];
   display_offset(offset: number, after: boolean): number;
@@ -42,9 +43,8 @@ export type EditorModel = {
   focus(focused: boolean): void;
   selection(): Uint32Array;
   clipboard(event: ClipboardEvent): void;
-  attach_popup(canvas: HTMLCanvasElement, player: unknown): void;
-  hover(json: string): boolean;
-  scroll_popup(): boolean;
+  hover(offset: number): [Run[], string, [string, Severity] | null, string] | null;
+  definition_link(offset: number): Uint32Array | undefined;
   set_preview_error(json: string): void;
   move_caret(offset: number, extend: boolean): void;
   pointer_down(json: string): boolean;
@@ -116,6 +116,8 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   let caretHighlights: CaretHighlights | undefined;
   let highlightSelection = "";
   let hovered: Hit | undefined;
+  let hoverPointer: PointerEvent | undefined;
+  let definitionControl = false;
 
   function updateScrollbars(width: number, height: number) {
     const range = [scroller.scrollWidth - width, scroller.scrollHeight - height];
@@ -145,7 +147,8 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   }
 
   function dismissHover() {
-    if (hovered && !signal.aborted) model.hover("null");
+    popup.hidden = true;
+    popup.removeAttribute("aria-label");
     hovered = undefined;
   }
 
@@ -170,32 +173,43 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     dismissTimer = 0;
   }
 
-  function showHover(hit: Hit, retry = true) {
+  function showHover(hit: Hit) {
     hoverTimer = 0;
     const { row, visual } = hit;
-    const x = textWidth(displayed.slice(rows[row].start, visual));
-    const y = inset + row * rowHeight - scroller.scrollTop;
-    const top = editor.getBoundingClientRect().y;
-    const presented = model.hover(JSON.stringify({
-      offset: visual,
-      anchor: [inset + x - scroller.scrollLeft, y, y + rowHeight],
-      width: editor.clientWidth,
-      vertical: [-top, innerHeight - top],
-      scale: devicePixelRatio,
-      dark: theme.matches,
-    }));
-    if (presented) {
-      keepHover();
-      hovered = popup.hidden ? undefined : hit;
+    const content = visual === undefined ? null : model.hover(visual);
+    keepHover();
+    if (!content) {
+      dismissHover();
       return;
     }
-    hovered = undefined;
-    pendingHover = retry ? hit : undefined;
-    if (retry) {
-      requestAnimationFrame(() => {
-        if (pendingHover === hit && !signal.aborted) showHover(hit, false);
-      });
+    const [runs, documentation, diagnostic, label] = content;
+    popup.replaceChildren();
+    if (runs.length) {
+      const signature = document.createElement("pre");
+      for (const [kind, text] of runs) {
+        const token = document.createElement("span");
+        if (kind) token.className = "syntax-" + kind;
+        token.textContent = text;
+        signature.append(token);
+      }
+      popup.append(signature);
     }
+    for (const entry of [diagnostic, [documentation, ""]]) {
+      const [text, kind] = entry ?? [];
+      if (!text) continue;
+      const detail = document.createElement("p");
+      if (kind) detail.className = "syntax-" + kind;
+      detail.textContent = text;
+      popup.append(detail);
+    }
+    popup.hidden = false;
+    popup.setAttribute("aria-label", label);
+    const x = textWidth(displayed.slice(rows[row].start, visual));
+    const y = inset + row * rowHeight - scroller.scrollTop;
+    const top = -editor.getBoundingClientRect().top;
+    showNear(popup, inset + x - scroller.scrollLeft, y, rowHeight, top, top + innerHeight);
+    if (hovered?.visual !== visual) popup.scrollTop = 0;
+    hovered = hit;
   }
 
   function refreshHover() {
@@ -203,12 +217,12 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     if (hovered && !dismissTimer && !pendingHover) showHover(hovered);
   }
 
-  function showNear(popup: HTMLElement, x: number, y: number, line: number) {
+  function showNear(popup: HTMLElement, x: number, y: number, line: number, top = 0, bottom = canvas.clientHeight) {
     const below = y + line + 4;
-    popup.style.left = Math.max(0, Math.min(x, canvas.clientWidth - popup.offsetWidth)) + "px";
-    popup.style.top = (below + popup.offsetHeight <= canvas.clientHeight
+    popup.style.left = Math.max(0, Math.min(x, editor.clientWidth - popup.offsetWidth)) + "px";
+    popup.style.top = (below + popup.offsetHeight <= bottom
       ? below
-      : Math.max(0, y - popup.offsetHeight - 4)) + "px";
+      : Math.max(top, y - popup.offsetHeight - 4)) + "px";
   }
 
   let edit: EditContextBridge | undefined;
@@ -224,18 +238,20 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   let displayed = "";
   let layoutWidth = 0;
   let wordWrap = true;
+  let layoutRevision: bigint | undefined;
   let rows: VisualRow[] = [];
   let diagnostics: Diagnostic[] = [];
   let caretHit: Hit | undefined;
 
   function syncText(width: number) {
     const value = model.source;
-    if (value !== source || width !== layoutWidth || wordWrap !== model.word_wrap) {
+    if (model.revision !== layoutRevision || width !== layoutWidth || wordWrap !== model.word_wrap) {
       hideHover();
       if (value !== source) canvas.textContent = value;
       source = value;
       caretHighlights = undefined;
       layoutWidth = width;
+      layoutRevision = model.revision;
       wordWrap = model.word_wrap;
       caretHit = undefined;
       diagnostics = model.diagnostics();
@@ -374,8 +390,20 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       [caretHighlights.occurrences.map(visibleRange), false],
       [(caretHighlights.brackets ?? []).map(visibleRange), true],
     ] as const;
-    const underlines = diagnostics.filter(([, , kind]) => kind !== "unused").map(([start, end, kind]) =>
-      [model.display_offset(start, true), model.display_offset(end, false), kind] as const);
+    const underlines: [number, number, Severity | "definition"][] = diagnostics
+      .filter(([, , kind]) => kind !== "unused")
+      .map(([start, end, kind]) => [model.display_offset(start, true), model.display_offset(end, false), kind]);
+    let linked = false;
+    if (definitionControl && hoverPointer && !hoverPointer.buttons) {
+      const { row, x } = pointerPosition(hoverPointer);
+      const visual = glyphAt(row, x)?.visual;
+      const range = visual === undefined ? undefined : model.definition_link(visual);
+      if (range) {
+        linked = true;
+        underlines.push([range[0], range[1], "definition"]);
+      }
+    }
+    canvas.style.cursor = linked ? "pointer" : "";
 
     for (let i = firstRow; i < lastRow; i++) {
       const y = inset + i * rowHeight - top;
@@ -497,6 +525,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   canvas.addEventListener("focus", () => { model.focus(true); draw(); }, options);
   canvas.addEventListener("blur", () => { model.focus(false); draw(); }, options);
   canvas.addEventListener("keydown", (event) => {
+    if (event.key === "Control" || event.key === "Meta") return;
     hideHover();
     const control = controlPressed(event);
     const key = event.key;
@@ -514,6 +543,10 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     }
     if (format) action = "format";
     if (event.altKey && !control && event.code === "KeyZ") action = "toggle-wrap";
+    if (control && !event.altKey && (event.code === "BracketLeft" || event.code === "BracketRight")) {
+      event.preventDefault();
+      action = event.code === "BracketLeft" ? "fold" : "unfold";
+    }
     if (key === "Tab" && event.shiftKey) return;
     let vertical: number | undefined;
     if (action === "up" || action === "down") {
@@ -537,6 +570,21 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       event.preventDefault();
       replace(key, true);
     }
+  }, options);
+  for (const type of ["keydown", "keyup"] as const) {
+    window.addEventListener(type, event => {
+      const control = controlPressed(event);
+      if (control !== definitionControl) {
+        definitionControl = control;
+        if (hoverPointer) draw();
+      }
+    }, options);
+  }
+  window.addEventListener("blur", () => {
+    definitionControl = false;
+    hoverPointer = undefined;
+    hideHover();
+    draw();
   }, options);
   for (const action of ["copy", "cut", "paste"] as const) {
     document.addEventListener(action, (event) => {
@@ -589,12 +637,15 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     event.preventDefault();
     const { row, x } = pointerPosition(event);
     const hit = offsetAt(row, x);
-    if (model.pointer_down(pointerInput(event, hit, glyphAt(row, x)?.offset))) {
+    if (model.pointer_down(pointerInput(event, hit, glyphAt(row, x)?.visual))) {
       canvas.setPointerCapture(event.pointerId);
       revealPointer(hit);
     }
   }, options);
   canvas.addEventListener("pointermove", (event) => {
+    const wasLinking = definitionControl;
+    definitionControl = controlPressed(event);
+    hoverPointer = event.pointerType === "touch" ? undefined : event;
     const { row, x } = pointerPosition(event);
     const hit = offsetAt(row, x);
     if (model.pointer_move(pointerInput(event, hit))) {
@@ -602,6 +653,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       draw(true);
       return;
     }
+    if (wasLinking || definitionControl) draw();
     const glyph = event.pointerType === "touch" ? undefined : glyphAt(row, x, true);
     if (glyph && hovered?.visual === glyph.visual) {
       keepHover();
@@ -627,16 +679,13 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     const hit = pointerHit(event);
     if (model.pointer_long_press(pointerInput(event, hit))) revealPointer(hit);
   }, options);
-  canvas.addEventListener("pointerleave", leaveHover, options);
+  canvas.addEventListener("pointerleave", () => {
+    hoverPointer = undefined;
+    leaveHover();
+    if (definitionControl) draw();
+  }, options);
   popup.addEventListener("pointerenter", keepHover, options);
   popup.addEventListener("pointerleave", leaveHover, options);
-  popup.addEventListener("scroll", () => {
-    if (popup.hidden) return;
-    keepHover();
-    if (!model.scroll_popup()) requestAnimationFrame(() => {
-      if (!signal.aborted && !popup.hidden) model.scroll_popup();
-    });
-  }, options);
   scroller.addEventListener("scroll", () => {
     hideHover();
     draw();
@@ -650,7 +699,10 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     draw(true);
   }, options);
 
-  const observer = new ResizeObserver(() => draw(document.activeElement === canvas));
+  const observer = new ResizeObserver(() => {
+    hideHover();
+    draw(document.activeElement === canvas);
+  });
   observer.observe(scroller);
   theme.addEventListener("change", () => {
     colors.clear();

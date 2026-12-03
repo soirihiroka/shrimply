@@ -203,6 +203,11 @@ impl Editor {
         let origin = (INSET - scroll_x, INSET - scroll_y);
         let (viewport, _) = self.scroll_extents();
         let caret = self.focused().then(|| self.caret_rect());
+        let definition = self
+            .hover_pointer
+            .filter(|pointer| pointer.modifiers.control)
+            .and_then(|pointer| self.display_glyph_offset_at_utf16(pointer.x, pointer.y))
+            .and_then(|offset| self.buffer.definition_link(offset));
         canvas.save();
         canvas.clip_rect(Rect::from_wh(viewport[0], viewport[1]), None, false);
         let marks = self
@@ -238,12 +243,14 @@ impl Editor {
             );
         }
         layout.paint(canvas, origin);
-        for (range, color) in marks {
-            for item in layout.get_rects_for_range(
-                display.range(range),
-                RectHeightStyle::Tight,
-                RectWidthStyle::Tight,
-            ) {
+        let underlines = marks
+            .into_iter()
+            .map(|(range, color)| (display.range(range), color))
+            .chain(definition.map(|range| (range, theme.accent_blue_standalone)));
+        for (range, color) in underlines {
+            for item in
+                layout.get_rects_for_range(range, RectHeightStyle::Tight, RectWidthStyle::Tight)
+            {
                 let rect = item.rect.with_offset(origin);
                 canvas.draw_line(
                     (rect.left, rect.bottom),

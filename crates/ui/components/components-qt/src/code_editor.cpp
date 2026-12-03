@@ -42,17 +42,33 @@ static bool formatShortcut(QKeyEvent *event) {
     return event->matches(QKeySequence::Save);
 }
 
+static bool definitionControl(Qt::KeyboardModifiers modifiers) {
+#ifdef Q_OS_MACOS
+    if (modifiers.testFlag(Qt::MetaModifier)) return true;
+#endif
+    return modifiers.testFlag(Qt::ControlModifier);
+}
+
+static const char *foldShortcut(QKeyEvent *event) {
+    if (!definitionControl(event->modifiers())) return nullptr;
+    switch (event->key()) {
+    case Qt::Key_BracketLeft:
+    case Qt::Key_BraceLeft: return "fold";
+    case Qt::Key_BracketRight:
+    case Qt::Key_BraceRight: return "unfold";
+    default: return nullptr;
+    }
+}
+
 static QByteArray pointerJson(QPointF point, double time,
     Qt::KeyboardModifiers modifiers = {}, int id = 0, bool touch = false) {
-    bool control = modifiers.testFlag(Qt::ControlModifier);
     bool meta = modifiers.testFlag(Qt::MetaModifier);
 #ifdef Q_OS_MACOS
-    std::swap(control, meta);
-    control = control || meta;
+    meta = modifiers.testFlag(Qt::ControlModifier);
 #endif
     return QJsonDocument(QJsonObject{
         {"id", id}, {"x", point.x()}, {"y", point.y()}, {"time", time},
-        {"touch", touch}, {"control", control}, {"meta", meta},
+        {"touch", touch}, {"control", definitionControl(modifiers)}, {"meta", meta},
         {"shift", modifiers.testFlag(Qt::ShiftModifier)}, {"alt", modifiers.testFlag(Qt::AltModifier)},
     }).toJson(QJsonDocument::Compact);
 }
@@ -93,11 +109,13 @@ void CodeEditorItem::hoverEnterEvent(QHoverEvent *event) { hoverMoveEvent(event)
 
 void CodeEditorItem::hoverMoveEvent(QHoverEvent *event) {
     state_->hover = event->position();
+    if (state_->editor->pointer_move(utf8(pointerJson(*state_->hover, event->timestamp(), event->modifiers())))) refresh();
     emit hoverTextChanged();
 }
 
 void CodeEditorItem::hoverLeaveEvent(QHoverEvent *) {
     state_->hover.reset();
+    if (state_->editor->pointer_leave()) refresh();
     emit hoverTextChanged();
 }
 
@@ -176,7 +194,7 @@ void CodeEditorItem::commit() {
 
 bool CodeEditorItem::event(QEvent *event) {
     if (event->type() == QEvent::ShortcutOverride && hasActiveFocus()
-        && formatShortcut(static_cast<QKeyEvent *>(event))) {
+        && (formatShortcut(static_cast<QKeyEvent *>(event)) || foldShortcut(static_cast<QKeyEvent *>(event)))) {
         event->accept();
         return true;
     }
@@ -185,11 +203,14 @@ bool CodeEditorItem::event(QEvent *event) {
 
 void CodeEditorItem::keyPressEvent(QKeyEvent *event) {
     auto &editor = *state_->editor;
+    if (editor.set_definition_control(definitionControl(event->modifiers()))) refresh();
     const auto extend = event->modifiers().testFlag(Qt::ShiftModifier);
     const auto control = event->modifiers().testFlag(Qt::ControlModifier);
     bool handled = true;
     if (formatShortcut(event)) {
         handled = editor.key("format", false, false);
+    } else if (const auto *action = foldShortcut(event)) {
+        editor.key(action, false, false);
     } else if (event->matches(QKeySequence::Copy) || event->matches(QKeySequence::Cut)) {
         editor.copy_to_clipboard(event->matches(QKeySequence::Cut));
     } else if (event->matches(QKeySequence::Paste)) {
@@ -232,6 +253,11 @@ void CodeEditorItem::keyPressEvent(QKeyEvent *event) {
     }
     event->setAccepted(handled);
     if (handled) refresh();
+}
+
+void CodeEditorItem::keyReleaseEvent(QKeyEvent *event) {
+    if (state_->editor->set_definition_control(definitionControl(event->modifiers()))) refresh();
+    QQuickPaintedItem::keyReleaseEvent(event);
 }
 
 void CodeEditorItem::inputMethodEvent(QInputMethodEvent *event) {

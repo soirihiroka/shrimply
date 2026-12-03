@@ -239,6 +239,8 @@ pub fn code_editor_surface(
                     }
                 }
                 gdk::Key::slash if control => Command::ToggleComment,
+                gdk::Key::bracketleft | gdk::Key::braceleft if control => Command::Fold,
+                gdk::Key::bracketright | gdk::Key::braceright if control => Command::Unfold,
                 _ => return glib::Propagation::Proceed,
             };
             let mut handled = false;
@@ -246,6 +248,23 @@ pub fn code_editor_surface(
                 handled = editor.command(action, extend, control)
             });
             handled.into()
+        }
+    ));
+    keys.connect_modifiers(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        model,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, flags| {
+            if model
+                .borrow_mut()
+                .set_definition_control(flags.contains(gdk::ModifierType::CONTROL_MASK))
+            {
+                area.queue_render();
+            }
+            glib::Propagation::Proceed
         }
     ));
     area.add_controller(keys);
@@ -274,6 +293,34 @@ pub fn code_editor_surface(
         }
     ));
     area.add_controller(focus);
+    let motion = gtk::EventControllerMotion::new();
+    motion.connect_motion(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        model,
+        move |controller, x, y| {
+            if !controller
+                .current_event_state()
+                .contains(gdk::ModifierType::BUTTON1_MASK)
+                && model.borrow_mut().pointer_move(pointer(controller, x, y))
+            {
+                area.queue_render();
+            }
+        }
+    ));
+    motion.connect_leave(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        model,
+        move |_| {
+            if model.borrow_mut().pointer_leave() {
+                area.queue_render();
+            }
+        }
+    ));
+    area.add_controller(motion);
 
     let click = gtk::GestureClick::new();
     click.connect_pressed(glib::clone!(

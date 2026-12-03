@@ -225,10 +225,15 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         else super.onResolvePointerIcon(event, pointerIndex)
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
-        val text = if (id != 0L && event.actionMasked != MotionEvent.ACTION_HOVER_EXIT) {
-            val input = JSONObject().put("op", "hover").put("pointer", pointer(event))
-            JSONObject(NativeCodeEditor.event(id, input.toString())).opt("text") as? String
-        } else null
+        if (id == 0L) return super.onHoverEvent(event)
+        val input = if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
+            JSONObject().put("op", "hover_leave")
+        } else {
+            JSONObject().put("op", "hover").put("pointer", pointer(event))
+        }
+        val reply = JSONObject(NativeCodeEditor.event(id, input.toString()))
+        if (reply.optBoolean("redraw")) invalidate()
+        val text = reply.opt("text") as? String
         if (text != tooltipText) {
             tooltipText = null
             if (text != null) tooltipText = text
@@ -270,6 +275,8 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
             KeyEvent.KEYCODE_SLASH -> "comment".takeIf { key.isCtrlPressed }
             KeyEvent.KEYCODE_A -> "all".takeIf { key.isCtrlPressed }
             KeyEvent.KEYCODE_S -> "format".takeIf { key.isCtrlPressed && !key.isShiftPressed && !key.isAltPressed }
+            KeyEvent.KEYCODE_LEFT_BRACKET -> "fold".takeIf { key.isCtrlPressed }
+            KeyEvent.KEYCODE_RIGHT_BRACKET -> "unfold".takeIf { key.isCtrlPressed }
             KeyEvent.KEYCODE_Z -> when {
                 key.isCtrlPressed -> if (key.isShiftPressed) "redo" else "undo"
                 key.isAltPressed -> "toggle-wrap"

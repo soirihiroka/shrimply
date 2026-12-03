@@ -7,7 +7,7 @@ use objc2::{
 use objc2_app_kit::{
     NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSCursor, NSEvent,
     NSEventModifierFlags, NSPasteboard, NSPasteboardTypeString, NSTextInputClient, NSToolTipTag,
-    NSView, NSViewToolTipOwner,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewToolTipOwner,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSObjectProtocol,
@@ -20,6 +20,7 @@ use std::{cell::RefCell, ops::Range};
 pub struct Ivars {
     editor: RefCell<Editor>,
     renderer: RefCell<Option<Renderer>>,
+    tracking_area: RefCell<Option<Retained<NSTrackingArea>>>,
     edited: Box<dyn Fn(String)>,
     committed: Box<dyn Fn()>,
 }
@@ -106,6 +107,47 @@ define_class!(
             self.update(|editor| { editor.pointer_move(self.pointer(event)); });
         }
 
+        #[unsafe(method(updateTrackingAreas))]
+        fn track_pointer(&self) {
+            unsafe { let _: () = msg_send![super(self), updateTrackingAreas]; }
+            if let Some(previous) = self.ivars().tracking_area.borrow_mut().take() {
+                self.removeTrackingArea(&previous);
+            }
+            let area = unsafe {
+                NSTrackingArea::initWithRect_options_owner_userInfo(
+                    NSTrackingArea::alloc(),
+                    NSRect::ZERO,
+                    NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::MouseMoved
+                        | NSTrackingAreaOptions::ActiveInKeyWindow | NSTrackingAreaOptions::InVisibleRect,
+                    Some(self),
+                    None,
+                )
+            };
+            self.addTrackingArea(&area);
+            self.ivars().tracking_area.replace(Some(area));
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn hover(&self, event: &NSEvent) {
+            if self.ivars().editor.borrow_mut().pointer_move(self.pointer(event)) {
+                self.render();
+            }
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn leave(&self, _event: &NSEvent) {
+            if self.ivars().editor.borrow_mut().pointer_leave() {
+                self.render();
+            }
+        }
+
+        #[unsafe(method(flagsChanged:))]
+        fn modifier_change(&self, event: &NSEvent) {
+            if self.ivars().editor.borrow_mut().set_definition_control(self.pointer(event).modifiers.control) {
+                self.render();
+            }
+        }
+
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
             self.ivars().editor.borrow_mut().pointer_up(self.pointer(event));
@@ -133,6 +175,17 @@ define_class!(
             }
             let modifiers = event.modifierFlags();
             let character = event.charactersIgnoringModifiers().map(|text| text.to_string());
+            if modifiers.intersects(NSEventModifierFlags::Control | NSEventModifierFlags::Command) {
+                let fold = match character.as_deref() {
+                    Some("[" | "{") => Some(Command::Fold),
+                    Some("]" | "}") => Some(Command::Unfold),
+                    _ => None,
+                };
+                if let Some(command) = fold {
+                    self.update(|editor| { editor.command(command, false, false); });
+                    return;
+                }
+            }
             if modifiers.contains(NSEventModifierFlags::Command) {
                 let command = match character.as_deref() {
                     Some("a") => Some(Command::SelectAll),
@@ -352,6 +405,7 @@ impl CodeEditorView {
         let view = Self::alloc(mtm).set_ivars(Ivars {
             editor: RefCell::new(Editor::new(source.into(), names)),
             renderer: RefCell::new(None),
+            tracking_area: RefCell::new(None),
             edited: Box::new(edited),
             committed: Box::new(committed),
         });

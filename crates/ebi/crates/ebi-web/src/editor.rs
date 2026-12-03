@@ -1,11 +1,8 @@
 use ebi_editor::{Command, EditorBuffer, Pointer, PointerMove};
 use wasm_bindgen::prelude::*;
 
-mod popup;
-use popup::Popup;
-
 #[wasm_bindgen]
-pub struct CodeEditor(EditorBuffer, Option<Popup>);
+pub struct CodeEditor(EditorBuffer);
 
 #[wasm_bindgen]
 impl CodeEditor {
@@ -13,7 +10,7 @@ impl CodeEditor {
     pub fn new(source: String) -> Self {
         let source = ebi_lang::formatter::format_editor_source(&source, [0, 0], false)
             .map_or(source, |(formatted, _)| formatted);
-        Self(EditorBuffer::script(source), None)
+        Self(EditorBuffer::script(source))
     }
 
     #[wasm_bindgen(getter)]
@@ -165,38 +162,51 @@ impl CodeEditor {
         }
     }
 
-    pub fn attach_popup(
-        &mut self,
-        canvas: web_sys::HtmlCanvasElement,
-        player: &super::Player,
-    ) -> Result<(), JsError> {
-        self.1 = Some(Popup::new(canvas, player)?);
-        Ok(())
+    #[wasm_bindgen(getter)]
+    pub fn revision(&self) -> u64 {
+        self.0.revision()
     }
 
-    pub fn hover(&mut self, json: &str) -> Result<bool, JsError> {
-        let Some(popup) = &mut self.1 else {
-            return Ok(true);
+    pub fn definition_link(&mut self, offset: usize) -> Option<Vec<u32>> {
+        let range = self.0.definition_link(offset)?;
+        Some(vec![range.start as u32, range.end as u32])
+    }
+
+    pub fn hover(&mut self, offset: usize) -> JsValue {
+        let Some(hover) = self.0.hover_display_utf16(offset) else {
+            return JsValue::NULL;
         };
-        let request: Option<popup::Request> = serde_json::from_str(json).map_err(json_error)?;
-        if let Some(request) = request
-            && let Some(hover) = self.0.hover_display_utf16(request.offset)
-        {
-            popup.show(request, hover)
-        } else {
-            popup.hide();
-            Ok(true)
-        }
+        let signature = hover
+            .signature
+            .as_deref()
+            .map_or_else(js_sys::Array::new, |text| {
+                super::highlight_runs(text, &ebi_lang::parser::signature_highlights(text))
+            });
+        let diagnostic = hover.diagnostic.map_or(JsValue::NULL, |mark| {
+            let severity = match mark.severity {
+                ebi_lang::LintSeverity::Error => "error",
+                ebi_lang::LintSeverity::Warning => "warning",
+                ebi_lang::LintSeverity::Unused => "unused",
+            };
+            js_sys::Array::of2(
+                &JsValue::from_str(&mark.message),
+                &JsValue::from_str(severity),
+            )
+            .into()
+        });
+        js_sys::Array::of4(
+            &signature,
+            &JsValue::from_str(hover.documentation),
+            &diagnostic,
+            &JsValue::from_str(&hover.text()),
+        )
+        .into()
     }
 
     pub fn set_preview_error(&mut self, json: &str) -> Result<(), JsError> {
         self.0
             .set_preview_error(serde_json::from_str(json).map_err(json_error)?);
         Ok(())
-    }
-
-    pub fn scroll_popup(&mut self) -> Result<bool, JsError> {
-        self.1.as_mut().map_or(Ok(true), Popup::scroll)
     }
 
     pub fn replace(&mut self, start: usize, end: usize, text: &str, typing: bool) {
