@@ -11,15 +11,19 @@ const MAX_MATCH_WORK: usize = 1_000_000;
 
 // Styling is presentation, not source identity. A selection/theme change must
 // recolor a stable glyph instead of deleting it and inserting a translucent copy.
-fn identity(token: &Token) -> (&str, &str, Option<FontKey<'_>>) {
+fn identity(token: &Token, typing: bool) -> (&str, &str, Option<FontKey<'_>>) {
     let (text, font) = super::native_text(&token.element)
         .map_or((token.key.as_ref(), None), |(text, font)| {
-            (text, Some(font_identity(font)))
+            (text, (!typing).then(|| font_identity(font)))
         });
     (token.key.split(':').next().unwrap_or("token"), text, font)
 }
 
-pub(super) fn matches(from: &Vector<Token>, to: &Vector<Token>) -> Vec<Option<usize>> {
+pub(super) fn matches(
+    from: &Vector<Token>,
+    to: &Vector<Token>,
+    typing: bool,
+) -> Vec<Option<usize>> {
     let mut output = vec![None; to.len()];
     if from
         .front()
@@ -29,48 +33,62 @@ pub(super) fn matches(from: &Vector<Token>, to: &Vector<Token>) -> Vec<Option<us
         let old: BTreeMap<_, _> = from
             .iter()
             .enumerate()
-            .map(|(index, token)| ((token.line, token.column, identity(token)), index))
+            .map(|(index, token)| ((token.line, token.column, identity(token, typing)), index))
             .collect();
         for (index, token) in to.iter().enumerate() {
             output[index] = old
-                .get(&(token.line, token.column, identity(token)))
+                .get(&(token.line, token.column, identity(token, typing)))
                 .copied();
         }
         return output;
     }
-    let mut start = 0;
-    while start < from.len().min(to.len()) && identity(&from[start]) == identity(&to[start]) {
-        output[start] = Some(start);
-        start += 1;
+    let authored = |token: &Token| !typing || (!token.is_selection() && !token.is_gutter());
+    let old = from.iter().enumerate().filter(|(_, token)| authored(token));
+    let new = to.iter().enumerate().filter(|(_, token)| authored(token));
+    let (mut old_start, mut new_start) = (0, 0);
+    for ((i, before), (j, after)) in old.zip(new) {
+        if identity(before, typing) != identity(after, typing) {
+            break;
+        }
+        output[j] = Some(i);
+        (old_start, new_start) = (i + 1, j + 1);
     }
     let (mut old_end, mut new_end) = (from.len(), to.len());
-    while old_end > start
-        && new_end > start
-        && identity(&from[old_end - 1]) == identity(&to[new_end - 1])
+    while old_end > old_start
+        && new_end > new_start
+        && identity(&from[old_end - 1], typing) == identity(&to[new_end - 1], typing)
     {
         old_end -= 1;
         new_end -= 1;
         output[new_end] = Some(old_end);
     }
     ordered(
-        old_end - start,
-        new_end - start,
-        start,
-        &mut output,
-        |old, new| identity(&from[old]) == identity(&to[new]),
+        old_end - old_start,
+        new_end - new_start,
+        0,
+        &mut output[new_start..new_end],
+        |old, new| {
+            identity(&from[old_start + old], typing) == identity(&to[new_start + new], typing)
+        },
     );
+    for index in output[new_start..new_end].iter_mut().flatten() {
+        *index += old_start;
+    }
+    if typing {
+        return output;
+    }
 
     // A unique moved identifier can still morph across the ordered edit path.
     // Repeated words never use this fallback: their identity requires context.
     type Occurrences = (Option<usize>, usize, Option<usize>, usize);
     let mut unique: BTreeMap<_, Occurrences> = BTreeMap::new();
     for (index, token) in from.iter().enumerate() {
-        let entry = unique.entry(identity(token)).or_default();
+        let entry = unique.entry(identity(token, false)).or_default();
         entry.0 = Some(index);
         entry.1 += 1;
     }
     for (index, token) in to.iter().enumerate() {
-        let entry = unique.entry(identity(token)).or_default();
+        let entry = unique.entry(identity(token, false)).or_default();
         entry.2 = Some(index);
         entry.3 += 1;
     }

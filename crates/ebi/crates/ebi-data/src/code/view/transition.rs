@@ -102,7 +102,7 @@ fn plan(
         (
             source.clone(),
             target.clone(),
-            correspondence::matches(source, target),
+            correspondence::matches(source, target, false),
         )
     };
     let mut retained = vec![false; from.len()];
@@ -301,6 +301,8 @@ pub(crate) fn text_edit_fragments(
     source.opacity = 1.into();
     source.horizontal = Default::default();
     source.reveal = Default::default();
+    source.layout.text.cursors = Default::default();
+    source.layout.text.cursor_elements = Default::default();
     let Geometry::Text { edit: frame, .. } = Arc::make_mut(&mut source.geometry) else {
         return Err("text edit requires native text".into());
     };
@@ -457,7 +459,7 @@ pub fn transition_tokens(
     let mut children = Vector::new();
     let mut highlights = Vector::new();
     for (token, item) in to.iter().zip(&plan.incoming) {
-        let layer = if token.key.starts_with("selection:") {
+        let layer = if token.is_selection() {
             &mut highlights
         } else {
             &mut children
@@ -479,28 +481,13 @@ pub fn transition_tokens(
                 layer.push_back(old);
                 element.opacity = math::visual_product(element.opacity, appearance)?;
             } else if animation != PatchAnimation::Fade {
-                if token.key.starts_with("selection:")
-                    && let (
-                        Geometry::Box {
-                            radius: ebi_core::CornerRadius::Fixed(from),
-                            ..
-                        },
-                        Geometry::Box {
-                            radius: ebi_core::CornerRadius::Fixed(to),
-                            ..
-                        },
-                    ) = (
-                        previous.element.geometry.as_ref(),
-                        element.geometry.as_ref(),
-                    )
+                if token.is_selection()
+                    && let (ebi_core::CornerRadius::Fixed(from), ebi_core::CornerRadius::Fixed(to)) =
+                        (previous.element.corner_radius(), element.corner_radius())
                     && from != to
                 {
                     let radius = math::visual_lerp(*from, *to, appearance)?;
-                    let Geometry::Box { radius: target, .. } = Arc::make_mut(&mut element.geometry)
-                    else {
-                        unreachable!("selection highlight is a box");
-                    };
-                    *target = radius.into();
+                    element.set_corner_radius(radius.into());
                 }
                 if previous.position != token.position {
                     for axis in 0..2 {
@@ -578,7 +565,7 @@ pub fn transition_tokens(
                 },
             )?;
         }
-        if token.key.starts_with("selection:") {
+        if token.is_selection() {
             highlights.push_back(old);
         } else {
             children.push_back(old);

@@ -1609,6 +1609,7 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
         }
         Property::PositionMode => crate::PositionMode::ty().accepts(ty),
         Property::Text => Type::String.accepts(ty),
+        Property::TextCursors => crate::text::Cursor::list_type().accepts(ty),
         Property::WhiteSpace => crate::text::WhiteSpace::ty().accepts(ty),
         Property::OverflowWrap => crate::text::OverflowWrap::ty().accepts(ty),
         Property::Font => *ty == Type::Font,

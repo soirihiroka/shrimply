@@ -31,7 +31,7 @@ view.scroll_to(
     x?: Length | Percent, y?: Length | Percent,
     line?: Number, range?: CodeRange,
     align: "nearest" | "start" | "center" | "end" = "nearest",
-    duration: Duration = 300ms, ease: String = "spring"
+    duration: Duration = 300ms, ease: Easing = "spring"
 ): Animation
 ```
 

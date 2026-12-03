@@ -609,6 +609,11 @@ pub(crate) fn make_element_with_geometry(
     };
     let mut layout = Layout {
         text: ebi_core::text::Layout {
+            cursors: args
+                .get("cursors")
+                .map(ebi_core::text::Cursor::list)
+                .transpose()?
+                .unwrap_or_default(),
             white_space: args
                 .get("white_space")
                 .map(Value::string)

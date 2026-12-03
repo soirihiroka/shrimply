@@ -378,6 +378,16 @@ pub fn charge_with_budget(
         }
         fonts.observe_depth(depth);
         take(bytes, items, std::mem::size_of_val(value) + value.id.len())?;
+        if !value.layout.text.cursors.is_empty() {
+            take(
+                bytes,
+                items,
+                std::mem::size_of_val(value.layout.text.cursors.as_ref()),
+            )?;
+        }
+        for cursor in &value.layout.text.cursor_elements {
+            element(cursor, bytes, items, depth - 1, fonts)?;
+        }
         if let crate::Paint::LinearGradient { stops, .. } = &value.fill {
             *bytes = bytes
                 .checked_sub(std::mem::size_of_val(stops.as_ref()))

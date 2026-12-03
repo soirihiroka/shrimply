@@ -426,6 +426,7 @@ pub enum Property {
     CodeLineNumbers,
     CodeScopeIndicators,
     FontWeight,
+    TextCursors,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -703,6 +704,15 @@ impl Element {
             return Ok(Value::Number(number));
         }
         Ok(match property {
+            Property::TextCursors => Value::List(crate::List::typed(
+                crate::text::Cursor::ty(),
+                self.layout
+                    .text
+                    .cursors
+                    .iter()
+                    .map(crate::text::Cursor::value)
+                    .collect(),
+            )),
             Property::Position => {
                 Value::from_vector(self.position.values.to_vec(), self.position.unit)?
             }
@@ -854,6 +864,10 @@ impl Element {
             return crate::code::view::set(Arc::make_mut(&mut self.geometry), property, value);
         }
         match property {
+            Property::TextCursors => {
+                self.layout.text.cursors = crate::text::Cursor::list(&value)?;
+                self.layout.text.resolved = None;
+            }
             Property::XAlign | Property::YAlign => {
                 use crate::NativeEnum;
                 let Value::Variant { ty, tag, fields } = value else {

@@ -59,6 +59,7 @@ pub(crate) fn register(output: &mut Vec<Builtin>, common: Vec<Parameter>) {
     ];
     parameters.extend(common);
     parameters.push(crate::prelude::corner_radius_parameter());
+    parameters.push(p("cursors", ebi_core::text::Cursor::list_type(), false));
     output.push(Builtin {
         name: NAME,
         documentation: "Render source code with syntax highlighting, optional line numbers, folding, selections, and animated edits.",

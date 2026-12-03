@@ -15,6 +15,7 @@ pub(super) struct Flow {
     pub characters: Vec<(usize, f64, f64)>,
     pub rows: Vec<usize>,
     pub advance: f64,
+    pub layout: parley::Layout<()>,
 }
 
 pub(super) struct Source {
@@ -140,6 +141,7 @@ impl Source {
             characters,
             rows,
             advance: f64::from(layout.full_width()),
+            layout,
         })
     }
 }

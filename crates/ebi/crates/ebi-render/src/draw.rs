@@ -701,38 +701,45 @@ impl Drawing<'_> {
         let opacity = to_f64(element.opacity)? as f32;
         match element.geometry.as_ref() {
             Geometry::Text {
-                edit: Some(edit),
-                pending: false,
-                ..
-            } => {
-                self.layer(&local, opacity, |drawing| {
-                    for fragment in &edit.fragments {
-                        drawing.element(&local, fragment, reveal)?;
-                    }
-                    Ok(())
-                })?;
-            }
-            Geometry::Text {
+                edit,
                 bounds,
                 pending: false,
                 ..
             } => {
-                let border = element
-                    .stroke
-                    .as_ref()
-                    .map(|stroke| to_f64(stroke.width))
-                    .transpose()?
-                    .unwrap_or(0.) as f32
-                    / 2.
-                    + 1.;
-                let bounds = rect([
-                    bounds.min.values[0] as f32 - border,
-                    bounds.min.values[1] as f32 - border,
-                    bounds.max.values[0] as f32 + border,
-                    bounds.max.values[1] as f32 + border,
-                ]);
-                if local.visible(bounds) {
-                    self.shape(&local, element, reveal, opacity)?;
+                let cursors = &element.layout.text.cursor_elements;
+                let draw = |drawing: &mut Self, text_opacity| -> Result<(), String> {
+                    if let Some(edit) = edit {
+                        for fragment in &edit.fragments {
+                            drawing.element(&local, fragment, reveal)?;
+                        }
+                    } else {
+                        let border = element
+                            .stroke
+                            .as_ref()
+                            .map(|stroke| to_f64(stroke.width))
+                            .transpose()?
+                            .unwrap_or(0.) as f32
+                            / 2.
+                            + 1.;
+                        let bounds = rect([
+                            bounds.min.values[0] as f32 - border,
+                            bounds.min.values[1] as f32 - border,
+                            bounds.max.values[0] as f32 + border,
+                            bounds.max.values[1] as f32 + border,
+                        ]);
+                        if local.visible(bounds) {
+                            drawing.shape(&local, element, reveal, text_opacity)?;
+                        }
+                    }
+                    for cursor in cursors {
+                        drawing.element(&local, cursor, reveal)?;
+                    }
+                    Ok(())
+                };
+                if edit.is_some() || !cursors.is_empty() {
+                    self.layer(&local, opacity, |drawing| draw(drawing, 1.))?;
+                } else {
+                    draw(self, opacity)?;
                 }
             }
             Geometry::Media { .. } => self.media(&local, element, reveal, opacity)?,

@@ -41,6 +41,7 @@ fn run(font: &Font, size: Fraction, text: &str, style: &Style) -> Result<Run, St
 
 pub struct Prepared {
     pub tokens: imbl::Vector<Token>,
+    cursors: imbl::Vector<Element>,
     pub size: [f64; 2],
     rows: Vec<SourceRow>,
 }
@@ -50,7 +51,7 @@ struct SourceRow {
     top: f64,
     bottom: f64,
 }
-fn element(
+pub(crate) fn element(
     id: String,
     geometry: Arc<Geometry>,
     position: [f64; 2],
@@ -144,6 +145,18 @@ pub fn prepare_layout(
     folded: &imbl::OrdSet<Arc<str>>,
     selection: &[Range],
     recipe: ebi_core::text::Recipe,
+) -> Result<Prepared, String> {
+    prepare_with_cursors(id, document, options, folded, selection, recipe, &[])
+}
+
+fn prepare_with_cursors(
+    id: &str,
+    document: &Document,
+    options: &Options,
+    folded: &imbl::OrdSet<Arc<str>>,
+    selection: &[Range],
+    recipe: ebi_core::text::Recipe,
+    cursors: &[ebi_core::text::Cursor],
 ) -> Result<Prepared, String> {
     if options.spans.len() > MAX_CODE_SPANS || selection.len() > MAX_CODE_SPANS {
         return Err(format!(
@@ -332,7 +345,7 @@ pub fn prepare_layout(
         Ok((token, advance))
     };
     if let Some(flow) = cached_flow {
-        return draw_flow(id, &flow, options, recipe, gutter.left, space, &mut glyph);
+        return draw_flow(id, &flow, options, recipe, &gutter, cursors, &mut glyph);
     }
     let mut hidden_until = 0usize;
     let mut collapses = BTreeMap::new();
@@ -514,7 +527,7 @@ pub fn prepare_layout(
         flow.indicators.retain(|line, _| visible.contains(line));
     }
     let flow = resolver::flow(&flow_key, Some(flow))?.expect("stored source flow");
-    draw_flow(id, &flow, options, recipe, gutter.left, space, &mut glyph)
+    draw_flow(id, &flow, options, recipe, &gutter, cursors, &mut glyph)
 }
 
 /// Measure code with the shared paragraph layout while retaining logical source coordinates.
@@ -780,18 +793,20 @@ fn draw_flow(
     flow: &Flow,
     options: &Options,
     recipe: ebi_core::text::Recipe,
-    left: f64,
-    space: f64,
+    gutter: &gutter::Gutter,
+    cursors: &[ebi_core::text::Cursor],
     glyph: &mut impl FnMut(&str, usize, usize, Placement, &Style, &str) -> Result<(Token, f64), String>,
 ) -> Result<Prepared, String> {
     let mut tokens = imbl::Vector::new();
     let mut highlights = imbl::Vector::new();
+    let (left, space) = (gutter.left, gutter.space);
     let text = flow.source.text();
     let pieces = &flow.pieces;
     let layout::Flow {
         characters,
         rows,
         advance,
+        layout,
     } = flow.source.layout(options, recipe, left, space)?;
     let source_column = |piece: &Piece, at: usize| {
         let index = flow.columns.partition_point(|(offset, _)| *offset < at);
@@ -923,10 +938,7 @@ fn draw_flow(
                 tokens.push_back(positioned(template, [0., row as f64 * line_height + size]));
             }
         }
-        for piece in pieces[piece_index..]
-            .iter()
-            .take_while(|piece| piece.start < end)
-        {
+        for piece in row_pieces {
             let at = piece.start.max(start);
             let until = piece.end.min(end);
             let word = text[at..until].trim_end_matches(['\n', '\r']);
@@ -989,9 +1001,53 @@ fn draw_flow(
     if let Some(last) = source_rows.last_mut() {
         last.end = last.end.max(flow.source_end);
     }
+    let mut cursor_elements = imbl::Vector::new();
+    if !cursors.is_empty() {
+        let mut source = ebi_core::code::view::SourceIndex::new(flow.document.source()?);
+        for (index, cursor) in cursors.iter().enumerate() {
+            if source.at(cursor.line, cursor.column).is_err() {
+                continue;
+            }
+            let start = pieces.partition_point(|piece| piece.line < cursor.line);
+            let end = pieces.partition_point(|piece| piece.line <= cursor.line);
+            let byte = if let (Some(first), Some(last)) = (
+                pieces.get(start).filter(|_| start < end),
+                pieces.get(end.saturating_sub(1)),
+            ) {
+                let start = flow
+                    .columns
+                    .partition_point(|(offset, _)| *offset < first.start);
+                let end = flow
+                    .columns
+                    .partition_point(|(offset, _)| *offset < last.end);
+                let index =
+                    flow.columns[start..end].partition_point(|(_, column)| *column < cursor.column);
+                flow.columns[start..end]
+                    .get(index)
+                    .map_or(last.end, |&(byte, _)| byte)
+            } else if (cursor.line, cursor.column) == flow.source_end
+                && cursor.line >= flow.last_line
+            {
+                text.len()
+            } else {
+                continue;
+            };
+            let row = rows
+                .partition_point(|&start| start <= byte)
+                .saturating_sub(1);
+            cursor_elements.push_back(crate::font::portable::caret_element(
+                &layout,
+                cursor,
+                (id, index),
+                byte,
+                Some((left, row as f64 * line_height, line_height)),
+            )?);
+        }
+    }
     highlights.append(tokens);
     Ok(Prepared {
         tokens: highlights,
+        cursors: cursor_elements,
         rows: source_rows,
         size: [
             (left + advance).max(space),

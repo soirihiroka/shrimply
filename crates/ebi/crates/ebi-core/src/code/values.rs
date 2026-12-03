@@ -29,6 +29,7 @@ pub enum Native {
     Texture(crate::math::texture::Op),
     String(crate::math::string::Op),
     Len,
+    TextCursor,
 }
 impl Native {
     pub const CODE_VALUES: &'static [Self] = &[
@@ -38,6 +39,7 @@ impl Native {
         Self::CodeRange,
         Self::CodeLines,
         Self::CodeTheme,
+        Self::TextCursor,
     ];
     pub fn from_name(name: &str) -> Option<Self> {
         if let Some(operation) = crate::math::string::Op::from_name(name) {
@@ -100,6 +102,10 @@ impl Native {
                 "CodeTheme",
                 "Configure syntax capture styles, selection paint, dimming, and line-number styles.",
             ),
+            Self::TextCursor => (
+                "TextCursor",
+                "Style a cursor at a 1-based line and column in Text or Code.",
+            ),
         }
     }
     pub fn signature(self) -> (Vec<(&'static str, Type, bool)>, Type) {
@@ -144,6 +150,7 @@ impl Native {
                 vec![("start", num.clone(), true), ("end", num, false)],
                 range_type(),
             ),
+            Self::TextCursor => (crate::text::Cursor::parameters(), crate::text::Cursor::ty()),
             Self::CodeTheme => (
                 vec![
                     (
@@ -237,6 +244,7 @@ impl Native {
                 .ok_or_else(|| format!("{} missing '{name}'", self.name()))
         };
         match self.name() {
+            "TextCursor" => Ok(crate::text::Cursor::from_fields(args)?.value()),
             "Color" => Ok(Value::Color(crate::Color::parse(
                 args.get("value")
                     .map(Value::string)

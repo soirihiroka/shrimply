@@ -18,6 +18,28 @@ fn prepare(source: &str) -> Prepared {
 }
 
 #[test]
+fn vim_documentation_demo_renders_regex_edits_and_reopens_the_fold() {
+    let source = include_str!("../../../../../docs/source/ebi/code-view.md")
+        .split_once("```ebi-demo-open\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap()
+        .0;
+    let prepared = prepare(source);
+    let mut renderer = Renderer::default();
+    let scene = renderer.prepare(prepared.animation.clone()).unwrap();
+    let options = Options::for_animation(scene.animation());
+    let end = prepared.animation.duration;
+    renderer.record(&scene, end / 2.into(), &options).unwrap();
+    renderer.record(&scene, end, &options).unwrap();
+    let view = &prepared.animation.code_views["view"];
+    let last = view.events.values().next_back().unwrap();
+    assert!(last.to.folded.is_empty());
+    assert!(last.to.document.text.contains("total:04"));
+}
+
+#[test]
 fn native_code_glyph_picking_matches_rendered_coverage_and_constructor_locations() {
     let prepared = prepare(
         r#"bg(Color("transparent"))

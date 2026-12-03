@@ -1,5 +1,5 @@
 //! Resolve changed code descriptors; timeline sampling never interprets Ebi source.
-use super::prepare_layout;
+use super::prepare_with_cursors;
 use ebi_core::{
     Element, Font, Fraction, Geometry, List, Number, Type, Unit, Value,
     cache::Cache,
@@ -24,6 +24,7 @@ struct Endpoint {
     document: Arc<Document>,
     options: Arc<Options>,
     tokens: imbl::Vector<Token>,
+    cursors: imbl::Vector<Element>,
     size: [f64; 2],
     rows: Vec<super::SourceRow>,
 }
@@ -118,10 +119,17 @@ fn endpoint(
     id: &str,
     snapshot: &Arc<Snapshot>,
     recipe: ebi_core::text::Recipe,
+    cursors: &[ebi_core::text::Cursor],
 ) -> Result<Arc<Endpoint>, String> {
     let cache = layouts();
     let epoch = crate::font::system_font_epoch();
-    let identity = (id.to_owned(), Arc::as_ptr(snapshot) as usize, epoch, recipe);
+    let layout_id = if cursors.is_empty() {
+        id.to_owned()
+    } else {
+        let key = serde_json::to_vec(cursors).map_err(|error| error.to_string())?;
+        format!("{id}/{}", ebi_core::digest(&key))
+    };
+    let identity = (layout_id, Arc::as_ptr(snapshot) as usize, epoch, recipe);
     {
         let mut cache = cache.lock().expect("code layout cache poisoned");
         if let Some(hint) = cache.identities.get(&identity)
@@ -139,7 +147,7 @@ fn endpoint(
     let font = font_identity(&options.font);
     let key = ebi_core::digest(
         &serde_json::to_vec(&(
-            id,
+            &identity.0,
             document_identity(&snapshot.document),
             &snapshot.document.path,
             options.visual_recipe(font),
@@ -166,13 +174,14 @@ fn endpoint(
         }
     }
     let document = Arc::new(crate::code::parse(snapshot.document.as_ref().clone())?);
-    let prepared = prepare_layout(
+    let prepared = prepare_with_cursors(
         id,
         &document,
         options,
         &snapshot.folded,
         &snapshot.selection,
         recipe,
+        cursors,
     )?;
     let tokens = prepared.tokens;
     // Shared value-budget traversal counts font assets once across the whole glyph list.
@@ -182,6 +191,13 @@ fn endpoint(
         tokens
             .iter()
             .map(|token| Value::Element(token.element.clone()))
+            .chain(
+                prepared
+                    .cursors
+                    .iter()
+                    .cloned()
+                    .map(|element| Value::Element(Arc::new(element))),
+            )
             .collect(),
     );
     let mut bytes = MAX_LAYOUT_BYTES;
@@ -240,6 +256,7 @@ fn endpoint(
         document,
         options: options.clone(),
         tokens,
+        cursors: prepared.cursors,
         size: prepared.size,
         rows: prepared.rows,
     });
@@ -283,7 +300,7 @@ pub fn range_bounds(
         .text
         .resolved
         .ok_or("source range scrolling requires resolved Code layout")?;
-    let endpoint = endpoint(&element.id, &snapshot, recipe)?;
+    let endpoint = endpoint(&element.id, &snapshot, recipe, &[])?;
     let selected_bytes = ebi_core::code::view::resolve_ranges(
         &element.id,
         &endpoint.document,
@@ -378,9 +395,10 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
                 ebi_core::code::view::PatchAnimation::Morph,
             )
         };
-    let (resolved, children, mut size) = if raw_progress == 0.into() || raw_progress == 1.into() {
+    let (resolved, mut children, mut size) = if raw_progress == 0.into() || raw_progress == 1.into()
+    {
         let snapshot = if raw_progress == 0.into() { &from } else { &to };
-        let resolved = endpoint(&element.id, snapshot, recipe)?;
+        let resolved = endpoint(&element.id, snapshot, recipe, &element.layout.text.cursors)?;
         let children = resolved
             .tokens
             .iter()
@@ -393,8 +411,8 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
         let size = resolved.size;
         (resolved, children, size)
     } else {
-        let from = endpoint(&element.id, &from, recipe)?;
-        let to = endpoint(&element.id, &to, recipe)?;
+        let from = endpoint(&element.id, &from, recipe, &[])?;
+        let to = endpoint(&element.id, &to, recipe, &element.layout.text.cursors)?;
         let children = super::transition_tokens(
             &from.tokens,
             &to.tokens,
@@ -409,6 +427,7 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
         ];
         (to, children, size)
     };
+    children.append(resolved.cursors.clone());
     if animation == ebi_core::code::view::PatchAnimation::Typewriter
         && raw_progress > 0.into()
         && raw_progress < 1.into()

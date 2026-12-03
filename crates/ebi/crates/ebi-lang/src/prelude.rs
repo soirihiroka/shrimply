@@ -362,6 +362,7 @@ fn build_builtins() -> Vec<Builtin> {
     params.extend(common());
     params.push(p("font_size", length.clone(), false));
     params.push(p("font_weight", Numeric(Dimension::Number), false));
+    params.push(p("cursors", ebi_core::text::Cursor::list_type(), false));
     add(
         "Text",
         concat!(

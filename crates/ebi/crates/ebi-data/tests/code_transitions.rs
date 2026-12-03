@@ -168,6 +168,20 @@ fn typewriter_keeps_the_graphemes_before_the_first_change() {
     )
     .unwrap();
     assert_eq!(strings(frame).concat(), "cafe\u{301}_");
+
+    let before = tokens("abc xyz");
+    let after = tokens("abcxyz abc");
+    let frame = transition_tokens(
+        &before,
+        &after,
+        middle,
+        middle,
+        middle,
+        PatchAnimation::Typewriter,
+    )
+    .unwrap();
+    assert_eq!(frame[0].position, before[0].position);
+    assert_eq!(strings(frame).first().map(String::as_str), Some("abc"));
 }
 
 #[test]

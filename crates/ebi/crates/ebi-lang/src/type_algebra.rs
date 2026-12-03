@@ -180,6 +180,7 @@ pub(crate) fn member(ty: Type, name: &str) -> Result<Type, String> {
                 ),
             ]),
             "opacity" | "scale" | "font_weight" => Ok(Type::Numeric(Unit::Number)),
+            "cursors" => Ok(ebi_core::text::Cursor::list_type()),
             "rotation" => Ok(Type::Numeric(Unit::Angle)),
             "radius" => Ok(Type::Numeric(Unit::Length)),
             "width" | "height" => Ok(ebi_core::Layout::dimension_type()),

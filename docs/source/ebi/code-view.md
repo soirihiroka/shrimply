@@ -3,35 +3,79 @@
 ```ebi-demo-open
 type PreviewEdit = "morph" | "typewriter"
 let effect: PreviewEdit = "typewriter"
-let change = r"""--- a/label.py
-+++ b/label.py
-@@ -2 +2 @@
--    return f'{n:02}'
-+    return f'{n:04}'
-"""
+let pattern = r"0[0-9]"
+let replacement = "04"
+mut row = 1
+mut column = 1
+mut cursor_shape: "block" | "bar" = "block"
+sig cursors = [TextCursor(row, column, shape=cursor_shape)]
 fn highlight(radius: Length): CodeTheme {
     return CodeTheme(selection=Color("#3584e470"), selection_radius=radius)
 }
 
-let view = <Code lang="python" width={84%} h-112 font_size={14pt} whitespace-pre-wrap
-    theme={highlight(0pt)} line_numbers={true} x_align={Align.Center} y_align={Align.Center}>
-    def label(n):
-        return f'{n:02}'
+let view = <Code lang="python" width={84%} h-134 font_size={13pt} line_height={18pt}
+    theme={highlight(0pt)} cursors={cursors} line_numbers={true} scope_indicators={true}
+    position={[0pt, -14pt]} x_align={Align.Center} y_align={Align.Center}>
+    def summarize(items):
+        total = sum(items)
+        return f"{total:02}"
+
+    def report(items):
+        label = summarize(items)
+        return f"Total: {label}"
 </Code>
+let keys = <Text font={Font(["monospace"])} font_size={14pt} fill="blue2"
+    position={[0pt, 81pt]} x_align={Align.Center} y_align={Align.Center}>NORMAL</Text>
 view
-view.range(regex="02").select(duration=250ms, ease="smooth")
+keys
+wait(450ms)
+keys.edit("3Gf0v")
+row = 3
+column = 21
+view.range(regex="0", within=view.range(name="summarize")).select(duration=250ms, ease="smooth")
+wait(350ms)
+keys.edit("l")
+column = 22
+view.range(regex=pattern).select(duration=250ms, ease="smooth")
 view.style(theme=highlight(7pt), duration=500ms, ease="smooth")
 wait(400ms)
+keys.edit("<Esc>")
 view.select(duration=200ms)
-view.patch(patch=change, duration=750ms, animation=effect)
+keys.edit(":%s/" + pattern + "/" + replacement + "/")
+view.range(regex=pattern).select(duration=250ms, ease="smooth")
+wait(650ms)
+cursor_shape = "bar"
+view.range(regex=pattern).edit(code=replacement, duration=750ms, animation=effect)
+wait(400ms)
+cursor_shape = "block"
+keys.edit("5Gzc")
+row = 5
+column = 1
+view.range(name="report").fold(duration=500ms, ease="smooth")
+wait(650ms)
+keys.edit("zo")
+view.range(name="report").unfold(duration=500ms, ease="smooth")
 wait(900ms)
 ```
 
-Change the replacement line in the diff or try `effect = "morph"`. Code displays the Python source without running it.
+The preview follows a Vim editing sequence. `v` starts a characterwise selection,
+`l` extends it, `:%s` replaces the regex match, and `zc` and `zo` close and open the
+`report` fold. Change `replacement` or try `effect = "morph"` in the source.
 
 Give inline source a `lang` and pass it as `code={source}` or as a literal XML body. Fixed dimensions let you [scroll](scrolling.md) or [wrap long lines](text-wrapping.md).
 
 A `Code` defaults to monospace. `Text` defaults to sans-serif.
+
+Both accept a list of cursors. Lines and columns start at 1. A `"bar"` cursor
+marks an insertion point. A `"block"` cursor covers the next character by
+default. Set `color`, `width`, or `radius` to customize either shape.
+
+```ebi
+<Text cursors={[
+    TextCursor(1, 1, shape="block", color=Color("#62a0ea66")),
+    TextCursor(1, 6, width=2pt, radius=1pt),
+]}>Ready</Text>
+```
 
 ## Patch and edit
 

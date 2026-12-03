@@ -377,13 +377,6 @@ impl Checker<'_> {
                 // label is checked when the dynamic value is evaluated.
                 _ => "s",
             });
-            if let Some(conversion) = conversion
-                && let ExprKind::String(label) = &conversion.kind
-            {
-                ebi_core::math::format::validate("", &Type::Unknown, Some(label)).map_err(
-                    |message| self.error("S106", format!("str: {message}"), conversion.span),
-                )?;
-            }
             if let Some(format) = format
                 && let ExprKind::String(specification) = &format.kind
             {

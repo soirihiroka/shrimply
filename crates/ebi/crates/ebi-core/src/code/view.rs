@@ -496,6 +496,9 @@ impl Token {
     pub fn is_gutter(&self) -> bool {
         self.key.starts_with("line-number:") || self.key.starts_with("scope-indicator:")
     }
+    pub fn is_selection(&self) -> bool {
+        self.key.starts_with("selection:")
+    }
 }
 /// Immutable source and presentation settings at one scheduled operation boundary.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
