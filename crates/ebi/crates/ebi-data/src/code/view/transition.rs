@@ -16,6 +16,44 @@ const MAX_TRANSITION_ENTRIES: usize = 128;
 const MAX_TRANSITION_ITEMS: usize = 1_000_000;
 const MAX_TRANSITION_DEPTH: usize = 256;
 const PARAGRAPH: &str = "paragraph";
+
+pub(super) struct FoldClip<'a> {
+    pub id: &'a str,
+    pub lines: std::ops::RangeInclusive<usize>,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl FoldClip<'_> {
+    fn clip(self, mut children: Vector<Element>) -> Result<Element, String> {
+        for child in &mut children {
+            child.position.values[1] -= self.top;
+        }
+        let mut viewport = super::element(
+            format!("{}/@fold-body", self.id),
+            Arc::new(Geometry::Box {
+                children,
+                radius: Default::default(),
+            }),
+            [0., self.top],
+            ebi_core::Color([0.into(); 4]),
+            1.into(),
+        );
+        for (dimension, size) in [
+            (&mut viewport.layout.width, self.width),
+            (&mut viewport.layout.height, self.height),
+        ] {
+            *dimension = Some(Number {
+                value: math::from_f64(size)?,
+                unit: Unit::Length,
+            });
+        }
+        viewport.layout.overflow_y = ebi_core::Overflow::Hidden;
+        Ok(viewport)
+    }
+}
+
 struct Incoming {
     previous: Option<usize>,
     boundaries: Arc<[usize]>,
@@ -409,6 +447,31 @@ pub fn transition_tokens(
     raw_progress: Fraction,
     animation: PatchAnimation,
 ) -> Result<Vector<Element>, String> {
+    sample(
+        from,
+        to,
+        progress,
+        appearance,
+        raw_progress,
+        animation,
+        None,
+    )
+}
+
+pub(super) fn sample(
+    from: &Vector<Token>,
+    to: &Vector<Token>,
+    progress: Fraction,
+    appearance: Fraction,
+    raw_progress: Fraction,
+    animation: PatchAnimation,
+    fold: Option<FoldClip<'_>>,
+) -> Result<Vector<Element>, String> {
+    let animation = if animation == PatchAnimation::Collapse {
+        PatchAnimation::Morph
+    } else {
+        animation
+    };
     if raw_progress <= 0.into() {
         return Ok(from.iter().map(at).collect());
     }
@@ -458,7 +521,15 @@ pub fn transition_tokens(
     };
     let mut children = Vector::new();
     let mut highlights = Vector::new();
+    let mut body = Vector::new();
     for (token, item) in to.iter().zip(&plan.incoming) {
+        if fold
+            .as_ref()
+            .is_some_and(|clip| clip.lines.contains(&token.line))
+        {
+            body.push_back(at(token));
+            continue;
+        }
         let layer = if token.is_selection() {
             &mut highlights
         } else {
@@ -540,6 +611,13 @@ pub fn transition_tokens(
     }
     for item in &plan.outgoing {
         let token = &from[item.index];
+        if fold
+            .as_ref()
+            .is_some_and(|clip| clip.lines.contains(&token.line))
+        {
+            body.push_front(at(token));
+            continue;
+        }
         let mut old = at(token);
         identify(&mut old, "/@leaving");
         if animation == PatchAnimation::Typewriter && !item.boundaries.is_empty() {
@@ -570,6 +648,9 @@ pub fn transition_tokens(
         } else {
             children.push_back(old);
         }
+    }
+    if let Some(clip) = fold.filter(|clip| clip.height > 0. && !body.is_empty()) {
+        children.push_back(clip.clip(body)?);
     }
     highlights.append(children);
     Ok(highlights)

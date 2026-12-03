@@ -1,11 +1,11 @@
 //! Resolve changed code descriptors; timeline sampling never interprets Ebi source.
-use super::prepare_with_cursors;
+use super::{prepare_with_cursors, transition};
 use ebi_core::{
     Element, Font, Fraction, Geometry, List, Number, Type, Unit, Value,
     cache::Cache,
     code::{
         Document,
-        view::{Options, Snapshot, Token},
+        view::{Options, PatchAnimation, Snapshot, Token},
     },
     math,
 };
@@ -355,6 +355,58 @@ pub fn range_bounds(
     Err("selected source range has no visible native layout row".into())
 }
 
+fn fold_clip<'a>(
+    id: &'a str,
+    from: &Snapshot,
+    to: &Snapshot,
+    old: &Endpoint,
+    new: &Endpoint,
+    progress: Fraction,
+) -> Result<Option<transition::FoldClip<'a>>, String> {
+    let opening = from.folded.len() > to.folded.len();
+    let (open, closed, layout) = if opening {
+        (to, from, new)
+    } else {
+        (from, to, old)
+    };
+    let Some(scope_id) = closed
+        .folded
+        .iter()
+        .find(|scope| !open.folded.contains(*scope))
+    else {
+        return Ok(None);
+    };
+    let Some(scope) = layout
+        .document
+        .scopes
+        .iter()
+        .find(|scope| &scope.id == scope_id)
+    else {
+        return Ok(None);
+    };
+    let first = scope.start_line + 1;
+    let last = scope.hidden_end_line(&layout.document.text)?;
+    let start = layout.rows.partition_point(|row| row.start.0 < first);
+    let end = layout.rows.partition_point(|row| row.start.0 <= last);
+    if start >= end {
+        return Ok(None);
+    }
+    let top = layout.rows[start].top;
+    let full = layout.rows[end - 1].bottom - top;
+    let height = if opening {
+        math::float_lerp(0., full, progress)?
+    } else {
+        math::float_lerp(full, 0., progress)?
+    };
+    Ok(Some(transition::FoldClip {
+        id,
+        lines: first..=last,
+        top,
+        width: layout.size[0],
+        height,
+    }))
+}
+
 pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), String> {
     let Geometry::Code {
         document,
@@ -392,7 +444,7 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
                 1.into(),
                 1.into(),
                 1.into(),
-                ebi_core::code::view::PatchAnimation::Morph,
+                PatchAnimation::Morph,
             )
         };
     let (resolved, mut children, mut size) = if raw_progress == 0.into() || raw_progress == 1.into()
@@ -411,23 +463,35 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
         let size = resolved.size;
         (resolved, children, size)
     } else {
-        let from = endpoint(&element.id, &from, recipe, &[])?;
-        let to = endpoint(&element.id, &to, recipe, &element.layout.text.cursors)?;
-        let children = super::transition_tokens(
-            &from.tokens,
-            &to.tokens,
+        let old = endpoint(&element.id, &from, recipe, &[])?;
+        let new = endpoint(&element.id, &to, recipe, &element.layout.text.cursors)?;
+        let (progress, fold) = if animation == PatchAnimation::Collapse {
+            // Whitespace that joins logical lines has no separate body viewport.
+            let fold = if recipe.white_space.preserves_newlines() {
+                fold_clip(&element.id, &from, &to, &old, &new, appearance)?
+            } else {
+                None
+            };
+            (appearance, fold)
+        } else {
+            (progress, None)
+        };
+        let children = transition::sample(
+            &old.tokens,
+            &new.tokens,
             progress,
             appearance,
             raw_progress,
             animation,
+            fold,
         )?;
         let size = [
-            math::motion_lerp(from.size[0], to.size[0], progress, true)?.max(0.),
-            math::motion_lerp(from.size[1], to.size[1], progress, true)?.max(0.),
+            math::motion_lerp(old.size[0], new.size[0], progress, true)?.max(0.),
+            math::motion_lerp(old.size[1], new.size[1], progress, true)?.max(0.),
         ];
-        (to, children, size)
+        (new, children, size)
     };
-    if animation == ebi_core::code::view::PatchAnimation::Typewriter
+    if animation == PatchAnimation::Typewriter
         && raw_progress > 0.into()
         && raw_progress < 1.into()
         && (element.layout.width.is_none() || element.layout.height.is_none())

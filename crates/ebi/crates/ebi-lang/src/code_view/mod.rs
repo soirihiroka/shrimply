@@ -237,8 +237,15 @@ pub(crate) fn methods() -> &'static [Builtin] {
                     p("ease", ebi_core::Easing::ty(), false),
                 ]);
             }
-            if name == "Code.patch" {
-                parameters.push(p("patch", Type::String, false));
+            match name {
+                "Code.patch" => parameters.push(p("patch", Type::String, false)),
+                "Code.fold" | "CodeRange.fold" => {
+                    parameters.push(p("animation", PatchAnimation::fold_ty(false), false));
+                }
+                "Code.unfold" | "CodeRange.unfold" => {
+                    parameters.push(p("animation", PatchAnimation::fold_ty(true), false));
+                }
+                _ => {}
             }
             let mut builtin = Builtin {
                 name,

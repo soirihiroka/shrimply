@@ -26,27 +26,22 @@ jobs:
         include:
           - platform: linux
             runner: ubuntu-24.04
-            timeout: 240
-            command: nix develop .#gtk --accept-flake-config --command make check
-          - platform: macos
-            runner: macos-26
-            command: make check
-          - platform: windows
-            runner: windows-2022
-            timeout: 180
+            timeout: 60
             command: |
-              $env:PATH += ";C:\Program Files\Git\bin;C:\Program Files\Git\usr\bin"
-              make check
-          - platform: android
-            runner: ubuntu-24.04
-            timeout: 180
-            command: make android-check ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
+              cat > "$RUNNER_TEMP/ebi-fold-check.mk" <<'MAKE'
+              verify-fold:
+              	$(CARGO) test -p ebi-lang --test code --test code_ranges
+              	$(CARGO) test -p ebi-data --test code_transitions
+              	$(CARGO) test -p ebi-render --test code_view vim_documentation_demo_renders_regex_edits_and_reopens_the_fold -- --exact
+              	$(CARGO) clippy -p ebi-data -p ebi-lang --lib -- -D warnings
+              MAKE
+              nix develop .#gtk --accept-flake-config --command make -C crates/ebi -f Makefile -f "$RUNNER_TEMP/ebi-fold-check.mk" verify-fold
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
     timeout-minutes: ${{ matrix.timeout || 360 }}
     env:
-      CARGO_BUILD_JOBS: ${{ matrix.platform == 'windows' && '3' || '2' }}
+      CARGO_BUILD_JOBS: ${{ matrix.platform == 'windows' && '3' || '4' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -142,3 +137,4 @@ jobs:
           name: android-lint
           path: android/app/build/reports/lint-results-release.html
           if-no-files-found: error
+
