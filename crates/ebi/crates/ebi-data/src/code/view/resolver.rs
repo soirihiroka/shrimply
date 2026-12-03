@@ -427,19 +427,25 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
         ];
         (to, children, size)
     };
-    children.append(resolved.cursors.clone());
     if animation == ebi_core::code::view::PatchAnimation::Typewriter
         && raw_progress > 0.into()
         && raw_progress < 1.into()
+        && (element.layout.width.is_none() || element.layout.height.is_none())
     {
         // A wide early grapheme can exceed a proportional box-size interpolation.
-        for child in &children {
+        for child in children.iter().filter(|child| {
+            matches!(
+                child.geometry.as_ref(),
+                Geometry::Text { .. } | Geometry::Box { .. }
+            )
+        }) {
             let bounds = ebi_core::verify::bounds(child)?;
             for (axis, dimension) in size.iter_mut().enumerate() {
                 *dimension = dimension.max(bounds.max.values[axis]);
             }
         }
     }
+    children.append(resolved.cursors.clone());
     let padding = 2. * math::to_f64(element.layout.padding)?;
     for (target, size) in [
         (&mut element.layout.width, size[0]),

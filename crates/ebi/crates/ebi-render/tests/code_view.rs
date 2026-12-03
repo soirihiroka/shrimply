@@ -30,11 +30,11 @@ fn vim_documentation_demo_renders_regex_edits_and_reopens_the_fold() {
     let mut renderer = Renderer::default();
     let scene = renderer.prepare(prepared.animation.clone()).unwrap();
     let options = Options::for_animation(scene.animation());
-    let end = prepared.animation.duration;
-    renderer
-        .record(&scene, end / Fraction::from(2), &options)
-        .unwrap();
-    renderer.record(&scene, end, &options).unwrap();
+    for milliseconds in [1_650u64, 3_800, 5_250, 6_500] {
+        renderer
+            .record(&scene, Fraction::new(milliseconds, 1_000u64), &options)
+            .unwrap();
+    }
     let view = &prepared.animation.code_views["view"];
     let last = view.events.values().next_back().unwrap();
     assert!(last.to.folded.is_empty());
