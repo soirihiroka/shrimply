@@ -763,23 +763,8 @@ impl Drawing<'_> {
                         && !element.corner_radius().is_zero();
                     let viewport = if element.layout.clips() || round_code {
                         let viewport = ebi_core::scrolling::viewport(element)?;
-                        let mut bounds = rect(viewport.map(|value| value as f32));
-                        if !round_code && !element.layout.overflow_x.clips() {
-                            bounds.min.x = f32::MIN;
-                            bounds.max.x = f32::MAX;
-                        }
-                        if !round_code && !element.layout.overflow_y.clips() {
-                            bounds.min.y = f32::MIN;
-                            bounds.max.y = f32::MAX;
-                        }
-                        let radius = if round_code
-                            || element.layout.overflow_x.clips()
-                                && element.layout.overflow_y.clips()
-                        {
-                            to_f64(element.resolved_corner_radius()?)? as f32
-                        } else {
-                            0.
-                        };
+                        let bounds = rect(viewport.map(|value| value as f32));
+                        let radius = to_f64(element.resolved_corner_radius()?)? as f32;
                         content = content.clipped_rounded(bounds, radius);
                         element.layout.clips().then_some(viewport)
                     } else {

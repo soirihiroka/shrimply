@@ -170,7 +170,7 @@ fn code_height(
 }
 
 fn content_bounds(element: &Element) -> Result<[f64; 4], String> {
-    let mut local = if element.layout.overflow_x.clips() && element.layout.overflow_y.clips() {
+    let local = if element.layout.clips() {
         viewport(element)?
     } else if matches!(
         element.geometry.as_ref(),
@@ -207,18 +207,6 @@ fn content_bounds(element: &Element) -> Result<[f64; 4], String> {
             bounds.max.values[1],
         ]
     };
-    if element.layout.clips() {
-        let viewport = viewport(element)?;
-        for (axis, overflow) in [element.layout.overflow_x, element.layout.overflow_y]
-            .into_iter()
-            .enumerate()
-        {
-            if overflow.clips() {
-                local[axis] = viewport[axis];
-                local[axis + 2] = viewport[axis + 2];
-            }
-        }
-    }
     math::linear::transformed_box(
         local,
         element.position.values,

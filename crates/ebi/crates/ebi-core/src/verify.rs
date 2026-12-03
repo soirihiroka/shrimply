@@ -463,9 +463,7 @@ pub(crate) fn bounds_at(
                 },
             )
         }
-        Geometry::Code { .. }
-            if element.layout.overflow_x.clips() && element.layout.overflow_y.clips() =>
-        {
+        Geometry::Box { .. } | Geometry::Code { .. } if element.layout.clips() => {
             let viewport = crate::scrolling::viewport(element)?;
             (
                 Vec2 {
@@ -494,18 +492,11 @@ pub(crate) fn bounds_at(
                 ],
                 unit: crate::Unit::Length,
             };
-            if !element.layout.overflow_x.clips() || !element.layout.overflow_y.clips() {
-                for child in children {
-                    let child = bounds(child)?;
-                    for (axis, overflow) in [element.layout.overflow_x, element.layout.overflow_y]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        if !overflow.clips() {
-                            min.values[axis] = min.values[axis].min(child.min.values[axis]);
-                            max.values[axis] = max.values[axis].max(child.max.values[axis]);
-                        }
-                    }
+            for child in children {
+                let child = bounds(child)?;
+                for axis in 0..2 {
+                    min.values[axis] = min.values[axis].min(child.min.values[axis]);
+                    max.values[axis] = max.values[axis].max(child.max.values[axis]);
                 }
             }
             (min, max)
@@ -557,18 +548,6 @@ pub(crate) fn bounds_at(
             (bounds.min, bounds.max)
         }
     };
-    if element.layout.clips() {
-        let viewport = crate::scrolling::viewport(element)?;
-        for (axis, overflow) in [element.layout.overflow_x, element.layout.overflow_y]
-            .into_iter()
-            .enumerate()
-        {
-            if overflow.clips() {
-                min.values[axis] = viewport[axis];
-                max.values[axis] = viewport[axis + 2];
-            }
-        }
-    }
     if let Some(stroke) = &element.stroke {
         let half = to_f64(stroke.width)? / 2.;
         if half < 0. {

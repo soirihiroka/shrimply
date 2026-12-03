@@ -2,8 +2,7 @@
 
 ```ebi-demo-open
 fn<sig> rings(ctx: ShaderContext, sig phase: Number, shadow: Color, tint: Color): Color {
-    let aspect = ctx.resolution[0] / ctx.resolution[1]
-    let x = aspect * (2 * ctx.u - 1) - 0.26 * cos(phase)
+    let x = ctx.aspect * (2 * ctx.u - 1) - 0.26 * cos(phase)
     let y = 2 * ctx.v - 1 - 0.26 * sin(phase)
     let distance = hypot(x, y)
     let wave = 0.5 + 0.5 * cos(20 * distance - 3 * phase)
@@ -16,8 +15,7 @@ fn<sig> rings(ctx: ShaderContext, sig phase: Number, shadow: Color, tint: Color)
 }
 
 fn<sig> plasma(ctx: ShaderContext, sig phase: Number): Color {
-    let aspect = ctx.resolution[0] / ctx.resolution[1]
-    let x = aspect * (2 * ctx.u - 1)
+    let x = ctx.aspect * (2 * ctx.u - 1)
     let y = 2 * ctx.v - 1
     let flow_x = x + 0.38 * sin(2 * y + 0.95 * cos(3 * x + phase))
     let flow_y = y + 0.33 * cos(2.4 * x - 0.95 * sin(3 * y - phase))
@@ -73,7 +71,8 @@ let panels = <Box width={100%} height={100%} p-14 gap-10 flex flex-row fill="#11
 `ShaderTexture` calls a function that takes `ctx: ShaderContext` and returns
 a `Color` for each texel. `ctx.u` and `ctx.v` are normalized coordinates
 from the top-left. `ctx.uv` contains both. `ctx.resolution` gives the texture
-size in pixels, and `ctx.dpi` gives the viewport DPI.
+size in pixels. `ctx.aspect` is the texture width divided by its height.
+`ctx.dpi` gives the viewport DPI.
 
 Bind extra parameters by name, as in `plasma(phase = phase)`. Ebi checks
 each argument against its parameter type. A bound `sig` parameter stays

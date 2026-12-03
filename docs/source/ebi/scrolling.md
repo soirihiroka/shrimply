@@ -2,18 +2,17 @@
 
 ```ebi-demo-open
 fn Row(label: String, color: String): Element {
-    return <Box shrink-0 p-12 rounded-lg bg-dark3>
-        <Text text-lg fill={Color(color)}>{label}</Text>
+    return <Box shrink-0 p-12 rounded-lg fill={Color(color)}>
+        <Text text-lg>{label}</Text>
     </Box>
 }
 
-let viewport = <Box w-54% h-52% flex-col p-10 gap-6 rounded-xl bg-card_bg_dark
+let viewport = <Box w-54% h-52% flex-col p-10 gap-8 rounded-xl bg-card_bg_dark
     overflow-y-auto x_align={Align.Center} y_align={Align.Center}>
-    {Row("Start", "blue2")}
-    {Row("Keep going", "purple2")}
-    {Row("Halfway", "yellow2")}
-    {Row("Almost there", "green2")}
-    {Row("End", "orange2")}
+    {Row("01 · Start", "blue4")}
+    {Row("02 · Keep going", "purple4")}
+    {Row("03 · Almost there", "green5")}
+    {Row("04 · End", "orange5")}
 </Box>
 viewport
 wait(400ms)
@@ -36,7 +35,9 @@ view.scroll_to(
 ): Animation
 ```
 
-Use `to` for both axes, `x` or `y` for a single axis, or `line` or `range` with [Code](code-view.md). Line numbers start at 1. Set `overflow="auto"` to show a scrollbar when needed, `"scroll"` to show it always, `"hidden"` to clip without a scrollbar, or `"visible"` to leave content unclipped. Use `overflow_x` and `overflow_y` to control the axes separately.
+Use `to` for both axes, `x` or `y` for a single axis, or `line` or `range` with [Code](code-view.md). Line numbers start at 1.
+
+Use `overflow` for both axes or `overflow_x` and `overflow_y` to control scrolling separately. Set an axis to `"auto"` for a scrollbar when needed, `"scroll"` for a permanent scrollbar, or `"hidden"` to scroll with code alone. The viewport clips its children to its shape, even when only one axis scrolls. Set both axes to `"visible"` to let children extend beyond the box.
 
 ## Shared reactive offset
 

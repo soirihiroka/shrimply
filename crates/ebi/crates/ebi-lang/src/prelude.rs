@@ -904,7 +904,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
         }
         out.insert("ShaderContext", TypeDeclaration::new(
             Plain(crate::textures::context_type()),
-            "The current texel's normalized coordinates u, v, and uv, the texture resolution in pixels, and the Ebi viewport DPI.",
+            "The current texel's normalized coordinates u, v, and uv, the texture resolution in pixels, the width-to-height aspect ratio, and the Ebi viewport DPI.",
         ));
         out.insert("Align", TypeDeclaration::enumeration::<ebi_core::Align>());
         out.insert("Justify", TypeDeclaration::enumeration::<ebi_core::Justify>());

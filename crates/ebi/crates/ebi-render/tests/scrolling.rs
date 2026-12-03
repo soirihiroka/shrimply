@@ -2,10 +2,10 @@ use ebi_core::{Fraction, Viewport};
 use ebi_lang::{Engine, MemorySources};
 use ebi_render::{Options, Renderer};
 const SOURCE: &str = r#"bg(Color("transparent"))
-let first=Box(width=20pt, height=20pt, fill=Color("blue3"), x_align=Align.Start, y_align=Align.Start)
+let first=Box(width=120pt, height=20pt, fill=Color("blue3"), x_align=Align.Start, y_align=Align.Start)
 let last=Box(width=20pt, height=20pt, position=[0pt, 80pt], fill=Color("orange3"), x_align=Align.Start, y_align=Align.Start)
 let spacer=Box(width=20pt,height=3*20pt)
-let clip=Box(overflow="auto",width=100pt,height=60pt,children=[first,spacer,last])
+let clip=Box(overflow_y="auto",width=100pt,height=60pt,radius=18pt,children=[first,spacer,last])
 Animation(children=[clip])
 clip.scroll_to(to=[0pt, 40pt],duration=1s,ease="linear")
 wait(1s)
@@ -34,10 +34,26 @@ fn scrolling_clips_pixels_and_picks_using_the_same_native_transforms() {
     let alpha =
         |frame: &ebi_render::Frame, x, y| frame.rgba[(y * frame.width as usize + x) * 4 + 3];
     assert_eq!(alpha(&before, 10, 10), 255);
+    for point in [[2, 2], [110, 10]] {
+        assert_eq!(alpha(&before, point[0], point[1]), 0);
+        assert!(
+            renderer
+                .pick(&scene, 0.into(), &options, point.map(|v| v as f32), 0.)
+                .unwrap()
+                .is_none()
+        );
+    }
     assert_eq!(alpha(&before, 10, 90), 0);
     assert_eq!(alpha(&after, 10, 10), 0);
     assert_eq!(alpha(&after, 10, 50), 255);
     assert_eq!(alpha(&after, 10, 70), 0);
+    let state = renderer.frame_state(&scene, 0.into(), &options).unwrap();
+    let viewport = &state.elements()[0];
+    assert_eq!(viewport.layout.scroll_range[0], 0.);
+    assert_eq!(
+        ebi_core::verify::bounds(viewport).unwrap().max.values,
+        [100., 60.]
+    );
     assert_eq!(
         renderer
             .pick(&scene, 1.into(), &options, [10., 50.], 0.)

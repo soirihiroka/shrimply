@@ -63,7 +63,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
     }
 }
 
-pub(crate) const CONTEXT_FIELDS: [(&str, ShaderType, &str); 5] = [
+pub(crate) const CONTEXT_FIELDS: [(&str, ShaderType, &str); 6] = [
     ("u", ShaderType::Number, "uv.x"),
     ("v", ShaderType::Number, "uv.y"),
     ("uv", ShaderType::List(2), "array<f32, 2>(uv.x, uv.y)"),
@@ -72,6 +72,7 @@ pub(crate) const CONTEXT_FIELDS: [(&str, ShaderType, &str); 5] = [
         ShaderType::List(2),
         "array<f32, 2>(f32(size.x), f32(size.y))",
     ),
+    ("aspect", ShaderType::Number, "f32(size.x) / f32(size.y)"),
     ("dpi", ShaderType::Number, "ebi_inputs[0u]"),
 ];
 
