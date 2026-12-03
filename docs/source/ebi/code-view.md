@@ -1,21 +1,27 @@
 # Code
 
 ```ebi-demo-open
-let before = r"def label(count):\n    return f'Items: {count}'"
-let after = r"def label(count):\n    return f'{count:02} items'"
-let view = <Code code={before} lang="python" w-340 h-144 font_size={16pt}
-    line_numbers={true} x_align={Align.Center} y_align={Align.Center}/>
-view.range(line=2).select(duration=300ms)
-wait(400ms)
-view.range(line=1, end_line=2).edit(code=after, duration=700ms, animation="typewriter")
-wait(500ms)
-view.range(line=1, end_line=2).edit(code=before, duration=700ms, animation="typewriter")
-view.select(duration=200ms)
+let change = r"""--- a/label.py
++++ b/label.py
+@@ -2 +2 @@
+-    return f'Items: {count}'
++    return f'{count:02} items'
+"""
+
+let view = <Code lang="python" width={84%} h-112 font_size={14pt}
+    line_numbers={true} x_align={Align.Center} y_align={Align.Center}>
+    def label(count):
+        return f'Items: {count}'
+</Code>
+view
+wait(700ms)
+view.patch(patch=change, duration=900ms, animation="morph")
+wait(900ms)
 ```
 
-Edit either string, or try `animation="morph"` to move the surviving code into place. Code displays the source without running it.
+Edit the line beginning with `+` in the diff, or try `animation="typewriter"`. Code displays the Python source without running it.
 
-Use `src="file.py"`, `code={source}`, or a literal XML body. Give inline source a `lang`. Fixed dimensions let you [scroll](scrolling.md) or [wrap long lines](text-wrapping.md).
+Give inline source a `lang` and pass it as `code={source}` or as a literal XML body. Fixed dimensions let you [scroll](scrolling.md) or [wrap long lines](text-wrapping.md).
 
 A `Code` defaults to monospace. `Text` defaults to sans-serif.
 
@@ -28,17 +34,17 @@ timed edit. It defaults to `"spring"`.
 
 ```ebi-signature
 view.edit(text?: String, font?: Font, animation: String = "morph"): Animation
-code.patch(src: String, animation: String = "morph", file?: String, range?: CodeRange): Animation
-selection.edit(code?: String, src?: String, animation: String = "morph", file?: String): Animation
+code.patch(patch: String, animation: String = "morph", file?: String, range?: CodeRange): Animation
+selection.edit(code: String, animation: String = "morph"): Animation
 ```
 
 Use `edit(text, font=...)` on a `Text` or `Code` to replace its
 content on the timeline. Use `edit(font=...)` to change the font and keep the
 current text. For text driven by a signal, bind the font to a signal to change
 it over time. A `Code` highlights the replacement in its current
-language. Use `selection.edit(code=...)` to change only a source range. Pass a
-patch or replacement file as `src`. Specify `file` when the diff contains
-changes for multiple files.
+language. Use `selection.edit(code=...)` to replace a source range, or pass a
+unified diff string to `code.patch(patch=...)`. Specify `file` when the diff
+contains changes for multiple files.
 
 * `morph` moves surviving text; only inserted/removed text fades.
 * `fade` crossfades the old/new source.

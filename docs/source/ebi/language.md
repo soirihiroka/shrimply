@@ -180,7 +180,7 @@ let style = { fill=reflect(Color()), radius=reflect(12pt) }
 
 * `for item in collection { ... }` and `repeat count { ... }` run bounded
   preparation loops; recursion is rejected.
-* `import "./theme" as theme` imports relative, cycle-checked modules.
+* `import` resolves modules relative to the current module and checks for cycles.
   Imported modules never play animations automatically.
 
 Continue with [Functions and lists](functions.md).

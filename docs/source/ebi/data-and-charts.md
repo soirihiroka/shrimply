@@ -1,27 +1,18 @@
 # Data and charts
 
-Use `read<T>` to load data. Shape it with [SQL queries](#sql-queries) or [DataFrames](dataframes.md), then pass typed lists to [Charts](charts.md).
+Start with typed data, shape it with [SQL queries](#sql-queries) or [DataFrames](dataframes.md), then pass typed lists to [Charts](charts.md).
 
-## Reading data files
+## Typed records
 
 ```ebi
 type Sample = { name: String, value: Number }
-let samples = read<List<Sample>>("samples.csv")
+let samples: List<Sample> = [{name="Morning", value=12}, {name="Afternoon", value=20}]
 ```
-
-Paths are relative to the Ebi file. Saving a watched file reloads the scene.
-
-| File | Read it as |
-| --- | --- |
-| CSV | A list of records whose fields match the headers. Use `Option<T>` for empty cells. |
-| JSON, TOML, YAML | A typed record or list, or a `Dict` for mixed values. |
-| NPY, NPZ | Numeric or boolean arrays. For NPZ, use a record whose fields match the array names. |
-| Plain text | `read<String>("notes.txt")`. |
 
 ## Dictionaries and unstructured data
 
 ```ebi
-let settings = read<Dict>("settings.yaml")
+let settings = {"presentation": {"title": "Daily readings"}}
 let title = decode<String>(settings["presentation"]["title"])
 ```
 

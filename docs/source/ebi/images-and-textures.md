@@ -13,11 +13,9 @@ processed.rotate_to(0deg, duration=850ms, ease="smootherstep")
 
 Change the two colors, the tile size, or the hue adjustment. Both images come from the same texture.
 
-## Load a file
+## Size and style an image
 
-Set `<Image src="./photo.png" width={300pt}/>` to show a file, or pass a `Texture` as the source. Set one dimension to size the other from the image aspect ratio. Set both dimensions with `fit="cover"` to fill the frame with a centered crop. Local files reload when saved. SVGs retain their vector shapes.
-
-Size and style an image using Ebi markup attributes and utilities.
+Pass a `Texture` as the source. Set one dimension to size the other from the image aspect ratio. Set both dimensions with `fit="cover"` to fill the frame with a centered crop.
 
 ```ebi
 <Image src={texture} width={60%} rounded-lg border-1 border-light4 opacity={0.9}/>

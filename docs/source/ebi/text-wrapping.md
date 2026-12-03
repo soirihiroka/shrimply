@@ -62,6 +62,6 @@ Use `wrap-anywhere` or `wrap-break-word` to break a long word that would overflo
 
 ## Choose a font
 
-Set `font_size={24pt}` and `font={Font(["Google Sans", "sans-serif"])}` to choose a family with a fallback. Use `Font("assets/typeface.ttf")` to load a font from your project.
+Set `font_size={24pt}` and `font={Font(["sans-serif"])}` to select a font family and size.
 
 Set `font_weight={650}` for heavier text. Weight ranges from 1 to 1000 and defaults to 400. Variable fonts can use weights between their named styles.

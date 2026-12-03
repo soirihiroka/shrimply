@@ -54,6 +54,25 @@ wait(1s)"#,
     );
 }
 #[test]
+fn inline_patch_changes_code_without_reading_a_patch_file() {
+    let prepared = prepare(
+        r#"let view = Code(code="answer = 1\n", lang="python")
+let change = r"""--- a/sample.py
++++ b/sample.py
+@@ -1 +1 @@
+-answer = 1
++answer = 2
+"""
+view.patch(patch=change, duration=1s)"#,
+    )
+    .unwrap();
+    assert_eq!(
+        prepared.animation.code_views["view"].document.text.as_ref(),
+        "answer = 2\n"
+    );
+}
+
+#[test]
 fn raw_markup_foreign_syntax_is_literal_dedented_and_ast_foldable() {
     let prepared = prepare(
         r#"let view=<Code lang="python" line_numbers={false}>

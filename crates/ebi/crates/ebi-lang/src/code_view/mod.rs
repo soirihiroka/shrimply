@@ -109,6 +109,10 @@ fn check_edit(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
         if !present("text") && !present("font") {
             return Err("edit requires text or font=".into());
         }
+    } else if builtin.name == "Code.patch" {
+        if present("patch") == present("src") {
+            return Err("Code.patch requires exactly one of patch=String or src=String".into());
+        }
     } else if present("code") == present("src") {
         return Err(
             "range.edit requires exactly one replacement: code=String or src=\"file.py\"".into(),
@@ -134,9 +138,9 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 true,
             ),
             (
-                "Code.patch", "Apply a unified diff or replace source from a file, optionally restricting changes to a range. The animation controls how the edit appears.",
+                "Code.patch", "Apply an inline unified diff with patch=, or use src= for a diff or replacement file. Optionally restrict the edit to a range.",
                 vec![
-                    p("src", Type::String, true),
+                    p("src", Type::String, false),
                     p("animation", Type::String, false),
                     p("file", Type::String, false),
                     p("range", range_type(), false),
@@ -232,6 +236,9 @@ pub(crate) fn methods() -> &'static [Builtin] {
                     p("ease", Type::String, false),
                 ]);
             }
+            if name == "Code.patch" {
+                parameters.push(p("patch", Type::String, false));
+            }
             let mut builtin = Builtin {
                 name,
                 documentation,
@@ -254,7 +261,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 },
                 check: if matches!(name, "Code.range" | "Code.ranges") {
                     check_query
-                } else if matches!(name, "Element.edit" | "CodeRange.edit") {
+                } else if matches!(name, "Element.edit" | "Code.patch" | "CodeRange.edit") {
                     check_edit
                 } else {
                     native_types::fixed
@@ -356,6 +363,13 @@ fn execute(
     if builtin.result == Type::Animation {
         let easing = crate::timing::easing(args.get("ease"))?;
         let mut arguments = args.clone();
+        if name == "Code.patch"
+            && let Some(Value::String(patch)) = arguments.remove("patch")
+        {
+            let document =
+                ebi_core::code::Document::read_shared("inline.patch", patch, Language::Auto)?;
+            arguments.insert("to".into(), Value::Code(Arc::new(document)));
+        }
         let operation = if name == "Element.edit" {
             if let Some(text) = arguments.remove("text") {
                 arguments.insert("code".into(), text);

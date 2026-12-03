@@ -175,7 +175,7 @@ type Pair<T> = List<T, 2>
 ```
 
 The checker enforces known lengths in assignments, calls, returns, and typed
-reads (`read<List<Row, 3>>("rows.csv")`). `map`, `scan`, `sort`, and
+reads. `map`, `scan`, `sort`, and
 `reverse` preserve length; `zip` takes the shorter length; `concat` adds
 lengths.
 
