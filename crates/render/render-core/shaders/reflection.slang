@@ -22,9 +22,12 @@ import abi;
     uniform VisualTransitionMaskParams visual_transition,
     uniform Sam2ProxyParams sam2_proxy, uniform Sam2MaskParams sam2_mask,
     uniform TransparentFillMaskParams transparent_fill,
+#if !defined(SHRIMPLY_VULKAN)
+    // These parameters register Rust types for host ABI generation.
     [RustType("shrimply_math_color::LayerBlendMode")]
     uniform LayerBlendMode layer_blend_mode,
     [RustType("shrimply_render_core::VideoSampleMethod")]
     uniform VideoSampleMethod video_sample_method,
+#endif
     uniform ImageDescriptor image, uniform ConvolutionTerm convolution_term,
     uniform ConvolutionParams convolution, uniform AlphaParams alpha) {}

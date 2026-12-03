@@ -4,13 +4,13 @@ use std::{
     rc::Rc,
 };
 
+use shrimply_code_editor_ffi::Editor;
 use shrimply_components_core::layered::{
     LayeredEdit, LayeredPropertyController, component_changes,
 };
 use shrimply_components_gtk::ui::{
     FrameGraph, InspectorLayeredProperty, NumberPickerHandle, code_editor_surface, read_only_field,
 };
-use shrimply_code_editor_ffi::Editor;
 
 pub fn graph(label: &str, value: f64, log: Rc<dyn Fn(String)>) -> FrameGraph {
     let label = label.to_string();

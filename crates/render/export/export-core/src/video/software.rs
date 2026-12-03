@@ -104,7 +104,7 @@ pub fn rgba_to_yuv(
             ffmpeg::color::Space::BT470BG => ffmpeg::sys::SWS_CS_ITU601,
             _ => return Err("Unsupported export color matrix".into()),
         };
-        let coefficients = unsafe { ffmpeg::sys::sws_getCoefficients(matrix as i32) };
+        let coefficients = unsafe { ffmpeg::sys::sws_getCoefficients(matrix) };
         super::ffmpeg_check(
             unsafe {
                 ffmpeg::sys::sws_setColorspaceDetails(

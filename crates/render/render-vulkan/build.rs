@@ -400,9 +400,6 @@ fn reflected_abi(reflection: &serde_json::Value, word_storage: bool) -> serde_js
                         .next_multiple_of(size_of::<u64>() as u64)
                         .into();
                 }
-                if word_storage && parameter["name"] == "layer_blend_mode" {
-                    binding["size"] = 4.into();
-                }
                 let fields = parameter["type"]["fields"].as_array().map(|fields| {
                     fields
                         .iter()
