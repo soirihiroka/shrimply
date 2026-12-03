@@ -138,7 +138,7 @@ fn long_parameter_lists_calls_and_tag_openings_wrap_at_item_boundaries() {
     assert!(formatted.contains("fn combine(\n    first_value: Number,\n"));
     assert!(formatted.contains("let combined = combine(\n    first_value = 123456789,\n"));
     assert!(formatted.contains("<Text\n    font_size={36pt}\n    fill=\"blue3\"\n"));
-    assert!(formatted.contains(">Keep  this body</Text>"));
+    assert!(formatted.contains(r#"text={"Keep  this body"}"#));
 }
 
 #[test]
@@ -265,4 +265,44 @@ fn all_control_flow_and_type_operations_preserve_the_canonical_ast() {
     ] {
         parity(source);
     }
+}
+
+#[test]
+fn editor_formats_long_text_and_xml_children_and_keeps_caret_positions() {
+    let source = concat!(
+        "let title = <Text font={Font([\"sans-serif\"])} font_size={72pt} font_weight={650} fill=\"light1\">Hello World</Text>\n",
+        "<Box>\n",
+        "    <Box>\n",
+        "        {title}\n",
+        "    </Box>\n",
+        "</Box>\n",
+        "wait(1s)\n",
+    );
+    let anchor = source.find("World").unwrap();
+    let caret = source.find("wait").unwrap() + 1;
+    let (formatted, offsets) =
+        ebi_lang::formatter::format_editor_source(source, [anchor, caret], false).unwrap();
+    assert!(
+        formatted.contains(r#"  text={"Hello World"}"#),
+        "{formatted}"
+    );
+    assert!(formatted.contains("<Box>\n  <Box>\n    {title}\n  </Box>\n</Box>"));
+    assert_eq!(
+        offsets,
+        [
+            formatted.find("World").unwrap(),
+            formatted.find("wait").unwrap() + 1
+        ]
+    );
+    assert_eq!(normalized(source), normalized(&formatted));
+    assert_eq!(
+        format_source("editor", &formatted, FormatOptions::EDITOR, 1_000_000).unwrap(),
+        formatted
+    );
+
+    let end = source.find("\n<Box>").unwrap();
+    let title = &source[..end + 1];
+    let (formatted, offsets) =
+        ebi_lang::formatter::format_editor_source(title, [end, title.len()], false).unwrap();
+    assert_eq!(offsets, [formatted.trim_end().len(), formatted.len()]);
 }

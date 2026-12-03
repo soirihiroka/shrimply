@@ -4,10 +4,23 @@
 let sans = Font(["Noto Sans JP", "sans-serif"])
 let title = <Text font={sans} font_size={72pt} font_weight={650} fill="light1">Hello World</Text>
 
-let blue_start = [-47%, 76%]
-let orange_start = [54%, 82%]
-let violet_start = [-29%, 101%]
-let green_start = [32%, 72%]
+let seed = 51
+
+fn launch_position(rng: Random): List<Percent, 2> {
+    let side = rng.choose(0, [-1, 1])
+    let x = rng.integer(1, min = 30, max = 55) * 1%
+    let y = rng.integer(2, min = 76, max = 105) * 1%
+    return [side * x, y]
+}
+
+let blue_rng = Random(seed)
+let orange_rng = Random(seed + 1)
+let violet_rng = Random(seed + 2)
+let green_rng = Random(seed + 3)
+let blue_start = launch_position(blue_rng)
+let orange_start = launch_position(orange_rng)
+let violet_start = launch_position(violet_rng)
+let green_start = launch_position(green_rng)
 let blue = <Box position={blue_start} w-126 h-126 rounded-full fill="blue2" x_align={Align.Center} y_align={Align.Center}/>
 let orange = <Box position={orange_start} w-150 h-84 rounded-2 fill="orange2" rotation={-24deg} x_align={Align.Center} y_align={Align.Center}/>
 let violet = <Box position={violet_start} w-114 h-66 rounded-2 fill="purple2" rotation={24deg} x_align={Align.Center} y_align={Align.Center}/>
@@ -36,39 +49,41 @@ for font in fonts {
 title.edit(font = sans)
 wait(80ms)
 
-fn toss(start: List<Percent, 2>, end_x: Percent, apex: Percent, flight: Duration, launch: Number): Curve<List<Percent, 2>> {
+let longest_flight = 880ms
+let stagger = 80ms
+
+fn toss(shape: Element, start: List<Percent, 2>, rng: Random, delay: Duration): Animation {
     let bottom = 120%
+    let flight = rng.integer(3, min = 720, max = longest_flight / 1ms) * 1ms
+    let end_x = -start[0] * rng.integer(4, min = 7, max = 11) / 10
+    let apex = rng.number(5, min = -32%, max = -15%)
+    let turn = rng.number(6, min = -100deg, max = 100deg)
     # Short time handles leave more of the flight near the apex.
-    let handle_fraction = 1 / 16
     let distance = end_x - start[0]
-    let handle_time = flight * handle_fraction
-    return Curve(keys = [
-            Keyframe(time = 0s, value = start, tangents = "manual",
-                handle_out = {
-                    time = handle_time,
-                    value = [distance * launch, (apex - start[1]) * 4 / 3]
-                }),
-            Keyframe(time = flight, value = [end_x, bottom], tangents = "manual",
-                handle_in = {
-                    time = -handle_time,
-                    value = [-distance / 8, (apex - bottom) * 4 / 3]
-                })
-        ])
+    let handle_time = flight / 16
+    let path = Curve(keys = [
+        Keyframe(time = 0s, value = start, tangents = "manual",
+            handle_out = {
+                time = handle_time,
+                value = [distance / 4, (apex - start[1]) * 4 / 3]
+            }),
+        Keyframe(time = flight, value = [end_x, bottom], tangents = "manual",
+            handle_in = {
+                time = -handle_time,
+                value = [-distance / 8, (apex - bottom) * 4 / 3]
+            })
+    ])
+    return <Animation offset={delay}>
+        {shape.move_to(path)}
+        {shape.rotate_to(turn, duration = flight, ease = "linear")}
+    </Animation>
 }
 
-<Animation duration={1030ms}>
-    {blue.move_to(toss(blue_start, 37%, -25%, 720ms, 0.20))}
-    <Animation offset={80ms}>
-        {orange.move_to(toss(orange_start, -31%, -32%, 810ms, 0.39))}
-        {orange.rotate_to(78deg, duration = 810ms, ease = "linear")}
-    </Animation>
-    <Animation offset={160ms}>
-        {violet.move_to(toss(violet_start, 35%, -11%, 870ms, 0.11))}
-        {violet.rotate_to(-52deg, duration = 870ms, ease = "linear")}
-    </Animation>
-    <Animation offset={240ms}>
-        {green.move_to(toss(green_start, -43%, -19%, 770ms, 0.32))}
-    </Animation>
+<Animation duration={longest_flight + 3 * stagger}>
+    {toss(blue, blue_start, blue_rng, 0ms)}
+    {toss(orange, orange_start, orange_rng, stagger)}
+    {toss(violet, violet_start, violet_rng, 2 * stagger)}
+    {toss(green, green_start, green_rng, 3 * stagger)}
 </Animation>
 wait(290ms)
 title.uncreate(duration = 700ms)
@@ -76,6 +91,8 @@ wait(200ms)
 ```
 
 Change the text in `title.edit("Hello Ebi!", ...)` to try a different greeting. The later font edits keep that text. Save the source as `hello.ebi` and drag it onto a Shrimply video track, or render it from the terminal.
+
+Change `seed` to try different tosses. The [random source](functions.md#random-values) gives each shape repeatable directions, heights, and spins.
 
 ```console
 $ shrimply ebi check hello.ebi

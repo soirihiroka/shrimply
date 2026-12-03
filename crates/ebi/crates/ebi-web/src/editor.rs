@@ -11,13 +11,8 @@ pub struct CodeEditor(EditorBuffer, Option<Popup>);
 impl CodeEditor {
     #[wasm_bindgen(constructor)]
     pub fn new(source: String) -> Self {
-        let source = ebi_lang::formatter::format_source(
-            "editor.ebi",
-            &source,
-            ebi_lang::formatter::FormatOptions::EDITOR,
-            ebi_lang::Limits::default().max_parse_steps,
-        )
-        .unwrap_or(source);
+        let source = ebi_lang::formatter::format_editor_source(&source, [0, 0], false)
+            .map_or(source, |(formatted, _)| formatted);
         Self(EditorBuffer::script(source), None)
     }
 
@@ -37,6 +32,11 @@ impl CodeEditor {
 
     pub fn source_offset(&mut self, offset: usize) -> usize {
         self.0.display().source_offset(offset)
+    }
+
+    pub fn inlay_color(&self, dark: bool) -> String {
+        let [r, g, b] = ebi_editor::DisplayText::inlay_color(dark);
+        format!("#{r:02x}{g:02x}{b:02x}")
     }
 
     pub fn diagnostics(&mut self) -> js_sys::Array {

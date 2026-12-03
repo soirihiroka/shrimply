@@ -21,6 +21,9 @@ pub mod formatter;
 mod lint;
 mod list_functions;
 mod lists;
+mod math {
+    pub(crate) mod random;
+}
 mod media;
 mod native;
 mod native_types;

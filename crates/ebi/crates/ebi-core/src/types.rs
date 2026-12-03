@@ -964,11 +964,13 @@ impl Color {
     pub fn rgba8(&self) -> Result<[u8; 4], String> {
         Ok(shrimply_math_color::Color::<u8>::from_srgba(self.srgba()?).to_array())
     }
-    /// Shared Adwaita names, used by editors without copying the palette.
+    /// Adwaita and named picker colors accepted by `Color::parse`.
     pub fn names() -> impl Iterator<Item = &'static str> {
         shrimply_math_color::Color::ADWAITA
             .iter()
             .map(|(name, _)| *name)
+            .chain(shrimply_math_color::css_color_names())
+            .chain(["transparent"])
     }
     pub fn parse(text: &str) -> Result<Self, String> {
         if let Some((_, color)) = shrimply_math_color::Color::ADWAITA

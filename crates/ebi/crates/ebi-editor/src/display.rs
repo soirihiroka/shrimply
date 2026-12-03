@@ -13,7 +13,42 @@ pub struct DisplayText {
     inlays: Vec<[usize; 3]>,
 }
 
+#[cfg(test)]
+mod tests {
+    use crate::EditorBuffer;
+
+    #[test]
+    fn shared_types_are_inlay_text_and_preserve_source_offsets() {
+        let source = "# 🌊\nlet count = int(42)\nlet explicit: Int = 42\nlet next = (";
+        let mut editor = EditorBuffer::script(source.into());
+        let end = "# 🌊\nlet count".encode_utf16().count();
+        let display = editor.display();
+        assert!(
+            display.text.contains("let count: Int = int(42)"),
+            "{}",
+            display.text
+        );
+        assert!(display.text.contains("let explicit: Int = 42"));
+        assert_eq!(display.offset(end, false), end);
+        assert_eq!(display.offset(end, true), end + ": Int".len());
+        assert_eq!(display.source_offset(end + 2), end);
+        assert_eq!(
+            display.source_offset(display.offset(end + 1, true)),
+            end + 1
+        );
+        assert_eq!(editor.source(), source);
+    }
+}
+
 impl DisplayText {
+    pub fn inlay_color(dark: bool) -> [u8; 3] {
+        if dark {
+            [183, 183, 190]
+        } else {
+            [100, 100, 105]
+        }
+    }
+
     pub fn source_offset(&self, offset: usize) -> usize {
         let index = self
             .inlays
@@ -46,7 +81,7 @@ impl DisplayText {
 impl EditorBuffer {
     pub fn display(&mut self) -> &DisplayText {
         if self.display.is_none() {
-            self.presentation();
+            let _ = self.presentation();
             let (recovery, _) = self.parsed.as_ref().expect("editor syntax");
             let source = &self.text.source;
             let highlights = &self

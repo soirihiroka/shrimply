@@ -35,6 +35,7 @@ export type EditorModel = {
   diagnostics(): Diagnostic[];
   display_offset(offset: number, after: boolean): number;
   source_offset(offset: number): number;
+  inlay_color(dark: boolean): string;
   scrollbars(json: string): string;
   caret_highlights(): string;
   visual_line_ends(width: number, measure: (text: string) => number): Uint32Array;
@@ -272,8 +273,12 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
 
   function syntaxColor(kind: string) {
     if (!colors.has(kind)) {
-      colorProbe.className = kind ? "syntax-" + kind : "";
-      colors.set(kind, getComputedStyle(colorProbe).color);
+      if (kind === "inlay") {
+        colors.set(kind, model.inlay_color(theme.matches));
+      } else {
+        colorProbe.className = kind ? "syntax-" + kind : "";
+        colors.set(kind, getComputedStyle(colorProbe).color);
+      }
     }
     return colors.get(kind)!;
   }
@@ -396,10 +401,6 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       let x = inset - scrollLeft;
       for (const [kind, text] of runs) {
         const advance = textWidth(text);
-        if (kind === "inlay") {
-          context.fillStyle = syntaxColor("inlay-bg");
-          context.fillRect(x, y + 3, advance, rowHeight - 6);
-        }
         context.fillStyle = syntaxColor(kind);
         context.fillText(text.replaceAll("\t", "    "), x, y + rowHeight / 2);
         x += advance;
@@ -515,8 +516,15 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     if (key === "Tab" && event.shiftKey) return;
     let vertical: number | undefined;
     if (action === "up" || action === "down") {
-      const caret = position(model.selection()[1], caretHit);
-      caretHit = offsetAt(caret.row + (action === "up" ? -1 : 1), caret.x);
+      const offset = model.selection()[1];
+      const caret = position(offset, caretHit);
+      const direction = action === "up" ? -1 : 1;
+      let row = caret.row + direction;
+      caretHit = offsetAt(row, caret.x);
+      while (caretHit.offset === offset && row + direction >= 0 && row + direction < rows.length) {
+        row += direction;
+        caretHit = offsetAt(row, caret.x);
+      }
       vertical = caretHit.offset;
     } else {
       caretHit = undefined;
@@ -622,6 +630,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   popup.addEventListener("pointerenter", keepHover, options);
   popup.addEventListener("pointerleave", leaveHover, options);
   popup.addEventListener("scroll", () => {
+    if (popup.hidden) return;
     keepHover();
     if (!model.scroll_popup()) requestAnimationFrame(() => {
       if (!signal.aborted && !popup.hidden) model.scroll_popup();

@@ -4,7 +4,7 @@ use ebi_core::{
     code::{Document, Language, view},
     text::{OverflowWrap, Recipe, WhiteSpace},
 };
-use ebi_editor::{Hover, LintSeverity};
+use ebi_editor::{DisplayText, Hover, LintSeverity};
 use ebi_lang::parser::signature_highlights;
 use ebi_render::{GpuRenderer, Options, Renderer, wgpu};
 use serde::Deserialize;
@@ -79,7 +79,9 @@ impl Popup {
             Color::parse(if request.dark { dark } else { light }).expect("popup palette")
         };
         let background = color("#ffffff", "#36363a");
-        let muted = color("#646469", "#b7b7be");
+        let [r, g, b] = DisplayText::inlay_color(request.dark);
+        let muted =
+            Color([r, g, b, u8::MAX].map(|channel| Fraction::new(u64::from(channel), 255u64)));
         let mut labels = Vec::new();
         let mut content_width: f64 = 0.0;
         let pad = f64::from(PAD);
@@ -133,6 +135,26 @@ impl Popup {
         let box_width = (content_width + 2.0 * pad).ceil().min(width);
         let content_height = (content_y - GAP + pad).ceil();
         let box_height = content_height.min(height).min(320.0);
+        let [x, top, bottom] = request.anchor;
+        let overflow = content_height - box_height;
+        let outer_width = (box_width + if overflow > 0.0 { 8.0 } else { 0.0 }).min(width);
+        let left = x.clamp(0.0, width - outer_width);
+        let top = if bottom + GAP + box_height <= viewport_bottom {
+            bottom + GAP
+        } else if top - GAP - box_height >= viewport_top {
+            top - GAP - box_height
+        } else {
+            viewport_bottom - box_height
+        };
+        let _ = self.host.set_attribute(
+            "style",
+            &format!("left:{left}px;top:{top}px;width:{outer_width}px;height:{box_height}px;--hover-overflow:{overflow}px"),
+        );
+        self.host.set_hidden(false);
+        if self.offset != Some(request.offset) {
+            self.host.set_scroll_top(0);
+        }
+        let box_width = f64::from(self.host.client_width());
         if let Some(height) = header_height {
             let mut header = panel(
                 "signature",
@@ -144,32 +166,14 @@ impl Popup {
             header.position.values = [pad, pad];
             labels.insert(0, header);
         }
-        let [x, top, bottom] = request.anchor;
-        let left = x.clamp(0.0, width - box_width);
-        let top = if bottom + GAP + box_height <= viewport_bottom {
-            bottom + GAP
-        } else if top - GAP - box_height >= viewport_top {
-            top - GAP - box_height
-        } else {
-            viewport_bottom - box_height
-        };
         let mut panel = panel("popup", box_width, box_height, 8, background);
         panel.stroke = Some(ebi_core::paint::Stroke {
             paint: color("#cdcdcf", "#57575c").into(),
             width: 1.into(),
         });
         labels.insert(0, panel);
-        let overflow = content_height - box_height;
-        let _ = self.host.set_attribute(
-            "style",
-            &format!("left:{left}px;top:{top}px;width:{box_width}px;height:{box_height}px;--hover-overflow:{overflow}px"),
-        );
-        self.host.set_hidden(false);
-        if self.offset != Some(request.offset) {
-            self.host.set_scroll_top(0);
-        }
-        let [pixels_x, pixels_y] = [f64::from(self.host.client_width()), box_height]
-            .map(|length| (length * request.scale).round() as u32);
+        let [pixels_x, pixels_y] =
+            [box_width, box_height].map(|length| (length * request.scale).round() as u32);
         validate_surface_size(&self.device, pixels_x, pixels_y)?;
         if (pixels_x, pixels_y) != (self.configuration.width, self.configuration.height) {
             self.configuration.width = pixels_x;

@@ -7,7 +7,7 @@ pub mod perceptual;
 mod adw;
 mod blend;
 mod css;
-pub use css::parse_css_color;
+pub use css::{css_color_names, parse_css_color};
 #[cfg(feature = "gdk")]
 mod gdk;
 #[cfg(feature = "gif")]

@@ -129,7 +129,9 @@ impl Editor {
             } else {
                 1.0
             };
-            Some(self.offset_at_utf16(rect.left, rect.center_y() + direction * rect.height()))
+            let offset =
+                self.offset_at_utf16(rect.left, rect.center_y() + direction * rect.height());
+            (offset != self.buffer.caret_utf16()).then_some(offset)
         } else {
             None
         };

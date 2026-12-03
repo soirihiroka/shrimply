@@ -6,6 +6,11 @@ use crate::Color;
 
 mod names;
 
+/// Named colors supported by the picker parser.
+pub fn css_color_names() -> impl Iterator<Item = &'static str> {
+    names::NAMES.iter().map(|(name, _)| *name)
+}
+
 /// Parse the same color strings as the GTK picker, including legacy wide hex channels.
 pub fn parse_css_color(value: &str) -> Option<Color<u8>> {
     let value = value.trim();

@@ -33,6 +33,27 @@ Capabilities belong to function types (e.g., `fn (value: Number): Number` or
 require. Regular boolean `assert(condition, message=...)` and read-only data
 queries are pure.
 
+## Random values
+
+`Random(seed=42)` gives you a reproducible source of random values. The
+seed defaults to 0. Seeds and sample indices are nonnegative 64-bit
+integers. Each method uses the index you give it, so you can sample in any
+order and still get the same results.
+
+```ebi
+let rng = Random(seed = 42)
+let x = rng.number(0, min = -40%, max = 40%)
+let count = rng.integer(1, min = 1, max = 5)
+let visible = rng.chance(2, probability = 0.75)
+let direction = rng.choose(3, [-1, 1])
+```
+
+`number` and `integer` include `min` and exclude `max`. With no bounds,
+`number` samples from 0 up to 1. Pass two bounds with the same unit to
+sample a percentage, duration, angle, or other unit directly. `integer`
+requires both bounds. `chance` accepts a probability from 0 to 1, and
+`choose` returns one element from a nonempty list or array.
+
 ## Function documentation
 
 Put consecutive `#` or `##` comment lines immediately above a function

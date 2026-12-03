@@ -263,13 +263,8 @@ selection share this definition of the supporting terrain surface.
 
 Use `surface_points(step=4, seed=0, jitter=0, density=1)` to find positions above the terrain. Set `mask` to restrict placement or `max_slope` to avoid steep spots. Pass the points to `Instances(asset=tree, positions=points, size=world_size)`. Use `place_many` if you need to merge the placements into a single grid.
 
-`Random(seed=...)` is stateless: `rng.number(index, min=0, max=1)`,
-`rng.integer(index, min=..., max=...)`, and
-`rng.chance(index, probability=...)` always produce the same indexed result.
-Ranges include `min` and exclude `max`. Inserting an unrelated random call
-does not move the sequence. Seeds and indices are nonnegative 64-bit integers.
-
-For dense ground cover, use `scatter`.
+Use [`Random`](functions.md#random-values) to pick repeatable variations for
+individual placements. For dense ground cover, use `scatter`.
 
 ## Lighting
 

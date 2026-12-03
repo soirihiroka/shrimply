@@ -576,17 +576,26 @@ impl Parser<'_> {
                 )));
             }
             if !text.is_empty() {
-                if let [ebi_core::TemplatePart::Text(body)] = text.as_slice()
-                    && !body.contains(['\n', '\r'])
-                    && let (Some(index), Some(openings)) = (opening, &mut self.markup)
-                {
-                    openings[index].text_body = Some(body.clone());
-                }
+                let kind = if let [ebi_core::TemplatePart::Text(body)] = text.as_slice() {
+                    if !body.contains(['\n', '\r'])
+                        && let (Some(index), Some(openings)) = (opening, &mut self.markup)
+                        && let Some(start) = openings[index].opening_end
+                        && let Some(end) = openings[index]
+                            .closing
+                            .and_then(|span| span.start.checked_sub(2))
+                        && self.text.get(start..end) == Some(body.as_ref())
+                    {
+                        openings[index].text_body = Some(body.clone());
+                    }
+                    ExprKind::String(body.to_string())
+                } else {
+                    ExprKind::Template(text)
+                };
                 args.push((
                     Some("text".into()),
                     Expr {
                         cache_id: crate::ast::next_expr_identity(),
-                        kind: ExprKind::Template(text),
+                        kind,
                         span: body_span,
                     },
                 ));

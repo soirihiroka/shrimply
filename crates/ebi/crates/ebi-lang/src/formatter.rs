@@ -76,19 +76,80 @@ pub fn format_editor_source(
     if expression && formatted.ends_with('\n') {
         formatted.pop();
     }
+    let moves = if (anchor != 0 || caret != 0)
+        && !source
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .eq(formatted.chars().filter(|ch| !ch.is_whitespace()))
+    {
+        text_moves(source, &formatted)
+    } else {
+        Vec::new()
+    };
     let selection = [
-        formatted_offset(source, &formatted, anchor, anchor > caret),
-        formatted_offset(source, &formatted, caret, caret > anchor),
+        formatted_offset(source, &formatted, anchor, anchor > caret, &moves),
+        formatted_offset(source, &formatted, caret, caret > anchor, &moves),
     ];
     Ok((formatted, selection))
 }
 
-fn formatted_offset(source: &str, formatted: &str, offset: usize, prefer_left: bool) -> usize {
-    // The formatter reflows whitespace around the original tokens.
-    let original = source.char_indices().filter(|(_, ch)| !ch.is_whitespace());
-    let updated = formatted
-        .char_indices()
-        .filter(|(_, ch)| !ch.is_whitespace());
+struct TextMove {
+    source: std::ops::Range<usize>,
+    formatted: std::ops::Range<usize>,
+    body: std::ops::Range<usize>,
+    quoted: usize,
+}
+
+fn text_moves(source: &str, formatted: &str) -> Vec<TextMove> {
+    let limit = crate::Limits::default().max_parse_steps;
+    let source = crate::parser::parse_recovering("editor", source, limit);
+    let formatted = crate::parser::parse_recovering("editor", formatted, limit);
+    source
+        .markup
+        .iter()
+        .zip(&formatted.markup)
+        .filter_map(|(before, after)| {
+            if !after.self_closing || before.text_body.is_none() {
+                return None;
+            }
+            let attribute = after
+                .attributes
+                .last()
+                .filter(|attribute| attribute.name == "text")?;
+            Some(TextMove {
+                source: before.span.end..before.element_span.end,
+                formatted: attribute.span.start..after.element_span.end,
+                body: before.opening_end?..before.closing?.start.checked_sub(2)?,
+                quoted: attribute.value?.start,
+            })
+        })
+        .collect()
+}
+
+fn formatted_offset(
+    source: &str,
+    formatted: &str,
+    offset: usize,
+    prefer_left: bool,
+    moves: &[TextMove],
+) -> usize {
+    if let Some(change) = moves
+        .iter()
+        .find(|change| change.source.start <= offset && offset <= change.source.end)
+    {
+        if offset == change.source.end {
+            return change.formatted.end;
+        }
+        let end = source.floor_char_boundary(offset.clamp(change.body.start, change.body.end));
+        let prefix = &source[change.body.start..end];
+        return change.quoted + ebi_core::template::quote_string(prefix).len() - 1;
+    }
+    let original = source.char_indices().filter(|(at, ch)| {
+        !ch.is_whitespace() && !moves.iter().any(|change| change.source.contains(at))
+    });
+    let updated = formatted.char_indices().filter(|(at, ch)| {
+        !ch.is_whitespace() && !moves.iter().any(|change| change.formatted.contains(at))
+    });
     let (mut previous, mut next) = (0, 0);
     for ((before, ch), (after, new_ch)) in original.zip(updated) {
         if offset <= before {
@@ -99,6 +160,10 @@ fn formatted_offset(source: &str, formatted: &str, offset: usize, prefer_left: b
         }
         previous = before + ch.len_utf8();
         next = after + new_ch.len_utf8();
+    }
+    if let Some(change) = moves.last().filter(|change| change.source.end > previous) {
+        previous = change.source.end;
+        next = change.formatted.end;
     }
     formatted.floor_char_boundary((next + offset.saturating_sub(previous)).min(formatted.len()))
 }
@@ -299,12 +364,11 @@ impl Sink {
             let open = tag.element_span.start - start;
             let close = tag.span.end - start;
             let end = tag.element_span.end - start;
-            let width = text[open..end]
-                .split(['\n', '\r'])
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .count();
+            let width = if tag.text_body.is_some() {
+                text[open..end].chars().count()
+            } else {
+                text[open..close].chars().count() + if tag.self_closing { 2 } else { 1 }
+            };
             let line_start = text[..open].rfind(['\n', '\r']).map_or(0, |end| end + 1);
             let (prefix, margin) = if let Some((_, (end, indent))) = breaks
                 .range(line_start..=open)
@@ -324,7 +388,7 @@ impl Sink {
             };
             let multiline = text[open..close].contains(['\n', '\r']);
             let wrap = !multiline
-                && !tag.attributes.is_empty()
+                && (!tag.attributes.is_empty() || tag.text_body.is_some())
                 && prefix + width > self.options.line_width;
             let child_indent = format!("{margin}{}", self.options.indentation(1));
             if wrap {

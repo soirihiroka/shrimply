@@ -80,6 +80,21 @@ pub enum Domain {
     Trig,
     Numeric,
 }
+impl Domain {
+    pub fn argument_type(self) -> Type {
+        let mut alternatives = vec![Type::Fraction];
+        alternatives.extend(super::UNIT_SPELLINGS.iter().filter_map(
+            |&(_, unit, _, _, canonical)| {
+                let allowed = unit == Unit::Number
+                    || self == Domain::Numeric
+                    || self == Domain::Trig && unit == Unit::Angle;
+                (canonical && allowed).then_some(Type::Numeric(unit))
+            },
+        ));
+        Type::Union(alternatives)
+    }
+}
+
 pub struct Function {
     pub name: &'static str,
     pub documentation: &'static str,
@@ -88,16 +103,7 @@ pub struct Function {
 }
 impl Function {
     pub fn argument_type(&self) -> Type {
-        let mut alternatives = vec![Type::Fraction];
-        alternatives.extend(super::UNIT_SPELLINGS.iter().filter_map(
-            |&(_, unit, _, _, canonical)| {
-                let allowed = unit == Unit::Number
-                    || self.domain == Domain::Numeric
-                    || self.domain == Domain::Trig && unit == Unit::Angle;
-                (canonical && allowed).then_some(Type::Numeric(unit))
-            },
-        ));
-        Type::Union(alternatives)
+        self.domain.argument_type()
     }
 
     pub fn result_type(&self, args: &[Type]) -> Result<Type, String> {

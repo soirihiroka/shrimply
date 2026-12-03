@@ -270,7 +270,8 @@ impl EditorBuffer {
         width: f64,
         measure: impl FnMut(&str) -> Result<f64, E>,
     ) -> Result<Vec<usize>, E> {
-        self.measure_rows(self.source(), width, measure)
+        let width = if self.word_wrap { width } else { f64::INFINITY };
+        measure_rows(self.source(), width, measure)
     }
 
     pub fn display_line_ends<E>(
@@ -280,16 +281,6 @@ impl EditorBuffer {
     ) -> Result<Vec<usize>, E> {
         let width = if self.word_wrap { width } else { f64::INFINITY };
         measure_rows(&self.display().text, width, measure)
-    }
-
-    fn measure_rows<E>(
-        &self,
-        source: &str,
-        width: f64,
-        measure: impl FnMut(&str) -> Result<f64, E>,
-    ) -> Result<Vec<usize>, E> {
-        let width = if self.word_wrap { width } else { f64::INFINITY };
-        measure_rows(source, width, measure)
     }
 }
 
@@ -1457,5 +1448,21 @@ mod tests {
                 "{source}: missing {expected}"
             );
         }
+    }
+
+    #[test]
+    fn typing_a_border_color_completes_the_utility_with_an_explicit_width() {
+        let source = "<Text border_width={1pt} border-bl font_size={72pt}>Hello</Text>";
+        let cursor = source.find(" font_size").unwrap();
+        let mut editor = EditorBuffer::script(source.into());
+        editor.move_utf16(cursor, false);
+        editor.type_text("a");
+        let (candidates, _) = editor.completion().unwrap();
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.name == "border-black")
+            .unwrap();
+        editor.accept_completion(index);
+        assert_eq!(editor.source(), source.replace("border-bl", "border-black"));
     }
 }

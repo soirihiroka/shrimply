@@ -115,7 +115,13 @@ fn paragraph_style(color: Color) -> ParagraphStyle {
     paragraph
 }
 
-fn code_paragraph(source: &str, highlights: &[Highlight], width: f32, palette: Theme) -> Paragraph {
+fn code_paragraph(
+    source: &str,
+    highlights: &[Highlight],
+    width: f32,
+    palette: Theme,
+    dark: bool,
+) -> Paragraph {
     let style = paragraph_style(palette.view_fg.into());
     let mut builder = FONTS.with(|fonts| ParagraphBuilder::new(&style, fonts.clone()));
     let mut offset = 0;
@@ -129,15 +135,15 @@ fn code_paragraph(source: &str, highlights: &[Highlight], width: f32, palette: T
             "string" => palette.accent_green_standalone,
             "comment" => palette.accent_slate_standalone,
             "unused" => palette.view_fg.alpha_multiply(0.45),
-            "inlay" => palette.view_fg.alpha_multiply(0.65),
+            "inlay" => {
+                let [r, g, b] = DisplayText::inlay_color(dark);
+                shrimply_math_color::Color::from_rgb8(r, g, b)
+            }
             _ => continue,
         };
         builder.add_text(&source[offset..span.start]);
         let mut syntax = style.text_style().clone();
         syntax.set_color(skia_safe::Color::from(color));
-        if span.kind.as_ref() == "inlay" {
-            syntax.set_background_paint(&paint(palette.view_fg.alpha_multiply(0.07)));
-        }
         builder.push_style(&syntax);
         builder.add_text(&source[span.start..span.end]);
         builder.pop();
@@ -380,6 +386,7 @@ impl Editor {
                 &display.highlights,
                 width,
                 palette,
+                self.dark,
             ));
             self.layout_revision = revision;
         }

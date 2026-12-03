@@ -204,6 +204,7 @@ fn build_builtins() -> Vec<Builtin> {
     let mut out = vec![];
     crate::dataframe::register(&mut out);
     crate::templates::register(&mut out);
+    crate::math::random::register(&mut out);
     crate::voxel::register(&mut out);
     crate::textures::register(&mut out);
     let mut add = |name, documentation, parameters, result, state_effect, execute, check| {
@@ -734,6 +735,7 @@ pub fn all_builtins() -> impl Iterator<Item = &'static Builtin> {
         .chain(crate::animation_plan::methods())
         .chain(crate::code_view::methods().iter())
         .chain(crate::scrolling::methods().iter())
+        .chain(crate::math::random::methods())
         .chain(crate::voxel::methods().iter())
         .chain(crate::colors::methods().iter())
         .chain(crate::textures::methods().iter())
@@ -782,6 +784,11 @@ pub fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
         .chain(crate::code_view::methods_for(receiver))
         .chain(crate::scrolling::methods_for(receiver))
         .chain(crate::list_functions::methods_for(receiver))
+        .chain(
+            crate::math::random::methods()
+                .iter()
+                .filter(move |_| Type::Random.accepts(receiver)),
+        )
         .chain(crate::voxel::methods_for(receiver))
         .chain(crate::colors::methods_for(receiver))
         .chain(crate::textures::methods_for(receiver))

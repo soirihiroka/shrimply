@@ -1,6 +1,6 @@
 use crate::{
     CheckedModule,
-    core::{ListLength, Type, Unit},
+    core::{ListLength, Type},
     prelude,
 };
 
@@ -61,13 +61,6 @@ pub fn compact(checked: &CheckedModule, ty: &Type) -> String {
                 )
             } else {
                 quoted
-            }
-        }
-        Type::RefinedNumeric(domain) if domain.is_singleton() => {
-            if domain.integer && domain.unit == Unit::Number {
-                "Int".into()
-            } else {
-                Type::Numeric(domain.unit).to_string()
             }
         }
         Type::Record(_) => "{…}".into(),

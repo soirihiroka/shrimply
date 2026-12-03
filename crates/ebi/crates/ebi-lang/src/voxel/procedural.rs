@@ -1,6 +1,7 @@
 //! Native scalar-field programs keep terrain evaluation out of the DSL interpreter.
 use super::{coordinate_type, declaration, edit_material, parameter, required};
 use crate::{
+    math::random::seed,
     native,
     prelude::{Builtin, Execution},
 };
@@ -111,12 +112,6 @@ fn builtin(
 }
 pub(super) fn register(out: &mut Vec<Builtin>) {
     out.push(builtin(
-        "Random",
-        "Construct a deterministic random source. Use its indexed methods for repeatable samples.",
-        vec![parameter("seed", number(), false)],
-        Type::Random,
-    ));
-    out.push(builtin(
         "Noise",
         "Build a seeded procedural density field with configurable frequency and octaves.",
         vec![
@@ -167,43 +162,6 @@ pub(super) fn register(out: &mut Vec<Builtin>) {
 }
 pub(super) fn methods() -> Vec<Builtin> {
     let mut out = Vec::new();
-    for (name, documentation) in [
-        (
-            "Random.number",
-            "Sample a deterministic number in the requested range at an index.",
-        ),
-        (
-            "Random.integer",
-            "Sample a deterministic integer in the requested range at an index.",
-        ),
-        (
-            "Random.chance",
-            "Sample a Boolean outcome at an index using the supplied probability.",
-        ),
-    ] {
-        let mut parameters = vec![
-            parameter("random", Type::Random, true),
-            parameter("index", number(), true),
-        ];
-        if name == "Random.chance" {
-            parameters.push(parameter("probability", number(), true));
-        } else {
-            parameters.extend([
-                parameter("min", number(), name == "Random.integer"),
-                parameter("max", number(), name == "Random.integer"),
-            ]);
-        }
-        out.push(builtin(
-            name,
-            documentation,
-            parameters,
-            if name == "Random.chance" {
-                Type::Bool
-            } else {
-                number()
-            },
-        ));
-    }
     let scalar = Type::union([number(), Type::Density]).expect("field operands");
     for (name, documentation, _) in BINARY_METHODS {
         out.push(builtin(
@@ -409,11 +367,6 @@ fn integer(
         .map(|value| value.number()?.usize())
         .unwrap_or(Ok(default))
 }
-fn seed(args: &imbl::OrdMap<String, Value>, name: &str) -> Result<u64, String> {
-    args.get(name)
-        .map(|value| value.number()?.u64())
-        .unwrap_or(Ok(0))
-}
 fn axes(args: &imbl::OrdMap<String, Value>) -> Result<Axes, String> {
     args.get("axes")
         .map(|value| value.string()?.parse())
@@ -512,62 +465,6 @@ fn execute(
             },
             ..Default::default()
         })?)));
-    }
-    if name == "Random" {
-        return Ok(Value::Random(seed(args, "seed")?));
-    }
-    if name.starts_with("Random.") {
-        let Value::Random(seed) = required(args, "random")? else {
-            return Err("random receiver requires Random(seed=...)".into());
-        };
-        let sample = ebi_voxel::procedural::random(*seed, self::seed(args, "index")?);
-        if name == "Random.chance" {
-            let probability = scalar(args, "probability", 0.5)?;
-            if !(0.0..=1.0).contains(&probability) {
-                return Err("random probability must be within 0..=1".into());
-            }
-            return Ok(Value::Bool(sample < probability));
-        }
-        let min = args
-            .get("min")
-            .map(Value::number)
-            .transpose()?
-            .map_or(Fraction::from(0), |number| number.value);
-        let max = args
-            .get("max")
-            .map(Value::number)
-            .transpose()?
-            .map_or(Fraction::from(1), |number| number.value);
-        if !math::finite(&min) || !math::finite(&max) || min >= max {
-            return Err("random range requires finite min < max; max is exclusive".into());
-        }
-        if name == "Random.integer" {
-            if min.fract() != Fraction::from(0) || max.fract() != Fraction::from(0) {
-                return Err("random integer bounds must be integers".into());
-            }
-            let min = math::to_f64(min)?;
-            let max = math::to_f64(max)?;
-            if min.abs() > (1u64 << 53) as f64
-                || max.abs() > (1u64 << 53) as f64
-                || (max - min) > (1u64 << 53) as f64
-            {
-                return Err("random integer bounds and their range must not exceed 2^53".into());
-            }
-            return output(min + (sample * (max - min)).floor());
-        }
-        // Keep the exclusive upper bound exact even when the range is tiny.
-        // Quantize the approximate unit sample once, before exact scalar arithmetic.
-        const RANDOM_STEPS: u64 = 1_000_000_000;
-        let unit = Fraction::new((sample * RANDOM_STEPS as f64).floor() as u64, RANDOM_STEPS);
-        let value = math::arithmetic(
-            "+",
-            min,
-            math::arithmetic("*", math::arithmetic("-", max, min)?, unit)?,
-        )?;
-        return Ok(Value::Number(Number {
-            value,
-            unit: Unit::Number,
-        }));
     }
     if name == "Noise" {
         let options = Noise {
