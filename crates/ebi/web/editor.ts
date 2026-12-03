@@ -378,5 +378,4 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   theme.addEventListener("change", () => { colors.clear(); draw(); }, options);
   signal.addEventListener("abort", () => { hideHover(); observer.disconnect(); colorProbe.remove(); }, { once: true });
   draw();
-  return draw;
 }

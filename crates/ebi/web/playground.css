@@ -133,17 +133,39 @@
   border-radius: 11px 11px 0 0;
   background: #121826;
 }
+.ebi-playbar {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  padding-inline: .75rem;
+}
+.ebi-playbar button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ebi-row-radius);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.ebi-playbar button:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.ebi-playbar button:active { background: color-mix(in srgb, currentColor 15%, transparent); }
 .ebi-timeline {
   --track: linear-gradient(to right, var(--ebi-accent) var(--played, 0%), var(--ebi-border) 0);
   appearance: none;
   display: block;
-  width: calc(100% - 1.5rem);
+  flex: 1;
+  min-width: 0;
   height: 34px;
-  margin: 0 .75rem;
+  margin: 0;
   background: transparent;
   cursor: pointer;
 }
-.ebi-timeline[hidden] { display: none; }
+.ebi-playbar[hidden], .ebi-timeline[hidden] { display: none; }
 .ebi-timeline::-webkit-slider-runnable-track { height: 4px; border-radius: 99px; background: var(--track); }
 .ebi-timeline::-moz-range-track { height: 4px; border-radius: 99px; background: var(--track); }
 .ebi-timeline::-webkit-slider-thumb { appearance: none; margin-top: -8px; }

@@ -14,15 +14,20 @@ type EbiWeb = {
   Player: { create(canvas: HTMLCanvasElement, loadDefaultFonts?: boolean, frameRate?: number): Promise<Preview> };
 };
 
+const playIcon = "M2 2.5v11c0 1.5 1.27 1.49 1.27 1.49h.13c.25 0 .49-.05.7-.17l9.8-5.6c.43-.24.65-.73.65-1.22s-.22-.98-.65-1.22l-9.8-5.6A1.4 1.4 0 0 0 3.4 1h-.13S2 1 2 2.5Z";
+const pauseIcon = "M3 1h3a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1ZM10 1h3a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1Z";
 const template = document.createElement("template");
 template.innerHTML = `
   <canvas data-preview width="640" height="360" role="img" aria-label="Ebi animation preview"></canvas>
-  <input class="ebi-timeline" type="range" min="0" step="any" value="0" aria-label="Animation position" hidden>
+  <div class="ebi-playbar" hidden>
+    <button type="button" aria-label="Play" title="Play">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="${playIcon}"/></svg>
+    </button>
+    <input class="ebi-timeline" type="range" min="0" step="any" value="0" aria-label="Animation position" hidden>
+  </div>
   <div class="ebi-controls">
     <span>Source</span>
     <button type="button" data-run disabled>Run</button>
-    <button type="button" data-pause disabled>Pause</button>
-    <button type="button" data-reset disabled>Reset</button>
   </div>
   <output role="status">Loading Ebi…</output>
   <div class="ebi-editor">
@@ -128,11 +133,12 @@ async function mount({ root, original, draft, signal, save, ready }: {
   const editor = root.querySelector<HTMLCanvasElement>(".ebi-editor canvas")!;
   const menu = root.querySelector<HTMLElement>(".ebi-completions")!;
   const canvas = root.querySelector<HTMLCanvasElement>("[data-preview]")!;
+  const playbar = root.querySelector<HTMLElement>(".ebi-playbar")!;
+  const playback = playbar.querySelector<HTMLButtonElement>("button")!;
+  const icon = playback.querySelector("path")!;
   const timeline = root.querySelector<HTMLInputElement>(".ebi-timeline")!;
   const status = root.querySelector<HTMLOutputElement>("output")!;
   const run = root.querySelector<HTMLButtonElement>("[data-run]")!;
-  const pause = root.querySelector<HTMLButtonElement>("[data-pause]")!;
-  const reset = root.querySelector<HTMLButtonElement>("[data-reset]")!;
   editor.style.height = (24 + 22 * Math.min(13, Math.max(5, original.split("\n").length))) + "px";
 
   let ebi: EbiWeb;
@@ -145,25 +151,34 @@ async function mount({ root, original, draft, signal, save, ready }: {
   if (signal.aborted) return;
 
   const model = new ebi.CodeEditor(draft);
-  const redraw = connectEditor(editor, menu, model, signal);
+  connectEditor(editor, menu, model, signal);
   ready?.(editor);
   let player: Preview | undefined;
   let frameRate = defaultFrameRate;
   let duration = 0;
   let indefinite = false;
   let running = false;
+  let position = 0;
   let startTime: number | undefined;
   let seekTime: number | undefined;
   let frame = 0;
   let playing: Promise<void> | undefined;
   let drawing: Promise<void> | undefined;
 
+  function setRunning(value: boolean) {
+    running = value;
+    const action = running ? "Pause" : "Play";
+    playback.setAttribute("aria-label", action);
+    playback.title = action;
+    icon.setAttribute("d", running ? pauseIcon : playIcon);
+  }
+
   function stop() {
-    running = false;
+    setRunning(false);
     seekTime = undefined;
     cancelAnimationFrame(frame);
     frame = 0;
-    pause.disabled = true;
+    playbar.hidden = true;
   }
 
   function setPosition(time: number) {
@@ -180,19 +195,21 @@ async function mount({ root, original, draft, signal, save, ready }: {
   async function draw(now: number) {
     frame = 0;
     const target = seekTime;
+    if (!running && target === undefined) return;
     seekTime = undefined;
     if (target !== undefined) startTime = now - target;
-    startTime ??= now;
     // Sample frame centers to avoid repeating frames near a boundary due to clock jitter.
-    const elapsed = now - startTime + 500 / frameRate;
+    const sample = now + 500 / frameRate;
+    startTime ??= sample - position;
+    const elapsed = sample - startTime;
     const time = target ?? (indefinite ? elapsed : elapsed % duration);
     try {
       drawing = player!.draw_async(time);
       await drawing;
-      if (seekTime === undefined && !timeline.hidden) setPosition(time);
+      position = time;
+      if (seekTime === undefined && !playbar.hidden && !timeline.hidden) setPosition(time);
     } catch (error) {
       stop();
-      timeline.hidden = true;
       status.textContent = describe(error);
     } finally {
       drawing = undefined;
@@ -200,11 +217,9 @@ async function mount({ root, original, draft, signal, save, ready }: {
     }
   }
 
-  async function play() {
+  async function runSource() {
     stop();
     run.disabled = true;
-    reset.disabled = true;
-    timeline.hidden = true;
     status.textContent = "Preparing preview…";
     const input = model.source;
     try {
@@ -221,31 +236,23 @@ async function mount({ root, original, draft, signal, save, ready }: {
       duration = 1000 * await preview.load_with_fonts(modulePath);
       indefinite = preview.indefinite;
       if (signal.aborted) return;
-      running = indefinite || duration > 0;
+      setRunning(indefinite || duration > 0);
+      playbar.hidden = !running;
+      timeline.hidden = indefinite || duration <= 0;
       seekTime = 0;
-      if (!indefinite && duration > 0) {
+      if (!timeline.hidden) {
         timeline.max = String(duration / 1000);
         setPosition(0);
-        timeline.hidden = false;
       }
       status.textContent = "";
-      pause.disabled = !running;
       schedule();
     } catch (error) {
       if (!signal.aborted) status.textContent = describe(error);
     } finally {
       run.disabled = false;
-      reset.disabled = false;
     }
   }
 
-  reset.addEventListener("click", () => {
-    model.replace(0, model.source.length, original, false);
-    model.move_caret(0, false);
-    redraw(true);
-    if (!run.disabled) run.click();
-  });
-  reset.disabled = false;
   signal.addEventListener("abort", () => {
     save(model.source);
     model.free();
@@ -257,14 +264,20 @@ async function mount({ root, original, draft, signal, save, ready }: {
     status.textContent = "WebGPU is required to run the preview.";
     return;
   }
-  pause.addEventListener("click", stop);
+  playback.addEventListener("click", () => {
+    setRunning(!running);
+    if (running) {
+      startTime = undefined;
+      schedule();
+    }
+  });
   timeline.addEventListener("input", () => {
     seekTime = timeline.valueAsNumber * 1000;
     setPosition(seekTime);
     schedule();
   });
-  run.addEventListener("click", () => { playing = play(); });
-  playing = play();
+  run.addEventListener("click", () => { playing = runSource(); });
+  playing = runSource();
 }
 
 for (const code of document.querySelectorAll<HTMLElement>("pre > code[data-ebi-demo]")) {
