@@ -270,6 +270,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   padding-inline: clamp(1rem, 4vw, 3rem);
 }
 .landing {
+  --card-surface: light-dark(#ebebed, var(--surface));
   display: grid;
   gap: clamp(1.5rem, 3vw, 2.5rem);
   padding-block: clamp(1.25rem, 3vw, 2.5rem) 4rem;
@@ -283,7 +284,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   gap: clamp(1rem, 3vw, 2.5rem);
   overflow: hidden;
   border-radius: 1rem;
-  background: var(--surface);
+  background: var(--card-surface);
 }
 .hero-intro { padding: var(--hero-inset); }
 .landing-hero h1 {
@@ -366,7 +367,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   gap: .8rem;
   padding: 1rem;
   border-radius: 12px;
-  background: var(--surface);
+  background: var(--card-surface);
 }
 .installation input:checked + label + .install-panel { display: grid; }
 .install-panel :is(p, pre) { margin: 0; }
@@ -382,22 +383,22 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   display: flex;
   align-items: center;
   gap: 1rem;
-  min-height: 10rem;
-  padding: clamp(1.15rem, 3vw, 2rem);
+  min-height: 6rem;
+  padding: clamp(.9rem, 2vw, 1.4rem);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--surface), var(--card-color) 32%);
+  background: color-mix(in srgb, var(--card-surface), var(--card-color) 32%);
   color: var(--text);
-  font-size: clamp(1.2rem, 2.2vw, 1.5rem);
+  font-size: clamp(1.05rem, 1.75vw, 1.25rem);
   font-weight: 700;
   line-height: 1.2;
   text-decoration: none;
 }
 .landing-card + .landing-card { --card-color: light-dark(#99c1f1, #1a5fb4); }
-.landing-card:hover { background: color-mix(in srgb, var(--surface), var(--card-color) 45%); }
+.landing-card:hover { background: color-mix(in srgb, var(--card-surface), var(--card-color) 45%); }
 .landing-card .icon {
   flex: none;
-  width: 2.5rem;
-  height: 2.5rem;
+  width: 1.75rem;
+  height: 1.75rem;
   margin-inline-start: auto;
 }
 .landing-footer {
