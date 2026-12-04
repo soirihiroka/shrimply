@@ -38,9 +38,12 @@ fn material(input: SurfaceInput) -> vec4f {
     let local = (input.local - input.bounds.xy) / clamp(settings.y, 0.01, 100.0);
     let pixel_size = max(length(dpdx(local)), length(dpdy(local)));
     let stones = eggshell_aggregate(local, pixel_size, 2.55, 19u);
-    let grit_axes = mat2x2f(vec2f(0.8, 0.6), vec2f(-0.6, 0.8));
-    let grit = eggshell_aggregate(grit_axes * local + vec2f(0.37, 0.59), pixel_size, 1.46, 41u);
-    let relief = grain * (0.61 * stones + 0.31 * grit);
-    let range = select(color.rgb, vec3f(1.0) - color.rgb, relief > 0.0);
-    return vec4f(color.rgb + relief * range, color.a);
+    let rotated = mat2x2f(0.8, 0.6, -0.6, 0.8) * local;
+    let grit = eggshell_aggregate(rotated + vec2f(0.37, 0.59), pixel_size, 1.46, 41u);
+
+    // Low-frequency tones describe the finish beneath the individual grains.
+    let broad = ika_filtered_gradient_noise(local / 42.0 + vec2f(3.8, 5.2), pixel_size / 42.0, 79u);
+    let mottling = ika_filtered_gradient_noise(rotated / 14.0 + vec2f(2.7, 6.1), pixel_size / 14.0, 101u);
+    let tone = 0.50 * broad + 0.17 * mottling + 0.61 * stones + 0.31 * grit;
+    return ika_shade_surface(color, grain * tone);
 }

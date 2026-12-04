@@ -235,9 +235,9 @@ animate(seed, to = 0, duration = 3s, ease = "linear")
 
 ### Eggshell
 
-`Material.eggshell` gives the surface a fine, pebbled finish with small
-highlights and shadows. The right swatch uses the same blue as the paper
-beside it. Eggshell accepts the same `color`, `grain`, and `scale` controls.
+`Material.eggshell` gives the surface a fine, pebbled finish with soft tonal
+variation beneath the grains. The right swatch uses the same blue as the
+paper beside it. Eggshell accepts the same `color`, `grain`, and `scale` controls.
 
 ### Marble
 

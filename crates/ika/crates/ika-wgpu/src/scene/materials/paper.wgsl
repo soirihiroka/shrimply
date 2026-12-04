@@ -43,11 +43,9 @@ fn paper_texture(local: vec2f, pixel_size: f32, seed: u32) -> f32 {
     let long = paper_strands(local, pixel_size, 2.7, salt ^ 17u);
     let fine = paper_strands(local, pixel_size, 1.3, salt ^ 43u);
     let cell_size = 1.35;
-    let detail = 1.0 - smoothstep(0.42, 1.1, pixel_size / cell_size);
-    var grain = 0.0;
-    if detail > 0.0 {
-        grain = detail * ika_gradient_noise(local / cell_size + vec2f(0.29, 0.37), salt ^ 83u, true);
-    }
+    let grain = ika_filtered_gradient_noise(
+        local / cell_size + vec2f(0.29, 0.37), pixel_size / cell_size, salt ^ 83u,
+    );
     return 0.33 * long + 0.20 * fine + 0.045 * grain;
 }
 
@@ -67,7 +65,5 @@ fn material(input: SurfaceInput) -> vec4f {
     if blend > 0.0 {
         pattern = mix(pattern, paper_texture(local, pixel_size, key + 1u), smoothstep(0.0, 1.0, blend));
     }
-    let relief = grain * pattern;
-    let range = select(color.rgb, vec3f(1.0) - color.rgb, relief > 0.0);
-    return vec4f(color.rgb + relief * range, color.a);
+    return ika_shade_surface(color, grain * pattern);
 }

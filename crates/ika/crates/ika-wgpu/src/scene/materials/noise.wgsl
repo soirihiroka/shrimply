@@ -31,3 +31,11 @@ fn ika_gradient_noise(point: vec2f, channel: u32, discrete: bool) -> f32 {
     let d = dot(ika_noise_gradient(cell + vec2i(1), channel, discrete), local - vec2f(1.0));
     return mix(mix(a, b, blend_amount.x), mix(c, d, blend_amount.x), blend_amount.y);
 }
+
+fn ika_filtered_gradient_noise(point: vec2f, footprint: f32, channel: u32) -> f32 {
+    let detail = 1.0 - smoothstep(0.42, 1.1, footprint);
+    if detail <= 0.0 {
+        return 0.0;
+    }
+    return detail * ika_gradient_noise(point, channel, true);
+}
