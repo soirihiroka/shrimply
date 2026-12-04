@@ -1,9 +1,10 @@
 //! Translate parsed SVG into the same WebGPU draws as Ebi paths.
 use crate::{
     Hit,
-    draw::{Context, Drawing},
+    draw::{Brush, Context, Drawing, brush_for_paint},
     geometry::{Rect, rect},
 };
+use ebi_core::Paint;
 use ebi_data::media::svg;
 use ika::{
     draw::svg::{paints, path as lyon, transform as affine},
@@ -17,8 +18,9 @@ pub(crate) fn draw(
     context: &Context,
     tree: &svg::Tree,
     bounds: Rect,
-    opacity: f32,
+    mut opacity: f32,
     hit: Arc<Hit>,
+    fill: Option<&Paint>,
 ) -> Result<(), String> {
     let mut context = context.clone();
     let size = tree.size();
@@ -30,9 +32,30 @@ pub(crate) fn draw(
         0.,
         Vec2::new(bounds.min.x, bounds.min.y),
     );
+    let fill = match fill {
+        Some(Paint::Solid(color)) => {
+            let [r, g, b, a] = color.srgba()?;
+            opacity *= a;
+            Some(IconFill::Solid(panko::Color::from_rgb(r, g, b)))
+        }
+        Some(paint) => Some(IconFill::Gradient(
+            paint,
+            rect([0., 0., size.width(), size.height()]),
+        )),
+        None => None,
+    };
+    if opacity <= 0. {
+        return Ok(());
+    }
     drawing.layer(&context, opacity, |drawing| {
-        group(drawing, &context, tree.root(), &hit)
+        group(drawing, &context, tree.root(), &hit, fill)
     })
+}
+
+#[derive(Clone, Copy)]
+enum IconFill<'a> {
+    Solid(panko::Color),
+    Gradient(&'a Paint, Rect),
 }
 
 fn group(
@@ -40,20 +63,17 @@ fn group(
     context: &Context,
     group: &svg::Group,
     hit: &Arc<Hit>,
+    fill: Option<IconFill<'_>>,
 ) -> Result<(), String> {
-    if group.clip_path().is_some()
-        || group.mask().is_some()
-        || !group.filters().is_empty()
-        || group.blend_mode() != svg::BlendMode::Normal
-    {
+    if ebi_core::media::svg_group_has_effects(group) {
         return Err("SVG clip paths, masks, filters and blend modes require a WebGPU effect that Ebi does not support".into());
     }
     drawing.layer(context, group.opacity().get(), |drawing| {
         for node in group.children() {
             match node {
-                svg::Node::Group(child) => self::group(drawing, context, child, hit)?,
+                svg::Node::Group(child) => self::group(drawing, context, child, hit, fill)?,
                 svg::Node::Path(path) if path.is_visible() => {
-                    draw_path(drawing, context, path, hit)?
+                    draw_path(drawing, context, path, hit, fill)?
                 }
                 svg::Node::Image(image) if image.is_visible() => {
                     let mut context = context.clone();
@@ -68,6 +88,7 @@ fn group(
                             bounds,
                             1.,
                             hit.clone(),
+                            None,
                         )?,
                         svg::ImageKind::PNG(bytes) | svg::ImageKind::JPEG(bytes) => {
                             let image =
@@ -100,22 +121,24 @@ fn draw_path(
     context: &Context,
     path: &svg::Path,
     hit: &Arc<Hit>,
+    fill: Option<IconFill<'_>>,
 ) -> Result<(), String> {
     let mut context = context.clone();
-    context.transform *= affine(path.abs_transform());
+    let transform = affine(path.abs_transform());
+    context.transform *= transform;
     if !context.transform.inverse().is_finite() {
         return Err("SVG path transform exceeds rendering range".into());
     }
     let bounds = path.data().bounds();
     let bounds = rect([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]);
     for paint in paints(path) {
-        let draw = drawing.path_primitive(
-            &context,
-            bounds,
-            brush(paint.paint)?,
-            paint.opacity,
-            Some(hit.clone()),
-        );
+        let brush = match fill {
+            Some(IconFill::Solid(color)) => Brush::solid(color),
+            Some(IconFill::Gradient(paint, frame)) => brush_for_paint(paint, frame, transform)?,
+            None => brush(paint.paint)?,
+        };
+        let draw =
+            drawing.path_primitive(&context, bounds, brush, paint.opacity, Some(hit.clone()));
         drawing.paint_path(
             &context,
             &lyon(&paint.path),

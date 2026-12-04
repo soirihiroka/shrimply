@@ -16,6 +16,9 @@ RUN curl -fsSL https://sh.rustup.rs -o /tmp/rustup.sh \
 COPY Cargo.toml Cargo.lock Makefile ./
 COPY crates crates
 COPY vendor vendor
+COPY assets/icons assets/icons
+COPY external/adwaita-icon-theme/Adwaita external/adwaita-icon-theme/Adwaita
+COPY external/icon-development-kit/icons external/icon-development-kit/icons
 # Keep workspace dependency versions while limiting Cargo to the server.
 RUN --mount=type=cache,target=/root/.cargo/registry --mount=type=cache,target=/src/target,sharing=locked <<'SH'
 set -eu

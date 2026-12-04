@@ -1968,6 +1968,7 @@ dependencies = [
  "ika-2d",
  "ika-animation",
  "ika-fonts",
+ "ika-icons",
  "ika-image",
  "ika-layout",
  "ika-wgpu",
@@ -2009,6 +2010,18 @@ dependencies = [
  "serde",
  "shrimply-resource-pipeline",
  "skrifa",
+]
+
+[[package]]
+name = "ika-icons"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "flate2",
+ "panko",
+ "quick-xml",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3238,6 +3251,15 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "quinn"

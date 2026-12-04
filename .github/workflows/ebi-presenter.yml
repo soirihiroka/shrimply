@@ -42,6 +42,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check out bundled icons
+        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit
+
       - uses: ./.github/actions/cache-cargo
         with:
           scope: ebi-presenter

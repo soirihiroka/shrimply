@@ -8,7 +8,7 @@ export async function ebiRuntimeKey() {
     ...["core", "data", "editor", "lang", "render", "runtime", "web"]
       .map((name) => "crates/ebi/crates/ebi-" + name),
     "crates/ika",
-    ...["2d", "animation", "fonts", "image", "layout", "wgpu"]
+    ...["2d", "animation", "fonts", "icons", "image", "layout", "wgpu"]
       .map((name) => "crates/ika/crates/ika-" + name),
     "crates/nori",
     "crates/panko",
@@ -27,6 +27,13 @@ export async function ebiRuntimeKey() {
     "crates/ebi/web/wasm-cc",
     "docs/ebi-runtime-key.ts",
     "docs/ebi-web.ts",
+    ...[
+      "assets/icons/**/*.svg",
+      "external/adwaita-icon-theme/Adwaita/{symbolic,scalable}/**/*.svg",
+      "external/adwaita-icon-theme/Adwaita/16x16/**/*.png",
+      "external/icon-development-kit/icons/**/*.svg",
+      "crates/ika/crates/ika-icons/catalogs/*.tsv.gz",
+    ].flatMap((pattern) => [...new Bun.Glob(pattern).scanSync({ cwd: repository })]),
     ...crates.flatMap((dir) => [
       dir + "/Cargo.toml",
       ...["build.rs", "src/**/*"].flatMap((suffix) =>

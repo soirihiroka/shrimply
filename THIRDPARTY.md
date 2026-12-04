@@ -8,9 +8,18 @@ AUTHOR: ishto
 
 ---
 
-COLLECTION: Fluent UI Icons Filled
+COLLECTION: Fluent UI System Icons (crates/ika/crates/ika-icons/catalogs)
+SOURCE: https://github.com/microsoft/fluentui-system-icons
+VERSION: 1.1.347
 LICENSE: MIT License
 AUTHOR: Microsoft
+
+---
+
+COLLECTION: Material Symbols (crates/ika/crates/ika-icons/catalogs)
+SOURCE: https://github.com/google/material-design-icons, distributed in @material-symbols/svg-400 0.50.0
+LICENSE: Apache License 2.0
+AUTHOR: Google
 
 ---
 

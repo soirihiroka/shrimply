@@ -1,7 +1,7 @@
 # Components
 
 - [Layout](layout.md) arranges and sizes elements with `Box`.
-- [Shapes](shapes.md) draws rectangles, circles, lines, and polygons.
+- [Shapes](shapes.md) draws rectangles, lines, polygons, and vector icons.
 - [3D scenes](scene-3d.md) composes meshes, solids, and a camera in one layer.
 - [Charts](charts.md) draws animated plots from typed lists.
 - [Text wrapping](text-wrapping.md) styles and wraps text.
