@@ -3,8 +3,7 @@
 :root {
   color-scheme: light dark;
   --page: light-dark(#fff, #222226);
-  --surface: light-dark(#fff, #2e2e32);
-  --card-surface: light-dark(#f3f3f5, var(--surface));
+  --surface: light-dark(#f3f3f5, #2e2e32);
   --text: light-dark(rgb(0 0 6 / 80%), #fff);
   --muted: light-dark(#5e5c64, #c0bfbc);
   --border: light-dark(rgb(0 0 6 / 7%), rgb(255 255 255 / 15%));
@@ -106,7 +105,6 @@ button { border: 0; cursor: pointer; }
 }
 .site-header {
   --header-shadow: 0 2px 5px light-dark(rgb(0 0 6 / 12%), rgb(0 0 6 / 36%));
-  --header-fill: light-dark(#f3f3f5, #2e2e32);
   --header-inset: .5rem;
   --control-height: 2.45rem;
   grid-area: header;
@@ -127,7 +125,7 @@ button { border: 0; cursor: pointer; }
   inset-block-start: calc(var(--header-visible) - var(--header-height, 0px));
 }
 .site > .site-header, .site-header[data-scrolled] {
-  background-color: var(--header-fill);
+  background-color: var(--surface);
   box-shadow: var(--header-shadow);
 }
 .site-header[data-hidden]:not(:has(:focus-visible)) { box-shadow: none; }
@@ -276,7 +274,7 @@ button { border: 0; cursor: pointer; }
     inset: calc(100% + .35rem) .5rem auto;
     padding: var(--search-inset);
     border-radius: 12px;
-    background: var(--header-fill);
+    background: var(--surface);
     box-shadow: var(--header-shadow);
     opacity: 0;
     visibility: hidden;
@@ -400,7 +398,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   gap: clamp(.75rem, 1.5vw, 1.5rem);
   overflow: hidden;
   border-radius: 1rem;
-  background: var(--card-surface);
+  background: var(--surface);
 }
 .hero-intro { padding: var(--hero-inset); }
 .hero-heading { display: flex; align-items: center; gap: .75rem; }
@@ -439,7 +437,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   object-position: left top;
 }
 @keyframes screenshot-parallax {
-  from { translate: 0 -1rem; }
+  to { translate: 0 1rem; }
 }
 @media (prefers-reduced-motion: no-preference) {
   @supports (animation-timeline: scroll(root)) {
@@ -505,7 +503,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   gap: .8rem;
   padding: 1rem;
   border-radius: 12px;
-  background: var(--card-surface);
+  background: var(--surface);
 }
 .installation input:checked + label + .install-panel { display: grid; }
 .install-panel :is(p, pre) { margin: 0; }
@@ -518,7 +516,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 }
 .landing-card:any-link {
   --card-color: light-dark(#dc8add, #613583);
-  --control-fill: color-mix(in srgb, var(--card-surface), var(--card-color) var(--card-accent-weight));
+  --control-fill: color-mix(in srgb, var(--surface), var(--card-color) var(--card-accent-weight));
   --control-hover: color-mix(in srgb, var(--control-fill), var(--card-color) 18%);
   --control-pressed: color-mix(in srgb, var(--control-fill), var(--card-color) 28%);
   display: flex;
@@ -542,7 +540,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 }
 .landing-footer {
   margin-block-start: auto;
-  background: var(--card-surface);
+  background: var(--surface);
 }
 .landing-footer nav {
   display: grid;
@@ -557,6 +555,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 .landing-footer a:hover { text-decoration: underline; }
 @media (prefers-color-scheme: light) {
   .landing { --card-accent-weight: 20%; }
+  .site .ebi-editor { --ebi-view: var(--surface); }
 }
 @media (width < 56rem) {
   .landing-hero { grid-template-columns: minmax(0, 1fr); gap: 0; }
@@ -564,7 +563,6 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   .landing-screenshot { height: auto; }
 }
 @media (width < 40rem) {
-  .landing-hero h1 { font-size: clamp(1.5rem, 1.25rem + 1.25vw, 1.75rem); }
   .landing-links { grid-template-columns: minmax(0, 1fr); }
 }
 
