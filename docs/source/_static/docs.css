@@ -565,6 +565,7 @@ pre {
   tab-size: 4;
 }
 .code-block {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   min-width: 0;
@@ -582,6 +583,7 @@ pre {
   z-index: 1;
 }
 .code-block > .copy-code {
+  position: static;
   align-self: start;
   margin: .45rem;
   margin-inline-start: 0;
@@ -609,13 +611,14 @@ pre {
   inset-inline-end: 0;
   padding: .25rem .55rem;
   border-radius: var(--button-radius);
-  background: light-dark(#222226, #f6f5f4);
-  color: light-dark(#fff, #222226);
+  background: light-dark(#fff, #36363a);
+  color: var(--text);
   box-shadow: 0 2px 5px rgb(0 0 6 / 15%);
   font-size: .75rem;
   white-space: nowrap;
   pointer-events: none;
 }
+.code-block > .copy-code .copy-code-status { inset-inline-end: .45rem; }
 .copy-code-status:empty { opacity: 0; }
 .syntax-prompt::before {
   content: "$ ";

@@ -30,12 +30,12 @@ export function copyCode(source: () => string, signal?: AbortSignal) {
 export function addCodeBlockCopy(root: ParentNode) {
   for (const code of root.querySelectorAll("pre > code")) {
     const block = code.parentElement!;
+    const source = code.textContent ?? "";
     const wrapper = document.createElement("div");
     wrapper.className = "code-block";
-    wrapper.toggleAttribute("data-single-line", !code.textContent.trimEnd().includes("\n"));
-    const copy = copyCode(() => code.classList.contains("language-console")
-      ? code.textContent.replace(/\n$/, "")
-      : code.textContent);
+    wrapper.toggleAttribute("data-single-line", !source.trimEnd().includes("\n"));
+    const text = code.classList.contains("language-console") ? source.replace(/\n$/, "") : source;
+    const copy = copyCode(() => text);
     block.replaceWith(wrapper);
     wrapper.append(block, copy);
   }
