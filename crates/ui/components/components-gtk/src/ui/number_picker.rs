@@ -6,14 +6,12 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use num_traits::ToPrimitive;
 use num_traits::{NumCast, PrimInt};
+use panko_core::Fraction;
+use panko_core::{FRACTION_ZERO, fraction_as_f64, fraction_from_f64, fraction_from_integer};
 use shrimply_components_core::number::{
     DEFAULT_DRAG_PIXELS, DEFAULT_MAXIMUM, DEFAULT_MINIMUM, NumberConfig as NumberPickerConfig,
     NumberDrag, accepted_value, finite_fraction_or, format_value, parse_fraction,
     positive_fraction_or,
-};
-use shrimply_math_core::Fraction;
-use shrimply_math_core::{
-    FRACTION_ZERO, fraction_as_f64, fraction_from_f64, fraction_from_integer,
 };
 
 use super::pointer_lock::PointerLock;

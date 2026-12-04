@@ -1,18 +1,15 @@
 use autodiff::F;
-use nalgebra::SVector;
 use num_traits::Float;
 
-pub use shrimply_math_color::Color;
-pub use shrimply_math_geometry::{
-    Mat3, Vec2, inverse_bilinear_quad, projective_point, transform_point2,
-};
+pub use panko::Color;
+pub use panko_geometry::{Mat3, Vec2, inverse_bilinear_quad, projective_point, transform_point2};
 
 pub type Float3 = [f32; 3];
 pub type Float4 = [f32; 4];
 pub type Float4x4 = [f32; 16];
-pub type CubicControls<T> = SVector<T, 4>;
+pub type CubicControls<T> = [T; 4];
 
-pub fn inverse_affine(matrix: glam::Mat3) -> Option<glam::Mat3> {
+pub fn inverse_affine(matrix: panko::Mat3) -> Option<panko::Mat3> {
     let determinant = matrix.determinant();
     (determinant.is_finite() && determinant.abs() > f32::EPSILON).then(|| matrix.inverse())
 }
@@ -76,7 +73,7 @@ pub fn rgba_quad(p: &crate::Nv12LayerParams) -> Option<(Mat3, [f32; 4])> {
     let (top, bottom) = axis(height, height * p.crop[0], height * (1. - p.crop[2]));
     Some((inverse_affine(p.inverse)?, [left, top, right, bottom]))
 }
-type SepticControls<T> = SVector<T, 8>;
+type SepticControls<T> = [T; 8];
 
 #[inline(always)]
 pub fn lerp<T: Float>(left: T, right: T, amount: T) -> T {
@@ -84,28 +81,28 @@ pub fn lerp<T: Float>(left: T, right: T, amount: T) -> T {
 }
 
 #[inline(always)]
-pub fn polar_degrees(distance: f32, direction_degrees: f32) -> glam::Vec2 {
+pub fn polar_degrees(distance: f32, direction_degrees: f32) -> panko::Vec2 {
     let radians = direction_degrees.to_radians();
-    glam::Vec2::new(radians.cos() * distance, radians.sin() * distance)
+    panko::Vec2::new(radians.cos() * distance, radians.sin() * distance)
 }
 
 #[inline(always)]
-pub fn rotate_degrees(value: glam::Vec2, degrees: f32) -> glam::Vec2 {
+pub fn rotate_degrees(value: panko::Vec2, degrees: f32) -> panko::Vec2 {
     let (sin, cos) = degrees.to_radians().sin_cos();
-    glam::Vec2::new(value.x * cos - value.y * sin, value.x * sin + value.y * cos)
+    panko::Vec2::new(value.x * cos - value.y * sin, value.x * sin + value.y * cos)
 }
 
 #[inline(always)]
-pub fn shape_alpha_mask_feather_half_width(size: glam::Vec2, feather: f32) -> f32 {
-    size.max(glam::Vec2::ZERO).min_element() * feather.clamp(0.0, 1.0) * 0.25
+pub fn shape_alpha_mask_feather_half_width(size: panko::Vec2, feather: f32) -> f32 {
+    size.max(panko::Vec2::ZERO).min_element() * feather.clamp(0.0, 1.0) * 0.25
 }
 
 #[inline(always)]
 #[cfg(feature = "shaders")]
-pub fn shape_alpha_mask_amount(point: glam::Vec2, params: &crate::ShapeAlphaMaskParams) -> f32 {
+pub fn shape_alpha_mask_amount(point: panko::Vec2, params: &crate::ShapeAlphaMaskParams) -> f32 {
     let center = params.center;
     let size = params.size;
-    let half_size = size.max(glam::Vec2::ZERO) * 0.5;
+    let half_size = size.max(panko::Vec2::ZERO) * 0.5;
     let mut amount = if half_size.min_element() <= f32::EPSILON {
         0.0
     } else {
@@ -136,18 +133,22 @@ pub fn shape_alpha_mask_amount(point: glam::Vec2, params: &crate::ShapeAlphaMask
 }
 
 #[inline(always)]
-pub fn rounded_rectangle_distance(point: glam::Vec2, half_size: glam::Vec2, rounding: f32) -> f32 {
+pub fn rounded_rectangle_distance(
+    point: panko::Vec2,
+    half_size: panko::Vec2,
+    rounding: f32,
+) -> f32 {
     let radius = half_size.min_element() * rounding.clamp(0.0, 1.0);
-    let edge = point.abs() - half_size + glam::Vec2::splat(radius);
-    edge.max(glam::Vec2::ZERO).length() + edge.max_element().min(0.0) - radius
+    let edge = point.abs() - half_size + panko::Vec2::splat(radius);
+    edge.max(panko::Vec2::ZERO).length() + edge.max_element().min(0.0) - radius
 }
 
 #[inline(always)]
 pub fn closest_point_on_segment(
-    point: glam::Vec2,
-    start: glam::Vec2,
-    end: glam::Vec2,
-) -> glam::Vec2 {
+    point: panko::Vec2,
+    start: panko::Vec2,
+    end: panko::Vec2,
+) -> panko::Vec2 {
     let segment = end - start;
     let length_squared = segment.length_squared();
     if length_squared <= f32::EPSILON {
@@ -157,7 +158,7 @@ pub fn closest_point_on_segment(
     }
 }
 
-pub fn point_in_polygon(point: glam::Vec2, vertices: &[glam::Vec2]) -> bool {
+pub fn point_in_polygon(point: panko::Vec2, vertices: &[panko::Vec2]) -> bool {
     if vertices.len() < 3 {
         return false;
     }
@@ -179,8 +180,8 @@ pub fn point_in_polygon(point: glam::Vec2, vertices: &[glam::Vec2]) -> bool {
 #[inline(always)]
 #[cfg(feature = "shaders")]
 fn polygon_signed_distance(
-    point: glam::Vec2,
-    vertices: *const glam::Vec2,
+    point: panko::Vec2,
+    vertices: *const panko::Vec2,
     vertex_count: u32,
 ) -> f32 {
     if vertices.is_null() || vertex_count < 3 {
@@ -211,7 +212,7 @@ fn polygon_signed_distance(
 #[inline(always)]
 pub fn decoration_outset(
     outline_width: f32,
-    shadow_offset: glam::Vec2,
+    shadow_offset: panko::Vec2,
     shadow_width: f32,
     shadow_sigma: f32,
 ) -> [f32; 4] {
@@ -228,15 +229,15 @@ pub fn decoration_outset(
 #[inline(always)]
 pub fn cubic<T>(t: T, p0: T, p1: T, p2: T, p3: T) -> T
 where
-    T: Float + nalgebra::Scalar,
+    T: Float,
 {
-    cubic_controls(t, CubicControls::new(p0, p1, p2, p3))
+    cubic_controls(t, [p0, p1, p2, p3])
 }
 
 #[inline(always)]
 pub fn cubic_controls<T>(t: T, controls: CubicControls<T>) -> T
 where
-    T: Float + nalgebra::Scalar,
+    T: Float,
 {
     let three = T::one() + T::one() + T::one();
     let inv = T::one() - t;
@@ -264,7 +265,7 @@ where
 #[inline(always)]
 pub fn cubic_bezier_t<T>(x: T, x1: T, x2: T) -> T
 where
-    T: Float + nalgebra::Scalar,
+    T: Float + std::fmt::Debug,
 {
     let mut low = T::zero();
     let mut high = T::one();
@@ -294,7 +295,7 @@ where
 
 fn septic_controls<T>(t: T, controls: SepticControls<T>) -> T
 where
-    T: Float + nalgebra::Scalar,
+    T: Float,
 {
     let seven = T::from(7.0).unwrap();
     let twenty_one = T::from(21.0).unwrap();
@@ -322,7 +323,7 @@ where
 
 fn septic_bezier_t<T>(x: T, controls: SepticControls<T>) -> T
 where
-    T: Float + nalgebra::Scalar,
+    T: Float,
 {
     let mut low = T::zero();
     let mut high = T::one();
@@ -340,7 +341,7 @@ where
 
 fn septic_bezier_y_at_x<T>(x: T, x_controls: SepticControls<T>, y_controls: SepticControls<T>) -> T
 where
-    T: Float + nalgebra::Scalar,
+    T: Float,
 {
     septic_controls(septic_bezier_t(x, x_controls), y_controls)
 }
@@ -395,7 +396,7 @@ pub fn temporal_velocity_curve<T>(
     in_influence: T,
 ) -> TemporalVelocityCurve<T>
 where
-    T: Float + nalgebra::Scalar,
+    T: Float,
 {
     let average_speed = average_speed.max(T::zero());
     let start_speed = start_speed.max(T::zero());
@@ -439,7 +440,7 @@ pub fn temporal_velocity_progress_between<T>(
     progress: T,
 ) -> T
 where
-    T: Float + nalgebra::Scalar,
+    T: Float,
 {
     let progress = progress.max(T::zero()).min(T::one());
     let average_speed = average_speed.max(T::zero());
@@ -495,7 +496,7 @@ pub fn temporal_velocity_speed_between<T>(
     progress: T,
 ) -> T
 where
-    T: Float + nalgebra::Scalar,
+    T: Float,
 {
     let progress = progress.max(T::zero()).min(T::one());
     let average_speed = average_speed.max(T::zero());
@@ -546,7 +547,7 @@ where
 #[inline(always)]
 pub fn temporal_velocity_progress<T>(curve: TemporalVelocityCurve<T>, progress: T) -> T
 where
-    T: Float + nalgebra::Scalar,
+    T: Float,
 {
     let total = temporal_velocity_area(curve, T::one());
     if total <= T::epsilon() {
@@ -560,7 +561,7 @@ where
 #[inline(always)]
 pub fn temporal_velocity_speed<T>(curve: TemporalVelocityCurve<T>, progress: T) -> T
 where
-    T: Float + nalgebra::Scalar,
+    T: Float,
 {
     septic_bezier_y_at_x(
         progress.max(T::zero()).min(T::one()),
@@ -572,7 +573,7 @@ where
 
 fn temporal_velocity_area<T>(curve: TemporalVelocityCurve<T>, progress: T) -> T
 where
-    T: Float + nalgebra::Scalar,
+    T: Float,
 {
     integrate_unit(64, progress, |progress| {
         temporal_velocity_speed(curve, progress)
@@ -581,10 +582,10 @@ where
 
 impl<T> TemporalVelocityCurve<T>
 where
-    T: Float + nalgebra::Scalar,
+    T: Float,
 {
     fn x_controls(self) -> SepticControls<T> {
-        SepticControls::from_row_slice(&[
+        [
             T::zero(),
             self.out_x,
             self.out_reinforce_x,
@@ -593,11 +594,11 @@ where
             self.in_reinforce_x,
             self.in_x,
             T::one(),
-        ])
+        ]
     }
 
     fn y_controls(self) -> SepticControls<T> {
-        SepticControls::from_row_slice(&[
+        [
             self.start_speed,
             self.start_speed,
             self.peak_speed,
@@ -606,7 +607,7 @@ where
             self.peak_speed,
             self.end_speed,
             self.end_speed,
-        ])
+        ]
     }
 }
 
@@ -839,9 +840,9 @@ pub fn signed_edges_bounds(
     edges: [f32; 4],
     modifier_crop: [f32; 4],
     modifier_crop_pixels: [f32; 4],
-    source_size: glam::Vec2,
+    source_size: panko::Vec2,
 ) -> ([f32; 4], [f32; 4]) {
-    let source_size = source_size.max(glam::Vec2::ONE);
+    let source_size = source_size.max(panko::Vec2::ONE);
     let [top, right, bottom, left] = edges;
     let base = normalized_crop([
         (-top).max(0.0) / source_size.y,
@@ -868,8 +869,8 @@ pub fn source_size_for_signed_frame(
     edges: [f32; 4],
     modifier_crop: [f32; 4],
     modifier_crop_pixels: [f32; 4],
-    frame_size: glam::Vec2,
-) -> glam::Vec2 {
+    frame_size: panko::Vec2,
+) -> panko::Vec2 {
     let axis = |frame: f32,
                 start: f32,
                 end: f32,
@@ -888,7 +889,7 @@ pub fn source_size_for_signed_frame(
             (uncropped / modifier_remaining + inset).max(1.0)
         }
     };
-    glam::Vec2::new(
+    panko::Vec2::new(
         axis(
             frame_size.x,
             edges[3],

@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 hashbrown.workspace = true
 shrimply-gpu-cuda.workspace = true
-glam.workspace = true
+panko.workspace = true
 shrimply-gpu-cuda-memory = { workspace = true }
 shrimply-render-core = { workspace = true, features = ["cuda"] }
 shrimply-render-kernels-cuda = { workspace = true }

@@ -102,6 +102,14 @@ pub(crate) fn kernel(args: &Arguments) -> Result<Kernel, String> {
     let Value::String(wgsl) = required(args, "wgsl")? else {
         return Err("shader source must be a String".into());
     };
+    Ok(Kernel {
+        wgsl: wgsl.clone(),
+        inputs: packed_inputs(args, MAX_INPUT_COMPONENTS)?,
+        work: instructions(args)?,
+    })
+}
+
+pub(crate) fn packed_inputs(args: &Arguments, limit: usize) -> Result<Vec<f32>, String> {
     let mut inputs = vec![scalar(required(args, "dpi")?.number()?)?];
     if let Some(value) = args.get("inputs") {
         let Value::Record(fields) = value else {
@@ -113,7 +121,7 @@ pub(crate) fn kernel(args: &Arguments) -> Result<Kernel, String> {
                 Value::Bool(value) => inputs.push(u8::from(*value).into()),
                 Value::Color(color) => inputs.extend(color.srgba()?),
                 Value::List(list) => {
-                    if list.len() > MAX_INPUT_COMPONENTS.saturating_sub(inputs.len()) {
+                    if list.len() > limit.saturating_sub(inputs.len()) {
                         return Err("shader inputs exceed the GPU input component limit".into());
                     }
                     for value in list.iter() {
@@ -122,16 +130,12 @@ pub(crate) fn kernel(args: &Arguments) -> Result<Kernel, String> {
                 }
                 _ => return Err("unsupported shader input value".into()),
             }
-            if inputs.len() > MAX_INPUT_COMPONENTS {
+            if inputs.len() > limit {
                 return Err("shader inputs exceed the GPU input component limit".into());
             }
         }
     }
-    Ok(Kernel {
-        wgsl: wgsl.clone(),
-        inputs,
-        work: instructions(args)?,
-    })
+    Ok(inputs)
 }
 
 impl Image {

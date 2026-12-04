@@ -1,0 +1,21 @@
+[package]
+name = "ika-fonts"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+native = ["dep:pango", "dep:pangocairo", "dep:cairo", "dep:ttf-parser", "dep:tempfile"]
+fontconfig = ["native"]
+portable = ["dep:parley", "dep:skrifa"]
+system = ["portable", "parley/system"]
+
+[dependencies]
+serde = { workspace = true, features = ["derive", "rc"] }
+shrimply-resource-pipeline.workspace = true
+pango = { workspace = true, optional = true, features = ["v1_57"] }
+pangocairo = { workspace = true, optional = true }
+cairo = { workspace = true, optional = true }
+ttf-parser = { version = "0.25.1", optional = true }
+tempfile = { workspace = true, optional = true }
+parley = { version = "0.12", default-features = false, features = ["std"], optional = true }
+skrifa = { version = "0.44", optional = true }

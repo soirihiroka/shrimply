@@ -1,6 +1,6 @@
 //! Common math operations. Transcendental results are explicit finite approximations;
 //! integral powers and rounding retain exact scalar arithmetic.
-use super::{finite, from_f64, to_f64};
+use super::{finite, to_f64};
 use crate::{Fraction, Number, Type, Unit};
 use fraction::Sign;
 use num_traits::{CheckedDiv, CheckedMul, Zero};
@@ -260,38 +260,9 @@ pub fn function(name: &str) -> Option<&'static Function> {
 }
 
 /// Bound an already-approximate spatial/math result, never a timeline value.
-pub fn approximate(value: f64) -> Result<Fraction, String> {
-    approximate_to(value, 1_000_000_000)
-}
+pub use panko_interpolation::rational::approximate;
+pub(crate) use panko_interpolation::rational::approximate_to;
 
-pub(super) fn approximate_to(value: f64, max_denominator: u64) -> Result<Fraction, String> {
-    if !value.is_finite() {
-        return Err("math result is not finite (domain error or overflow)".into());
-    }
-    // Transcendental output is approximate already. Bound its denominator so
-    // ordinary follow-up operations retain arithmetic headroom (sin(x)*0.25+1).
-    // This does not quantize source literals, explicit fractions, or timeline time.
-    if let Ok(exact) = from_f64(value)
-        && let Fraction::Rational(_, ratio) = exact
-        && *ratio.denom() <= max_denominator
-    {
-        return Ok(exact);
-    }
-    // Quantize only explicit approximate math results. Time and ordinary scalar
-    // arithmetic never use this conversion. Leave headroom for float rounding.
-    let denominator =
-        ((u64::MAX as f64 / (value.abs().max(1.) * 2.)).floor() as u64).min(max_denominator);
-    if denominator == 0 {
-        return Err("math result exceeds scalar numeric range".into());
-    }
-    let numerator = (value.abs() * denominator as f64).round() as u64;
-    Ok(Fraction::new_generic(
-        if value < 0. { Sign::Minus } else { Sign::Plus },
-        numerator,
-        denominator,
-    )
-    .ok_or("math result overflow")?)
-}
 pub fn power(base: Fraction, exponent: Fraction) -> Result<Fraction, String> {
     if !finite(&base) || !finite(&exponent) {
         return Err("power requires finite operands".into());

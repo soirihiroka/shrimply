@@ -1,103 +1,63 @@
-//! Native scroll viewports share the ordinary layout tree and drawing transforms.
+//! Adapt native Code viewports and painted bounds to Ika scrolling.
+
 use crate::{Element, Geometry, Unit, Vec2, math, verify};
+use ika::layout::scroll::{self, Content, Offset};
 
 pub fn validate(element: &Element, offset: Vec2) -> Result<(), String> {
-    if element.geometry.children().is_none() {
-        return Err(format!(
-            "{} cannot scroll; use a container or Code",
-            element.id
-        ));
-    }
-    if !matches!(offset.unit, Unit::Length | Unit::Percent)
-        || offset.values.iter().any(|value| !value.is_finite())
-    {
-        return Err(
-            "scroll requires a finite two-element List of pt offsets or percentages of the scroll range".into(),
-        );
-    }
-    for (axis, overflow) in [element.layout.overflow_x, element.layout.overflow_y]
-        .into_iter()
-        .enumerate()
-    {
-        if !overflow.clips() && offset.values[axis] != 0. {
-            return Err(format!(
-                "{}.scroll cannot move the {} axis while overflow_{} is visible; use auto, scroll or hidden",
-                element.id,
-                ["x", "y"][axis],
-                ["x", "y"][axis]
-            ));
-        }
-    }
-    Ok(())
+    scroll::validate(element, offset.into())
 }
 
-/// Local viewport edges use the same top-left coordinate system as Box layout.
 pub fn viewport(element: &Element) -> Result<[f64; 4], String> {
-    let width = dimension(element.layout.width, "width")?;
-    let height = dimension(element.layout.height, "height")?;
-    if width < 0. || height < 0. {
-        return Err("scroll viewport dimensions must be nonnegative".into());
-    }
-    Ok([0., 0., width, height])
-}
-
-fn dimension(value: Option<crate::Number>, name: &str) -> Result<f64, String> {
-    let value = value.ok_or_else(|| format!("scroll viewport requires an explicit {name}"))?;
-    if value.unit != Unit::Length {
-        return Err("scroll viewport percentages require resolved layout evidence".into());
-    }
-    math::to_f64(value.value)
-}
-
-/// Clamp after child layout, so resize, folding, font changes and list edits update the range.
-pub fn resolve(element: &mut Element) -> Result<(), String> {
-    let Some(requested) = element.layout.scroll else {
-        return Ok(());
-    };
-    validate(element, requested)?;
-    let mut maximum = range(element)?;
-    for (axis, overflow) in [element.layout.overflow_x, element.layout.overflow_y]
-        .into_iter()
-        .enumerate()
-    {
-        if !overflow.clips() {
-            maximum[axis] = 0.;
-        }
-    }
-    element.layout.scroll_range = maximum;
-    let mut offset = requested.values;
-    for axis in 0..2 {
-        if requested.unit == Unit::Percent {
-            offset[axis] = math::float_arithmetic("*", offset[axis], maximum[axis])?;
-        }
-        offset[axis] = offset[axis].clamp(0., maximum[axis]);
-    }
-    element.layout.scroll = Some(Vec2 {
-        values: offset,
-        unit: Unit::Length,
-    });
-    Ok(())
+    scroll::viewport(element)
 }
 
 pub fn range(element: &Element) -> Result<[f64; 2], String> {
-    let viewport = viewport(element)?;
-    let padding = math::to_f64(element.layout.padding)?;
-    let mut maximum = [0.0f64; 2];
-    if let Some(children) = element.geometry.children() {
-        for child in children {
-            let bounds = content_bounds(child)?;
-            for axis in 0..2 {
-                maximum[axis] = maximum[axis].max(bounds[axis + 2] + padding - viewport[axis + 2]);
-            }
+    scroll::range(element)
+}
+
+impl From<Vec2> for Offset {
+    fn from(offset: Vec2) -> Self {
+        Self {
+            values: offset.values,
+            unit: match offset.unit {
+                Unit::Length => scroll::Unit::Points,
+                Unit::Percent => scroll::Unit::Percentage,
+                _ => scroll::Unit::Unsupported,
+            },
         }
     }
-    if let Geometry::Code {
-        document,
-        options,
-        presentation,
-        ..
-    } = element.geometry.as_ref()
-    {
+}
+
+impl Content for Element {
+    fn scroll_offset(&self) -> Option<Offset> {
+        self.layout.scroll.map(Offset::from)
+    }
+
+    fn set_scroll(&mut self, range: [f64; 2], offset: [f64; 2]) {
+        self.layout.scroll_range = range;
+        self.layout.scroll = Some(Vec2 {
+            values: offset,
+            unit: Unit::Length,
+        });
+    }
+
+    fn clipped_axes(&self) -> [bool; 2] {
+        [
+            self.layout.overflow_x.clips(),
+            self.layout.overflow_y.clips(),
+        ]
+    }
+
+    fn extra_content_height(&self) -> Result<Option<f64>, String> {
+        let Geometry::Code {
+            document,
+            options,
+            presentation,
+            ..
+        } = self.geometry.as_ref()
+        else {
+            return Ok(None);
+        };
         let height = if let Some(event) = presentation {
             let from = code_height(
                 &event.from.document,
@@ -113,9 +73,27 @@ pub fn range(element: &Element) -> Result<[f64; 2], String> {
         } else {
             code_height(document, &Default::default(), options.line_height)?
         };
-        maximum[1] = maximum[1].max(height + padding - viewport[3]);
+        Ok(Some(height))
     }
-    Ok(maximum)
+
+    fn intrinsic_scroll_bounds(&self) -> Result<[f64; 4], String> {
+        let mut local = self.clone();
+        local.position = Vec2::zero(Unit::Length);
+        local.rotation = 0.into();
+        local.scale = 1.into();
+        local.horizontal = Default::default();
+        let bounds = verify::bounds(&local)?;
+        Ok([
+            bounds.min.values[0],
+            bounds.min.values[1],
+            bounds.max.values[0],
+            bounds.max.values[1],
+        ])
+    }
+
+    fn transform_scroll_bounds(&self, local: [f64; 4]) -> Result<[f64; 4], String> {
+        math::transform::bounds(math::transform::element(self)?, local)
+    }
 }
 
 /// Source line to displayed row. The extra sentinel line gives the logical row count.
@@ -167,45 +145,4 @@ fn code_height(
         visible_row(document, folded, sentinel)? as f64,
         math::to_f64(line_height)?,
     )
-}
-
-fn content_bounds(element: &Element) -> Result<[f64; 4], String> {
-    let local = if element.layout.clips() {
-        viewport(element)?
-    } else if matches!(
-        element.geometry.as_ref(),
-        Geometry::Box { .. } | Geometry::Code { .. }
-    ) {
-        let mut bounds = [0.0f64; 4];
-        if let Some(width) = element.layout.width {
-            bounds[2] = math::to_f64(width.value)?;
-        }
-        if let Some(height) = element.layout.height {
-            bounds[3] = math::to_f64(height.value)?;
-        }
-        if let Some(children) = element.geometry.children() {
-            for child in children {
-                let child = content_bounds(child)?;
-                for axis in 0..2 {
-                    bounds[axis] = bounds[axis].min(child[axis]);
-                    bounds[axis + 2] = bounds[axis + 2].max(child[axis + 2]);
-                }
-            }
-        }
-        bounds
-    } else {
-        let mut local = element.clone();
-        local.position = Vec2::zero(Unit::Length);
-        local.rotation = 0.into();
-        local.scale = 1.into();
-        local.horizontal = Default::default();
-        let bounds = verify::bounds(&local)?;
-        [
-            bounds.min.values[0],
-            bounds.min.values[1],
-            bounds.max.values[0],
-            bounds.max.values[1],
-        ]
-    };
-    math::transform::bounds(math::transform::element(element)?, local)
 }

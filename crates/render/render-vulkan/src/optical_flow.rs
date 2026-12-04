@@ -52,7 +52,7 @@ impl Renderer {
         }
         let mut previous: Option<OpticalFlow> = None;
         for (source, target, size) in pyramid.into_iter().rev() {
-            let grid_size = shrimply_math_geometry::optical_flow_grid_size(size.0, size.1)?;
+            let grid_size = panko_geometry::optical_flow_grid_size(size.0, size.1)?;
             let grid = (grid_size.x, grid_size.y);
             let count = grid.0 as usize * grid.1 as usize;
             let mut estimate = |source: &Buffer,

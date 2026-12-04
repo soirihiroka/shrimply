@@ -4,21 +4,20 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-shrimply-surface-gl-skia = { workspace = true }
+shrimply-surface-gl = { workspace = true }
 async-channel.workspace = true
 hashbrown.workspace = true
 adw.workspace = true
 ffmpeg-next.workspace = true
-glam.workspace = true
 gtk.workspace = true
 shrimply-audio-engine = { workspace = true }
 shrimply-property-model = { workspace = true }
-shrimply-timeline-skia.workspace = true
+shrimply-timeline-nori.workspace = true
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-export-core = { workspace = true, default-features = true }
 shrimply-export-gtk.workspace = true
-shrimply-math-media = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-media = { workspace = true }
+panko-core = { workspace = true }
 shrimply-property-transfer = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-playback-performance = { workspace = true }
@@ -37,8 +36,8 @@ shrimply-pointer-lock-wayland = { workspace = true }
 shrimply-visual-cuda = { workspace = true }
 shrimply-video-recording = { workspace = true, features = ["capture"] }
 shrimply-visual-modifiers = { workspace = true, default-features = true }
-shrimply-math-color = { workspace = true, features = ["gdk"] }
-shrimply-components-skia = { workspace = true }
+panko = { workspace = true, features = ["gdk"] }
+shrimply-components-nori = { workspace = true }
 skia-safe = { workspace = true, features = ["gl", "textlayout"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }

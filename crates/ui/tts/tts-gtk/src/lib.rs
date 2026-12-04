@@ -331,10 +331,10 @@ fn fields(controls: &[TtsEditorControl], input: Inputs) -> gtk::Widget {
                 let committed = input.clone();
                 let picker = ui::NumberPicker::fraction_builder(*value)
                     .accepted_range(
-                        shrimply_math_core::fraction_as_f64(*minimum),
-                        shrimply_math_core::fraction_as_f64(*maximum),
+                        panko_core::fraction_as_f64(*minimum),
+                        panko_core::fraction_as_f64(*maximum),
                     )
-                    .drag_step(shrimply_math_core::fraction_as_f64(*step))
+                    .drag_step(panko_core::fraction_as_f64(*step))
                     .digits(*digits)
                     .on_change_fraction(move |value| {
                         (edited.edit)(&key, TtsInputEdit::Number(value));

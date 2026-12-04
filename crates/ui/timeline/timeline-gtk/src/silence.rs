@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use adw::prelude::*;
 use gtk::gio;
 use shrimply_components_gtk::{tr, ui::I18nAlertDialogExt};
-use shrimply_timeline_skia::silence::Config;
+use shrimply_timeline_nori::silence::Config;
 
 use crate::TimelineRuntime;
 
@@ -15,7 +15,7 @@ pub(super) fn show_dialog(area: &gtk::GLArea, runtime: &Rc<RefCell<TimelineRunti
         gap_tolerance,
         padding,
         delete_chunks,
-    ] = shrimply_timeline_skia::silence::FIELDS.map(|field| {
+    ] = shrimply_timeline_nori::silence::FIELDS.map(|field| {
         shrimply_components_gtk::ui::number_field_row(
             &field,
             defaults
@@ -62,7 +62,7 @@ pub(super) fn show_dialog(area: &gtk::GLArea, runtime: &Rc<RefCell<TimelineRunti
             }
             let result = (|| {
                 let mut config = Config::default();
-                for (field, row) in shrimply_timeline_skia::silence::FIELDS.iter().zip([
+                for (field, row) in shrimply_timeline_nori::silence::FIELDS.iter().zip([
                     &threshold,
                     &min_silence,
                     &gap_tolerance,

@@ -1,5 +1,5 @@
 use super::*;
-use shrimply_components_skia::input::TouchPhase;
+use shrimply_components_nori::input::TouchPhase;
 
 pub(super) fn attach(preview: &PreviewController) {
     let area = preview.widget();

@@ -8,7 +8,7 @@ shrimply-inspector-ffi.workspace = true
 cxx.workspace = true
 cxx-qt.workspace = true
 cxx-qt-lib = { workspace = true, features = ["qt_full"] }
-glam.workspace = true
+panko.workspace = true
 shrimply-audio-engine = { workspace = true }
 shrimply-audio-modifiers = { workspace = true }
 shrimply-property-model = { workspace = true }
@@ -16,9 +16,9 @@ shrimply-cross-ui-core = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-inspector-core = { workspace = true, default-features = true }
 shrimply-i18n-qt = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }
 shrimply-media-info = { workspace = true }
-shrimply-preview-provider-skia = { workspace = true }
+shrimply-preview-provider-nori = { workspace = true }
 shrimply-property-transfer = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-components-qt = { workspace = true }

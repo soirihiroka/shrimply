@@ -14,7 +14,7 @@ use objc2_foundation::{
     NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString,
 };
 use shrimply_code_editor_ffi::{Command, Editor, KeyInput, Modifiers, Pointer};
-use shrimply_surface_metal_skia::Renderer;
+use shrimply_surface_metal::Renderer;
 use std::{cell::RefCell, ops::Range};
 
 fn modifiers(flags: NSEventModifierFlags) -> Modifiers {

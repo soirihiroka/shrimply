@@ -1,10 +1,10 @@
+use panko_core::Fraction;
 use shrimply_editing_runtime::attached;
 pub use shrimply_editing_runtime::attached::{
     MatchVersion, OpenError, VersionMismatch, VersionPrompt, activate as activate_project_session,
     open as load_project_session,
 };
 use shrimply_editor_state::{player_state, preferences, preview_focus};
-use shrimply_math_core::Fraction;
 use shrimply_project_document::project::{self, CanvasSize, Project, ProjectValidationOutcome};
 use shrimply_resource_pipeline::CancelToken;
 pub use shrimply_timeline_edit::project_menu;

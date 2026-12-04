@@ -1,5 +1,5 @@
+use panko_core::{Fraction, fraction_is_finite};
 use serde_json::Value;
-use shrimply_math_core::{Fraction, fraction_is_finite};
 use shrimply_project_document::project::{
     COMMON_FRAME_RATES, MAX_MOTION_BLUR_SAMPLES, MAX_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
     MAX_MOTION_BLUR_SHUTTER_PHASE_DEGREES, MIN_MOTION_BLUR_SAMPLES,
@@ -262,17 +262,17 @@ fn enum_text(value: impl serde::Serialize) -> String {
         .to_string()
 }
 
-fn fraction_text(value: shrimply_math_core::Fraction) -> String {
+fn fraction_text(value: panko_core::Fraction) -> String {
     format!(
         "{}/{}",
-        shrimply_math_core::fraction_numerator(value),
-        shrimply_math_core::fraction_denominator(value),
+        panko_core::fraction_numerator(value),
+        panko_core::fraction_denominator(value),
     )
 }
 
-fn fraction_components(value: shrimply_math_core::Fraction) -> Vec<String> {
+fn fraction_components(value: panko_core::Fraction) -> Vec<String> {
     vec![
-        shrimply_math_core::fraction_numerator(value).to_string(),
-        shrimply_math_core::fraction_denominator(value).to_string(),
+        panko_core::fraction_numerator(value).to_string(),
+        panko_core::fraction_denominator(value).to_string(),
     ]
 }

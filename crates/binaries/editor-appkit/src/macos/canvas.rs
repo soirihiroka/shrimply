@@ -8,11 +8,11 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSRect, NSSize, NSString, NSURL};
 use objc2_foundation::{NSArray, NSObjectProtocol};
-use shrimply_components_skia::audio_meter::AudioMeter;
+use shrimply_components_nori::audio_meter::AudioMeter;
 use shrimply_cross_ui_core::editor::EditorSession;
-use shrimply_preview_provider_skia::{KeyState, PointerEvent};
-use shrimply_surface_metal_skia::Renderer;
-use shrimply_timeline_skia::TimelineTool;
+use shrimply_preview_provider_nori::{KeyState, PointerEvent};
+use shrimply_surface_metal::Renderer;
+use shrimply_timeline_nori::TimelineTool;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -28,7 +28,7 @@ mod touch;
 mod track_actions;
 
 pub enum Content {
-    Timeline(Box<shrimply_timeline_skia::scene::Scene>),
+    Timeline(Box<shrimply_timeline_nori::scene::Scene>),
     Preview(Box<preview::State>),
     Meter(AudioMeter),
 }
@@ -41,7 +41,7 @@ pub struct CanvasState {
     imports: Rc<RefCell<super::media::Imports>>,
     tracking_area: RefCell<Option<Retained<NSTrackingArea>>>,
     menu_choice: Cell<Option<usize>>,
-    context_controls: RefCell<Vec<shrimply_timeline_skia::ContextMenuControl>>,
+    context_controls: RefCell<Vec<shrimply_timeline_nori::ContextMenuControl>>,
     context_error: RefCell<Option<String>>,
     suppress_primary: Cell<bool>,
     secondary_preview_active: Cell<bool>,
@@ -193,7 +193,7 @@ define_class!(
             let tool = self.ivars().tools.borrow().iter()
                 .find(|(tool, _)| *tool as isize == sender.tag()).map(|(tool, _)| *tool)
                 .expect("registered timeline tool");
-            tool.activate(&shrimply_timeline_skia::TimelineTools::new(self.ivars().session.preferences.clone()));
+            tool.activate(&shrimply_timeline_nori::TimelineTools::new(self.ivars().session.preferences.clone()));
             self.sync_tools();
             self.update_tracking();
             self.window().expect("canvas attached").makeFirstResponder(Some(self));
@@ -217,7 +217,7 @@ define_class!(
                 .expect("registered paint tool");
             let palette_len = {
                 let project = self.ivars().session.project.borrow();
-                shrimply_timeline_skia::selection_state::focused_video_address(
+                shrimply_timeline_nori::selection_state::focused_video_address(
                     &self.ivars().session.selection_state,
                     &project,
                 )
@@ -228,7 +228,7 @@ define_class!(
                 })
             };
             if let Content::Preview(state) = &mut *self.ivars().content.borrow_mut() {
-                use shrimply_paint_edit_skia::{PAINT_PREVIEW_STATE, PaintPreviewMode, PaintPreviewState};
+                use shrimply_paint_edit_nori::{PAINT_PREVIEW_STATE, PaintPreviewMode, PaintPreviewState};
                 state.surface.update_extension(PAINT_PREVIEW_STATE, |paint: &mut PaintPreviewState| match tool {
                     PaintTool::Pen => { paint.set_mode(PaintPreviewMode::Pen); paint.set_eraser(false); paint.adjusting = false; }
                     PaintTool::Fill => { paint.set_mode(PaintPreviewMode::Fill); paint.set_eraser(false); paint.adjusting = false; }
@@ -241,10 +241,10 @@ define_class!(
                     PaintTool::Smaller | PaintTool::Larger => {
                         let larger = matches!(tool, PaintTool::Larger);
                         if paint.mode == PaintPreviewMode::Fill {
-                            paint.set_fill_tolerance(shrimply_paint_edit_skia::step_fill_tolerance(paint.fill_tolerance, larger));
+                            paint.set_fill_tolerance(shrimply_paint_edit_nori::step_fill_tolerance(paint.fill_tolerance, larger));
                         } else {
                             let eraser = paint.eraser;
-                            paint.set_brush_scale(eraser, shrimply_paint_edit_skia::step_tool_size(paint.brush_scale(eraser), larger));
+                            paint.set_brush_scale(eraser, shrimply_paint_edit_nori::step_tool_size(paint.brush_scale(eraser), larger));
                         }
                     }
                     PaintTool::Palette => {
@@ -268,7 +268,7 @@ define_class!(
             self.ivars().secondary_preview_active.set(false);
             self.window().expect("canvas must be attached").makeFirstResponder(Some(self));
             let mut input = self.preview_input(event);
-            input.button = shrimply_preview_provider_skia::PointerButton::Secondary;
+            input.button = shrimply_preview_provider_nori::PointerButton::Secondary;
             if self.preview_pointer_event(PointerEvent::Begin(input)) {
                 self.ivars().secondary_preview_active.set(true);
             } else {
@@ -283,7 +283,7 @@ define_class!(
                 return;
             }
             let mut input = self.preview_input(event);
-            input.button = shrimply_preview_provider_skia::PointerButton::Secondary;
+            input.button = shrimply_preview_provider_nori::PointerButton::Secondary;
             self.preview_pointer_event(PointerEvent::Samples { input, samples: &[input.sample] });
         }
 
@@ -293,7 +293,7 @@ define_class!(
                 return;
             }
             let mut input = self.preview_input(event);
-            input.button = shrimply_preview_provider_skia::PointerButton::Secondary;
+            input.button = shrimply_preview_provider_nori::PointerButton::Secondary;
             self.preview_pointer_event(PointerEvent::Samples { input, samples: &[input.sample] });
             self.preview_pointer_event(PointerEvent::End(input));
         }
@@ -331,8 +331,8 @@ define_class!(
             }
             if event.buttonNumber() == MIDDLE_MOUSE_BUTTON && let Content::Timeline(scene) = &mut *self.ivars().content.borrow_mut() {
                 if self.ivars().relative_pan_active.get() {
-                    scene.event(shrimply_timeline_skia::scene::Event::RelativeMotion {
-                        delta: glam::Vec2::new(event.deltaX() as f32, -event.deltaY() as f32),
+                    scene.event(shrimply_timeline_nori::scene::Event::RelativeMotion {
+                        delta: panko::Vec2::new(event.deltaX() as f32, -event.deltaY() as f32),
                     });
                 } else {
                     scene.pan_to(self.point(event));
@@ -357,22 +357,22 @@ define_class!(
 
         #[unsafe(method(touchesBeganWithEvent:))]
         fn touches_began(&self, event: &NSEvent) {
-            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Began, shrimply_components_skia::input::TouchPhase::Begin);
+            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Began, shrimply_components_nori::input::TouchPhase::Begin);
         }
 
         #[unsafe(method(touchesMovedWithEvent:))]
         fn touches_moved(&self, event: &NSEvent) {
-            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Moved, shrimply_components_skia::input::TouchPhase::Move);
+            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Moved, shrimply_components_nori::input::TouchPhase::Move);
         }
 
         #[unsafe(method(touchesEndedWithEvent:))]
         fn touches_ended(&self, event: &NSEvent) {
-            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Ended, shrimply_components_skia::input::TouchPhase::End);
+            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Ended, shrimply_components_nori::input::TouchPhase::End);
         }
 
         #[unsafe(method(touchesCancelledWithEvent:))]
         fn touches_cancelled(&self, event: &NSEvent) {
-            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Cancelled, shrimply_components_skia::input::TouchPhase::Cancel);
+            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Cancelled, shrimply_components_nori::input::TouchPhase::Cancel);
         }
 
         #[unsafe(method(magnifyWithEvent:))]
@@ -398,7 +398,7 @@ define_class!(
                 }
                 self.ivars().secondary_preview_active.set(false);
                 let mut input = self.preview_input(event);
-                input.button = shrimply_preview_provider_skia::PointerButton::Secondary;
+                input.button = shrimply_preview_provider_nori::PointerButton::Secondary;
                 if self.preview_pointer_event(PointerEvent::Begin(input)) {
                     self.ivars().secondary_preview_active.set(true);
                 } else {
@@ -424,7 +424,7 @@ define_class!(
             if self.ivars().suppress_primary.get() {
                 if self.ivars().secondary_preview_active.get() {
                     let mut input = self.preview_input(event);
-                    input.button = shrimply_preview_provider_skia::PointerButton::Secondary;
+                    input.button = shrimply_preview_provider_nori::PointerButton::Secondary;
                     self.preview_pointer_event(PointerEvent::Samples { input, samples: &[input.sample] });
                 }
                 return;
@@ -447,7 +447,7 @@ define_class!(
             if self.ivars().suppress_primary.replace(false) {
                 if self.ivars().secondary_preview_active.replace(false) {
                     let mut input = self.preview_input(event);
-                    input.button = shrimply_preview_provider_skia::PointerButton::Secondary;
+                    input.button = shrimply_preview_provider_nori::PointerButton::Secondary;
                     self.preview_pointer_event(PointerEvent::Samples { input, samples: &[input.sample] });
                     self.preview_pointer_event(PointerEvent::End(input));
                 }
@@ -456,9 +456,9 @@ define_class!(
             let point = self.point(event);
             if let Content::Timeline(scene) = &mut *self.ivars().content.borrow_mut() {
                 let modifiers = event.modifierFlags();
-                scene.event(shrimply_timeline_skia::scene::Event::Release {
-                    point, button: shrimply_timeline_skia::scene::PointerButton::Primary,
-                    modifiers: shrimply_timeline_skia::scene::TimelineModifiers {
+                scene.event(shrimply_timeline_nori::scene::Event::Release {
+                    point, button: shrimply_timeline_nori::scene::PointerButton::Primary,
+                    modifiers: shrimply_timeline_nori::scene::TimelineModifiers {
                         ctrl: modifiers.contains(NSEventModifierFlags::Command),
                         shift: modifiers.contains(NSEventModifierFlags::Shift),
                     },
@@ -476,18 +476,18 @@ define_class!(
         #[unsafe(method(scrollWheel:))]
         fn scroll(&self, event: &NSEvent) {
             if let Content::Timeline(scene) = &mut *self.ivars().content.borrow_mut() {
-                use shrimply_timeline_skia::{metrics::SCROLL_PIXELS_PER_STEP, view::TimelineScrollInput};
+                use shrimply_timeline_nori::{metrics::SCROLL_PIXELS_PER_STEP, view::TimelineScrollInput};
                 let (input, step) = if event.hasPreciseScrollingDeltas() {
                     (TimelineScrollInput::Surface, 1.0)
                 } else {
                     (TimelineScrollInput::Wheel, SCROLL_PIXELS_PER_STEP)
                 };
-                scene.scroll(self.point(event), glam::Vec2::new((event.scrollingDeltaX() * step) as f32, (event.scrollingDeltaY() * step) as f32), event.modifierFlags().contains(NSEventModifierFlags::Control), input);
+                scene.scroll(self.point(event), panko::Vec2::new((event.scrollingDeltaX() * step) as f32, (event.scrollingDeltaY() * step) as f32), event.modifierFlags().contains(NSEventModifierFlags::Control), input);
                 return;
             }
             let enabled = shrimply_editor_state::preferences::snapshot(&self.ivars().session.preferences).preview_zoom_pan_enabled;
-            let delta = shrimply_preview_interaction_skia::surface::preview_scroll_delta(
-                glam::Vec2::new(-event.scrollingDeltaX() as f32, -event.scrollingDeltaY() as f32),
+            let delta = shrimply_preview_interaction_nori::surface::preview_scroll_delta(
+                panko::Vec2::new(-event.scrollingDeltaX() as f32, -event.scrollingDeltaY() as f32),
                 event.hasPreciseScrollingDeltas(),
                 enabled,
             );
@@ -508,8 +508,8 @@ define_class!(
         fn flags_changed(&self, event: &NSEvent) {
             if let Content::Timeline(scene) = &mut *self.ivars().content.borrow_mut() {
                 let modifiers = event.modifierFlags();
-                scene.event(shrimply_timeline_skia::scene::Event::Modifiers(
-                    shrimply_timeline_skia::scene::TimelineModifiers {
+                scene.event(shrimply_timeline_nori::scene::Event::Modifiers(
+                    shrimply_timeline_nori::scene::TimelineModifiers {
                         ctrl: modifiers.contains(NSEventModifierFlags::Command),
                         shift: modifiers.contains(NSEventModifierFlags::Shift),
                     },
@@ -537,7 +537,7 @@ define_class!(
 
             let modifiers = event.modifierFlags();
             if !modifiers.intersects(NSEventModifierFlags::Option | NSEventModifierFlags::Control)
-                && let Some(action) = key.and_then(|key| shrimply_timeline_skia::scene::KeyAction::from_key(
+                && let Some(action) = key.and_then(|key| shrimply_timeline_nori::scene::KeyAction::from_key(
                     key, modifiers.contains(NSEventModifierFlags::Command), modifiers.contains(NSEventModifierFlags::Shift)))
             {
                 let result = {
@@ -567,14 +567,14 @@ impl CanvasView {
     }
 
     fn sync_paint_tools(&self) {
-        use shrimply_paint_edit_skia::{PAINT_PREVIEW_STATE, PaintPreviewMode, PaintPreviewState};
+        use shrimply_paint_edit_nori::{PAINT_PREVIEW_STATE, PaintPreviewMode, PaintPreviewState};
         let tools = self.ivars().paint_tools.borrow();
         if tools.is_empty() {
             return;
         }
         let visible = {
             let project = self.ivars().session.project.borrow();
-            shrimply_timeline_skia::selection_state::focused_video_address(
+            shrimply_timeline_nori::selection_state::focused_video_address(
                 &self.ivars().session.selection_state,
                 &project,
             )
@@ -628,7 +628,7 @@ impl CanvasView {
             return;
         }
         let state =
-            shrimply_timeline_skia::TimelineTools::new(self.ivars().session.preferences.clone())
+            shrimply_timeline_nori::TimelineTools::new(self.ivars().session.preferences.clone())
                 .state();
         for (tool, button) in tools.iter() {
             super::layout::set_toggle_selected(
@@ -638,16 +638,16 @@ impl CanvasView {
             );
         }
     }
-    fn update_pointer(&self, point: glam::Vec2) {
+    fn update_pointer(&self, point: panko::Vec2) {
         if let Content::Timeline(scene) = &mut *self.ivars().content.borrow_mut() {
             scene.pointer_moved(point);
             Self::set_timeline_cursor(scene.pointer_cursor());
         }
     }
 
-    fn set_timeline_cursor(cursor: shrimply_timeline_skia::view::TimelineCursor) {
+    fn set_timeline_cursor(cursor: shrimply_timeline_nori::view::TimelineCursor) {
         use objc2_app_kit::{NSCursor, NSCursorFrameResizeDirections, NSCursorFrameResizePosition};
-        use shrimply_timeline_skia::view::TimelineCursor;
+        use shrimply_timeline_nori::view::TimelineCursor;
         match cursor {
             TimelineCursor::Default => NSCursor::arrowCursor().set(),
             TimelineCursor::ResizeStart => NSCursor::frameResizeCursorFromPosition_inDirections(
@@ -700,7 +700,7 @@ impl CanvasView {
                 if window.isKeyWindow()
                     && objc2_foundation::NSMouseInRect(point, self.visibleRect(), true)
                 {
-                    self.update_pointer(glam::Vec2::new(point.x as f32, point.y as f32));
+                    self.update_pointer(panko::Vec2::new(point.x as f32, point.y as f32));
                 } else if let Content::Timeline(scene) = &mut *self.ivars().content.borrow_mut() {
                     scene.pointer_exited();
                 }
@@ -736,13 +736,13 @@ impl CanvasView {
         pasteboard
             .stringForType(unsafe { NSPasteboardTypeString })
             .map(|text| {
-                match shrimply_timeline_skia::external_content::classify_external_text(
+                match shrimply_timeline_nori::external_content::classify_external_text(
                     text.to_string(),
                 ) {
-                    shrimply_timeline_skia::external_content::ExternalText::Text(text) => {
+                    shrimply_timeline_nori::external_content::ExternalText::Text(text) => {
                         DropPayload::Text(text)
                     }
-                    shrimply_timeline_skia::external_content::ExternalText::ImageUrl(url) => {
+                    shrimply_timeline_nori::external_content::ExternalText::ImageUrl(url) => {
                         DropPayload::ImageUrl(url)
                     }
                 }
@@ -763,7 +763,7 @@ impl CanvasView {
             return NSDragOperation::None;
         };
         let point = self.convertPoint_fromView(sender.draggingLocation(), None);
-        let point = glam::Vec2::new(point.x as f32, point.y as f32);
+        let point = panko::Vec2::new(point.x as f32, point.y as f32);
         let accepted = {
             let mut content = self.ivars().content.borrow_mut();
             let Content::Timeline(scene) = &mut *content else {
@@ -824,26 +824,26 @@ impl CanvasView {
             return false;
         };
         let point = self.convertPoint_fromView(sender.draggingLocation(), None);
-        let point = glam::Vec2::new(point.x as f32, point.y as f32);
+        let point = panko::Vec2::new(point.x as f32, point.y as f32);
         let result = (|| match payload {
             DropPayload::Files(urls) => self.perform_external_file_urls(urls, Some(point)),
             payload => {
                 let content = match payload {
                     DropPayload::Image => super::media::clipboard_image_path(&pasteboard)?
                         .map(|path| {
-                            shrimply_timeline_skia::external_content::ExternalDrop::Files(vec![
+                            shrimply_timeline_nori::external_content::ExternalDrop::Files(vec![
                                 path,
                             ])
                         })
                         .ok_or_else(|| "dragged image has no readable image data".to_string()),
                     DropPayload::ImageUrl(url) => {
-                        Ok(shrimply_timeline_skia::external_content::ExternalDrop::ImageUrl(url))
+                        Ok(shrimply_timeline_nori::external_content::ExternalDrop::ImageUrl(url))
                     }
                     DropPayload::Text(text) => {
-                        Ok(shrimply_timeline_skia::external_content::ExternalDrop::Text(text))
+                        Ok(shrimply_timeline_nori::external_content::ExternalDrop::Text(text))
                     }
                     DropPayload::Mask(mask) => {
-                        Ok(shrimply_timeline_skia::external_content::ExternalDrop::Mask(mask))
+                        Ok(shrimply_timeline_nori::external_content::ExternalDrop::Mask(mask))
                     }
                     DropPayload::Files(_) => unreachable!("file payload handled separately"),
                 };
@@ -860,8 +860,8 @@ impl CanvasView {
 
     fn perform_external_drop(
         &self,
-        content: shrimply_timeline_skia::external_content::ExternalDrop,
-        point: Option<glam::Vec2>,
+        content: shrimply_timeline_nori::external_content::ExternalDrop,
+        point: Option<panko::Vec2>,
     ) -> Result<(), String> {
         let mut canvas = self.ivars().content.borrow_mut();
         let Content::Timeline(scene) = &mut *canvas else {
@@ -870,9 +870,9 @@ impl CanvasView {
         let action = scene.perform_external_drop(content, point)?;
         drop(canvas);
         match action {
-            shrimply_timeline_skia::external_content::ExternalDropAction::Complete => Ok(()),
-            shrimply_timeline_skia::external_content::ExternalDropAction::Importing(_) => Ok(()),
-            shrimply_timeline_skia::external_content::ExternalDropAction::ConfirmRemux {
+            shrimply_timeline_nori::external_content::ExternalDropAction::Complete => Ok(()),
+            shrimply_timeline_nori::external_content::ExternalDropAction::Importing(_) => Ok(()),
+            shrimply_timeline_nori::external_content::ExternalDropAction::ConfirmRemux {
                 batch,
             } => {
                 let accepted = self.confirm_remux_prompt();
@@ -888,7 +888,7 @@ impl CanvasView {
     fn perform_external_file_urls(
         &self,
         urls: Vec<Retained<NSURL>>,
-        point: Option<glam::Vec2>,
+        point: Option<panko::Vec2>,
     ) -> Result<(), String> {
         let (paths, scopes) = super::media::scoped_file_urls(urls)?;
         let action = {
@@ -897,13 +897,13 @@ impl CanvasView {
                 return Err("timeline drop reached a non-timeline canvas".into());
             };
             scene.perform_external_drop(
-                shrimply_timeline_skia::external_content::ExternalDrop::Files(paths),
+                shrimply_timeline_nori::external_content::ExternalDrop::Files(paths),
                 point,
             )?
         };
         let batch = match action {
-            shrimply_timeline_skia::external_content::ExternalDropAction::Importing(batch) => batch,
-            shrimply_timeline_skia::external_content::ExternalDropAction::ConfirmRemux {
+            shrimply_timeline_nori::external_content::ExternalDropAction::Importing(batch) => batch,
+            shrimply_timeline_nori::external_content::ExternalDropAction::ConfirmRemux {
                 batch,
             } => {
                 let accepted = self.confirm_remux_prompt();
@@ -914,7 +914,7 @@ impl CanvasView {
                 scene.confirm_import_remux(batch, accepted)?;
                 batch
             }
-            shrimply_timeline_skia::external_content::ExternalDropAction::Complete => {
+            shrimply_timeline_nori::external_content::ExternalDropAction::Complete => {
                 return Err("file import completed without an asynchronous operation".into());
             }
         };
@@ -936,9 +936,9 @@ impl CanvasView {
         alert.runModal() == objc2_app_kit::NSAlertFirstButtonReturn
     }
 
-    fn point(&self, event: &NSEvent) -> glam::Vec2 {
+    fn point(&self, event: &NSEvent) -> panko::Vec2 {
         let point = self.convertPoint_fromView(event.locationInWindow(), None);
-        glam::Vec2::new(point.x as f32, point.y as f32)
+        panko::Vec2::new(point.x as f32, point.y as f32)
     }
 
     pub fn render(&self) -> Result<(), String> {
@@ -987,7 +987,7 @@ impl CanvasView {
         let scale = self.window().expect("attached canvas").backingScaleFactor();
         let redraw = match &mut *self.ivars().content.borrow_mut() {
             Content::Timeline(scene) => {
-                scene.needs_redraw(glam::Vec2::new(size.width as f32, size.height as f32))
+                scene.needs_redraw(panko::Vec2::new(size.width as f32, size.height as f32))
             }
             Content::Meter(meter) => meter.update(
                 self.ivars().session.audio_levels.take_peaks(),
@@ -1054,13 +1054,13 @@ impl CanvasView {
                     .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())
                     .map(|color| {
                         (
-                            shrimply_components_skia::Color::new(
+                            shrimply_components_nori::Color::new(
                                 color.redComponent() as f32,
                                 color.greenComponent() as f32,
                                 color.blueComponent() as f32,
                                 color.alphaComponent() as f32,
                             ),
-                            shrimply_components_skia::Color::ACCENT_FG,
+                            shrimply_components_nori::Color::ACCENT_FG,
                         )
                     });
                 shrimply_cross_ui_theme::set_accent(accent);
@@ -1069,7 +1069,7 @@ impl CanvasView {
                 match &mut *self.ivars().content.borrow_mut() {
                     Content::Timeline(scene) => scene.draw(
                         canvas,
-                        glam::Vec2::new(size.width as f32, size.height as f32),
+                        panko::Vec2::new(size.width as f32, size.height as f32),
                     ),
                     Content::Meter(meter) => {
                         meter.draw(canvas, size.width as f32, size.height as f32);
@@ -1086,13 +1086,13 @@ impl CanvasView {
                         let layout = preview.surface.layout(&project, configuration);
                         let content = layout.viewport.content_rect;
                         let clip_rect = layout.clip_rect;
-                        shrimply_preview_interaction_skia::surface::draw_background(
+                        shrimply_preview_interaction_nori::surface::draw_background(
                             canvas,
-                            shrimply_preview_interaction_skia::surface::BackgroundAppearance {
+                            shrimply_preview_interaction_nori::surface::BackgroundAppearance {
                                 content_rect: content,
                                 clip_rect,
                                 background:
-                                    shrimply_preview_interaction_skia::surface::background_color(
+                                    shrimply_preview_interaction_nori::surface::background_color(
                                         shrimply_cross_ui_theme::current().view_bg,
                                         preview.fullscreen,
                                     ),
@@ -1127,12 +1127,12 @@ impl CanvasView {
                         }
                         canvas.restore();
                         let focused_video =
-                            shrimply_timeline_skia::selection_state::focused_video_address(
+                            shrimply_timeline_nori::selection_state::focused_video_address(
                                 &self.ivars().session.selection_state,
                                 &project,
                             );
                         let focused_caption =
-                            shrimply_timeline_skia::selection_state::focused_item_address(
+                            shrimply_timeline_nori::selection_state::focused_item_address(
                                 &self.ivars().session.selection_state,
                                 &project,
                             )
@@ -1246,8 +1246,8 @@ impl CanvasView {
 
     fn release_relative_pan(
         &self,
-        scene: &mut shrimply_timeline_skia::scene::Scene,
-    ) -> Option<glam::Vec2> {
+        scene: &mut shrimply_timeline_nori::scene::Scene,
+    ) -> Option<panko::Vec2> {
         if !self.ivars().relative_pan_active.replace(false) {
             return None;
         }
@@ -1263,7 +1263,7 @@ impl CanvasView {
     }
 }
 
-fn closed_hand_software_cursor() -> shrimply_components_skia::cursor::SoftwareCursor {
+fn closed_hand_software_cursor() -> shrimply_components_nori::cursor::SoftwareCursor {
     let cursor = objc2_app_kit::NSCursor::closedHandCursor();
     let native = cursor.image();
     let encoded = native
@@ -1275,10 +1275,10 @@ fn closed_hand_software_cursor() -> shrimply_components_skia::cursor::SoftwareCu
     .expect("macOS closed-hand cursor image must be decodable by Skia");
     let hot_spot = cursor.hotSpot();
     let size = native.size();
-    shrimply_components_skia::cursor::SoftwareCursor::from_image(
+    shrimply_components_nori::cursor::SoftwareCursor::from_image(
         image,
-        glam::Vec2::new(hot_spot.x as f32, hot_spot.y as f32),
-        glam::Vec2::new(size.width as f32, size.height as f32),
+        panko::Vec2::new(hot_spot.x as f32, hot_spot.y as f32),
+        panko::Vec2::new(size.width as f32, size.height as f32),
     )
 }
 

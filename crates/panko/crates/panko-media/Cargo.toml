@@ -1,0 +1,16 @@
+[package]
+name = "panko-media"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+hashbrown.workspace = true
+libm = "0.2"
+num-traits.workspace = true
+serde = { workspace = true, features = ["derive"] }
+panko-interpolation = { workspace = true }
+panko = { workspace = true }
+panko-core = { workspace = true }
+panko-geometry = { workspace = true }
+shrimply-project-types = { workspace = true }
+shrimply-render-core = { workspace = true }

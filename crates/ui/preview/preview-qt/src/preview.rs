@@ -1,7 +1,7 @@
 use super::*;
 use shrimply_editor_state::preview_focus::{self, SharedPreviewFocus};
-use shrimply_paint_edit_skia::{PAINT_PREVIEW_STATE, PaintPreviewMode, PaintPreviewState};
-use shrimply_preview_provider_skia::{
+use shrimply_paint_edit_nori::{PAINT_PREVIEW_STATE, PaintPreviewMode, PaintPreviewState};
+use shrimply_preview_provider_nori::{
     Cursor, Key, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerInput,
     PointerSample, PointerTool, PreviewResponse,
 };
@@ -73,7 +73,7 @@ impl ToolkitPreview {
     fn configuration(
         &self,
         preferences: &preferences_store::PreferencesSnapshot,
-        size: glam::Vec2,
+        size: panko::Vec2,
     ) -> Configuration {
         Configuration {
             size,
@@ -144,9 +144,10 @@ impl ToolkitPreview {
         let project = project_handle.borrow();
         let selected = selection_state::focused_video_address(&self.selection_state, &project);
         let preferences = preferences_store::snapshot(&self.preferences);
-        let surface_px = glam::IVec2::new(width.max(1) as i32, height.max(1) as i32);
+        let surface_px = panko::IVec2::new(width.max(1) as i32, height.max(1) as i32);
         let scale = pixels_per_point.max(1.0);
-        let logical_surface = glam::vec2(width.max(1) as f32 / scale, height.max(1) as f32 / scale);
+        let logical_surface =
+            panko::vec2(width.max(1) as f32 / scale, height.max(1) as f32 / scale);
         let configuration = self.configuration(&preferences, logical_surface);
         self.surface
             .ensure_readonly(&project, selected.as_ref(), clock, configuration)?;
@@ -202,7 +203,7 @@ impl ToolkitPreview {
         let _ = media.apply_interaction(&response, |apply| apply(&mut self.surface));
     }
 
-    fn dispatch_pointer(&mut self, size: glam::Vec2, event: PointerEvent<'_>) -> PreviewResponse {
+    fn dispatch_pointer(&mut self, size: panko::Vec2, event: PointerEvent<'_>) -> PreviewResponse {
         if !size.is_finite() || size.min_element() <= 0.0 {
             return PreviewResponse::IGNORED;
         }
@@ -305,7 +306,7 @@ impl ToolkitPreview {
         self.update_paint_state(|state| state.set_eraser(active));
     }
 
-    pub fn navigate(&mut self, size: glam::Vec2, event: PointerEvent<'_>) -> bool {
+    pub fn navigate(&mut self, size: panko::Vec2, event: PointerEvent<'_>) -> bool {
         self.dispatch_pointer(size, event).handled
     }
 
@@ -319,7 +320,7 @@ impl ToolkitPreview {
         } else {
             PointerEvent::Hover(pointer_input(sample, modifiers))
         };
-        self.dispatch_pointer(glam::vec2(width, height), event);
+        self.dispatch_pointer(panko::vec2(width, height), event);
     }
 
     pub fn pointer_press(
@@ -332,7 +333,7 @@ impl ToolkitPreview {
     ) -> bool {
         let sample = pointer_sample(x, y);
         let response = self.dispatch_pointer(
-            glam::vec2(width, height),
+            panko::vec2(width, height),
             PointerEvent::Begin(pointer_input(sample, modifiers)),
         );
         if !response.handled {
@@ -351,12 +352,12 @@ impl ToolkitPreview {
     ) {
         let sample = pointer_sample(x, y);
         self.dispatch_pointer(
-            glam::vec2(width, height),
+            panko::vec2(width, height),
             PointerEvent::End(pointer_input(sample, modifiers)),
         );
     }
 
-    pub fn keyboard(&mut self, size: glam::Vec2, event: KeyboardEvent) -> bool {
+    pub fn keyboard(&mut self, size: panko::Vec2, event: KeyboardEvent) -> bool {
         if !size.is_finite() || size.min_element() <= 0.0 {
             return false;
         }
@@ -405,7 +406,7 @@ impl ToolkitPreview {
 
 fn pointer_sample(x: f32, y: f32) -> PointerSample {
     PointerSample {
-        position: glam::vec2(x, y),
+        position: panko::vec2(x, y),
         ..PointerSample::default()
     }
 }

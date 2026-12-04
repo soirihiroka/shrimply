@@ -4,10 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-glam = { workspace = true, features = ["serde"] }
 hashbrown.workspace = true
 rmp-serde.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_bytes.workspace = true
-shrimply-math-color = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko = { workspace = true }
+panko-core = { workspace = true }

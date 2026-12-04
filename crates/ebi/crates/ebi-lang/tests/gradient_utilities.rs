@@ -59,8 +59,11 @@ fn missing_end_color_fades_the_last_hue_to_transparent() {
             panic!("gradient")
         };
         let last = stops.last().unwrap();
-        assert_eq!(last.color.0[3], 0.into());
-        assert_eq!(&last.color.0[..3], &stops[stops.len() - 2].color.0[..3]);
+        assert_eq!(last.color.0.a, 0.into());
+        assert_eq!(
+            &last.color.0.to_rgb_array(),
+            &stops[stops.len() - 2].color.0.to_rgb_array()
+        );
     }
 }
 #[test]

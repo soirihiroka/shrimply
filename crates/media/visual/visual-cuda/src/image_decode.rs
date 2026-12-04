@@ -9,7 +9,7 @@ use crate::visual_source::{
     VisualElement, VisualPrepareRequest, VisualRender, VisualRenderRequest,
 };
 use shrimply_asset::{Asset, AssetSnapshot};
-use shrimply_drawing_skia::media::{self, animation::Animation};
+use shrimply_drawing::media::{self, animation::Animation};
 use shrimply_gpu_cuda_memory::{ResourceKey, global as gpu_memory};
 use shrimply_project_document::project::{Time, VideoItem, VideoItemContent};
 use shrimply_visual_core::vectorize::{Output as VectorizedOutput, Plan as VectorizePlan};

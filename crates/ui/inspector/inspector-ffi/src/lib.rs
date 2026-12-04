@@ -151,7 +151,7 @@ impl InspectorItem {
         self
     }
 
-    pub fn preview_facet(mut self, facet: shrimply_preview_provider_skia::PreviewFacetKey) -> Self {
+    pub fn preview_facet(mut self, facet: shrimply_preview_provider_nori::PreviewFacetKey) -> Self {
         self.presentation = self.presentation.preview_facet(facet);
         self
     }

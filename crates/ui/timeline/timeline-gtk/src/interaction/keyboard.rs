@@ -1,5 +1,5 @@
 use super::*;
-use shrimply_timeline_skia::scene::KeyAction;
+use shrimply_timeline_nori::scene::KeyAction;
 
 pub(super) fn add_controller(
     area: &gtk::GLArea,

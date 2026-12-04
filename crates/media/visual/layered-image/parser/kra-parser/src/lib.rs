@@ -1,8 +1,8 @@
 use std::io::{BufRead, Cursor, Read};
 
-use glam::{I64Vec2, IVec2, UVec2};
 use half::f16;
 use moxcms::{ColorProfile, Layout, TransformOptions};
+use panko::{I64Vec2, IVec2, UVec2};
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};

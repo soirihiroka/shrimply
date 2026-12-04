@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+ika = { workspace = true, features = ["icons"] }
 block2.workspace = true
 objc2.workspace = true
 objc2-app-kit.workspace = true
@@ -13,14 +14,14 @@ objc2-quartz-core.workspace = true
 shrimply-code-editor-ffi.workspace = true
 shrimply-components-core = { workspace = true }
 shrimply-i18n.workspace = true
-shrimply-surface-metal-skia.workspace = true
-shrimply-components-skia = { workspace = true }
+shrimply-surface-metal.workspace = true
+shrimply-components-nori = { workspace = true }
 shrimply-framegraph-appkit = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
-shrimply-framegraph-skia = { workspace = true }
-shrimply-math-interpolation = { workspace = true }
-shrimply-keyframe-graph-skia = { workspace = true }
-shrimply-math-color = { workspace = true }
-shrimply-math-core = { workspace = true }
+shrimply-framegraph-nori = { workspace = true }
+panko-interpolation = { workspace = true }
+shrimply-keyframe-graph-nori = { workspace = true }
+panko = { workspace = true }
+panko-core = { workspace = true }
 uuid.workspace = true
 skia-safe.workspace = true

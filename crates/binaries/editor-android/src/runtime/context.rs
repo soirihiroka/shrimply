@@ -1,7 +1,7 @@
 use super::Runtime;
 use serde_json::{Value, json};
-use shrimply_components_skia::Vec2;
-use shrimply_timeline_skia::{
+use shrimply_components_nori::Vec2;
+use shrimply_timeline_nori::{
     ContextMenu, ContextMenuAction, ContextMenuControl, ContextMenuEntry, ContextMenuRequest,
     scene::{KeyAction, TrackDeletion},
 };
@@ -26,7 +26,7 @@ impl Menu {
         let clipboard = self.clipboard.map(|request| {
             json!({
                 "write":matches!(request, ContextMenuRequest::SetTimelineClipboardMarker),
-                "marker":shrimply_timeline_skia::TIMELINE_CLIPBOARD_MARKER,
+                "marker":shrimply_timeline_nori::TIMELINE_CLIPBOARD_MARKER,
                 "command":{"op":"context_clipboard","serial":self.serial}
             })
         });

@@ -21,7 +21,7 @@ pub fn prepare(
     evaluation: VisualEvaluation,
     transition: Option<GeneratedTransition>,
     expressions: &mut TransformExpressionCache,
-    cache: Rc<RefCell<shrimply_paint_skia::PaintCache>>,
+    cache: Rc<RefCell<shrimply_paint_render::PaintCache>>,
 ) -> Result<PreparedPaint, String> {
     let VideoItemContent::Paint(paint) = &item.content else {
         return Err("paint renderer received a non-paint visual".into());
@@ -38,7 +38,7 @@ pub fn prepare(
             let color =
                 shrimply_project_evaluation::resolve_color(&entry.color, &evaluation, expressions);
             let texture = resolve_texture(entry.texture.as_ref(), &evaluation, expressions);
-            shrimply_paint_skia::ResolvedPaintPaletteEntry { color, texture }
+            shrimply_paint_render::ResolvedPaintPaletteEntry { color, texture }
         })
         .collect();
     let stroke_options = resolve_paint_stroke_options(&paint.stroke, &evaluation, expressions);
@@ -69,7 +69,7 @@ pub fn prepare(
         })
         .collect();
 
-    let canvas = glam::Vec2::new(
+    let canvas = panko::Vec2::new(
         canvas_size.width.max(1) as f32,
         canvas_size.height.max(1) as f32,
     );
@@ -78,7 +78,7 @@ pub fn prepare(
         for entry in &palette {
             preflight_texture(&mut cache, entry.texture.as_ref())?;
         }
-        shrimply_paint_skia::prepare_frame(
+        shrimply_paint_render::prepare_frame(
             &mut cache,
             (&drawing, paint.revision),
             &stroke_options,
@@ -108,10 +108,10 @@ pub fn prepare(
 pub struct PreparedPaint {
     pub canvas_size: CanvasSize,
     pub surface_size: CanvasSize,
-    cache: Rc<RefCell<shrimply_paint_skia::PaintCache>>,
-    prepared: shrimply_paint_skia::PreparedPaintFrame,
+    cache: Rc<RefCell<shrimply_paint_render::PaintCache>>,
+    prepared: shrimply_paint_render::PreparedPaintFrame,
     pub evaluation: VisualEvaluation,
-    palette: Vec<shrimply_paint_skia::ResolvedPaintPaletteEntry>,
+    palette: Vec<shrimply_paint_render::ResolvedPaintPaletteEntry>,
     reveal: Option<PaintReveal>,
     draw_error: RefCell<Option<String>>,
 }
@@ -132,16 +132,16 @@ impl GeneratedVisual for PreparedPaint {
         _expressions: &mut TransformExpressionCache,
         path_effect: Option<&skia_safe::PathEffect>,
     ) {
-        let result = shrimply_paint_skia::draw(
+        let result = shrimply_paint_render::draw(
             &mut self.cache.borrow_mut(),
             canvas,
             &self.prepared,
-            shrimply_paint_skia::ResolvedPaintAppearance {
+            shrimply_paint_render::ResolvedPaintAppearance {
                 palette: &self.palette,
                 reveal: self
                     .reveal
                     .as_ref()
-                    .map(|reveal| shrimply_paint_skia::PaintReveal {
+                    .map(|reveal| shrimply_paint_render::PaintReveal {
                         stroke_progress: &reveal.stroke_progress,
                         fill_opacity: &reveal.fill_opacity,
                     }),
@@ -158,19 +158,19 @@ impl PreparedPaint {
     pub fn morph_scene(&self) -> Option<crate::vector_morph::MorphScene> {
         let mut cache = self.cache.borrow_mut();
         let fill_paths =
-            shrimply_paint_skia::prepare_fill_paths(&mut cache, &self.prepared.geometry);
+            shrimply_paint_render::prepare_fill_paths(&mut cache, &self.prepared.geometry);
         let stroke_paths =
-            shrimply_paint_skia::prepare_stroke_paths(&mut cache, &self.prepared.outlines);
+            shrimply_paint_render::prepare_stroke_paths(&mut cache, &self.prepared.outlines);
         let mut objects = Vec::with_capacity(fill_paths.len() + stroke_paths.len());
         for (fill, path) in self.prepared.geometry.fills.iter().zip(fill_paths.iter()) {
             let paint =
-                shrimply_paint_skia::morph_paint(&mut cache, self.palette.get(fill.color_index)?)
+                shrimply_paint_render::morph_paint(&mut cache, self.palette.get(fill.color_index)?)
                     .ok()?;
             objects.push(crate::vector_morph::MorphObject {
                 path: crate::vector_morph::skia_path_to_morph(path),
                 appearance: vec![crate::vector_morph::MorphPaintLayer {
                     paint,
-                    offset: glam::Vec2::ZERO,
+                    offset: panko::Vec2::ZERO,
                 }],
             });
         }
@@ -181,7 +181,7 @@ impl PreparedPaint {
             .iter()
             .zip(stroke_paths.iter())
         {
-            let paint = shrimply_paint_skia::morph_paint(
+            let paint = shrimply_paint_render::morph_paint(
                 &mut cache,
                 self.palette.get(outline.color_index)?,
             )
@@ -190,7 +190,7 @@ impl PreparedPaint {
                 path: crate::vector_morph::skia_path_to_morph(path),
                 appearance: vec![crate::vector_morph::MorphPaintLayer {
                     paint,
-                    offset: glam::Vec2::ZERO,
+                    offset: panko::Vec2::ZERO,
                 }],
             });
         }
@@ -203,7 +203,7 @@ impl PreparedPaint {
 }
 
 fn drawing_reveal(
-    frame: &shrimply_paint_skia::PreparedPaintFrame,
+    frame: &shrimply_paint_render::PreparedPaintFrame,
     transition: GeneratedTransition,
 ) -> PaintReveal {
     let reveal_progress = match transition.side {
@@ -232,7 +232,7 @@ fn drawing_reveal(
                 .max(centerline.width.abs())
         })
         .collect();
-    let stroke_progress = shrimply_math_media::drawing_stroke_progresses(
+    let stroke_progress = panko_media::drawing_stroke_progresses(
         stroke_phase,
         &lengths,
         transition.drawing_stroke_length_weight,
@@ -265,7 +265,7 @@ fn drawing_reveal(
                     let progress = match transition.drawing_fill_mode {
                         DrawingFillMode::FadeTogether => fill_progress,
                         DrawingFillMode::FadeSequentially => {
-                            shrimply_math_media::lagged_transition_progress(
+                            panko_media::lagged_transition_progress(
                                 fill_progress,
                                 index,
                                 frame.geometry.fills.len(),
@@ -290,20 +290,20 @@ fn resolve_texture(
     texture: Option<&PaintTextureOptions>,
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
-) -> Option<shrimply_paint_skia::ResolvedPaintTexture> {
-    texture.map(|texture| shrimply_paint_skia::ResolvedPaintTexture {
+) -> Option<shrimply_paint_render::ResolvedPaintTexture> {
+    texture.map(|texture| shrimply_paint_render::ResolvedPaintTexture {
         image_path: texture.image_path.clone(),
         options: resolve_paint_texture_options(texture, evaluation, expressions),
     })
 }
 
 fn preflight_texture(
-    cache: &mut shrimply_paint_skia::PaintCache,
-    texture: Option<&shrimply_paint_skia::ResolvedPaintTexture>,
+    cache: &mut shrimply_paint_render::PaintCache,
+    texture: Option<&shrimply_paint_render::ResolvedPaintTexture>,
 ) -> Result<(), String> {
     texture
         .map(|texture| {
-            shrimply_paint_skia::prepare_texture(cache, texture)
+            shrimply_paint_render::prepare_texture(cache, texture)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         })

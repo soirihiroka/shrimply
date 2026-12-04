@@ -815,7 +815,7 @@ impl qobject::InspectorBackend {
                             })
                         })
                         .or_else(|| {
-                            Some(glam::Vec2::new(
+                            Some(panko::Vec2::new(
                                 control.components.first()?.parse().ok()?,
                                 control.components.get(1)?.parse().ok()?,
                             ))
@@ -839,7 +839,7 @@ impl qobject::InspectorBackend {
                             .ok()
                         })
                         .or_else(|| {
-                            Some(glam::Vec3::new(
+                            Some(panko::Vec3::new(
                                 control.components.first()?.parse().ok()?,
                                 control.components.get(1)?.parse().ok()?,
                                 control.components.get(2)?.parse().ok()?,

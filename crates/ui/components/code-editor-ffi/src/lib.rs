@@ -1,6 +1,7 @@
 //! Native host adapter for the shared Ebi expression editor.
 use ebi_editor::{EditorBuffer, PointerMove};
-use shrimply_components_skia::{Vec2, slider};
+use nori::slider;
+use shrimply_components_nori::Vec2;
 use std::{
     ops::{Deref, DerefMut, Range},
     time::Duration,

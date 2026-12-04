@@ -24,7 +24,7 @@ import abi;
     uniform TransparentFillMaskParams transparent_fill,
 #if !defined(SHRIMPLY_VULKAN)
     // These parameters register Rust types for host ABI generation.
-    [RustType("shrimply_math_color::LayerBlendMode")]
+    [RustType("panko::LayerBlendMode")]
     uniform LayerBlendMode layer_blend_mode,
     [RustType("shrimply_render_core::VideoSampleMethod")]
     uniform VideoSampleMethod video_sample_method,

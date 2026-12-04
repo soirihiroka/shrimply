@@ -1,4 +1,4 @@
-use shrimply_math_color::Color;
+use panko::Color;
 
 pub mod picker;
 
@@ -100,7 +100,7 @@ pub fn parse_hex(value: &str, with_alpha: bool) -> Option<Color<u8>> {
     if !value.bytes().all(|digit| digit.is_ascii_hexdigit()) {
         return None;
     }
-    let mut color = shrimply_math_color::parse_css_color(&format!("#{value}"))?;
+    let mut color = panko::parse_css_color(&format!("#{value}"))?;
     if !with_alpha {
         color.a = u8::MAX;
     }

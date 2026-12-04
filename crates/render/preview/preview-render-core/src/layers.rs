@@ -165,7 +165,7 @@ impl Scene {
                 },
             )
             .and_then(|samples| {
-                shrimply_math_geometry::relative_motion_transforms(
+                panko_geometry::relative_motion_transforms(
                     motion_blur_transform.composed(),
                     samples,
                 )
@@ -281,7 +281,7 @@ impl Scene {
                     if let Some(vector) = vector.as_mut().filter(|vector| vector.is_vector) {
                         vector.frame.operations.push(
                             shrimply_visual_core::generated::VectorOperation::Transform(
-                                shrimply_math_geometry::ComposedTransform2D {
+                                panko_geometry::ComposedTransform2D {
                                     matrix: spatial.transform,
                                 },
                             ),
@@ -306,7 +306,7 @@ impl Scene {
                         if let Some(vector) = vector.as_mut().filter(|vector| vector.is_vector) {
                             vector.frame.operations.push(
                                 shrimply_visual_core::generated::VectorOperation::Transform(
-                                    shrimply_math_geometry::ComposedTransform2D {
+                                    panko_geometry::ComposedTransform2D {
                                         matrix: spatial.transform,
                                     },
                                 ),
@@ -337,7 +337,7 @@ impl Scene {
                 .as_mut()
                 .map(|vector| std::mem::take(&mut vector.effects));
             let mut decoded_presentation_time = None;
-            let mut source_scale = glam::Vec2::ONE;
+            let mut source_scale = panko::Vec2::ONE;
             let (source, source_width, source_height) = match &item.content {
                 VideoItemContent::Shape(_)
                 | VideoItemContent::Text(_)
@@ -429,7 +429,6 @@ impl Scene {
                         operations,
                         render_size: render_canvas,
                         canvas_size: project.canvas_size,
-                        drawing_strategy: item.skia_drawing_strategy,
                     };
                     (Source::Generated(Box::new(generated)), width, height)
                 }
@@ -535,12 +534,8 @@ impl Scene {
                                 .as_ref()
                                 .is_none_or(|(size, _)| *size != project.canvas_size)
                             {
-                                let pixels = shrimply_loading_screen_skia::render(
-                                    project.canvas_size.width,
-                                    project.canvas_size.height,
-                                    shrimply_i18n::text("Starting Blender…").as_ref(),
-                                    shrimply_math_color::Color::new(104, 51, 12, 255),
-                                    shrimply_math_color::Color::new(255, 174, 85, 255),
+                                let pixels = shrimply_visual_core::blender::loading_pixels(
+                                    project.canvas_size,
                                 )?;
                                 let image = rgba_image(
                                     project.canvas_size.width,
@@ -667,7 +662,7 @@ impl Scene {
                     (image.image.source(), width, height)
                 }
             };
-            raster_transform *= glam::Mat3::from_scale(source_scale);
+            raster_transform *= panko::Mat3::from_scale(source_scale);
             let inverse = shrimply_render_core::math::inverse_affine(raster_transform)
                 .unwrap_or(shrimply_render_core::math::Mat3::IDENTITY);
             let stabilization = if item.stabilize_video {
@@ -769,7 +764,7 @@ impl Scene {
                 transitions,
                 effects,
                 render_size: (render_canvas.width, render_canvas.height),
-                output_transform: shrimply_render_core::math::Mat3::from_scale(glam::Vec2::new(
+                output_transform: shrimply_render_core::math::Mat3::from_scale(panko::Vec2::new(
                     project.canvas_size.width as f32 / render_canvas.width as f32,
                     project.canvas_size.height as f32 / render_canvas.height as f32,
                 )),
@@ -1007,10 +1002,9 @@ impl Scene {
         parameters.rgba_pitch = project.canvas_size.width as usize * size_of::<u32>();
         parameters.inverse = shrimply_render_core::math::Mat3::IDENTITY;
         parameters.opacity = presentation.opacity;
-        let drawing_strategy = match &selected.source {
-            Source::Generated(frame) => frame.drawing_strategy,
-            _ => return Err("Morph endpoints must remain generated vectors".into()),
-        };
+        if !matches!(&selected.source, Source::Generated(_)) {
+            return Err("Morph endpoints must remain generated vectors".into());
+        }
         Ok(Layer {
             stabilization: None,
             video_mask: None,
@@ -1023,7 +1017,6 @@ impl Scene {
                 operations: Vec::new(),
                 render_size: project.canvas_size,
                 canvas_size: project.canvas_size,
-                drawing_strategy,
             })),
             transitions: Vec::new(),
             effects: Vec::new(),

@@ -89,6 +89,7 @@ pub struct Recording {
     id: u64,
     work: usize,
     bytes: usize,
+    pub(crate) backdrop: bool,
     pub(crate) commands: Vec<draw::Command>,
 }
 impl Recording {
@@ -106,6 +107,9 @@ impl Recording {
             .expect("recording identity overflow");
         let bytes =
             std::mem::size_of::<Self>() + commands.iter().map(draw::Command::bytes).sum::<usize>();
+        let backdrop = commands
+            .iter()
+            .any(ika::gpu::scene::DrawCommand::reads_backdrop);
         Self {
             width,
             height,
@@ -113,6 +117,7 @@ impl Recording {
             id,
             work,
             bytes,
+            backdrop,
             commands,
         }
     }
@@ -213,6 +218,7 @@ enum RasterKind {
 }
 
 pub struct Renderer {
+    marker_mesh: Option<draw::MarkerMesh>,
     states: Cache<StateKey, FrameState>,
     recordings: Cache<RecordKey, Recording>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -273,6 +279,7 @@ impl Renderer {
     pub fn with_cache_limits(limits: CacheLimits) -> Self {
         Self {
             states: Cache::new(limits.state_bytes, limits.entries),
+            marker_mesh: None,
             recordings: Cache::new(limits.recording_bytes, limits.entries),
             #[cfg(not(target_arch = "wasm32"))]
             frames: Cache::new(limits.raster_bytes, limits.entries),
@@ -387,6 +394,7 @@ impl Renderer {
         Ok(())
     }
     pub fn clear_cache(&mut self) {
+        self.marker_mesh = None;
         self.recordings.clear();
         self.states.clear();
         #[cfg(not(target_arch = "wasm32"))]

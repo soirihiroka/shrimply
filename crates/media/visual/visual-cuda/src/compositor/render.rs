@@ -1134,13 +1134,12 @@ impl FrameItemRenderer<'_> {
             audio_analysis: &audio_analysis,
             state: VisualState {
                 transform: if scene_3d || cache_host {
-                    shrimply_math_geometry::ComposedTransform2D::IDENTITY
+                    panko_geometry::ComposedTransform2D::IDENTITY
                 } else {
                     transform.composed()
                 },
                 bounds: Default::default(),
                 sampling,
-                skia_drawing_strategy: item.skia_drawing_strategy,
                 compositing,
             },
             render_canvas,
@@ -1347,9 +1346,9 @@ impl FrameItemRenderer<'_> {
             apply_visual_clip_transition(&mut visual, transition, render_canvas);
         }
         if render_canvas != self.project.canvas_size {
-            visual = visual.rasterize(item.skia_drawing_strategy, sampling);
-            visual.push_transform(shrimply_math_geometry::ComposedTransform2D {
-                matrix: glam::Mat3::from_scale(glam::Vec2::new(
+            visual = visual.rasterize(sampling);
+            visual.push_transform(panko_geometry::ComposedTransform2D {
+                matrix: panko::Mat3::from_scale(panko::Vec2::new(
                     self.project.canvas_size.width.max(1) as f32
                         / render_canvas.width.max(1) as f32,
                     self.project.canvas_size.height.max(1) as f32
@@ -1424,7 +1423,7 @@ impl FrameItemRenderer<'_> {
             let created: Result<Option<CachedMorph>, String> = (|| {
                 self.clip_transition = None;
                 let (source_position, target_position) =
-                    shrimply_math_media::clip_transition_bounds(outgoing.end, duration);
+                    panko_media::clip_transition_bounds(outgoing.end, duration);
                 self.position = source_position;
                 *self
                     .scope_positions
@@ -1507,8 +1506,6 @@ impl FrameItemRenderer<'_> {
                     flow,
                     source_compositing,
                     target_compositing,
-                    source_strategy: outgoing.skia_drawing_strategy,
-                    target_strategy: incoming.skia_drawing_strategy,
                 }))
             })();
             self.position = outer_position;
@@ -1575,15 +1572,9 @@ impl FrameItemRenderer<'_> {
                     target_state.compositing.opacity,
                 );
                 let frame = morph.frame(progress);
-                let frame = self.compositor.render_vector_morph(
-                    &frame,
-                    presentation.scene,
-                    if presentation.target_side {
-                        target_state.skia_drawing_strategy
-                    } else {
-                        source_state.skia_drawing_strategy
-                    },
-                )?;
+                let frame = self
+                    .compositor
+                    .render_vector_morph(&frame, presentation.scene)?;
                 let mut state = if presentation.target_side {
                     target_state.baked()
                 } else {
@@ -1601,8 +1592,6 @@ impl FrameItemRenderer<'_> {
                 flow,
                 source_compositing,
                 target_compositing,
-                source_strategy,
-                target_strategy,
             } => {
                 let presentation = flow.presentation(progress);
                 let source = Rc::new(self.compositor.render_mesh_flow(
@@ -1617,25 +1606,18 @@ impl FrameItemRenderer<'_> {
                     presentation.grid_size.y,
                     &presentation.target_offsets,
                 )?);
-                let state = |compositing, drawing_strategy| VisualState {
-                    transform: shrimply_math_geometry::ComposedTransform2D::IDENTITY,
+                let state = |compositing| VisualState {
+                    transform: panko_geometry::ComposedTransform2D::IDENTITY,
                     bounds: Default::default(),
                     sampling: VideoSampleMethod::Bilinear,
-                    skia_drawing_strategy: drawing_strategy,
                     compositing,
                 };
                 let source_compositing = *source_compositing;
                 let mut target_compositing = *target_compositing;
                 target_compositing.opacity *= presentation.target_opacity;
                 Ok(vec![
-                    crate::layer::frame_layer(
-                        GpuFrame::Rgba(source),
-                        state(source_compositing, *source_strategy),
-                    ),
-                    crate::layer::frame_layer(
-                        GpuFrame::Rgba(target),
-                        state(target_compositing, *target_strategy),
-                    ),
+                    crate::layer::frame_layer(GpuFrame::Rgba(source), state(source_compositing)),
+                    crate::layer::frame_layer(GpuFrame::Rgba(target), state(target_compositing)),
                 ])
             }
         }
@@ -1646,7 +1628,7 @@ impl FrameItemRenderer<'_> {
         item: &VideoItem,
         current: shrimply_project_document::project::ResolvedTransform,
         scene_3d: bool,
-    ) -> Option<Vec<shrimply_math_geometry::ComposedTransform2D>> {
+    ) -> Option<Vec<panko_geometry::ComposedTransform2D>> {
         if scene_3d || !item.motion_blur.enabled {
             return None;
         }
@@ -1753,10 +1735,9 @@ impl FrameItemRenderer<'_> {
             position: self.position,
             audio_analysis: &self.audio_analysis,
             state: VisualState {
-                transform: shrimply_math_geometry::ComposedTransform2D::IDENTITY,
+                transform: panko_geometry::ComposedTransform2D::IDENTITY,
                 bounds: Default::default(),
                 sampling,
-                skia_drawing_strategy: alpha_item.skia_drawing_strategy,
                 compositing: ResolvedCompositing {
                     opacity: 1.0,
                     blend_mode: LayerBlendMode::Normal,
@@ -1914,8 +1895,8 @@ fn apply_visual_clip_transition(
     if spatial.opacity != 1.0 {
         visual.multiply_opacity(spatial.opacity);
     }
-    if spatial.transform != glam::Mat3::IDENTITY {
-        visual.push_transform(shrimply_math_geometry::ComposedTransform2D {
+    if spatial.transform != panko::Mat3::IDENTITY {
+        visual.push_transform(panko_geometry::ComposedTransform2D {
             matrix: spatial.transform,
         });
     }
@@ -1932,7 +1913,7 @@ fn apply_visual_transition(
     visual: &mut Visual,
     item: &VideoItem,
     position: Time,
-    center: glam::Vec2,
+    center: panko::Vec2,
 ) {
     let Some((_, transition, visible, _)) = active_visual_transition(item, position) else {
         return;
@@ -1941,8 +1922,8 @@ fn apply_visual_transition(
     if spatial.opacity != 1.0 {
         visual.multiply_opacity(spatial.opacity);
     }
-    if spatial.transform != glam::Mat3::IDENTITY {
-        visual.push_transform(shrimply_math_geometry::ComposedTransform2D {
+    if spatial.transform != panko::Mat3::IDENTITY {
+        visual.push_transform(panko_geometry::ComposedTransform2D {
             matrix: spatial.transform,
         });
     }

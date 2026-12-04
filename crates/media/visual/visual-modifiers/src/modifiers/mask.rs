@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{KeyframeSpan, ModifierModel};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     PointerEvent, PreviewBuilder, PreviewContext, PreviewEditSink, PreviewProvider,
     PreviewResponse, PreviewTarget, Rect,
 };
@@ -74,8 +74,8 @@ impl ModifierModel for MaskModifier {
 #[derive(Clone, Copy)]
 #[cfg(feature = "preview")]
 struct MaskPreview {
-    map: glam::Mat3,
-    size: glam::Vec2,
+    map: panko::Mat3,
+    size: panko::Vec2,
 }
 
 impl MaskModifier {
@@ -100,13 +100,13 @@ impl MaskModifier {
 impl PreviewProvider for MaskPreview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         _context: &dyn PreviewContext,
     ) {
         preview::draw_rect(
             painter,
             self.map,
-            Rect::from_min_size(glam::Vec2::ZERO, self.size),
+            Rect::from_min_size(panko::Vec2::ZERO, self.size),
             preview::selection_color(),
         );
     }

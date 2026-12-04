@@ -4,12 +4,12 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
+pub use panko_core::Fraction;
+use panko_core::{deserialize_fraction, serialize_fraction};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use shrimply_asset::Asset;
 use shrimply_compute_client::AudioUpload;
-pub use shrimply_math_core::Fraction;
-use shrimply_math_core::{deserialize_fraction, serialize_fraction};
 
 const MESSAGE_PACK: &str = "application/msgpack";
 const MESSAGE_PACK_STREAM: &str = "application/x-msgpack-stream";
@@ -330,10 +330,7 @@ pub fn generation_request(
                 },
                 VideoGenerationValue::Number { value },
             ) => {
-                if !shrimply_math_core::fraction_is_finite(*value)
-                    || value < minimum
-                    || value > maximum
-                {
+                if !panko_core::fraction_is_finite(*value) || value < minimum || value > maximum {
                     return Err(format!(
                         "{} must be a finite number within its allowed range",
                         definition.label()
@@ -632,10 +629,10 @@ pub fn generate(
                 if expected_bytes != Some(received_bytes) {
                     return Err("Generated output ended at the wrong size".to_string());
                 }
-                if !shrimply_math_core::fraction_is_finite(result.duration)
-                    || result.duration <= shrimply_math_core::FRACTION_ZERO
-                    || !shrimply_math_core::fraction_is_finite(result.frame_rate)
-                    || result.frame_rate <= shrimply_math_core::FRACTION_ZERO
+                if !panko_core::fraction_is_finite(result.duration)
+                    || result.duration <= panko_core::FRACTION_ZERO
+                    || !panko_core::fraction_is_finite(result.frame_rate)
+                    || result.frame_rate <= panko_core::FRACTION_ZERO
                     || result.video_streams != 1
                     || result.audio_streams != expected_audio_streams
                     || result.width == 0

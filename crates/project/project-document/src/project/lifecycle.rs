@@ -99,8 +99,7 @@ impl Project {
     }
 
     pub fn frame_step(&self) -> Time {
-        shrimply_math_core::time_from_frame(1, self.fps)
-            .expect("project frame rate must be positive")
+        panko_core::time_from_frame(1, self.fps).expect("project frame rate must be positive")
     }
 
     pub fn repair_frame_grid(&mut self) -> bool {
@@ -1031,7 +1030,7 @@ fn repair_frame_aligned_times(
         .saturating_sub(original_start)
         .as_frame_ceil(fps)
         .max(1);
-    let duration = shrimply_math_core::time_from_frame(duration_frames, fps)
+    let duration = panko_core::time_from_frame(duration_frames, fps)
         .expect("validated project duration must fit the frame grid");
     *start = original_start.snapped(frame_step);
     if let Some(previous_end) = previous_end {
@@ -1253,7 +1252,7 @@ fn normalize_visual_clip_transitions(items: &mut [VisualItem]) {
                     && incoming.transitions.intro.is_none()
             })
             .map(|(_, incoming)| {
-                shrimply_math_media::maximum_clip_transition_duration(
+                panko_media::maximum_clip_transition_duration(
                     items[index].end.saturating_sub(items[index].start),
                     incoming.end.saturating_sub(incoming.start),
                     items[index]
@@ -1301,7 +1300,7 @@ fn normalize_audio_clip_transitions(items: &mut [AudioItem]) {
                     && incoming.transitions.intro.is_none()
             })
             .map(|(_, incoming)| {
-                shrimply_math_media::maximum_clip_transition_duration(
+                panko_media::maximum_clip_transition_duration(
                     items[index].end.saturating_sub(items[index].start),
                     incoming.end.saturating_sub(incoming.start),
                     items[index]

@@ -11,7 +11,7 @@ use ebi_lang::{
     expression::{Bindings, CheckedExpression, Interface},
     prelude::Parameter,
 };
-use shrimply_math_core::{Fraction, motion_noise};
+use panko_core::{Fraction, motion_noise};
 use shrimply_property_model::timeline_value::{TimelineExpressionValue, expression_number};
 use uuid::Uuid;
 
@@ -288,7 +288,7 @@ impl<'a> Frame<'a> {
                                     .iter()
                                     .position(|channel| *channel == name)
                                     .expect("color channel");
-                                number(color.0[index], Unit::Number)
+                                number(color.0.to_array()[index], Unit::Number)
                             }
                             _ => return Err(format!("unknown expression input '{name}'")),
                         }
@@ -339,11 +339,11 @@ impl<'a> Frame<'a> {
                             .map_err(|error| error.to_string())?
                     };
                     match value {
-                        shrimply_math_media::VolumeValue::Ready(value) => expression_number(value),
-                        shrimply_math_media::VolumeValue::Pending => {
+                        panko_media::VolumeValue::Ready(value) => expression_number(value),
+                        panko_media::VolumeValue::Pending => {
                             Err("audio volume analysis is pending".into())
                         }
-                        shrimply_math_media::VolumeValue::Failed(error) => Err(error),
+                        panko_media::VolumeValue::Failed(error) => Err(error),
                     }
                 } else {
                     let item_id = eval.item_id.as_u128();
@@ -396,8 +396,8 @@ fn integer(value: u32) -> Value {
 mod tests {
     use super::*;
     use crate::{FrameMouthMixer, FrameVolumeMixer, MouthShape, MouthValue, resolve_with_error};
-    use glam::{Vec2, Vec3};
-    use shrimply_math_media::VolumeValue;
+    use panko::{Vec2, Vec3};
+    use panko_media::VolumeValue;
     use shrimply_project_document::project::{CanvasSize, Time};
     use shrimply_property_model::timeline_value::{
         TimelineBool, TimelineExpression, TimelineValue,
@@ -504,7 +504,7 @@ mod tests {
 
     #[test]
     fn color_text_booleans_and_choices_round_trip() {
-        use shrimply_math_color::{Color, LayerBlendMode};
+        use panko::{Color, LayerBlendMode};
         let eval = evaluation();
         let mut cache = TransformExpressionCache::default();
         let id = Uuid::new_v4();

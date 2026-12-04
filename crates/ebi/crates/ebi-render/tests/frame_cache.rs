@@ -234,7 +234,7 @@ fn birth_paint_order_background_and_geometry_changes_invalidate_cached_frames() 
     order.layers = order.layers.iter().rev().cloned().collect();
     edits.push(order);
     let mut background = base.clone();
-    background.background = ebi_core::Color([Fraction::from(1); 4]);
+    background.background = ebi_core::Color::from([Fraction::from(1); 4]);
     edits.push(background);
     let mut geometry = base.clone();
     geometry.layers[0].element.geometry = ebi_core::Geometry::Circle {

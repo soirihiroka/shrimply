@@ -1,10 +1,10 @@
-use glam::{Vec2, Vec3};
 use lyon_tessellation::{
     FillOptions, FillRule, FillTessellator, VertexBuffers,
     geometry_builder::{BuffersBuilder, Positions},
     math::{Point, point},
     path::Path,
 };
+use panko::{Vec2, Vec3};
 use shrimply_scene_3d::{MeshMaterial, ObjMesh, TextureAtlas};
 
 use crate::Shape3dError;

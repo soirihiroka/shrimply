@@ -1,7 +1,7 @@
 use hashbrown::HashMap;
+use panko_core::fraction_new;
 use shrimply_asset::Asset;
 use shrimply_manim_bridge::{ProgressStage, Settings, compile_uncancelled, reflected_parameters};
-use shrimply_math_core::fraction_new;
 use shrimply_project_document::project::ManimParameterValue;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

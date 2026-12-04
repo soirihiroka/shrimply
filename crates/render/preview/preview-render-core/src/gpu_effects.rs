@@ -202,7 +202,7 @@ fn apply_origami(
     } else {
         state
     };
-    let vertices = shrimply_math_media::origami_mesh_vertices(
+    let vertices = panko_media::origami_mesh_vertices(
         width,
         height,
         effect.grid,
@@ -246,7 +246,7 @@ fn apply_motion_blur(
     renderer: &mut Renderer,
     input: Buffer,
     state: SpatialState,
-    samples: &[shrimply_math_geometry::ComposedTransform2D],
+    samples: &[panko_geometry::ComposedTransform2D],
     size: (u32, u32),
     submissions: &mut Vec<Submission>,
 ) -> Result<(SpatialState, Buffer), String> {

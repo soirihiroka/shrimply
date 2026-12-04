@@ -11,10 +11,8 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+use panko_core::{fraction_as_f64, fraction_denominator, fraction_numerator, fraction_snapped};
 use shrimply_editor_state::player_state;
-use shrimply_math_core::{
-    fraction_as_f64, fraction_denominator, fraction_numerator, fraction_snapped,
-};
 use shrimply_project_document::project::{AudioSource, ItemAddress, Time, TrackRef};
 use shrimply_tts::{
     Fraction, InputDefinition, Speech, TableColumn, TtsModel, TtsSettings, TtsValue, is_visible,

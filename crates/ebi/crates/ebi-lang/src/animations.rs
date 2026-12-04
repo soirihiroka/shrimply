@@ -134,7 +134,7 @@ pub(crate) fn definitions() -> &'static [Definition] {
             }
             parameters.extend([
                 p("duration", crate::animation_plan::duration_type(), false),
-                p("ease", ebi_core::Easing::ty(), false),
+                p("ease", ebi_core::easing_type(), false),
             ]);
             if matches!(kind, Kind::ExpandX | Kind::StretchXTo) {
                 parameters.extend([

@@ -8,11 +8,11 @@ use std::{
 use core::settings::VideoEncoder;
 use ffmpeg::format::Pixel;
 use ffmpeg_next as ffmpeg;
+use panko_core::Fraction;
 use shrimply_export_core::video::{
     self as core, ExportAudioEncoder, ExportContainer, ExportProgress, ExportVideoCodec,
     FrameTiming, RenderedFrame, VideoBackend,
 };
-use shrimply_math_core::Fraction;
 use shrimply_preview_render_metal::ExportRenderer;
 use shrimply_project_document::project::{Project, Time};
 

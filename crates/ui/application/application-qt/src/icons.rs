@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 pub(crate) fn register_bundled() {
     static RCC: OnceLock<Vec<u8>> = OnceLock::new();
     let _ = RCC.get_or_init(|| {
-        let rcc = build_rcc(shrimply_components_core::icons::ALL);
+        let rcc = build_rcc(ika::icons::ALL);
         let registered = unsafe { crate::ffi::register_rcc_resource(rcc.as_ptr()) };
         assert!(registered, "bundled Qt icon RCC must register");
         rcc

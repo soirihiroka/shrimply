@@ -4,6 +4,7 @@ use objc2::ClassType;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSStackView, NSTextField, NSView, NSWorkspace};
 use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
+use panko_core::fraction_as_f64;
 use shrimply_components_appkit::{
     ActionButton, MultilineTextInput, NumberPicker, SingleLineTextInput, Spinner, StringChoice,
     StringSelector, column_append_intrinsic, column_stack, control_row, row_stack, switch_row,
@@ -12,7 +13,6 @@ use shrimply_inspector_core::{
     InspectorControl,
     tts::{self, TtsEditorControl, TtsInputEdit},
 };
-use shrimply_math_core::fraction_as_f64;
 use shrimply_tts::TtsModel;
 
 use super::control::Context;

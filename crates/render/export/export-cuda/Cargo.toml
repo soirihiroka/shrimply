@@ -11,7 +11,7 @@ ffmpeg-next.workspace = true
 serde_json.workspace = true
 shrimply-export-core = { workspace = true, default-features = true }
 shrimply-gpu-cuda.workspace = true
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }
 shrimply-profiling.workspace = true
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-visual-cuda = { workspace = true }

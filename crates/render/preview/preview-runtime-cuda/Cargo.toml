@@ -6,10 +6,9 @@ edition = "2024"
 [dependencies]
 shrimply-preview-render-core.workspace = true
 shrimply-3dgs-core = { workspace = true }
-shrimply-preview-interaction-skia = { workspace = true }
-shrimply-surface-gl-skia = { workspace = true }
+shrimply-preview-interaction-nori = { workspace = true }
+shrimply-surface-gl = { workspace = true }
 shrimply-gpu-cuda.workspace = true
-glam.workspace = true
 glow.workspace = true
 libc.workspace = true
 shrimply-audio-engine = { workspace = true }
@@ -17,12 +16,12 @@ shrimply-cross-ui-theme = { workspace = true }
 shrimply-property-model = { workspace = true }
 shrimply-project-evaluation = { workspace = true }
 shrimply-gpu-cuda-memory = { workspace = true }
-shrimply-math-color = { workspace = true, features = ["skia"] }
-shrimply-math-core = { workspace = true }
+panko = { workspace = true, features = ["skia"] }
+panko-core = { workspace = true }
 shrimply-playback-performance = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
-shrimply-preview-provider-skia = { workspace = true }
-shrimply-components-skia = { workspace = true }
+shrimply-preview-provider-nori = { workspace = true }
+shrimply-components-nori = { workspace = true }
 shrimply-editor-state = { workspace = true }
 shrimply-visual-cuda = { workspace = true }
 shrimply-visual-core = { workspace = true }

@@ -4,7 +4,7 @@ use ::image::{
     ImageBuffer, Rgba, Rgba32FImage, RgbaImage,
     imageops::{self, FilterType},
 };
-use shrimply_math_color::{Color as FloatColor, LayerBlendMode};
+use panko::{Color as FloatColor, LayerBlendMode};
 pub(super) const FILTERS: [(&str, FilterType); 5] = [
     ("nearest", FilterType::Nearest),
     ("triangle", FilterType::Triangle),

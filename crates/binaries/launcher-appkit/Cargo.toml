@@ -12,7 +12,7 @@ shrimply-launcher-ffi.workspace = true
 shrimply-cross-ui-core = { workspace = true }
 shrimply-components-core = { workspace = true }
 shrimply-i18n.workspace = true
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }
 shrimply-project-types = { workspace = true }
 shrimply-process-reporting = { workspace = true }
 tracing.workspace = true

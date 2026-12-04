@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use shrimply_math_core::{
+use panko_core::{
     FRACTION_ZERO, Fraction, fraction_as_f64, fraction_from_f64, fraction_from_integer,
     fraction_is_finite,
 };

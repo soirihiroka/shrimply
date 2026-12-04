@@ -26,7 +26,7 @@ pub(super) fn transform_vec2_expression_output(
     target: &InspectorTarget,
     field: shrimply_inspector_core::transform::Vec2Field,
     timeline_id: uuid::Uuid,
-) -> Result<Option<shrimply_inspector_core::InspectorExpressionOutput<glam::Vec2>>, String> {
+) -> Result<Option<shrimply_inspector_core::InspectorExpressionOutput<panko::Vec2>>, String> {
     with_controller(|controller| {
         controller.transform_vec2_expression_output(target, field, timeline_id)
     })
@@ -67,7 +67,7 @@ pub(super) fn timeline_vector2_value(
     target: &InspectorTarget,
     timeline_id: Option<uuid::Uuid>,
     path: &str,
-) -> Result<glam::Vec2, String> {
+) -> Result<panko::Vec2, String> {
     with_controller(|controller| controller.timeline_vector2_value(target, path, timeline_id))
 }
 
@@ -75,7 +75,7 @@ pub(super) fn timeline_vector3_value(
     target: &InspectorTarget,
     timeline_id: uuid::Uuid,
     path: &str,
-) -> Result<glam::Vec3, String> {
+) -> Result<panko::Vec3, String> {
     with_controller(|controller| controller.timeline_vector3_value(target, path, timeline_id))
 }
 

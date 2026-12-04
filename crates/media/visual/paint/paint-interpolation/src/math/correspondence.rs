@@ -1,4 +1,4 @@
-use glam::{Mat2, Vec2};
+use panko::{Mat2, Vec2};
 
 use super::{
     cumulative_lengths, geometry::centroid, geometry::polyline_length, resample_stroke,

@@ -1,9 +1,9 @@
 //! The native host forwards graph input and presents the shared Skia controller.
 use serde_json::{Value, json};
 #[cfg(target_os = "android")]
-use shrimply_components_skia::canvas::TimelinePainter;
-use shrimply_components_skia::canvas::Vec2;
-use shrimply_framegraph_skia::{
+use shrimply_components_nori::canvas::TimelinePainter;
+use shrimply_components_nori::canvas::Vec2;
+use shrimply_framegraph_nori::{
     FrameGraphInputResult, FrameGraphKey, FrameGraphModifiers, FrameGraphPointerButton,
     FrameGraphPointerPosition, FrameGraphScrollInput,
 };

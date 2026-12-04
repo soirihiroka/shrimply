@@ -1,5 +1,5 @@
 use super::*;
-use glam::IVec2;
+use panko::IVec2;
 
 pub(crate) struct ToolkitPreviewRenderer {
     renderer: VideoRenderer,

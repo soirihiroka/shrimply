@@ -2,7 +2,7 @@ use super::{KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, tim
 use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     Cursor, CursorUpdate, PointerEvent, PreviewBuilder, PreviewContext, PreviewEditOutcome,
     PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget,
 };
@@ -27,8 +27,8 @@ enum DirectionalBlurControl {
 struct DirectionalBlurPreview {
     target: PreviewTarget,
     original: DirectionalBlurModifier,
-    map: glam::Mat3,
-    size: glam::Vec2,
+    map: panko::Mat3,
+    size: panko::Vec2,
     radius: f32,
     angle: f32,
     editable: [bool; 2],
@@ -69,9 +69,9 @@ impl DirectionalBlurModifier {
 }
 #[cfg(feature = "preview")]
 impl DirectionalBlurPreview {
-    fn points(&self) -> (glam::Vec2, glam::Vec2, glam::Vec2) {
+    fn points(&self) -> (panko::Vec2, panko::Vec2, panko::Vec2) {
         let center = self.size * 0.5;
-        let direction = glam::Vec2::from_angle(self.angle.to_radians());
+        let direction = panko::Vec2::from_angle(self.angle.to_radians());
         (
             self.map.transform_point2(center),
             self.map.transform_point2(center + direction * self.radius),
@@ -79,7 +79,7 @@ impl DirectionalBlurPreview {
                 .transform_point2(center + direction * ANGLE_HANDLE_DISTANCE),
         )
     }
-    fn hit(&self, point: glam::Vec2) -> Option<DirectionalBlurControl> {
+    fn hit(&self, point: panko::Vec2) -> Option<DirectionalBlurControl> {
         let (_, radius, angle) = self.points();
         if self.editable[0] && super::preview::hit(point, radius) {
             Some(DirectionalBlurControl::Radius)
@@ -94,7 +94,7 @@ impl DirectionalBlurPreview {
 impl PreviewProvider for DirectionalBlurPreview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         _context: &dyn PreviewContext,
     ) {
         let (center, radius, angle) = self.points();
@@ -143,7 +143,7 @@ impl PreviewProvider for DirectionalBlurPreview {
                     .expect("directional blur preview target has wrong type");
                 let value = match control {
                     DirectionalBlurControl::Radius => delta
-                        .dot(glam::Vec2::from_angle(self.angle.to_radians()))
+                        .dot(panko::Vec2::from_angle(self.angle.to_radians()))
                         .max(0.0),
                     DirectionalBlurControl::Angle => delta.y.atan2(delta.x).to_degrees(),
                 };

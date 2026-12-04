@@ -6,7 +6,7 @@ use crate::{
 
 use ffmpeg::format::Pixel;
 use ffmpeg_next as ffmpeg;
-use shrimply_math_core::Fraction;
+use panko_core::Fraction;
 
 use std::borrow::Cow;
 use std::rc::Rc;

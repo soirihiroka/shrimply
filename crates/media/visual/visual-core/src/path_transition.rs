@@ -35,21 +35,21 @@ pub fn morphed_path(from: &Path, to: &Path, progress: f32) -> Path {
         let mut to_points = virtual_keypoints(to_contour, keypoint_count, to.bounds().center());
         let from_vectors = from_points
             .iter()
-            .map(|point| glam::Vec2::new(point.x, point.y))
+            .map(|point| panko::Vec2::new(point.x, point.y))
             .collect::<Vec<_>>();
         let to_vectors = to_points
             .iter()
-            .map(|point| glam::Vec2::new(point.x, point.y))
+            .map(|point| panko::Vec2::new(point.x, point.y))
             .collect::<Vec<_>>();
-        to_points.rotate_left(shrimply_math_media::closest_cyclic_shift(
+        to_points.rotate_left(panko_media::closest_cyclic_shift(
             &from_vectors,
             &to_vectors,
         ));
 
         for (point_index, (from, to)) in from_points.into_iter().zip(to_points).enumerate() {
             let point = Point::new(
-                shrimply_math_media::lerp(from.x, to.x, progress),
-                shrimply_math_media::lerp(from.y, to.y, progress),
+                panko_media::lerp(from.x, to.x, progress),
+                panko_media::lerp(from.y, to.y, progress),
             );
             if point_index == 0 {
                 output.move_to(point);
@@ -105,7 +105,7 @@ pub fn facet_glint_clip(bounds: skia_safe::Rect, progress: f32) -> Option<Path> 
     (progress > 0.0 && progress < 1.0).then(|| {
         let width = bounds.width() * 0.1;
         let slant = bounds.height() * 0.18;
-        let center = shrimply_math_media::lerp(bounds.left - width, bounds.right + width, progress);
+        let center = panko_media::lerp(bounds.left - width, bounds.right + width, progress);
         Path::polygon(
             &[
                 (center - width + slant, bounds.top).into(),
@@ -123,7 +123,7 @@ pub fn facet_glint_clip(bounds: skia_safe::Rect, progress: f32) -> Option<Path> 
 pub fn coalesce_mask(bounds: skia_safe::Rect, progress: f32, pool_count: usize) -> Path {
     let mut pools = PathBuilder::new();
     for index in 0..pool_count.clamp(2, 5) {
-        let (center, radius) = shrimply_math_media::coalesce_pool(progress, index);
+        let (center, radius) = panko_media::coalesce_pool(progress, index);
         if radius <= 0.0 {
             continue;
         }
@@ -206,7 +206,7 @@ pub fn contour_current_paint(progress: f32, width: f32, trail: f32) -> Paint {
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
     paint.set_color(Color::WHITE);
-    paint.set_alpha_f(shrimply_math_media::transition_accent(progress) * 0.72);
+    paint.set_alpha_f(panko_media::transition_accent(progress) * 0.72);
     paint.set_style(PaintStyle::Stroke);
     paint.set_stroke_width(width.max(1.0));
     let stop = progress.clamp(0.0, 1.0);
@@ -223,11 +223,11 @@ pub fn living_fill_paint(
     angle_degrees: f32,
 ) -> Option<Paint> {
     let band = bounds.width().max(bounds.height()) * band_width.clamp(0.03, 0.6);
-    let direction = shrimply_math_media::polar_degrees(1.0, angle_degrees);
+    let direction = panko_media::polar_degrees(1.0, angle_degrees);
     let span =
         direction.x.abs() * bounds.width() * 0.5 + direction.y.abs() * bounds.height() * 0.5 + band;
-    let center = glam::Vec2::new(bounds.center_x(), bounds.center_y())
-        + direction * shrimply_math_media::lerp(-span, span, progress.clamp(0.0, 1.0));
+    let center = panko::Vec2::new(bounds.center_x(), bounds.center_y())
+        + direction * panko_media::lerp(-span, span, progress.clamp(0.0, 1.0));
     let colors = [
         Color4f::new(1.0, 1.0, 1.0, 1.0),
         Color4f::new(1.0, 1.0, 1.0, 0.78),
@@ -294,12 +294,8 @@ pub fn submobject_progress(transition: GeneratedTransition, index: usize, count:
     } else {
         index
     };
-    let progress = shrimply_math_media::lagged_transition_progress(
-        transition.progress,
-        index,
-        count,
-        lag_ratio,
-    );
+    let progress =
+        panko_media::lagged_transition_progress(transition.progress, index, count, lag_ratio);
     transition
         .interpolation
         .value(f64::from(match transition.side {

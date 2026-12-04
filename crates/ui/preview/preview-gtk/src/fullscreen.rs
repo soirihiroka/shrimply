@@ -1,7 +1,7 @@
 use super::*;
 use shrimply_components_gtk::ui::I18nWidgetExt;
 
-use shrimply_preview_interaction_skia::fullscreen::{CONTROLS_HIDE_DELAY, ControlsMotion};
+use shrimply_preview_interaction_nori::fullscreen::{CONTROLS_HIDE_DELAY, ControlsMotion};
 const RESTORE_ICON: &str = "arrows-pointing-inward-symbolic";
 const CONTROLS_CLASS: &str = "preview-fullscreen-controls";
 

@@ -1,5 +1,5 @@
-use glam::{Quat, Vec2, Vec3};
-use shrimply_math_geometry::distance_to_segment;
+use panko::{Quat, Vec2, Vec3};
+use panko_geometry::distance_to_segment;
 
 use super::{
     Axis, CameraDrag, CameraEdit, Control, ControlInput, DragOptions, Edit, Gizmo, GizmoAxis,

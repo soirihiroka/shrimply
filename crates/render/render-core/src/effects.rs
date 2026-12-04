@@ -4,8 +4,8 @@ use crate::ColorCorrectionParams;
 
 #[derive(Clone, Copy)]
 pub struct CornerPin {
-    pub inverse_homography: glam::Mat3,
-    pub corners: [glam::Vec2; 4],
+    pub inverse_homography: panko::Mat3,
+    pub corners: [panko::Vec2; 4],
     pub perspective: f32,
 }
 
@@ -21,12 +21,12 @@ pub enum PixelEffect {
 
     ChromaKey(crate::ChromaKeyParams),
     BulgePinch {
-        center: glam::Vec2,
+        center: panko::Vec2,
         radius_fraction: f32,
         strength: f32,
     },
     Twirl {
-        center: glam::Vec2,
+        center: panko::Vec2,
         radius_fraction: f32,
         angle: f32,
     },
@@ -38,14 +38,14 @@ pub enum PixelEffect {
     },
     Fisheye {
         intensity: f32,
-        center: glam::Vec2,
+        center: panko::Vec2,
     },
     LensDistortion {
         distortion: f32,
-        center: glam::Vec2,
+        center: panko::Vec2,
     },
     Kaleidoscope(crate::KaleidoscopeParams),
-    ChannelMixer(glam::Mat3),
+    ChannelMixer(panko::Mat3),
     ColorizeDuotone(crate::ColorizeDuotoneParams),
     Threshold(crate::ThresholdParams),
     EdgeDetection(crate::EdgeDetectionParams),
@@ -138,7 +138,7 @@ pub enum Value {
     },
     DropShadow(crate::DropShadowParams),
     Kaleidoscope(crate::KaleidoscopeParams),
-    ChannelMixer(glam::Mat3),
+    ChannelMixer(panko::Mat3),
     Halftone(crate::HalftoneParams),
     Buffer(BufferSlot),
     U32(u32),
@@ -146,7 +146,7 @@ pub enum Value {
     F32(f32),
     Floats(Vec<f32>),
     SampledBlur {
-        center: glam::Vec2,
+        center: panko::Vec2,
         amount: f32,
         samples: u32,
     },
@@ -309,7 +309,7 @@ impl SpatialState {
             self.texture_edges,
             self.modifier_crop,
             self.modifier_crop_pixels,
-            glam::Vec2::new(
+            panko::Vec2::new(
                 parameters.source_width as f32,
                 parameters.source_height as f32,
             ),
@@ -368,10 +368,10 @@ pub struct MotionMaterialization {
 
 pub fn motion_materialization(
     state: SpatialState,
-    samples: &[shrimply_math_geometry::ComposedTransform2D],
+    samples: &[panko_geometry::ComposedTransform2D],
     size: (u32, u32),
 ) -> Result<MotionMaterialization, String> {
-    let inverses = shrimply_math_geometry::motion_sample_inverses(state.transform, samples);
+    let inverses = panko_geometry::motion_sample_inverses(state.transform, samples);
     let (mut source, baked) = state.materialization(size);
     source.inverse = crate::math::inverse_affine(state.transform)
         .or_else(|| inverses.first().copied())
@@ -438,7 +438,7 @@ impl PixelEffect {
 
     pub fn is_identity(&self) -> bool {
         if let Self::CornerPin(parameters) = self {
-            return parameters.corners == shrimply_math_geometry::UNIT_QUAD;
+            return parameters.corners == panko_geometry::UNIT_QUAD;
         }
         matches!(
             self,
@@ -496,7 +496,7 @@ pub struct TransitionMask {
     pub visibility: f32,
     pub angle_degrees: f32,
     pub softness: f32,
-    pub center: glam::Vec2,
+    pub center: panko::Vec2,
     pub normalized_center: bool,
     pub grain_size: u32,
     pub line_variation: f32,

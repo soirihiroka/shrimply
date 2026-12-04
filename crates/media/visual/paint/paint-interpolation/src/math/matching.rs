@@ -1,6 +1,6 @@
 use hashbrown::HashSet;
 
-use glam::Vec2;
+use panko::Vec2;
 use rayon::prelude::*;
 
 use super::{

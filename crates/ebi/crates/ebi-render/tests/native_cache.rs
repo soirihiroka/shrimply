@@ -1,4 +1,4 @@
-#[path = "../../../../media/fonts/tests/support/registered.rs"]
+#[path = "../../../../ika/crates/ika-fonts/tests/support/registered.rs"]
 mod font_file;
 use ebi_core::{Fraction, Viewport};
 use ebi_lang::{Engine, MemorySources};

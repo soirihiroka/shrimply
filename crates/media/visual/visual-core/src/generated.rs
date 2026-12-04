@@ -1,7 +1,7 @@
 //! Shared vector drawing boundary; GPU backends supply the destination Skia canvas.
-use shrimply_drawing_skia::{CanvasOperation, draw_with_operations};
-use shrimply_math_geometry::ComposedTransform2D;
-use shrimply_project_document::project::{CanvasSize, SkiaDrawingStrategy};
+use panko_geometry::ComposedTransform2D;
+use shrimply_drawing::{CanvasOperation, draw_with_operations};
+use shrimply_project_document::project::CanvasSize;
 use shrimply_project_evaluation::{TransformEvaluation, TransformExpressionCache};
 use shrimply_visual_modifiers::text_mask::{TextMaskDirection, TextMaskPartialMode};
 use skia_safe::{Canvas, Color, PictureRecorder};
@@ -47,7 +47,6 @@ pub struct GeneratedFrame {
     pub operations: Vec<VectorOperation>,
     pub render_size: CanvasSize,
     pub canvas_size: CanvasSize,
-    pub drawing_strategy: SkiaDrawingStrategy,
 }
 
 impl GeneratedFrame {
@@ -62,7 +61,6 @@ impl GeneratedFrame {
             (self.render_size, self.canvas_size),
             &*self.visual,
             &self.operations,
-            self.drawing_strategy,
             &self.evaluation,
             expressions,
         );
@@ -83,8 +81,8 @@ pub enum VectorOperation {
     Repeat {
         copies_x: u32,
         copies_y: u32,
-        step: glam::Vec2,
-        row_offset: glam::Vec2,
+        step: panko::Vec2,
+        row_offset: panko::Vec2,
     },
     ShakyPath {
         amplitude: f32,
@@ -124,7 +122,7 @@ pub fn draw_visual(
     canvas_sizes: (CanvasSize, CanvasSize),
     visual: &dyn GeneratedVisual,
     operations: &[VectorOperation],
-    drawing_strategy: SkiaDrawingStrategy,
+
     eval: &TransformEvaluation,
     expression_cache: &mut TransformExpressionCache,
 ) {
@@ -140,23 +138,25 @@ pub fn draw_visual(
     ));
     let path_effect = shaky_path_effect(operations);
     let canvas_operations = canvas_operations(operations);
-    match drawing_strategy {
-        SkiaDrawingStrategy::Immediate => {
-            draw_with_operations(canvas, &canvas_operations, |canvas| {
-                visual.draw(canvas, eval, expression_cache, path_effect.as_ref());
-            });
-        }
-        SkiaDrawingStrategy::Picture => draw_picture(
-            canvas,
-            canvas_size.width.max(1),
-            canvas_size.height.max(1),
-            visual,
-            &canvas_operations,
-            eval,
-            expression_cache,
-            path_effect.as_ref(),
-        ),
-    }
+    let bounds = skia_safe::Rect::from_xywh(
+        0.0,
+        0.0,
+        canvas_size.width.max(1) as f32,
+        canvas_size.height.max(1) as f32,
+    );
+    let mut recorder = PictureRecorder::new();
+    visual.draw(
+        recorder.begin_recording(bounds, false),
+        eval,
+        expression_cache,
+        path_effect.as_ref(),
+    );
+    let picture = recorder
+        .finish_recording_as_picture(Some(&bounds))
+        .expect("vector recording should contain a canvas");
+    draw_with_operations(canvas, &canvas_operations, |canvas| {
+        canvas.draw_picture(&picture, None, None);
+    });
     canvas.restore();
 }
 
@@ -211,33 +211,6 @@ fn canvas_operations(operations: &[VectorOperation]) -> Vec<CanvasOperation> {
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_picture(
-    canvas: &Canvas,
-    width: u32,
-    height: u32,
-    visual: &dyn GeneratedVisual,
-    operations: &[CanvasOperation],
-    eval: &TransformEvaluation,
-    expression_cache: &mut TransformExpressionCache,
-    path_effect: Option<&skia_safe::PathEffect>,
-) {
-    let bounds = skia_safe::Rect::from_xywh(0.0, 0.0, width as f32, height as f32);
-    let mut recorder = PictureRecorder::new();
-    visual.draw(
-        recorder.begin_recording(bounds, false),
-        eval,
-        expression_cache,
-        path_effect,
-    );
-    let picture = recorder
-        .finish_recording_as_picture(Some(&bounds))
-        .expect("vector recording should contain a canvas");
-    draw_with_operations(canvas, operations, |canvas| {
-        canvas.draw_picture(&picture, None, None);
-    });
-}
-
 use shrimply_project_document::project::{Time, TransitionSide, VideoItem, VisualTransitionKind};
 
 pub fn transition(item: &VideoItem, position: Time, scene_3d: bool) -> Option<GeneratedTransition> {
@@ -279,7 +252,7 @@ pub fn transition(item: &VideoItem, position: Time, scene_3d: bool) -> Option<Ge
                         TransitionSide::Intro => item.start,
                         TransitionSide::Outro => item.end.saturating_sub(transition.duration),
                     };
-                    shrimply_math_media::seed_at_frequency(
+                    panko_media::seed_at_frequency(
                         position.saturating_sub(start),
                         transition.effect_seed_frequency,
                     )

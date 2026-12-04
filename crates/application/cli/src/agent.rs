@@ -433,11 +433,11 @@ fn arguments(matches: &ArgMatches, definition: &commands::Command) -> Result<Val
 
 fn parse_argument(name: &str, value: &str, property: &Value) -> Result<Value, String> {
     if name == "fps" && !value.starts_with(['@', '{']) {
-        let rate: shrimply_math_core::Fraction = value
+        let rate: panko_core::Fraction = value
             .parse()
             .map_err(|_| "invalid arguments: fps must be an exact ratio, integer, or decimal")?;
         if !rate.is_finite()
-            || rate <= shrimply_math_core::Fraction::from(0_u8)
+            || rate <= panko_core::Fraction::from(0_u8)
             || rate
                 .numer()
                 .is_none_or(|value| i64::try_from(*value).is_err())

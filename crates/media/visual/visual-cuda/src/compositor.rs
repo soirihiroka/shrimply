@@ -166,7 +166,7 @@ impl Default for RenderSessions {
 
 impl RenderSessions {
     fn new(audio_sample_rate: u32, export: bool, resource_config: RenderResourceConfig) -> Self {
-        shrimply_gpu_cuda_memory::configure(shrimply_math_media::gib_to_bytes(
+        shrimply_gpu_cuda_memory::configure(panko_media::gib_to_bytes(
             resource_config.gpu_host_memory_gib,
         ));
         Self {
@@ -214,9 +214,7 @@ impl RenderSessions {
         );
         self.resource_config = config;
         self.decoders.configure(config.maximum_temporal_decoders);
-        shrimply_gpu_cuda_memory::configure(shrimply_math_media::gib_to_bytes(
-            config.gpu_host_memory_gib,
-        ));
+        shrimply_gpu_cuda_memory::configure(panko_media::gib_to_bytes(config.gpu_host_memory_gib));
     }
 
     fn remove_manim_replacement(&mut self, replacement: &VisualElementKey) {
@@ -360,8 +358,6 @@ enum CachedMorph {
         flow: shrimply_visual_core::raster_morph::OpticalFlowField,
         source_compositing: ResolvedCompositing,
         target_compositing: ResolvedCompositing,
-        source_strategy: shrimply_project_document::project::SkiaDrawingStrategy,
-        target_strategy: shrimply_project_document::project::SkiaDrawingStrategy,
     },
 }
 
@@ -376,7 +372,7 @@ fn solid_video_layer(
 ) -> Result<VideoLayer, String> {
     Ok(VideoLayer::Rgba {
         layer: compositor.solid_layer(canvas_size, color)?,
-        transform: shrimply_math_geometry::ComposedTransform2D::IDENTITY,
+        transform: panko_geometry::ComposedTransform2D::IDENTITY,
         motion_blur: None,
         sample_method: VideoSampleMethod::Nearest,
         compositing: ResolvedCompositing {

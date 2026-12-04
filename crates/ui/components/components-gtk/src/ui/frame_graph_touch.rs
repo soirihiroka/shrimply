@@ -1,5 +1,5 @@
 use super::*;
-use shrimply_components_skia::input::TouchPhase;
+use shrimply_components_nori::input::TouchPhase;
 
 pub(super) fn connect(
     area: &gtk::GLArea,

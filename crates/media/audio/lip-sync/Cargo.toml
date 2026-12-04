@@ -5,6 +5,6 @@ edition = "2024"
 
 [dependencies]
 hashbrown.workspace = true
-shrimply-math-media = { workspace = true }
-shrimply-math-core.workspace = true
+panko-media = { workspace = true }
+panko-core.workspace = true
 shrimply-rhubarb-lip-sync.workspace = true

@@ -7,7 +7,7 @@ exact playback state are shared with the desktop. Android uses the existing FFmp
 audio engine, Pango/Cairo, shared Rust vision, Poppler, and Vulkan compositor crates, while
 excluding GTK and CUDA host code. Video export uses the shared export pipeline.
 
-The Rust `shrimply-timeline-skia::scene::Scene` owns the same timeline drawing,
+The Rust `shrimply-timeline-nori::scene::Scene` owns the same timeline drawing,
 selection, editing, media jobs and input behavior as GTK, AppKit and Qt. Compose owns
 Android's native launcher, header, transport, menus, and adaptive panes.
 

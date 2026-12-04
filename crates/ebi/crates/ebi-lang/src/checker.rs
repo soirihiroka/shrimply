@@ -1782,6 +1782,9 @@ impl Checker<'_> {
                 ));
             }
         }
+        if let Some(builtin) = prelude::qualified_builtin(callee) {
+            return self.native(expr, builtin.name, None, env, expected, variables);
+        }
         if let ExprKind::Member(base, name) = &callee.kind {
             let receiver = self.expression(base, env, None, variables)?;
             if let Some(builtin) = crate::prelude::methods_for(&receiver)

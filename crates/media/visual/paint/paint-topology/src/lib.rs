@@ -1,9 +1,9 @@
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
-use glam::{DVec2, Vec2};
+use panko::{DVec2, Vec2};
+use panko_geometry::Rect;
 use rayon::prelude::*;
-use shrimply_math_geometry::Rect;
 
 const RELATIVE_VERTEX_EPSILON: f64 = 1.0e-7;
 const MINIMUM_VERTEX_EPSILON: f64 = 1.0e-7;

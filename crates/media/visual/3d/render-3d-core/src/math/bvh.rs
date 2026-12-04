@@ -1,5 +1,5 @@
 use crate::ObjRenderSession;
-use glam::{Mat4, Vec3};
+use panko::{Mat4, Vec3};
 
 const LEAF_TRIANGLES: usize = 4;
 

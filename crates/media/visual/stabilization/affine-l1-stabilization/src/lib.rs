@@ -7,11 +7,11 @@ mod flow_nvidia;
 pub mod sparse;
 pub mod video;
 
-use glam::{Mat3, UVec2, Vec2, Vec3};
 use good_lp::{
     Expression, IntoAffineExpression, ProblemVariables, Solution, SolutionStatus, SolverModel,
     Variable, highs, variable,
 };
+use panko::{Mat3, UVec2, Vec2, Vec3};
 use std::path::Path;
 
 use shrimply_vision::math::{AffineOptions, estimate_affine as fit_affine};

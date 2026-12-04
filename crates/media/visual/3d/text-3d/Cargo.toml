@@ -5,13 +5,13 @@ edition = "2024"
 
 [features]
 default = ["mesh"]
-mesh = ["dep:shrimply-fonts", "dep:cairo", "dep:glib", "dep:lyon_tessellation", "dep:pango", "dep:pangocairo", "dep:tracing"]
+mesh = ["dep:ika-fonts", "dep:cairo", "dep:glib", "dep:lyon_tessellation", "dep:pango", "dep:pangocairo", "dep:tracing"]
 
 [dependencies]
-shrimply-fonts = { workspace = true, features = ["native"], optional = true }
+ika-fonts = { workspace = true, features = ["native"], optional = true }
 hashbrown.workspace = true
 cairo = { workspace = true, features = ["freetype"], optional = true }
-glam.workspace = true
+panko.workspace = true
 glib = { workspace = true, optional = true }
 lyon_tessellation = { workspace = true, optional = true }
 pango = { workspace = true, features = ["v1_56"], optional = true }

@@ -21,6 +21,7 @@ use objc2_foundation::{
     NSURL, ns_string,
 };
 use objc2_quartz_core::{CAGradientLayer, kCACornerCurveContinuous};
+use panko_core::fraction_new;
 use serde_json::{Value, json};
 use shrimply_components_appkit::{
     ActionButton, ColorPicker, StringChoice, StringSelector, Switch, bundled_symbol, column_append,
@@ -30,7 +31,6 @@ use shrimply_editor_state::preferences::{
     self, PreferenceId, PreferencePage, PreferenceValue, SharedPreferences,
 };
 use shrimply_i18n::text;
-use shrimply_math_core::fraction_new;
 use shrimply_settings_ffi::Preferences;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;

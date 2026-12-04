@@ -10,9 +10,9 @@ use std::error::Error;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use glam::Vec2;
+use panko::Vec2;
+use panko_core::Fraction;
 use serde_json::Value;
-use shrimply_math_core::Fraction;
 use shrimply_media_import::interchange_path;
 use shrimply_project_document::{
     AudioGenerator, AudioItem, AudioSource, AudioSpeedMethod, AudioTrack, AudioWaveform,
@@ -396,7 +396,7 @@ impl<'a> Converter<'a> {
                     let Some(position) = counter_position(counter, source_frame) else {
                         continue;
                     };
-                    if shrimply_math_core::smpte_timecode(position, self.fps, counter.drop_frame)
+                    if panko_core::smpte_timecode(position, self.fps, counter.drop_frame)
                         .is_some_and(|timecode| timecode.frames == 0)
                     {
                         source_frames.push(source_frame);
@@ -954,11 +954,11 @@ fn counter_text(
     if matches!(counter.style, CounterStyle::Frames) {
         return Ok(position.to_string());
     }
-    let timecode = shrimply_math_core::smpte_timecode(position, fps, counter.drop_frame)
+    let timecode = panko_core::smpte_timecode(position, fps, counter.drop_frame)
         .ok_or_else(|| invalid("could not format counter timecode"))?;
     Ok(match counter.style {
         CounterStyle::Frames => unreachable!(),
-        CounterStyle::Timecode => shrimply_math_core::format_smpte_timecode(timecode),
+        CounterStyle::Timecode => panko_core::format_smpte_timecode(timecode),
         CounterStyle::Clock => format!(
             "{:02}:{:02}:{:02}",
             timecode.hours, timecode.minutes, timecode.seconds

@@ -1,4 +1,4 @@
-use shrimply_preview_provider_skia::Cursor;
+use shrimply_preview_provider_nori::Cursor;
 
 pub(super) const fn name(cursor: Cursor) -> &'static str {
     match cursor {

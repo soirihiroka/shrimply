@@ -1,7 +1,7 @@
+use panko_core::Fraction;
 use shrimply_editing_runtime::attached::BuildVersion;
 pub use shrimply_editing_runtime::attached::restart_local_service;
 use shrimply_launcher_ffi::{LOCAL_SOURCE, ProjectFilter, project_filters};
-use shrimply_math_core::Fraction;
 use shrimply_project_document::project;
 pub use shrimply_project_service::catalog::{
     ProjectCatalog, ProjectEntry, ProjectSource, list as load_projects, local_catalog,

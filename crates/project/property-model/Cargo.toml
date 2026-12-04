@@ -4,12 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-shrimply-fonts.workspace = true
+ika-fonts.workspace = true
 hashbrown.workspace = true
-glam = { workspace = true, features = ["serde"] }
 num-traits.workspace = true
 serde = { workspace = true, features = ["derive"] }
-shrimply-math-color = { workspace = true }
+panko = { workspace = true }
 shrimply-render-core = { workspace = true }
 shrimply-timeline-value = { workspace = true }
 uuid = { workspace = true, features = ["v4", "serde"] }

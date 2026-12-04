@@ -8,9 +8,9 @@ use ffmpeg::format::Pixel;
 use ffmpeg::sys;
 use ffmpeg_next as ffmpeg;
 use libc::EAGAIN;
+use panko_core::{Fraction, frame_count, time_from_frame};
 use serde::{Deserialize, Serialize};
 use shrimply_dependency_queue::{Progress, Scheduler, TaskContext};
-use shrimply_math_core::{Fraction, frame_count, time_from_frame};
 use shrimply_project_document::project::{self, Project, Time};
 
 const EXPORT_DEBUG_FRAME_PERIOD: u64 = 300;
@@ -1058,7 +1058,7 @@ pub fn rgba_to_gif_frame(
     for row in source.data(0).chunks_exact(source.stride(0)).take(height) {
         rgba.extend_from_slice(&row[..row_bytes]);
     }
-    let quantized = shrimply_math_color::quantize_gif_rgba(&rgba, width, height, palette_colors);
+    let quantized = panko::quantize_gif_rgba(&rgba, width, height, palette_colors);
     let mut frame = ffmpeg::frame::Video::new(Pixel::PAL8, source.width(), source.height());
     let destination_stride = frame.stride(0);
     for (source_row, destination_row) in quantized

@@ -17,11 +17,11 @@ impl FrameSource for Compositor {
             snap_content: true,
         });
         objc2::rc::autoreleasepool(|_| {
-            self.poll_accurate_image(project, position)?
-                .map_or(Ok(FrameStatus::Pending), |image| {
-                    crate::capture::rgba(&image, CanvasSize { width, height })
-                        .map(FrameStatus::Ready)
-                })
+            Ok(self
+                .poll_accurate_rgba(project, position, CanvasSize { width, height })?
+                .map_or(FrameStatus::Pending, |frame| {
+                    FrameStatus::Ready(frame.pixels)
+                }))
         })
     }
 }

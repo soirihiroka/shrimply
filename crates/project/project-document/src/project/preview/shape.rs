@@ -1,5 +1,5 @@
-use glam::{Mat2, Mat3, Vec2};
-use shrimply_preview_provider_skia::{
+use panko::{Mat2, Mat3, Vec2};
+use shrimply_preview_provider_nori::{
     Color, Cursor, CursorUpdate, Paint, PointerEvent, PreviewBuilder, PreviewContext,
     PreviewEditOutcome, PreviewEditSink, PreviewFacetKey, PreviewItemGeometry, PreviewProvider,
     PreviewRefresh, PreviewResponse, PreviewTarget, Stroke, draw_control_line, draw_control_rect,
@@ -236,7 +236,7 @@ impl ShapeHandler {
     }
 
     fn ellipse_geometry(&self) -> Option<EllipseGeometry> {
-        let ellipse = shrimply_math_geometry::ellipse_segment(
+        let ellipse = panko_geometry::ellipse_segment(
             self.size(),
             self.controls.ellipse_completion_degrees.max(f32::EPSILON),
         )?;
@@ -378,10 +378,10 @@ impl ShapeHandler {
 
     fn draw_content(
         &self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         context: &dyn PreviewContext,
     ) {
-        let color = shrimply_preview_provider_skia::selection_color();
+        let color = shrimply_preview_provider_nori::selection_color();
         let guide = Color::new(0.88, 0.88, 0.88, 0.6);
         match self.controls.shape {
             ShapeKind::Star => {
@@ -488,7 +488,7 @@ impl ShapeHandler {
                             )
                         })
                         .collect::<Vec<_>>();
-                    shrimply_preview_provider_skia::drawing::polyline(
+                    shrimply_preview_provider_nori::drawing::polyline(
                         painter,
                         &points,
                         ellipse.sweep_radians >= core::f32::consts::TAU - f32::EPSILON,
@@ -506,15 +506,15 @@ impl ShapeHandler {
 
     fn draw_appearance(
         &self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         context: &dyn PreviewContext,
     ) {
-        let color = shrimply_preview_provider_skia::selection_color();
+        let color = shrimply_preview_provider_nori::selection_color();
         let outline = Vec2::splat(self.controls.outline_width);
         draw_control_rect(
             painter,
             self.screen_map(context),
-            shrimply_preview_provider_skia::Rect {
+            shrimply_preview_provider_nori::Rect {
                 min: self.origin() - outline,
                 max: self.origin() + self.size() + outline,
             },
@@ -556,7 +556,7 @@ impl ShapeHandler {
             draw_control_rect(
                 painter,
                 self.screen_map(context),
-                shrimply_preview_provider_skia::Rect {
+                shrimply_preview_provider_nori::Rect {
                     min: self.origin() + shadow - self.center() - footprint,
                     max: self.origin() + self.size() + shadow - self.center() + footprint,
                 },
@@ -567,7 +567,7 @@ impl ShapeHandler {
 
     fn draw_local_line(
         &self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         start: Vec2,
         end: Vec2,
         color: Color,
@@ -583,7 +583,7 @@ impl ShapeHandler {
 
     fn draw_local_circle(
         &self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         center: Vec2,
         radius: f32,
         color: Color,
@@ -591,7 +591,7 @@ impl ShapeHandler {
     ) {
         let edge = self.local_to_screen(center + Vec2::X * radius, context);
         let center = self.local_to_screen(center, context);
-        shrimply_preview_provider_skia::drawing::circle(
+        shrimply_preview_provider_nori::drawing::circle(
             painter,
             center,
             center.distance(edge),
@@ -603,7 +603,7 @@ impl ShapeHandler {
 impl PreviewProvider for ShapeHandler {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         context: &dyn PreviewContext,
     ) {
         if self.target.facet() == CONTENT_FACET {
@@ -620,7 +620,7 @@ impl PreviewProvider for ShapeHandler {
         edits: &mut dyn PreviewEditSink,
     ) -> PreviewResponse {
         match event {
-            shrimply_preview_provider_skia::PointerEvent::Hover(input) => {
+            shrimply_preview_provider_nori::PointerEvent::Hover(input) => {
                 let hit = self.hit(input.sample.position, context);
                 PreviewResponse {
                     handled: hit.is_some(),
@@ -629,11 +629,11 @@ impl PreviewProvider for ShapeHandler {
                     edit: PreviewEditOutcome::UNCHANGED,
                 }
             }
-            shrimply_preview_provider_skia::PointerEvent::Leave => PreviewResponse {
+            shrimply_preview_provider_nori::PointerEvent::Leave => PreviewResponse {
                 cursor: CursorUpdate::Clear,
                 ..PreviewResponse::IGNORED
             },
-            shrimply_preview_provider_skia::PointerEvent::Begin(input) => {
+            shrimply_preview_provider_nori::PointerEvent::Begin(input) => {
                 let Some(control) = self.hit(input.sample.position, context) else {
                     return PreviewResponse::IGNORED;
                 };
@@ -655,7 +655,7 @@ impl PreviewProvider for ShapeHandler {
                     edit: PreviewEditOutcome::UNCHANGED,
                 }
             }
-            shrimply_preview_provider_skia::PointerEvent::Samples { input, samples } => {
+            shrimply_preview_provider_nori::PointerEvent::Samples { input, samples } => {
                 let point = samples
                     .last()
                     .map_or(input.sample.position, |sample| sample.position);
@@ -666,7 +666,7 @@ impl PreviewProvider for ShapeHandler {
                     PreviewEditOutcome::UNCHANGED
                 })
             }
-            shrimply_preview_provider_skia::PointerEvent::End(_) => {
+            shrimply_preview_provider_nori::PointerEvent::End(_) => {
                 let Some(drag) = self.drag.take() else {
                     return PreviewResponse::IGNORED;
                 };
@@ -683,7 +683,7 @@ impl PreviewProvider for ShapeHandler {
                     },
                 }
             }
-            shrimply_preview_provider_skia::PointerEvent::Cancel => {
+            shrimply_preview_provider_nori::PointerEvent::Cancel => {
                 let Some(drag) = self.drag.take() else {
                     return PreviewResponse::IGNORED;
                 };

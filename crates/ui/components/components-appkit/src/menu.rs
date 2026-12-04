@@ -5,7 +5,7 @@ use objc2_app_kit::{
     NSTouchTypeMask, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSRect, NSString};
-use shrimply_components_skia::input::{TouchAction, TouchChange, TouchInput, TouchPhase};
+use shrimply_components_nori::input::{TouchAction, TouchChange, TouchInput, TouchPhase};
 use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
@@ -30,7 +30,7 @@ impl MenuTrigger {
                 let point = touch.locationInView(Some(view));
                 TouchChange {
                     id: Retained::as_ptr(&touch.identity()) as usize as u64,
-                    point: shrimply_components_skia::Vec2::new(point.x as f32, point.y as f32),
+                    point: shrimply_components_nori::Vec2::new(point.x as f32, point.y as f32),
                     phase,
                 }
             })

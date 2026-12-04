@@ -16,17 +16,17 @@ pub struct RasterizeModifier {
     )]
     pub sample_method: TimelineValue<VideoSampleMethod>,
     #[serde(default)]
-    size: TimelineValue<glam::Vec2>,
+    size: TimelineValue<panko::Vec2>,
 }
 
 impl Default for RasterizeModifier {
     fn default() -> Self {
-        Self::new(glam::Vec2::ZERO)
+        Self::new(panko::Vec2::ZERO)
     }
 }
 
 impl RasterizeModifier {
-    pub fn new(size: glam::Vec2) -> Self {
+    pub fn new(size: panko::Vec2) -> Self {
         Self {
             marker: false,
             sample_method: TimelineValue::new_const(Default::default()),
@@ -34,7 +34,7 @@ impl RasterizeModifier {
         }
     }
 
-    pub fn size(&self) -> &TimelineValue<glam::Vec2> {
+    pub fn size(&self) -> &TimelineValue<panko::Vec2> {
         &self.size
     }
 }
@@ -56,11 +56,11 @@ impl ModifierModel for RasterizeModifier {
         ])
     }
 
-    fn number2(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec2>> {
+    fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
         (self.size.id == id).then_some(&self.size)
     }
 
-    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec2>> {
+    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
         (self.size.id == id).then_some(&mut self.size)
     }
 }

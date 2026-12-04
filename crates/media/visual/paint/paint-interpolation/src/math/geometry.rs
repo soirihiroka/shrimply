@@ -1,4 +1,4 @@
-use glam::Vec2;
+use panko::Vec2;
 
 pub(super) fn centroid(points: &[Vec2]) -> Vec2 {
     if points.is_empty() {

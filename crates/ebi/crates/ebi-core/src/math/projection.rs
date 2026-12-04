@@ -8,8 +8,8 @@ use crate::{
     Element, Fraction, Geometry, HorizontalTransform, Layout, ListLength, Number, Paint, Reveal,
     Type, Unit, Value, Vec2,
 };
-use glam::{DVec2, DVec3};
 use imbl::{OrdMap, Vector};
+use panko::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -88,16 +88,17 @@ impl Plane {
                 children.push_back(child(
                     root,
                     format!("curve/{i}"),
-                    Geometry::Polyline {
+                    Arc::new(Geometry::Polyline {
                         points: Arc::new(path.into_iter().map(point).collect()),
                         width: self.width,
-                    },
+                    }),
                     [0.; 2],
                     self.paint.clone(),
-                )?);
+                ));
             }
         }
         if self.dots {
+            let marker = marker_geometry(root, self.radius);
             for (i, &position) in points.iter().enumerate() {
                 if position
                     .iter()
@@ -107,12 +108,10 @@ impl Plane {
                     children.push_back(child(
                         root,
                         format!("point/{i}"),
-                        Geometry::Circle {
-                            radius: self.radius,
-                        },
+                        marker.clone(),
                         position,
                         self.paint.clone(),
-                    )?);
+                    ));
                 }
             }
         }
@@ -138,17 +137,23 @@ fn point(values: [f64; 2]) -> Vec2 {
     }
 }
 
+fn marker_geometry(root: &Element, radius: Fraction) -> Arc<Geometry> {
+    root.geometry.children().into_iter().flatten()
+        .find(|child| matches!(child.geometry.as_ref(), Geometry::Circle { radius: previous } if *previous == radius))
+        .map_or_else(|| Arc::new(Geometry::Circle { radius }), |child| child.geometry.clone())
+}
+
 fn child(
     root: &Element,
     key: String,
-    geometry: Geometry,
+    geometry: Arc<Geometry>,
     position: [f64; 2],
     fill: Paint,
-) -> Result<Element, String> {
-    let mut element = Element {
+) -> Element {
+    Element {
         id: format!("{}/{key}", root.id),
-        geometry: Arc::new(geometry),
-        position: point([0.; 2]),
+        geometry,
+        position: point(position),
         rotation: Fraction::from(0),
         scale: Fraction::from(1),
         opacity: Fraction::from(1),
@@ -156,13 +161,11 @@ fn child(
         stroke: None,
         reveal: Reveal::default(),
         horizontal: HorizontalTransform::default(),
-        layout: Layout::default(),
-    };
-    let bounds = crate::verify::bounds(&element)?;
-    element.layout.position_offset =
-        std::array::from_fn(|axis| bounds.min.values[axis] / 2. + bounds.max.values[axis] / 2.);
-    element.position = point(position);
-    Ok(element)
+        layout: Layout {
+            projected_anchor: true,
+            ..Layout::default()
+        },
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -278,7 +281,7 @@ impl Camera {
         if self.perspective && view_point.z > view.near() {
             return Err("point lies behind the camera's near plane".into());
         }
-        checked_projection(view.project(view_point))
+        Ok(checked_projection(view.project(view_point))?)
     }
 }
 
@@ -352,14 +355,14 @@ impl View {
     }
 }
 
-fn checked_projection(point: [f64; 2]) -> Result<[f64; 2], String> {
+fn checked_projection(point: [f64; 2]) -> Result<[f64; 2], &'static str> {
     if point
         .iter()
         .all(|x| x.is_finite() && x.abs() <= f64::from(f32::MAX))
     {
         Ok(point)
     } else {
-        Err("camera projection produces coordinates outside the rendering range".into())
+        Err("camera projection produces coordinates outside the rendering range")
     }
 }
 
@@ -599,75 +602,93 @@ impl Scene {
         };
         let mut children = Vector::new();
         for (label, (series, points)) in self.series.iter().zip(points).enumerate() {
+            let within = |vertex: DVec3| !self.camera.perspective || vertex.z <= view.near();
+            let projection = |vertex: DVec3| -> Result<ProjectedPoint, &'static str> {
+                Ok(ProjectedPoint {
+                    device: checked_projection(view.project(vertex))?,
+                    depth: depth(vertex.z),
+                    view: vertex.as_vec3().to_array(),
+                })
+            };
+            let projected: Vec<_> = points
+                .iter()
+                .map(|&vertex| within(vertex).then(|| projection(vertex)))
+                .collect();
+            let marker = (series.kind == "points").then(|| {
+                Arc::new(Geometry::Circle {
+                    radius: series.radius,
+                })
+            });
             for (index, (indices, count, alternate)) in series.primitives().enumerate() {
                 let fill = if alternate {
                     series.back.as_ref().unwrap_or(&series.paint)
                 } else {
                     &series.paint
                 };
-                // Triangulate the original face before clipping. Nonplanar quads
-                // can have a different depth plane on each side of the diagonal.
-                let triangles = [
+                let quads = [
                     [indices[0], indices[1], indices[2]],
                     [indices[0], indices[2], indices[3]],
                 ];
-                let source = if count == 4 {
-                    triangles.as_slice()
-                } else {
-                    &triangles[..1]
-                };
-                for (part, triangle) in source.iter().enumerate() {
-                    let mut visible: Vec<_> = triangle[..count.min(3)]
-                        .iter()
-                        .map(|&i| points[i])
-                        .collect();
-                    view.clip(&mut visible, count > 2);
-                    if visible.len() < count.min(3) {
+                for (part, patch) in quads
+                    .iter()
+                    .enumerate()
+                    .take(if count == 4 { 2 } else { 1 })
+                {
+                    let patch = &patch[..count.min(3)];
+                    let mut vertices = [ProjectedPoint::default(); 4];
+                    let visible_count = patch.iter().filter(|&&i| projected[i].is_some()).count();
+                    let visible = if visible_count == patch.len() {
+                        for (vertex, &i) in vertices.iter_mut().zip(patch) {
+                            *vertex = projected[i].expect("visible vertex")?;
+                        }
+                        patch.len()
+                    } else if visible_count == 0 {
                         continue;
-                    }
-                    let projected = visible
-                        .iter()
-                        .map(|&p| checked_projection(view.project(p)))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let depths: Vec<_> = visible.iter().map(|p| depth(p.z)).collect();
-                    let Some(depth_plane) = depth_plane(&projected, &depths) else {
+                    } else {
+                        let mut input: Vec<_> = patch.iter().map(|&i| points[i]).collect();
+                        view.clip(&mut input, count > 2);
+                        if input.len() < patch.len() {
+                            continue;
+                        }
+                        for (vertex, &point) in vertices.iter_mut().zip(&input) {
+                            *vertex = projection(point)?;
+                        }
+                        input.len()
+                    };
+                    let positions = vertices.map(|vertex| vertex.device);
+                    let depths = vertices.map(|vertex| vertex.depth);
+                    let Some(depth_plane) = depth_plane(&positions[..visible], &depths[..visible])
+                    else {
                         continue;
                     };
-                    let (geometry, at) = match count {
-                        1 => (
-                            Geometry::Circle {
-                                radius: series.radius,
-                            },
-                            projected[0],
-                        ),
-                        2 => (
+                    let (geometry, at) = if let Some(marker) = &marker {
+                        (marker.clone(), positions[0])
+                    } else {
+                        let positions =
+                            Arc::new(positions[..visible].iter().copied().map(point).collect());
+                        let geometry = if count == 2 {
                             Geometry::Polyline {
-                                points: Arc::new(projected.into_iter().map(point).collect()),
+                                points: positions,
                                 width: series.width,
-                            },
-                            [0.; 2],
-                        ),
-                        _ => (
-                            Geometry::Polygon {
-                                points: Arc::new(projected.into_iter().map(point).collect()),
-                            },
-                            [0.; 2],
-                        ),
+                            }
+                        } else {
+                            Geometry::Polygon { points: positions }
+                        };
+                        (Arc::new(geometry), [0.; 2])
                     };
                     let key = if part == 0 {
                         format!("series/{label}/{index}")
                     } else {
                         format!("series/{label}/{index}/{part}")
                     };
-                    let mut element = child(root, key, geometry, at, fill.clone())?;
+                    let mut element = child(root, key, geometry, at, fill.clone());
                     element.layout.spatial_depth = Some(depth_plane);
                     if count > 2 {
-                        let positions: Vec<_> = visible
-                            .iter()
-                            .map(|position| position.as_vec3().to_array())
-                            .collect();
                         let face = crate::math::spatial::Face {
-                            positions,
+                            positions: vertices[..visible]
+                                .iter()
+                                .map(|vertex| vertex.view)
+                                .collect(),
                             zoom: self.camera.zoom as f32,
                             weight_z: weight_z as f32,
                             clip_depth: clip_depth.map(|value| value as f32),
@@ -684,7 +705,7 @@ impl Scene {
                         }
                         element.layout.spatial_face = Some(Arc::new(face));
                         if series.lit {
-                            let [a, b, c] = triangle.map(|i| points[i]);
+                            let [a, b, c] = [points[patch[0]], points[patch[1]], points[patch[2]]];
                             element.layout.spatial_normal = (b - a)
                                 .cross(c - a)
                                 .try_normalize()
@@ -697,6 +718,13 @@ impl Scene {
         }
         Ok(children)
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct ProjectedPoint {
+    device: [f64; 2],
+    depth: f64,
+    view: [f32; 3],
 }
 
 /// Depth at the tessellated vertices is evaluated by the WebGPU vertex shader.

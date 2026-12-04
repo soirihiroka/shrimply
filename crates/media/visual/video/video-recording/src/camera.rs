@@ -5,7 +5,7 @@ use super::{
 };
 use ffmpeg::{ffi, format, frame, software};
 use ffmpeg_next as ffmpeg;
-use shrimply_math_core::{Fraction, Time};
+use panko_core::{Fraction, Time};
 use shrimply_project_types::{LiveTelemetryMap, RecordedFeatureTelemetry};
 #[cfg(target_os = "linux")]
 use std::ffi::CStr;
@@ -275,8 +275,8 @@ fn run_live_camera(
     if let Some(fps) = config.camera_fps {
         let rate = CString::new(format!(
             "{}/{}",
-            shrimply_math_core::fraction_numerator(fps),
-            shrimply_math_core::fraction_denominator(fps),
+            panko_core::fraction_numerator(fps),
+            panko_core::fraction_denominator(fps),
         ))
         .map_err(|error| error.to_string())?;
         unsafe {

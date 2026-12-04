@@ -4,6 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-glam.workspace = true
+panko.workspace = true
 rayon.workspace = true
-shrimply-math-geometry = { workspace = true }
+panko-geometry = { workspace = true }

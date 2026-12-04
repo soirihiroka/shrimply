@@ -11,7 +11,7 @@ and benchmark commands for Ebi contributors.
 | `ebi-data` | Bounded data decoding, Turso SQL, Tree-sitter grammars, and Rust text shaping |
 | `ebi-editor` | Shared expression editor buffer, undo, completion, and editing commands |
 | `ebi-lang` | Direct-source handwritten AST parser (no lexer/token stream), type checking, preparation, reflection, caching and hot-reload sessions |
-| `ebi-render` | Tessellated scene recordings, bounded caches, and WebGPU passes for paths, clips, layers, and images |
+| `ebi-render` | Ebi scene recordings, bounded caches, picking, and adaptation to Ika’s WebGPU pipeline |
 | `ebi-web` | WebAssembly interpreter and direct WebGPU canvas presentation |
 | `ebi-cli` | Headless commands and event-driven watch sessions |
 | `ebi-runtime` | Source-driven preparation and retained sessions on desktop and Wasm, with a desktop filesystem watcher |
@@ -59,9 +59,9 @@ frames directly to the canvas. Shrimply’s Skia component draws the
 `ebi-editor` buffer natively. The browser’s canvas editor uses the same
 buffer through WebAssembly.
 
-Taffy lays out boxes on desktop and in WebAssembly. Parley uses HarfRust to
-shape text and Skrifa supplies the glyph outlines. Ebi tessellates outlines with
-Lyon and draws them with WebGPU. The HTML player downloads Noto Sans for
+[Ika](../ika/SKIA-MIGRATION.md) uses Taffy to lay out boxes on desktop and in
+WebAssembly. Parley uses HarfRust to shape text and Skrifa supplies the glyph
+outlines. Ika tessellates outlines with Lyon and draws them with WebGPU. The HTML player downloads Noto Sans for
 default text and JetBrains Mono for Code and the source editor. The bundle
 contains zero font files.
 

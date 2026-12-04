@@ -615,7 +615,7 @@ impl PixelEffect {
                             angle_degrees: mask.angle_degrees,
                             softness: mask.softness,
                             center: if mask.normalized_center {
-                                mask.center * glam::Vec2::new(width as f32, height as f32)
+                                mask.center * panko::Vec2::new(width as f32, height as f32)
                             } else {
                                 mask.center
                             },

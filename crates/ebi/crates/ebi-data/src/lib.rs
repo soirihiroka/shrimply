@@ -256,7 +256,7 @@ fn convert(
                 }
                 channels[i] = channel;
             }
-            Ok(Value::Color(Color(channels)))
+            Ok(Value::Color(Color::from(channels)))
         }
         Type::Enum { variants, .. } => {
             let (tag, fields) = if let Some(tag) = value.as_str() {
@@ -481,7 +481,8 @@ pub fn to_json(value: &Value) -> Result<Json, String> {
         Value::Color(color) => Json::Array(
             color
                 .0
-                .iter()
+                .to_array()
+                .into_iter()
                 .map(|channel| Json::String(channel.to_string()))
                 .collect(),
         ),

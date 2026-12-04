@@ -411,14 +411,14 @@ impl FrameItemRenderer<'_> {
                 (transition.definition.kind == VisualClipTransitionKind::Morph).then_some(
                     match transition.role {
                         ClipTransitionRole::Outgoing => {
-                            shrimply_math_media::clip_transition_bounds(
+                            panko_media::clip_transition_bounds(
                                 active.item.end,
                                 transition.definition.duration,
                             )
                             .0
                         }
                         ClipTransitionRole::Incoming => {
-                            shrimply_math_media::clip_transition_bounds(
+                            panko_media::clip_transition_bounds(
                                 active.item.start,
                                 transition.definition.duration,
                             )
@@ -560,14 +560,14 @@ impl FrameItemRenderer<'_> {
             {
                 self.position = match transition.role {
                     ClipTransitionRole::Outgoing => {
-                        shrimply_math_media::clip_transition_bounds(
+                        panko_media::clip_transition_bounds(
                             child.end,
                             transition.definition.duration,
                         )
                         .0
                     }
                     ClipTransitionRole::Incoming => {
-                        shrimply_math_media::clip_transition_bounds(
+                        panko_media::clip_transition_bounds(
                             child.start,
                             transition.definition.duration,
                         )

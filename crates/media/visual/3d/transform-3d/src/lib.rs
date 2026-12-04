@@ -1,6 +1,6 @@
 mod math;
 
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use panko::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

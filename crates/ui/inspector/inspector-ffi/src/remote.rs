@@ -230,7 +230,7 @@ pub fn preview_focus(
     request: &Value,
 ) -> Option<(
     shrimply_project_document::ItemAddress,
-    shrimply_preview_provider_skia::PreviewTarget,
+    shrimply_preview_provider_nori::PreviewTarget,
 )> {
     if controller.target() != document.target {
         return None;

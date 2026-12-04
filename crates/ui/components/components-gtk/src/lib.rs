@@ -1,9 +1,9 @@
 pub use shrimply_components_core::{layout, presentation};
-pub use shrimply_components_skia::{skia_font, skia_system_font};
-pub use shrimply_surface_gl_skia::gl_loader;
+pub use shrimply_components_nori::{skia_font, skia_system_font};
+pub use shrimply_surface_gl::gl_loader;
 pub mod canvas {
-    pub use shrimply_components_skia::canvas::*;
-    pub use shrimply_surface_gl_skia::TimelineRenderer;
+    pub use shrimply_components_nori::canvas::*;
+    pub use shrimply_surface_gl::TimelineRenderer;
 }
 pub mod about;
 pub mod cursor;

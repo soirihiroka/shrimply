@@ -1,13 +1,13 @@
-use glam::IVec2;
 use glow::HasContext;
-use shrimply_math_color::Color;
+use panko::Color;
+use panko::IVec2;
 
 use crate::cuda_gl::CudaTexture;
 use crate::gl_loader;
 use crate::preferences::store::{PreviewDownsampleMethod, PreviewUpsampleMethod};
 use crate::timeline::renderer::{Rect, TimelinePainter};
 use crate::video::gpu::{CompositedFrameStorageKey, CompositedVideoFrame};
-use shrimply_surface_gl_skia::TimelineRenderer;
+use shrimply_surface_gl::TimelineRenderer;
 
 #[derive(Clone, Copy)]
 pub struct Appearance {
@@ -82,13 +82,13 @@ impl VideoRenderer {
         let height = surface.y.max(1);
         let framebuffer = unsafe { self.gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING) };
         let background = self.overlay_renderer.begin_frame(
-            glam::UVec2::new(width as u32, height as u32),
+            panko::UVec2::new(width as u32, height as u32),
             pixels_per_point,
             appearance.background_color,
         )?;
-        shrimply_preview_interaction_skia::surface::draw_background(
+        shrimply_preview_interaction_nori::surface::draw_background(
             background.canvas(),
-            shrimply_preview_interaction_skia::surface::BackgroundAppearance {
+            shrimply_preview_interaction_nori::surface::BackgroundAppearance {
                 content_rect: appearance.content_rect,
                 clip_rect: appearance.clip_rect,
                 background: appearance.background_color,
@@ -162,7 +162,7 @@ impl VideoRenderer {
             self.gl.use_program(None);
         }
         let painter = self.overlay_renderer.begin_overlay_frame(
-            glam::UVec2::new(width as u32, height as u32),
+            panko::UVec2::new(width as u32, height as u32),
             pixels_per_point,
         )?;
         draw_overlay(&painter);

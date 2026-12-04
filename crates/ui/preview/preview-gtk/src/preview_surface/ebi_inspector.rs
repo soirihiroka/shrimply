@@ -17,7 +17,7 @@ struct Panel {
     popover: Option<gtk::Popover>,
     selected: Option<(
         inspection::Inspection,
-        glam::Mat3,
+        panko::Mat3,
         crate::project::ItemAddress,
     )>,
 }
@@ -69,9 +69,9 @@ impl Inspector {
         let points = selected
             .quad
             .map(|p| matrix.transform_point2(GlamVec2::from(p)));
-        let accent = shrimply_preview_provider_skia::selection_color();
-        shrimply_preview_provider_skia::with_control_outline(canvas, |canvas| {
-            shrimply_preview_provider_skia::draw_control_polyline(canvas, &points, true, accent);
+        let accent = shrimply_preview_provider_nori::selection_color();
+        shrimply_preview_provider_nori::with_control_outline(canvas, |canvas| {
+            shrimply_preview_provider_nori::draw_control_polyline(canvas, &points, true, accent);
         });
     }
 
@@ -448,7 +448,7 @@ mod tests {
     use crate::project::{
         CanvasSize, EbiItem, VideoItem, VideoItemContent, VideoTrack, VisualModifier,
     };
-    use shrimply_preview_provider_skia::{PreviewTarget, PreviewViewport};
+    use shrimply_preview_provider_nori::{PreviewTarget, PreviewViewport};
 
     fn scene() -> (
         Project,

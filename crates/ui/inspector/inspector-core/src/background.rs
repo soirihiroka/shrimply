@@ -797,7 +797,7 @@ fn vector(
     section: &mut InspectorSection,
     label: &str,
     field: &str,
-    value: &TimelineValue<glam::Vec2>,
+    value: &TimelineValue<panko::Vec2>,
     range: (f64, f64, f64),
     lock: bool,
     runtime: InspectorRuntime,
@@ -947,7 +947,7 @@ pub(crate) fn integer_value(
 pub(crate) fn vector_value(
     item: &shrimply_project_document::project::VideoItem,
     id: uuid::Uuid,
-) -> Option<&TimelineValue<glam::Vec2>> {
+) -> Option<&TimelineValue<panko::Vec2>> {
     generator(item)?.number2(id)
 }
 pub(crate) fn color_value(

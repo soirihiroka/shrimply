@@ -1,5 +1,6 @@
 use super::*;
 use crate::charts::plots::{boolean, fraction, numbers, text};
+use ika::layout::graph::Axis as PlotAxis;
 
 pub(super) fn evaluate(
     name: &str,
@@ -445,16 +446,17 @@ impl Plot<'_, '_> {
                     )?;
                 }
             } else if plane != "cartesian" {
-                for (name, scale, across, vertical) in
-                    [("x", axes.x, ys, true), ("y", axes.y, xs, false)]
-                {
+                for (name, scale, across, direction) in [
+                    ("x", axes.x, ys, PlotAxis::Horizontal),
+                    ("y", axes.y, xs, PlotAxis::Vertical),
+                ] {
                     for (index, tick) in scale.ticks()?.into_iter().enumerate() {
                         let at = scale.coordinate(tick)?;
-                        let point = |value| if vertical { [at, value] } else { [value, at] };
+                        let [start, end] = direction.mark(at, across);
                         self.chart.line(
                             &format!("grid/{name}/{index}"),
-                            point(across[0]),
-                            point(across[1]),
+                            start,
+                            end,
                             ink,
                             self.width / 2.,
                             0.2,
@@ -552,16 +554,12 @@ impl<'a> AxisStyle<'a> {
         vertical: bool,
         imaginary: bool,
     ) -> Result<(), String> {
-        let xy = |along, across| {
-            if vertical {
-                [across, along]
-            } else {
-                [along, across]
-            }
+        let direction = if vertical {
+            PlotAxis::Vertical
+        } else {
+            PlotAxis::Horizontal
         };
-        let [start, end] = axis.span();
-        let a = xy(start, baseline);
-        let b = xy(end, baseline);
+        let [a, b] = direction.line(axis.span(), baseline);
         chart.line(&format!("{key}/axis"), a, b, self.ink, self.width, 0.85)?;
         if self.tips {
             arrow_tip(chart, &format!("{key}/tip"), a, b, self.ink, self.width)?;
@@ -579,10 +577,11 @@ impl<'a> AxisStyle<'a> {
         for (index, tick) in ticks.into_iter().enumerate() {
             let at = axis.coordinate(tick)?;
             let half = self.size / 6.;
+            let [start, end] = direction.mark(at, [baseline - half, baseline + half]);
             chart.line(
                 &format!("{key}/tick/{index}"),
-                xy(at, baseline - half),
-                xy(at, baseline + half),
+                start,
+                end,
                 self.ink,
                 self.width,
                 0.8,
@@ -600,7 +599,7 @@ impl<'a> AxisStyle<'a> {
                 self.label(
                     chart,
                     &format!("{key}/label/{index}"),
-                    xy(at, baseline + offset),
+                    direction.point(at, baseline + offset),
                     &label,
                 )?;
             }

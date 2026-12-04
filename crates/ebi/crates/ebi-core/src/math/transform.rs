@@ -1,9 +1,17 @@
 //! The local-to-parent transform shared by drawing and geometric bounds.
 use super::to_f64;
 use crate::{Element, Fraction, Geometry};
-use glam::{DAffine2, DVec2};
+use panko::{DAffine2, DVec2};
 
 pub fn element(element: &Element) -> Result<DAffine2, String> {
+    if element.rotation == 0.into()
+        && element.scale == 1.into()
+        && element.horizontal.scale == 1.into()
+    {
+        return Ok(DAffine2::from_translation(DVec2::from_array(
+            element.position.values,
+        )));
+    }
     let mut transform = element_at(
         element,
         element.position.values,

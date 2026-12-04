@@ -14,7 +14,7 @@ pub fn active_visual_transition(
         let Some(transition) = transition else {
             continue;
         };
-        if let Some(progress) = shrimply_math_media::transition_progress(
+        if let Some(progress) = panko_media::transition_progress(
             item.start,
             item.end,
             transition.duration,
@@ -35,13 +35,13 @@ pub fn active_visual_transition(
 #[derive(Clone, Copy)]
 pub struct Spatial {
     pub opacity: f32,
-    pub transform: glam::Mat3,
+    pub transform: panko::Mat3,
 }
 
-pub fn spatial(transition: &VisualTransition, visible: f32, center: glam::Vec2) -> Spatial {
+pub fn spatial(transition: &VisualTransition, visible: f32, center: panko::Vec2) -> Spatial {
     let mut spatial = Spatial {
         opacity: 1.0,
-        transform: glam::Mat3::IDENTITY,
+        transform: panko::Mat3::IDENTITY,
     };
     if matches!(
         transition.kind,
@@ -53,28 +53,27 @@ pub fn spatial(transition: &VisualTransition, visible: f32, center: glam::Vec2) 
         transition.kind,
         VisualTransitionKind::Slide | VisualTransitionKind::SlideFade
     ) {
-        let offset = shrimply_math_media::polar_degrees(
+        let offset = panko_media::polar_degrees(
             transition.slide_distance * (1.0 - visible),
             transition.slide_rotation_degrees,
         );
-        spatial.transform = glam::Mat3::from_translation(offset);
+        spatial.transform = panko::Mat3::from_translation(offset);
     }
     if matches!(
         transition.kind,
         VisualTransitionKind::Zoom | VisualTransitionKind::Spin
     ) {
-        let scale =
-            shrimply_math_media::lerp(transition.effect_amount.clamp(0.0, 2.0), 1.0, visible);
+        let scale = panko_media::lerp(transition.effect_amount.clamp(0.0, 2.0), 1.0, visible);
         let rotation = if transition.kind == VisualTransitionKind::Spin {
             transition.effect_angle_degrees * (1.0 - visible)
         } else {
             0.0
         };
-        spatial.transform = glam::Mat3::from_scale_angle_translation(
-            glam::Vec2::splat(scale),
+        spatial.transform = panko::Mat3::from_scale_angle_translation(
+            panko::Vec2::splat(scale),
             rotation.to_radians(),
             center,
-        ) * glam::Mat3::from_translation(-center);
+        ) * panko::Mat3::from_translation(-center);
     }
     if transition.effect_fade
         && matches!(
@@ -95,7 +94,7 @@ use shrimply_render_core::{
 pub fn raster(
     transition: &VisualTransition,
     visibility: f32,
-    center: glam::Vec2,
+    center: panko::Vec2,
 ) -> Option<PixelEffect> {
     let visibility = visibility.clamp(0.0, 1.0);
     match transition.kind {
@@ -139,12 +138,9 @@ pub fn raster(
             None
         }
         VisualTransitionKind::Pixelate => {
-            let block_size = shrimply_math_media::lerp(
-                transition.effect_amount.clamp(1.0, 512.0),
-                1.0,
-                visibility,
-            )
-            .round() as u32;
+            let block_size =
+                panko_media::lerp(transition.effect_amount.clamp(1.0, 512.0), 1.0, visibility)
+                    .round() as u32;
             if block_size > 1 {
                 return Some(PixelEffect::TransitionPixelate(block_size));
             }
@@ -201,7 +197,7 @@ pub enum RasterTransition {
 pub fn raster_plan(
     transition: &VisualTransition,
     visibility: f32,
-    center: glam::Vec2,
+    center: panko::Vec2,
 ) -> Option<RasterTransition> {
     let visibility = visibility.clamp(0.0, 1.0);
     if transition.kind == VisualTransitionKind::Origami && visibility < 0.98 {
@@ -218,7 +214,7 @@ pub fn raster_plan(
 pub fn clip_mask(transition: &VisualClipTransition, progress: f32) -> Option<PixelEffect> {
     let (kind, center, normalized_center, grain_size) = match transition.kind {
         VisualClipTransitionKind::Wipe => {
-            (VisualTransitionMaskKind::Wipe, glam::Vec2::ZERO, false, 1)
+            (VisualTransitionMaskKind::Wipe, panko::Vec2::ZERO, false, 1)
         }
         VisualClipTransitionKind::Iris => (
             VisualTransitionMaskKind::Iris,
@@ -228,7 +224,7 @@ pub fn clip_mask(transition: &VisualClipTransition, progress: f32) -> Option<Pix
         ),
         VisualClipTransitionKind::Dissolve => (
             VisualTransitionMaskKind::Dissolve,
-            glam::Vec2::ZERO,
+            panko::Vec2::ZERO,
             false,
             transition.dissolve_grain_size,
         ),

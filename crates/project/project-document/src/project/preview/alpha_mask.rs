@@ -1,5 +1,5 @@
-use glam::{Mat3, Vec2};
-use shrimply_preview_provider_skia::{
+use panko::{Mat3, Vec2};
+use shrimply_preview_provider_nori::{
     Cursor, CursorUpdate, Paint, PointerEvent, PreviewBuilder, PreviewContext, PreviewEditOutcome,
     PreviewEditSink, PreviewFacetKey, PreviewItemGeometry, PreviewProvider, PreviewRefresh,
     PreviewResponse, PreviewTarget, Rect, Stroke, draw_anchor, draw_control_line,
@@ -191,7 +191,7 @@ impl AlphaMaskHandler {
 impl PreviewProvider for AlphaMaskHandler {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         context: &dyn PreviewContext,
     ) {
         let color = selection_color();
@@ -205,13 +205,13 @@ impl PreviewProvider for AlphaMaskHandler {
         }
         if self.shape == AlphaMaskShape::Ellipse {
             let radius = center.distance(map.transform_point2(Vec2::new(0.5, 0.0)));
-            shrimply_preview_provider_skia::drawing::circle(
+            shrimply_preview_provider_nori::drawing::circle(
                 painter,
                 center,
                 radius,
                 Paint::stroke(Stroke::new(
                     color,
-                    shrimply_preview_provider_skia::CONTROL_LINE_WIDTH,
+                    shrimply_preview_provider_nori::CONTROL_LINE_WIDTH,
                 )),
             );
         } else {
@@ -244,7 +244,7 @@ impl PreviewProvider for AlphaMaskHandler {
         edits: &mut dyn PreviewEditSink,
     ) -> PreviewResponse {
         match event {
-            shrimply_preview_provider_skia::PointerEvent::Hover(input) => PreviewResponse {
+            shrimply_preview_provider_nori::PointerEvent::Hover(input) => PreviewResponse {
                 handled: self.hit(input.sample.position, context).is_some(),
                 redraw: false,
                 cursor: self
@@ -252,7 +252,7 @@ impl PreviewProvider for AlphaMaskHandler {
                     .map_or(CursorUpdate::Clear, |(_, cursor)| CursorUpdate::Set(cursor)),
                 edit: PreviewEditOutcome::UNCHANGED,
             },
-            shrimply_preview_provider_skia::PointerEvent::Begin(input) => {
+            shrimply_preview_provider_nori::PointerEvent::Begin(input) => {
                 let Some((kind, cursor)) = self.hit(input.sample.position, context) else {
                     return PreviewResponse::IGNORED;
                 };
@@ -271,7 +271,7 @@ impl PreviewProvider for AlphaMaskHandler {
                     edit: PreviewEditOutcome::UNCHANGED,
                 }
             }
-            shrimply_preview_provider_skia::PointerEvent::Samples { input, samples } => {
+            shrimply_preview_provider_nori::PointerEvent::Samples { input, samples } => {
                 let point = samples
                     .last()
                     .map_or(input.sample.position, |sample| sample.position);
@@ -282,7 +282,7 @@ impl PreviewProvider for AlphaMaskHandler {
                     PreviewEditOutcome::UNCHANGED
                 })
             }
-            shrimply_preview_provider_skia::PointerEvent::End(_) => {
+            shrimply_preview_provider_nori::PointerEvent::End(_) => {
                 let changed = self.drag.take().is_some_and(|drag| drag.changed);
                 PreviewResponse::edited(if changed {
                     PreviewEditOutcome::committed(
@@ -292,7 +292,7 @@ impl PreviewProvider for AlphaMaskHandler {
                     PreviewEditOutcome::UNCHANGED
                 })
             }
-            shrimply_preview_provider_skia::PointerEvent::Cancel => {
+            shrimply_preview_provider_nori::PointerEvent::Cancel => {
                 let changed = self.drag.take().is_some_and(|drag| drag.changed);
                 if changed {
                     *edits

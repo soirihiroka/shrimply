@@ -1,12 +1,12 @@
 use core::pin::Pin;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QColor, QString, QStringList};
-use shrimply_components_core::{color, layered, number, project_settings, selector, text};
-use shrimply_math_color::Color;
-use shrimply_math_core::{
+use panko::Color;
+use panko_core::{
     Fraction, fraction_as_f64, fraction_as_label, fraction_denominator, fraction_from_f64,
     fraction_is_finite, fraction_new, fraction_numerator,
 };
+use shrimply_components_core::{color, layered, number, project_settings, selector, text};
 use shrimply_project_types::{
     COMMON_FRAME_RATES, CanvasSize, MAX_CANVAS_DIMENSION, MIN_CANVAS_DIMENSION, PROJECT_PRESETS,
 };
@@ -645,8 +645,8 @@ impl Default for NumberGroupBackendRust {
             dimensions: 2,
             values,
             ratios: number::triple_ratios(values),
-            minimum: shrimply_math_core::fraction_from_integer(number::DEFAULT_MINIMUM),
-            maximum: shrimply_math_core::fraction_from_integer(number::DEFAULT_MAXIMUM),
+            minimum: panko_core::fraction_from_integer(number::DEFAULT_MINIMUM),
+            maximum: panko_core::fraction_from_integer(number::DEFAULT_MAXIMUM),
         }
     }
 }

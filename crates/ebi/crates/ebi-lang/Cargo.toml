@@ -10,6 +10,7 @@ native-text = ["ebi-data/native-text"]
 media = ["ebi-data/media", "dep:ebi-render"]
 
 [dependencies]
+ika = { workspace = true, features = ["layout"] }
 imbl.workspace = true
 regex.workspace = true
 ebi-core.workspace = true

@@ -1,7 +1,7 @@
-use glam::Vec2;
+use panko::Vec2;
+use panko_core::{Time, time_from_frame};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use shrimply_math_core::{Time, time_from_frame};
 use shrimply_project_document::project::{ItemAddress, ItemKind, Project};
 use shrimply_property_model::timeline_value::{
     CurveEditPolicy, CurveKeyframeInsert, TimelineBase, TimelineCurveKeyframe, TimelineExpression,

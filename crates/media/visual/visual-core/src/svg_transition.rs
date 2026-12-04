@@ -1,4 +1,4 @@
-use glam::Vec2;
+use panko::Vec2;
 use skia_safe::{
     BlendMode, Canvas, Color, Matrix, Paint, PaintStyle, Path, PathBuilder, Point, RRect, Rect,
     canvas::SaveLayerRec,
@@ -127,7 +127,7 @@ pub(crate) fn draw(
                     &path.path,
                     path.fill,
                     path.stroke_width,
-                    shrimply_math_media::vector_reveal_opacity(progress),
+                    panko_media::vector_reveal_opacity(progress),
                 );
                 canvas.draw_path(
                     &path.path,
@@ -173,7 +173,7 @@ pub(crate) fn draw(
                     path.fill,
                     path.stroke_width,
                     if transition.effect_fade {
-                        shrimply_math_media::vector_reveal_opacity(progress)
+                        panko_media::vector_reveal_opacity(progress)
                     } else {
                         1.0
                     },
@@ -201,7 +201,7 @@ fn draw_filtered_path(
 ) {
     let bounds = *path.path.bounds();
     let extent = bounds.width().max(bounds.height());
-    let visible = shrimply_math_media::vector_reveal_opacity(progress);
+    let visible = panko_media::vector_reveal_opacity(progress);
     let filter = match transition.kind {
         shrimply_project_document::project::VisualTransitionKind::SoftRefraction => {
             crate::path_transition::soft_refraction_filter(
@@ -284,7 +284,7 @@ fn draw_facet_path(dom: &svg::Dom, canvas: &Canvas, path: &SvgPath, progress: f3
     let center = Point::new(bounds.center_x(), bounds.center_y());
     for facet in 0..FACETS {
         let (offset, rotation, scale, opacity) =
-            shrimply_math_media::facet_transform(progress, facet, FACETS, extent);
+            panko_media::facet_transform(progress, facet, FACETS, extent);
         if opacity <= 0.0 {
             continue;
         }

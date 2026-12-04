@@ -7,10 +7,10 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSRect};
 use shrimply_components_appkit::{EffectRole, EffectView};
-use shrimply_timeline_skia::TimelineTool;
+use shrimply_timeline_nori::TimelineTool;
 
 // Match the GTK timeline's tool rail, track labels, ruler, and audio-meter widths.
-const AUDIO_METER_WIDTH: f64 = shrimply_components_skia::audio_meter::DEFAULT_WIDTH as f64;
+const AUDIO_METER_WIDTH: f64 = shrimply_components_nori::audio_meter::DEFAULT_WIDTH as f64;
 const DIVIDER_WIDTH: f64 = 1.0;
 const TOOL_GAP: f64 = 4.0;
 const TOOL_GROUP_WIDTH: f64 = BUTTON_SIZE + TOOL_GAP * 2.0;
@@ -76,7 +76,7 @@ pub fn build(
     Retained<super::canvas::CanvasView>,
     Retained<super::canvas::CanvasView>,
 ) {
-    let scene = shrimply_timeline_skia::scene::Scene::new(
+    let scene = shrimply_timeline_nori::scene::Scene::new(
         session.project.clone(),
         session.player_state.clone(),
         session.selection_state.clone(),

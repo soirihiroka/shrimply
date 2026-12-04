@@ -1,8 +1,8 @@
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use shrimply_code_editor_ffi::{Command, Editor, KeyInput, Modifiers, Pointer};
-use shrimply_components_skia::canvas::UVec2;
-use shrimply_surface_gl_skia::TimelineRenderer;
+use shrimply_components_nori::canvas::UVec2;
+use shrimply_surface_gl::TimelineRenderer;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -71,7 +71,7 @@ pub fn code_editor_surface(
                 .begin_frame(
                     UVec2::new((width * scale) as u32, (height * scale) as u32),
                     scale,
-                    shrimply_components_skia::Color::TRANSPARENT,
+                    shrimply_components_nori::Color::TRANSPARENT,
                 )
                 .and_then(|painter| {
                     model.borrow_mut().viewport(width, height, dark);

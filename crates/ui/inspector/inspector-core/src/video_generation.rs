@@ -214,15 +214,15 @@ impl InspectorController {
                     step,
                     ..
                 } => {
-                    let value: shrimply_math_core::Fraction = value
+                    let value: panko_core::Fraction = value
                         .parse()
                         .map_err(|_| "Invalid video-generation number")?;
-                    if !shrimply_math_core::fraction_is_finite(value) {
+                    if !panko_core::fraction_is_finite(value) {
                         return Err("Video-generation number must be finite".into());
                     }
                     VideoGenerationValue::Number {
-                        value: shrimply_math_core::fraction_snapped(
-                            shrimply_math_core::fraction_as_f64(value.clamp(*minimum, *maximum)),
+                        value: panko_core::fraction_snapped(
+                            panko_core::fraction_as_f64(value.clamp(*minimum, *maximum)),
                             *minimum,
                             *step,
                         ),

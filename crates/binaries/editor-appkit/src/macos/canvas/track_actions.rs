@@ -3,7 +3,7 @@ use objc2::sel;
 use objc2_app_kit::{NSMenu, NSMenuItem};
 use objc2_foundation::{NSString, ns_string};
 use shrimply_editor_state::player_state;
-use shrimply_timeline_skia::{
+use shrimply_timeline_nori::{
     TrackAddAction, TrackAddMenuEntry, TrackAddSettings, scene::TrackAddMenuRequest,
     selection_state,
 };
@@ -65,7 +65,7 @@ impl CanvasView {
         };
         let menu = NSMenu::initWithTitle(NSMenu::alloc(self.mtm()), ns_string!("Add"));
         menu.setAutoenablesItems(false);
-        let entries = shrimply_timeline_skia::track_add_menu(key.kind);
+        let entries = shrimply_timeline_nori::track_add_menu(key.kind);
         for (index, entry) in entries.iter().enumerate() {
             let TrackAddMenuEntry::Action(action) = entry else {
                 menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
@@ -121,7 +121,7 @@ impl CanvasView {
             );
         }
         let preferences = shrimply_editor_state::preferences::snapshot(&session.preferences);
-        shrimply_timeline_skia::activate_track_add_checked_at(
+        shrimply_timeline_nori::activate_track_add_checked_at(
             &session.project,
             &session.player_state,
             &session.selection_state,

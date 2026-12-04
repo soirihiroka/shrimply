@@ -50,7 +50,7 @@ pub(super) fn controls(
             InspectorControl::new(ControlKind::LayeredBoolean, &path, label)
                 .value(
                     visibility
-                        .value_at(runtime.local_time.unwrap_or(shrimply_math_core::Time::ZERO))
+                        .value_at(runtime.local_time.unwrap_or(panko_core::Time::ZERO))
                         .get()
                         .to_string(),
                 )

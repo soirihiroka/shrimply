@@ -11,8 +11,8 @@ use crate::protocol::{
     GenerateTtsRequest, ImportEntry, InitialClipProperties, InsertTtsRequest,
     SetClipPropertiesRequest,
 };
+use panko_core::{Time, time_from_frame};
 use shrimply_asset::{Asset, AssetSnapshot};
-use shrimply_math_core::{Time, time_from_frame};
 use shrimply_project_document::project::{
     AudioItem, AudioSource, ItemKind, Project, ProjectItem, SequenceScopeId,
     TrackAddress as ModelTrackAddress,

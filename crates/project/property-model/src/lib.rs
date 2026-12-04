@@ -2,8 +2,8 @@ pub use shrimply_timeline_value::{ShapeKind, ShapeRoundingStrategy};
 pub mod modifier_model;
 pub mod timeline_value;
 
+pub use panko::{Color, LayerBlendMode};
 use serde::{Deserialize, Serialize};
-pub use shrimply_math_color::{Color, LayerBlendMode};
 pub use shrimply_render_core::VideoSampleMethod;
 pub use shrimply_timeline_value::{
     FRACTION_ZERO, Time, deserialize_fraction, fraction_as_f64, fraction_as_label,
@@ -13,7 +13,7 @@ pub use shrimply_timeline_value::{
 
 pub const DEFAULT_TEXT_FONT_FAMILY: &str = "Geomini";
 
-pub use shrimply_fonts::FontFamily;
+pub use ika_fonts::FontFamily;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Eq, Hash, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -55,14 +55,6 @@ pub enum VerticalAlign {
     Middle,
     #[default]
     Bottom,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SkiaDrawingStrategy {
-    Immediate,
-    #[default]
-    Picture,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

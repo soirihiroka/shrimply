@@ -1,55 +1,21 @@
 use objc2_metal::MTLBuffer;
-use shrimply_project_document::project::CanvasSize;
-use skia_safe::Image;
+use shrimply_preview_render_core::capture::RgbaFrame;
 
-/// Materialize CPU pixels only for an explicit capture/export request. Callers
-/// hold a completed compositor frame; ordinary preview presentation stays on GPU.
-pub(super) fn image(
+/// Copy tightly packed, straight-alpha RGBA from a completed compositor frame.
+pub(super) fn rgba(
     buffer: &shrimply_render_metal::Buffer,
-    size: (u32, u32),
-) -> Result<Image, String> {
-    let info = skia_safe::ImageInfo::new(
-        (size.0 as i32, size.1 as i32),
-        skia_safe::ColorType::RGBA8888,
-        skia_safe::AlphaType::Unpremul,
-        None,
-    );
-    // Published frames have completed all GPU writes before reaching this path.
-    let pixels = unsafe {
-        std::slice::from_raw_parts(
-            buffer.metal().contents().as_ptr().cast::<u8>(),
-            buffer.metal().length(),
-        )
-    };
-    skia_safe::images::raster_from_data(
-        &info,
-        skia_safe::Data::new_copy(pixels),
-        info.min_row_bytes(),
-    )
-    .ok_or_else(|| "Could not read the completed Metal frame".into())
-}
-
-/// Read a completed compositor image as tightly packed, straight-alpha RGBA.
-pub(super) fn rgba(image: &Image, size: CanvasSize) -> Result<Vec<u8>, String> {
-    if image.width() != size.width as i32 || image.height() != size.height as i32 {
-        return Err("Captured image does not match the requested canvas size".into());
+    (width, height): (u32, u32),
+) -> Result<RgbaFrame, String> {
+    let byte_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixel_count| pixel_count.checked_mul(size_of::<u32>()))
+        .ok_or("Captured Metal frame size overflow")?;
+    if byte_len == 0 || byte_len != buffer.metal().length() {
+        return Err("Captured image dimensions do not match the Metal buffer".into());
     }
-    let info = skia_safe::ImageInfo::new(
-        image.dimensions(),
-        skia_safe::ColorType::RGBA8888,
-        skia_safe::AlphaType::Unpremul,
-        None,
-    );
-    let stride = info.min_row_bytes();
-    let mut pixels = vec![0_u8; info.compute_byte_size(stride)];
-    if !image.read_pixels(
-        &info,
-        &mut pixels,
-        stride,
-        (0, 0),
-        skia_safe::image::CachingHint::Disallow,
-    ) {
-        return Err("Could not read the captured frame".into());
-    }
-    Ok(pixels)
+    Ok(RgbaFrame {
+        width: i32::try_from(width).map_err(|_| "Captured Metal frame width is too large")?,
+        height: i32::try_from(height).map_err(|_| "Captured Metal frame height is too large")?,
+        pixels: buffer.copy_bytes(),
+    })
 }

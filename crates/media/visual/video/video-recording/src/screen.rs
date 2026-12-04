@@ -1,7 +1,7 @@
 use std::{borrow::Cow, path::PathBuf, sync::mpsc};
 
 use ffmpeg_next::format::Pixel;
-use shrimply_math_core::Fraction;
+use panko_core::Fraction;
 
 use crate::{
     LiveSessionEvent, live_preview, remove_incomplete_recording,

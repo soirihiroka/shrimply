@@ -27,7 +27,7 @@ pub fn enabled(transform: &Transform, field: TransformField) -> bool {
     .is_some_and(|expression| expression.enabled)
 }
 
-pub fn format_vec2(field: Vec2Field, value: glam::Vec2) -> String {
+pub fn format_vec2(field: Vec2Field, value: panko::Vec2) -> String {
     let number = field.number();
     let digits =
         usize::try_from(number.digits).expect("transform vector digits must be nonnegative");
@@ -152,7 +152,7 @@ impl InspectorController {
         target: &InspectorTarget,
         field: Vec2Field,
         timeline_id: uuid::Uuid,
-    ) -> Result<Option<InspectorExpressionOutput<glam::Vec2>>, String> {
+    ) -> Result<Option<InspectorExpressionOutput<panko::Vec2>>, String> {
         transform_expression_output(self, target, timeline_id, |transform| {
             field.timeline(transform)
         })
@@ -250,8 +250,8 @@ fn active<T: shrimply_property_model::timeline_value::TimelineValueType>(
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
+    use panko_core::Time;
     use shrimply_editor_state::player_state::{self, PlayerEvent};
-    use shrimply_math_core::Time;
     use shrimply_project_document::project::{Project, VideoItem, VisualTrack};
     use shrimply_timeline_edit::selection_state;
 

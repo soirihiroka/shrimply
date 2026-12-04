@@ -377,7 +377,7 @@ pub(super) fn vector3<'a>(
     value: &'a Text3dModifier,
     field: &str,
     timeline_id: uuid::Uuid,
-) -> Option<&'a shrimply_property_model::timeline_value::TimelineValue<glam::Vec3>> {
+) -> Option<&'a shrimply_property_model::timeline_value::TimelineValue<panko::Vec3>> {
     let timeline = match field {
         "effect/effect/config/transform/position" => &value.transform.position,
         "effect/effect/config/transform/anchor" => &value.transform.anchor,

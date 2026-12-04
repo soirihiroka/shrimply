@@ -1,4 +1,4 @@
-use shrimply_math_core::time_ticks;
+use panko_core::time_ticks;
 use shrimply_project_document::{
     caption::{CaptionItem, markup},
     project::{CaptionTrack, Project},

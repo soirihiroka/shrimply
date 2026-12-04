@@ -8,7 +8,7 @@ use super::TimelineRuntime;
 use super::external_content::{self, Content, Origin, Placement};
 
 const FILE_MIME_TYPES: &[&str] = &["x-special/gnome-copied-files", "text/uri-list"];
-pub(super) const TIMELINE_MARKER: &str = shrimply_timeline_skia::TIMELINE_CLIPBOARD_MARKER;
+pub(super) const TIMELINE_MARKER: &str = shrimply_timeline_nori::TIMELINE_CLIPBOARD_MARKER;
 
 pub(super) fn paste(area: &gtk::GLArea, runtime: &Rc<RefCell<TimelineRuntime>>) {
     let clipboard = area.display().clipboard();

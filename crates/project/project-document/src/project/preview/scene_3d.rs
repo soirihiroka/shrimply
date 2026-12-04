@@ -1,8 +1,8 @@
-use glam::{Quat, Vec2, Vec3};
+use panko::{Quat, Vec2, Vec3};
 use shrimply_3d_control_core::{
     Axis, CameraDrag, Control, ControlInput, DragOptions, Edit, Handle, Plane, ResolvedTransform3D,
 };
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     Color, Cursor, CursorUpdate, Paint, PointerButton, PointerEvent, PreviewBuilder,
     PreviewContext, PreviewEditOutcome, PreviewEditSink, PreviewExtensionKey, PreviewProvider,
     PreviewRefresh, PreviewResponse, PreviewTarget, Stroke,
@@ -353,7 +353,7 @@ impl SceneHandler {
         entry_index: usize,
         handle: Handle,
         point: Vec2,
-        modifiers: shrimply_preview_provider_skia::Modifiers,
+        modifiers: shrimply_preview_provider_nori::Modifiers,
         context: &dyn PreviewContext,
         edits: &mut dyn PreviewEditSink,
     ) -> bool {
@@ -366,7 +366,7 @@ impl SceneHandler {
             drag.start_canvas - drag.control.anchor(),
             DragOptions {
                 constrain_axis: modifiers
-                    .contains(shrimply_preview_provider_skia::Modifiers::SHIFT),
+                    .contains(shrimply_preview_provider_nori::Modifiers::SHIFT),
             },
         ) else {
             return false;
@@ -491,7 +491,7 @@ impl SceneHandler {
 impl PreviewProvider for SceneHandler {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         context: &dyn PreviewContext,
     ) {
         draw_world(painter, self.navigation, context);
@@ -505,12 +505,12 @@ impl PreviewProvider for SceneHandler {
                 .and_then(|size| square_border(entry.model, size, self.camera, self.canvas))
             {
                 let points = border.map(|point| context.viewport().canvas_point_to_screen(point));
-                shrimply_preview_provider_skia::drawing::polyline(
+                shrimply_preview_provider_nori::drawing::polyline(
                     painter,
                     &points,
                     true,
                     Paint::stroke(Stroke::new(
-                        shrimply_preview_provider_skia::selection_color(),
+                        shrimply_preview_provider_nori::selection_color(),
                         LINE_WIDTH,
                     )),
                 );
@@ -556,12 +556,12 @@ impl PreviewProvider for SceneHandler {
                         DragKind::Camera(
                             if input
                                 .modifiers
-                                .contains(shrimply_preview_provider_skia::Modifiers::CONTROL)
+                                .contains(shrimply_preview_provider_nori::Modifiers::CONTROL)
                             {
                                 CameraDrag::Dolly
                             } else if input
                                 .modifiers
-                                .contains(shrimply_preview_provider_skia::Modifiers::SHIFT)
+                                .contains(shrimply_preview_provider_nori::Modifiers::SHIFT)
                             {
                                 CameraDrag::Pan
                             } else {
@@ -728,7 +728,7 @@ fn set_modifier_edit(
 }
 
 fn draw_entry(
-    painter: &shrimply_preview_provider_skia::PreviewCanvas,
+    painter: &shrimply_preview_provider_nori::PreviewCanvas,
     entry: Entry,
     visible: Option<Handle>,
     highlighted: Option<Handle>,
@@ -745,7 +745,7 @@ fn draw_entry(
         && handle_visible(visible, Handle::Scale)
     {
         let handle = Handle::Scale;
-        shrimply_preview_provider_skia::drawing::circle(
+        shrimply_preview_provider_nori::drawing::circle(
             painter,
             anchor,
             gizmo.scale_radius,
@@ -769,7 +769,7 @@ fn draw_entry(
                 .iter()
                 .map(|point| anchor + *point)
                 .collect::<Vec<_>>();
-            shrimply_preview_provider_skia::drawing::polyline(
+            shrimply_preview_provider_nori::drawing::polyline(
                 painter,
                 &points,
                 false,
@@ -787,7 +787,7 @@ fn draw_entry(
                 continue;
             }
             let points = plane.corners.map(|point| anchor + point);
-            shrimply_preview_provider_skia::drawing::polyline(
+            shrimply_preview_provider_nori::drawing::polyline(
                 painter,
                 &points,
                 true,
@@ -804,13 +804,13 @@ fn draw_entry(
             }
             let color = handle_color(axis_color(axis.axis, 0.85), highlighted == Some(handle));
             let end = anchor + axis.arrow;
-            shrimply_preview_provider_skia::drawing::line(
+            shrimply_preview_provider_nori::drawing::line(
                 painter,
                 anchor,
                 end,
                 Stroke::new(Color::new(0.0, 0.0, 0.0, 0.55), SHADOW_WIDTH),
             );
-            shrimply_preview_provider_skia::drawing::line(
+            shrimply_preview_provider_nori::drawing::line(
                 painter,
                 anchor,
                 end,
@@ -819,7 +819,7 @@ fn draw_entry(
             let direction = axis.arrow.normalize();
             let side = Vec2::new(-direction.y, direction.x) * 5.0;
             let base = end - direction * 9.0;
-            shrimply_preview_provider_skia::drawing::polyline(
+            shrimply_preview_provider_nori::drawing::polyline(
                 painter,
                 &[end, base + side, base - side],
                 true,
@@ -828,7 +828,7 @@ fn draw_entry(
         }
     }
     if handle_visible(visible, Handle::Position) {
-        shrimply_preview_provider_skia::drawing::circle(
+        shrimply_preview_provider_nori::drawing::circle(
             painter,
             anchor,
             POSITION_RADIUS + 2.0,
@@ -837,9 +837,9 @@ fn draw_entry(
         let color = if matches!(entry.kind, TargetKind::PointLight | TargetKind::SunLight) {
             Color::new(1.0, 0.8, 0.29, 0.9)
         } else {
-            shrimply_preview_provider_skia::selection_color()
+            shrimply_preview_provider_nori::selection_color()
         };
-        shrimply_preview_provider_skia::drawing::circle(
+        shrimply_preview_provider_nori::drawing::circle(
             painter,
             anchor,
             POSITION_RADIUS,
@@ -865,7 +865,7 @@ fn handle_fill_color(color: Color, highlighted: bool) -> Color {
 }
 
 fn draw_world(
-    painter: &shrimply_preview_provider_skia::PreviewCanvas,
+    painter: &shrimply_preview_provider_nori::PreviewCanvas,
     control: Control,
     context: &dyn PreviewContext,
 ) {
@@ -874,7 +874,7 @@ fn draw_world(
         .min(rect.width() * 0.5)
         .min(rect.height() * 0.5);
     let anchor = Vec2::new(rect.left() + margin, rect.bottom() - margin);
-    shrimply_preview_provider_skia::drawing::circle(
+    shrimply_preview_provider_nori::drawing::circle(
         painter,
         anchor,
         WORLD_RADIUS,
@@ -886,20 +886,20 @@ fn draw_world(
             [(axis.endpoint, 0.85, true), (-axis.endpoint, 0.35, false)]
         {
             let end = anchor + endpoint;
-            shrimply_preview_provider_skia::drawing::line(
+            shrimply_preview_provider_nori::drawing::line(
                 painter,
                 anchor,
                 end,
                 Stroke::new(axis_color(axis.axis, alpha), 2.0),
             );
-            shrimply_preview_provider_skia::drawing::circle(
+            shrimply_preview_provider_nori::drawing::circle(
                 painter,
                 end,
                 8.0,
                 Paint::fill(axis_color(axis.axis, if positive { 1.0 } else { 0.45 })),
             );
             if positive {
-                shrimply_preview_provider_skia::drawing::text(
+                shrimply_preview_provider_nori::drawing::text(
                     painter,
                     end,
                     match axis.axis {

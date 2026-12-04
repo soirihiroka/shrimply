@@ -1,0 +1,19 @@
+//! Shared rendering for Shrimply and Ebi.
+
+#[cfg(feature = "draw")]
+pub use ika_2d as draw;
+#[cfg(feature = "fonts")]
+pub use ika_fonts as fonts;
+#[cfg(feature = "image")]
+pub use ika_image as image;
+#[cfg(feature = "layout")]
+pub use ika_layout as layout;
+#[cfg(feature = "gpu")]
+pub use ika_wgpu as gpu;
+
+#[cfg(all(feature = "loading", not(target_arch = "wasm32")))]
+pub mod loading_screen;
+#[cfg(feature = "animation")]
+pub use ika_animation as animation;
+#[cfg(feature = "icons")]
+pub mod icons;

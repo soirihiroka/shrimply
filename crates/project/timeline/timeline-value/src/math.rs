@@ -4,7 +4,7 @@ use std::{
 };
 
 use num_traits::ToPrimitive;
-use shrimply_math_core::Fraction;
+use panko_core::Fraction;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{

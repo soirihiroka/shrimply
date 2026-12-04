@@ -1,5 +1,5 @@
 #[cfg(feature = "shaders")]
-use glam::{Mat4, Vec3};
+use panko::{Mat4, Vec3};
 
 #[cfg(feature = "shaders")]
 use crate::{Error, GaussianCloud, Projection, RenderParams, shader};

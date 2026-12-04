@@ -357,11 +357,10 @@ pub fn schema(project: &Project, encoders: &Encoders, input: Option<&Value>) -> 
         let choices = field["choices"].as_array_mut().expect("frame rate choices");
         if !choices.iter().any(|choice| choice["value"] == selected) {
             let label = selected
-                .parse::<shrimply_math_core::Fraction>()
+                .parse::<panko_core::Fraction>()
                 .ok()
                 .filter(|rate| {
-                    shrimply_math_core::fraction_is_finite(*rate)
-                        && *rate > shrimply_math_core::Fraction::from(0u8)
+                    panko_core::fraction_is_finite(*rate) && *rate > panko_core::Fraction::from(0u8)
                 })
                 .map(|rate| {
                     frame_rates(rate)

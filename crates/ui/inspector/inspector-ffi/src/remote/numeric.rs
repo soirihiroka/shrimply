@@ -1,13 +1,13 @@
 //! Retained control edits shared by native inspector bridges.
 use std::collections::HashMap;
 
+use panko_core::{Fraction, fraction_as_f64, fraction_scaled_integer};
 use serde_json::{Value, json};
 use shrimply_components_core::number::{self, NumberConfig, NumberDrag};
 use shrimply_i18n::text;
 use shrimply_inspector_core::{
     ControlKind, InspectorControl, InspectorController, InspectorEditTransaction, InspectorTarget,
 };
-use shrimply_math_core::{Fraction, fraction_as_f64, fraction_scaled_integer};
 
 use crate::InspectorDocument;
 

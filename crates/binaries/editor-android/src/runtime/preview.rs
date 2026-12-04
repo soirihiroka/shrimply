@@ -2,7 +2,7 @@
 use super::Runtime;
 use serde_json::{Value, json};
 use shrimply_player_core as player;
-use shrimply_preview_interaction_skia::surface::{
+use shrimply_preview_interaction_nori::surface::{
     Clock, Configuration, PointerEvent, PointerInput, PointerSample, PreviewResponse,
 };
 
@@ -72,11 +72,10 @@ impl Runtime {
         else {
             return Value::Null;
         };
-        let time =
-            generated_item_time(item, sequence_time).unwrap_or(shrimply_math_core::Time::ZERO);
+        let time = generated_item_time(item, sequence_time).unwrap_or(panko_core::Time::ZERO);
         let model = self.preview_interaction.paint_toolbar(paint, time);
         let buttons = model.buttons.into_iter().map(|button| {
-            let editor = (button.action == shrimply_preview_interaction_skia::surface::paint_toolbar::Action::Size).then(||json!({"label":model.size.label,"value":model.size.value,"minimum":model.size.minimum,"maximum":model.size.maximum,"step":model.size.step}));
+            let editor = (button.action == shrimply_preview_interaction_nori::surface::paint_toolbar::Action::Size).then(||json!({"label":model.size.label,"value":model.size.value,"minimum":model.size.minimum,"maximum":model.size.maximum,"step":model.size.step}));
             json!({"label":button.label,"icon":button.icon,"text":button.text,"color":button.color,"active":button.active,"separator":button.separator,"editor":editor,
                 "command":{"op":"preview_paint","project_path":self.backend.path(),"item":item.id.to_string(),"action":button.action.id()}})
         }).collect::<Vec<_>>();
@@ -102,7 +101,7 @@ impl Runtime {
         else {
             return Err("Selected item is not paint".into());
         };
-        let action = shrimply_preview_interaction_skia::surface::paint_toolbar::Action::parse(
+        let action = shrimply_preview_interaction_nori::surface::paint_toolbar::Action::parse(
             request["action"]
                 .as_str()
                 .ok_or("Paint action is required")?,
@@ -121,8 +120,8 @@ impl Runtime {
     pub fn preview_native_pointer(
         &mut self,
         phase: u8,
-        position: glam::Vec2,
-        size: glam::Vec2,
+        position: panko::Vec2,
+        size: panko::Vec2,
         flags: u32,
     ) -> Result<bool, String> {
         if phase == 3 {
@@ -148,7 +147,7 @@ impl Runtime {
         &mut self,
         phase: u8,
         flags: u32,
-        size: glam::Vec2,
+        size: panko::Vec2,
         samples: &[PointerSample],
     ) -> Result<bool, String> {
         if phase == 3 {
@@ -173,7 +172,7 @@ impl Runtime {
 
     pub fn preview_keyboard(
         &mut self,
-        event: shrimply_preview_interaction_skia::surface::KeyboardEvent,
+        event: shrimply_preview_interaction_nori::surface::KeyboardEvent,
     ) -> Result<bool, String> {
         self.dispatch_preview(self.preview_size, Event::Keyboard(event))
             .map(|(_, handled)| handled)
@@ -181,12 +180,12 @@ impl Runtime {
 
     pub fn preview_scroll(
         &mut self,
-        position: glam::Vec2,
-        delta: glam::Vec2,
+        position: panko::Vec2,
+        delta: panko::Vec2,
         flags: u32,
     ) -> Result<bool, String> {
         let configuration = self.preview_configuration(self.preview_size);
-        let delta = shrimply_preview_interaction_skia::surface::preview_scroll_delta(
+        let delta = shrimply_preview_interaction_nori::surface::preview_scroll_delta(
             delta,
             flags & 64 != 0,
             configuration.navigation_enabled,
@@ -201,7 +200,7 @@ impl Runtime {
         .map(|(committed, _)| committed)
     }
 
-    fn preview_configuration(&self, size: glam::Vec2) -> Configuration {
+    fn preview_configuration(&self, size: panko::Vec2) -> Configuration {
         let preferences = shrimply_preferences_core::snapshot(&self.backend.preferences);
         Configuration {
             size,
@@ -216,7 +215,7 @@ impl Runtime {
 
     fn dispatch_preview(
         &mut self,
-        size: glam::Vec2,
+        size: panko::Vec2,
         event: Event<'_>,
     ) -> Result<(bool, bool), String> {
         let Some(project) = self.backend.shared_project() else {
@@ -238,7 +237,7 @@ impl Runtime {
             let mut project = project.borrow_mut();
             match event {
                 Event::Pointer(event) => {
-                    shrimply_preview_interaction_skia::surface::TouchResponse {
+                    shrimply_preview_interaction_nori::surface::TouchResponse {
                         response: self.preview_interaction.pointer(
                             &mut project,
                             selected.as_ref(),
@@ -250,7 +249,7 @@ impl Runtime {
                     }
                 }
                 Event::Keyboard(event) => {
-                    shrimply_preview_interaction_skia::surface::TouchResponse {
+                    shrimply_preview_interaction_nori::surface::TouchResponse {
                         response: self.preview_interaction.keyboard(
                             &mut project,
                             selected.as_ref(),
@@ -268,7 +267,7 @@ impl Runtime {
                     configuration,
                     changes,
                 )?,
-                Event::Prepare => shrimply_preview_interaction_skia::surface::TouchResponse {
+                Event::Prepare => shrimply_preview_interaction_nori::surface::TouchResponse {
                     response: self.preview_interaction.prepare_overlay(
                         &mut project,
                         selected.as_ref(),
@@ -288,7 +287,7 @@ impl Runtime {
     }
 
     fn apply_preview_response(&mut self, response: PreviewResponse) -> Result<bool, String> {
-        use shrimply_preview_interaction_skia::surface::PreviewRefresh;
+        use shrimply_preview_interaction_nori::surface::PreviewRefresh;
         #[cfg(target_os = "android")]
         let committed = self.media.clone().map(|media| {
             media.apply_interaction(&response, |apply| apply(&mut self.preview_interaction))
@@ -323,7 +322,7 @@ impl Runtime {
         Some(media.poll_with_surface(|apply| apply(&mut self.preview_interaction)))
     }
 
-    pub fn preview_position(&self) -> shrimply_math_core::Time {
+    pub fn preview_position(&self) -> panko_core::Time {
         let player = player::snapshot(&self.player);
         self.preview_interaction.displayed_position(Clock {
             revision: player.revision,
@@ -332,7 +331,7 @@ impl Runtime {
         })
     }
 
-    pub fn prepare_preview_overlay(&mut self, size: glam::Vec2) -> Result<(), String> {
+    pub fn prepare_preview_overlay(&mut self, size: panko::Vec2) -> Result<(), String> {
         self.dispatch_preview(size, Event::Prepare).map(|_| ())
     }
 
@@ -347,14 +346,14 @@ impl Runtime {
 
 enum Event<'a> {
     Pointer(PointerEvent<'a>),
-    Keyboard(shrimply_preview_interaction_skia::surface::KeyboardEvent),
-    Touch(&'a [shrimply_components_skia::input::TouchChange]),
+    Keyboard(shrimply_preview_interaction_nori::surface::KeyboardEvent),
+    Touch(&'a [shrimply_components_nori::input::TouchChange]),
     Prepare,
 }
 
 pub(super) struct Menu {
     serial: u64,
-    point: glam::Vec2,
+    point: panko::Vec2,
     touch: bool,
 }
 
@@ -373,7 +372,7 @@ impl Runtime {
         json!({"serial":menu.serial,"bottom_sheet":shrimply_components_core::layout::menu_uses_bottom_sheet(if menu.touch {"touch"} else {"pointer"}),"x":menu.point.x,"y":menu.point.y,"items":items,"dismiss":{"op":"preview_context_dismiss","project_path":self.backend.path(),"serial":menu.serial}})
     }
 
-    pub fn show_preview_context(&mut self, point: glam::Vec2, touch: bool) {
+    pub fn show_preview_context(&mut self, point: panko::Vec2, touch: bool) {
         if let Err(error) = self.cancel_preview_edit() {
             self.error = Some(error);
             return;
@@ -420,8 +419,8 @@ impl Runtime {
 
     pub fn preview_touch(
         &mut self,
-        changes: &[shrimply_components_skia::input::TouchChange],
-        size: glam::Vec2,
+        changes: &[shrimply_components_nori::input::TouchChange],
+        size: panko::Vec2,
     ) -> Result<bool, String> {
         self.dispatch_preview(size, Event::Touch(changes))
             .map(|(committed, _)| committed)
@@ -439,8 +438,8 @@ impl Runtime {
     }
 }
 
-fn native_pointer(position: glam::Vec2, flags: u32) -> PointerInput {
-    use shrimply_preview_interaction_skia::surface::{PointerButton, PointerTool};
+fn native_pointer(position: panko::Vec2, flags: u32) -> PointerInput {
+    use shrimply_preview_interaction_nori::surface::{PointerButton, PointerTool};
     PointerInput {
         sample: PointerSample {
             position,

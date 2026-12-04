@@ -1,4 +1,5 @@
 use adw::prelude::*;
+use panko::Color;
 use shrimply_components_core::layered::LayeredPropertyController;
 use shrimply_components_gtk::playback_shortcuts::attach_space_play_toggle;
 use shrimply_components_gtk::ui::{
@@ -7,7 +8,6 @@ use shrimply_components_gtk::ui::{
     labeled_string_selector, live_performance, modifier_menu, property_row, split_button,
     switch_row, tabs,
 };
-use shrimply_math_color::Color;
 use std::{cell::Cell, rc::Rc};
 
 mod transform_property;

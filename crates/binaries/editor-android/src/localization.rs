@@ -56,8 +56,8 @@ pub unsafe extern "system" fn Java_dev_shrimply_app_NativeLayout_iconVector(
     name: jstring,
 ) -> jstring {
     let name = unsafe { string(env, name) };
-    let payload = shrimply_components_core::icons::vector_json(&name)
-        .unwrap_or_else(|| panic!("unknown bundled icon: {name}"));
+    let payload =
+        ika::icons::vector_json(&name).unwrap_or_else(|| panic!("unknown bundled icon: {name}"));
     let characters = payload.encode_utf16().collect::<Vec<_>>();
     unsafe {
         ((**env).v1_1.NewString)(

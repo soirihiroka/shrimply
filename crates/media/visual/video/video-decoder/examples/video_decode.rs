@@ -6,8 +6,8 @@ use std::{
 };
 
 use ffmpeg_next as ffmpeg;
+use panko_core::{Time, fraction_new, frame_index};
 use shrimply_gpu_cuda::CudaContext;
-use shrimply_math_core::{Time, fraction_new, frame_index};
 use shrimply_project_document::project::{Asset, CanvasSize, VideoItem, VideoItemContent};
 use shrimply_video_decoder::{
     DecodeMode, DecodeOutcome, DecodeRequest, VideoDecoderPool, VideoPlane,
@@ -110,8 +110,7 @@ fn main() -> Result<(), String> {
             decode_ready(
                 &decoder,
                 &mut context,
-                shrimply_math_core::time_from_frame(frame as u64, fps)
-                    .ok_or("frame timestamp overflow")?,
+                panko_core::time_from_frame(frame as u64, fps).ok_or("frame timestamp overflow")?,
                 DecodeMode::Continuous,
             )?;
         }
@@ -132,7 +131,7 @@ fn main() -> Result<(), String> {
                 let timing = decode_ready(
                     &decoder,
                     &mut context,
-                    shrimply_math_core::time_from_frame(frame as u64, fps)
+                    panko_core::time_from_frame(frame as u64, fps)
                         .ok_or("frame timestamp overflow")?,
                     mode,
                 )?;

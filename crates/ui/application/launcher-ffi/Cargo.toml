@@ -8,7 +8,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 shrimply-components-core.workspace = true
 shrimply-i18n.workspace = true
-shrimply-math-core.workspace = true
+panko-core.workspace = true
 shrimply-project-document.workspace = true
 shrimply-project-service.workspace = true
 shrimply-project-types.workspace = true

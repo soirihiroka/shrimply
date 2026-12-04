@@ -142,7 +142,7 @@ impl qobject::InspectorBackend {
                 controller.set_basic_control_fraction(
                     &target,
                     &control,
-                    shrimply_math_core::fraction_new(numerator, denominator),
+                    panko_core::fraction_new(numerator, denominator),
                 )
             })
         };

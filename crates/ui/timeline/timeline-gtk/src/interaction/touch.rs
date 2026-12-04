@@ -1,6 +1,6 @@
 use super::*;
-use shrimply_components_skia::input::{TouchChange, TouchPhase};
-use shrimply_timeline_skia::scene::Event;
+use shrimply_components_nori::input::{TouchChange, TouchPhase};
+use shrimply_timeline_nori::scene::Event;
 
 pub(super) fn add_controller(area: &gtk::GLArea, runtime: &Rc<RefCell<TimelineRuntime>>) {
     let controller = gtk::EventControllerLegacy::new();

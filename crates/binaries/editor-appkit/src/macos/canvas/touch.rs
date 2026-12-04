@@ -1,6 +1,6 @@
 use super::*;
 use objc2_app_kit::{NSTouchPhase, NSTouchType};
-use shrimply_components_skia::input::{TouchChange, TouchPhase};
+use shrimply_components_nori::input::{TouchChange, TouchPhase};
 
 impl CanvasView {
     pub(super) fn forward_touch(
@@ -21,13 +21,13 @@ impl CanvasView {
                 let point = touch.locationInView(Some(self));
                 TouchChange {
                     id: Retained::as_ptr(&touch.identity()) as usize as u64,
-                    point: shrimply_components_skia::Vec2::new(point.x as f32, point.y as f32),
+                    point: shrimply_components_nori::Vec2::new(point.x as f32, point.y as f32),
                     phase,
                 }
             })
             .collect::<Vec<_>>();
         if !changes.is_empty() {
-            scene.event(shrimply_timeline_skia::scene::Event::Touch(changes));
+            scene.event(shrimply_timeline_nori::scene::Event::Touch(changes));
             self.ivars().surface_dirty.set(true);
         }
     }

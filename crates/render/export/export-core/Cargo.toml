@@ -13,9 +13,9 @@ strum = { workspace = true, features = ["derive"] }
 shrimply-i18n.workspace = true
 shrimply-aac.workspace = true
 shrimply-audio-engine = { workspace = true }
-shrimply-math-color = { workspace = true, features = ["gif"] }
-shrimply-math-core = { workspace = true }
-shrimply-math-media = { workspace = true }
+panko = { workspace = true, features = ["gif"] }
+panko-core = { workspace = true }
+panko-media = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-dependency-queue.workspace = true
 shrimply-visual-core = { workspace = true }

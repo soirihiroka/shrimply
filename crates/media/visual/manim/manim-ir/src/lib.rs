@@ -2,10 +2,10 @@ use hashbrown::HashMap;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use glam::{Mat4, Vec3};
+use panko::{Color, deserialize_array, serialize_array};
+use panko::{Mat4, Vec3};
+use panko_core::{Fraction, deserialize_fraction, fraction_is_finite, serialize_fraction};
 use serde::{Deserialize, Serialize};
-use shrimply_math_color::{Color, deserialize_array, serialize_array};
-use shrimply_math_core::{Fraction, deserialize_fraction, fraction_is_finite, serialize_fraction};
 
 pub const SCHEMA_VERSION: u16 = 11;
 

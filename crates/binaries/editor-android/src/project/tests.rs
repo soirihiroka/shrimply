@@ -175,7 +175,7 @@ fn canonical_project_lifecycle_history_and_external_reload() {
     let shared = backend.shared_project().unwrap();
     let fps = shared.borrow().fps;
     for frame in 0..1000 {
-        backend.cursor(shrimply_math_core::time_from_frame(frame % 90, fps).unwrap());
+        backend.cursor(panko_core::time_from_frame(frame % 90, fps).unwrap());
         shared.borrow_mut().timeline_zoom = Some(Time::from_fraction(1, 50));
     }
     assert!(
@@ -454,8 +454,8 @@ fn project_edit_memory_benchmark() {
             project.caption_tracks[0].items = (0..LARGE_ITEM_COUNT)
                 .map(|frame| {
                     document::CaptionItem::new(
-                        shrimply_math_core::time_from_frame(frame, project.fps).unwrap(),
-                        shrimply_math_core::time_from_frame(frame + 1, project.fps).unwrap(),
+                        panko_core::time_from_frame(frame, project.fps).unwrap(),
+                        panko_core::time_from_frame(frame + 1, project.fps).unwrap(),
                         "Caption".into(),
                     )
                 })
@@ -495,8 +495,8 @@ fn project_edit_memory_benchmark() {
         .map(|frame| {
             document::VideoItem::shape_item(
                 paint_project.canvas_size,
-                shrimply_math_core::time_from_frame(frame, paint_project.fps).unwrap(),
-                shrimply_math_core::time_from_frame(frame + 1, paint_project.fps).unwrap(),
+                panko_core::time_from_frame(frame, paint_project.fps).unwrap(),
+                panko_core::time_from_frame(frame + 1, paint_project.fps).unwrap(),
             )
         })
         .collect();
@@ -528,7 +528,7 @@ fn paint_sample(project: &Project) -> std::time::Duration {
     let player = shrimply_player_core::new(project.duration(), project.fps);
     shrimply_player_core::seek_time(&player, project.cursor_position.unwrap());
     let performance = shrimply_playback_performance::open(Arc::new(project.clone()));
-    let mut scene = shrimply_timeline_skia::scene::Scene::new(
+    let mut scene = shrimply_timeline_nori::scene::Scene::new(
         Rc::new(RefCell::new(project)),
         player,
         shrimply_timeline_edit::selection_state::new(),
@@ -544,7 +544,7 @@ fn paint_sample(project: &Project) -> std::time::Duration {
             recorder.begin_recording(skia_safe::Rect::from_wh(WIDTH as f32, HEIGHT as f32), false);
         scene.draw(
             canvas,
-            shrimply_components_skia::canvas::vec2(WIDTH as f32, HEIGHT as f32),
+            shrimply_components_nori::canvas::vec2(WIDTH as f32, HEIGHT as f32),
         );
         drop(std::hint::black_box(
             recorder.finish_recording_as_picture(None).unwrap(),

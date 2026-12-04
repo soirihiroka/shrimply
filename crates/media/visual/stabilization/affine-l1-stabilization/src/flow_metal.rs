@@ -15,8 +15,8 @@ use objc2_vision::{
     VNGenerateOpticalFlowRequest, VNGenerateOpticalFlowRequestComputationAccuracy,
     VNGenerateOpticalFlowRequestRevision2, VNImageOption, VNImageRequestHandler, VNRequest,
 };
-use shrimply_math_geometry::Vec2;
-use shrimply_math_geometry::optical_flow::{OpticalFlowField, regular_grid_size};
+use panko_geometry::Vec2;
+use panko_geometry::optical_flow::{OpticalFlowField, regular_grid_size};
 use std::ptr::NonNull;
 
 pub fn estimate_rgba(

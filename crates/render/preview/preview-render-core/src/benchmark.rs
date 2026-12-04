@@ -5,7 +5,7 @@ use crate::{
         PlaybackRenderEvent, PlaybackRenderObserver, VideoCommand, VideoCommandSender, VideoEvent,
     },
 };
-use shrimply_math_core::{Fraction, frame_rate_from_duration, percentile, time_from_frame};
+use panko_core::{Fraction, frame_rate_from_duration, percentile, time_from_frame};
 use shrimply_project_document::Project;
 use std::{
     collections::VecDeque,
@@ -25,7 +25,7 @@ pub struct Report<F> {
 }
 
 enum Event<F> {
-    Submitted(shrimply_math_core::Time),
+    Submitted(panko_core::Time),
     Render(VideoEvent<F>),
 }
 
@@ -76,7 +76,7 @@ pub fn scene(mut project: Project, kind: &str) -> Result<Project, String> {
     {
         let item = &mut track.items[0];
         if text && shape {
-            item.transform.position = TimelineValue::new_const(glam::vec2(
+            item.transform.position = TimelineValue::new_const(panko::vec2(
                 (index + 1) as f32 * project.canvas_size.width as f32 / 3.0,
                 project.canvas_size.height as f32 / 2.0,
             ));

@@ -213,8 +213,9 @@ impl InspectorController {
         {
             return Ok(());
         }
-        let old_center = glam::Vec2::new(item.source_width as f32, item.source_height as f32) * 0.5;
-        let new_center = glam::Vec2::new(size.width as f32, size.height as f32) * 0.5;
+        let old_center =
+            panko::Vec2::new(item.source_width as f32, item.source_height as f32) * 0.5;
+        let new_center = panko::Vec2::new(size.width as f32, size.height as f32) * 0.5;
         recenter_default_anchor(&mut item.transform, old_center, new_center);
         if let Some(transform) = &mut item.default_transform {
             recenter_default_anchor(transform, old_center, new_center);
@@ -239,7 +240,7 @@ impl InspectorController {
     }
 }
 
-fn recenter_default_anchor(transform: &mut Transform, old: glam::Vec2, new: glam::Vec2) {
+fn recenter_default_anchor(transform: &mut Transform, old: panko::Vec2, new: panko::Vec2) {
     if transform.anchor.expression.is_none()
         && let TimelineBase::Const(anchor) = &mut transform.anchor.base
         && *anchor == old

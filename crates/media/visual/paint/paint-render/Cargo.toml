@@ -1,0 +1,13 @@
+[package]
+name = "shrimply-paint-render"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+shrimply-drawing.workspace = true
+skia-safe.workspace = true
+shrimply-asset = { workspace = true }
+shrimply-paint-geometry = { workspace = true }
+shrimply-paint-model = { workspace = true }
+panko = { workspace = true, features = ["skia"] }
+panko-geometry = { workspace = true }

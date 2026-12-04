@@ -46,3 +46,53 @@ pub fn decode_shrimp(bytes: &[u8]) -> Result<Project, String> {
     }
     conversion::from_messagepack(&bytes[HEADER_LEN..])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{Time, VisualItem, VisualTrack};
+
+    #[test]
+    fn loads_saved_projects_with_the_retired_vector_strategy() {
+        let mut project = Project::default();
+        let item = VisualItem::shape_item(project.canvas_size, Time::ZERO, Time::from_seconds(1));
+        let id = item.id;
+        project.video_tracks.push(VisualTrack {
+            items: vec![item],
+            ..Default::default()
+        });
+
+        use serde_value::Value::{Map, Seq, String};
+        let bytes = encode_shrimp(&project).unwrap();
+        let Map(mut saved) = rmp_serde::from_slice(&bytes[HEADER_LEN..]).unwrap() else {
+            panic!("expected a named project");
+        };
+        let Some(Seq(tracks)) = saved.get_mut(&String("visual_tracks".into())) else {
+            panic!("expected visual tracks");
+        };
+        let Map(track) = &mut tracks[0] else {
+            panic!("expected a named track");
+        };
+        let Some(Seq(items)) = track.get_mut(&String("items".into())) else {
+            panic!("expected visual items");
+        };
+        let Map(item) = &mut items[0] else {
+            panic!("expected a named visual item");
+        };
+        item.insert(
+            String("skia_drawing_strategy".into()),
+            String("immediate".into()),
+        );
+
+        let mut bytes = bytes[..HEADER_LEN].to_vec();
+        rmp_serde::encode::write_named(&mut bytes, &saved).unwrap();
+
+        let loaded = decode_shrimp(&bytes).unwrap();
+        assert_eq!(loaded.video_tracks[0].items.len(), 1);
+        assert_eq!(loaded.video_tracks[0].items[0].id, id);
+        let encoded = serde_json::to_value(&loaded).unwrap();
+        let item = &encoded["visual_tracks"][0]["items"][0];
+        assert!(item.is_object());
+        assert!(item.get("skia_drawing_strategy").is_none());
+    }
+}

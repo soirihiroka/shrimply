@@ -9,7 +9,7 @@ text-mesh = ["shrimply-text-3d/mesh"]
 
 [dependencies]
 hashbrown.workspace = true
-glam = { workspace = true, features = ["serde"] }
+panko.workspace = true
 serde = { workspace = true, features = ["derive"] }
 shrimply-asset = { workspace = true }
 shrimply-property-model = { workspace = true }

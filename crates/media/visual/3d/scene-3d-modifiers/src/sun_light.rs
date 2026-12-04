@@ -9,13 +9,13 @@ use shrimply_property_model::{
 };
 use uuid::Uuid;
 
-const DEFAULT_ROTATION_DEGREES: glam::Vec3 = glam::Vec3::new(-35.0, -45.0, 0.0);
+const DEFAULT_ROTATION_DEGREES: panko::Vec3 = panko::Vec3::new(-35.0, -45.0, 0.0);
 const DEFAULT_INTENSITY: f32 = 1.0;
 const DEFAULT_ANGULAR_RADIUS_DEGREES: f32 = 0.266;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SunLightModifier {
-    pub rotation_degrees: TimelineValue<glam::Vec3>,
+    pub rotation_degrees: TimelineValue<panko::Vec3>,
     pub color: TimelineValue<Color<u8>>,
     pub intensity: TimelineValue<f32>,
     pub angular_radius_degrees: TimelineValue<f32>,
@@ -70,11 +70,11 @@ impl ModifierModel for SunLightModifier {
             .find(|value| value.id == id)
     }
 
-    fn number3(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec3>> {
+    fn number3(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec3>> {
         (self.rotation_degrees.id == id).then_some(&self.rotation_degrees)
     }
 
-    fn number3_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec3>> {
+    fn number3_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec3>> {
         (self.rotation_degrees.id == id).then_some(&mut self.rotation_degrees)
     }
 

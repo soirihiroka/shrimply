@@ -731,7 +731,7 @@ pub fn activate_family(family: MaterializedFamily) -> Result<(), String> {
     if active.contains_key(&family.name) {
         return Ok(());
     }
-    shrimply_fonts::native::register_application_fonts(&family.paths)?;
+    ika_fonts::native::register_application_fonts(&family.paths)?;
     active.insert(
         family.name,
         ActiveFamily {

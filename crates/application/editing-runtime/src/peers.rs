@@ -27,7 +27,7 @@ pub(super) fn capture(
 ) -> Presence {
     let player = player_state::snapshot(player);
     let scope = selection_state::active_scope(selection);
-    let frame = shrimply_math_core::frame_index(player.position, project.fps);
+    let frame = panko_core::frame_index(player.position, project.fps);
     Presence {
         id,
         name: name.to_owned(),

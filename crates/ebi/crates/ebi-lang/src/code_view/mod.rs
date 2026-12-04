@@ -234,7 +234,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
             if schedule {
                 parameters.extend([
                     p("duration", crate::animation_plan::duration_type(), false),
-                    p("ease", ebi_core::Easing::ty(), false),
+                    p("ease", ebi_core::easing_type(), false),
                 ]);
             }
             let unfolding = match name {

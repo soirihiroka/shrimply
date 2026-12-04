@@ -246,7 +246,7 @@ impl InspectorController {
         &self,
         target: &InspectorTarget,
         path: &str,
-        value: shrimply_math_core::Fraction,
+        value: panko_core::Fraction,
         commit: &str,
     ) -> Option<Result<(), String>> {
         let key = parameter_key(path)?;
@@ -361,6 +361,7 @@ fn control(input: &source::ReflectedInput) -> Result<InspectorControl, String> {
         source::Value::Color(color) => base(ControlKind::Color).components(
             color
                 .0
+                .to_array()
                 .iter()
                 .map(|v| source::math::to_f64(*v).map(|v| (v * 255.).round().to_string()))
                 .collect::<Result<Vec<_>, _>>()?,
@@ -379,7 +380,7 @@ fn control(input: &source::ReflectedInput) -> Result<InspectorControl, String> {
 }
 fn numeric_control(
     base: impl Fn(ControlKind) -> InspectorControl,
-    value: shrimply_math_core::Fraction,
+    value: panko_core::Fraction,
     original: &source::Value,
     suffix: &'static str,
 ) -> Result<InspectorControl, String> {

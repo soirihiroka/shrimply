@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use glam::{Mat3, Vec2};
+use panko::{Mat3, Vec2};
 mod flow_klt;
 use shrimply_affine_l1_stabilization::video::VideoChunk;
 
@@ -68,14 +68,14 @@ pub fn analyze_chunk(
             break;
         };
         let tracks = flow_klt::tracked_features(&mut tracker, &previous, &current)?;
-        let (transform, residual, scene_cut) = shrimply_math_geometry::stabilization_mesh_motion(
+        let (transform, residual, scene_cut) = panko_geometry::stabilization_mesh_motion(
             &tracks,
             grid_width as usize,
             grid_height as usize,
             width,
             height,
         );
-        let global = shrimply_math_geometry::stabilization_forward_warp_offsets(
+        let global = panko_geometry::stabilization_forward_warp_offsets(
             transform,
             grid_width as usize,
             grid_height as usize,
@@ -106,7 +106,7 @@ pub fn analyze_chunk(
         .iter()
         .map(|transform| adaptive_weight(*transform, width, height, options.adaptive_weights))
         .collect::<Vec<_>>();
-    let Some(smoothed) = shrimply_math_geometry::stabilization_smooth_mesh_paths(
+    let Some(smoothed) = panko_geometry::stabilization_smooth_mesh_paths(
         &paths,
         &weights,
         options.temporal_smoothing_radius as usize,

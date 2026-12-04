@@ -88,7 +88,6 @@ impl VisualData for DeferredEbi {
     fn rasterize(
         &self,
         compositor: &mut CudaVideoCompositor,
-        strategy: shrimply_project_document::project::SkiaDrawingStrategy,
         operations: &[crate::layer::VectorOperation],
     ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
         compositor
@@ -98,7 +97,6 @@ impl VisualData for DeferredEbi {
                 &shrimply_visual_core::ebi::RecordedVisual::new(self.recording.clone()),
                 &self.evaluation,
                 operations,
-                strategy,
             )
             .map(Rc::new)
     }

@@ -15,12 +15,12 @@ use objc2_foundation::{
     MainThreadMarker, NSAffineTransform, NSNotification, NSObjectProtocol, NSPoint, NSRect,
     NSString,
 };
+use panko_core::{
+    FRACTION_ZERO, Fraction, fraction_as_f64, fraction_from_f64, fraction_from_integer,
+};
 use shrimply_components_core::number::{
     DEFAULT_MAXIMUM, DEFAULT_MINIMUM, NumberConfig, NumberDrag, accepted_value, format_value,
     locked_pair, locked_triple, pair_ratio, parse_fraction, positive_fraction_or, triple_ratios,
-};
-use shrimply_math_core::{
-    FRACTION_ZERO, Fraction, fraction_as_f64, fraction_from_f64, fraction_from_integer,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

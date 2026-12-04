@@ -4,9 +4,10 @@ version.workspace = true
 edition = "2024"
 
 [dependencies]
+nori = { workspace = true, features = ["widgets"] }
 ebi-core.workspace = true
 ebi-editor.workspace = true
-shrimply-components-skia.workspace = true
+shrimply-components-nori.workspace = true
 shrimply-cross-ui-theme.workspace = true
-shrimply-math-color = { workspace = true, features = ["skia"] }
+panko = { workspace = true, features = ["skia"] }
 skia-safe = { workspace = true, features = ["textlayout"] }

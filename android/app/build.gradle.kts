@@ -17,8 +17,9 @@ val licenseAssets = tasks.register<Sync>("licenseAssets") {
         "vendor/rubberband/COPYING" to "Rubber-Band.txt",
         "vendor/libvpx/LICENSE" to "libvpx.txt",
         "vendor/libvpx/PATENTS" to "libvpx-PATENTS.txt",
-        "crates/math/color/src/css/LICENSE" to "GTK-Pango-Color.txt",
-        "crates/math/color/src/css/NOTICE" to "GTK-Pango-Color-NOTICE.txt",
+        "crates/panko/src/css/LICENSE" to "GTK-Pango-Color.txt",
+        "crates/panko/src/css/NOTICE" to "GTK-Pango-Color-NOTICE.txt",
+        "crates/panko/crates/panko-media/LICENSE-FunDSP" to "FunDSP.txt",
     ).forEach { (source, name) ->
         from(rootProject.file("../$source")) {
             into("licenses")

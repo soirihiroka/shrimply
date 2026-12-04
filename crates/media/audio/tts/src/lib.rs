@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+pub use panko_core::Fraction;
+use panko_core::{deserialize_fraction, fraction_is_finite, serialize_fraction};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use shrimply_asset::Asset;
 use shrimply_compute_client::AudioUpload;
-pub use shrimply_math_core::Fraction;
-use shrimply_math_core::{deserialize_fraction, fraction_is_finite, serialize_fraction};
 
 const MESSAGE_PACK: &str = "application/msgpack";
 const MESSAGE_PACK_STREAM: &str = "application/x-msgpack-stream";

@@ -8,7 +8,7 @@ build = "build.rs"
 shaders = ["dep:serde_json", "dep:shrimply-slang-build", "dep:shrimply-render-core"]
 
 [dependencies]
-glam.workspace = true
+panko.workspace = true
 rayon.workspace = true
 serde = { workspace = true, features = ["derive"] }
 shrimply-asset = { workspace = true }

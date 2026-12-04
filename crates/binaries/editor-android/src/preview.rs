@@ -1,8 +1,8 @@
 //! Native Vulkan texture borrowing and presentation; planning and playback are shared.
 use crate::runtime::Runtime;
 use shrimply_preferences_core::{PreviewDownsampleMethod, PreviewUpsampleMethod};
-use shrimply_preview_interaction_skia::{captions, guides, surface};
-use shrimply_preview_provider_skia::{Color, math};
+use shrimply_preview_interaction_nori::{captions, guides, surface};
+use shrimply_preview_provider_nori::{Color, math};
 use shrimply_project_document::{CaptionItem, Time};
 use shrimply_render_vulkan::{Texture, surface::Renderer};
 
@@ -10,7 +10,7 @@ use shrimply_render_vulkan::{Texture, surface::Renderer};
 pub(crate) struct Frame {
     pub source_frame: Option<u64>,
     pub texture: Option<Texture>,
-    canvas_size: glam::UVec2,
+    canvas_size: panko::UVec2,
     background: Color,
     padding: u32,
     shadow: u32,
@@ -20,7 +20,7 @@ pub(crate) struct Frame {
     caption_position: Time,
     caption_size: f32,
     caption_background: Color<u8>,
-    overlay: Option<shrimply_preview_interaction_skia::surface::Overlay>,
+    overlay: Option<shrimply_preview_interaction_nori::surface::Overlay>,
 }
 
 impl Frame {
@@ -46,7 +46,7 @@ impl Frame {
                 .as_ref()
                 .and_then(|frame| frame.source_frame),
             texture,
-            canvas_size: glam::uvec2(size.width, size.height),
+            canvas_size: panko::uvec2(size.width, size.height),
             background: shrimply_cross_ui_theme::current().window_bg,
             padding: guides::padding_px(
                 preferences.preview_padding_px,
@@ -84,13 +84,13 @@ pub(crate) fn draw(
             let rect = overlay.map_or_else(
                 || {
                     math::video_content_rect(
-                        glam::ivec2(width as i32, height as i32),
+                        panko::ivec2(width as i32, height as i32),
                         frame.canvas_size,
                         (frame.padding as f32 * density).round() as u32,
                     )
                 },
                 |overlay| {
-                    shrimply_preview_provider_skia::Rect::from_min_max(
+                    shrimply_preview_provider_nori::Rect::from_min_max(
                         overlay.viewport.content_rect.min * density,
                         overlay.viewport.content_rect.max * density,
                     )
@@ -98,13 +98,13 @@ pub(crate) fn draw(
             );
             let clip_rect = overlay.map_or_else(
                 || {
-                    shrimply_preview_provider_skia::Rect::from_min_size(
-                        glam::Vec2::ZERO,
-                        glam::vec2(width as f32, height as f32),
+                    shrimply_preview_provider_nori::Rect::from_min_size(
+                        panko::Vec2::ZERO,
+                        panko::vec2(width as f32, height as f32),
                     )
                 },
                 |overlay| {
-                    shrimply_preview_provider_skia::Rect::from_min_max(
+                    shrimply_preview_provider_nori::Rect::from_min_max(
                         overlay.clip.min * density,
                         overlay.clip.max * density,
                     )
@@ -152,13 +152,13 @@ pub(crate) fn draw(
             target.save();
             target.scale((density, density));
             captions::draw_active_captions(
-                &shrimply_components_skia::canvas::TimelinePainter::new(target),
+                &shrimply_components_nori::canvas::TimelinePainter::new(target),
                 &frame.captions,
                 frame.caption_position,
                 captions::CaptionAppearance {
-                    preview_rect: shrimply_components_skia::canvas::Rect::from_min_size(
-                        glam::Vec2::ZERO,
-                        glam::vec2(width as f32 / density, height as f32 / density),
+                    preview_rect: shrimply_components_nori::canvas::Rect::from_min_size(
+                        panko::Vec2::ZERO,
+                        panko::vec2(width as f32 / density, height as f32 / density),
                     ),
                     font_size: frame.caption_size,
                     background_color: frame.caption_background,

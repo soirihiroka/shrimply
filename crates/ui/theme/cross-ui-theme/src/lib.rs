@@ -3,7 +3,7 @@
 //! Adwaita colors provide the defaults. Platform adapters may supply their
 //! native palette without coupling shared drawing code to GTK or Qt.
 
-use shrimply_math_color::Color;
+use panko::Color;
 use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug)]

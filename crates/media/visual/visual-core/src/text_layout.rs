@@ -1,8 +1,8 @@
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
+pub use ika_fonts::native::register_application_font;
+use ika_fonts::native::{self as fonts, FontEpoch};
 use pango::Alignment;
-pub use shrimply_fonts::native::register_application_font;
-use shrimply_fonts::native::{self as fonts, FontEpoch};
 use shrimply_resource_pipeline::cache::Cache;
 use skia_safe::{
     AlphaType, ColorType, Data, IRect, Image, ImageInfo, Matrix, Path, PathBuilder, Rect, Region,
@@ -18,7 +18,7 @@ pub struct TextLayout {
     pub word_subpaths: Vec<Path>,
     pub mask_units: Vec<TextMaskUnit>,
     color_glyphs: Option<ColorGlyphLayout>,
-    pub size: glam::Vec2,
+    pub size: panko::Vec2,
 }
 
 pub struct TextMaskUnit {
@@ -36,15 +36,15 @@ struct ColorGlyphLayout {
     clips: Vec<Rect>,
     min_x: f64,
     min_y: f64,
-    offset: glam::Vec2,
-    size: glam::Vec2,
+    offset: panko::Vec2,
+    size: panko::Vec2,
     silhouette: Path,
     images: RefCell<Cache<u32, Image, Rc<Image>>>,
 }
 
 pub struct ColorGlyphImage {
     pub image: Rc<Image>,
-    pub offset: glam::Vec2,
+    pub offset: panko::Vec2,
     pub silhouette: Path,
 }
 
@@ -383,16 +383,16 @@ fn build(key: &Key) -> TextLayout {
     };
     for segment in shaped.outline.iter() {
         match segment {
-            shrimply_fonts::TextSegment::Move(to) => {
+            ika_fonts::TextSegment::Move(to) => {
                 path.move_to(point(*to));
             }
-            shrimply_fonts::TextSegment::Line(to) => {
+            ika_fonts::TextSegment::Line(to) => {
                 path.line_to(point(*to));
             }
-            shrimply_fonts::TextSegment::Curve(a, b, to) => {
+            ika_fonts::TextSegment::Curve(a, b, to) => {
                 path.cubic_to(point(*a), point(*b), point(*to));
             }
-            shrimply_fonts::TextSegment::Close => {
+            ika_fonts::TextSegment::Close => {
                 path.close();
             }
         }
@@ -430,8 +430,8 @@ fn build(key: &Key) -> TextLayout {
         clips: color_clips,
         min_x,
         min_y,
-        offset: glam::Vec2::new(bounds.left, bounds.top),
-        size: glam::Vec2::new(bounds.width(), bounds.height()),
+        offset: panko::Vec2::new(bounds.left, bounds.top),
+        size: panko::Vec2::new(bounds.width(), bounds.height()),
         silhouette: Path::default(),
         images: RefCell::new(Cache::new(
             MAX_COLOR_GLYPH_CACHE_BYTES,
@@ -508,7 +508,7 @@ fn build(key: &Key) -> TextLayout {
         mask_units,
         color_glyphs,
         path,
-        size: glam::Vec2::new((max_x - min_x) as f32, (max_y - min_y) as f32),
+        size: panko::Vec2::new((max_x - min_x) as f32, (max_y - min_y) as f32),
     }
 }
 
@@ -634,11 +634,11 @@ fn normalized_variations(text: &TextItem) -> Vec<(String, u32)> {
 }
 
 pub fn anchor(
-    size: glam::Vec2,
+    size: panko::Vec2,
     h_align: TextHorizontalAlign,
     v_align: VerticalAlign,
-) -> glam::Vec2 {
-    glam::Vec2::new(
+) -> panko::Vec2 {
+    panko::Vec2::new(
         match h_align {
             TextHorizontalAlign::Left => 0.0,
             TextHorizontalAlign::Center | TextHorizontalAlign::Fill => size.x * 0.5,

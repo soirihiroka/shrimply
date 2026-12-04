@@ -149,7 +149,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
             p("target", Type::Unknown, true),
             p("to", Type::Unknown, false),
             p("duration", duration, false),
-            p("ease", ebi_core::Easing::ty(), false),
+            p("ease", ebi_core::easing_type(), false),
             p("curve", ebi_core::curve::native::curve_type(), false),
         ],
     ));

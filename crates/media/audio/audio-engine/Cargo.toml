@@ -16,8 +16,7 @@ deep_filter.workspace = true
 easyfft.workspace = true
 ffmpeg-next.workspace = true
 futures-util.workspace = true
-glam.workspace = true
-fundsp = { workspace = true, features = ["std"] }
+panko.workspace = true
 libc.workspace = true
 ndarray.workspace = true
 nnnoiseless.workspace = true
@@ -30,8 +29,8 @@ shrimply-asset = { workspace = true }
 shrimply-profiling = { workspace = true }
 shrimply-property-model = { workspace = true }
 shrimply-lip-sync = { workspace = true }
-shrimply-math-media = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-media = { workspace = true }
+panko-core = { workspace = true }
 shrimply-path-core.workspace = true
 shrimply-project-document = { workspace = true, features = ["editor"] }
 shrimply-project-types = { workspace = true }

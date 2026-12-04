@@ -82,7 +82,7 @@ impl ModifierModel for Object3dModifier {
             .find(|value| value.id == id)
     }
 
-    fn number3(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec3>> {
+    fn number3(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec3>> {
         [
             &self.transform.position,
             &self.transform.anchor,
@@ -93,7 +93,7 @@ impl ModifierModel for Object3dModifier {
         .find(|value| value.id == id)
     }
 
-    fn number3_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec3>> {
+    fn number3_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec3>> {
         [
             &mut self.transform.position,
             &mut self.transform.anchor,

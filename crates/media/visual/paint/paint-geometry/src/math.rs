@@ -1,4 +1,4 @@
-use glam::Vec2;
+use panko::Vec2;
 use shrimply_paint_model::PaintPoint;
 use shrimply_perfect_freehand::StrokePoint;
 

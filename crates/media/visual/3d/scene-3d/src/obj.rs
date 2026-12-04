@@ -4,8 +4,8 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-use glam::Vec3;
-use shrimply_math_color::Color;
+use panko::Color;
+use panko::Vec3;
 
 const DEGENERATE_TRIANGLE_EPSILON_SQUARED: f32 = 1.0e-20;
 

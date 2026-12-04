@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use hashbrown::{HashMap, HashSet};
-use shrimply_math_core::Time;
+use panko_core::Time;
 
 static ANALYZER: OnceLock<shrimply_rhubarb_lip_sync::Analyzer> = OnceLock::new();
 
@@ -233,7 +233,7 @@ impl Default for FrameMouthMixer {
 
 #[derive(Clone)]
 pub struct FrameAudioAnalysis {
-    pub volume: shrimply_math_media::FrameVolumeMixer,
+    pub volume: panko_media::FrameVolumeMixer,
     pub mouth: FrameMouthMixer,
 }
 
@@ -257,7 +257,7 @@ impl FrameAudioAnalysis {
 
     pub fn silent(track_count: usize) -> Self {
         Self {
-            volume: shrimply_math_media::FrameVolumeMixer::silent(track_count),
+            volume: panko_media::FrameVolumeMixer::silent(track_count),
             mouth: FrameMouthMixer::silent(track_count),
         }
     }

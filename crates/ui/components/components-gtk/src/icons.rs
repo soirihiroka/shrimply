@@ -7,7 +7,7 @@ const RESOURCE_PREFIX: &str = "/dev/shrimply/icons";
 pub fn register_bundled() {
     static REGISTERED: Once = Once::new();
     REGISTERED.call_once(|| {
-        let bytes = build_gresource(shrimply_components_core::icons::ALL);
+        let bytes = build_gresource(ika::icons::ALL);
         let resource = gio::Resource::from_data(&glib::Bytes::from_owned(bytes))
             .expect("bundled icon GResource must be valid");
         gio::resources_register(&resource);

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use panko_core::{Fraction, Time};
 use serde::{Deserialize, Serialize};
-use shrimply_math_core::{Fraction, Time};
 use shrimply_project_types::{
     DeviceFeatureDescriptor, DeviceFeatureKind, DeviceFeatureValue, LiveDeviceDescriptor,
     LiveTelemetryMap, RecordedFeatureTelemetry,
@@ -668,8 +668,8 @@ impl Project {
                                 speed,
                                 local_end.saturating_sub(local_start),
                             );
-                            let forward = mapped_end > mapped_start
-                                && speed > shrimply_math_core::FRACTION_ZERO;
+                            let forward =
+                                mapped_end > mapped_start && speed > panko_core::FRACTION_ZERO;
                             let start = mapped_start.min(mapped_end);
                             let end = mapped_start.max(mapped_end);
                             let speed = playback_speed_or_default(speed)

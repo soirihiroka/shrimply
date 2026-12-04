@@ -311,7 +311,7 @@ define_class!(
             self.tick_fullscreen(player.playing);
             let previous = self.ivars().playback_display.replace(Some(player));
             if previous.is_none_or(|old| old.position != player.position || old.duration != player.duration) {
-                layout.progress.setDoubleValue(shrimply_math_core::time_ratio_f64(player.position, player.duration));
+                layout.progress.setDoubleValue(panko_core::time_ratio_f64(player.position, player.duration));
                 let time = NSString::from_str(&format!("{} / {}", shrimply_project_document::time_format::playback_time(player.position), shrimply_project_document::time_format::playback_time(player.duration)));
                 if layout.time.stringValue() != time {
                     layout.time.setStringValue(&time);
@@ -319,7 +319,7 @@ define_class!(
                 }
             }
             if previous.is_none_or(|old| old.playback_speed != player.playback_speed) {
-                let speed = shrimply_preview_provider_skia::playback::playback_speed_label(player.playback_speed);
+                let speed = shrimply_preview_provider_nori::playback::playback_speed_label(player.playback_speed);
                 layout.speed.setStringValue(&NSString::from_str(&speed));
                 layout.speed.setToolTip(Some(&NSString::from_str(&format!("Playback speed {speed}"))));
             }
@@ -358,7 +358,7 @@ define_class!(
             });
             player_state::set_scrubbing(&session.player_state, scrubbing);
             let player = player_state::snapshot(&session.player_state);
-            player_state::seek_time(&session.player_state, player.duration.scaled(shrimply_math_core::fraction_from_f64(sender.doubleValue())));
+            player_state::seek_time(&session.player_state, player.duration.scaled(panko_core::fraction_from_f64(sender.doubleValue())));
         }
 
         #[unsafe(method(activateProjectMenu:))]

@@ -1,0 +1,18 @@
+[package]
+name = "shrimply-keyframe-graph-nori"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ika = { workspace = true, features = ["layout"] }
+nori = { workspace = true, features = ["widgets"] }
+shrimply-i18n.workspace = true
+shrimply-discrete-keyframe-graph-nori = { workspace = true }
+shrimply-cross-ui-theme = { workspace = true }
+panko-interpolation = { workspace = true }
+panko-core = { workspace = true }
+panko = { workspace = true }
+panko-geometry = { workspace = true }
+skia-safe = { workspace = true, features = ["textlayout"] }
+shrimply-components-nori = { workspace = true }
+uuid = { workspace = true, features = ["v4", "serde"] }

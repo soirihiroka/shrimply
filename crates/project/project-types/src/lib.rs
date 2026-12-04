@@ -1,4 +1,4 @@
-use glam::Vec2;
+use panko::Vec2;
 pub mod live_device;
 pub mod tags;
 pub use live_device::{
@@ -6,9 +6,9 @@ pub use live_device::{
     LiveDeviceDescriptor, LiveMediaKind, LiveTelemetryMap, LiveVideoCodec,
     RecordedFeatureTelemetry, SCREEN_DEVICE_ID,
 };
+use panko_core::{Fraction, Time};
+use panko_geometry::Size2D;
 use serde::{Deserialize, Serialize};
-use shrimply_math_core::{Fraction, Time};
-use shrimply_math_geometry::Size2D;
 
 pub fn clamp_item_end_to_next_start(end: Time, next_start: Option<Time>) -> Time {
     next_start.map_or(end, |next_start| end.min(next_start))
@@ -79,7 +79,7 @@ pub fn frame_rate_choices(current: Fraction) -> Vec<(Fraction, String)> {
         .map(|rate| (rate.value, rate.label.to_string()))
         .collect::<Vec<_>>();
     if !rates.iter().any(|(rate, _)| *rate == current) {
-        rates.push((current, shrimply_math_core::fraction_as_label(current)));
+        rates.push((current, panko_core::fraction_as_label(current)));
     }
     rates
 }
@@ -122,7 +122,7 @@ pub const PROJECT_PRESETS: &[ProjectPreset] = &[
 #[cfg(test)]
 mod tests {
     use super::clamp_item_end_to_next_start;
-    use shrimply_math_core::Time;
+    use panko_core::Time;
 
     #[test]
     fn item_end_stops_at_next_item() {
@@ -199,7 +199,7 @@ pub struct TrackGap {
 
 pub fn validate_video_settings(
     canvas_size: CanvasSize,
-    frame_rate: shrimply_math_core::Fraction,
+    frame_rate: panko_core::Fraction,
 ) -> Result<(), String> {
     if !(MIN_CANVAS_DIMENSION..=MAX_CANVAS_DIMENSION).contains(&canvas_size.width)
         || !(MIN_CANVAS_DIMENSION..=MAX_CANVAS_DIMENSION).contains(&canvas_size.height)
@@ -208,7 +208,7 @@ pub fn validate_video_settings(
             "project dimensions must be between {MIN_CANVAS_DIMENSION} and {MAX_CANVAS_DIMENSION} pixels"
         ));
     }
-    if shrimply_math_core::time_from_frame(1, frame_rate).is_none() {
+    if panko_core::time_from_frame(1, frame_rate).is_none() {
         return Err(
             "project frame rate must be finite, positive, and have a representable frame duration"
                 .into(),

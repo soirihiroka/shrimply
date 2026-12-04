@@ -5,10 +5,10 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use ffmpeg_next as ffmpeg;
+use panko_core::fraction_new;
 use shrimply_asset::Asset;
 use shrimply_manim_bridge::{Settings, compile_uncancelled, reflected_parameters};
 use shrimply_manim_wgpu::{PreparedAnimation, Renderer};
-use shrimply_math_core::fraction_new;
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 180;

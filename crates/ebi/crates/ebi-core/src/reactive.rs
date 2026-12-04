@@ -1544,12 +1544,7 @@ fn leaf_type(value: &Value) -> Result<Type, String> {
             crate::value_budget::charge(value, &mut bytes, &mut items, MAX_REACTIVE_DEPTH)?;
             crate::validate_value(&value.ty(), value)?;
         }
-        Value::Color(color)
-            if color
-                .0
-                .iter()
-                .all(|v| math::finite(v) && *v >= Fraction::from(0) && *v <= Fraction::from(1)) => {
-        }
+        Value::Color(color) if color.has_valid_channels() => {}
         _ => {
             return Err(format!(
                 "a value of type {} cannot be retained as a native animated argument; use finite scalar, font, code, enum or structured configuration values",
@@ -1611,6 +1606,8 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
             Some(Unit::Length | Unit::Percent)
         ),
         Property::Fill => crate::Paint::ty().accepts(ty),
+        Property::Material => crate::Material::ty().accepts(ty),
+        Property::CornerStyle => crate::CornerStyle::ty().accepts(ty),
         Property::Latex => *ty == Type::Element,
         Property::Texture => Type::union([Type::Texture, Type::Shader])
             .expect("Image texture sources")

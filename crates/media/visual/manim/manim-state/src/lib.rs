@@ -1,5 +1,5 @@
 use hashbrown::HashMap;
-use shrimply_math_core::Time;
+use panko_core::Time;
 use shrimply_project_document::project::{
     ManimParameter, ManimParameterValue, Project, VideoItem, VideoItemContent,
     clamp_item_end_to_next_start,
@@ -26,7 +26,7 @@ pub struct SourceIdentity {
 }
 
 impl SourceIdentity {
-    pub fn duration(&self, duration: shrimply_math_core::Time) -> Update {
+    pub fn duration(&self, duration: panko_core::Time) -> Update {
         Update::Duration {
             source: self.clone(),
             duration,
@@ -53,7 +53,7 @@ impl SourceIdentity {
 pub enum Update {
     Duration {
         source: SourceIdentity,
-        duration: shrimply_math_core::Time,
+        duration: panko_core::Time,
     },
     Parameters {
         source: SourceIdentity,
@@ -374,7 +374,7 @@ pub fn error(
 #[cfg(test)]
 mod tests {
     use super::follows_natural_end;
-    use shrimply_math_core::Time;
+    use panko_core::Time;
 
     #[test]
     fn clamped_clip_still_follows_its_natural_end() {

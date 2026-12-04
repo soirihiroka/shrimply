@@ -4,9 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ika = { workspace = true, features = ["icons"] }
 shrimply-code-editor-ffi.workspace = true
 shrimply-trust-core.workspace = true
-shrimply-surface-gl-skia = { workspace = true }
+shrimply-surface-gl = { workspace = true }
 async-channel.workspace = true
 hashbrown.workspace = true
 adw.workspace = true
@@ -18,16 +19,16 @@ shrimply-project-types = { workspace = true }
 shrimply-components-core = { workspace = true }
 shrimply-cross-ui-core = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
-shrimply-framegraph-skia = { workspace = true }
+shrimply-framegraph-nori = { workspace = true }
 shrimply-resource-pipeline = { workspace = true }
-shrimply-math-color = { workspace = true, features = ["gdk", "skia"] }
-shrimply-math-core = { workspace = true }
-shrimply-math-geometry = { workspace = true, features = ["skia"] }
-shrimply-components-skia = { workspace = true }
+panko = { workspace = true, features = ["gdk", "skia"] }
+panko-core = { workspace = true }
+panko-geometry = { workspace = true, features = ["skia"] }
+shrimply-components-nori = { workspace = true }
 shrimply-pointer-lock-wayland = { workspace = true }
 shrimply-i18n = { workspace = true }
-shrimply-math-interpolation = { workspace = true }
-shrimply-keyframe-graph-skia = { workspace = true }
+panko-interpolation = { workspace = true }
+shrimply-keyframe-graph-nori = { workspace = true }
 skia-safe = { workspace = true, features = ["gl", "vulkan", "textlayout"] }
 sourceview5.workspace = true
 strum.workspace = true

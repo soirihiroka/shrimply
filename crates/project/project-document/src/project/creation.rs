@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use panko_core::Fraction;
 use serde_json::Value;
-use shrimply_math_core::Fraction;
 
 use super::{
     AudioTrack, CanvasSize, CaptionTrack, Project, VisualTrack, history, normalize_tags,

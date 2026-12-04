@@ -338,7 +338,7 @@ fn number(
 fn vector(
     path: &'static str,
     label: &'static str,
-    timeline: &TimelineValue<glam::Vec2>,
+    timeline: &TimelineValue<panko::Vec2>,
     runtime: InspectorRuntime,
 ) -> InspectorControl {
     let current = timeline.value_at(runtime.local_time.unwrap_or(Time::ZERO));
@@ -556,7 +556,7 @@ fn set_font_variation(text: &mut TextItem, axis: &str, value: &str) -> Result<bo
 mod tests {
     use super::*;
     use crate::{ControlKind, InspectorControl, InspectorController, InspectorTarget};
-    use shrimply_math_core::Fraction;
+    use panko_core::Fraction;
     use shrimply_project_document::project::{
         CanvasSize, ItemAddress, ItemRef, Project, Time, VideoItem, VideoItemContent, VisualTrack,
     };

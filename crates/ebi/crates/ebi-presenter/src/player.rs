@@ -1,7 +1,7 @@
 use ebi_core::{Fraction, math};
 use ebi_lang::{Engine, FileSources, PageStop, Preparation};
 use ebi_render::{Frame, Options, Renderer, Scene};
-use shrimply_math_core::{Time, nonnegative_frame_index};
+use panko_core::{Time, nonnegative_frame_index};
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
 struct Playback {

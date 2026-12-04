@@ -3,7 +3,7 @@ pub(super) fn push_modifiers(runtime: &Rc<RefCell<TimelineRuntime>>, state: gdk:
     runtime
         .borrow_mut()
         .scene
-        .event(shrimply_timeline_skia::scene::Event::Modifiers(
+        .event(shrimply_timeline_nori::scene::Event::Modifiers(
             modifiers_from_state(state),
         ));
 }

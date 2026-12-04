@@ -26,7 +26,7 @@ pub(super) fn visual(modifier: &VisualModifierPresentation) -> InspectorListItem
         });
     item.presentation =
         item.presentation
-            .preview_target(shrimply_preview_provider_skia::PreviewTarget::new(
+            .preview_target(shrimply_preview_provider_nori::PreviewTarget::new(
                 id,
                 shrimply_visual_modifiers::MODIFIER_PREVIEW_FACET,
             ));

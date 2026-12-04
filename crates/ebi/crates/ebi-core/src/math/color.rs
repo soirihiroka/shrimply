@@ -1,5 +1,5 @@
-//! Shared float color operations; conversion matrices and ramps live in math-color.
-pub use shrimply_math_color::perceptual::*;
+//! Ebi color adapters for Panko's conversion matrices and ramps.
+pub use panko::perceptual::*;
 mod operations;
 mod spaces;
 pub use operations::Op;
@@ -11,5 +11,5 @@ pub fn from_rgba(color: [f32; 4]) -> Result<crate::Color, String> {
     for (out, channel) in channels.iter_mut().zip(color) {
         *out = super::functions::approximate(f64::from(channel))?;
     }
-    Ok(crate::Color(channels))
+    Ok(channels.into())
 }

@@ -20,7 +20,7 @@ use objc2_screen_capture_kit::{
     SCRecordingOutputConfiguration, SCShareableContent, SCStream, SCStreamConfiguration,
     SCStreamOutputType,
 };
-use shrimply_math_core::{Fraction, fraction_denominator, fraction_numerator};
+use panko_core::{Fraction, fraction_denominator, fraction_numerator};
 
 use super::CaptureOutput;
 use crate::{LiveSessionEvent, LiveVideoConfig};

@@ -3,16 +3,16 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use shrimply_components_skia::canvas::UVec2;
-pub use shrimply_framegraph_skia::SharedFrameGraphState;
-use shrimply_framegraph_skia::{
+use panko_interpolation::Interpolation;
+use shrimply_components_nori::canvas::UVec2;
+pub use shrimply_framegraph_nori::SharedFrameGraphState;
+use shrimply_framegraph_nori::{
     FRAME_GRAPH_CONTEXT_ACTIONS, FrameGraphAction, FrameGraphCommand, FrameGraphComponentAction,
     FrameGraphComponents, FrameGraphInputResult, FrameGraphKey, FrameGraphModifiers,
     FrameGraphPointerButton, FrameGraphPointerPosition, FrameGraphScrollInput, FrameGraphState,
     FrameGraphStatus,
 };
-use shrimply_math_interpolation::Interpolation;
-use shrimply_surface_gl_skia::TimelineRenderer;
+use shrimply_surface_gl::TimelineRenderer;
 
 use super::modifier_menu::{SearchMenuItem, searchable_menu_at};
 #[path = "frame_graph_touch.rs"]
@@ -432,7 +432,7 @@ impl FrameGraph {
         self.area.queue_render();
     }
 
-    pub fn set_playhead(&self, playhead: shrimply_math_core::Time) {
+    pub fn set_playhead(&self, playhead: panko_core::Time) {
         self.state.set_playhead(playhead);
         if self.area.is_mapped() {
             (self.sync)();

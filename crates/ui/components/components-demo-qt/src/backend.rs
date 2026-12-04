@@ -109,10 +109,10 @@ impl qobject::DemoLogic {
 fn raw_graph(
     value: f64,
 ) -> (
-    Vec<shrimply_keyframe_graph_skia::KeyframePoint>,
-    Vec<shrimply_keyframe_graph_skia::RawSegment>,
+    Vec<shrimply_keyframe_graph_nori::KeyframePoint>,
+    Vec<shrimply_keyframe_graph_nori::RawSegment>,
 ) {
-    let shrimply_keyframe_graph_skia::KeyframeGraph::RawValue {
+    let shrimply_keyframe_graph_nori::KeyframeGraph::RawValue {
         points, segments, ..
     } = shrimply_components_demo_core::property_graph(value)
     else {
@@ -121,10 +121,10 @@ fn raw_graph(
     (points, segments)
 }
 
-fn exact_time(time: shrimply_math_core::Time) -> QString {
+fn exact_time(time: panko_core::Time) -> QString {
     QString::from(format!(
         "{}/{}",
-        shrimply_math_core::fraction_numerator(time.seconds),
-        shrimply_math_core::fraction_denominator(time.seconds),
+        panko_core::fraction_numerator(time.seconds),
+        panko_core::fraction_denominator(time.seconds),
     ))
 }

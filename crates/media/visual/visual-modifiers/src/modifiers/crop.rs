@@ -1,7 +1,7 @@
 use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     CursorUpdate, PointerEvent, PreviewBuilder, PreviewContext, PreviewEditOutcome,
     PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget, Rect,
 };
@@ -95,8 +95,8 @@ impl ModifierModel for CropModifier {
 #[derive(Clone, Copy)]
 #[cfg(feature = "preview")]
 struct CropDrag {
-    map: glam::Mat3,
-    size: glam::Vec2,
+    map: panko::Mat3,
+    size: panko::Vec2,
     values: [f32; 4],
     pixels: bool,
     handle: Handle,
@@ -105,8 +105,8 @@ struct CropDrag {
 struct CropPreview {
     target: PreviewTarget,
     original: CropModifier,
-    map: glam::Mat3,
-    size: glam::Vec2,
+    map: panko::Mat3,
+    size: panko::Vec2,
     values: [f32; 4],
     pixels: bool,
     editable: [bool; 4],
@@ -167,11 +167,11 @@ impl CropPreview {
         right = right.clamp(0.0, maximum.x);
         left = left.clamp(0.0, (maximum.x - right).max(0.0));
         Rect {
-            min: glam::Vec2::new(left, top),
-            max: glam::Vec2::new(self.size.x - right, self.size.y - bottom),
+            min: panko::Vec2::new(left, top),
+            max: panko::Vec2::new(self.size.x - right, self.size.y - bottom),
         }
     }
-    fn hit(&self, point: glam::Vec2) -> Option<CropDrag> {
+    fn hit(&self, point: panko::Vec2) -> Option<CropDrag> {
         let rect = self.rect();
         HANDLES.into_iter().find_map(|handle| {
             let (x, y) = handle.axes();
@@ -198,7 +198,7 @@ impl CropPreview {
 impl PreviewProvider for CropPreview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         _context: &dyn PreviewContext,
     ) {
         let color = preview::selection_color();
@@ -270,7 +270,7 @@ impl PreviewProvider for CropPreview {
 fn update(
     crop: &mut CropModifier,
     drag: CropDrag,
-    point: glam::Vec2,
+    point: panko::Vec2,
     time: shrimply_property_model::Time,
 ) -> Option<(bool, [f32; 4])> {
     let local = preview::inverse_point(drag.map, point)?;
@@ -317,7 +317,7 @@ fn update(
     Some((changed, value))
 }
 #[cfg(feature = "preview")]
-fn cursor(value: shrimply_preview_provider_skia::Cursor) -> PreviewResponse {
+fn cursor(value: shrimply_preview_provider_nori::Cursor) -> PreviewResponse {
     PreviewResponse {
         handled: true,
         redraw: false,

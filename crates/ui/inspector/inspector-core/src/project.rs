@@ -9,7 +9,7 @@ pub struct ProjectPresentation {
     pub name: String,
     pub tags: Vec<String>,
     pub canvas_size: CanvasSize,
-    pub frame_rate: shrimply_math_core::Fraction,
+    pub frame_rate: panko_core::Fraction,
     pub video_track_count: usize,
     pub audio_track_count: usize,
     pub caption_track_count: usize,
@@ -106,10 +106,7 @@ impl crate::InspectorController {
         settings_presentation(canvas, fps, draft.changed())
     }
 
-    pub fn stage_project_frame_rate(
-        &self,
-        value: shrimply_math_core::Fraction,
-    ) -> Result<(), String> {
+    pub fn stage_project_frame_rate(&self, value: panko_core::Fraction) -> Result<(), String> {
         self.project_settings_presentation();
         self.project_settings
             .borrow_mut()
@@ -148,7 +145,7 @@ impl crate::InspectorController {
 
 pub fn settings_presentation(
     canvas: CanvasSize,
-    fps: shrimply_math_core::Fraction,
+    fps: panko_core::Fraction,
     dirty: bool,
 ) -> SettingsPresentation {
     let choices = shrimply_project_document::project::frame_rate_choices(fps);

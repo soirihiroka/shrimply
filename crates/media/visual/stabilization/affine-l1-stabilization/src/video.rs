@@ -1,6 +1,6 @@
 use ffmpeg_next::format::Pixel;
+use panko_core::{Time, fraction_as_u32_ratio};
 use shrimply_asset::Asset;
-use shrimply_math_core::{Time, fraction_as_u32_ratio};
 use shrimply_video_decoder::{
     DecodeOutcome, DecoderBackend, NextFrame, RgbFrameConverter, VideoDecoderSession,
 };

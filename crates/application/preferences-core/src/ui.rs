@@ -397,11 +397,11 @@ pub fn integer_range(id: PreferenceId) -> Option<IntegerRange> {
             scale: 1,
         },
         PreferenceId::DefaultVisualDuration => IntegerRange {
-            minimum: shrimply_math_core::fraction_scaled_integer(
+            minimum: panko_core::fraction_scaled_integer(
                 MIN_VISUAL_DURATION.seconds,
                 VISUAL_DURATION_UNITS_PER_SECOND,
             ),
-            maximum: shrimply_math_core::fraction_scaled_integer(
+            maximum: panko_core::fraction_scaled_integer(
                 MAX_VISUAL_DURATION.seconds,
                 VISUAL_DURATION_UNITS_PER_SECOND,
             ),
@@ -446,7 +446,7 @@ pub fn integer_range(id: PreferenceId) -> Option<IntegerRange> {
         },
         PreferenceId::GpuHostMemory => IntegerRange {
             minimum: 0,
-            maximum: shrimply_math_core::fraction_scaled_integer(
+            maximum: panko_core::fraction_scaled_integer(
                 physical_system_memory_gib(),
                 GPU_MEMORY_UNITS_PER_GIB,
             ),
@@ -475,12 +475,9 @@ pub fn value(store: &SharedPreferences, id: PreferenceId) -> PreferenceValue {
         PreferenceId::DefaultTextFontFamily => {
             PreferenceValue::FontFamily(snapshot.default_text_font_family)
         }
-        PreferenceId::DefaultVisualDuration => {
-            PreferenceValue::Integer(shrimply_math_core::fraction_scaled_integer(
-                snapshot.default_visual_duration.seconds,
-                10,
-            ))
-        }
+        PreferenceId::DefaultVisualDuration => PreferenceValue::Integer(
+            panko_core::fraction_scaled_integer(snapshot.default_visual_duration.seconds, 10),
+        ),
         PreferenceId::TimelineSnapRadius => {
             PreferenceValue::Integer(i64::from(snapshot.timeline_snap_radius_px))
         }
@@ -514,7 +511,7 @@ pub fn value(store: &SharedPreferences, id: PreferenceId) -> PreferenceValue {
             PreferenceValue::Integer(i64::from(snapshot.temporal_decoder_pool_size))
         }
         PreferenceId::GpuHostMemory => PreferenceValue::Integer(
-            shrimply_math_core::fraction_scaled_integer(snapshot.gpu_host_memory_gib, 4),
+            panko_core::fraction_scaled_integer(snapshot.gpu_host_memory_gib, 4),
         ),
         PreferenceId::BlenderBinary => PreferenceValue::Text(
             snapshot

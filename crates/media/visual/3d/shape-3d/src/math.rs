@@ -1,5 +1,5 @@
-use glam::Vec2;
-use shrimply_math_geometry::{
+use panko::Vec2;
+use panko_geometry::{
     arrow_vertices, cross_vertices, fit_vertices, regular_polygon_vertices, star_vertices,
 };
 

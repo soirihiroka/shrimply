@@ -1,5 +1,5 @@
 use crate::TimelineStepVariant;
-pub use shrimply_math_geometry::{ShapeKind, ShapeRoundingStrategy};
+pub use panko_geometry::{ShapeKind, ShapeRoundingStrategy};
 
 crate::timeline_step_type!(
     ShapeKind,

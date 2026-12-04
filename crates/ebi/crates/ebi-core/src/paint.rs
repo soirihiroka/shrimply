@@ -95,9 +95,7 @@ impl Paint {
             let Value::Color(color) = &fields["color"] else {
                 unreachable!("typed stop")
             };
-            if color.0.iter().any(|channel| {
-                !math::finite(channel) || !(Fraction::from(0)..=Fraction::from(1)).contains(channel)
-            }) {
+            if !color.has_valid_channels() {
                 return Err(format!(
                     "gradient stop {} has an invalid color channel",
                     index + 1

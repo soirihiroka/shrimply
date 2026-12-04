@@ -1,0 +1,10 @@
+[package]
+name = "ika-layout"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+fraction.workspace = true
+ika-animation = { path = "../ika-animation" }
+taffy.workspace = true

@@ -6,11 +6,10 @@ build = "build.rs"
 
 [dependencies]
 skia-safe.workspace = true
-shrimply-drawing-skia.workspace = true
-glam.workspace = true
+shrimply-drawing.workspace = true
 serde = { workspace = true, features = ["derive"] }
 shrimply-asset = { workspace = true }
-shrimply-math-color = { workspace = true }
+panko = { workspace = true }
 shrimply-render-core = { workspace = true }
 shrimply-scene-3d = { workspace = true }
 shrimply-transform-3d = { workspace = true }

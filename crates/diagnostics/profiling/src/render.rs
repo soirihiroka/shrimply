@@ -1,4 +1,4 @@
-use shrimply_math_core::{Fraction, Time};
+use panko_core::{Fraction, Time};
 use std::{
     sync::Arc,
     time::{Duration, Instant},

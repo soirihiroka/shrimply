@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-pub use shrimply_preview_provider_skia::{PreviewFacetKey, PreviewTarget};
+pub use shrimply_preview_provider_nori::{PreviewFacetKey, PreviewTarget};
 use shrimply_project_document::project::ItemAddress;
 
 #[derive(Clone, Debug, Eq, PartialEq)]

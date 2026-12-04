@@ -1,4 +1,4 @@
-#[path = "../../../../media/fonts/tests/support/fixture.rs"]
+#[path = "../../../../ika/crates/ika-fonts/tests/support/fixture.rs"]
 mod font_fixture;
 use ebi_core::Fraction;
 use ebi_lang::{Engine, MemorySources};
@@ -51,6 +51,44 @@ fn renders_actual_circle_pixels_and_png() {
         &[255, 0, 0, 255]
     );
     assert_eq!(frame.rgba[3], 0);
+}
+
+#[test]
+fn box_material_draws_an_ebi_gpu_function_under_group_opacity() {
+    let scene = scene_in(
+        r#"
+fn<sig> surface(ctx: ShaderContext, sig green: Number): Color {
+    return Rgb(ctx.u, green, ctx.dpi / 72)
+}
+let tile = Box(width=32pt, height=32pt, material=Material.shader(shader=surface(green=0.25)))
+Animation(children=[Box(width=32pt, height=32pt, radius=10pt, corner_style="continuous",
+    fill=Color("red"), opacity=0.5, x_align=Align.Center, y_align=Align.Center,
+    material=Material.glass(blur=0pt, refraction=0pt, tint=Color("black")),
+    children=[tile])])
+"#,
+        64,
+        64,
+    );
+    let frame = Renderer::default()
+        .render(
+            &scene,
+            Fraction::from(0),
+            &Options::for_animation(scene.animation()),
+        )
+        .unwrap();
+    let [r, g, b, a] = frame.rgba.as_chunks::<4>().0[32 * 64 + 32];
+    assert!(
+        (126..=134).contains(&r),
+        "red channel should come from the surface UV"
+    );
+    assert!(
+        (62..=66).contains(&g),
+        "green channel should come from a bound GPU argument"
+    );
+    assert!(
+        b >= 254 && a.abs_diff(128) <= 1,
+        "viewport DPI and group opacity: {b}, {a}"
+    );
 }
 #[test]
 fn output_resizing_preserves_relative_position() {
@@ -380,7 +418,7 @@ fn style_timing_and_viewport_hot_edits_reuse_paths_but_geometry_edits_do_not() {
     assert_eq!(renderer.geometry_cache_hits, 0);
     let mut edited = animation.clone();
     edited.width = 128;
-    edited.layers[0].element.fill = ebi_core::Color([
+    edited.layers[0].element.fill = ebi_core::Color::from([
         Fraction::from(1),
         Fraction::from(0),
         Fraction::from(0),

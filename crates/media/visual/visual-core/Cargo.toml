@@ -7,22 +7,24 @@ edition = "2024"
 cuda-stabilization = ["shrimply-affine-l1-stabilization/nvidia"]
 
 [dependencies]
-shrimply-fonts = { workspace = true, features = ["native"] }
+ika = { workspace = true, features = ["image", "loading"] }
+shrimply-i18n.workspace = true
+ika-fonts = { workspace = true, features = ["native"] }
 ebi-runtime.workspace = true
 ebi-core.workspace = true
 ebi-data = { workspace = true, features = ["native-text", "media"] }
-shrimply-paint-skia = { workspace = true }
-shrimply-math-geometry = { workspace = true }
-shrimply-math-core = { workspace = true }
-shrimply-drawing-skia = { workspace = true }
+shrimply-paint-render = { workspace = true }
+panko-geometry = { workspace = true }
+panko-core = { workspace = true }
+shrimply-drawing = { workspace = true }
 shrimply-property-model = { workspace = true }
 shrimply-background = { workspace = true }
 uuid.workspace = true
-shrimply-math-media = { workspace = true }
+panko-media = { workspace = true }
 shrimply-render-core = { workspace = true, features = ["shaders"] }
 shrimply-project-evaluation = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, default-features = true }
-shrimply-math-color = { workspace = true }
+panko = { workspace = true }
 shrimply-asset = { workspace = true }
 shrimply-blender-core = { workspace = true }
 shrimply-layered-image-loader = { workspace = true }
@@ -31,7 +33,6 @@ shrimply-mesh-flow-stabilization = { workspace = true }
 cached.workspace = true
 tracing.workspace = true
 cairo = { workspace = true, features = ["freetype"] }
-glam.workspace = true
 glib.workspace = true
 pango = { workspace = true, features = ["v1_57"] }
 pangocairo.workspace = true

@@ -119,7 +119,7 @@ fn noise(value: &mut shader::BackgroundUniforms, config: &WhiteNoise, time: Time
     };
     value.noise.pixel_size = config.pixel_size.value_at(time).max(1);
     value.noise.epoch = if config.animated.value_at(time).get() {
-        shrimply_math_media::background_noise_epoch(time, config.refresh_interval.value_at(time))
+        panko_media::background_noise_epoch(time, config.refresh_interval.value_at(time))
     } else {
         0
     };

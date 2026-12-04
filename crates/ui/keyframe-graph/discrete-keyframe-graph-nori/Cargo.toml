@@ -1,0 +1,9 @@
+[package]
+name = "shrimply-discrete-keyframe-graph-nori"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+panko-core = { workspace = true }
+panko = { workspace = true }
+shrimply-components-nori = { workspace = true }

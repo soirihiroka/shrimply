@@ -1,9 +1,9 @@
 use super::*;
-pub use shrimply_timeline_skia::scene::{
+pub use shrimply_timeline_nori::scene::{
     TimelineModifiers, TrackAddMenuRequest, selected_timeline_items, selected_timeline_tracks,
 };
 pub(super) struct TimelineRuntime {
-    pub(super) scene: shrimply_timeline_skia::scene::Scene,
+    pub(super) scene: shrimply_timeline_nori::scene::Scene,
     pub(super) renderer: TimelineRenderer,
     pub(super) animation_tick_active: bool,
     pub(super) video_recording: Option<video_recording::VideoRecording>,
@@ -18,7 +18,7 @@ impl TimelineRuntime {
         property_clipboard: shrimply_property_transfer::SharedClipboard,
         playback_performance: playback_performance::SharedCollector,
     ) -> Self {
-        let mut scene = shrimply_timeline_skia::scene::Scene::new(
+        let mut scene = shrimply_timeline_nori::scene::Scene::new(
             project,
             player,
             selection,

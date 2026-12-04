@@ -1,7 +1,7 @@
 //! One project and playback owner, independent of Compose, JNI and Vulkan.
 use crate::project::ProjectBackend;
+use panko_core::{Time, time_from_frame};
 use serde_json::{Value, json};
-use shrimply_math_core::{Time, time_from_frame};
 use shrimply_player_core::{self as player, SharedPlayerState};
 use shrimply_project_document::{Project, time_format};
 use std::{
@@ -60,7 +60,7 @@ pub(crate) struct Runtime {
     preview_image: Option<preview_image::PreviewImage>,
     pub native_palette: Option<palette::NativePalette>,
     pub player: SharedPlayerState,
-    pub timeline: Option<shrimply_timeline_skia::scene::Scene>,
+    pub timeline: Option<shrimply_timeline_nori::scene::Scene>,
     inspector: Option<shrimply_inspector_core::InspectorController>,
     inspector_document: Option<shrimply_inspector_ffi::InspectorDocument>,
     inspector_interaction: shrimply_inspector_ffi::remote::Interaction,
@@ -71,8 +71,8 @@ pub(crate) struct Runtime {
     pub graph_dirty: bool,
     preferences_ui: shrimply_settings_ffi::Preferences,
     preview_toolbar: shrimply_preview_render_core::playback::toolbar::Toolbar,
-    pub preview_interaction: shrimply_preview_interaction_skia::surface::Surface,
-    preview_size: glam::Vec2,
+    pub preview_interaction: shrimply_preview_interaction_nori::surface::Surface,
+    preview_size: panko::Vec2,
     preview_context: Option<preview::Menu>,
     inspector_stamp: Option<(u64, Time, shrimply_inspector_core::InspectorTarget)>,
     pub inspector_visible: bool,
@@ -140,7 +140,7 @@ impl Runtime {
             preferences_ui: Default::default(),
             preview_toolbar: Default::default(),
             preview_interaction: Default::default(),
-            preview_size: glam::Vec2::ZERO,
+            preview_size: panko::Vec2::ZERO,
             preview_context: None,
             inspector_stamp: None,
             inspector_visible: true,
@@ -440,11 +440,11 @@ impl Runtime {
                 let id = request["id"]
                     .as_str()
                     .ok_or("timeline tool requires an id")?;
-                let tool = shrimply_timeline_skia::TimelineTool::ALL
+                let tool = shrimply_timeline_nori::TimelineTool::ALL
                     .into_iter()
                     .find(|tool| tool.description().id == id)
                     .ok_or("unknown timeline tool")?;
-                tool.activate(&shrimply_timeline_skia::TimelineTools::new(
+                tool.activate(&shrimply_timeline_nori::TimelineTools::new(
                     self.backend.preferences.clone(),
                 ));
                 self.backend.snapshot()
@@ -800,7 +800,7 @@ impl Runtime {
                         },
                     ));
                 }
-                let mut scene = shrimply_timeline_skia::scene::Scene::new(
+                let mut scene = shrimply_timeline_nori::scene::Scene::new(
                     project,
                     self.player.clone(),
                     selection,
@@ -959,9 +959,9 @@ impl Runtime {
             "time_label":format!("{} / {}", time_format::playback_time(snapshot.position), time_format::playback_time(snapshot.duration)),
             "local_recording": local_recording,
             "request_microphone": self.request_live_microphone()});
-        let tools = shrimply_timeline_skia::TimelineTools::new(self.backend.preferences.clone());
+        let tools = shrimply_timeline_nori::TimelineTools::new(self.backend.preferences.clone());
         let state = tools.state();
-        let tools: Vec<_> = shrimply_timeline_skia::TimelineTool::ALL.into_iter().map(|tool| {
+        let tools: Vec<_> = shrimply_timeline_nori::TimelineTool::ALL.into_iter().map(|tool| {
             let description = tool.description();
             json!({"id":description.id,"icon":description.icon,"label":description.label,"section":description.section,"active":tool.active(state)})
         }).collect();
@@ -1009,7 +1009,7 @@ impl Runtime {
             self.timeline
                 .as_ref()
                 .is_none_or(|scene| scene.show_audio_monitor()),
-            shrimply_timeline_paint_skia::RULER_HEIGHT,
+            shrimply_timeline_nori::metrics::RULER_HEIGHT,
             json!(self.action),
             json!(tools),
             self.context_menu
@@ -1026,8 +1026,8 @@ mod tests {
     use super::*;
     #[test]
     fn playhead_cut_selected_uses_captured_touch_selection_and_saves_one_undo() {
-        use shrimply_components_skia::input::{TouchChange, TouchPhase};
-        use shrimply_timeline_skia::{items::TrackKind, scene::Event};
+        use shrimply_components_nori::input::{TouchChange, TouchPhase};
+        use shrimply_timeline_nori::{items::TrackKind, scene::Event};
         let Some(root) = crate::project::tests::isolated_root(
             "runtime::tests::playhead_cut_selected_uses_captured_touch_selection_and_saves_one_undo",
             false,
@@ -1060,7 +1060,7 @@ mod tests {
         let scene = runtime.timeline.as_mut().unwrap();
         scene.draw(
             recorder.begin_recording(skia_safe::Rect::from_wh(800.0, 320.0), false),
-            glam::vec2(800.0, 320.0),
+            panko::vec2(800.0, 320.0),
         );
         recorder.finish_recording_as_picture(None).unwrap();
         let view = scene.view();
@@ -1068,13 +1068,13 @@ mod tests {
             + (player::current_time(&runtime.player).as_secs_f64() - view.scroll_seconds)
                 / view.seconds_per_pixel;
         let row =
-            shrimply_timeline_skia::items::row_for_track(&project.borrow(), TrackKind::Video, 0)
+            shrimply_timeline_nori::items::row_for_track(&project.borrow(), TrackKind::Video, 0)
                 .unwrap();
-        let clip_point = glam::vec2(
+        let clip_point = panko::vec2(
             x as f32,
-            (shrimply_timeline_paint_skia::RULER_HEIGHT
-                + row as f64 * shrimply_timeline_paint_skia::TRACK_HEIGHT
-                + shrimply_timeline_paint_skia::TRACK_HEIGHT / 2.0) as f32,
+            (shrimply_timeline_nori::metrics::RULER_HEIGHT
+                + row as f64 * shrimply_timeline_nori::metrics::TRACK_HEIGHT
+                + shrimply_timeline_nori::metrics::TRACK_HEIGHT / 2.0) as f32,
         );
         for phase in [TouchPhase::Begin, TouchPhase::End] {
             scene.event(Event::Touch(vec![TouchChange {
@@ -1083,10 +1083,10 @@ mod tests {
                 phase,
             }]));
         }
-        let point = glam::vec2(
+        let point = panko::vec2(
             x as f32,
-            (shrimply_timeline_paint_skia::PLAYHEAD_HANDLE_TOP
-                + shrimply_timeline_paint_skia::PLAYHEAD_HANDLE_HEIGHT / 2.0) as f32,
+            (shrimply_timeline_nori::metrics::PLAYHEAD_HANDLE_TOP
+                + shrimply_timeline_nori::metrics::PLAYHEAD_HANDLE_HEIGHT / 2.0) as f32,
         );
         scene.event(Event::ContextMenu { point, touch: true });
         let (point, touch) = scene
@@ -1146,12 +1146,12 @@ mod tests {
             .unwrap()
             .prepare_context_menu(clip_point);
         let edge = Time {
-            seconds: project.borrow().frame_step().seconds / shrimply_math_core::Fraction::from(4),
+            seconds: project.borrow().frame_step().seconds / panko_core::Fraction::from(4),
         };
         player::seek_time(&runtime.player, edge);
         assert_eq!(player::current_time(&runtime.player), Time::ZERO);
         let view = runtime.timeline.as_ref().unwrap().view();
-        let point = glam::vec2(
+        let point = panko::vec2(
             (view.timeline_x()
                 + (player::current_time(&runtime.player).as_secs_f64() - view.scroll_seconds)
                     / view.seconds_per_pixel) as f32,
@@ -1335,7 +1335,7 @@ mod tests {
         assert!(event["error"].is_string());
         assert_eq!(
             player::snapshot(&runtime.player).frame_rate,
-            shrimply_math_core::Fraction::from(60u64)
+            panko_core::Fraction::from(60u64)
         );
         runtime.request(&json!({"op":"close"})).unwrap();
     }

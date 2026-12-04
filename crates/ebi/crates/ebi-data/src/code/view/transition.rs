@@ -37,7 +37,7 @@ impl FoldClip<'_> {
                 radius: Default::default(),
             }),
             [0., self.top],
-            ebi_core::Color([0.into(); 4]),
+            ebi_core::Color::from([0.into(); 4]),
             1.into(),
         );
         for (dimension, size) in [

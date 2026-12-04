@@ -1,7 +1,9 @@
-use std::f32::consts::FRAC_PI_4;
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
 
-use fundsp::prelude32::*;
-
+use panko_media::math::audio::{
+    FilterResponse::{Bell, HighPass, HighShelf, LowPass, LowShelf},
+    StateVariableFilter, StereoLimiter, decibels_to_amplitude,
+};
 use shrimply_audio_modifiers::{
     AudioModifierEffect, DenoiseEngine, FilterMode, PitchQuality, ReverbMode,
 };
@@ -41,18 +43,16 @@ enum EffectState {
 
 struct EqualizerState {
     channels: [EqualizerChannel; CHANNELS],
-    parameters: [f32; 3],
 }
 
 struct EqualizerChannel {
-    low: An<FixedSvf<f32, LowshelfMode<f32>>>,
-    mid: An<FixedSvf<f32, BellMode<f32>>>,
-    high: An<FixedSvf<f32, HighshelfMode<f32>>>,
+    low: StateVariableFilter,
+    mid: StateVariableFilter,
+    high: StateVariableFilter,
 }
 
-enum FilterState {
-    LowPass([An<FixedSvf<f32, LowpassMode<f32>>>; CHANNELS]),
-    HighPass([An<FixedSvf<f32, HighpassMode<f32>>>; CHANNELS]),
+struct FilterState {
+    channels: [StateVariableFilter; CHANNELS],
 }
 
 struct NoiseGateState {
@@ -80,9 +80,8 @@ struct CompressorState {
 }
 
 struct LimiterState {
-    unit: Box<dyn AudioUnit>,
+    unit: StereoLimiter,
     release_ms: f32,
-    latency_frames: usize,
 }
 
 struct CloseUpState {
@@ -93,9 +92,9 @@ struct CloseUpState {
 }
 
 struct CloseUpChannel {
-    proximity: An<FixedSvf<f32, LowshelfMode<f32>>>,
-    presence: An<FixedSvf<f32, BellMode<f32>>>,
-    air: An<FixedSvf<f32, HighshelfMode<f32>>>,
+    proximity: StateVariableFilter,
+    presence: StateVariableFilter,
+    air: StateVariableFilter,
 }
 
 struct VoiceColorState {
@@ -115,10 +114,10 @@ struct VoiceColorState {
 }
 
 struct VoiceColorChannel {
-    rumble: An<FixedSvf<f32, HighpassMode<f32>>>,
-    body: An<FixedSvf<f32, LowshelfMode<f32>>>,
-    presence: An<FixedSvf<f32, BellMode<f32>>>,
-    enclosure: An<FixedSvf<f32, BellMode<f32>>>,
+    rumble: StateVariableFilter,
+    body: StateVariableFilter,
+    presence: StateVariableFilter,
+    enclosure: StateVariableFilter,
 }
 
 const MAX_REVERB_PRE_DELAY_SECONDS: f32 = 0.5;
@@ -208,9 +207,9 @@ struct ReverbState {
     damping_coefficient: f32,
     capture_input: [Vec<f32>; CHANNELS],
     capture_write: usize,
-    capture_filtered: [[f32; shrimply_math_media::AUDIO_ROOM_REFLECTIONS]; CHANNELS],
-    capture_delay_frames: [f32; shrimply_math_media::AUDIO_ROOM_REFLECTIONS],
-    capture_gains: [f32; shrimply_math_media::AUDIO_ROOM_REFLECTIONS],
+    capture_filtered: [[f32; panko_media::AUDIO_ROOM_REFLECTIONS]; CHANNELS],
+    capture_delay_frames: [f32; panko_media::AUDIO_ROOM_REFLECTIONS],
+    capture_gains: [f32; panko_media::AUDIO_ROOM_REFLECTIONS],
     capture_filter_coefficient: f32,
     capture_late_gain: f32,
     capture_normalization: f32,
@@ -382,7 +381,7 @@ impl Processor {
             }
             let state_latency = latency_frames(state);
             let effect_start = local_start.saturating_sub(Time::from_fraction(
-                std::cmp::Ord::min(upstream_latency, i64::MAX as usize) as i64,
+                upstream_latency.min(i64::MAX as usize) as i64,
                 i64::from(self.sample_rate),
             ));
             let effect_measurement = match &modifier.effect {
@@ -501,8 +500,8 @@ impl Processor {
                 (AudioModifierEffect::Denoise(value), EffectState::DeepFilterNet(state)) => {
                     state.process(samples, value, effect_start, self.sample_rate)?;
                 }
-                (AudioModifierEffect::Equalizer(value), EffectState::Equalizer(state)) => {
-                    state.process(samples, value, effect_start, self.sample_rate);
+                (AudioModifierEffect::Equalizer(_), EffectState::Equalizer(state)) => {
+                    state.process(samples);
                 }
                 (AudioModifierEffect::Filter(value), EffectState::Filter(state)) => {
                     state.process(samples, value, effect_start, self.sample_rate);
@@ -561,7 +560,7 @@ impl Processor {
 
 fn latency_frames(state: &EffectState) -> usize {
     match state {
-        EffectState::Limiter(state) => state.latency_frames,
+        EffectState::Limiter(state) => state.unit.latency_frames(),
         EffectState::Rnnoise(_) => nnnoiseless::DenoiseState::FRAME_SIZE - 1,
         EffectState::DeepFilterNet(state) => state.latency_frames(),
         EffectState::Pitch(state) => state.shifter.start_delay() + PITCH_BLOCK_SIZE - 1,
@@ -573,80 +572,33 @@ impl EqualizerState {
     fn new(sample_rate: u32, parameters: [f32; 3]) -> Self {
         Self {
             channels: std::array::from_fn(|_| EqualizerChannel::new(sample_rate, parameters)),
-            parameters,
         }
     }
 
-    fn process(
-        &mut self,
-        samples: &mut [f32],
-        value: &shrimply_audio_modifiers::EqualizerModifier,
-        local_start: Time,
-        sample_rate: u32,
-    ) {
-        if let (TimelineBase::Const(low), TimelineBase::Const(mid), TimelineBase::Const(high)) =
-            (&value.low_db.base, &value.mid_db.base, &value.high_db.base)
-        {
-            self.set_parameters([
-                low.clamp(-24.0, 24.0),
-                mid.clamp(-24.0, 24.0),
-                high.clamp(-24.0, 24.0),
-            ]);
-            for samples in samples.as_chunks_mut::<CHANNELS>().0 {
-                for (sample, channel) in samples.iter_mut().zip(&mut self.channels) {
-                    *sample = channel.process(*sample);
-                }
-            }
-            return;
-        }
-        for (frame, samples) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-            let time = local_time(local_start, frame, sample_rate);
-            let parameters = [
-                value.low_db.value_at(time).clamp(-24.0, 24.0),
-                value.mid_db.value_at(time).clamp(-24.0, 24.0),
-                value.high_db.value_at(time).clamp(-24.0, 24.0),
-            ];
-            self.set_parameters(parameters);
+    fn process(&mut self, samples: &mut [f32]) {
+        // Equalization uses the gains selected when the processor was created.
+        for samples in samples.as_chunks_mut::<CHANNELS>().0 {
             for (sample, channel) in samples.iter_mut().zip(&mut self.channels) {
                 *sample = channel.process(*sample);
             }
         }
     }
-
-    fn set_parameters(&mut self, parameters: [f32; 3]) {
-        if parameters == self.parameters {
-            return;
-        }
-        for channel in &mut self.channels {
-            channel.set_gains(parameters);
-        }
-        self.parameters = parameters;
-    }
 }
 
 impl EqualizerChannel {
     fn new(sample_rate: u32, parameters: [f32; 3]) -> Self {
-        let mut channel = Self {
-            low: lowshelf_hz(100.0, 1.0, db_amp(parameters[0])),
-            mid: bell_hz(1_000.0, 1.0, db_amp(parameters[1])),
-            high: highshelf_hz(10_000.0, 1.0, db_amp(parameters[2])),
-        };
-        channel.low.set_sample_rate(f64::from(sample_rate));
-        channel.mid.set_sample_rate(f64::from(sample_rate));
-        channel.high.set_sample_rate(f64::from(sample_rate));
-        channel
-    }
-
-    fn set_gains(&mut self, parameters: [f32; 3]) {
-        self.low.set_gain(db_amp(parameters[0]));
-        self.mid.set_gain(db_amp(parameters[1]));
-        self.high.set_gain(db_amp(parameters[2]));
+        let [low, mid, high] = parameters.map(decibels_to_amplitude);
+        Self {
+            low: StateVariableFilter::new(LowShelf, sample_rate, 100.0, 1.0, low),
+            mid: StateVariableFilter::new(Bell, sample_rate, 1_000.0, 1.0, mid),
+            high: StateVariableFilter::new(HighShelf, sample_rate, 10_000.0, 1.0, high),
+        }
     }
 
     fn process(&mut self, sample: f32) -> f32 {
-        let sample = self.low.filter_mono(sample);
-        let sample = self.mid.filter_mono(sample);
-        self.high.filter_mono(sample)
+        let sample = self.low.process(sample);
+        let sample = self.mid.process(sample);
+        self.high.process(sample)
     }
 }
 
@@ -655,7 +607,7 @@ impl CloseUpState {
         let distance_cm = distance_cm.clamp(CLOSE_UP_DISTANCE_MIN_CM, CLOSE_UP_DISTANCE_MAX_CM);
         let amount = crate::math::audio_proximity_amount(distance_cm);
         Self {
-            channels: std::array::from_fn(|_| CloseUpChannel::new(sample_rate, distance_cm)),
+            channels: std::array::from_fn(|_| CloseUpChannel::new(sample_rate, amount)),
             distance_cm,
             makeup_gain: db_gain(CLOSE_UP_MAKEUP_GAIN_DB * amount),
             ceiling: db_gain(CLOSE_UP_CEILING_DBFS),
@@ -703,9 +655,6 @@ impl CloseUpState {
         if distance_cm == self.distance_cm {
             return;
         }
-        for channel in &mut self.channels {
-            channel.set_distance(distance_cm);
-        }
         self.distance_cm = distance_cm;
         self.makeup_gain =
             db_gain(CLOSE_UP_MAKEUP_GAIN_DB * crate::math::audio_proximity_amount(distance_cm));
@@ -713,41 +662,36 @@ impl CloseUpState {
 }
 
 impl CloseUpChannel {
-    fn new(sample_rate: u32, distance_cm: f32) -> Self {
-        let amount = crate::math::audio_proximity_amount(distance_cm);
-        let proximity_gain = CLOSE_UP_PROXIMITY_GAIN_DB * amount;
-        let mut channel = Self {
-            proximity: lowshelf_hz(CLOSE_UP_PROXIMITY_FREQUENCY_HZ, 1.0, db_amp(proximity_gain)),
-            presence: bell_hz(
+    fn new(sample_rate: u32, amount: f32) -> Self {
+        Self {
+            proximity: StateVariableFilter::new(
+                LowShelf,
+                sample_rate,
+                CLOSE_UP_PROXIMITY_FREQUENCY_HZ,
+                1.0,
+                decibels_to_amplitude(CLOSE_UP_PROXIMITY_GAIN_DB * amount),
+            ),
+            presence: StateVariableFilter::new(
+                Bell,
+                sample_rate,
                 CLOSE_UP_PRESENCE_FREQUENCY_HZ,
-                std::f32::consts::FRAC_1_SQRT_2,
-                db_amp(CLOSE_UP_PRESENCE_GAIN_DB * amount),
+                FRAC_1_SQRT_2,
+                decibels_to_amplitude(CLOSE_UP_PRESENCE_GAIN_DB * amount),
             ),
-            air: highshelf_hz(
+            air: StateVariableFilter::new(
+                HighShelf,
+                sample_rate,
                 CLOSE_UP_AIR_FREQUENCY_HZ,
-                std::f32::consts::FRAC_1_SQRT_2,
-                db_amp(CLOSE_UP_AIR_GAIN_DB * amount),
+                FRAC_1_SQRT_2,
+                decibels_to_amplitude(CLOSE_UP_AIR_GAIN_DB * amount),
             ),
-        };
-        channel.proximity.set_sample_rate(f64::from(sample_rate));
-        channel.presence.set_sample_rate(f64::from(sample_rate));
-        channel.air.set_sample_rate(f64::from(sample_rate));
-        channel
-    }
-
-    fn set_distance(&mut self, distance_cm: f32) {
-        let amount = crate::math::audio_proximity_amount(distance_cm);
-        self.proximity
-            .set_gain(db_amp(CLOSE_UP_PROXIMITY_GAIN_DB * amount));
-        self.presence
-            .set_gain(db_amp(CLOSE_UP_PRESENCE_GAIN_DB * amount));
-        self.air.set_gain(db_amp(CLOSE_UP_AIR_GAIN_DB * amount));
+        }
     }
 
     fn process(&mut self, sample: f32) -> f32 {
-        let sample = self.proximity.filter_mono(sample);
-        let sample = self.presence.filter_mono(sample);
-        self.air.filter_mono(sample)
+        let sample = self.proximity.process(sample);
+        let sample = self.presence.process(sample);
+        self.air.process(sample)
     }
 }
 
@@ -852,80 +796,70 @@ impl VoiceColorState {
 }
 
 impl VoiceColorChannel {
-    fn new(sample_rate: u32, amount: f32) -> Self {
-        let cutoff = crate::math::audio_geometric_lerp(
+    fn rumble_cutoff(amount: f32) -> f32 {
+        crate::math::audio_geometric_lerp(
             VOICE_COLOR_RUMBLE_CUTOFF_MIN_HZ,
             VOICE_COLOR_RUMBLE_CUTOFF_MAX_HZ,
             amount,
-        );
-        let mut channel = Self {
-            rumble: highpass_hz(cutoff, std::f32::consts::FRAC_1_SQRT_2),
-            body: lowshelf_hz(
+        )
+    }
+
+    fn new(sample_rate: u32, amount: f32) -> Self {
+        Self {
+            rumble: StateVariableFilter::new(
+                HighPass,
+                sample_rate,
+                Self::rumble_cutoff(amount),
+                FRAC_1_SQRT_2,
+                1.0,
+            ),
+            body: StateVariableFilter::new(
+                LowShelf,
+                sample_rate,
                 VOICE_COLOR_BODY_FREQUENCY_HZ,
                 1.0,
-                db_amp(VOICE_COLOR_BODY_GAIN_DB * amount),
+                decibels_to_amplitude(VOICE_COLOR_BODY_GAIN_DB * amount),
             ),
-            presence: bell_hz(
+            presence: StateVariableFilter::new(
+                Bell,
+                sample_rate,
                 VOICE_COLOR_PRESENCE_FREQUENCY_HZ,
-                std::f32::consts::FRAC_1_SQRT_2,
-                db_amp(VOICE_COLOR_PRESENCE_GAIN_DB * amount),
+                FRAC_1_SQRT_2,
+                decibels_to_amplitude(VOICE_COLOR_PRESENCE_GAIN_DB * amount),
             ),
-            enclosure: bell_hz(
+            enclosure: StateVariableFilter::new(
+                Bell,
+                sample_rate,
                 VOICE_COLOR_ENCLOSURE_FREQUENCY_HZ,
                 VOICE_COLOR_ENCLOSURE_Q,
-                db_amp(VOICE_COLOR_ENCLOSURE_GAIN_DB * amount),
+                decibels_to_amplitude(VOICE_COLOR_ENCLOSURE_GAIN_DB * amount),
             ),
-        };
-        channel.rumble.set_sample_rate(f64::from(sample_rate));
-        channel.body.set_sample_rate(f64::from(sample_rate));
-        channel.presence.set_sample_rate(f64::from(sample_rate));
-        channel.enclosure.set_sample_rate(f64::from(sample_rate));
-        channel
+        }
     }
 
     fn set_amount(&mut self, amount: f32) {
-        let cutoff = crate::math::audio_geometric_lerp(
-            VOICE_COLOR_RUMBLE_CUTOFF_MIN_HZ,
-            VOICE_COLOR_RUMBLE_CUTOFF_MAX_HZ,
-            amount,
-        );
         self.rumble
-            .set_cutoff_q(cutoff, std::f32::consts::FRAC_1_SQRT_2);
-        self.body
-            .set_gain(db_amp(VOICE_COLOR_BODY_GAIN_DB * amount));
-        self.presence
-            .set_gain(db_amp(VOICE_COLOR_PRESENCE_GAIN_DB * amount));
-        self.enclosure
-            .set_gain(db_amp(VOICE_COLOR_ENCLOSURE_GAIN_DB * amount));
+            .set_cutoff_q(Self::rumble_cutoff(amount), FRAC_1_SQRT_2);
     }
 
     fn process(&mut self, sample: f32) -> f32 {
-        let sample = self.rumble.filter_mono(sample);
-        let sample = self.body.filter_mono(sample);
-        let sample = self.presence.filter_mono(sample);
-        self.enclosure.filter_mono(sample)
+        let sample = self.rumble.process(sample);
+        let sample = self.body.process(sample);
+        let sample = self.presence.process(sample);
+        self.enclosure.process(sample)
     }
 }
 
 impl FilterState {
     fn new(sample_rate: u32, mode: FilterMode) -> Self {
-        match mode {
-            FilterMode::LowPass => {
-                let mut channels =
-                    std::array::from_fn(|_| lowpass_hz(5_000.0, std::f32::consts::FRAC_1_SQRT_2));
-                for channel in &mut channels {
-                    channel.set_sample_rate(f64::from(sample_rate));
-                }
-                Self::LowPass(channels)
-            }
-            FilterMode::HighPass => {
-                let mut channels =
-                    std::array::from_fn(|_| highpass_hz(5_000.0, std::f32::consts::FRAC_1_SQRT_2));
-                for channel in &mut channels {
-                    channel.set_sample_rate(f64::from(sample_rate));
-                }
-                Self::HighPass(channels)
-            }
+        let response = match mode {
+            FilterMode::LowPass => LowPass,
+            FilterMode::HighPass => HighPass,
+        };
+        Self {
+            channels: std::array::from_fn(|_| {
+                StateVariableFilter::new(response, sample_rate, 5_000.0, FRAC_1_SQRT_2, 1.0)
+            }),
         }
     }
 
@@ -959,23 +893,9 @@ impl FilterState {
                         .clamp(FILTER_RESONANCE_MIN, FILTER_RESONANCE_MAX),
                 )
             });
-            match self {
-                Self::LowPass(filters) => {
-                    for (sample, filter) in channels.iter_mut().zip(filters) {
-                        if filter.cutoff() != cutoff || filter.q() != resonance {
-                            filter.set_cutoff_q(cutoff, resonance);
-                        }
-                        *sample = filter.filter_mono(*sample);
-                    }
-                }
-                Self::HighPass(filters) => {
-                    for (sample, filter) in channels.iter_mut().zip(filters) {
-                        if filter.cutoff() != cutoff || filter.q() != resonance {
-                            filter.set_cutoff_q(cutoff, resonance);
-                        }
-                        *sample = filter.filter_mono(*sample);
-                    }
-                }
+            for (sample, filter) in channels.iter_mut().zip(&mut self.channels) {
+                filter.set_cutoff_q(cutoff, resonance);
+                *sample = filter.process(*sample);
             }
         }
     }
@@ -1022,8 +942,8 @@ impl NoiseGateState {
             } else {
                 self.envelope += release * (level - self.envelope);
             }
-            let open_threshold = db_amp(threshold_db);
-            let close_threshold = db_amp(threshold_db - GATE_HYSTERESIS_DB);
+            let open_threshold = decibels_to_amplitude(threshold_db);
+            let close_threshold = decibels_to_amplitude(threshold_db - GATE_HYSTERESIS_DB);
             self.open = if self.open {
                 self.envelope >= close_threshold
             } else {
@@ -1085,7 +1005,7 @@ impl BitcrusherState {
                     *held = crate::math::audio_quantize_sample(dry, resolution_bits);
                 }
             }
-            self.phase += target_rate / std::cmp::Ord::max(sample_rate, 1) as f32;
+            self.phase += target_rate / sample_rate.max(1) as f32;
             for ((sample, dry), held) in channels.iter_mut().zip(dry).zip(self.held) {
                 *sample = dry + (held - dry) * mix;
             }
@@ -1147,10 +1067,7 @@ impl ChorusState {
                 for phase_offset in CHORUS_PHASE_OFFSETS[channel] {
                     let delay_ms =
                         crate::math::audio_chorus_delay_ms(delay, depth, self.phase + phase_offset)
-                            .clamp(
-                                1_000.0 / std::cmp::Ord::max(self.sample_rate, 1) as f32,
-                                40.0,
-                            );
+                            .clamp(1_000.0 / self.sample_rate.max(1) as f32, 40.0);
                     wet += delayed_sample(
                         &self.samples[channel],
                         self.write,
@@ -1164,8 +1081,7 @@ impl ChorusState {
             if self.write == self.samples[0].len() {
                 self.write = 0;
             }
-            self.phase +=
-                std::f32::consts::TAU * rate / std::cmp::Ord::max(self.sample_rate, 1) as f32;
+            self.phase += std::f32::consts::TAU * rate / self.sample_rate.max(1) as f32;
             if self.phase >= std::f32::consts::TAU {
                 self.phase -= std::f32::consts::TAU;
             }
@@ -1210,14 +1126,11 @@ impl CompressorState {
 
 impl LimiterState {
     fn new(sample_rate: u32, release_ms: f32) -> Self {
+        const LOOKAHEAD_SECONDS: f32 = 0.005;
         let release_ms = release_ms.clamp(1.0, 8_000.0);
-        let mut unit: Box<dyn AudioUnit> = Box::new(limiter_stereo(0.005, release_ms / 1_000.0));
-        unit.set_sample_rate(f64::from(sample_rate));
-        let latency_frames = unit.latency().unwrap_or(0.0).round() as usize;
         Self {
-            unit,
+            unit: StereoLimiter::new(sample_rate, LOOKAHEAD_SECONDS, release_ms / 1_000.0),
             release_ms,
-            latency_frames,
         }
     }
 
@@ -1240,11 +1153,10 @@ impl LimiterState {
                     .clamp(-24.0, 0.0),
             )
             .max(f32::EPSILON);
-            let (left, right) = self
+            *channels = self
                 .unit
-                .filter_stereo(channels[0] / ceiling, channels[1] / ceiling);
-            channels[0] = left * ceiling;
-            channels[1] = right * ceiling;
+                .process(channels.map(|sample| sample / ceiling))
+                .map(|sample| sample * ceiling);
         }
     }
 }
@@ -1252,7 +1164,7 @@ impl LimiterState {
 impl DelayLine {
     fn new(frames: usize) -> Self {
         Self {
-            samples: vec![0.0; std::cmp::Ord::max(frames, 2)],
+            samples: vec![0.0; frames.max(2)],
             write: 0,
             filtered: 0.0,
         }
@@ -1331,9 +1243,9 @@ impl ReverbState {
             damping_coefficient: 0.0,
             capture_input: std::array::from_fn(|_| vec![0.0; capture_capacity]),
             capture_write: 0,
-            capture_filtered: [[0.0; shrimply_math_media::AUDIO_ROOM_REFLECTIONS]; CHANNELS],
-            capture_delay_frames: [0.0; shrimply_math_media::AUDIO_ROOM_REFLECTIONS],
-            capture_gains: [0.0; shrimply_math_media::AUDIO_ROOM_REFLECTIONS],
+            capture_filtered: [[0.0; panko_media::AUDIO_ROOM_REFLECTIONS]; CHANNELS],
+            capture_delay_frames: [0.0; panko_media::AUDIO_ROOM_REFLECTIONS],
+            capture_gains: [0.0; panko_media::AUDIO_ROOM_REFLECTIONS],
             capture_filter_coefficient: 0.0,
             capture_late_gain: 0.0,
             capture_normalization: 1.0,
@@ -1524,7 +1436,7 @@ impl ReverbState {
             let mut early = [0.0; CHANNELS];
             for channel in 0..CHANNELS {
                 self.capture_input[channel][self.capture_write] = dry[channel];
-                for reflection in 0..shrimply_math_media::AUDIO_ROOM_REFLECTIONS {
+                for reflection in 0..panko_media::AUDIO_ROOM_REFLECTIONS {
                     let delayed = delayed_sample(
                         &self.capture_input[channel],
                         self.capture_write,
@@ -1815,8 +1727,8 @@ impl PitchState {
 
 fn local_time(start: Time, frame: usize, sample_rate: u32) -> Time {
     start.saturating_add(Time::from_fraction(
-        std::cmp::Ord::min(frame, i64::MAX as usize) as i64,
-        i64::from(std::cmp::Ord::max(sample_rate, 1)),
+        frame.min(i64::MAX as usize) as i64,
+        i64::from(sample_rate.max(1)),
     ))
 }
 

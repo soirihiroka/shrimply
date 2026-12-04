@@ -47,7 +47,7 @@ fn decode_mode(accuracy: CompositeAccuracy) -> DecodeMode {
 }
 
 fn decodable_source_position(item: &VideoItem, position: Time, frame_duration: Time) -> Time {
-    shrimply_math_core::decodable_source_position(position, item.source_duration, frame_duration)
+    panko_core::decodable_source_position(position, item.source_duration, frame_duration)
 }
 
 impl VideoElement {

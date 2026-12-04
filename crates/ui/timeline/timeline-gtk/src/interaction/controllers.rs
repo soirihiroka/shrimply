@@ -1,5 +1,5 @@
 use super::*;
-use shrimply_timeline_skia::scene::{Event, PointerButton};
+use shrimply_timeline_nori::scene::{Event, PointerButton};
 
 use shrimply_components_gtk::{cursor::software_cursor_from_name, ui::PointerLock};
 
@@ -221,7 +221,7 @@ pub(crate) fn add_input_controllers(
         let mut runtime = scroll_runtime.borrow_mut();
         runtime
             .scene
-            .event(shrimply_timeline_skia::scene::Event::Modifiers(modifiers));
+            .event(shrimply_timeline_nori::scene::Event::Modifiers(modifiers));
         let pointer = runtime.scene.pointer_state().position;
         runtime.scene.event(Event::Scroll(TimelineScrollEvent {
             delta: vec2((dx * scale) as f32, (dy * scale) as f32),

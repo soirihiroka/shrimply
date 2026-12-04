@@ -9,6 +9,11 @@ use std::time::Instant;
 use adw::prelude::AdwDialogExt;
 use gtk::glib;
 use gtk::prelude::*;
+use nori::{
+    button,
+    scrollbar::{Axis, Scrollbar},
+    slider,
+};
 use shrimply_project_document::project::FontFamily as ProjectFontFamily;
 use skia_safe::{FontMgr, FontStyle, Typeface};
 
@@ -224,12 +229,12 @@ struct FontBrowserState {
     on_change: Rc<dyn Fn(FontFamily)>,
     scroll: Rc<Cell<f32>>,
     pointer: Rc<Cell<Option<Vec2>>>,
-    scrollbar: Rc<RefCell<shrimply_components_skia::slider::Lifecycle>>,
+    scrollbar: Rc<RefCell<slider::Lifecycle>>,
     scrollbar_drag_y: Rc<Cell<Option<f64>>>,
     hovered: Rc<Cell<Option<usize>>>,
     pressed: Rc<Cell<Option<usize>>>,
-    buttons: Rc<RefCell<Vec<shrimply_components_skia::button::Button>>>,
-    font_loader: Rc<RefCell<shrimply_components_skia::font_grid::FontLoader<TypefaceKey>>>,
+    buttons: Rc<RefCell<Vec<button::Button>>>,
+    font_loader: Rc<RefCell<shrimply_components_nori::font_grid::FontLoader<TypefaceKey>>>,
     remote_families: Arc<Mutex<HashMap<String, GoogleFamily>>>,
     needs_animation: Rc<Cell<bool>>,
     started_at: Instant,
@@ -295,15 +300,13 @@ fn show_font_dialog(
         on_change,
         scroll: Rc::new(Cell::new(0.0)),
         pointer: Rc::new(Cell::new(None)),
-        scrollbar: Rc::new(RefCell::new(
-            shrimply_components_skia::slider::Lifecycle::default(),
-        )),
+        scrollbar: Rc::new(RefCell::new(slider::Lifecycle::default())),
         scrollbar_drag_y: Rc::new(Cell::new(None)),
         hovered: Rc::new(Cell::new(None)),
         pressed: Rc::new(Cell::new(None)),
         buttons: Rc::new(RefCell::new(Vec::new())),
         font_loader: Rc::new(RefCell::new(
-            shrimply_components_skia::font_grid::FontLoader::new(
+            shrimply_components_nori::font_grid::FontLoader::new(
                 worker_count,
                 MAX_TYPEFACE_CACHE_ENTRIES,
                 move |key| load_typeface(key, &loader_remote_families),
@@ -336,10 +339,8 @@ impl FontBrowserState {
         self.scroll.set(0.0);
         self.hovered.set(None);
         self.pressed.set(None);
-        self.buttons.replace(vec![
-            shrimply_components_skia::button::Button::default();
-            visible.len()
-        ]);
+        self.buttons
+            .replace(vec![button::Button::default(); visible.len()]);
         self.visible_families.replace(visible);
         self.area.queue_render();
     }
@@ -385,10 +386,10 @@ impl FontBrowserState {
     }
 
     fn update_hover(&self, x: f64, y: f64) {
-        let next = shrimply_components_skia::font_grid::hit_test(
+        let next = shrimply_components_nori::font_grid::hit_test(
             self.area.width().max(1) as f32,
             self.scroll.get(),
-            glam::Vec2::new(x as f32, y as f32),
+            panko::Vec2::new(x as f32, y as f32),
             self.visible_families.borrow().len(),
         );
         let previous = self.hovered.replace(next);
@@ -397,10 +398,10 @@ impl FontBrowserState {
         }
         let mut buttons = self.buttons.borrow_mut();
         if let Some(index) = previous.and_then(|index| buttons.get_mut(index)) {
-            index.event(shrimply_components_skia::button::Event::PointerLeft);
+            index.event(button::Event::PointerLeft);
         }
         if let Some(index) = next.and_then(|index| buttons.get_mut(index)) {
-            index.event(shrimply_components_skia::button::Event::PointerEntered);
+            index.event(button::Event::PointerEntered);
         }
         self.area.set_cursor_from_name(next.map(|_| "pointer"));
         self.needs_animation.set(true);
@@ -468,7 +469,7 @@ fn connect_canvas(state: &FontBrowserState) {
             } else {
                 Color::VIEW_FG_LIGHT
             };
-            let maximum_scroll = (shrimply_components_skia::font_grid::content_height(
+            let maximum_scroll = (shrimply_components_nori::font_grid::content_height(
                 width as f32,
                 state.visible_families.borrow().len(),
             ) - height as f32)
@@ -476,7 +477,7 @@ fn connect_canvas(state: &FontBrowserState) {
             state.scroll.set(state.scroll.get().min(maximum_scroll));
             let mut renderer = renderer.borrow_mut();
             let painter = match renderer.begin_frame(
-                glam::UVec2::new(
+                panko::UVec2::new(
                     (width as f32 * scale).round() as u32,
                     (height as f32 * scale).round() as u32,
                 ),
@@ -517,14 +518,14 @@ fn connect_canvas(state: &FontBrowserState) {
                     name.eq_ignore_ascii_case(&family.name)
                         && *google == (family.source == FontSource::Google)
                 });
-                animating |= shrimply_components_skia::font_grid::draw_specimen(
+                animating |= shrimply_components_nori::font_grid::draw_specimen(
                     painter.canvas(),
-                    shrimply_components_skia::font_grid::cell_bounds(
+                    shrimply_components_nori::font_grid::cell_bounds(
                         width as f32,
                         state.scroll.get(),
                         index,
                     ),
-                    shrimply_components_skia::font_grid::Specimen {
+                    shrimply_components_nori::font_grid::Specimen {
                         label: &family.name,
                         label_typeface: label_typeface.as_ref(),
                         typeface: typeface.as_ref(),
@@ -549,7 +550,7 @@ fn connect_canvas(state: &FontBrowserState) {
                 .borrow_mut()
                 .frame(scrollbar, state.pointer.get());
             if let Some(scrollbar) = scrollbar.scrollbar {
-                shrimply_components_skia::draw_scrollbar(painter.canvas(), scrollbar);
+                shrimply_components_nori::draw_scrollbar(painter.canvas(), scrollbar);
             }
             animating |= scrollbar.animating;
             state.needs_animation.set(animating);
@@ -596,7 +597,7 @@ fn connect_canvas(state: &FontBrowserState) {
             if let Some(index) = state.hovered.take() {
                 let mut buttons = state.buttons.borrow_mut();
                 if let Some(button) = buttons.get_mut(index) {
-                    button.event(shrimply_components_skia::button::Event::PointerLeft);
+                    button.event(button::Event::PointerLeft);
                 }
             }
             state.area.set_cursor_from_name(None);
@@ -621,7 +622,7 @@ fn connect_canvas(state: &FontBrowserState) {
                             scroll = value;
                         }
                     ),
-                    shrimply_components_skia::slider::Begin::Drag
+                    slider::Begin::Drag
                 ) {
                     state.scroll.set(scroll as f32);
                     state.scrollbar_drag_y.set(Some(y));
@@ -635,7 +636,7 @@ fn connect_canvas(state: &FontBrowserState) {
             if let Some(index) = pressed {
                 let mut buttons = state.buttons.borrow_mut();
                 if let Some(button) = buttons.get_mut(index) {
-                    button.event(shrimply_components_skia::button::Event::Pressed);
+                    button.event(button::Event::Pressed);
                 }
             }
             state.needs_animation.set(true);
@@ -648,14 +649,14 @@ fn connect_canvas(state: &FontBrowserState) {
             if state.scrollbar_drag_y.get().is_none() {
                 return;
             }
-            let Some(scrollbar) = current_font_scrollbar(&state) else {
+            if current_font_scrollbar(&state).is_none() {
                 return;
-            };
+            }
             let mut scroll = f64::from(state.scroll.get());
             state
                 .scrollbar
                 .borrow_mut()
-                .drag_by(scrollbar, offset_y, |value| scroll = value);
+                .drag_by(offset_y, |value| scroll = value);
             state.scroll.set(scroll as f32);
             state.area.queue_render();
         }
@@ -678,11 +679,11 @@ fn connect_canvas(state: &FontBrowserState) {
             let pressed = state.pressed.take();
             let clicked = pressed
                 .and_then(|index| {
-                    state.buttons.borrow_mut().get_mut(index).map(|button| {
-                        button
-                            .event(shrimply_components_skia::button::Event::Released)
-                            .clicked
-                    })
+                    state
+                        .buttons
+                        .borrow_mut()
+                        .get_mut(index)
+                        .map(|button| button.event(button::Event::Released).clicked)
                 })
                 .unwrap_or(false);
             state.needs_animation.set(true);
@@ -702,9 +703,9 @@ fn connect_canvas(state: &FontBrowserState) {
                 return glib::Propagation::Proceed;
             };
             let input = if controller.unit() == gtk::gdk::ScrollUnit::Wheel {
-                shrimply_components_skia::slider::ScrollInput::Wheel
+                slider::ScrollInput::Wheel
             } else {
-                shrimply_components_skia::slider::ScrollInput::Surface
+                slider::ScrollInput::Surface
             };
             let mut value = f64::from(state.scroll.get());
             let event = state.scrollbar.borrow_mut().scroll_at(
@@ -721,7 +722,7 @@ fn connect_canvas(state: &FontBrowserState) {
             if let Some(index) = state.hovered.take() {
                 let mut buttons = state.buttons.borrow_mut();
                 if let Some(button) = buttons.get_mut(index) {
-                    button.event(shrimply_components_skia::button::Event::PointerLeft);
+                    button.event(button::Event::PointerLeft);
                 }
             }
             state.area.queue_render();
@@ -768,7 +769,7 @@ fn load_label_typeface() -> Result<Typeface, String> {
         .ok_or_else(|| "no UI typeface is available".to_string())
 }
 
-fn current_font_scrollbar(state: &FontBrowserState) -> Option<shrimply_components_skia::Scrollbar> {
+fn current_font_scrollbar(state: &FontBrowserState) -> Option<Scrollbar> {
     let dark = adw::StyleManager::for_display(&state.area.display()).is_dark();
     let (foreground, background) = if dark {
         (Color::VIEW_FG_DARK, Color::VIEW_BG_DARK)
@@ -792,17 +793,17 @@ fn font_scrollbar(
     value: f32,
     color: Color,
     outline_color: Color,
-) -> Option<shrimply_components_skia::Scrollbar> {
-    let content_length = shrimply_components_skia::font_grid::content_height(width, item_count);
-    (content_length > height).then_some(shrimply_components_skia::Scrollbar {
-        axis: shrimply_components_skia::Axis::Vertical,
-        bounds: shrimply_components_skia::Rect::from_xywh(0.0, 0.0, width, height),
+) -> Option<Scrollbar> {
+    let content_length = shrimply_components_nori::font_grid::content_height(width, item_count);
+    (content_length > height).then_some(Scrollbar {
+        axis: Axis::Vertical,
+        bounds: shrimply_components_nori::Rect::from_xywh(0.0, 0.0, width, height),
         content_length: f64::from(content_length),
         viewport_length: f64::from(height),
         value: f64::from(value),
         color,
         outline_color,
-        state: shrimply_components_skia::slider::idle_state(),
+        state: slider::idle_state(),
     })
 }
 

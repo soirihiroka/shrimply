@@ -1,0 +1,22 @@
+[package]
+name = "ika-wgpu"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[features]
+scene = ["dep:bytemuck", "dep:ika-2d", "dep:naga", "dep:pollster", "dep:shrimply-resource-pipeline"]
+
+[dependencies]
+bytemuck = { workspace = true, optional = true, features = ["derive"] }
+naga = { workspace = true, optional = true }
+panko.workspace = true
+ika-2d = { path = "../ika-2d", optional = true }
+shrimply-resource-pipeline = { workspace = true, optional = true }
+wgpu.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-channel = "0.3"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = { version = "1", optional = true }

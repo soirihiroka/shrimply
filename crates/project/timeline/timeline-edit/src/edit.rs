@@ -1,4 +1,4 @@
-use shrimply_math_core::fit_nonnegative_fraction_pair;
+use panko_core::fit_nonnegative_fraction_pair;
 use shrimply_project_document::project::{
     AudioItem, AudioTrack, CaptionTrack, CommentTrack, ItemAddress, ItemKind, Project, ProjectItem,
     SequenceScopeId, Time, TrackAddress, TrackMut, VideoItem, VisualTrack, scaled_time_delta,
@@ -406,7 +406,7 @@ pub fn shifted_media_source_offset(
     offset: Time,
     old_start: Time,
     new_start: Time,
-    playback_speed: shrimply_math_core::Fraction,
+    playback_speed: panko_core::Fraction,
 ) -> Time {
     offset.saturating_add(scaled_time_delta(
         new_start.signed_sub(old_start),

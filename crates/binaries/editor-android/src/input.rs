@@ -1,9 +1,9 @@
 //! JNI translates native events; all interaction semantics live in the shared Scene.
-use shrimply_components_skia::{
+use shrimply_components_nori::{
     canvas::vec2,
     input::{TouchChange, TouchPhase},
 };
-use shrimply_timeline_skia::{
+use shrimply_timeline_nori::{
     scene::{Event, KeyAction, PointerButton, TimelineModifiers},
     view::{TimelineScrollEvent, TimelineScrollInput},
 };
@@ -18,7 +18,7 @@ pub enum GraphInput {
     Touch(Vec<TouchChange>),
     Pointer {
         kind: u8,
-        point: glam::Vec2,
+        point: panko::Vec2,
         detail: f32,
         flags: u32,
         extra: f32,
@@ -36,32 +36,32 @@ pub enum Input {
     },
     PreviewTouch {
         changes: Vec<TouchChange>,
-        size: glam::Vec2,
+        size: panko::Vec2,
     },
     PreviewContext {
-        point: glam::Vec2,
+        point: panko::Vec2,
         touch: bool,
     },
     PreviewKey {
-        event: shrimply_preview_interaction_skia::surface::KeyboardEvent,
+        event: shrimply_preview_interaction_nori::surface::KeyboardEvent,
         character: Option<char>,
     },
     PreviewPen {
         phase: u8,
         flags: u32,
-        size: glam::Vec2,
-        samples: Vec<shrimply_preview_interaction_skia::surface::PointerSample>,
+        size: panko::Vec2,
+        samples: Vec<shrimply_preview_interaction_nori::surface::PointerSample>,
     },
     PreviewScroll {
-        position: glam::Vec2,
-        delta: glam::Vec2,
+        position: panko::Vec2,
+        delta: panko::Vec2,
         flags: u32,
     },
     Preview {
         flags: u32,
         phase: u8,
-        position: glam::Vec2,
-        size: glam::Vec2,
+        position: panko::Vec2,
+        size: panko::Vec2,
     },
 }
 
@@ -145,8 +145,8 @@ impl Queue {
             self.events.push(Input::Preview {
                 flags: 0,
                 phase: 3,
-                position: glam::Vec2::ZERO,
-                size: glam::Vec2::ZERO,
+                position: panko::Vec2::ZERO,
+                size: panko::Vec2::ZERO,
             });
             self.overflow = true;
             return;
@@ -169,7 +169,7 @@ pub fn decode(values: &[f32], surface: usize) -> Option<Input> {
         let mut samples = Vec::with_capacity(values.len() / (INPUT_STRIDE * 2));
         let mut phase = 0;
         let mut flags = 0;
-        let mut size = glam::Vec2::ZERO;
+        let mut size = panko::Vec2::ZERO;
         for record in values.as_chunks::<{ INPUT_STRIDE * 2 }>().0 {
             let [
                 kind,
@@ -192,10 +192,10 @@ pub fn decode(values: &[f32], surface: usize) -> Option<Input> {
             phase = (kind - 36.0) as u8;
             flags = buttons as u32;
             size = vec2(width, height);
-            samples.push(shrimply_preview_interaction_skia::surface::PointerSample {
+            samples.push(shrimply_preview_interaction_nori::surface::PointerSample {
                 position: vec2(x, y),
                 pressure: Some(pressure),
-                tilt: Some(shrimply_preview_interaction_skia::surface::pen_tilt(
+                tilt: Some(shrimply_preview_interaction_nori::surface::pen_tilt(
                     tilt,
                     orientation,
                 )),
@@ -248,7 +248,7 @@ pub fn decode(values: &[f32], surface: usize) -> Option<Input> {
     };
     let point = vec2(x, y);
     if kind == 42.0 {
-        use shrimply_preview_interaction_skia::surface::{Key, KeyState, KeyboardEvent};
+        use shrimply_preview_interaction_nori::surface::{Key, KeyState, KeyboardEvent};
         // Android KEYCODE_* values are native metadata, not editor shortcuts.
         const BACKSPACE: i32 = 67;
         const DELETE: i32 = 112;
@@ -359,7 +359,7 @@ pub fn decode(values: &[f32], surface: usize) -> Option<Input> {
                 TimelineScrollInput::Wheel
             };
             let scale = if input == TimelineScrollInput::Wheel {
-                shrimply_timeline_skia::metrics::SCROLL_PIXELS_PER_STEP as f32
+                shrimply_timeline_nori::metrics::SCROLL_PIXELS_PER_STEP as f32
             } else {
                 1.0
             };
@@ -383,8 +383,8 @@ pub fn decode(values: &[f32], surface: usize) -> Option<Input> {
     }))
 }
 
-pub fn preview_modifiers(flags: u32) -> shrimply_preview_interaction_skia::surface::Modifiers {
-    use shrimply_preview_interaction_skia::surface::Modifiers;
+pub fn preview_modifiers(flags: u32) -> shrimply_preview_interaction_nori::surface::Modifiers {
+    use shrimply_preview_interaction_nori::surface::Modifiers;
     let mut modifiers = Modifiers::NONE;
     for (flag, modifier) in [
         (4, Modifiers::SHIFT),

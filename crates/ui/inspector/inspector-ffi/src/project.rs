@@ -9,8 +9,8 @@ pub(super) fn categories(project: &ProjectPresentation) -> Vec<InspectorCategory
         .components(vec![
             project.canvas_size.width.to_string(),
             project.canvas_size.height.to_string(),
-            shrimply_math_core::fraction_numerator(project.frame_rate).to_string(),
-            shrimply_math_core::fraction_denominator(project.frame_rate).to_string(),
+            panko_core::fraction_numerator(project.frame_rate).to_string(),
+            panko_core::fraction_denominator(project.frame_rate).to_string(),
         ]);
     settings.project_settings = Some(Box::new(
         shrimply_inspector_core::project::settings_presentation(

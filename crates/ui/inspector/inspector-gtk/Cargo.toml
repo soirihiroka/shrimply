@@ -4,10 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+nori = { workspace = true, features = ["widgets"] }
 shrimply-code-editor-ffi.workspace = true
 hashbrown.workspace = true
 adw.workspace = true
-glam.workspace = true
 gtk.workspace = true
 pango = { workspace = true, features = ["v1_56"] }
 serde_json.workspace = true
@@ -23,8 +23,8 @@ shrimply-tts = { workspace = true }
 shrimply-tts-gtk = { workspace = true }
 shrimply-timeline-edit = { workspace = true }
 shrimply-components-gtk = { workspace = true }
-shrimply-math-color = { workspace = true, features = ["gdk"] }
+panko = { workspace = true, features = ["gdk"] }
 skia-safe = { workspace = true, features = ["gl", "textlayout"] }
-shrimply-components-skia = { workspace = true }
+shrimply-components-nori = { workspace = true }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }

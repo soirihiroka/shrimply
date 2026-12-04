@@ -193,13 +193,7 @@ pub(super) fn execute(args: &Arguments, limits: Cost) -> Result<Value, String> {
         &proof.key,
     )?;
     let painted = super::Texture::new(source.width(), source.height(), pixels.into())?;
-    let composite = image::composite(
-        source,
-        &painted,
-        [0, 0],
-        shrimply_math_color::LayerBlendMode::Normal,
-        1.0,
-    );
+    let composite = image::composite(source, &painted, [0, 0], panko::LayerBlendMode::Normal, 1.0);
     publish([source.width(), source.height()], composite.into_raw())
 }
 

@@ -13,7 +13,7 @@ use objc2_av_foundation::{
 use objc2_core_media::CMVideoFormatDescriptionGetDimensions;
 use objc2_core_video::kCVPixelFormatType_32BGRA;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
-use shrimply_math_core::Fraction;
+use panko_core::Fraction;
 use shrimply_project_types::{LiveDeviceDescriptor, LiveMediaKind, LiveTelemetryMap};
 use std::{sync::mpsc, time::Duration};
 

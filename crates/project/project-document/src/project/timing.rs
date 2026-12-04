@@ -1,5 +1,5 @@
 use super::*;
-use shrimply_math_core::{fraction_floor_i64, fraction_rem_euclid};
+use panko_core::{fraction_floor_i64, fraction_rem_euclid};
 
 pub fn default_playback_speed() -> Fraction {
     fraction_from_integer(1)
@@ -102,7 +102,7 @@ impl From<&VideoItem> for GeneratedEventTiming {
 }
 pub fn generated_event_neighbors(
     item: GeneratedEventTiming,
-    index: &shrimply_math_core::events::Index,
+    index: &panko_core::events::Index,
     duration: Time,
     position: Time,
 ) -> [Option<Time>; 2] {

@@ -15,8 +15,8 @@ shrimply-export-core = { workspace = true, default-features = false }
 shrimply-export-appkit = { workspace = true }
 shrimply-export-metal = { workspace = true }
 shrimply-process-reporting = { workspace = true }
-shrimply-components-skia = { workspace = true }
-shrimply-surface-metal-skia = { workspace = true }
+shrimply-components-nori = { workspace = true }
+shrimply-surface-metal = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-components-core = { workspace = true }
 shrimply-components-appkit.workspace = true
@@ -27,23 +27,23 @@ objc2-app-kit = { workspace = true, features = ["objc2-uniform-type-identifiers"
 objc2-foundation.workspace = true
 objc2-quartz-core.workspace = true
 objc2-core-graphics.workspace = true
-shrimply-timeline-skia.workspace = true
+shrimply-timeline-nori.workspace = true
 shrimply-video-recording = { workspace = true, features = ["capture"] }
 shrimply-tts = { workspace = true }
 shrimply-asset = { workspace = true }
 shrimply-cross-ui-core = { workspace = true }
 shrimply-preview-render-metal = { workspace = true }
-shrimply-preview-interaction-skia = { workspace = true }
+shrimply-preview-interaction-nori = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-editor-state = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }
 shrimply-media-info.workspace = true
-glam.workspace = true
-shrimply-preview-provider-skia = { workspace = true }
+panko.workspace = true
+shrimply-preview-provider-nori = { workspace = true }
 shrimply-preview-render-core.workspace = true
 shrimply-playback-performance = { workspace = true }
 shrimply-project-evaluation = { workspace = true }
-shrimply-paint-edit-skia = { workspace = true }
+shrimply-paint-edit-nori = { workspace = true }
 shrimply-visual-core = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 serde_json.workspace = true

@@ -11,9 +11,9 @@ pub use math::{
 };
 pub use shrimply_paint_topology::{Face, Topology};
 
-use glam::{Mat3, UVec2, Vec2};
+use panko::{Mat3, UVec2, Vec2};
+use panko_geometry::ResolvedTransform2D;
 use rayon::prelude::*;
-use shrimply_math_geometry::ResolvedTransform2D;
 use shrimply_paint_model::{
     PaintDrawing, PaintFill, PaintStroke, PaintTaper, ResolvedPaintFillOptions,
     ResolvedPaintStrokeEndOptions, ResolvedPaintStrokeOptions,

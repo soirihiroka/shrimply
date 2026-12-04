@@ -1,8 +1,7 @@
 use serde_json::Value;
 use shrimply_editor_state::player_state;
 use shrimply_project_document::project::{
-    SkiaDrawingStrategy, Time, VideoItem, VideoItemContent, VideoStabilizationMethod,
-    VisualCompositing,
+    Time, VideoItem, VideoItemContent, VideoStabilizationMethod, VisualCompositing,
 };
 use shrimply_property_model::timeline_value::{TimelineBase, TimelineBool, TimelineValue};
 use shrimply_visual_modifiers::VisualKind;
@@ -51,7 +50,7 @@ pub struct VideoCard {
     pub section: InspectorSection,
     pub reset: Option<VideoReset>,
     pub alpha_mask: Option<crate::AlphaMaskPresentation>,
-    pub preview_facet: Option<shrimply_preview_provider_skia::PreviewFacetKey>,
+    pub preview_facet: Option<shrimply_preview_provider_nori::PreviewFacetKey>,
     pub actions: Vec<crate::item::HeaderAction<VideoCardAction>>,
     pub scope: VideoCardScope,
 }
@@ -91,7 +90,7 @@ pub fn reload_asset(asset: &str, kind: ReloadKind) -> Result<(), String> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoReset {
     pub values: Vec<(String, Value)>,
-    pub fraction: Option<(String, shrimply_math_core::Fraction)>,
+    pub fraction: Option<(String, panko_core::Fraction)>,
     pub commit_name: &'static str,
     pub cancel_stabilization: bool,
     pub paint_palette: bool,
@@ -126,7 +125,7 @@ impl VideoCard {
 
     pub(crate) fn preview_facet(
         mut self,
-        facet: shrimply_preview_provider_skia::PreviewFacetKey,
+        facet: shrimply_preview_provider_nori::PreviewFacetKey,
     ) -> Self {
         self.preview_facet = Some(facet);
         self
@@ -151,7 +150,7 @@ impl VideoCard {
     fn reset_fraction(
         mut self,
         path: impl Into<String>,
-        value: shrimply_math_core::Fraction,
+        value: panko_core::Fraction,
         commit_name: &'static str,
     ) -> Self {
         self.reset = Some(VideoReset {
@@ -514,7 +513,7 @@ impl InspectorController {
         &self,
         target: &InspectorTarget,
         path: &str,
-        value: shrimply_math_core::Fraction,
+        value: panko_core::Fraction,
         commit_name: &str,
     ) -> Result<(), String> {
         if let Some(result) = self.set_video_generation_field(target, path, &value.to_string()) {
@@ -569,7 +568,7 @@ impl InspectorController {
         if numerator < 0 || denominator <= 0 {
             return Err("video frame rate must be nonnegative and finite".to_string());
         }
-        let value = shrimply_math_core::fraction_new(numerator, denominator);
+        let value = panko_core::fraction_new(numerator, denominator);
         let InspectorTarget::Item(address) = target else {
             unreachable!("validated video target must be an item")
         };
@@ -847,9 +846,6 @@ pub fn presentation(
     ) {
         playback_items.push(playback::frame_rate(item));
     }
-    if item.source_visual_kind() == VisualKind::Vector {
-        visual_items.push(skia_drawing_item(&value));
-    }
     if !matches!(
         item.content,
         VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
@@ -923,28 +919,6 @@ pub fn presentation(
         },
         manim: crate::manim_parameters::presentation(item),
     }
-}
-
-fn skia_drawing_item(video: &Value) -> VideoCard {
-    let mut section = InspectorSection::default();
-    section.add(
-        crate::selector::selector(
-            "/skia_drawing_strategy",
-            "Strategy",
-            text(video, "/skia_drawing_strategy"),
-            [
-                ("immediate".to_string(), "Immediate".to_string()),
-                ("picture".to_string(), "Picture".to_string()),
-            ],
-        )
-        .immediate_commit("skia-drawing-strategy"),
-    );
-    VideoCard::new("skia-drawing", "Skia drawing", section).reset(
-        "/skia_drawing_strategy",
-        serde_json::to_value(SkiaDrawingStrategy::default())
-            .expect("default Skia drawing strategy must serialize"),
-        "reset-skia-drawing",
-    )
 }
 
 fn compositing_item(
@@ -1396,11 +1370,4 @@ fn object<'a>(value: &'a Value, path: &str) -> &'a serde_json::Map<String, Value
         .pointer(path)
         .and_then(Value::as_object)
         .expect("video value must be an object")
-}
-
-fn text<'a>(value: &'a Value, path: &str) -> &'a str {
-    value
-        .pointer(path)
-        .and_then(Value::as_str)
-        .expect("video value must be text")
 }

@@ -300,7 +300,7 @@ impl InspectorController {
         target: &InspectorTarget,
         path: &str,
         timeline_id: Option<uuid::Uuid>,
-    ) -> Result<glam::Vec2, String> {
+    ) -> Result<panko::Vec2, String> {
         let project = self.project.borrow();
         if path.starts_with("/content/generator/")
             && let (Some(timeline_id), InspectorTarget::Item(address @ ItemAddress::Video { .. })) =
@@ -340,7 +340,7 @@ impl InspectorController {
         let value = target_value(&project, target)
             .ok_or_else(|| "inspector target is no longer available".to_string())?
             .1;
-        let timeline: shrimply_property_model::timeline_value::TimelineValue<glam::Vec2> =
+        let timeline: shrimply_property_model::timeline_value::TimelineValue<panko::Vec2> =
             deserialize(value.pointer(path).cloned().ok_or_else(|| {
                 format!("inspector timeline vector is no longer available: {path}")
             })?)?;
@@ -362,12 +362,12 @@ impl InspectorController {
         target: &InspectorTarget,
         path: &str,
         timeline_id: uuid::Uuid,
-    ) -> Result<glam::Vec3, String> {
+    ) -> Result<panko::Vec3, String> {
         let project = self.project.borrow();
         let value = target_value(&project, target)
             .ok_or_else(|| "inspector target is no longer available".to_string())?
             .1;
-        let timeline: shrimply_property_model::timeline_value::TimelineValue<glam::Vec3> =
+        let timeline: shrimply_property_model::timeline_value::TimelineValue<panko::Vec3> =
             deserialize(value.pointer(path).cloned().ok_or_else(|| {
                 format!("inspector timeline vector is no longer available: {path}")
             })?)?;

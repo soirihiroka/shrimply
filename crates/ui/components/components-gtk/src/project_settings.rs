@@ -112,12 +112,7 @@ impl ProjectSettingsSelector {
         }
     }
 
-    pub fn settings(
-        &self,
-    ) -> Option<(
-        shrimply_project_types::CanvasSize,
-        shrimply_math_core::Fraction,
-    )> {
+    pub fn settings(&self) -> Option<(shrimply_project_types::CanvasSize, panko_core::Fraction)> {
         self.model.get().settings()
     }
 }

@@ -155,7 +155,7 @@ pub struct InspectorEditTransaction {
     target: InspectorTarget,
     path: PathBuf,
     owner: Rc<()>,
-    position: shrimply_math_core::Time,
+    position: panko_core::Time,
     history_revision: u64,
     changed: bool,
 }

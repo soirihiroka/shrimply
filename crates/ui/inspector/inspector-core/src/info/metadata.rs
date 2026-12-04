@@ -24,7 +24,7 @@ impl Artwork {
     }
 
     fn prepare(bytes: Vec<u8>) -> Result<Arc<Self>, String> {
-        let source = shrimply_drawing_skia::media::prepare(Arc::new(bytes))?;
+        let source = shrimply_drawing::media::prepare(Arc::new(bytes))?;
         let mut surface = source.thumbnail(
             super::ARTWORK_PREVIEW_HEIGHT,
             skia_safe::ColorType::N32,

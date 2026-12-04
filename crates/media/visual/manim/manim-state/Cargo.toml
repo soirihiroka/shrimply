@@ -5,6 +5,6 @@ edition = "2024"
 
 [dependencies]
 hashbrown.workspace = true
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 uuid.workspace = true

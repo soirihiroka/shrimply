@@ -1,7 +1,8 @@
 use super::Editor;
 use ebi_core::code::Highlight;
 use ebi_editor::{CaretHighlights, DisplayText, LintSeverity};
-use shrimply_components_skia::{Axis, Scrollbar, ScrollbarState, draw_scrollbar};
+use nori::scrollbar::{Axis, Scrollbar, ScrollbarState};
+use shrimply_components_nori::draw_scrollbar;
 use shrimply_cross_ui_theme::{DARK, LIGHT, Theme};
 use skia_safe::{
     Canvas, Color, Contains, FontMgr, Paint, Point, RRect, Rect,
@@ -17,7 +18,7 @@ const FONT_SIZE: f32 = 13.0;
 const SUGGESTION_HEIGHT: f32 = 23.0;
 const MAX_VISIBLE_SUGGESTIONS: usize = 5;
 
-fn paint(color: shrimply_math_color::Color) -> Paint {
+fn paint(color: panko::Color) -> Paint {
     Paint::new(skia_safe::Color4f::from(color), None)
 }
 
@@ -137,7 +138,7 @@ fn code_paragraph(
             "unused" => palette.view_fg.alpha_multiply(0.45),
             "inlay" => {
                 let [r, g, b] = DisplayText::inlay_color(dark);
-                shrimply_math_color::Color::from_rgb8(r, g, b)
+                panko::Color::from_rgb8(r, g, b)
             }
             _ => continue,
         };
@@ -427,7 +428,7 @@ impl Editor {
             };
             (content[index] > viewport[index]).then_some(Scrollbar {
                 axis,
-                bounds: shrimply_components_skia::Rect::from_xywh(0.0, 0.0, width, height),
+                bounds: shrimply_components_nori::Rect::from_xywh(0.0, 0.0, width, height),
                 content_length: f64::from(content[index]),
                 viewport_length: f64::from(viewport[index]),
                 value: f64::from(self.scroll[index]),

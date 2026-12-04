@@ -11,8 +11,8 @@ use jni::{
     objects::{JObject, JString},
 };
 use ndk::native_window::NativeWindow;
+use panko_core as math;
 use serde_json::{Value, json};
-use shrimply_math_core as math;
 use shrimply_player_core as player;
 use shrimply_render_vulkan::surface::Renderer;
 use std::{
@@ -41,7 +41,7 @@ fn initialize_fonts() {
     let (directories, cache) = FONT_RESOURCES
         .get()
         .expect("Android font resources configured");
-    shrimply_fonts::native::fontconfig::initialize(directories, cache)
+    ika_fonts::native::fontconfig::initialize(directories, cache)
         .expect("initialize shared native font resources");
 }
 
@@ -196,7 +196,7 @@ fn run_project(
     let mut generation = runtime.generation;
     let mut changed = true;
     let mut picture_dirty = true;
-    let mut audio_meter = shrimply_components_skia::audio_meter::AudioMeter::default();
+    let mut audio_meter = shrimply_components_nori::audio_meter::AudioMeter::default();
     let mut meter_animating = false;
     let mut benchmark_frames = 0;
     let mut input_at = None;
@@ -424,14 +424,14 @@ fn run_project(
         let mut preview_input = false;
         if reset {
             if let Some(scene) = runtime.timeline.as_mut() {
-                scene.event(shrimply_timeline_skia::scene::Event::Cancel);
+                scene.event(shrimply_timeline_nori::scene::Event::Cancel);
             }
         } else if runtime.timeline.is_some() {
             let mut events = std::collections::VecDeque::from(events);
             while let Some(event) = events.pop_front() {
                 use crate::input::Input;
-                use shrimply_components_skia::input::TouchPhase;
-                use shrimply_timeline_skia::scene::Event;
+                use shrimply_components_nori::input::TouchPhase;
+                use shrimply_timeline_nori::scene::Event;
                 let begins_edit = match &event {
                     Input::Scene(Event::Press { .. } | Event::ContextMenu { .. })
                     | Input::Key(_)
@@ -486,8 +486,8 @@ fn run_project(
                         let size =
                             graph_viewports
                                 .get(&surface)
-                                .map_or(glam::Vec2::ZERO, |viewport| {
-                                    glam::vec2(
+                                .map_or(panko::Vec2::ZERO, |viewport| {
+                                    panko::vec2(
                                         viewport.width as f32 / viewport.density,
                                         viewport.height as f32 / viewport.density,
                                     )
@@ -515,7 +515,7 @@ fn run_project(
                             .timeline
                             .as_mut()
                             .expect("open timeline")
-                            .event(shrimply_timeline_skia::scene::Event::Cancel);
+                            .event(shrimply_timeline_nori::scene::Event::Cancel);
                         if let Err(error) =
                             runtime.request(&json!({"op":if redo { "redo" } else { "undo" }}))
                         {
@@ -540,7 +540,7 @@ fn run_project(
                         changed = true;
                     }
                     crate::input::Input::PreviewKey { event, character } => {
-                        use shrimply_preview_interaction_skia::surface::{KeyState, Modifiers};
+                        use shrimply_preview_interaction_nori::surface::{KeyState, Modifiers};
                         match runtime.preview_keyboard(event) {
                             Ok(false)
                                 if event.state == KeyState::Pressed
@@ -616,13 +616,13 @@ fn run_project(
         if let Some(scene) = runtime.timeline.as_mut() {
             picture_dirty |= meter_animating && scene.audio_monitor_progress() > 0.0;
             if runtime.foreground && viewport.visible && viewport.width > 0 && viewport.height > 0 {
-                let size = shrimply_components_skia::canvas::vec2(
+                let size = shrimply_components_nori::canvas::vec2(
                     viewport.width as f32 / viewport.density,
                     viewport.height as f32 / viewport.density,
                 );
-                let meter_width = shrimply_components_skia::audio_meter::DEFAULT_WIDTH as f32;
+                let meter_width = shrimply_components_nori::audio_meter::DEFAULT_WIDTH as f32;
                 let shown_meter_width = meter_width * scene.audio_monitor_progress() as f32;
-                let timeline_size = shrimply_components_skia::canvas::vec2(
+                let timeline_size = shrimply_components_nori::canvas::vec2(
                     (size.x - shown_meter_width).max(1.0),
                     size.y,
                 );
@@ -634,10 +634,10 @@ fn run_project(
                             1.0
                         };
                         scene.scroll(
-                            shrimply_components_skia::canvas::vec2(400.0, 80.0),
-                            shrimply_components_skia::canvas::vec2(direction * 3.0, 0.0),
+                            shrimply_components_nori::canvas::vec2(400.0, 80.0),
+                            shrimply_components_nori::canvas::vec2(direction * 3.0, 0.0),
                             false,
-                            shrimply_timeline_skia::view::TimelineScrollInput::Surface,
+                            shrimply_timeline_nori::view::TimelineScrollInput::Surface,
                         );
                         benchmark_frames += 1;
                     }
@@ -764,7 +764,7 @@ fn run_project(
                 {
                     continue;
                 }
-                let size = shrimply_components_skia::canvas::vec2(
+                let size = shrimply_components_nori::canvas::vec2(
                     graph_viewport.width as f32 / graph_viewport.density,
                     graph_viewport.height as f32 / graph_viewport.density,
                 );
@@ -825,7 +825,7 @@ fn run_project(
             }
         }
         if runtime.foreground && preview_dirty && preview_viewport.visible {
-            let size = glam::vec2(
+            let size = panko::vec2(
                 preview_viewport.width as f32 / preview_viewport.density,
                 preview_viewport.height as f32 / preview_viewport.density,
             );
@@ -888,18 +888,18 @@ fn sync_viewport(
     pending.surfaces_changed = true;
     if !next.visible && (changed || remove_graph) {
         pending.push(match role {
-            0 => crate::input::Input::Scene(shrimply_timeline_skia::scene::Event::Cancel),
+            0 => crate::input::Input::Scene(shrimply_timeline_nori::scene::Event::Cancel),
             1 => crate::input::Input::Preview {
                 flags: 0,
                 phase: 3,
-                position: glam::Vec2::ZERO,
-                size: glam::Vec2::ZERO,
+                position: panko::Vec2::ZERO,
+                size: panko::Vec2::ZERO,
             },
             _ => crate::input::Input::Graph(
                 role,
                 crate::input::GraphInput::Pointer {
                     kind: 29,
-                    point: glam::Vec2::ZERO,
+                    point: panko::Vec2::ZERO,
                     detail: 0.0,
                     flags: 0,
                     extra: 0.0,

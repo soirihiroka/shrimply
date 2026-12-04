@@ -1,8 +1,8 @@
 //! Preview status and completed-render throughput shared by native toolbars.
 use std::time::Duration;
 
-use shrimply_math_core::Fraction;
-use shrimply_preview_provider_skia::playback::{playback_speed_label, rendered_frame_rate_label};
+use panko_core::Fraction;
+use shrimply_preview_provider_nori::playback::{playback_speed_label, rendered_frame_rate_label};
 
 #[derive(Default)]
 pub struct Toolbar {

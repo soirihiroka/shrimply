@@ -1,5 +1,5 @@
-use shrimply_components_skia::Vec2;
-use shrimply_components_skia::cursor::SoftwareCursor;
+use shrimply_components_nori::Vec2;
+use shrimply_components_nori::cursor::SoftwareCursor;
 #[cfg(target_os = "linux")]
 use std::ffi::{CString, c_char, c_int};
 #[cfg(target_os = "linux")]

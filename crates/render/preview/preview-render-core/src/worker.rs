@@ -1,7 +1,7 @@
 //! Shared preview request ordering, cancellation, publication and worker ownership.
 use crate::CompositeAccuracy;
-use shrimply_math_core::{Fraction, Time};
-use shrimply_preview_provider_skia::accuracy::LOCAL_SCRUB_WINDOW_SECONDS;
+use panko_core::{Fraction, Time};
+use shrimply_preview_provider_nori::accuracy::LOCAL_SCRUB_WINDOW_SECONDS;
 use shrimply_project_document::project::Project;
 use shrimply_project_evaluation::FrameAudioAnalysis;
 use std::{
@@ -112,7 +112,7 @@ pub struct VideoCommandSender {
     playback_observer: Option<PlaybackRenderObserver>,
 }
 
-pub use shrimply_preview_provider_skia::performance::{
+pub use shrimply_preview_provider_nori::performance::{
     RenderEvent as PlaybackRenderEvent, RenderObserver as PlaybackRenderObserver,
 };
 

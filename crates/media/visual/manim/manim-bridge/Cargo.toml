@@ -13,7 +13,7 @@ rmp-serde.workspace = true
 serde = { workspace = true, features = ["derive"] }
 shrimply-asset = { workspace = true }
 shrimply-manim-ir = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 tracing.workspace = true
 

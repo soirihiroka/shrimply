@@ -2,7 +2,7 @@ use super::{KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, tim
 use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     Color, Cursor, CursorUpdate, PointerEvent, PreviewBuilder, PreviewContext, PreviewEditOutcome,
     PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget,
 };
@@ -30,9 +30,9 @@ enum VignetteControl {
 struct VignettePreview {
     target: PreviewTarget,
     original: VignetteModifier,
-    map: glam::Mat3,
-    size: glam::Vec2,
-    values: glam::Vec2,
+    map: panko::Mat3,
+    size: panko::Vec2,
+    values: panko::Vec2,
     editable: [bool; 2],
     active: Option<VignetteControl>,
     changed: bool,
@@ -61,7 +61,7 @@ impl VignetteModifier {
             original: self.clone(),
             map,
             size,
-            values: glam::Vec2::new(
+            values: panko::Vec2::new(
                 builder.resolve(&self.midpoint),
                 builder.resolve(&self.softness),
             ),
@@ -73,26 +73,26 @@ impl VignetteModifier {
 }
 #[cfg(feature = "preview")]
 impl VignettePreview {
-    fn points(&self) -> (glam::Vec2, [glam::Vec2; 2]) {
+    fn points(&self) -> (panko::Vec2, [panko::Vec2; 2]) {
         let center = self.size * 0.5;
         (
             self.map.transform_point2(center),
             [
                 self.map.transform_point2(
                     center
-                        + glam::Vec2::X
+                        + panko::Vec2::X
                             * self.values.x.clamp(0.0, 1.0)
                             * self.size.x
                             * 0.5
                             * core::f32::consts::SQRT_2,
                 ),
                 self.map.transform_point2(
-                    center + glam::Vec2::Y * self.values.y.clamp(0.0, 1.0) * self.size.y * 0.5,
+                    center + panko::Vec2::Y * self.values.y.clamp(0.0, 1.0) * self.size.y * 0.5,
                 ),
             ],
         )
     }
-    fn hit(&self, point: glam::Vec2) -> Option<VignetteControl> {
+    fn hit(&self, point: panko::Vec2) -> Option<VignetteControl> {
         let (_, handles) = self.points();
         if self.editable[0] && super::preview::hit(point, handles[0]) {
             Some(VignetteControl::Midpoint)
@@ -107,7 +107,7 @@ impl VignettePreview {
 impl PreviewProvider for VignettePreview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         _context: &dyn PreviewContext,
     ) {
         let (center, handles) = self.points();

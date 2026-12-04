@@ -5,7 +5,7 @@ use shrimply_property_model::timeline_value::*;
 use uuid::Uuid;
 
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     Cursor, CursorUpdate, PointerEvent, PreviewBuilder, PreviewContext, PreviewEditOutcome,
     PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget,
 };
@@ -17,20 +17,20 @@ use super::{KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, tim
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CornerPinModifier {
-    pub top_left: TimelineValue<glam::Vec2>,
-    pub top_right: TimelineValue<glam::Vec2>,
-    pub bottom_right: TimelineValue<glam::Vec2>,
-    pub bottom_left: TimelineValue<glam::Vec2>,
+    pub top_left: TimelineValue<panko::Vec2>,
+    pub top_right: TimelineValue<panko::Vec2>,
+    pub bottom_right: TimelineValue<panko::Vec2>,
+    pub bottom_left: TimelineValue<panko::Vec2>,
     pub perspective: TimelineValue<f32>,
 }
 
 impl Default for CornerPinModifier {
     fn default() -> Self {
         Self {
-            top_left: TimelineValue::new_const(glam::Vec2::ZERO),
-            top_right: TimelineValue::new_const(glam::Vec2::X),
-            bottom_right: TimelineValue::new_const(glam::Vec2::ONE),
-            bottom_left: TimelineValue::new_const(glam::Vec2::Y),
+            top_left: TimelineValue::new_const(panko::Vec2::ZERO),
+            top_right: TimelineValue::new_const(panko::Vec2::X),
+            bottom_right: TimelineValue::new_const(panko::Vec2::ONE),
+            bottom_left: TimelineValue::new_const(panko::Vec2::Y),
             perspective: TimelineValue::new_const(0.0),
         }
     }
@@ -71,7 +71,7 @@ impl ModifierModel for CornerPinModifier {
         (self.perspective.id == id).then_some(&mut self.perspective)
     }
 
-    fn number2(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec2>> {
+    fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
         [
             &self.top_left,
             &self.top_right,
@@ -82,7 +82,7 @@ impl ModifierModel for CornerPinModifier {
         .find(|value| value.id == id)
     }
 
-    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec2>> {
+    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
         [
             &mut self.top_left,
             &mut self.top_right,
@@ -99,9 +99,9 @@ impl ModifierModel for CornerPinModifier {
 struct CornerPinPreview {
     target: PreviewTarget,
     snapshot: CornerPinModifier,
-    map: glam::Mat3,
-    size: glam::Vec2,
-    corners: [glam::Vec2; 4],
+    map: panko::Mat3,
+    size: panko::Vec2,
+    corners: [panko::Vec2; 4],
     editable: [bool; 5],
     perspective: f32,
     active: Option<CornerPinDrag>,
@@ -112,13 +112,13 @@ struct CornerPinPreview {
 #[cfg(feature = "preview")]
 enum CornerPinDrag {
     Corner {
-        map: glam::Mat3,
-        size: glam::Vec2,
+        map: panko::Mat3,
+        size: panko::Vec2,
         index: usize,
     },
     Perspective {
-        map: glam::Mat3,
-        start: glam::Vec2,
+        map: panko::Mat3,
+        start: panko::Vec2,
         value: f32,
         radius: f32,
     },
@@ -127,7 +127,7 @@ enum CornerPinDrag {
 #[derive(Clone, Copy)]
 #[cfg(feature = "preview")]
 enum CornerPinValue {
-    Corner { index: usize, value: glam::Vec2 },
+    Corner { index: usize, value: panko::Vec2 },
     Perspective(f32),
 }
 
@@ -169,11 +169,11 @@ impl CornerPinModifier {
 
 #[cfg(feature = "preview")]
 impl CornerPinPreview {
-    fn local_corners(&self) -> [glam::Vec2; 4] {
+    fn local_corners(&self) -> [panko::Vec2; 4] {
         self.corners.map(|corner| corner * self.size)
     }
-    fn center(&self) -> glam::Vec2 {
-        self.local_corners().into_iter().sum::<glam::Vec2>() * 0.25
+    fn center(&self) -> panko::Vec2 {
+        self.local_corners().into_iter().sum::<panko::Vec2>() * 0.25
     }
 }
 
@@ -181,19 +181,19 @@ impl CornerPinPreview {
 impl PreviewProvider for CornerPinPreview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         _context: &dyn PreviewContext,
     ) {
         let color = preview::selection_color();
         let points = self
             .local_corners()
             .map(|point| self.map.transform_point2(point));
-        shrimply_preview_provider_skia::drawing::polyline(
+        shrimply_preview_provider_nori::drawing::polyline(
             painter,
             &points,
             true,
-            shrimply_preview_provider_skia::Paint::stroke(
-                shrimply_preview_provider_skia::Stroke::new(color, preview::LINE_WIDTH),
+            shrimply_preview_provider_nori::Paint::stroke(
+                shrimply_preview_provider_nori::Stroke::new(color, preview::LINE_WIDTH),
             ),
         );
         for point in points {
@@ -312,7 +312,7 @@ fn corner_edit(changed: bool, commit: bool) -> PreviewResponse {
 fn update_corner_pin(
     modifier: &mut CornerPinModifier,
     drag: &CornerPinDrag,
-    point: glam::Vec2,
+    point: panko::Vec2,
     time: shrimply_property_model::Time,
 ) -> Option<(bool, CornerPinValue)> {
     let (map, local) = match *drag {
@@ -325,7 +325,7 @@ fn update_corner_pin(
     let (changed, value) = match *drag {
         CornerPinDrag::Corner { size, index, .. } => {
             let value =
-                (local / size.max(glam::Vec2::ONE)).clamp(glam::Vec2::ZERO, glam::Vec2::ONE);
+                (local / size.max(panko::Vec2::ONE)).clamp(panko::Vec2::ZERO, panko::Vec2::ONE);
             (
                 preview::set_vec2(
                     match index {

@@ -131,19 +131,18 @@ impl Space {
             .transpose()?
             .unwrap_or(crate::Fraction::from(1));
         if self == Self::Rgb {
-            let mut result = crate::Color([crate::Fraction::from(1); 4]);
-            for (out, (name, _)) in result.0.iter_mut().zip(self.definition().channels) {
+            let mut channels = [alpha; 4];
+            for (out, (name, _)) in channels.iter_mut().zip(self.definition().channels) {
                 *out = required(args, name)?.number()?.value;
             }
-            result.0[3] = alpha;
-            return Ok(Value::Color(result));
+            return Ok(Value::Color(channels.into()));
         }
         let rgba = match self {
             Self::Rgb => unreachable!("exact RGB returned above"),
             Self::Hsl => hsl_to_rgba(channels),
             Self::Hsv => hsv_to_rgba(channels),
             Self::Oklab => map_oklab(
-                shrimply_math_color::Oklab {
+                panko::Oklab {
                     l: channels[0],
                     a: channels[1],
                     b: channels[2],
@@ -163,7 +162,7 @@ impl Space {
             }
         };
         let mut result = from_rgba(rgba)?;
-        result.0[3] = alpha;
+        result.0.a = alpha;
         Ok(Value::Color(result))
     }
     pub(super) fn convert(self, args: &imbl::OrdMap<String, Value>) -> Result<Value, String> {
@@ -175,7 +174,7 @@ impl Space {
                 .iter()
                 .map(|(name, _)| *name)
                 .chain(std::iter::once("alpha"))
-                .zip(color.0)
+                .zip(color.0.to_array())
                 .map(|(name, value)| {
                     (
                         name.to_string(),
@@ -213,7 +212,7 @@ impl Space {
                     name.to_string(),
                     if name == "alpha" {
                         Value::Number(crate::Number {
-                            value: color.0[3],
+                            value: color.0.a,
                             unit: Unit::Number,
                         })
                     } else {

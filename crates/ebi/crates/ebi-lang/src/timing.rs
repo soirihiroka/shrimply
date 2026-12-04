@@ -90,6 +90,13 @@ pub(crate) fn builtin_call<'a>(
     args: &'a [(Option<String>, Expr)],
     native_methods: &std::collections::BTreeMap<(usize, usize), crate::NativeMethod>,
 ) -> Option<BuiltinCall<'a>> {
+    if let Some(builtin) = crate::prelude::qualified_builtin(callee) {
+        return Some(BuiltinCall {
+            builtin,
+            receiver: None,
+            args,
+        });
+    }
     let (name, receiver) = match &callee.kind {
         ExprKind::Name(name) => (name, None),
         ExprKind::Member(receiver, name) => (name, Some(receiver.as_ref())),

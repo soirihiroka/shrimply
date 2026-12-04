@@ -2,7 +2,7 @@ use crate::compositor::Compositor;
 use shrimply_3dgs_core::TrackingCameraSource;
 use shrimply_project_document::project::{ItemAddress, Project, Time, TrackAddress};
 use shrimply_visual_core::camera_reconstruction::{self, AnalysisFrameRenderer};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 pub fn analyze(
     project: Project,
@@ -28,22 +28,9 @@ impl AnalysisFrameRenderer for Compositor {
         self.set_capture_target(shrimply_preview_render_core::CaptureTarget::Track(
             track.clone(),
         ));
-        loop {
-            if cancelled.load(Ordering::Acquire) {
-                return Err("camera analysis cancelled".into());
-            }
-            let image =
-                objc2::rc::autoreleasepool(|_| self.poll_accurate_image(project, position))?;
-            if let Some(image) = image {
-                let pixels = crate::capture::rgba(&image, project.canvas_size)?;
-                let stride = project.canvas_size.width as usize * size_of::<u32>();
-                return camera_reconstruction::encode_tracking_frame(
-                    &pixels,
-                    project.canvas_size,
-                    stride,
-                );
-            }
-            std::thread::sleep(crate::FRAME_POLL_INTERVAL);
-        }
+        let frame =
+            self.render_accurate_rgba(project, position, cancelled, "camera analysis cancelled")?;
+        let stride = project.canvas_size.width as usize * size_of::<u32>();
+        camera_reconstruction::encode_tracking_frame(&frame.pixels, project.canvas_size, stride)
     }
 }

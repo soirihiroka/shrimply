@@ -1,0 +1,16 @@
+[package]
+name = "ika-2d"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[features]
+svg = ["dep:usvg"]
+
+[dependencies]
+panko.workspace = true
+panko-interpolation.workspace = true
+usvg = { workspace = true, optional = true }
+lyon_path = "1"
+lyon_tessellation.workspace = true
+ika-fonts.workspace = true

@@ -4,15 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-glam.workspace = true
 ebi-lang.workspace = true
 shrimply-3dgs-core = { workspace = true }
 shrimply-profiling = { workspace = true }
 shrimply-property-model = { workspace = true }
 shrimply-lip-sync = { workspace = true }
-shrimply-math-media = { workspace = true }
-shrimply-math-color = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-media = { workspace = true }
+panko = { workspace = true }
+panko-core = { workspace = true }
 shrimply-paint-geometry = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-scene-3d = { workspace = true }

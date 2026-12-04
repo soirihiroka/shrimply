@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use shrimply_math_core::Fraction;
+use panko_core::Fraction;
 
 use shrimply_project_document::project::{Project, Time};
 
@@ -84,7 +84,7 @@ impl PlayerState {
         });
         if let Some(failure) = failure {
             let runtime = self.runtime.as_ref().expect("failed audio runtime exists");
-            self.position = shrimply_math_core::time_from_sample_frame(
+            self.position = panko_core::time_from_sample_frame(
                 runtime.output.cursor_frame.load(Ordering::SeqCst),
                 runtime.sample_rate,
             );
@@ -226,7 +226,7 @@ impl AudioPlayer {
             runtime.output.requested.store(false, Ordering::SeqCst);
             runtime.output.playing.store(false, Ordering::SeqCst);
             runtime.output.previewing.store(false, Ordering::SeqCst);
-            let position = shrimply_math_core::time_from_sample_frame(
+            let position = panko_core::time_from_sample_frame(
                 runtime.output.cursor_frame.load(Ordering::SeqCst),
                 runtime.sample_rate,
             );

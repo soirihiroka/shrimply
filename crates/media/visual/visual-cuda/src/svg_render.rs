@@ -161,7 +161,6 @@ impl VisualData for DeferredSvgFrame {
     fn rasterize(
         &self,
         compositor: &mut CudaVideoCompositor,
-        drawing_strategy: shrimply_project_document::project::SkiaDrawingStrategy,
         operations: &[crate::layer::VectorOperation],
     ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
         let frame = Rc::new(compositor.render_generated_visual(
@@ -173,7 +172,6 @@ impl VisualData for DeferredSvgFrame {
             self,
             &self.evaluation,
             operations,
-            drawing_strategy,
         )?);
         Ok(frame)
     }

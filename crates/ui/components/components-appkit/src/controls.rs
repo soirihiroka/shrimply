@@ -17,7 +17,7 @@ use objc2_foundation::{
     MainThreadMarker, NSEdgeInsets, NSObjectProtocol, NSPoint, NSRect, NSRectEdge, NSSize,
     NSString, NSTimer,
 };
-use shrimply_math_color::Color;
+use panko::Color;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::rc::Rc;
@@ -1901,26 +1901,25 @@ fn clear_stack(stack: &NSStackView) {
 }
 
 pub fn bundled_symbol(name: &str, label: &str) -> Retained<NSImage> {
-    use shrimply_components_skia::{Color, Rect, Vec2, icon};
+    use shrimply_components_nori::{Rect, Vec2, icon};
 
     thread_local! {
         static PDF: RefCell<std::collections::HashMap<&'static str, Vec<u8>>> = RefCell::default();
     }
     const SIZE: f32 = 16.0;
-    let (name, _) = shrimply_components_core::icons::ALL
-        .iter()
-        .find(|(candidate, _)| *candidate == name)
+    let index = ika::icons::ALL
+        .binary_search_by_key(&name, |(candidate, _)| *candidate)
         .expect("bundled Adwaita icon exists");
+    let (name, _) = ika::icons::ALL[index];
     let image = PDF.with_borrow_mut(|cache| {
         let bytes = cache.entry(name).or_insert_with(|| {
             let mut data = Vec::new();
             let mut page =
                 skia_safe::pdf::new_document(&mut data, None).begin_page((SIZE, SIZE), None);
-            icon::draw(
+            icon::draw_template(
                 page.canvas(),
                 icon::Icon(name),
                 Rect::from_min_size(Vec2::ZERO, Vec2::splat(SIZE)),
-                Color::from_srgba([0.0, 0.0, 0.0, 1.0]).into(),
             );
             page.end_page().close();
             data
@@ -1938,7 +1937,9 @@ pub fn bundled_symbol(name: &str, label: &str) -> Retained<NSImage> {
 }
 
 pub fn symbol(name: &str, label: &str) -> Retained<NSImage> {
-    if shrimply_components_core::icons::svg(name).is_some() {
+    if (name.ends_with("-symbolic") || name.ends_with("-symbolic-rtl"))
+        && ika::icons::svg(name).is_some()
+    {
         return bundled_symbol(name, label);
     }
     NSImage::imageWithSystemSymbolName_accessibilityDescription(

@@ -7,6 +7,6 @@ edition = "2024"
 serde.workspace = true
 serde_json.workspace = true
 shrimply-property-model = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }
 shrimply-media-import.workspace = true
 shrimply-project-document = { workspace = true, default-features = false }

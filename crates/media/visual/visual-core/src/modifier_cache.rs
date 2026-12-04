@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 
+use panko_core::Fraction;
 use serde::{Deserialize, Serialize};
-use shrimply_math_core::Fraction;
 use shrimply_project_document::project::{
     CanvasSize, ItemAddress, Project, RepeatStrategy, Time, Transform, VideoItem, VideoItemContent,
     fraction_denominator, fraction_numerator,
@@ -402,7 +402,7 @@ pub fn effective_item_at(
         else {
             return Ok(None);
         };
-        let frame = shrimply_math_core::nonnegative_frame_index(
+        let frame = panko_core::nonnegative_frame_index(
             source_time.saturating_sub(entry.frame_origin),
             entry.fps,
         )
@@ -586,7 +586,7 @@ fn bake_inner(input: BakeInput, context: &JobContext<Progress>) -> Result<(), St
         fps_numerator: fraction_numerator(fps),
         fps_denominator: fraction_denominator(fps),
         storage,
-        frame_origin: shrimply_math_core::time_from_frame(first_frame, fps)
+        frame_origin: panko_core::time_from_frame(first_frame, fps)
             .ok_or("cache frame rate must be positive")?
             .signed_sub(start),
         total_frames: total,
@@ -707,9 +707,8 @@ const fn even(value: u32) -> u32 {
 }
 
 fn frame_range(start: Time, duration: Time, fps: Fraction) -> Result<(u64, u64), String> {
-    let first =
-        shrimply_math_core::frame_count(start, fps).ok_or("cache frame rate must be positive")?;
-    let end = shrimply_math_core::frame_count(start.saturating_add(duration), fps)
+    let first = panko_core::frame_count(start, fps).ok_or("cache frame rate must be positive")?;
+    let end = panko_core::frame_count(start.saturating_add(duration), fps)
         .ok_or("cache frame rate must be positive")?;
     if first >= end {
         return Err("cannot cache an item shorter than one project frame".to_string());

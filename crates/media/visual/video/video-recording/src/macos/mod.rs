@@ -253,7 +253,7 @@ fn completed(path: &Path) -> Result<FinishedVideoRecording, String> {
         .ok_or("The recording has no duration")?;
     Ok(FinishedVideoRecording::new(
         path.to_owned(),
-        shrimply_math_core::Time::from_fraction(
+        panko_core::Time::from_fraction(
             duration.value.saturating_mul(duration.time_base.numerator),
             duration.time_base.denominator,
         ),

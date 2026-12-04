@@ -96,25 +96,25 @@ void store_half(HalfStorage *data, BufferIndex index, uint value) { data[index] 
 [__AttributeUsage(_AttributeTargets.Param)]
 struct RustTypeAttribute { string name; };
 
-[RustType("glam::Vec2")] struct Vec2 {
+[RustType("panko::Vec2")] struct Vec2 {
   float x;
   float y;
 };
 
-[RustType("glam::Mat3")] struct Mat3 {
+[RustType("panko::Mat3")] struct Mat3 {
   float3 x_axis;
   float3 y_axis;
   float3 z_axis;
 };
 
-[RustType("shrimply_math_color::Color")] struct Color {
+[RustType("panko::Color")] struct Color {
   float r;
   float g;
   float b;
   float a;
 };
 
-[RustType("shrimply_math_color::ColorCorrectionParams")] struct
+[RustType("panko::ColorCorrectionParams")] struct
     ColorCorrectionParams {
       float exposure;
       float gamma;

@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use shrimply_math_core::{Fraction, frame_index, time_from_frame, time_from_signed_frame};
+use panko_core::{Fraction, frame_index, time_from_frame, time_from_signed_frame};
 use shrimply_project_document::project::{
     ItemAddress, Project, SequenceScopeId, Time, TrackAddress, default_playback_speed,
     scaled_time_delta,

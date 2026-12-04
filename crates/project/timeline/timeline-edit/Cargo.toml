@@ -7,7 +7,7 @@ edition = "2024"
 schemars.workspace = true
 serde = { workspace = true, features = ["derive"] }
 shrimply-property-model = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }
 shrimply-project-document.workspace = true
 shrimply-process-reporting = { workspace = true }
 serde_json.workspace = true

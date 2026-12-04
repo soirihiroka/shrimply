@@ -4,7 +4,7 @@ pub mod math;
 pub const PREVIEW_FRAMES_IN_FLIGHT: usize = 2;
 extern crate self as shrimply_render_core;
 
-pub use shrimply_math_color::{Color, ColorCorrectionParams, LayerBlendMode};
+pub use panko::{Color, ColorCorrectionParams, LayerBlendMode};
 
 #[repr(u8)]
 #[derive(

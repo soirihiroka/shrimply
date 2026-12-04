@@ -7,11 +7,11 @@ pub fn color_lerp(
     to: &crate::Color,
     progress: Fraction,
 ) -> Result<crate::Color, String> {
-    let mut color = to.clone();
-    for (channel, (from, to)) in color.0.iter_mut().zip(from.0.iter().zip(&to.0)) {
-        *channel = super::visual_lerp(*from, *to, progress)?;
+    let mut channels = to.0.to_array();
+    for (to, from) in channels.iter_mut().zip(from.0.to_array()) {
+        *to = super::visual_lerp(from, *to, progress)?;
     }
-    Ok(color)
+    Ok(channels.into())
 }
 
 /// Remove the old changed span before revealing its replacement. Stable code

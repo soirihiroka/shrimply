@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use shrimply_export_core::audio;
 use shrimply_inspector_core::tts;
 use shrimply_preferences_core::{self as preferences, SharedPreferences};
-use shrimply_timeline_skia::{
+use shrimply_timeline_nori::{
     ContextMenuRequest, caption_speech, scene::Scene, silence, transcription,
 };
 use shrimply_tts::{TtsModel, TtsSettings};

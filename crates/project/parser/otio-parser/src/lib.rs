@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use panko_core::{Fraction, time_from_frame};
 use serde_json::{Map, Number, Value, json};
-use shrimply_math_core::{Fraction, time_from_frame};
 use shrimply_media_import::video_dimensions;
 use shrimply_project_document::project::{
     AudioTransition, Background, BackgroundGenerator, CanvasSize, Color, PROJECT_FORMAT_VERSION,

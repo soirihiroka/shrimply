@@ -52,18 +52,18 @@ pub(super) fn insert(
     };
     let content = match content {
         Content::Text(text) => {
-            Ok(shrimply_timeline_skia::external_content::ExternalDrop::Text(text))
+            Ok(shrimply_timeline_nori::external_content::ExternalDrop::Text(text))
         }
         Content::Texture(texture) => {
             let bytes = texture.save_to_png_bytes();
-            shrimply_timeline_skia::external_content::store_clipboard_image(bytes.as_ref()).map(
-                |path| shrimply_timeline_skia::external_content::ExternalDrop::Files(vec![path]),
+            shrimply_timeline_nori::external_content::store_clipboard_image(bytes.as_ref()).map(
+                |path| shrimply_timeline_nori::external_content::ExternalDrop::Files(vec![path]),
             )
         }
         Content::Files(paths) => stage_clipboard_paths(paths, origin)
-            .map(shrimply_timeline_skia::external_content::ExternalDrop::Files),
+            .map(shrimply_timeline_nori::external_content::ExternalDrop::Files),
         Content::Url(url) => {
-            Ok(shrimply_timeline_skia::external_content::ExternalDrop::ImageUrl(url))
+            Ok(shrimply_timeline_nori::external_content::ExternalDrop::ImageUrl(url))
         }
     };
     let result = content.and_then(|content| {
@@ -73,15 +73,15 @@ pub(super) fn insert(
             .perform_external_drop(content, point)
     });
     match result {
-        Ok(shrimply_timeline_skia::external_content::ExternalDropAction::Complete) => {
+        Ok(shrimply_timeline_nori::external_content::ExternalDropAction::Complete) => {
             area.queue_render();
             true
         }
-        Ok(shrimply_timeline_skia::external_content::ExternalDropAction::Importing(_)) => {
+        Ok(shrimply_timeline_nori::external_content::ExternalDropAction::Importing(_)) => {
             area.queue_render();
             true
         }
-        Ok(shrimply_timeline_skia::external_content::ExternalDropAction::ConfirmRemux {
+        Ok(shrimply_timeline_nori::external_content::ExternalDropAction::ConfirmRemux {
             batch,
         }) => {
             confirm_remux(area, runtime, batch);
@@ -97,9 +97,9 @@ pub(super) fn insert(
 pub(crate) fn confirm_remux(
     area: &gtk::GLArea,
     runtime: &Rc<RefCell<TimelineRuntime>>,
-    batch: shrimply_timeline_skia::import_queue::BatchId,
+    batch: shrimply_timeline_nori::import_queue::BatchId,
 ) {
-    let prompt = shrimply_timeline_skia::external_content::remux_prompt();
+    let prompt = shrimply_timeline_nori::external_content::remux_prompt();
     let dialog = adw::AlertDialog::new(Some(&prompt.title), Some(&prompt.body));
     dialog.add_responses(&[("cancel", &prompt.cancel), ("remux", &prompt.confirm)]);
     dialog.set_close_response("cancel");
@@ -128,7 +128,7 @@ pub(crate) fn confirm_remux(
 
 pub(super) fn confirm_source_deletion(
     area: &gtk::GLArea,
-    request: shrimply_timeline_skia::import_queue::SourceDeletion,
+    request: shrimply_timeline_nori::import_queue::SourceDeletion,
     dialog_open: Rc<std::cell::Cell<bool>>,
 ) {
     let dialog = adw::AlertDialog::new(
@@ -171,7 +171,7 @@ fn stage_clipboard_paths(paths: Vec<PathBuf>, origin: Origin) -> Result<Vec<Path
     paths
         .into_iter()
         .map(|path| {
-            shrimply_timeline_skia::external_content::store_clipboard_visual_file(&path)
+            shrimply_timeline_nori::external_content::store_clipboard_visual_file(&path)
                 .map(|stored| stored.unwrap_or(path))
         })
         .collect()
@@ -224,16 +224,16 @@ pub(super) fn content_from_text(text: String) -> Content {
     if !paths.is_empty() {
         return Content::Files(paths);
     }
-    match shrimply_timeline_skia::external_content::classify_external_text(text) {
-        shrimply_timeline_skia::external_content::ExternalText::Text(text) => Content::Text(text),
-        shrimply_timeline_skia::external_content::ExternalText::ImageUrl(url) => Content::Url(url),
+    match shrimply_timeline_nori::external_content::classify_external_text(text) {
+        shrimply_timeline_nori::external_content::ExternalText::Text(text) => Content::Text(text),
+        shrimply_timeline_nori::external_content::ExternalText::ImageUrl(url) => Content::Url(url),
     }
 }
 
 pub(super) fn supported_uri_paths(text: &str) -> Vec<PathBuf> {
     uri_paths(text)
         .into_iter()
-        .filter(|path| shrimply_timeline_skia::import::file_kind(path).is_some())
+        .filter(|path| shrimply_timeline_nori::import::file_kind(path).is_some())
         .collect()
 }
 

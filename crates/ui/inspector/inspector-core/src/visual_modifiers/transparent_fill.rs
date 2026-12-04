@@ -173,7 +173,7 @@ pub(super) fn vector2<'a>(
     value: &'a TransparentFillModifier,
     field: &str,
     timeline_id: uuid::Uuid,
-) -> Option<&'a TimelineValue<glam::Vec2>> {
+) -> Option<&'a TimelineValue<panko::Vec2>> {
     let point_index = field
         .strip_prefix("effect/effect/config/points/")?
         .strip_suffix("/position")?

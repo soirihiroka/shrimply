@@ -1,8 +1,8 @@
-pub use shrimply_timeline_skia::scene::KeyAction;
+pub use shrimply_timeline_nori::scene::KeyAction;
 mod timeline;
 pub use timeline::{RenderedVideoFrame, ToolkitPointerButton, ToolkitTimeline, TrackFileImport};
 
-pub use shrimply_timeline_skia::{
+pub use shrimply_timeline_nori::{
     ContextMenu, ContextMenuAction, ContextMenuControl, ContextMenuEntry, ContextMenuItem,
     ContextMenuRequest, CursorTool, DragCollisionMode, TIMELINE_CLIPBOARD_MARKER, TrackAddAction,
     TrackAddMenuEntry, VideoFrameSelection,
@@ -23,7 +23,7 @@ pub struct TrackAddMenuModel {
 impl TrackAddMenuModel {
     pub fn new(kind: shrimply_timeline_edit::TrackKind) -> Self {
         Self {
-            entries: shrimply_timeline_skia::track_add_menu(kind).to_vec(),
+            entries: shrimply_timeline_nori::track_add_menu(kind).to_vec(),
         }
     }
 

@@ -5,4 +5,4 @@ edition = "2024"
 
 [dependencies]
 shrimply-project-document = { workspace = true, default-features = false }
-shrimply-math-core.workspace = true
+panko-core.workspace = true

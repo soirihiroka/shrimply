@@ -130,7 +130,7 @@ pub struct CudaVideoCompositor {
     render_control: Option<DecodeControl>,
     observed_gpu_oom_generation: u64,
     layer_params: Vec<DeviceBuffer<kernels::Nv12LayerParams>>,
-    motion_transforms: Vec<DeviceBuffer<glam::Mat3>>,
+    motion_transforms: Vec<DeviceBuffer<panko::Mat3>>,
     export_output: Option<DeviceBuffer<u32>>,
     preview_outputs: Vec<Arc<DeviceBuffer<u32>>>,
     last_display_memory_check: Option<Instant>,
@@ -247,7 +247,7 @@ impl CudaVideoCompositor {
             .expect("Morph optical-flow session was initialized")
             .estimate(input_plane.device_ptr, reference_plane.device_ptr, true)?;
         const NVIDIA_FLOW_FIXED_POINT_SCALE: f32 = 32.0;
-        let grid_size = glam::UVec2::new(
+        let grid_size = panko::UVec2::new(
             u32::try_from(field.width).map_err(|_| "Morph optical-flow grid width is too large")?,
             u32::try_from(field.height)
                 .map_err(|_| "Morph optical-flow grid height is too large")?,
@@ -256,7 +256,7 @@ impl CudaVideoCompositor {
             values
                 .into_iter()
                 .map(|value| {
-                    glam::Vec2::new(f32::from(value.x), f32::from(value.y))
+                    panko::Vec2::new(f32::from(value.x), f32::from(value.y))
                         / NVIDIA_FLOW_FIXED_POINT_SCALE
                 })
                 .collect()
@@ -272,7 +272,6 @@ impl CudaVideoCompositor {
         &mut self,
         frame: &crate::vector_morph::MorphFrame,
         scene: &crate::vector_morph::MorphScene,
-        drawing_strategy: shrimply_project_document::project::SkiaDrawingStrategy,
     ) -> Result<Rc<VisualFrame>, String> {
         self.render_generated_visual(
             scene.canvas_size,
@@ -280,7 +279,6 @@ impl CudaVideoCompositor {
             frame,
             &scene.evaluation,
             &[],
-            drawing_strategy,
         )
         .map(Rc::new)
     }
@@ -641,7 +639,6 @@ impl CudaVideoCompositor {
         visual: &dyn generated_gpu::GeneratedVisual,
         evaluation: &shrimply_project_evaluation::VisualEvaluation,
         operations: &[crate::layer::VectorOperation],
-        drawing_strategy: shrimply_project_document::project::SkiaDrawingStrategy,
     ) -> Result<VisualFrame, String> {
         let context = self.context.clone();
         let stream = self.stream.clone();
@@ -660,7 +657,6 @@ impl CudaVideoCompositor {
                     visual,
                     evaluation,
                     operations,
-                    drawing_strategy,
                 )
             },
         );
@@ -786,7 +782,7 @@ impl CudaVideoCompositor {
         source: &VisualFrame,
         grid_width: u32,
         grid_height: u32,
-        source_offsets: &[glam::Vec2],
+        source_offsets: &[panko::Vec2],
     ) -> Result<VisualFrame, String> {
         let context = self.context.clone();
         let stream = self.stream.clone();

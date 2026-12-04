@@ -1,8 +1,8 @@
 #[cfg(not(target_os = "macos"))]
 fn main() -> Result<(), String> {
     use ffmpeg_next as ffmpeg;
+    use panko_core::{Time, fraction_new};
     use shrimply_export_cuda::*;
-    use shrimply_math_core::{Time, fraction_new};
     use shrimply_project_document::project::{
         Asset, CanvasSize, Project, VideoItem, VideoItemContent, VideoTrack,
     };

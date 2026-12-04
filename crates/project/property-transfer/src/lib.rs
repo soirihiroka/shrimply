@@ -293,9 +293,7 @@ fn adapt_visual_renderer(source: &VideoItem, target: &mut VideoItem) {
         (VisualKind::Raster, VisualKind::Raster) => {
             target.sample_method = source.sample_method.clone();
         }
-        (VisualKind::Vector, VisualKind::Vector) => {
-            target.skia_drawing_strategy = source.skia_drawing_strategy;
-        }
+        (VisualKind::Vector, VisualKind::Vector) => {}
         _ => {}
     }
 }

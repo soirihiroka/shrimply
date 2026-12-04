@@ -319,7 +319,7 @@ impl InspectorController {
         &self,
         target: &InspectorTarget,
         path: &str,
-        value: shrimply_math_core::Fraction,
+        value: panko_core::Fraction,
         commit_name: &str,
     ) -> Option<Result<(), String>> {
         let key = parameter_key(path)?;
@@ -327,8 +327,8 @@ impl InspectorController {
             target,
             key,
             ManimParameterValue::Fraction {
-                numerator: shrimply_math_core::fraction_numerator(value),
-                denominator: shrimply_math_core::fraction_denominator(value),
+                numerator: panko_core::fraction_numerator(value),
+                denominator: panko_core::fraction_denominator(value),
             },
             commit_name,
         ))
@@ -689,10 +689,10 @@ fn validated_value(
             numerator,
             denominator,
         } => {
-            let value = shrimply_math_core::fraction_new(numerator, denominator);
+            let value = panko_core::fraction_new(numerator, denominator);
             Ok(ManimParameterValue::Fraction {
-                numerator: shrimply_math_core::fraction_numerator(value),
-                denominator: shrimply_math_core::fraction_denominator(value),
+                numerator: panko_core::fraction_numerator(value),
+                denominator: panko_core::fraction_denominator(value),
             })
         }
         ManimParameterValue::Color(value) => Ok(ManimParameterValue::Color(Color::new(

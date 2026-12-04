@@ -4,8 +4,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use ffmpeg_next as ffmpeg;
 use hashbrown::{HashMap, HashSet, hash_map::Entry};
 use libc::EAGAIN;
+use panko_core::{Fraction, fraction_floor_i64, time_from_sample_frame};
 use shrimply_asset::AssetSnapshot;
-use shrimply_math_core::{Fraction, fraction_floor_i64, time_from_sample_frame};
 use shrimply_project_document::project::{
     AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, AudioClipTransitionCurve, AudioGenerator,
     AudioItem, AudioSource, AudioSpeedMethod, AudioTrack, AudioWaveform, Project, RepeatStrategy,

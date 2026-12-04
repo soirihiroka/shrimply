@@ -34,7 +34,8 @@ $requiredNotices = @(
     "OpenCV-Vision.txt",
     "Rubber-Band.txt",
     "GTK-Pango-Color.txt",
-    "GTK-Pango-Color-NOTICE.txt"
+    "GTK-Pango-Color-NOTICE.txt",
+    "FunDSP.txt"
 )
 
 function Assert-PeX64([string]$path) {

@@ -1,6 +1,6 @@
 use ffmpeg_next::{self as ffmpeg, util::format::pixel::Pixel};
-use shrimply_math_core::Time;
-use shrimply_preview_provider_skia::accuracy::CompositeAccuracy;
+use panko_core::Time;
+use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
 use shrimply_project_document::project::Asset;
 #[cfg(windows)]
 use shrimply_video_decoder::RgbFrameConverter;

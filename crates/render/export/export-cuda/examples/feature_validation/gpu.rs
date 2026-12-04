@@ -23,7 +23,7 @@ pub fn refraction(
         compositor.invalidate();
         let rendered = compositor.render_accurate(
             &project,
-            shrimply_math_core::Time::ZERO,
+            panko_core::Time::ZERO,
             0,
             &std::sync::atomic::AtomicBool::new(false),
         )?;

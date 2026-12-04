@@ -8,7 +8,7 @@ use objc2_foundation::{NSArray, NSString, NSURL, ns_string};
 use shrimply_export_core::job::Job;
 use shrimply_export_core::{media::Request, output};
 use shrimply_export_metal as metal;
-use shrimply_timeline_skia::{audio_selection::selected_audio_project, selection_state};
+use shrimply_timeline_nori::{audio_selection::selected_audio_project, selection_state};
 
 impl CanvasView {
     pub(in crate::macos) fn export_video(&self) -> Result<(), String> {

@@ -1,5 +1,5 @@
-use glam::Vec3;
 use hashbrown::HashSet;
+use panko::Vec3;
 use serde::{Deserialize, Deserializer, Serialize};
 use shrimply_property_model::{
     DEFAULT_TEXT_FONT_FAMILY, FontFamily, FontVariation, TextDirection, TextFontStyle,
@@ -15,9 +15,9 @@ use uuid::Uuid;
 #[cfg(feature = "mesh")]
 mod mesh;
 #[cfg(feature = "mesh")]
-pub use mesh::{Geometry, Text3dError, generate_mesh};
+pub use ika_fonts::native::register_application_font;
 #[cfg(feature = "mesh")]
-pub use shrimply_fonts::native::register_application_font;
+pub use mesh::{Geometry, Text3dError, generate_mesh};
 
 pub const MIN_SMOOTHNESS: f32 = 1.0;
 pub const MAX_SMOOTHNESS: f32 = 12.0;

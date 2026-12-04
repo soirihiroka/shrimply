@@ -1,7 +1,7 @@
 use gtk::gio;
 use gtk::glib::variant::ToVariant as _;
 use gtk::prelude::MenuModelExt as _;
-use shrimply_timeline_skia::{ContextMenu, ContextMenuEntry};
+use shrimply_timeline_nori::{ContextMenu, ContextMenuEntry};
 
 pub fn menu_model(contract: &ContextMenu) -> gio::Menu {
     let menu = gio::Menu::new();
@@ -15,10 +15,10 @@ pub fn menu_model(contract: &ContextMenu) -> gio::Menu {
                     let menu_item =
                         shrimply_components_gtk::ui::menu_item_i18n(contract.label(*item), &action);
                     let icon = match item.action {
-                        shrimply_timeline_skia::ContextMenuAction::Copy => {
+                        shrimply_timeline_nori::ContextMenuAction::Copy => {
                             Some("edit-copy-symbolic")
                         }
-                        shrimply_timeline_skia::ContextMenuAction::Paste => {
+                        shrimply_timeline_nori::ContextMenuAction::Paste => {
                             Some("edit-paste-symbolic")
                         }
                         _ => None,

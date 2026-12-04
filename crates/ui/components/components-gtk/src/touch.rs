@@ -1,7 +1,7 @@
 //! Native contact coordinates; gesture recognition belongs to shared TouchInput.
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use shrimply_components_skia::input::{TouchChange, TouchPhase};
+use shrimply_components_nori::input::{TouchChange, TouchPhase};
 
 pub fn connect(widget: &impl IsA<gtk::Widget>, changed: impl Fn(TouchChange) + 'static) {
     let widget = widget.as_ref().downgrade();
@@ -34,7 +34,7 @@ pub fn connect(widget: &impl IsA<gtk::Widget>, changed: impl Fn(TouchChange) + '
                 .expect("touch widget shares its native coordinate system");
             changed(TouchChange {
                 id: event.event_sequence().as_ptr() as usize as u64,
-                point: shrimply_components_skia::Vec2::new(point.x(), point.y()),
+                point: shrimply_components_nori::Vec2::new(point.x(), point.y()),
                 phase,
             });
             // Do not apply GTK mouse emulation to the same shared contact.

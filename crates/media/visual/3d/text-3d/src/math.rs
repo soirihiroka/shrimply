@@ -1,7 +1,7 @@
 use super::Text3dError;
-use glam::Vec2;
 use hashbrown::HashMap;
 use lyon_tessellation::{VertexBuffers, math::Point};
+use panko::Vec2;
 
 pub(crate) fn boundary_contours(
     fill: &VertexBuffers<Point, u32>,

@@ -15,14 +15,14 @@ pub enum GaussianBlurChannels {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GaussianBlurModifier {
-    pub radius: TimelineValue<glam::Vec2>,
+    pub radius: TimelineValue<panko::Vec2>,
     #[serde(default)]
     pub channels: GaussianBlurChannels,
 }
 impl Default for GaussianBlurModifier {
     fn default() -> Self {
         Self {
-            radius: TimelineValue::new_const(glam::Vec2::splat(10.0)),
+            radius: TimelineValue::new_const(panko::Vec2::splat(10.0)),
             channels: GaussianBlurChannels::Rgba,
         }
     }
@@ -38,10 +38,10 @@ impl ModifierModel for GaussianBlurModifier {
     fn keyframe_span(&self) -> KeyframeSpan {
         timeline_value_span(&self.radius)
     }
-    fn number2(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec2>> {
+    fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
         (self.radius.id == id).then_some(&self.radius)
     }
-    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec2>> {
+    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
         (self.radius.id == id).then_some(&mut self.radius)
     }
 }

@@ -6,7 +6,7 @@ use std::any::Any;
 use uuid::Uuid;
 
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{PreviewBuilder, PreviewProvider, PreviewTarget};
+use shrimply_preview_provider_nori::{PreviewBuilder, PreviewProvider, PreviewTarget};
 
 pub use shrimply_property_model::modifier_model::*;
 use shrimply_property_model::timeline_value::*;
@@ -360,16 +360,16 @@ macro_rules! impl_modifier_model_enum {
             fn number_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<f32>> {
                 self.model_mut().number_mut(id)
             }
-            fn number2(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec2>> {
+            fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
                 self.model().number2(id)
             }
-            fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec2>> {
+            fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
                 self.model_mut().number2_mut(id)
             }
-            fn number3(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec3>> {
+            fn number3(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec3>> {
                 self.model().number3(id)
             }
-            fn number3_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec3>> {
+            fn number3_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec3>> {
                 self.model_mut().number3_mut(id)
             }
             fn color_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<shrimply_property_model::Color<u8>>> {

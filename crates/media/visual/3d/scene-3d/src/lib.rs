@@ -1,7 +1,7 @@
 mod glb;
 mod obj;
 
-use glam::Vec3;
+use panko::Vec3;
 use serde::{Deserialize, Serialize};
 use shrimply_asset::Asset;
 use shrimply_property_model::Color;
@@ -1016,7 +1016,7 @@ pub struct ResolvedObjScene {
 impl ResolvedObjScene {
     pub fn preview_control(
         &self,
-        canvas_size: glam::Vec2,
+        canvas_size: panko::Vec2,
     ) -> Option<shrimply_3d_control_core::Control> {
         shrimply_3d_control_core::Control::new(shrimply_3d_control_core::ControlInput {
             model: self.model,

@@ -4,7 +4,7 @@ pub(super) fn handle_video_recording(
     area: &gtk::GLArea,
     runtime_shared: &Rc<RefCell<TimelineRuntime>>,
     runtime: &mut TimelineRuntime,
-    request: shrimply_timeline_skia::scene::TrackRecordingRequest,
+    request: shrimply_timeline_nori::scene::TrackRecordingRequest,
 ) -> bool {
     if request.key.kind != TrackKind::Video {
         return false;
@@ -36,7 +36,7 @@ pub(super) fn apply_video_recording_commands(
     let mut started = false;
     while let Some(command) = runtime.scene.take_video_recording_command() {
         match command {
-            shrimply_timeline_skia::recording::VideoRecordingCommand::Start { fps, source } => {
+            shrimply_timeline_nori::recording::VideoRecordingCommand::Start { fps, source } => {
                 if runtime.video_recording.is_some() {
                     return Err("A video recording is already active".into());
                 }
@@ -46,13 +46,13 @@ pub(super) fn apply_video_recording_commands(
                         started = true;
                     }
                     Err(error) => runtime.scene.handle_video_recording_event(
-                        shrimply_timeline_skia::recording::VideoRecordingEvent::Finished(Err(
+                        shrimply_timeline_nori::recording::VideoRecordingEvent::Finished(Err(
                             error,
                         )),
                     )?,
                 }
             }
-            shrimply_timeline_skia::recording::VideoRecordingCommand::Stop => {
+            shrimply_timeline_nori::recording::VideoRecordingCommand::Stop => {
                 if let Some(recording) = runtime.video_recording.as_ref() {
                     recording.stop();
                 }

@@ -5,4 +5,4 @@ edition = "2024"
 
 [dependencies]
 hashbrown.workspace = true
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }

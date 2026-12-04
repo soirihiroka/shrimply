@@ -1,10 +1,12 @@
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::MTLTexture;
-use shrimply_math_core::Time;
-use shrimply_preview_render_core::{CompositeAccuracy, FramePlan, Scene, Source};
-use shrimply_project_document::project::Project;
-use skia_safe::Image;
+use panko_core::Time;
+use shrimply_preview_render_core::{
+    CompositeAccuracy, FramePlan, Scene, Source, capture::RgbaFrame,
+};
+use shrimply_project_document::project::{CanvasSize, Project};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::Duration;
 
@@ -20,24 +22,13 @@ pub fn render_png_cancelable(
     project: &Project,
     time: Time,
     maximum_decoders: usize,
-    cancelled: &std::sync::atomic::AtomicBool,
+    cancelled: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
-    objc2::rc::autoreleasepool(|_| {
-        let mut renderer = Compositor::default();
-        renderer.set_decoder_limit(maximum_decoders);
-        loop {
-            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
-                return Err("Frame capture cancelled".into());
-            }
-            if let Some(image) = renderer.poll_accurate_image(project, time)? {
-                return image
-                    .encode(None, skia_safe::EncodedImageFormat::PNG, None)
-                    .map(|data| data.as_bytes().to_vec())
-                    .ok_or_else(|| "Could not encode the rendered frame as PNG".into());
-            }
-            std::thread::sleep(FRAME_POLL_INTERVAL);
-        }
-    })
+    let mut renderer = Compositor::default();
+    renderer.set_decoder_limit(maximum_decoders);
+    renderer
+        .render_accurate_rgba(project, time, cancelled, "Frame capture cancelled")?
+        .png()
 }
 
 pub(super) struct Pending {
@@ -173,12 +164,13 @@ impl Compositor {
         }
     }
 
-    /// Polls a completed, accurate CPU image without blocking media or GPU work.
-    pub fn poll_accurate_image(
+    /// Polls a completed, accurate RGBA frame without blocking media or GPU work.
+    pub(super) fn poll_accurate_rgba(
         &mut self,
         project: &Project,
         time: Time,
-    ) -> Result<Option<Image>, String> {
+        expected_size: CanvasSize,
+    ) -> Result<Option<RgbaFrame>, String> {
         self.scene.set_strict_sources(true);
         self.update(project, time, 0)?;
         shrimply_manim_state::validate_render_updates(self.take_manim_updates())?;
@@ -186,8 +178,33 @@ impl Compositor {
             .filter(|frame| {
                 frame.time == time && !frame.loading && frame.accuracy.content_accurate()
             })
-            .map(|frame| super::capture::image(&frame.buffer, frame.size))
+            .map(|frame| {
+                if frame.size != (expected_size.width, expected_size.height) {
+                    return Err("Captured image does not match the requested canvas size".into());
+                }
+                super::capture::rgba(&frame.buffer, frame.size)
+            })
             .transpose()
+    }
+
+    pub(super) fn render_accurate_rgba(
+        &mut self,
+        project: &Project,
+        time: Time,
+        cancelled: &AtomicBool,
+        cancellation_message: &str,
+    ) -> Result<RgbaFrame, String> {
+        loop {
+            if cancelled.load(Ordering::Acquire) {
+                return Err(cancellation_message.into());
+            }
+            if let Some(frame) = objc2::rc::autoreleasepool(|_| {
+                self.poll_accurate_rgba(project, time, project.canvas_size)
+            })? {
+                return Ok(frame);
+            }
+            std::thread::sleep(FRAME_POLL_INTERVAL);
+        }
     }
 
     pub fn set_background_alpha(&mut self, background_alpha: u8) {

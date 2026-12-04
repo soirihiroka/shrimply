@@ -1,7 +1,7 @@
+use panko_core::Time;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use shrimply_math_core::Time;
 use shrimply_project_document::project::{
     Interpolation, Project, ProjectChanges, RepeatStrategy, TransitionSide, VisualTransitionKind,
 };

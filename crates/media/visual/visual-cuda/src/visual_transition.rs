@@ -60,7 +60,7 @@ pub(crate) fn apply(
     visual: &mut Visual,
     transition: &VisualTransition,
     visibility: f32,
-    center: glam::Vec2,
+    center: panko::Vec2,
 ) {
     match shrimply_visual_core::transition::raster_plan(transition, visibility, center) {
         Some(shrimply_visual_core::transition::RasterTransition::Origami(effect)) => {

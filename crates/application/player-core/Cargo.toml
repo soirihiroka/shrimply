@@ -8,7 +8,7 @@ audio = ["dep:shrimply-audio-engine"]
 
 [dependencies]
 shrimply-audio-engine = { workspace = true, optional = true }
-shrimply-math-core.workspace = true
+panko-core.workspace = true
 shrimply-project-document.workspace = true
 shrimply-profiling.workspace = true
 shrimply-process-reporting.workspace = true

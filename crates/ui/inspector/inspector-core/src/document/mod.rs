@@ -635,7 +635,7 @@ impl crate::InspectorController {
         &self,
         target: &InspectorTarget,
         control: &InspectorControl,
-        value: shrimply_math_core::Fraction,
+        value: panko_core::Fraction,
     ) -> Result<(), String> {
         self.ensure_control_timeline(target, control)?;
         if matches!(target, InspectorTarget::Item(ItemAddress::Video { .. }))

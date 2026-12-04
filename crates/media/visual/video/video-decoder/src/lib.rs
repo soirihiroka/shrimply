@@ -78,8 +78,8 @@ static DECODER_PRESSURE_BYTES: AtomicU64 = AtomicU64::new(0);
 mod tests {
     use std::process::Command;
 
+    use panko_core::{Time, fraction_new};
     use shrimply_asset::Asset;
-    use shrimply_math_core::{Time, fraction_new};
     use shrimply_project_document::project::{CanvasSize, VideoItem, VideoItemContent};
     use uuid::Uuid;
 
@@ -144,7 +144,7 @@ mod tests {
             else {
                 panic!("exact decode returned no frame");
             };
-            let source_frame = shrimply_math_core::frame_index(requested, fraction_new(24, 1))
+            let source_frame = panko_core::frame_index(requested, fraction_new(24, 1))
                 .expect("map requested source time to source frame");
             assert_eq!(
                 decoded,

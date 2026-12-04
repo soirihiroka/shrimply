@@ -1,15 +1,15 @@
 use std::any::Any;
 
-use glam::Vec2;
-pub use shrimply_paint_edit_skia::{
+use panko::Vec2;
+pub use shrimply_paint_edit_nori::{
     DEFAULT_PAINT_ERASER_SCALE, PAINT_PREVIEW_STATE, PaintPreviewState,
 };
-use shrimply_paint_edit_skia::{
+use shrimply_paint_edit_nori::{
     PAINT_PREVIEW_FACET, PaintOnionFrame, PaintPreviewRender, ResolvedPathOffset,
     ResolvedShakyPath, preview_provider as paint_preview_provider, resolve_onion_frame,
 };
-use shrimply_preview_provider_skia::drawing::CanvasOperation;
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::drawing::CanvasOperation;
+use shrimply_preview_provider_nori::{
     PreviewBuilder, PreviewContext, PreviewExtensionKey, PreviewItemGeometry, PreviewProvider,
     PreviewTarget, PreviewViewport, Rect, SnapProvider2d, SnapScene, SnapTarget2d,
 };
@@ -106,7 +106,7 @@ fn resolved_paint_modifiers(
         match &**effect {
             shrimply_visual_modifiers::VectorModifierEffect::Transform(effect) => {
                 canvas_operations.push(CanvasOperation::Transform(
-                    shrimply_math_geometry::ResolvedTransform2D {
+                    panko_geometry::ResolvedTransform2D {
                         position: builder.resolve(effect.position()),
                         anchor: builder.resolve(effect.anchor()),
                         scale: builder.resolve(effect.scale()),
@@ -151,7 +151,7 @@ fn resolved_paint_modifiers(
                     shaky_paths.push(ResolvedShakyPath {
                         amplitude,
                         step_size: builder.resolve(&effect.step_size).max(0.1),
-                        seed: shrimply_math_media::shaky_path_seed(
+                        seed: panko_media::shaky_path_seed(
                             seed,
                             builder.resolve(&effect.evolution),
                         ),

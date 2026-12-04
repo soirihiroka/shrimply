@@ -5,17 +5,17 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-shrimply-fonts.workspace = true
+ika = { workspace = true, features = ["animation", "fonts", "layout"] }
+nori.workspace = true
 shrimply-resource-pipeline.workspace = true
 imbl.workspace = true
 fraction.workspace = true
 num-traits.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-taffy.workspace = true
-shrimply-math-color.workspace = true
-shrimply-math-core.workspace = true
-glam.workspace = true
+panko.workspace = true
+panko-core.workspace = true
+panko-interpolation.workspace = true
 image.workspace = true
 usvg.workspace = true
 ratex-layout = "0.1"

@@ -16,7 +16,7 @@ shrimply-cross-ui-core = { workspace = true }
 shrimply-export-qt = { workspace = true }
 shrimply-i18n-qt = { workspace = true }
 shrimply-inspector-qt = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }
 shrimply-preview-qt = { workspace = true }
 shrimply-preview-render-core.workspace = true
 shrimply-preview-runtime-cuda = { workspace = true }

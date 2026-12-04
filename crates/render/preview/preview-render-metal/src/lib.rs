@@ -18,21 +18,16 @@ pub use compositor::render_png_cancelable;
 
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::MTLTexture;
-use shrimply_math_core::Time;
-use shrimply_preview_render_core::{CompositeAccuracy, FrameAudioAnalysis, Scene, worker::*};
+use panko_core::Time;
+use shrimply_preview_render_core::{
+    CompositeAccuracy, FrameAudioAnalysis, Scene, capture::RgbaFrame, worker::*,
+};
 use shrimply_project_document::project::Project;
 use skia_safe::{Canvas, Image};
 use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc::Receiver,
-    },
+    sync::{Arc, Mutex, atomic::AtomicBool, mpsc::Receiver},
     thread,
-    time::Duration,
 };
-
-const FRAME_POLL_INTERVAL: Duration = Duration::from_millis(1);
 
 pub struct ExportRenderer {
     compositor: compositor::Compositor,
@@ -52,17 +47,9 @@ impl ExportRenderer {
         time: Time,
         cancelled: &AtomicBool,
     ) -> Result<Vec<u8>, String> {
-        objc2::rc::autoreleasepool(|_| {
-            loop {
-                if cancelled.load(Ordering::Relaxed) {
-                    return Err("Export cancelled".to_string());
-                }
-                if let Some(image) = self.compositor.poll_accurate_image(project, time)? {
-                    return capture::rgba(&image, project.canvas_size);
-                }
-                thread::sleep(FRAME_POLL_INTERVAL);
-            }
-        })
+        self.compositor
+            .render_accurate_rgba(project, time, cancelled, "Export cancelled")
+            .map(|frame| frame.pixels)
     }
 }
 
@@ -76,13 +63,6 @@ pub struct Frame {
 // (including mipmap generation) have completed. Resources are immutable from
 // publication on; no command encoder or Skia context crosses threads.
 unsafe impl Send for Frame {}
-
-impl Frame {
-    /// Read CPU pixels only when the user explicitly captures the displayed frame.
-    pub fn capture_image(&self) -> Result<Image, String> {
-        capture::image(&self.buffer, self.size)
-    }
-}
 
 /// UI-thread presentation cache for the latest completed Metal preview frame.
 #[derive(Default)]
@@ -106,8 +86,12 @@ impl Presenter {
         self.frame.is_some()
     }
 
-    pub fn capture_image(&self) -> Result<Option<Image>, String> {
-        self.frame.as_ref().map(Frame::capture_image).transpose()
+    /// Read CPU pixels only when the user explicitly captures the displayed frame.
+    pub fn capture_rgba(&self) -> Result<Option<RgbaFrame>, String> {
+        self.frame
+            .as_ref()
+            .map(|frame| capture::rgba(&frame.buffer, frame.size))
+            .transpose()
     }
 
     /// Paint the latest completed frame without polling or requesting worker work.

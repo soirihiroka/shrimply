@@ -5,6 +5,8 @@ use objc2_app_kit::{
     NSStackView, NSView, NSWorkspace,
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
+use panko::Color;
+use panko_core::{Fraction, fraction_new};
 use shrimply_components_appkit::{
     ActionButton, ColorPicker, MultilineTextInput, Number2Picker, Number3Picker, NumberPicker,
     ReadOnlyField, SingleLineTextInput, StringChoice, StringSelector, column_append,
@@ -14,8 +16,6 @@ use shrimply_inspector_core::{
     BasicInspectorAction, ControlKind, InspectorControl, InspectorController, InspectorSection,
     InspectorTarget,
 };
-use shrimply_math_color::Color;
-use shrimply_math_core::{Fraction, fraction_new};
 use shrimply_project_document::project::TagEdit;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

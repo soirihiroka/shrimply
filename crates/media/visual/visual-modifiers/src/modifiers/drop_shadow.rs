@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DropShadowModifier {
-    pub offset: TimelineValue<glam::Vec2>,
+    pub offset: TimelineValue<panko::Vec2>,
     pub blur_radius: TimelineValue<f32>,
     pub color: TimelineValue<shrimply_property_model::Color<u8>>,
 }
@@ -14,7 +14,7 @@ pub struct DropShadowModifier {
 impl Default for DropShadowModifier {
     fn default() -> Self {
         Self {
-            offset: TimelineValue::<glam::Vec2>::new_const(glam::Vec2::splat(10.0)),
+            offset: TimelineValue::<panko::Vec2>::new_const(panko::Vec2::splat(10.0)),
             blur_radius: TimelineValue::<f32>::new_const(10.0),
             color: TimelineValue::<shrimply_property_model::Color<u8>>::new_const(
                 shrimply_property_model::Color::<u8>::BLACK.with_alpha(128),
@@ -52,11 +52,11 @@ impl ModifierModel for DropShadowModifier {
             .find(|value| value.id == id)
     }
 
-    fn number2(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec2>> {
+    fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
         [&self.offset].into_iter().find(|value| value.id == id)
     }
 
-    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec2>> {
+    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
         [&mut self.offset].into_iter().find(|value| value.id == id)
     }
 

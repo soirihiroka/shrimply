@@ -210,7 +210,7 @@ pub(crate) fn input_edit(
             let value = editor_value(request)?
                 .parse()
                 .map_err(|_| "Invalid text-to-speech number")?;
-            if !shrimply_math_core::fraction_is_finite(value) {
+            if !panko_core::fraction_is_finite(value) {
                 return Err("Text-to-speech number must be finite".into());
             }
             TtsInputEdit::Number(value)

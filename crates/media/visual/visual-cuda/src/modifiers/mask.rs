@@ -9,7 +9,7 @@ use shrimply_render_core::MaskParams;
 
 struct Resolved {
     mask: Option<Rc<VisualFrame>>,
-    transform: glam::Mat3,
+    transform: panko::Mat3,
     luminance: bool,
     invert: bool,
 }

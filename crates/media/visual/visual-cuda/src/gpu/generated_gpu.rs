@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use ash::vk::Handle;
 use ash::{Entry, Instance, vk};
 use shrimply_gpu_cuda::{CudaContext, sys};
-use shrimply_project_document::project::{CanvasSize, SkiaDrawingStrategy};
+use shrimply_project_document::project::CanvasSize;
 use shrimply_project_evaluation::{TransformEvaluation, TransformExpressionCache};
 use shrimply_visual_core::generated::draw_visual;
 use shrimply_visual_frame::cuda::{VisualFormat, VisualFrame, VisualPlane};
@@ -77,7 +77,6 @@ struct VectorRenderKey {
     source: (std::any::TypeId, u64),
     sizes: (CanvasSize, CanvasSize),
     operations: Vec<VectorOperation>,
-    strategy: SkiaDrawingStrategy,
 }
 
 impl GeneratedGpuRenderer {
@@ -333,7 +332,7 @@ impl GeneratedGpuRenderer {
         source: &VisualFrame,
         grid_width: u32,
         grid_height: u32,
-        source_offsets: &[glam::Vec2],
+        source_offsets: &[panko::Vec2],
     ) -> Result<VisualFrame, String> {
         let size = u64::from(source.width())
             .checked_mul(u64::from(source.height()))
@@ -380,8 +379,8 @@ impl GeneratedGpuRenderer {
         let rendered = renderer.render(mesh_flow::RenderRequest {
             input: input_buffer,
             output: output_buffer,
-            image_size: glam::UVec2::new(source.width(), source.height()),
-            grid_size: glam::UVec2::new(grid_width, grid_height),
+            image_size: panko::UVec2::new(source.width(), source.height()),
+            grid_size: panko::UVec2::new(grid_width, grid_height),
             source_offsets,
         });
         self.mesh_flow = Some(renderer);
@@ -397,14 +396,12 @@ impl GeneratedGpuRenderer {
         visual: &dyn GeneratedVisual,
         eval: &TransformEvaluation,
         operations: &[VectorOperation],
-        drawing_strategy: SkiaDrawingStrategy,
     ) -> Result<VisualFrame, String> {
         let _measurement = shrimply_profiling::measure("Generated visual / Total");
         let key = visual.cache_key().map(|source| VectorRenderKey {
             source,
             sizes: canvas_sizes,
             operations: operations.to_vec(),
-            strategy: drawing_strategy,
         });
         if let Some((previous, frame)) = &self.vector_frame
             && key.as_ref() == Some(previous)
@@ -440,7 +437,6 @@ impl GeneratedGpuRenderer {
                 canvas_sizes,
                 visual,
                 operations,
-                drawing_strategy,
                 eval,
                 &mut self.expression_cache,
             );

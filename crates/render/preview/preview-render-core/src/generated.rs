@@ -1,5 +1,5 @@
 use super::*;
-use shrimply_math_geometry::ComposedTransform2D;
+use panko_geometry::ComposedTransform2D;
 use shrimply_project_document::project::{CanvasSize, ItemAddress, Project, Time, VideoItem};
 use shrimply_visual_core::generated::{
     GeneratedFrame, GeneratedVisual, TextMaskOperation, VectorOperation,
@@ -176,7 +176,7 @@ impl Scene {
                         &mut self.expressions,
                     );
                     let offset = ComposedTransform2D {
-                        matrix: glam::Mat3::from_translation(-shape.content_offset),
+                        matrix: panko::Mat3::from_translation(-shape.content_offset),
                     };
                     let morph_scene = morph_endpoint.then(|| shape.morph_scene()).flatten();
                     (Box::new(shape), offset, morph_scene)
@@ -213,7 +213,7 @@ impl Scene {
                     (
                         Box::new(paint),
                         ComposedTransform2D {
-                            matrix: glam::Mat3::IDENTITY,
+                            matrix: panko::Mat3::IDENTITY,
                         },
                         morph_scene,
                     )
@@ -234,7 +234,7 @@ impl Scene {
                             transition,
                         }),
                         ComposedTransform2D {
-                            matrix: glam::Mat3::IDENTITY,
+                            matrix: panko::Mat3::IDENTITY,
                         },
                         morph_scene,
                     )
@@ -252,7 +252,6 @@ impl Scene {
                 operations,
                 render_size,
                 canvas_size: native,
-                drawing_strategy: item.skia_drawing_strategy,
             },
             is_vector,
             sample_method,

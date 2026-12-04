@@ -228,15 +228,13 @@ impl Op {
                 ("at", pair_type(), false),
                 (
                     "mode",
-                    Type::string_choices(shrimply_math_color::LayerBlendMode::ALL.iter().map(
-                        |mode| {
-                            serde_json::to_value(mode)
-                                .expect("registered layer blend mode")
-                                .as_str()
-                                .expect("layer blend mode has a string representation")
-                                .to_owned()
-                        },
-                    )),
+                    Type::string_choices(panko::LayerBlendMode::ALL.iter().map(|mode| {
+                        serde_json::to_value(mode)
+                            .expect("registered layer blend mode")
+                            .as_str()
+                            .expect("layer blend mode has a string representation")
+                            .to_owned()
+                    })),
                     false,
                 ),
                 ("opacity", num(), false),

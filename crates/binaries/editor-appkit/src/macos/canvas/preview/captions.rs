@@ -1,8 +1,8 @@
 use super::*;
 use shrimply_editor_state::{player_state, preferences};
-use shrimply_preview_interaction_skia::captions::{self, CaptionAppearance};
-use shrimply_preview_provider_skia::{PointerButton, PointerEvent};
-use shrimply_timeline_skia::selection_state;
+use shrimply_preview_interaction_nori::captions::{self, CaptionAppearance};
+use shrimply_preview_provider_nori::{PointerButton, PointerEvent};
+use shrimply_timeline_nori::selection_state;
 
 pub(in crate::macos::canvas) fn appearance(
     size: NSSize,
@@ -10,9 +10,9 @@ pub(in crate::macos::canvas) fn appearance(
     bottom_inset: f32,
 ) -> CaptionAppearance {
     CaptionAppearance {
-        preview_rect: shrimply_components_skia::Rect::from_min_size(
-            glam::Vec2::ZERO,
-            glam::Vec2::new(size.width as f32, size.height as f32),
+        preview_rect: shrimply_components_nori::Rect::from_min_size(
+            panko::Vec2::ZERO,
+            panko::Vec2::new(size.width as f32, size.height as f32),
         ),
         font_size: prefs.caption_font_size,
         background_color: prefs.caption_background_color,
@@ -41,7 +41,7 @@ impl CanvasView {
             let target = if state.surface.is_idle()
                 && (!matches!(event, PointerEvent::Hover(_))
                     || state.surface.guide_cursor()
-                        == shrimply_preview_interaction_skia::guides::GuideCursor::Default)
+                        == shrimply_preview_interaction_nori::guides::GuideCursor::Default)
             {
                 point.and_then(|point| {
                     let project = session.project.borrow();
@@ -75,7 +75,7 @@ impl CanvasView {
             }
             if previous.is_some()
                 && state.surface.guide_cursor()
-                    == shrimply_preview_interaction_skia::guides::GuideCursor::Default
+                    == shrimply_preview_interaction_nori::guides::GuideCursor::Default
             {
                 objc2_app_kit::NSCursor::arrowCursor().set();
             }
@@ -88,7 +88,7 @@ impl CanvasView {
         };
         let right = {
             let mut project = session.project.borrow_mut();
-            let (_, right) = shrimply_timeline_skia::edit::split_caption(
+            let (_, right) = shrimply_timeline_nori::edit::split_caption(
                 &mut project,
                 &address,
                 player.position,

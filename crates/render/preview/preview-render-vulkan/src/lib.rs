@@ -20,7 +20,7 @@ pub mod worker;
 pub use sam2::Sam2ProxyFrameSource;
 
 use gpu::{Buffer, Renderer, Submission};
-use shrimply_math_core::Time;
+use panko_core::Time;
 use shrimply_preview_render_core::{FramePlan, Layer, Scene, Source};
 use shrimply_project_document::project::Project;
 use shrimply_render_core::Nv12LayerParams;

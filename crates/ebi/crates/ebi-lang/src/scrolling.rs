@@ -79,7 +79,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
             },
             Parameter {
                 name: "ease",
-                ty: ebi_core::Easing::ty(),
+                ty: ebi_core::easing_type(),
                 required: false,
             },
         ]);

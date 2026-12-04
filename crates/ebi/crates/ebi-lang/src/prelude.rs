@@ -41,7 +41,7 @@ pub(crate) enum Execution {
     /// Sample a pure plotting callback using the checked Ebi evaluator.
     Plot,
     Shader {
-        bake: bool,
+        target: crate::textures::ShaderTarget,
     },
     CellAnimation,
     Read,
@@ -223,6 +223,14 @@ fn build_builtins() -> Vec<Builtin> {
     crate::math::random::register(&mut out);
     crate::curves::register(&mut out);
     crate::textures::register(&mut out);
+    out.extend(
+        ebi_core::material::Op::ALL
+            .into_iter()
+            .filter(|operation| *operation != ebi_core::material::Op::Shader)
+            .map(|operation| {
+                native::configuration_builtin(ebi_core::code::values::Native::Material(operation))
+            }),
+    );
     let mut add = |name, documentation, parameters, result, state_effect, execute, check| {
         out.push(Builtin {
             name,
@@ -308,6 +316,8 @@ fn build_builtins() -> Vec<Builtin> {
             false,
         ),
         corner_radius_parameter(),
+        p("corner_style", ebi_core::CornerStyle::ty(), false),
+        p("material", ebi_core::Material::ty(), false),
     ]);
     add(
         "Box",
@@ -780,6 +790,29 @@ pub fn builtin(name: &str) -> Option<&'static Builtin> {
         .copied()
 }
 
+pub(crate) fn qualified_builtin(expr: &crate::ast::Expr) -> Option<&'static Builtin> {
+    use crate::ast::ExprKind;
+    let ExprKind::Member(base, name) = &expr.kind else {
+        return None;
+    };
+    let ExprKind::Name(namespace) = &base.kind else {
+        return None;
+    };
+    qualified_builtin_member(namespace, name)
+}
+
+pub(crate) fn qualified_builtin_member(namespace: &str, name: &str) -> Option<&'static Builtin> {
+    qualified_builtins(namespace).find(|builtin| builtin.name.rsplit('.').next() == Some(name))
+}
+
+pub(crate) fn qualified_builtins(namespace: &str) -> impl Iterator<Item = &'static Builtin> {
+    (namespace == "Material")
+        .then_some(ebi_core::material::Op::ALL)
+        .into_iter()
+        .flatten()
+        .filter_map(|operation| builtin(operation.declaration().0))
+}
+
 // These methods use the same registry entries as the free functions. Method
 // dispatch supplies the receiver as their first positional argument.
 fn value_methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
@@ -901,7 +934,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             ("Percent", Plain(Type::Numeric(Dimension::Percent)), "A percentage written with a percent sign, such as `50%`."),
             ("Bool", Plain(Type::Bool), "A logical value, either `true` or `false`."),
             ("String", Plain(Type::String), "UTF-8 text. Use `/` between strings to join native filesystem path components."),
-            ("Easing", Plain(ebi_core::Easing::ty()), "The easing curve used by a timed animation."),
+            ("Easing", Plain(ebi_core::easing_type()), "The easing curve used by a timed animation."),
             ("EditAnimation", Plain(ebi_core::code::view::PatchAnimation::ty()), "How Text and Code animate an edit."),
             ("CodeLanguage", Plain(ebi_core::code::Language::ty()), "The language used to highlight a Code block."),
             ("Template", Plain(Type::Template), "Interpolated text with structured values and format specifications."),
@@ -921,6 +954,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             out.insert(name, TypeDeclaration::new(definition, documentation));
         }
         out.insert("Object3D", TypeDeclaration::new(Plain(ebi_core::math::projection::Series::ty()), "An object in a Scene3D, such as a solid, mesh, or plotted surface."));
+        out.insert("Material", TypeDeclaration::new(Plain(ebi_core::Material::ty()), "A Box surface created with Material.glass, Material.ripple, or Material.shader."));
         out.insert("Shader", TypeDeclaration::new(
             Plain(Type::Shader),
             "A shader whose texture resolution is set by the Image that displays it.",
@@ -972,17 +1006,28 @@ pub fn values() -> &'static std::collections::BTreeMap<&'static str, Declaration
             ),
         );
         for (name, declaration) in types() {
-            if let TypeDefinition::Plain(ty @ Type::Enum { .. }) = &declaration.definition {
+            if let TypeDefinition::Plain(ty @ Type::Enum { variants, .. }) = &declaration.definition
+                && variants.values().all(Vec::is_empty)
+            {
                 out.insert(
                     *name,
                     Declaration::new(ebi_core::enum_namespace(ty), declaration.documentation),
                 );
             }
         }
+        let pi = ebi_core::math::functions::approximate(std::f64::consts::PI)
+            .expect("pi must be representable");
         for &(name, value, documentation) in ebi_core::math::functions::CONSTANTS {
-            let value = ebi_core::Value::Number(ebi_core::Number {
-                value: ebi_core::math::from_f64(value)
+            let value = match name {
+                "PI" => pi,
+                "TAU" => pi * ebi_core::Fraction::from(2),
+                "FRAC_PI_2" => pi / ebi_core::Fraction::from(2),
+                "FRAC_PI_4" => pi / ebi_core::Fraction::from(4),
+                _ => ebi_core::math::from_f64(value)
                     .expect("native math constant must be representable"),
+            };
+            let value = ebi_core::Value::Number(ebi_core::Number {
+                value,
                 unit: Dimension::Number,
             });
             out.insert(name, Declaration::new(value, documentation));

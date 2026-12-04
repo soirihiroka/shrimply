@@ -1,10 +1,10 @@
 //! Shared preference widgets and commands for native document-based hosts.
 use std::{collections::HashMap, sync::mpsc};
 
+use panko_core::{Fraction, fraction_is_finite, fraction_new, fraction_scaled_integer};
 use serde_json::{Value, json};
 use shrimply_components_core::presentation::normalize_control;
 use shrimply_i18n::{text, text_args};
-use shrimply_math_core::{Fraction, fraction_is_finite, fraction_new, fraction_scaled_integer};
 
 use super::{PreferenceId as Id, PreferenceValue as StoredValue, *};
 

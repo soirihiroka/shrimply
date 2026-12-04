@@ -945,54 +945,71 @@ impl std::fmt::Display for Type {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Color(pub [Fraction; 4]);
+pub struct Color(
+    #[serde(
+        serialize_with = "panko::serialize_array",
+        deserialize_with = "panko::deserialize_array"
+    )]
+    pub panko::Color<Fraction>,
+);
+
+impl From<[Fraction; 4]> for Color {
+    fn from(channels: [Fraction; 4]) -> Self {
+        Self(channels.into())
+    }
+}
 
 impl Color {
+    pub(crate) fn has_valid_channels(&self) -> bool {
+        self.0.to_array().iter().all(|channel| {
+            crate::math::finite(channel)
+                && (Fraction::from(0)..=Fraction::from(1)).contains(channel)
+        })
+    }
+
     pub fn srgba(&self) -> Result<[f32; 4], String> {
+        if !self.has_valid_channels() {
+            return Err("color channels must be finite and in [0,1]".into());
+        }
         let mut channels = [0.; 4];
-        for (out, channel) in channels.iter_mut().zip(self.0) {
-            if !crate::math::finite(&channel)
-                || !(Fraction::from(0)..=Fraction::from(1)).contains(&channel)
-            {
-                return Err("color channels must be finite and in [0,1]".into());
-            }
+        for (out, channel) in channels.iter_mut().zip(self.0.to_array()) {
             *out = crate::math::to_f64(channel)? as f32;
         }
         Ok(channels)
     }
     pub fn rgba8(&self) -> Result<[u8; 4], String> {
-        Ok(shrimply_math_color::Color::<u8>::from_srgba(self.srgba()?).to_array())
+        Ok(panko::Color::<u8>::from_srgba(self.srgba()?).to_array())
     }
     /// Unique, lowercase names from the color tables used by `Color::parse`.
     pub fn names() -> impl Iterator<Item = &'static str> {
         static NAMES: std::sync::LazyLock<std::collections::BTreeSet<String>> =
             std::sync::LazyLock::new(|| {
-                shrimply_math_color::Color::ADWAITA
+                panko::Color::ADWAITA
                     .iter()
                     .map(|(name, _)| *name)
-                    .chain(shrimply_math_color::css_color_names())
+                    .chain(panko::css_color_names())
                     .map(str::to_ascii_lowercase)
                     .collect()
             });
         NAMES.iter().map(String::as_str)
     }
     pub fn parse(text: &str) -> Result<Self, String> {
-        if let Some((_, color)) = shrimply_math_color::Color::ADWAITA
+        if let Some((_, color)) = panko::Color::ADWAITA
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(text))
         {
             // Shared palette RGB values originate as bytes. Recover those exact
             // values; preserve decimal alpha rather than quantizing it to a byte.
-            let mut channels = shrimply_math_color::Color::<u8>::from_srgba(color.to_array())
+            let mut channels = panko::Color::<u8>::from_srgba(color.to_array())
                 .to_array()
                 .map(|channel| Fraction::new(u64::from(channel), 255u64));
             channels[3] = crate::math::decimal(&color.a.to_string())?;
-            return Ok(Self(channels));
+            return Ok(Self::from(channels));
         }
-        let color=shrimply_math_color::parse_css_color(text).ok_or_else(||format!(
+        let color=panko::parse_css_color(text).ok_or_else(||format!(
             "unknown color '{text}'; use an Adwaita name such as 'blue3', a CSS color name/hex/rgb/hsl string, or a typed Rgb/Hsl/Oklab/Oklch constructor"
         ))?;
-        Ok(Self(
+        Ok(Self::from(
             color
                 .to_array()
                 .map(|channel| Fraction::new(u64::from(channel), 255u64)),
@@ -1335,7 +1352,10 @@ mod tests {
     #[test]
     fn union_normalization_rejects_invalid_values_even_when_primitive_types_match() {
         let invalid = [
-            (Type::Color, Value::Color(Color([Fraction::from(2); 4]))),
+            (
+                Type::Color,
+                Value::Color(Color::from([Fraction::from(2); 4])),
+            ),
             (
                 Type::Numeric(Unit::Number),
                 Value::Number(Number {
@@ -1347,7 +1367,7 @@ mod tests {
                 Type::List(Box::new(Type::Color), crate::ListLength::Unknown),
                 Value::List(List::typed(
                     Type::Color,
-                    vec![Value::Color(Color([Fraction::from(2); 4]))],
+                    vec![Value::Color(Color::from([Fraction::from(2); 4]))],
                 )),
             ),
         ];

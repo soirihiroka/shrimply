@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use ffmpeg_next::{self as ffmpeg, packet::Ref as _, sys};
-use shrimply_math_core::Time;
+use panko_core::Time;
 use shrimply_visual_frame::VideoFrame;
 
 use crate::session::DecodedVisual;

@@ -161,7 +161,7 @@ pub fn preview_focus(
     };
     ControlPreviewFocus::new(
         card_key,
-        PreviewFocusTarget::target(shrimply_preview_provider_skia::PreviewTarget::new(
+        PreviewFocusTarget::target(shrimply_preview_provider_nori::PreviewTarget::new(
             owner_id, facet,
         )),
     )
@@ -313,7 +313,7 @@ fn video_address(target: &InspectorTarget) -> Result<&ItemAddress, String> {
 fn vector_control(
     path: String,
     label: &'static str,
-    timeline: &TimelineValue<glam::Vec2>,
+    timeline: &TimelineValue<panko::Vec2>,
     runtime: InspectorRuntime,
     prefixes: [&'static str; 2],
     number: NumberSpec,

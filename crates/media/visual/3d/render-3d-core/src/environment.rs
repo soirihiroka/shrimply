@@ -1,8 +1,8 @@
 //! Environment maps retain linear light, including HDR samples greater than one.
 use super::Render3dError;
+use panko::Color;
 use shrimply_asset::Asset;
-use shrimply_drawing_skia::media;
-use shrimply_math_color::Color;
+use shrimply_drawing::media;
 use skia_safe::{AlphaType, ColorSpace, ColorType};
 use std::{path::Path, sync::Arc};
 

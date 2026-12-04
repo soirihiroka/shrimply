@@ -16,12 +16,12 @@ pub use shrimply_preview_runtime_cuda::{
     playback_speed_label, playback_time_label, rendered_frame_rate_label,
 };
 
+pub use panko::Color;
+pub use panko_core::Fraction;
 pub use shrimply_audio_engine as audio;
 pub use shrimply_components_gtk::{gl_loader, playback_shortcuts};
 pub use shrimply_editor_state::player_state;
 pub use shrimply_editor_state::preview_focus;
-pub use shrimply_math_color::Color;
-pub use shrimply_math_core::Fraction;
 pub use shrimply_project_document::{caption, project, time_format};
 pub use shrimply_project_evaluation as transform_eval;
 pub use shrimply_property_model::timeline_value;
@@ -51,10 +51,10 @@ use crate::video::compositor::VideoEvent;
 use adw::prelude::AdwDialogExt;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
-use shrimply_paint_edit_skia::{PAINT_PREVIEW_STATE, PaintPreviewState};
+use shrimply_paint_edit_nori::{PAINT_PREVIEW_STATE, PaintPreviewState};
 use shrimply_playback_performance as playback_performance;
 
-use shrimply_preview_provider_skia::playback::{
+use shrimply_preview_provider_nori::playback::{
     LoadingIndicator, STEP_REPEAT_TICK, playback_lagging,
 };
 const LOADING_SPINNER_SIZE: i32 = 16;

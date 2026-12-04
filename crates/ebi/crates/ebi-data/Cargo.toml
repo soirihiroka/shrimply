@@ -6,12 +6,12 @@ license.workspace = true
 
 [features]
 default = ["native-text", "media"]
-native-text = ["dep:parley", "dep:skrifa"]
+native-text = ["dep:parley", "ika-fonts/portable"]
 media = ["dep:usvg"]
 
 [dependencies]
 usvg = { workspace = true, optional = true }
-shrimply-fonts.workspace = true
+ika-fonts.workspace = true
 ebi-core.workspace = true
 imbl.workspace = true
 serde.workspace = true
@@ -42,11 +42,10 @@ tree-sitter-sequel = "0.3.13"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 parley = { workspace = true, optional = true, features = ["system"] }
-skrifa = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 parley.workspace = true
-skrifa.workspace = true
+ika-fonts = { workspace = true, features = ["portable"] }
 
 [[test]]
 name = "fonts"

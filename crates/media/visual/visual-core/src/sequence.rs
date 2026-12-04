@@ -93,7 +93,7 @@ pub fn morph_endpoint(items: &[ActiveVideoItem<'_>], index: usize) -> Option<Mor
         }
     };
     let (source, target) =
-        shrimply_math_media::clip_transition_bounds(sample_time, transition.definition.duration);
+        panko_media::clip_transition_bounds(sample_time, transition.definition.duration);
     Some(MorphEndpoint {
         peer_index,
         peer_id: items[peer_index].item.id,

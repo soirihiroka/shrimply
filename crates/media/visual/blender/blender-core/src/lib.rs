@@ -1,6 +1,6 @@
+use panko_core::Fraction;
 use serde::{Deserialize, Serialize};
 use shrimply_local_ipc::{Listener as WorkerListener, Stream as WorkerStream};
-use shrimply_math_core::Fraction;
 use shrimply_trust_core::Child;
 use std::collections::HashMap;
 use std::fs::File;

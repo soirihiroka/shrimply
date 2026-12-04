@@ -591,9 +591,12 @@ impl Runtime<'_, '_> {
                     if let Some(operation) = ebi_core::code::values::Native::from_name(name) {
                         let mut arguments = BTreeMap::new();
                         for (name, value) in supplied {
-                            if matches!(call.builtin.execute, prelude::Execution::Shader { bake: true }) && name == "shader" {
+                            if let prelude::Execution::Shader { target } = call.builtin.execute
+                                && target != crate::textures::ShaderTarget::Source
+                                && name == "shader"
+                            {
                                 let callback = self.expression(value, env)?;
-                                let program = self.shader_program(&callback, expr.span)?;
+                                let program = self.shader_program(&callback, expr.span, target)?;
                                 for (name, value) in std::iter::once(("wgsl", program.source)).chain(program.settings) {
                                     arguments.insert(name.into(), self.graph_node(Node::Constant(value), expr.span)?);
                                 }
@@ -747,8 +750,8 @@ impl Runtime<'_, '_> {
         };
         let mut values = Vec::with_capacity(plane.points.len());
         for &[x, _] in plane.points.iter() {
-            let value =
-                math::from_f64(x).map_err(|error| self.error("S140", error, function.span))?;
+            let value = math::chart::coordinates::sample_fraction(x)
+                .map_err(|error| self.error("S140", error, function.span))?;
             let x = self.graph_node(
                 Node::Constant(Value::Number(Number {
                     value,
@@ -792,6 +795,8 @@ pub(super) fn property_name(name: &str) -> Option<Property> {
         "opacity" => Property::Opacity,
         "fill" => Property::Fill,
         "radius" => Property::Radius,
+        "material" => Property::Material,
+        "corner_style" => Property::CornerStyle,
         "width" => Property::Width,
         "height" => Property::Height,
         "text" => Property::Text,

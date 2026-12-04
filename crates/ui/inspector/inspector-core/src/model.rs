@@ -1,7 +1,7 @@
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Number, Value};
 use shrimply_editor_state::player_state::{self, SharedPlayerState};
-use shrimply_preview_provider_skia::PreviewTarget;
+use shrimply_preview_provider_nori::PreviewTarget;
 use shrimply_project_document::project::{
     AudioSource, Interpolation, ItemAddress, ItemMut, ItemRef, Project, Time, TrackRef,
     TransitionSide, VideoItemContent,
@@ -635,9 +635,9 @@ impl InspectorController {
         &self,
         target: &InspectorTarget,
         path: &str,
-        value: shrimply_math_core::Fraction,
+        value: panko_core::Fraction,
     ) -> Result<(), String> {
-        if !shrimply_math_core::fraction_is_finite(value) {
+        if !panko_core::fraction_is_finite(value) {
             return Err("inspector fraction must be finite".to_string());
         }
         self.edit_value_if_changed_with_refresh(
@@ -650,8 +650,8 @@ impl InspectorController {
                     .pointer_mut(path)
                     .ok_or_else(|| format!("inspector time is no longer available: {path}"))?;
                 *current = serde_json::json!({
-                    "numerator": shrimply_math_core::fraction_numerator(value),
-                    "denominator": shrimply_math_core::fraction_denominator(value),
+                    "numerator": panko_core::fraction_numerator(value),
+                    "denominator": panko_core::fraction_denominator(value),
                 });
                 Ok(true)
             },
@@ -955,7 +955,7 @@ impl InspectorController {
     pub fn apply_project_settings(
         &self,
         canvas_size: shrimply_project_document::project::CanvasSize,
-        frame_rate: shrimply_math_core::Fraction,
+        frame_rate: panko_core::Fraction,
     ) -> Result<(), String> {
         let mut project = self.project.borrow_mut();
         let frame_rate_changed = project.fps != frame_rate;

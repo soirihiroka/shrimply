@@ -2,7 +2,7 @@
 use super::Runtime;
 use serde_json::{Value, json};
 use shrimply_inspector_ffi::timeline_service::Session;
-use shrimply_timeline_skia::ContextMenuRequest;
+use shrimply_timeline_nori::ContextMenuRequest;
 
 impl Runtime {
     pub(super) fn open_timeline_service(

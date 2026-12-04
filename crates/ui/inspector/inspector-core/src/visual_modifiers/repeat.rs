@@ -127,6 +127,6 @@ pub(super) fn vector2<'a>(
     value: &'a RepeatModifier,
     field: &str,
     timeline_id: uuid::Uuid,
-) -> Option<&'a TimelineValue<glam::Vec2>> {
+) -> Option<&'a TimelineValue<panko::Vec2>> {
     (field == "effect/effect/config/step" && value.step.id == timeline_id).then_some(&value.step)
 }

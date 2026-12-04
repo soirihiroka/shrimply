@@ -1,5 +1,5 @@
 use crate::generated::{GeneratedTransition, GeneratedVisual};
-use shrimply_drawing_skia::shape::{ShapeDraw, draw_shape_path, fill_paint, shape_path};
+use shrimply_drawing::shape::{ShapeDraw, draw_shape_path, fill_paint, shape_path};
 use shrimply_project_document::project::{CanvasSize, Color, ShapeItem};
 use shrimply_project_evaluation::{
     TransformEvaluation, TransformExpressionCache, VisualEvaluation,
@@ -60,7 +60,7 @@ pub fn prepare(
             *edge = edge.max(trace_outset);
         }
     }
-    let decoration_offset = glam::Vec2::new(decoration[3], decoration[0]);
+    let decoration_offset = panko::Vec2::new(decoration[3], decoration[0]);
     PreparedShape {
         canvas_size,
         surface_size,
@@ -84,17 +84,17 @@ pub fn decoration_outset(
     let shadow_direction = number_value(&shape.shadow_direction_degrees, evaluation, expressions);
     let shadow_width = number_value(&shape.shadow_width, evaluation, expressions).max(0.0);
     let shadow_blur = number_value(&shape.shadow_blur, evaluation, expressions).max(0.0);
-    let shadow_offset = shrimply_math_media::rotate_degrees(
-        shrimply_math_media::polar_degrees(shadow_distance, shadow_direction),
+    let shadow_offset = panko_media::rotate_degrees(
+        panko_media::polar_degrees(shadow_distance, shadow_direction),
         -rotation_degrees,
     );
-    shrimply_math_media::decoration_outset(outline_width, shadow_offset, shadow_width, shadow_blur)
+    panko_media::decoration_outset(outline_width, shadow_offset, shadow_width, shadow_blur)
 }
 
 pub struct PreparedShape {
     pub canvas_size: CanvasSize,
     pub surface_size: CanvasSize,
-    pub content_offset: glam::Vec2,
+    pub content_offset: panko::Vec2,
     shape: ShapeDraw,
     pub evaluation: shrimply_project_evaluation::VisualEvaluation,
     transition: Option<GeneratedTransition>,
@@ -150,7 +150,7 @@ impl PreparedShape {
         }
         appearance.push(crate::vector_morph::MorphPaintLayer {
             paint: fill_paint(shape.fill, 1.0),
-            offset: glam::Vec2::ZERO,
+            offset: panko::Vec2::ZERO,
         });
         if shape.outline_width > 0.0 {
             let mut paint = fill_paint(shape.outline_color, 1.0);
@@ -158,7 +158,7 @@ impl PreparedShape {
             paint.set_stroke_width(shape.outline_width);
             appearance.push(crate::vector_morph::MorphPaintLayer {
                 paint,
-                offset: glam::Vec2::ZERO,
+                offset: panko::Vec2::ZERO,
             });
         }
         Some(crate::vector_morph::MorphScene {
@@ -215,7 +215,7 @@ fn resolve_shape_draw(
 ) -> ShapeDraw {
     ShapeDraw {
         shape: shape_item.shape.value_at(eval.local_time()),
-        size: vec2_value(&shape_item.size, eval, expression_cache).max(glam::Vec2::splat(1.0)),
+        size: vec2_value(&shape_item.size, eval, expression_cache).max(panko::Vec2::splat(1.0)),
         star_points: shrimply_project_evaluation::resolve(
             &shape_item.star_points,
             eval,
@@ -277,8 +277,8 @@ fn resolve_shape_draw(
             eval,
             expression_cache,
         ),
-        shadow_offset: shrimply_math_media::rotate_degrees(
-            shrimply_math_media::polar_degrees(
+        shadow_offset: panko_media::rotate_degrees(
+            panko_media::polar_degrees(
                 number_value(&shape_item.shadow_distance, eval, expression_cache).max(0.0),
                 number_value(&shape_item.shadow_direction_degrees, eval, expression_cache),
             ),
@@ -360,7 +360,7 @@ fn draw_shape_transition(
                 opacity,
             );
             stroke.set_style(PaintStyle::Stroke);
-            stroke.set_stroke_width(shrimply_math_media::lerp(
+            stroke.set_stroke_width(panko_media::lerp(
                 fallback_trace_width.max(1.0),
                 shape.outline_width,
                 style_progress,
@@ -379,7 +379,7 @@ fn draw_shape_transition(
             let center = Point::new(rect.center_x(), rect.center_y());
             for facet in 0..FACETS {
                 let (offset, rotation, scale, facet_opacity) =
-                    shrimply_math_media::facet_transform(progress, facet, FACETS, extent);
+                    panko_media::facet_transform(progress, facet, FACETS, extent);
                 let clip = crate::path_transition::facet_clip(rect, facet, FACETS);
                 canvas.save();
                 canvas.translate((offset.x, offset.y));
@@ -439,7 +439,7 @@ fn draw_shape_transition(
                 canvas,
                 shape,
                 full,
-                opacity * shrimply_math_media::vector_reveal_opacity(progress),
+                opacity * panko_media::vector_reveal_opacity(progress),
             );
             canvas.draw_path(
                 full,
@@ -461,7 +461,7 @@ fn draw_shape_transition(
                 return;
             };
             let mut filtered = Paint::default();
-            filtered.set_alpha_f(shrimply_math_media::vector_reveal_opacity(progress));
+            filtered.set_alpha_f(panko_media::vector_reveal_opacity(progress));
             filtered.set_image_filter(filter);
             canvas.save_layer(&SaveLayerRec::default().paint(&filtered));
             draw_shape_path(canvas, shape, full, opacity);
@@ -478,7 +478,7 @@ fn draw_shape_transition(
                 return;
             };
             let mut filtered = Paint::default();
-            filtered.set_alpha_f(shrimply_math_media::vector_reveal_opacity(progress));
+            filtered.set_alpha_f(panko_media::vector_reveal_opacity(progress));
             filtered.set_image_filter(filter);
             canvas.save_layer(&SaveLayerRec::default().paint(&filtered));
             draw_shape_path(canvas, shape, full, opacity);
@@ -519,7 +519,7 @@ fn draw_shape_transition(
                 transition.effect_seed,
             );
             let transition_opacity = if transition.effect_fade {
-                shrimply_math_media::vector_reveal_opacity(progress)
+                panko_media::vector_reveal_opacity(progress)
             } else {
                 1.0
             };
@@ -538,9 +538,9 @@ fn number_value(
 }
 
 fn vec2_value(
-    value: &TimelineValue<glam::Vec2>,
+    value: &TimelineValue<panko::Vec2>,
     eval: &TransformEvaluation,
     expression_cache: &mut TransformExpressionCache,
-) -> glam::Vec2 {
+) -> panko::Vec2 {
     shrimply_project_evaluation::resolve_vec2(value, eval, expression_cache)
 }

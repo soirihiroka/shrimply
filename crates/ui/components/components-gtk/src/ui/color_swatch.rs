@@ -3,8 +3,8 @@ use std::cell::{Cell, OnceCell, RefCell};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
+use panko::Color;
 use shrimply_components_core::color::picker;
-use shrimply_math_color::Color;
 
 const WIDTH: i32 = 48;
 const HEIGHT: i32 = 32;

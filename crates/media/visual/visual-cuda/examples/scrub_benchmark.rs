@@ -6,7 +6,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use ffmpeg_next::{self as ffmpeg, sys};
-use shrimply_math_core::{Fraction, Time, fraction_new, frame_index, time_from_frame};
+use panko_core::{Fraction, Time, fraction_new, frame_index, time_from_frame};
 use shrimply_preview_render_core::worker::{VideoCommand, VideoCommandSender, VideoEvent};
 use shrimply_project_document::project::{
     Asset, CanvasSize, Project, VideoItem, VideoItemContent, VideoSampleMethod, VisualTrack,

@@ -22,7 +22,7 @@ use crate::text_render::TextElement;
 use shrimply_project_document::project::{CanvasSize, Project, Time, VideoItem, VideoItemContent};
 use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache, VisualEvaluation};
 
-pub use shrimply_preview_provider_skia::accuracy::{Accuracy, CompositeAccuracy};
+pub use shrimply_preview_provider_nori::accuracy::{Accuracy, CompositeAccuracy};
 
 #[derive(Clone, Copy)]
 pub struct VisualRenderRequest<'a> {

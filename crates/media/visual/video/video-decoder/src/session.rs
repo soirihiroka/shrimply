@@ -7,8 +7,8 @@ use crate::backend::DecoderBackend;
 use crate::math::{frame_time, source_time_to_stream_timestamp};
 use ffmpeg::sys;
 use ffmpeg_next as ffmpeg;
+use panko_core::Time;
 use shrimply_asset::AssetSnapshot;
-use shrimply_math_core::Time;
 use shrimply_visual_frame::VideoFrame;
 
 #[cfg(feature = "cuda")]
@@ -139,7 +139,7 @@ impl VideoDecoderSession {
     }
 
     /// Source metadata rate, following VideoCapture's rational fallback order.
-    pub fn frame_rate(&self) -> shrimply_math_core::Fraction {
+    pub fn frame_rate(&self) -> panko_core::Fraction {
         let stream = self
             .input
             .stream(self.stream_index)
@@ -157,13 +157,10 @@ impl VideoDecoderSession {
             };
         }
         if crate::math::usable_metadata_frame_rate(rate) {
-            shrimply_math_core::fraction_new(
-                i64::from(rate.numerator()),
-                i64::from(rate.denominator()),
-            )
+            panko_core::fraction_new(i64::from(rate.numerator()), i64::from(rate.denominator()))
         } else {
             let time_base = stream.time_base();
-            shrimply_math_core::fraction_new(
+            panko_core::fraction_new(
                 i64::from(time_base.denominator()),
                 i64::from(time_base.numerator()),
             )
@@ -348,7 +345,7 @@ impl VideoDecoderSession {
                 }
             }
         }
-        let position = shrimply_math_core::time_from_frame(index, frame_rate)
+        let position = panko_core::time_from_frame(index, frame_rate)
             .ok_or("video decoder frame index is out of range")?;
         if self.frame_number_clock.is_none() {
             if self.frame_index != 0 || self.seek_target.is_some() {

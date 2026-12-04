@@ -4,17 +4,17 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QPoint, QPointF, QString, QStringList};
-use shrimply_components_skia::canvas::UVec2;
-use shrimply_keyframe_graph_skia::{
+use panko::Color;
+use panko_core::{Time, fraction_denominator, fraction_numerator};
+use panko_interpolation::Interpolation;
+use shrimply_components_nori::canvas::UVec2;
+use shrimply_keyframe_graph_nori::{
     FRAME_GRAPH_CONTEXT_ACTIONS, FrameGraphAction, FrameGraphCommand, FrameGraphComponentAction,
     FrameGraphComponents, FrameGraphKey, FrameGraphKeyMove, FrameGraphModifiers,
     FrameGraphPointerButton, FrameGraphPointerPosition, FrameGraphScrollInput, FrameGraphState,
     KeyframeGraph, KeyframePoint, RawSegment, SpeedSegment,
 };
-use shrimply_math_color::Color;
-use shrimply_math_core::{Time, fraction_denominator, fraction_numerator};
-use shrimply_math_interpolation::Interpolation;
-use shrimply_surface_gl_skia::TimelineRenderer;
+use shrimply_surface_gl::TimelineRenderer;
 use uuid::Uuid;
 
 type SharedGraph = Arc<Mutex<GraphModel>>;
@@ -435,7 +435,7 @@ impl qobject::FrameGraphItem {
         mut self: Pin<&mut Self>,
         contacts: &[qobject::FrameGraphContact],
     ) -> bool {
-        use shrimply_components_skia::{
+        use shrimply_components_nori::{
             canvas::vec2,
             input::{TouchChange, TouchPhase},
         };

@@ -545,12 +545,12 @@ fn analysis_frames(project: &Project, address: &ItemAddress) -> Result<Vec<Analy
     let (start, end) = project
         .projected_item_times(address)
         .ok_or("SAM2 source item is not visible on the timeline")?;
-    let timeline_frames = shrimply_math_core::frame_range(start, end, project.fps)
+    let timeline_frames = panko_core::frame_range(start, end, project.fps)
         .ok_or("project frame rate must be positive for SAM2 analysis")?;
     let mut cache_frames = HashSet::new();
     let mut frames = Vec::new();
     for timeline_frame in timeline_frames {
-        let timeline_position = shrimply_math_core::time_from_frame(timeline_frame, project.fps)
+        let timeline_position = panko_core::time_from_frame(timeline_frame, project.fps)
             .ok_or("project frame rate must be positive for SAM2 analysis")?;
         let Some(sequence_position) =
             project.timeline_time_to_sequence(&address.track(), timeline_position)
@@ -560,7 +560,7 @@ fn analysis_frames(project: &Project, address: &ItemAddress) -> Result<Vec<Analy
         if sequence_position < item.start || sequence_position >= item.end {
             continue;
         }
-        let cache_frame = shrimply_math_core::frame_index(sequence_position, project.fps)
+        let cache_frame = panko_core::frame_index(sequence_position, project.fps)
             .ok_or("project frame rate must be positive for SAM2 analysis")?;
         if cache_frames.insert(cache_frame) {
             frames.push(AnalysisFrame {
@@ -671,7 +671,7 @@ fn analyze_clip(
                 let position = point
                     .position
                     .value_at(prompt_time)
-                    .clamp(glam::Vec2::ZERO, glam::Vec2::ONE);
+                    .clamp(panko::Vec2::ZERO, panko::Vec2::ONE);
                 shrimply_compute_client::Sam2Point {
                     position,
                     label: match point.label {

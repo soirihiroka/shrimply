@@ -109,7 +109,7 @@ impl Renderer {
                         .ok_or("Create compositor image shader")?,
                 );
                 let save = canvas.save();
-                canvas.concat(&shrimply_math_geometry::to_skia_matrix(*transform));
+                canvas.concat(&panko_geometry::to_skia_matrix(*transform));
                 let rect = Rect::new(crop[0], crop[1], crop[2], crop[3]);
                 canvas.draw_rect(rect, &paint);
                 canvas.restore_to_count(save);

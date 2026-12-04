@@ -3,11 +3,11 @@ use ebi_lang::{
     core::{Number, Type, Unit, Value, math},
     expression::{CheckedExpression, Interface},
 };
-use shrimply_keyframe_graph_skia::{
+use panko_core::Time;
+use panko_interpolation::Interpolation;
+use shrimply_keyframe_graph_nori::{
     FrameGraphComponents, FrameGraphState, KeyframeGraph, KeyframePoint, RawSegment,
 };
-use shrimply_math_core::Time;
-use shrimply_math_interpolation::Interpolation;
 use shrimply_property_model::modifier_model::ModifierModel;
 use shrimply_visual_modifiers::{ModifierEffect, ModifierSource, ModifierState, VisualKind};
 use uuid::Uuid;

@@ -5,18 +5,17 @@ edition = "2024"
 
 [dependencies]
 shrimply-components-core.workspace = true
-shrimply-timeline-skia.workspace = true
+shrimply-timeline-nori.workspace = true
 shrimply-timeline-edit = { workspace = true }
-shrimply-components-skia.workspace = true
+shrimply-components-nori.workspace = true
 shrimply-editor-state.workspace = true
-shrimply-math-color.workspace = true
+panko.workspace = true
 shrimply-playback-performance.workspace = true
 shrimply-project-document.workspace = true
 shrimply-property-transfer.workspace = true
-shrimply-surface-gl-skia.workspace = true
+shrimply-surface-gl.workspace = true
 shrimply-cross-ui-theme.workspace = true
 shrimply-visual-cuda.workspace = true
-glam.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 shrimply-pointer-lock-wayland.workspace = true

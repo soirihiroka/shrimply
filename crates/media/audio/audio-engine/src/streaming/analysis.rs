@@ -488,7 +488,7 @@ impl VolumePeakCache {
     }
 
     fn set_project(&self, project: Arc<Project>, revision: u64) {
-        let frame_count = shrimply_math_core::frame_count(project.duration(), project.fps)
+        let frame_count = panko_core::frame_count(project.duration(), project.fps)
             .and_then(|count| usize::try_from(count).ok())
             .unwrap_or(0);
         *self.state.lock().expect("volume peak cache mutex poisoned") = VolumePeakCacheState {
@@ -552,7 +552,7 @@ pub struct FrameVolumeSampler {
     sample_rate: u32,
     project: Option<Arc<Project>>,
     cache_revision: Option<u64>,
-    cache: Option<(u64, shrimply_math_media::FrameVolumeMixer)>,
+    cache: Option<(u64, panko_media::FrameVolumeMixer)>,
     peaks: Arc<VolumePeakCache>,
     resolver: Arc<VolumeFrameResolver>,
 }
@@ -575,7 +575,7 @@ impl FrameVolumeSampler {
         project: &Project,
         position: Time,
         revision: u64,
-    ) -> shrimply_math_media::FrameVolumeMixer {
+    ) -> panko_media::FrameVolumeMixer {
         let _measurement = shrimply_profiling::measure("Volume sampling / Total");
         if self.cache_revision != Some(revision) {
             self.cache_revision = Some(revision);
@@ -584,13 +584,10 @@ impl FrameVolumeSampler {
             self.peaks.set_project(Arc::clone(&project), revision);
             self.project = Some(project);
         }
-        let Some(spans) = shrimply_math_media::timeline_sample_frame_spans(
-            position,
-            project.fps,
-            self.sample_rate,
-            1,
-        ) else {
-            return shrimply_math_media::FrameVolumeMixer::silent(project.audio_tracks.len());
+        let Some(spans) =
+            panko_media::timeline_sample_frame_spans(position, project.fps, self.sample_rate, 1)
+        else {
+            return panko_media::FrameVolumeMixer::silent(project.audio_tracks.len());
         };
         let start_frame = spans[0].0;
         if let Some((_, mixer)) = self
@@ -601,7 +598,7 @@ impl FrameVolumeSampler {
             return mixer.clone();
         }
 
-        let frame_index = shrimply_math_core::frame_index(position, project.fps)
+        let frame_index = panko_core::frame_index(position, project.fps)
             .and_then(|index| usize::try_from(index).ok())
             .unwrap_or(0);
         let end_frame = spans[0].1;
@@ -618,7 +615,7 @@ impl FrameVolumeSampler {
         let frame_count = usize::try_from(end_frame.saturating_sub(start_frame))
             .expect("volume frame exceeds addressable memory");
         let requests = Mutex::new(HashMap::<Vec<usize>, mpsc::Receiver<f32>>::new());
-        let mixer = shrimply_math_media::FrameVolumeMixer::resolving(track_count, move |indices| {
+        let mixer = panko_media::FrameVolumeMixer::resolving(track_count, move |indices| {
             if let Some(value) = peaks.get_or_request(revision, frame_index, indices) {
                 return value;
             }
@@ -631,7 +628,7 @@ impl FrameVolumeSampler {
             value
         })
         .with_deferred_resolver(move |indices| {
-            use shrimply_math_media::VolumeValue;
+            use panko_media::VolumeValue;
             let mut requests = requests.lock().expect("deferred volume requests poisoned");
             let request = requests.entry(indices.to_vec()).or_insert_with(|| {
                 deferred.request(
@@ -695,7 +692,7 @@ fn volume_frame_resolver_worker(
                 );
                 // Scrubbing can retire a frame before its query completes. That
                 // cancels only this response, not the shared resolver worker.
-                let _ = response.send(shrimply_math_media::peak_amplitude(&mixed));
+                let _ = response.send(panko_media::peak_amplitude(&mixed));
             }
         }
     }
@@ -756,7 +753,7 @@ fn cache_project_volume_peaks(
     requested_frame: usize,
     sample_rate: u32,
 ) {
-    let Some(frame_count) = shrimply_math_core::frame_count(project.duration(), project.fps)
+    let Some(frame_count) = panko_core::frame_count(project.duration(), project.fps)
         .and_then(|count| usize::try_from(count).ok())
     else {
         return;
@@ -778,11 +775,10 @@ fn cache_project_volume_peaks(
             return;
         }
         let chunk_frames = (frame_count - first_frame).min(VOLUME_PEAK_CACHE_CHUNK_FRAMES);
-        let Some(position) = shrimply_math_core::time_from_frame(first_frame as u64, project.fps)
-        else {
+        let Some(position) = panko_core::time_from_frame(first_frame as u64, project.fps) else {
             return;
         };
-        let Some(spans) = shrimply_math_media::timeline_sample_frame_spans(
+        let Some(spans) = panko_media::timeline_sample_frame_spans(
             position,
             project.fps,
             sample_rate,
@@ -817,7 +813,7 @@ fn cache_project_volume_peaks(
                     .expect("volume peak cache offset exceeds addressable memory")
                     .checked_mul(CHANNELS)
                     .expect("volume peak cache sample offset overflow");
-                shrimply_math_media::peak_amplitude(&mixed[start..end])
+                panko_media::peak_amplitude(&mixed[start..end])
             })
             .collect::<Vec<_>>();
         let mut state = state.lock().expect("volume peak cache mutex poisoned");

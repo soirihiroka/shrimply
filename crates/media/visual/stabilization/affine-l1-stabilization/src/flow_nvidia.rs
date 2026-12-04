@@ -1,5 +1,5 @@
 use super::estimate_affine_from_points;
-use glam::{Mat3, UVec2, Vec2};
+use panko::{Mat3, UVec2, Vec2};
 use shrimply_gpu_cuda::{CudaContext, CudaStream};
 use shrimply_gpu_cuda_memory::GpuBuffer as DeviceBuffer;
 use shrimply_nvidia_optical_flow::{

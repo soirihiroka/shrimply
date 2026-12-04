@@ -134,7 +134,7 @@ impl Geometry {
     }
 }
 
-pub use shrimply_fonts::TextSegment;
+pub use ika::fonts::TextSegment;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Element {
@@ -204,6 +204,9 @@ pub struct Layout {
     pub plot: Option<Arc<math::projection::Plot>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial_depth: Option<[f32; 3]>,
+    /// Generated geometry positions are already expressed relative to the chart center.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub projected_anchor: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial_normal: Option<[f32; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,6 +246,10 @@ pub struct Layout {
     pub scroll: Option<Vec2>,
     #[serde(skip)]
     pub scroll_range: [f64; 2],
+    #[serde(default, skip_serializing_if = "crate::CornerStyle::is_round")]
+    pub corner_style: crate::CornerStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<Arc<crate::Material>>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -449,6 +456,8 @@ pub enum Property {
     CodeScopeIndicators,
     FontWeight,
     TextCursors,
+    Material,
+    CornerStyle,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -465,50 +474,10 @@ pub struct Motion {
     pub easing: Option<Easing>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Easing {
-    Linear,
-    #[default]
-    Spring,
-    SpringBouncy,
-    CubicIn,
-    CubicOut,
-    Smooth,
-    Smootherstep,
-    Overshoot,
-}
-impl Easing {
-    const OPTIONS: &'static [(&'static str, Self)] = &[
-        ("spring", Easing::Spring),
-        ("spring_bouncy", Easing::SpringBouncy),
-        ("linear", Easing::Linear),
-        ("cubic_in", Easing::CubicIn),
-        ("cubic_out", Easing::CubicOut),
-        ("smooth", Easing::Smooth),
-        ("smootherstep", Easing::Smootherstep),
-        ("overshoot", Easing::Overshoot),
-    ];
+pub use ika::animation::Easing;
 
-    pub fn names() -> impl Iterator<Item = &'static str> {
-        Self::OPTIONS.iter().map(|(name, _)| *name)
-    }
-
-    pub fn ty() -> crate::Type {
-        crate::Type::string_choices(Self::names())
-    }
-
-    pub fn parse(name: &str) -> Result<Self, String> {
-        Self::OPTIONS
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| *value)
-            .ok_or_else(|| {
-                format!(
-                    "unknown easing '{name}'; use {}",
-                    Self::names().collect::<Vec<_>>().join(", ")
-                )
-            })
-    }
+pub fn easing_type() -> crate::Type {
+    crate::Type::string_choices(Easing::names())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -736,6 +705,14 @@ impl Element {
                 return math::projection::Plot::property(self, property);
             }
             Property::Latex => Value::Element(Arc::new(math::latex::content(self)?.clone())),
+            Property::Material => self
+                .layout
+                .material
+                .as_deref()
+                .map(crate::Material::value)
+                .transpose()?
+                .unwrap_or(Value::None),
+            Property::CornerStyle => Value::String(self.layout.corner_style.name().into()),
             Property::TextCursors => Value::List(crate::List::typed(
                 crate::text::Cursor::ty(),
                 self.layout
@@ -896,6 +873,16 @@ impl Element {
             return crate::code::view::set(Arc::make_mut(&mut self.geometry), property, value);
         }
         match property {
+            Property::Material | Property::CornerStyle => {
+                if !matches!(self.geometry.as_ref(), Geometry::Box { .. }) {
+                    return Err(format!("{} is not a Box", self.id));
+                }
+                if property == Property::Material {
+                    self.layout.material = Some(Arc::new(crate::Material::from_value(&value)?));
+                } else {
+                    self.layout.corner_style = crate::CornerStyle::parse(value.string()?)?;
+                }
+            }
             Property::PlotCamera
             | Property::PlotDepth
             | Property::PlotSeries
@@ -2019,21 +2006,20 @@ impl Track {
         Ok(count.checked_sub(1).map(|index| &tracks[index]))
     }
     pub fn progress(&self, time: Fraction) -> Result<Fraction, String> {
-        let time = self.cycle.map_or(Ok(time), |cycle| cycle.time(time))?;
-        let (start, end) = self.interpolation.unwrap_or((self.start, self.end));
-        let time = if self.interpolation.is_some() {
-            time.max(self.start).min(self.end)
-        } else {
-            time
-        };
-        if time >= end {
-            Ok(Fraction::from(1))
-        } else {
-            math::progress(time, start, end)
+        ika::animation::Timing {
+            start: self.start,
+            end: self.end,
+            interpolation: self.interpolation,
+            cycle: self.cycle,
         }
+        .progress(time)
     }
     pub fn sample(&self, time: Fraction) -> Result<Value, String> {
-        self.sample_with(time, math::lerp)
+        if matches!(&self.from, Value::Number(value) if value.unit == crate::Unit::Number) {
+            self.sample_with(time, math::signal_lerp)
+        } else {
+            self.sample_with(time, math::lerp)
+        }
     }
 
     fn sample_visual(&self, time: Fraction) -> Result<Value, String> {
@@ -2151,20 +2137,5 @@ impl Track {
             }
             _ => Err("incompatible track endpoints".into()),
         }
-    }
-}
-
-impl Easing {
-    pub fn apply(self, p: Fraction) -> Result<Fraction, String> {
-        Ok(match self {
-            Easing::Linear => p,
-            Easing::Spring => math::spring(p)?,
-            Easing::SpringBouncy => math::spring_bouncy(p)?,
-            Easing::CubicIn => math::visual_polynomial(p, &[0, 0, 0, 1])?,
-            Easing::CubicOut => math::visual_polynomial(p, &[0, 3, -3, 1])?,
-            Easing::Smooth => math::visual_polynomial(p, &[0, 0, 3, -2])?,
-            Easing::Smootherstep => math::smootherstep(p)?,
-            Easing::Overshoot => math::overshoot(p)?,
-        })
     }
 }

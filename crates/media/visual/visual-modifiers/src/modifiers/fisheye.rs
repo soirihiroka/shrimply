@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::{KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, timeline_value_span};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     Cursor, CursorUpdate, PointerEvent, PreviewBuilder, PreviewContext, PreviewEditOutcome,
     PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget,
 };
@@ -14,16 +14,16 @@ use shrimply_property_model::timeline_value::*;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FisheyeModifier {
     pub intensity: TimelineValue<f32>,
-    pub center: TimelineValue<glam::Vec2>,
+    pub center: TimelineValue<panko::Vec2>,
 }
 
 #[cfg(feature = "preview")]
 struct FisheyePreview {
     target: PreviewTarget,
     original: FisheyeModifier,
-    map: glam::Mat3,
-    size: glam::Vec2,
-    point: glam::Vec2,
+    map: panko::Mat3,
+    size: panko::Vec2,
+    point: panko::Vec2,
     active: bool,
     changed: bool,
 }
@@ -54,7 +54,7 @@ impl FisheyeModifier {
 impl PreviewProvider for FisheyePreview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         _context: &dyn PreviewContext,
     ) {
         super::preview::draw_handle(
@@ -89,8 +89,8 @@ impl PreviewProvider for FisheyePreview {
                 else {
                     return PreviewResponse::IGNORED;
                 };
-                let point = (local / self.size.max(glam::Vec2::ONE))
-                    .clamp(glam::Vec2::ZERO, glam::Vec2::ONE);
+                let point = (local / self.size.max(panko::Vec2::ONE))
+                    .clamp(panko::Vec2::ZERO, panko::Vec2::ONE);
                 let changed = super::preview::set_vec2(
                     &mut edits
                         .target_mut(self.target)
@@ -141,7 +141,7 @@ impl Default for FisheyeModifier {
     fn default() -> Self {
         Self {
             intensity: TimelineValue::<f32>::new_const(0.5),
-            center: TimelineValue::<glam::Vec2>::new_const(glam::Vec2::splat(0.5)),
+            center: TimelineValue::<panko::Vec2>::new_const(panko::Vec2::splat(0.5)),
         }
     }
 }
@@ -175,11 +175,11 @@ impl ModifierModel for FisheyeModifier {
         (self.intensity.id == id).then_some(&mut self.intensity)
     }
 
-    fn number2(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec2>> {
+    fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
         (self.center.id == id).then_some(&self.center)
     }
 
-    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec2>> {
+    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
         (self.center.id == id).then_some(&mut self.center)
     }
 }

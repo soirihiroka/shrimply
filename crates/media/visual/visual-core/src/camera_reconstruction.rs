@@ -8,16 +8,16 @@ use std::{
     time::Duration,
 };
 
-use glam::{Quat, Vec3};
 use hashbrown::HashMap;
 use num_traits::ToPrimitive;
+use panko::{Quat, Vec3};
+use panko_geometry::{
+    InterpolatedCameraMotion, NormalizedCameraPose, interpolate_camera_motion,
+    relative_camera_poses, vertical_fov_degrees_from_focal_length,
+};
 use rusqlite::{Connection, params};
 use shrimply_3dgs_core::{
     COLMAP_TRACKING_MODEL, ColmapCameraModel, ColmapQuality, Projection, TrackingCameraSource,
-};
-use shrimply_math_geometry::{
-    InterpolatedCameraMotion, NormalizedCameraPose, interpolate_camera_motion,
-    relative_camera_poses, vertical_fov_degrees_from_focal_length,
 };
 use shrimply_path_core::project_cache_directory;
 use shrimply_project_document::project::{
@@ -132,7 +132,7 @@ pub fn apply_custom_camera_offset(
     custom_position: Vec3,
     custom_rotation_degrees: Vec3,
 ) -> ReconstructedCameraSample {
-    (camera.position, camera.rotation) = shrimply_math_geometry::apply_reconstructed_camera_motion(
+    (camera.position, camera.rotation) = panko_geometry::apply_reconstructed_camera_motion(
         camera.position,
         camera.rotation,
         custom_position,
@@ -930,8 +930,8 @@ fn load_database() -> Result<HashMap<Uuid, CachedTrack>, String> {
                 Ok(TrackSample {
                     time: Time::from_fraction(row.get(0)?, denominator),
                     pose: NormalizedCameraPose {
-                        position: glam::DVec3::new(row.get(2)?, row.get(3)?, row.get(4)?),
-                        rotation: glam::DQuat::from_xyzw(
+                        position: panko::DVec3::new(row.get(2)?, row.get(3)?, row.get(4)?),
+                        rotation: panko::DQuat::from_xyzw(
                             row.get(5)?,
                             row.get(6)?,
                             row.get(7)?,

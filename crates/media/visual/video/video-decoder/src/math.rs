@@ -1,5 +1,5 @@
 use ffmpeg_next::{self as ffmpeg, sys};
-use shrimply_math_core::{Fraction, Time, fraction_ratio_i128};
+use panko_core::{Fraction, Time, fraction_ratio_i128};
 
 pub(crate) fn frame_time(
     frame: &ffmpeg::frame::Video,
@@ -155,11 +155,10 @@ impl FrameNumberClock {
     }
 
     pub(crate) fn seek_timestamp(&self, index: u64, preroll: u64) -> Option<i64> {
-        let position =
-            shrimply_math_core::time_from_frame(index.saturating_sub(preroll), self.rate)?;
+        let position = panko_core::time_from_frame(index.saturating_sub(preroll), self.rate)?;
         let ticks = rounded_tick(
             position,
-            shrimply_math_core::fraction_new(
+            panko_core::fraction_new(
                 i64::from(self.time_base.denominator()),
                 i64::from(self.time_base.numerator()),
             ),

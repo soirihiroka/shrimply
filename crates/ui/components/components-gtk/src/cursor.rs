@@ -1,9 +1,9 @@
 use crate::canvas::vec2;
 use gtk::gdk;
 use gtk::gdk::prelude::*;
-use shrimply_components_skia::cursor::SoftwareCursor;
+use shrimply_components_nori::cursor::SoftwareCursor;
 
-pub use shrimply_components_skia::cursor::{PlayheadStyle, draw_playhead};
+pub use shrimply_components_nori::cursor::{PlayheadStyle, draw_playhead};
 
 pub const DEFAULT_CURSOR_THEME_SIZE: i32 = 24;
 

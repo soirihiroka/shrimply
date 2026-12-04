@@ -197,7 +197,10 @@ impl Gradient {
             color(to, span)
         } else {
             let source = self.colors[1].as_ref().map_or(from, |(color, _)| color);
-            let mut channels = Color::parse(source).expect("validated utility color").0;
+            let mut channels = Color::parse(source)
+                .expect("validated utility color")
+                .0
+                .to_array();
             channels[3] = Fraction::from(0);
             let channels = Expr::new(
                 ExprKind::List(

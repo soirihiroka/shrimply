@@ -13,7 +13,7 @@ use crate::visual_source::{VisualElement, VisualRender, VisualRenderRequest, Vis
 pub(crate) struct PaintElement {
     item_id: Uuid,
     expressions: TransformExpressionCache,
-    cache: Rc<RefCell<shrimply_paint_skia::PaintCache>>,
+    cache: Rc<RefCell<shrimply_paint_render::PaintCache>>,
 }
 
 impl PaintElement {
@@ -21,7 +21,7 @@ impl PaintElement {
         Self {
             item_id: item.id,
             expressions: TransformExpressionCache::default(),
-            cache: Rc::new(RefCell::new(shrimply_paint_skia::PaintCache::default())),
+            cache: Rc::new(RefCell::new(shrimply_paint_render::PaintCache::default())),
         }
     }
 }
@@ -78,7 +78,6 @@ impl VisualData for DeferredPaintFrame {
     fn rasterize(
         &self,
         compositor: &mut CudaVideoCompositor,
-        drawing_strategy: shrimply_project_document::project::SkiaDrawingStrategy,
         operations: &[crate::layer::VectorOperation],
     ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
         compositor
@@ -88,7 +87,6 @@ impl VisualData for DeferredPaintFrame {
                 &self.0,
                 &self.0.evaluation,
                 operations,
-                drawing_strategy,
             )
             .map(Rc::new)
     }

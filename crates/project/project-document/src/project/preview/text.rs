@@ -1,5 +1,5 @@
-use glam::{Mat3, Vec2};
-use shrimply_preview_provider_skia::{
+use panko::{Mat3, Vec2};
+use shrimply_preview_provider_nori::{
     Color, Cursor, CursorUpdate, PointerEvent, PreviewBuilder, PreviewContext, PreviewEditOutcome,
     PreviewEditSink, PreviewFacetKey, PreviewItemGeometry, PreviewProvider, PreviewRefresh,
     PreviewResponse, PreviewTarget, Rect, draw_control_line, draw_control_rect, draw_keypoint,
@@ -187,7 +187,7 @@ impl TextAppearanceHandler {
 impl PreviewProvider for TextAppearanceHandler {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         context: &dyn PreviewContext,
     ) {
         let map = self.screen_map(context);
@@ -201,7 +201,7 @@ impl PreviewProvider for TextAppearanceHandler {
                 min: content_bounds.min - outline,
                 max: content_bounds.max + outline,
             },
-            shrimply_preview_provider_skia::selection_color(),
+            shrimply_preview_provider_nori::selection_color(),
         );
 
         let center = map.transform_point2(content_bounds.center());

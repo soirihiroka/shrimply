@@ -1,8 +1,8 @@
 //! Translate native screen-capture lifecycle to the shared timeline recording owner.
 use super::Runtime;
+use panko_core::{Fraction, Time, fraction_denominator, fraction_numerator};
 use serde_json::{Value, json};
-use shrimply_math_core::{Fraction, Time, fraction_denominator, fraction_numerator};
-use shrimply_timeline_skia::recording::{
+use shrimply_timeline_nori::recording::{
     FinishedVideoRecording, VideoRecordingCommand, VideoRecordingEvent,
 };
 use std::path::PathBuf;
@@ -37,7 +37,7 @@ impl Drop for Recording {
 impl Runtime {
     pub fn request_recording(
         &mut self,
-        request: shrimply_timeline_skia::scene::TrackRecordingRequest,
+        request: shrimply_timeline_nori::scene::TrackRecordingRequest,
     ) -> Result<(), String> {
         let key = request.key;
         let operation = match key.kind {

@@ -11,7 +11,7 @@ headless-check:
 	$(CARGO) test -p ebi-data --no-default-features --no-fail-fast
 	$(CARGO) test -p ebi-lang --no-default-features --test headless
 	$(CARGO) tree -p ebi-lang --no-default-features --prefix none --edges normal > target/headless-dependencies.txt
-	@if rg '^(pango[^ ]*|pangocairo[^ ]*|cairo[^ ]*|skia[^ ]*|shrimply-drawing-skia) ' target/headless-dependencies.txt; then echo "Native rendering dependency leaked into the headless language" >&2; exit 1; fi
+	@if rg '^(pango[^ ]*|pangocairo[^ ]*|cairo[^ ]*|skia[^ ]*|shrimply-drawing) ' target/headless-dependencies.txt; then echo "Native rendering dependency leaked into the headless language" >&2; exit 1; fi
 .PHONY: headless-bench
 headless-bench:
 	$(CARGO) test --release -p ebi-lang --no-default-features --test headless headless_duration_reload_benchmark -- --ignored --nocapture
@@ -134,7 +134,7 @@ lsp-check:
 	$(CARGO) clippy -p ebi-lsp --all-targets -- -D warnings
 	$(CARGO) test -p ebi-lsp --no-fail-fast
 	$(CARGO) tree -p ebi-lsp --prefix none --edges normal > target/lsp-dependencies.txt
-	@if rg '^(pango[^ ]*|pangocairo[^ ]*|cairo[^ ]*|skia[^ ]*|shrimply-drawing-skia) ' target/lsp-dependencies.txt; then echo "Native rendering dependency leaked into the language server" >&2; exit 1; fi
+	@if rg '^(pango[^ ]*|pangocairo[^ ]*|cairo[^ ]*|skia[^ ]*|shrimply-drawing) ' target/lsp-dependencies.txt; then echo "Native rendering dependency leaked into the language server" >&2; exit 1; fi
 
 .PHONY: reactive-bench
 reactive-bench:

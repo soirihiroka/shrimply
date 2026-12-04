@@ -31,7 +31,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0"
 dependencies = [
  "crypto-common 0.1.7",
- "generic-array 0.14.7",
+ "generic-array",
 ]
 
 [[package]]
@@ -209,15 +209,6 @@ name = "anymap3"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fb5dfbc6d8d2675589ccbe4d0fd61df2419075625f8c1a62325e718e2b0049f9"
-
-[[package]]
-name = "approx"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab112f0a86d568ea0e627cc1d6be74a1e9cd55214684db5561995f6dad897c6"
-dependencies = [
- "num-traits",
-]
 
 [[package]]
 name = "arc-swap"
@@ -1174,7 +1165,7 @@ version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
- "generic-array 0.14.7",
+ "generic-array",
  "rand_core 0.6.4",
  "typenum",
 ]
@@ -1668,9 +1659,9 @@ dependencies = [
  "ebi-lang",
  "ebi-render",
  "ebi-runtime",
+ "panko",
  "png",
  "serde_json",
- "shrimply-math-color",
  "tempfile",
 ]
 
@@ -1679,21 +1670,21 @@ name = "ebi-core"
 version = "0.1.0"
 dependencies = [
  "fraction",
- "glam 0.34.1",
+ "ika",
  "image",
  "imbl",
+ "nori",
  "num-traits",
+ "panko",
+ "panko-core",
+ "panko-interpolation",
  "ratex-layout",
  "ratex-parser",
  "ratex-svg",
  "ratex-types",
  "serde",
  "serde_json",
- "shrimply-fonts",
- "shrimply-math-color",
- "shrimply-math-core",
  "shrimply-resource-pipeline",
- "taffy",
  "usvg",
 ]
 
@@ -1703,6 +1694,7 @@ version = "0.1.0"
 dependencies = [
  "branches",
  "ebi-core",
+ "ika-fonts",
  "image",
  "imbl",
  "num-traits",
@@ -1710,8 +1702,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
- "shrimply-fonts",
- "skrifa",
  "toml 0.8.23",
  "tree-sitter",
  "tree-sitter-bash",
@@ -1749,6 +1739,7 @@ dependencies = [
  "ebi-core",
  "ebi-data",
  "ebi-render",
+ "ika",
  "imbl",
  "regex",
  "serde",
@@ -1770,14 +1761,11 @@ dependencies = [
 name = "ebi-render"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "ebi-core",
  "ebi-data",
- "futures-channel",
- "glam 0.34.1",
+ "ika",
  "lyon_path",
- "lyon_tessellation",
- "png",
+ "panko",
  "pollster",
  "serde_json",
  "web-time",
@@ -2217,42 +2205,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "fundsp"
-version = "0.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6969e5c9d5c5c704723f547237494fde9b1addf16f718f65cd786b3b6e320a4f"
-dependencies = [
- "dyn-clone",
- "funutd",
- "hashbrown 0.16.1",
- "libm",
- "microfft",
- "num-complex",
- "numeric-array",
- "once_cell",
- "resampler",
- "thingbuf",
- "tinyvec",
- "wide 1.7.1",
-]
-
-[[package]]
 name = "funty"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6d5a32815ae3f33302d95fdcb2ce17862f8c65363dcfd29360480ba1001fc9c"
-
-[[package]]
-name = "funutd"
-version = "0.16.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30f658de1fbeca3b70faf090e33d1ecf32b0efd1805bede4a8fd6ef562b7ab83"
-dependencies = [
- "dyn-clone",
- "glam 0.28.0",
- "hashbrown 0.14.5",
- "libm",
-]
 
 [[package]]
 name = "futures"
@@ -2422,16 +2378,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "generic-array"
-version = "1.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "337d46834ee672ab3e48caca2cb0c78cc174fb12b3a68d0d88f99a0519a5e36e"
-dependencies = [
- "rustversion",
- "typenum",
-]
-
-[[package]]
 name = "generic_singleton"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2520,48 +2466,6 @@ dependencies = [
  "libc",
  "system-deps 9.0.1",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "glam"
-version = "0.28.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "779ae4bf7e8421cf91c0b3b64e7e8b40b862fba4d393f59150042de7c4965a94"
-dependencies = [
- "libm",
-]
-
-[[package]]
-name = "glam"
-version = "0.30.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
-
-[[package]]
-name = "glam"
-version = "0.31.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "556f6b2ea90b8d15a74e0e7bb41671c9bdf38cd9f78c284d750b9ce58a2b5be7"
-
-[[package]]
-name = "glam"
-version = "0.32.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f70749695b063ecbf6b62949ccccde2e733ec3ecbbd71d467dca4e5c6c97cca0"
-
-[[package]]
-name = "glam"
-version = "0.33.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
-
-[[package]]
-name = "glam"
-version = "0.34.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc148d4ddd3930c52f9e5ae79b89805c6f07e9ff417e7b083e0348cea60a5aba"
-dependencies = [
- "serde_core",
 ]
 
 [[package]]
@@ -2892,10 +2796,6 @@ name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
-dependencies = [
- "ahash",
- "allocator-api2 0.2.21",
-]
 
 [[package]]
 name = "hashbrown"
@@ -3385,6 +3285,102 @@ dependencies = [
 ]
 
 [[package]]
+name = "ika"
+version = "0.1.0"
+dependencies = [
+ "ika-2d",
+ "ika-animation",
+ "ika-fonts",
+ "ika-icons",
+ "ika-image",
+ "ika-layout",
+ "ika-wgpu",
+ "panko",
+ "usvg",
+ "wgpu",
+]
+
+[[package]]
+name = "ika-2d"
+version = "0.1.0"
+dependencies = [
+ "ika-fonts",
+ "lyon_path",
+ "lyon_tessellation",
+ "panko",
+ "panko-interpolation",
+ "usvg",
+]
+
+[[package]]
+name = "ika-animation"
+version = "0.1.0"
+dependencies = [
+ "fraction",
+ "imbl",
+ "num-traits",
+ "panko-core",
+ "panko-interpolation",
+ "serde",
+]
+
+[[package]]
+name = "ika-fonts"
+version = "0.1.0"
+dependencies = [
+ "cairo-rs",
+ "pango",
+ "pangocairo",
+ "parley",
+ "serde",
+ "shrimply-resource-pipeline",
+ "skrifa",
+ "tempfile",
+ "ttf-parser",
+]
+
+[[package]]
+name = "ika-icons"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "panko",
+ "quick-xml 0.42.0",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ika-image"
+version = "0.1.0"
+dependencies = [
+ "png",
+]
+
+[[package]]
+name = "ika-layout"
+version = "0.1.0"
+dependencies = [
+ "fraction",
+ "ika-animation",
+ "taffy",
+]
+
+[[package]]
+name = "ika-wgpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "futures-channel",
+ "ika-2d",
+ "naga",
+ "panko",
+ "pollster",
+ "shrimply-resource-pipeline",
+ "wgpu",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3437,7 +3433,7 @@ dependencies = [
  "rand_xoshiro",
  "serde_core",
  "version_check",
- "wide 0.7.33",
+ "wide",
 ]
 
 [[package]]
@@ -3531,7 +3527,7 @@ version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
- "generic-array 0.14.7",
+ "generic-array",
 ]
 
 [[package]]
@@ -4274,17 +4270,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "microfft"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2b6673eb0cc536241d6734c2ca45abfdbf90e9e7791c66a36a7ba3c315b76cf"
-dependencies = [
- "cfg-if",
- "num-complex",
- "static_assertions",
-]
-
-[[package]]
 name = "miette"
 version = "7.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4459,37 +4444,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nalgebra"
-version = "0.35.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "adc43a60c217b0c6ff46e47f26911015ad8d2e5a8be1af668c67e370d99a4346"
-dependencies = [
- "approx",
- "glam 0.30.10",
- "glam 0.31.1",
- "glam 0.32.1",
- "glam 0.33.12",
- "matrixmultiply",
- "nalgebra-macros",
- "num-complex",
- "num-rational",
- "num-traits",
- "simba",
- "typenum",
-]
-
-[[package]]
-name = "nalgebra-macros"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "973e7178a678cfd059ccec50887658d482ce16b0aa9da3888ddeab5cd5eb4889"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "ndarray"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4593,6 +4547,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2de2bc5b451bfedaef92c90b8939a8fff5770bdcc1fafd6239d086aab8fa6b29"
 dependencies = [
  "nom 8.0.0",
+]
+
+[[package]]
+name = "nori"
+version = "0.1.0"
+dependencies = [
+ "ika",
+ "panko",
+ "panko-geometry",
+ "panko-interpolation",
+ "web-time",
 ]
 
 [[package]]
@@ -4757,16 +4722,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "numeric-array"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60a6096447d657bfba01c49d38338b6c8e68e0e34d595360345375b798a4a765"
-dependencies = [
- "generic-array 1.4.5",
- "num-traits",
 ]
 
 [[package]]
@@ -5277,6 +5232,65 @@ dependencies = [
  "libc",
  "pango-sys",
  "system-deps 9.0.1",
+]
+
+[[package]]
+name = "panko"
+version = "0.1.0"
+dependencies = [
+ "gdk4",
+ "num-traits",
+ "oklab",
+ "rayon",
+ "serde",
+ "shrimply-gpu-cuda",
+ "skia-safe",
+]
+
+[[package]]
+name = "panko-core"
+version = "0.1.0"
+dependencies = [
+ "fraction",
+ "num-traits",
+ "serde",
+]
+
+[[package]]
+name = "panko-geometry"
+version = "0.1.0"
+dependencies = [
+ "panko",
+ "rayon",
+ "serde",
+ "skia-safe",
+ "uuid",
+]
+
+[[package]]
+name = "panko-interpolation"
+version = "0.1.0"
+dependencies = [
+ "fraction",
+ "num-traits",
+ "schemars",
+ "serde",
+]
+
+[[package]]
+name = "panko-media"
+version = "0.1.0"
+dependencies = [
+ "hashbrown 0.17.1",
+ "libm",
+ "num-traits",
+ "panko",
+ "panko-core",
+ "panko-geometry",
+ "panko-interpolation",
+ "serde",
+ "shrimply-project-types",
+ "shrimply-render-core",
 ]
 
 [[package]]
@@ -6475,15 +6489,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "resampler"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80f5ab61459422b1a350caae1aadef48ebae234b12e80248e9ba9557018ef060"
-dependencies = [
- "libm",
-]
-
-[[package]]
 name = "rgb"
 version = "0.8.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6798,15 +6803,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "safe_arch"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42c6efa15875e6ecb39ca61fb0b0c1a40b84fac5a5ffe71eef7d1000c8eb3f5f"
-dependencies = [
- "bytemuck",
-]
-
-[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7075,8 +7071,8 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 name = "shrimply-3d-control-core"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
- "shrimply-math-geometry",
+ "panko",
+ "panko-geometry",
  "shrimply-transform-3d",
 ]
 
@@ -7084,7 +7080,7 @@ dependencies = [
 name = "shrimply-3dgs-core"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
+ "panko",
  "rayon",
  "serde",
  "serde_json",
@@ -7132,7 +7128,6 @@ name = "shrimply-affine-l1-stabilization"
 version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
- "glam 0.34.1",
  "good_lp",
  "highs-sys",
  "objc2",
@@ -7140,11 +7135,12 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation",
  "objc2-vision",
+ "panko",
+ "panko-core",
+ "panko-geometry",
  "shrimply-asset",
  "shrimply-gpu-cuda",
  "shrimply-gpu-cuda-memory",
- "shrimply-math-core",
- "shrimply-math-geometry",
  "shrimply-nvidia-optical-flow",
  "shrimply-render-kernels-cuda",
  "shrimply-render-metal",
@@ -7158,8 +7154,8 @@ dependencies = [
 name = "shrimply-anime4k-cuda"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "hashbrown 0.17.1",
+ "panko",
  "shrimply-gpu-cuda",
  "shrimply-gpu-cuda-memory",
  "shrimply-render-core",
@@ -7174,7 +7170,7 @@ dependencies = [
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
- "shrimply-components-core",
+ "ika",
 ]
 
 [[package]]
@@ -7199,14 +7195,15 @@ dependencies = [
  "deep_filter",
  "easyfft",
  "ffmpeg-next",
- "fundsp",
  "futures-util",
- "glam 0.34.1",
  "hashbrown 0.17.1",
  "libc",
  "ndarray",
  "ndk-context",
  "nnnoiseless",
+ "panko",
+ "panko-core",
+ "panko-media",
  "rayon",
  "rusqlite",
  "serde",
@@ -7215,8 +7212,6 @@ dependencies = [
  "shrimply-audio-modifiers",
  "shrimply-compute-client",
  "shrimply-lip-sync",
- "shrimply-math-core",
- "shrimply-math-media",
  "shrimply-media-info",
  "shrimply-path-core",
  "shrimply-profiling",
@@ -7248,8 +7243,8 @@ dependencies = [
 name = "shrimply-background"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "hashbrown 0.17.1",
+ "panko",
  "serde",
  "shrimply-property-model",
  "strum 0.28.0",
@@ -7261,11 +7256,11 @@ name = "shrimply-blender-core"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "panko-core",
  "serde",
  "serde_json",
  "shrimply-i18n",
  "shrimply-local-ipc",
- "shrimply-math-core",
  "shrimply-trust-core",
  "tempfile",
 ]
@@ -7274,7 +7269,7 @@ dependencies = [
 name = "shrimply-caption-export-core"
 version = "0.1.0"
 dependencies = [
- "shrimply-math-core",
+ "panko-core",
  "shrimply-project-document",
 ]
 
@@ -7286,6 +7281,7 @@ dependencies = [
  "clap 4.6.7",
  "ebi-cli",
  "ebi-lsp",
+ "panko-core",
  "schemars",
  "serde",
  "serde_json",
@@ -7296,7 +7292,6 @@ dependencies = [
  "shrimply-export-core",
  "shrimply-export-cuda",
  "shrimply-export-metal",
- "shrimply-math-core",
  "shrimply-preferences-core",
  "shrimply-process-reporting",
  "shrimply-project-document",
@@ -7311,9 +7306,10 @@ version = "0.2.0"
 dependencies = [
  "ebi-core",
  "ebi-editor",
- "shrimply-components-skia",
+ "nori",
+ "panko",
+ "shrimply-components-nori",
  "shrimply-cross-ui-theme",
- "shrimply-math-color",
  "skia-safe",
 ]
 
@@ -7322,23 +7318,24 @@ name = "shrimply-components-appkit"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "ika",
  "objc2",
  "objc2-app-kit",
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-quartz-core",
+ "panko",
+ "panko-core",
+ "panko-interpolation",
  "shrimply-code-editor-ffi",
  "shrimply-components-core",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-cross-ui-theme",
  "shrimply-framegraph-appkit",
- "shrimply-framegraph-skia",
+ "shrimply-framegraph-nori",
  "shrimply-i18n",
- "shrimply-keyframe-graph-skia",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-interpolation",
- "shrimply-surface-metal-skia",
+ "shrimply-keyframe-graph-nori",
+ "shrimply-surface-metal",
  "skia-safe",
  "uuid",
 ]
@@ -7347,12 +7344,11 @@ dependencies = [
 name = "shrimply-components-core"
 version = "0.1.0"
 dependencies = [
- "quick-xml 0.42.0",
+ "panko",
+ "panko-core",
  "serde",
  "serde_json",
  "shrimply-i18n",
- "shrimply-math-color",
- "shrimply-math-core",
  "shrimply-profiling",
  "shrimply-project-types",
  "typos",
@@ -7367,12 +7363,12 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "panko",
  "shrimply-components-appkit",
  "shrimply-components-core",
  "shrimply-components-demo-core",
  "shrimply-cross-ui-theme",
- "shrimply-keyframe-graph-skia",
- "shrimply-math-color",
+ "shrimply-keyframe-graph-nori",
  "shrimply-process-reporting",
  "shrimply-profiling",
  "skia-safe",
@@ -7383,9 +7379,9 @@ name = "shrimply-components-demo-core"
 version = "0.1.0"
 dependencies = [
  "ebi-lang",
- "shrimply-keyframe-graph-skia",
- "shrimply-math-core",
- "shrimply-math-interpolation",
+ "panko-core",
+ "panko-interpolation",
+ "shrimply-keyframe-graph-nori",
  "shrimply-property-model",
  "shrimply-visual-modifiers",
  "uuid",
@@ -7397,14 +7393,14 @@ version = "0.1.0"
 dependencies = [
  "gtk4",
  "libadwaita",
+ "panko",
  "shrimply-code-editor-ffi",
  "shrimply-components-core",
  "shrimply-components-demo-core",
  "shrimply-components-gtk",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-cross-ui-theme",
- "shrimply-keyframe-graph-skia",
- "shrimply-math-color",
+ "shrimply-keyframe-graph-nori",
  "shrimply-profiling",
 ]
 
@@ -7416,11 +7412,11 @@ dependencies = [
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
+ "panko-core",
  "shrimply-application-qt",
  "shrimply-components-demo-core",
  "shrimply-components-qt",
- "shrimply-keyframe-graph-skia",
- "shrimply-math-core",
+ "shrimply-keyframe-graph-nori",
  "shrimply-process-reporting",
  "shrimply-profiling",
 ]
@@ -7434,30 +7430,48 @@ dependencies = [
  "glow",
  "gtk4",
  "hashbrown 0.17.1",
+ "ika",
  "libadwaita",
  "num-traits",
+ "panko",
+ "panko-core",
+ "panko-geometry",
+ "panko-interpolation",
  "shrimply-code-editor-ffi",
  "shrimply-components-core",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-cross-ui-core",
  "shrimply-cross-ui-theme",
- "shrimply-framegraph-skia",
+ "shrimply-framegraph-nori",
  "shrimply-i18n",
- "shrimply-keyframe-graph-skia",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-geometry",
- "shrimply-math-interpolation",
+ "shrimply-keyframe-graph-nori",
  "shrimply-pointer-lock-wayland",
  "shrimply-project-types",
  "shrimply-resource-pipeline",
- "shrimply-surface-gl-skia",
+ "shrimply-surface-gl",
  "shrimply-trust-core",
  "skia-safe",
  "sourceview5",
  "strum 0.28.0",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "shrimply-components-nori"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "cached",
+ "hashbrown 0.17.1",
+ "ika",
+ "ika-fonts",
+ "nori",
+ "panko",
+ "panko-geometry",
+ "shrimply-components-core",
+ "shrimply-cross-ui-theme",
+ "skia-safe",
 ]
 
 [[package]]
@@ -7468,50 +7482,35 @@ dependencies = [
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
+ "panko",
+ "panko-core",
+ "panko-interpolation",
  "serde_json",
  "shrimply-application-qt",
  "shrimply-code-editor-ffi",
  "shrimply-components-core",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-cross-ui-core",
  "shrimply-cross-ui-theme",
  "shrimply-i18n-qt",
- "shrimply-keyframe-graph-skia",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-interpolation",
+ "shrimply-keyframe-graph-nori",
  "shrimply-pointer-lock-wayland",
  "shrimply-process-reporting",
  "shrimply-project-types",
- "shrimply-surface-gl-skia",
+ "shrimply-surface-gl",
  "uuid",
-]
-
-[[package]]
-name = "shrimply-components-skia"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "cached",
- "hashbrown 0.17.1",
- "shrimply-components-core",
- "shrimply-cross-ui-theme",
- "shrimply-fonts",
- "shrimply-math-color",
- "shrimply-math-geometry",
- "skia-safe",
 ]
 
 [[package]]
 name = "shrimply-compute-client"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
+ "panko",
+ "panko-geometry",
  "reqwest",
  "rmp-serde",
  "serde",
  "serde_bytes",
- "shrimply-math-geometry",
  "tokio",
  "tracing",
  "uuid",
@@ -7525,6 +7524,7 @@ dependencies = [
  "gio",
  "glib",
  "libloading 0.9.0",
+ "panko-core",
  "shrimply-asset",
  "shrimply-audio-engine",
  "shrimply-blender-core",
@@ -7533,7 +7533,6 @@ dependencies = [
  "shrimply-i18n",
  "shrimply-kdenlive-parser",
  "shrimply-launcher-ffi",
- "shrimply-math-core",
  "shrimply-media-import",
  "shrimply-otio-parser",
  "shrimply-playback-performance",
@@ -7552,7 +7551,7 @@ dependencies = [
 name = "shrimply-cross-ui-theme"
 version = "0.1.0"
 dependencies = [
- "shrimply-math-color",
+ "panko",
 ]
 
 [[package]]
@@ -7560,7 +7559,7 @@ name = "shrimply-decoder-pool"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.1",
- "shrimply-math-core",
+ "panko-core",
 ]
 
 [[package]]
@@ -7585,8 +7584,8 @@ name = "shrimply-denoise-optix"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "panko",
  "shrimply-gpu-cuda",
- "shrimply-math-color",
 ]
 
 [[package]]
@@ -7597,30 +7596,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-discrete-keyframe-graph-skia"
+name = "shrimply-discrete-keyframe-graph-nori"
 version = "0.1.0"
 dependencies = [
- "shrimply-components-skia",
- "shrimply-math-color",
- "shrimply-math-core",
+ "panko",
+ "panko-core",
+ "shrimply-components-nori",
 ]
 
 [[package]]
-name = "shrimply-drawing-skia"
+name = "shrimply-drawing"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "glam 0.34.1",
+ "ika-fonts",
  "image",
  "imgalifier-avif",
  "imgalifier-heif",
  "jxl-oxide",
  "moxcms 0.9.1",
+ "panko",
+ "panko-core",
+ "panko-geometry",
  "png",
- "shrimply-fonts",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-geometry",
  "shrimply-resource-pipeline",
  "skia-safe",
 ]
@@ -7630,7 +7628,8 @@ name = "shrimply-editing-api"
 version = "0.2.0"
 dependencies = [
  "gio",
- "glam 0.34.1",
+ "panko",
+ "panko-core",
  "regex",
  "schemars",
  "serde",
@@ -7638,7 +7637,6 @@ dependencies = [
  "sha2",
  "shrimply-asset",
  "shrimply-local-ipc",
- "shrimply-math-core",
  "shrimply-media-import",
  "shrimply-media-info",
  "shrimply-path-core",
@@ -7666,6 +7664,8 @@ dependencies = [
  "ffmpeg-next",
  "futures-util",
  "glib",
+ "ika",
+ "panko-core",
  "serde_json",
  "shrimply-asset",
  "shrimply-audio-engine",
@@ -7675,7 +7675,6 @@ dependencies = [
  "shrimply-editor-state",
  "shrimply-local-ipc",
  "shrimply-manim-bridge",
- "shrimply-math-core",
  "shrimply-path-core",
  "shrimply-preview-render-metal",
  "shrimply-preview-render-vulkan",
@@ -7694,7 +7693,6 @@ dependencies = [
  "shrimply-visual-core",
  "shrimply-visual-cuda",
  "shrimply-visual-modifiers",
- "skia-safe",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -7708,11 +7706,14 @@ name = "shrimply-editor-android"
 version = "0.2.0"
 dependencies = [
  "ash",
- "glam 0.34.1",
  "hashbrown 0.17.1",
+ "ika",
+ "ika-fonts",
  "jni",
  "ndk",
  "notify",
+ "panko",
+ "panko-core",
  "rustls-platform-verifier",
  "serde_json",
  "shrimply-asset",
@@ -7720,26 +7721,24 @@ dependencies = [
  "shrimply-caption-export-core",
  "shrimply-code-editor-ffi",
  "shrimply-components-core",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-cross-ui-theme",
  "shrimply-editing-api",
  "shrimply-editing-runtime",
  "shrimply-editor-state",
  "shrimply-export-core",
- "shrimply-fonts",
- "shrimply-framegraph-skia",
+ "shrimply-framegraph-nori",
  "shrimply-i18n",
  "shrimply-inspector-core",
  "shrimply-inspector-ffi",
  "shrimply-launcher-ffi",
- "shrimply-math-core",
  "shrimply-media-import",
  "shrimply-path-core",
  "shrimply-playback-performance",
  "shrimply-player-core",
  "shrimply-preferences-core",
- "shrimply-preview-interaction-skia",
- "shrimply-preview-provider-skia",
+ "shrimply-preview-interaction-nori",
+ "shrimply-preview-provider-nori",
  "shrimply-preview-render-core",
  "shrimply-preview-render-vulkan",
  "shrimply-profiling",
@@ -7752,8 +7751,7 @@ dependencies = [
  "shrimply-resource-pipeline",
  "shrimply-settings-ffi",
  "shrimply-timeline-edit",
- "shrimply-timeline-paint-skia",
- "shrimply-timeline-skia",
+ "shrimply-timeline-nori",
  "shrimply-video-decoder",
  "shrimply-video-recording",
  "shrimply-visual-frame",
@@ -7767,19 +7765,20 @@ name = "shrimply-editor-appkit"
 version = "0.2.0"
 dependencies = [
  "block2",
- "glam 0.34.1",
  "objc2",
  "objc2-app-kit",
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-quartz-core",
  "objc2-uniform-type-identifiers",
+ "panko",
+ "panko-core",
  "serde_json",
  "shrimply-asset",
  "shrimply-caption-export-core",
  "shrimply-components-appkit",
  "shrimply-components-core",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-cross-ui-core",
  "shrimply-cross-ui-theme",
  "shrimply-editor-state",
@@ -7788,20 +7787,19 @@ dependencies = [
  "shrimply-export-metal",
  "shrimply-i18n",
  "shrimply-inspector-appkit",
- "shrimply-math-core",
  "shrimply-media-info",
- "shrimply-paint-edit-skia",
+ "shrimply-paint-edit-nori",
  "shrimply-playback-performance",
- "shrimply-preview-interaction-skia",
- "shrimply-preview-provider-skia",
+ "shrimply-preview-interaction-nori",
+ "shrimply-preview-provider-nori",
  "shrimply-preview-render-core",
  "shrimply-preview-render-metal",
  "shrimply-process-reporting",
  "shrimply-project-document",
  "shrimply-project-evaluation",
  "shrimply-settings-ffi",
- "shrimply-surface-metal-skia",
- "shrimply-timeline-skia",
+ "shrimply-surface-metal",
+ "shrimply-timeline-nori",
  "shrimply-trust-core",
  "shrimply-tts",
  "shrimply-video-recording",
@@ -7819,7 +7817,6 @@ dependencies = [
  "async-channel",
  "ffmpeg-next",
  "gdk-pixbuf",
- "glam 0.34.1",
  "glib",
  "glow",
  "gtk4",
@@ -7827,6 +7824,8 @@ dependencies = [
  "libc",
  "num-traits",
  "pango",
+ "panko",
+ "panko-core",
  "serde_json",
  "shrimply-asset",
  "shrimply-audio-engine",
@@ -7841,7 +7840,6 @@ dependencies = [
  "shrimply-inspector-gtk",
  "shrimply-kdenlive-parser",
  "shrimply-manim-bridge",
- "shrimply-math-core",
  "shrimply-otio-parser",
  "shrimply-playback-performance",
  "shrimply-preferences-core",
@@ -7871,6 +7869,7 @@ dependencies = [
  "cxx-qt-build",
  "cxx-qt-lib",
  "ffmpeg-next",
+ "panko-core",
  "serde_json",
  "shrimply-application-qt",
  "shrimply-components-qt",
@@ -7879,7 +7878,6 @@ dependencies = [
  "shrimply-export-qt",
  "shrimply-i18n-qt",
  "shrimply-inspector-qt",
- "shrimply-math-core",
  "shrimply-preferences-qt",
  "shrimply-preview-qt",
  "shrimply-preview-render-core",
@@ -7897,11 +7895,11 @@ name = "shrimply-editor-state"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.1",
+ "panko-core",
  "shrimply-manim-state",
- "shrimply-math-core",
  "shrimply-player-core",
  "shrimply-preferences-core",
- "shrimply-preview-provider-skia",
+ "shrimply-preview-provider-nori",
  "shrimply-process-reporting",
  "shrimply-profiling",
  "shrimply-project-document",
@@ -7933,6 +7931,9 @@ dependencies = [
  "hound",
  "libc",
  "ndk",
+ "panko",
+ "panko-core",
+ "panko-media",
  "serde",
  "serde_json",
  "shrimply-aac",
@@ -7940,9 +7941,6 @@ dependencies = [
  "shrimply-caption-export-core",
  "shrimply-dependency-queue",
  "shrimply-i18n",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-media",
  "shrimply-preview-render-vulkan",
  "shrimply-project-document",
  "shrimply-render-vulkan",
@@ -7959,11 +7957,11 @@ name = "shrimply-export-cuda"
 version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
+ "panko-core",
  "serde_json",
  "shrimply-blender-core",
  "shrimply-export-core",
  "shrimply-gpu-cuda",
- "shrimply-math-core",
  "shrimply-media-info",
  "shrimply-preview-render-core",
  "shrimply-preview-render-vulkan",
@@ -7987,15 +7985,15 @@ dependencies = [
 name = "shrimply-export-gtk"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "gtk4",
  "libadwaita",
+ "panko",
+ "panko-core",
  "serde_json",
  "shrimply-components-gtk",
  "shrimply-editor-state",
  "shrimply-export-core",
  "shrimply-export-cuda",
- "shrimply-math-core",
  "shrimply-project-document",
  "tracing",
 ]
@@ -8005,8 +8003,8 @@ name = "shrimply-export-metal"
 version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
+ "panko-core",
  "shrimply-export-core",
- "shrimply-math-core",
  "shrimply-preview-render-metal",
  "shrimply-project-document",
  "tracing",
@@ -8041,19 +8039,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-fonts"
-version = "0.1.0"
-dependencies = [
- "cairo-rs",
- "pango",
- "pangocairo",
- "serde",
- "shrimply-resource-pipeline",
- "tempfile",
- "ttf-parser",
-]
-
-[[package]]
 name = "shrimply-framegraph-appkit"
 version = "0.1.0"
 dependencies = [
@@ -8061,22 +8046,22 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-quartz-core",
- "shrimply-components-skia",
+ "panko-core",
+ "shrimply-components-nori",
  "shrimply-cross-ui-theme",
- "shrimply-framegraph-skia",
- "shrimply-keyframe-graph-skia",
- "shrimply-math-core",
- "shrimply-surface-metal-skia",
+ "shrimply-framegraph-nori",
+ "shrimply-keyframe-graph-nori",
+ "shrimply-surface-metal",
 ]
 
 [[package]]
-name = "shrimply-framegraph-skia"
+name = "shrimply-framegraph-nori"
 version = "0.1.0"
 dependencies = [
- "shrimply-components-skia",
- "shrimply-keyframe-graph-skia",
- "shrimply-math-core",
- "shrimply-math-interpolation",
+ "panko-core",
+ "panko-interpolation",
+ "shrimply-components-nori",
+ "shrimply-keyframe-graph-nori",
  "uuid",
 ]
 
@@ -8143,14 +8128,14 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-uniform-type-identifiers",
+ "panko",
+ "panko-core",
  "serde_json",
  "shrimply-components-appkit",
  "shrimply-editor-state",
  "shrimply-i18n",
  "shrimply-inspector-core",
  "shrimply-inspector-ffi",
- "shrimply-math-color",
- "shrimply-math-core",
  "shrimply-preview-render-metal",
  "shrimply-project-document",
  "shrimply-property-transfer",
@@ -8164,8 +8149,10 @@ name = "shrimply-inspector-core"
 version = "0.1.0"
 dependencies = [
  "async-channel",
- "glam 0.34.1",
  "hashbrown 0.17.1",
+ "ika-fonts",
+ "panko",
+ "panko-core",
  "reqwest",
  "rusqlite",
  "serde",
@@ -8177,17 +8164,15 @@ dependencies = [
  "shrimply-blender-core",
  "shrimply-components-core",
  "shrimply-compute-client",
- "shrimply-drawing-skia",
+ "shrimply-drawing",
  "shrimply-editor-state",
- "shrimply-fonts",
  "shrimply-i18n",
- "shrimply-keyframe-graph-skia",
+ "shrimply-keyframe-graph-nori",
  "shrimply-manim-bridge",
- "shrimply-math-core",
  "shrimply-media-info",
  "shrimply-path-core",
  "shrimply-pdf",
- "shrimply-preview-provider-skia",
+ "shrimply-preview-provider-nori",
  "shrimply-project-document",
  "shrimply-project-evaluation",
  "shrimply-project-service",
@@ -8216,23 +8201,23 @@ dependencies = [
 name = "shrimply-inspector-ffi"
 version = "0.2.0"
 dependencies = [
+ "panko-core",
  "serde_json",
  "shrimply-asset",
  "shrimply-audio-modifiers",
  "shrimply-components-core",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-export-core",
  "shrimply-font-picker-ffi",
- "shrimply-framegraph-skia",
+ "shrimply-framegraph-nori",
  "shrimply-i18n",
  "shrimply-inspector-core",
- "shrimply-math-core",
  "shrimply-path-core",
  "shrimply-preferences-core",
- "shrimply-preview-provider-skia",
+ "shrimply-preview-provider-nori",
  "shrimply-project-document",
  "shrimply-property-model",
- "shrimply-timeline-skia",
+ "shrimply-timeline-nori",
  "shrimply-tts",
  "shrimply-visual-modifiers",
  "uuid",
@@ -8242,20 +8227,20 @@ dependencies = [
 name = "shrimply-inspector-gtk"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "gtk4",
  "hashbrown 0.17.1",
  "libadwaita",
+ "nori",
  "pango",
+ "panko",
  "serde_json",
  "shrimply-code-editor-ffi",
  "shrimply-components-core",
  "shrimply-components-gtk",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-editor-state",
  "shrimply-inspector-core",
  "shrimply-inspector-ffi",
- "shrimply-math-color",
  "shrimply-project-document",
  "shrimply-project-evaluation",
  "shrimply-property-transfer",
@@ -8276,7 +8261,8 @@ dependencies = [
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
- "glam 0.34.1",
+ "panko",
+ "panko-core",
  "serde_json",
  "shrimply-audio-engine",
  "shrimply-audio-modifiers",
@@ -8288,9 +8274,8 @@ dependencies = [
  "shrimply-i18n-qt",
  "shrimply-inspector-core",
  "shrimply-inspector-ffi",
- "shrimply-math-core",
  "shrimply-media-info",
- "shrimply-preview-provider-skia",
+ "shrimply-preview-provider-nori",
  "shrimply-project-document",
  "shrimply-property-model",
  "shrimply-property-transfer",
@@ -8306,14 +8291,14 @@ name = "shrimply-kdenlive-parser"
 version = "0.1.0"
 dependencies = [
  "ebi-lang",
- "glam 0.34.1",
  "num-traits",
+ "panko",
+ "panko-core",
+ "panko-geometry",
+ "panko-interpolation",
  "quick-xml 0.42.0",
  "serde_json",
  "shrimply-audio-modifiers",
- "shrimply-math-core",
- "shrimply-math-geometry",
- "shrimply-math-interpolation",
  "shrimply-media-import",
  "shrimply-media-info",
  "shrimply-project-document",
@@ -8323,18 +8308,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-keyframe-graph-skia"
+name = "shrimply-keyframe-graph-nori"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
- "shrimply-components-skia",
+ "ika",
+ "nori",
+ "panko",
+ "panko-core",
+ "panko-geometry",
+ "panko-interpolation",
+ "shrimply-components-nori",
  "shrimply-cross-ui-theme",
- "shrimply-discrete-keyframe-graph-skia",
+ "shrimply-discrete-keyframe-graph-nori",
  "shrimply-i18n",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-geometry",
- "shrimply-math-interpolation",
  "skia-safe",
  "uuid",
 ]
@@ -8343,10 +8329,10 @@ dependencies = [
 name = "shrimply-kra-parser"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "half",
  "lzf",
  "moxcms 0.9.1",
+ "panko",
  "quick-xml 0.42.0",
  "rayon",
  "skia-safe",
@@ -8361,6 +8347,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "panko-core",
  "shrimply-cli",
  "shrimply-components-appkit",
  "shrimply-components-core",
@@ -8368,7 +8355,6 @@ dependencies = [
  "shrimply-editor-appkit",
  "shrimply-i18n",
  "shrimply-launcher-ffi",
- "shrimply-math-core",
  "shrimply-process-reporting",
  "shrimply-project-types",
  "tracing",
@@ -8378,11 +8364,11 @@ dependencies = [
 name = "shrimply-launcher-ffi"
 version = "0.2.0"
 dependencies = [
+ "panko-core",
  "serde",
  "serde_json",
  "shrimply-components-core",
  "shrimply-i18n",
- "shrimply-math-core",
  "shrimply-project-document",
  "shrimply-project-service",
  "shrimply-project-types",
@@ -8439,19 +8425,9 @@ name = "shrimply-lip-sync"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.1",
- "shrimply-math-core",
- "shrimply-math-media",
+ "panko-core",
+ "panko-media",
  "shrimply-rhubarb-lip-sync",
-]
-
-[[package]]
-name = "shrimply-loading-screen-skia"
-version = "0.1.0"
-dependencies = [
- "glam 0.34.1",
- "shrimply-drawing-skia",
- "shrimply-math-color",
- "skia-safe",
 ]
 
 [[package]]
@@ -8477,12 +8453,12 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-foundation",
+ "panko-core",
  "rmp-serde",
  "serde",
  "shrimply-asset",
  "shrimply-local-ipc",
  "shrimply-manim-ir",
- "shrimply-math-core",
  "shrimply-path-core",
  "shrimply-project-document",
  "shrimply-trust-core",
@@ -8508,13 +8484,12 @@ dependencies = [
 name = "shrimply-manim-ir"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "hashbrown 0.17.1",
+ "panko",
+ "panko-core",
  "rmp-serde",
  "serde",
  "serde_bytes",
- "shrimply-math-color",
- "shrimply-math-core",
 ]
 
 [[package]]
@@ -8534,7 +8509,7 @@ name = "shrimply-manim-state"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.1",
- "shrimply-math-core",
+ "panko-core",
  "shrimply-project-document",
  "uuid",
 ]
@@ -8545,16 +8520,16 @@ version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
  "hashbrown 0.17.1",
+ "ika",
+ "panko",
+ "panko-core",
  "pollster",
  "shrimply-asset",
  "shrimply-gpu-vulkan",
  "shrimply-i18n",
- "shrimply-loading-screen-skia",
  "shrimply-manim-bridge",
  "shrimply-manim-ir",
  "shrimply-manim-state",
- "shrimply-math-color",
- "shrimply-math-core",
  "shrimply-project-document",
  "tempfile",
  "tracing",
@@ -8563,75 +8538,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-math-color"
-version = "0.1.0"
-dependencies = [
- "gdk4",
- "num-traits",
- "oklab",
- "rayon",
- "serde",
- "shrimply-gpu-cuda",
- "skia-safe",
-]
-
-[[package]]
-name = "shrimply-math-core"
-version = "0.1.0"
-dependencies = [
- "fraction",
- "num-traits",
- "serde",
-]
-
-[[package]]
-name = "shrimply-math-geometry"
-version = "0.1.0"
-dependencies = [
- "glam 0.34.1",
- "rayon",
- "serde",
- "skia-safe",
- "uuid",
-]
-
-[[package]]
-name = "shrimply-math-interpolation"
-version = "0.1.0"
-dependencies = [
- "schemars",
- "serde",
-]
-
-[[package]]
-name = "shrimply-math-media"
-version = "0.1.0"
-dependencies = [
- "glam 0.34.1",
- "hashbrown 0.17.1",
- "num-traits",
- "serde",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-geometry",
- "shrimply-math-interpolation",
- "shrimply-project-types",
- "shrimply-render-core",
-]
-
-[[package]]
 name = "shrimply-media-import"
 version = "0.1.0"
 dependencies = [
  "ebi-lang",
  "ffmpeg-next",
- "glam 0.34.1",
  "hashbrown 0.17.1",
+ "panko",
+ "panko-core",
  "shrimply-3dgs-core",
  "shrimply-blender-core",
- "shrimply-drawing-skia",
+ "shrimply-drawing",
  "shrimply-layered-image-loader",
- "shrimply-math-core",
  "shrimply-media-info",
  "shrimply-pdf",
  "shrimply-project-document",
@@ -8665,9 +8583,9 @@ dependencies = [
 name = "shrimply-mesh-flow-stabilization"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
+ "panko",
+ "panko-geometry",
  "shrimply-affine-l1-stabilization",
- "shrimply-math-geometry",
  "shrimply-vision",
  "tracing",
 ]
@@ -8684,25 +8602,25 @@ dependencies = [
 name = "shrimply-otio-parser"
 version = "0.1.0"
 dependencies = [
+ "panko-core",
  "serde",
  "serde_json",
- "shrimply-math-core",
  "shrimply-media-import",
  "shrimply-project-document",
  "shrimply-property-model",
 ]
 
 [[package]]
-name = "shrimply-paint-edit-skia"
+name = "shrimply-paint-edit-nori"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
+ "panko",
+ "panko-geometry",
  "shrimply-i18n",
- "shrimply-math-geometry",
  "shrimply-paint-geometry",
  "shrimply-paint-model",
- "shrimply-paint-skia",
- "shrimply-preview-provider-skia",
+ "shrimply-paint-render",
+ "shrimply-preview-provider-nori",
  "shrimply-timeline-value",
  "skia-safe",
  "uuid",
@@ -8712,9 +8630,9 @@ dependencies = [
 name = "shrimply-paint-geometry"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
+ "panko",
+ "panko-geometry",
  "rayon",
- "shrimply-math-geometry",
  "shrimply-paint-model",
  "shrimply-paint-topology",
  "shrimply-perfect-freehand",
@@ -8725,8 +8643,8 @@ dependencies = [
 name = "shrimply-paint-interpolation"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "hashbrown 0.17.1",
+ "panko",
  "rayon",
  "serde",
  "shrimply-timeline-value",
@@ -8737,25 +8655,23 @@ dependencies = [
 name = "shrimply-paint-model"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
+ "panko",
+ "panko-geometry",
  "serde",
  "shrimply-asset",
- "shrimply-math-color",
- "shrimply-math-geometry",
  "shrimply-paint-interpolation",
  "shrimply-timeline-value",
  "uuid",
 ]
 
 [[package]]
-name = "shrimply-paint-skia"
+name = "shrimply-paint-render"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
+ "panko",
+ "panko-geometry",
  "shrimply-asset",
- "shrimply-drawing-skia",
- "shrimply-math-color",
- "shrimply-math-geometry",
+ "shrimply-drawing",
  "shrimply-paint-geometry",
  "shrimply-paint-model",
  "skia-safe",
@@ -8765,9 +8681,9 @@ dependencies = [
 name = "shrimply-paint-topology"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
+ "panko",
+ "panko-geometry",
  "rayon",
- "shrimply-math-geometry",
 ]
 
 [[package]]
@@ -8791,7 +8707,7 @@ dependencies = [
 name = "shrimply-perfect-freehand"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
+ "panko",
 ]
 
 [[package]]
@@ -8799,11 +8715,11 @@ name = "shrimply-playback-performance"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "panko-core",
+ "panko-media",
  "rangemap",
  "serde",
  "serde_json",
- "shrimply-math-core",
- "shrimply-math-media",
  "shrimply-profiling",
  "shrimply-project-document",
  "tracing",
@@ -8814,8 +8730,8 @@ dependencies = [
 name = "shrimply-player-core"
 version = "0.1.0"
 dependencies = [
+ "panko-core",
  "shrimply-audio-engine",
- "shrimply-math-core",
  "shrimply-process-reporting",
  "shrimply-profiling",
  "shrimply-project-document",
@@ -8845,14 +8761,14 @@ name = "shrimply-preferences-core"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "panko",
+ "panko-core",
  "rusqlite",
  "serde_json",
  "shrimply-blender-core",
  "shrimply-components-core",
  "shrimply-compute-client",
  "shrimply-i18n",
- "shrimply-math-color",
- "shrimply-math-core",
  "shrimply-project-document",
  "shrimply-recent-projects",
  "tracing",
@@ -8889,24 +8805,23 @@ dependencies = [
 name = "shrimply-preview-gtk"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "glow",
  "gtk4",
  "libadwaita",
  "libc",
+ "panko",
+ "panko-core",
  "shrimply-audio-engine",
  "shrimply-components-gtk",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-cross-ui-theme",
  "shrimply-editor-state",
  "shrimply-gpu-cuda",
  "shrimply-gpu-cuda-memory",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-paint-edit-skia",
+ "shrimply-paint-edit-nori",
  "shrimply-playback-performance",
- "shrimply-preview-interaction-skia",
- "shrimply-preview-provider-skia",
+ "shrimply-preview-interaction-nori",
+ "shrimply-preview-provider-nori",
  "shrimply-preview-render-core",
  "shrimply-preview-runtime-cuda",
  "shrimply-profiling",
@@ -8923,16 +8838,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-preview-interaction-skia"
+name = "shrimply-preview-interaction-nori"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
+ "panko",
  "shrimply-3dgs-core",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-cross-ui-theme",
- "shrimply-math-color",
- "shrimply-paint-edit-skia",
- "shrimply-preview-provider-skia",
+ "shrimply-paint-edit-nori",
+ "shrimply-preview-provider-nori",
  "shrimply-process-reporting",
  "shrimply-project-document",
  "shrimply-project-evaluation",
@@ -8944,16 +8858,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-preview-provider-skia"
+name = "shrimply-preview-provider-nori"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
- "shrimply-components-skia",
+ "panko",
+ "panko-core",
+ "panko-geometry",
+ "shrimply-components-nori",
  "shrimply-cross-ui-theme",
- "shrimply-drawing-skia",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-geometry",
+ "shrimply-drawing",
  "shrimply-profiling",
  "shrimply-timeline-value",
  "skia-safe",
@@ -8964,21 +8877,20 @@ dependencies = [
 name = "shrimply-preview-qt"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
+ "panko",
  "shrimply-audio-engine",
  "shrimply-components-core",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-cross-ui-core",
  "shrimply-cross-ui-theme",
  "shrimply-editor-state",
- "shrimply-math-color",
- "shrimply-paint-edit-skia",
+ "shrimply-paint-edit-nori",
  "shrimply-playback-performance",
- "shrimply-preview-provider-skia",
+ "shrimply-preview-provider-nori",
  "shrimply-preview-runtime-cuda",
  "shrimply-project-document",
  "shrimply-project-evaluation",
- "shrimply-surface-gl-skia",
+ "shrimply-surface-gl",
  "shrimply-timeline-edit",
  "shrimply-timeline-qt",
  "shrimply-visual-cuda",
@@ -8993,26 +8905,25 @@ name = "shrimply-preview-render-core"
 version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
- "glam 0.34.1",
+ "ika",
+ "panko",
+ "panko-core",
+ "panko-geometry",
+ "panko-media",
  "shrimply-audio-engine",
  "shrimply-background",
- "shrimply-drawing-skia",
+ "shrimply-drawing",
  "shrimply-editor-state",
  "shrimply-i18n",
  "shrimply-layered-image-loader",
- "shrimply-loading-screen-skia",
  "shrimply-manim-state",
  "shrimply-manim-wgpu",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-geometry",
- "shrimply-math-media",
- "shrimply-paint-skia",
+ "shrimply-paint-render",
  "shrimply-pdf",
  "shrimply-playback-performance",
  "shrimply-preferences-core",
- "shrimply-preview-interaction-skia",
- "shrimply-preview-provider-skia",
+ "shrimply-preview-interaction-nori",
+ "shrimply-preview-provider-nori",
  "shrimply-profiling",
  "shrimply-project-document",
  "shrimply-project-evaluation",
@@ -9039,15 +8950,15 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation",
  "objc2-metal",
+ "panko-core",
+ "panko-geometry",
+ "panko-media",
  "shrimply-3dgs-core",
  "shrimply-3dgs-metal",
  "shrimply-affine-l1-stabilization",
  "shrimply-manim-metal",
  "shrimply-manim-state",
- "shrimply-math-core",
- "shrimply-math-geometry",
- "shrimply-math-media",
- "shrimply-preview-provider-skia",
+ "shrimply-preview-provider-nori",
  "shrimply-preview-render-core",
  "shrimply-project-document",
  "shrimply-render-3d-metal",
@@ -9065,12 +8976,12 @@ dependencies = [
 name = "shrimply-preview-render-vulkan"
 version = "0.1.0"
 dependencies = [
+ "panko-core",
+ "panko-geometry",
+ "panko-media",
  "shrimply-3dgs-core",
  "shrimply-manim-state",
  "shrimply-manim-wgpu",
- "shrimply-math-core",
- "shrimply-math-geometry",
- "shrimply-math-media",
  "shrimply-preview-render-core",
  "shrimply-profiling",
  "shrimply-project-document",
@@ -9086,29 +8997,28 @@ dependencies = [
 name = "shrimply-preview-runtime-cuda"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "glow",
  "libc",
  "libloading 0.9.0",
+ "panko",
+ "panko-core",
  "shrimply-3dgs-core",
  "shrimply-audio-engine",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-cross-ui-theme",
  "shrimply-editor-state",
  "shrimply-gpu-cuda",
  "shrimply-gpu-cuda-memory",
- "shrimply-math-color",
- "shrimply-math-core",
  "shrimply-playback-performance",
- "shrimply-preview-interaction-skia",
- "shrimply-preview-provider-skia",
+ "shrimply-preview-interaction-nori",
+ "shrimply-preview-provider-nori",
  "shrimply-preview-render-core",
  "shrimply-project-document",
  "shrimply-project-evaluation",
  "shrimply-property-model",
  "shrimply-render-core",
  "shrimply-render-vulkan",
- "shrimply-surface-gl-skia",
+ "shrimply-surface-gl",
  "shrimply-visual-core",
  "shrimply-visual-cuda",
  "skia-safe",
@@ -9130,19 +9040,23 @@ name = "shrimply-profiling"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.1",
+ "panko-core",
  "serde",
  "serde_json",
- "shrimply-math-core",
 ]
 
 [[package]]
 name = "shrimply-project-document"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "hashbrown 0.17.1",
  "icu_locale",
  "libc",
+ "panko",
+ "panko-core",
+ "panko-geometry",
+ "panko-interpolation",
+ "panko-media",
  "pest",
  "pest_derive",
  "rmp-serde",
@@ -9155,14 +9069,10 @@ dependencies = [
  "shrimply-asset",
  "shrimply-audio-modifiers",
  "shrimply-background",
- "shrimply-math-core",
- "shrimply-math-geometry",
- "shrimply-math-interpolation",
- "shrimply-math-media",
- "shrimply-paint-edit-skia",
+ "shrimply-paint-edit-nori",
  "shrimply-paint-model",
  "shrimply-path-core",
- "shrimply-preview-provider-skia",
+ "shrimply-preview-provider-nori",
  "shrimply-project-types",
  "shrimply-property-model",
  "shrimply-resource-pipeline",
@@ -9183,12 +9093,11 @@ name = "shrimply-project-evaluation"
 version = "0.1.0"
 dependencies = [
  "ebi-lang",
- "glam 0.34.1",
+ "panko",
+ "panko-core",
+ "panko-media",
  "shrimply-3dgs-core",
  "shrimply-lip-sync",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-media",
  "shrimply-paint-geometry",
  "shrimply-profiling",
  "shrimply-project-document",
@@ -9272,23 +9181,22 @@ dependencies = [
 name = "shrimply-project-types"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
+ "panko",
+ "panko-core",
+ "panko-geometry",
  "schemars",
  "serde",
- "shrimply-math-core",
- "shrimply-math-geometry",
 ]
 
 [[package]]
 name = "shrimply-property-model"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "hashbrown 0.17.1",
+ "ika-fonts",
  "num-traits",
+ "panko",
  "serde",
- "shrimply-fonts",
- "shrimply-math-color",
  "shrimply-render-core",
  "shrimply-timeline-value",
  "uuid",
@@ -9329,12 +9237,11 @@ dependencies = [
 name = "shrimply-render-3d-core"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
+ "panko",
  "serde",
  "serde_json",
  "shrimply-asset",
- "shrimply-drawing-skia",
- "shrimply-math-color",
+ "shrimply-drawing",
  "shrimply-render-core",
  "shrimply-scene-3d",
  "shrimply-slang-build",
@@ -9362,14 +9269,12 @@ name = "shrimply-render-core"
 version = "0.1.0"
 dependencies = [
  "autodiff",
- "glam 0.34.1",
- "nalgebra",
  "num-traits",
+ "panko",
+ "panko-geometry",
  "serde",
  "serde_json",
  "shrimply-gpu-cuda",
- "shrimply-math-color",
- "shrimply-math-geometry",
  "shrimply-slang-build",
 ]
 
@@ -9406,6 +9311,7 @@ dependencies = [
  "ffmpeg-next",
  "libc",
  "ndk",
+ "panko-geometry",
  "pkg-config",
  "serde_json",
  "shrimply-3dgs-core",
@@ -9413,7 +9319,6 @@ dependencies = [
  "shrimply-asset",
  "shrimply-denoise-oidn",
  "shrimply-gpu-vulkan",
- "shrimply-math-geometry",
  "shrimply-profiling",
  "shrimply-render-3d-core",
  "shrimply-render-core",
@@ -9465,13 +9370,12 @@ dependencies = [
 name = "shrimply-scene-3d"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "gltf",
+ "panko",
  "rayon",
  "serde",
  "shrimply-3d-control-core",
  "shrimply-asset",
- "shrimply-math-color",
  "shrimply-property-model",
  "shrimply-transform-3d",
  "strum 0.28.0",
@@ -9482,8 +9386,8 @@ dependencies = [
 name = "shrimply-scene-3d-modifiers"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "hashbrown 0.17.1",
+ "panko",
  "serde",
  "shrimply-asset",
  "shrimply-property-model",
@@ -9512,11 +9416,11 @@ dependencies = [
 name = "shrimply-shape-3d"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "hashbrown 0.17.1",
  "lyon_tessellation",
+ "panko",
+ "panko-geometry",
  "serde",
- "shrimply-math-geometry",
  "shrimply-property-model",
  "shrimply-scene-3d",
  "uuid",
@@ -9534,19 +9438,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-surface-gl-skia"
+name = "shrimply-surface-gl"
 version = "0.1.0"
 dependencies = [
  "glow",
  "libc",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-cross-ui-theme",
  "skia-safe",
  "windows",
 ]
 
 [[package]]
-name = "shrimply-surface-metal-skia"
+name = "shrimply-surface-metal"
 version = "0.1.0"
 dependencies = [
  "objc2",
@@ -9561,14 +9465,14 @@ name = "shrimply-text-3d"
 version = "0.1.0"
 dependencies = [
  "cairo-rs",
- "glam 0.34.1",
  "glib",
  "hashbrown 0.17.1",
+ "ika-fonts",
  "lyon_tessellation",
  "pango",
  "pangocairo",
+ "panko",
  "serde",
- "shrimply-fonts",
  "shrimply-property-model",
  "shrimply-scene-3d",
  "tracing",
@@ -9579,11 +9483,11 @@ dependencies = [
 name = "shrimply-timeline-edit"
 version = "0.1.0"
 dependencies = [
+ "panko-core",
  "schemars",
  "serde",
  "serde_json",
  "shrimply-i18n",
- "shrimply-math-core",
  "shrimply-process-reporting",
  "shrimply-project-document",
  "shrimply-property-model",
@@ -9596,22 +9500,21 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "ffmpeg-next",
- "glam 0.34.1",
  "gtk4",
  "hashbrown 0.17.1",
  "libadwaita",
+ "panko",
+ "panko-core",
+ "panko-media",
  "shrimply-audio-engine",
  "shrimply-components-gtk",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-compute-client",
  "shrimply-cross-ui-theme",
  "shrimply-editor-state",
  "shrimply-export-core",
  "shrimply-export-gtk",
  "shrimply-inspector-core",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-media",
  "shrimply-playback-performance",
  "shrimply-pointer-lock-wayland",
  "shrimply-process-reporting",
@@ -9619,9 +9522,9 @@ dependencies = [
  "shrimply-property-model",
  "shrimply-property-transfer",
  "shrimply-resource-pipeline",
- "shrimply-surface-gl-skia",
+ "shrimply-surface-gl",
  "shrimply-timeline-edit",
- "shrimply-timeline-skia",
+ "shrimply-timeline-nori",
  "shrimply-timeline-snap",
  "shrimply-transcription",
  "shrimply-tts",
@@ -9635,60 +9538,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-timeline-paint-skia"
-version = "0.1.0"
-dependencies = [
- "hashbrown 0.17.1",
- "shrimply-components-skia",
- "shrimply-cross-ui-theme",
- "shrimply-math-core",
- "shrimply-project-document",
- "skia-safe",
- "uuid",
-]
-
-[[package]]
-name = "shrimply-timeline-qt"
-version = "0.1.0"
-dependencies = [
- "glam 0.34.1",
- "shrimply-components-core",
- "shrimply-components-skia",
- "shrimply-cross-ui-theme",
- "shrimply-editor-state",
- "shrimply-math-color",
- "shrimply-playback-performance",
- "shrimply-pointer-lock-wayland",
- "shrimply-project-document",
- "shrimply-property-transfer",
- "shrimply-surface-gl-skia",
- "shrimply-timeline-edit",
- "shrimply-timeline-skia",
- "shrimply-video-recording",
- "shrimply-visual-cuda",
-]
-
-[[package]]
-name = "shrimply-timeline-skia"
+name = "shrimply-timeline-nori"
 version = "0.1.0"
 dependencies = [
  "async-channel",
- "glam 0.34.1",
  "hashbrown 0.17.1",
  "imagesize 0.15.0",
+ "nori",
+ "panko",
+ "panko-core",
+ "panko-media",
  "serde_json",
  "shrimply-asset",
  "shrimply-audio-engine",
  "shrimply-components-core",
- "shrimply-components-skia",
+ "shrimply-components-nori",
  "shrimply-compute-client",
  "shrimply-cross-ui-theme",
  "shrimply-editing-api",
  "shrimply-editor-state",
  "shrimply-i18n",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-media",
  "shrimply-media-import",
  "shrimply-playback-performance",
  "shrimply-player-core",
@@ -9700,7 +9569,6 @@ dependencies = [
  "shrimply-property-transfer",
  "shrimply-resource-pipeline",
  "shrimply-timeline-edit",
- "shrimply-timeline-paint-skia",
  "shrimply-timeline-snap",
  "shrimply-transcription",
  "shrimply-tts",
@@ -9713,10 +9581,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "shrimply-timeline-qt"
+version = "0.1.0"
+dependencies = [
+ "panko",
+ "shrimply-components-core",
+ "shrimply-components-nori",
+ "shrimply-cross-ui-theme",
+ "shrimply-editor-state",
+ "shrimply-playback-performance",
+ "shrimply-pointer-lock-wayland",
+ "shrimply-project-document",
+ "shrimply-property-transfer",
+ "shrimply-surface-gl",
+ "shrimply-timeline-edit",
+ "shrimply-timeline-nori",
+ "shrimply-video-recording",
+ "shrimply-visual-cuda",
+]
+
+[[package]]
 name = "shrimply-timeline-snap"
 version = "0.1.0"
 dependencies = [
- "shrimply-math-core",
+ "panko-core",
 ]
 
 [[package]]
@@ -9724,13 +9612,12 @@ name = "shrimply-timeline-value"
 version = "0.1.0"
 dependencies = [
  "ebi-core",
- "glam 0.34.1",
  "num-traits",
+ "panko",
+ "panko-core",
+ "panko-geometry",
+ "panko-interpolation",
  "serde",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-geometry",
- "shrimply-math-interpolation",
  "shrimply-render-core",
  "shrimply-transform-3d",
  "unicode-segmentation",
@@ -9742,9 +9629,9 @@ name = "shrimply-transcription"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.1",
+ "panko-core",
+ "panko-media",
  "shrimply-audio-engine",
- "shrimply-math-core",
- "shrimply-math-media",
  "shrimply-project-document",
 ]
 
@@ -9752,7 +9639,7 @@ dependencies = [
 name = "shrimply-transform-3d"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
+ "panko",
  "serde",
  "strum 0.28.0",
  "uuid",
@@ -9773,13 +9660,13 @@ dependencies = [
 name = "shrimply-tts"
 version = "0.1.0"
 dependencies = [
+ "panko-core",
  "reqwest",
  "rmp-serde",
  "serde",
  "serde_bytes",
  "shrimply-asset",
  "shrimply-compute-client",
- "shrimply-math-core",
  "tokio",
  "tracing",
 ]
@@ -9789,10 +9676,10 @@ name = "shrimply-tts-gtk"
 version = "0.1.0"
 dependencies = [
  "gtk4",
+ "panko-core",
  "shrimply-components-gtk",
  "shrimply-editor-state",
  "shrimply-inspector-core",
- "shrimply-math-core",
  "shrimply-tts",
  "tracing",
 ]
@@ -9805,11 +9692,11 @@ dependencies = [
  "ffmpeg-next",
  "libc",
  "ndk",
+ "panko-core",
+ "panko-media",
  "shrimply-asset",
  "shrimply-decoder-pool",
  "shrimply-gpu-cuda",
- "shrimply-math-core",
- "shrimply-math-media",
  "shrimply-media-info",
  "shrimply-profiling",
  "shrimply-project-document",
@@ -9823,13 +9710,13 @@ dependencies = [
 name = "shrimply-video-generation"
 version = "0.1.0"
 dependencies = [
+ "panko-core",
  "reqwest",
  "rmp-serde",
  "serde",
  "serde_bytes",
  "shrimply-asset",
  "shrimply-compute-client",
- "shrimply-math-core",
  "tempfile",
  "tracing",
 ]
@@ -9843,7 +9730,6 @@ dependencies = [
  "dispatch2",
  "ffmpeg-next",
  "gio",
- "glam 0.34.1",
  "glib",
  "hashbrown 0.17.1",
  "libc",
@@ -9853,11 +9739,12 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation",
  "objc2-screen-capture-kit",
+ "panko",
+ "panko-core",
+ "panko-geometry",
  "pipewire",
  "serde",
  "shrimply-asset",
- "shrimply-math-core",
- "shrimply-math-geometry",
  "shrimply-media-info",
  "shrimply-path-core",
  "shrimply-project-types",
@@ -9884,13 +9771,18 @@ dependencies = [
  "ebi-data",
  "ebi-runtime",
  "ffmpeg-next",
- "glam 0.34.1",
  "glib",
  "hashbrown 0.17.1",
+ "ika",
+ "ika-fonts",
  "libc",
  "num-traits",
  "pango",
  "pangocairo",
+ "panko",
+ "panko-core",
+ "panko-geometry",
+ "panko-media",
  "png",
  "rusqlite",
  "serde",
@@ -9901,15 +9793,11 @@ dependencies = [
  "shrimply-background",
  "shrimply-blender-core",
  "shrimply-compute-client",
- "shrimply-drawing-skia",
- "shrimply-fonts",
+ "shrimply-drawing",
+ "shrimply-i18n",
  "shrimply-layered-image-loader",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-geometry",
- "shrimply-math-media",
  "shrimply-mesh-flow-stabilization",
- "shrimply-paint-skia",
+ "shrimply-paint-render",
  "shrimply-path-core",
  "shrimply-project-document",
  "shrimply-project-evaluation",
@@ -9938,13 +9826,16 @@ dependencies = [
  "cairo-rs",
  "ebi-runtime",
  "ffmpeg-next",
- "glam 0.34.1",
  "glib",
  "hashbrown 0.17.1",
  "libc",
  "num-traits",
  "pango",
  "pangocairo",
+ "panko",
+ "panko-core",
+ "panko-geometry",
+ "panko-media",
  "png",
  "rayon",
  "rusqlite",
@@ -9960,26 +9851,21 @@ dependencies = [
  "shrimply-compute-client",
  "shrimply-denoise-oidn",
  "shrimply-denoise-optix",
- "shrimply-drawing-skia",
+ "shrimply-drawing",
  "shrimply-gpu-cuda",
  "shrimply-gpu-cuda-memory",
  "shrimply-i18n",
  "shrimply-layered-image-loader",
- "shrimply-loading-screen-skia",
  "shrimply-manim-bridge",
  "shrimply-manim-cuda",
  "shrimply-manim-state",
  "shrimply-manim-wgpu",
- "shrimply-math-color",
- "shrimply-math-core",
- "shrimply-math-geometry",
- "shrimply-math-media",
  "shrimply-nvidia-optical-flow",
- "shrimply-paint-skia",
+ "shrimply-paint-render",
  "shrimply-path-core",
  "shrimply-pdf",
  "shrimply-preferences-core",
- "shrimply-preview-provider-skia",
+ "shrimply-preview-provider-nori",
  "shrimply-preview-render-core",
  "shrimply-preview-render-vulkan",
  "shrimply-profiling",
@@ -10021,12 +9907,12 @@ dependencies = [
 name = "shrimply-visual-modifiers"
 version = "0.1.0"
 dependencies = [
- "glam 0.34.1",
  "hashbrown 0.17.1",
+ "panko",
+ "panko-geometry",
  "serde",
  "serde_json",
- "shrimply-math-geometry",
- "shrimply-preview-provider-skia",
+ "shrimply-preview-provider-nori",
  "shrimply-property-model",
  "shrimply-scene-3d-modifiers",
  "strum 0.28.0",
@@ -10051,18 +9937,6 @@ dependencies = [
  "scoped-tls",
  "smallvec",
  "tracing",
-]
-
-[[package]]
-name = "simba"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1a7200d82ff1c7b4235efd12f11e2537a402c91cf83a5cb97ce80eef787fde7"
-dependencies = [
- "approx",
- "num-complex",
- "num-traits",
- "wide 1.7.1",
 ]
 
 [[package]]
@@ -10589,15 +10463,6 @@ name = "textwrap"
 version = "0.16.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ecfad6c3abc80a577f2b91c1e412ee57e7a060d430b553c1b0c940974ebcd49"
-
-[[package]]
-name = "thingbuf"
-version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "662b54ef6f7b4e71f683dadc787bbb2d8e8ef2f91b682ebed3164a5a7abca905"
-dependencies = [
- "pin-project",
-]
 
 [[package]]
 name = "thiserror"
@@ -12106,17 +11971,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ce5da8ecb62bcd8ec8b7ea19f69a51275e91299be594ea5cc6ef7819e16cd03"
 dependencies = [
  "bytemuck",
- "safe_arch 0.7.4",
-]
-
-[[package]]
-name = "wide"
-version = "1.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d920ac99c3c8edce110cb8d07dbb324d6d026011dce85b1e9355b70f0adacc4f"
-dependencies = [
- "bytemuck",
- "safe_arch 1.2.0",
+ "safe_arch",
 ]
 
 [[package]]

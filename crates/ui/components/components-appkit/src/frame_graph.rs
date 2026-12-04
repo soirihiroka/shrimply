@@ -4,17 +4,17 @@ use crate::{
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{NSButton, NSImage, NSLayoutConstraint, NSStackView};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
-use shrimply_framegraph_skia::{FRAME_GRAPH_CONTEXT_ACTIONS, FrameGraphCommand};
-use shrimply_keyframe_graph_skia::{
+use panko_core::Time;
+use panko_interpolation::Interpolation;
+use shrimply_framegraph_nori::{FRAME_GRAPH_CONTEXT_ACTIONS, FrameGraphCommand};
+use shrimply_keyframe_graph_nori::{
     FrameGraphAction, FrameGraphComponentAction, FrameGraphComponents, FrameGraphState,
     FrameGraphStatus,
 };
-use shrimply_math_core::Time;
-use shrimply_math_interpolation::Interpolation;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-pub use shrimply_framegraph_skia::SharedFrameGraphState;
+pub use shrimply_framegraph_nori::SharedFrameGraphState;
 
 type ActionHandler = Rc<dyn Fn(FrameGraphComponentAction)>;
 type StatusHandler = Rc<dyn Fn(FrameGraphStatus)>;

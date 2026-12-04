@@ -1,9 +1,9 @@
 //! Project filters, creation data, and validation shared by native launchers.
+use panko_core::Fraction;
 use serde::Serialize;
 use serde_json::{Value, json};
 use shrimply_components_core::project_settings::ProjectSettings;
 use shrimply_i18n::text;
-use shrimply_math_core::Fraction;
 use shrimply_project_document::{Project, project::frame_rate_choices};
 use shrimply_project_service::catalog::ProjectSource;
 use shrimply_project_types::{

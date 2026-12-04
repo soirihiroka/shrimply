@@ -10,13 +10,13 @@ use objc2_foundation::{
     MainThreadMarker, NSArray, NSObjectProtocol, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize,
 };
 use objc2_quartz_core::CADisplayLink;
-use shrimply_components_skia::canvas::TimelinePainter;
-use shrimply_framegraph_skia::{
+use shrimply_components_nori::canvas::TimelinePainter;
+use shrimply_framegraph_nori::{
     FrameGraphComponentAction, FrameGraphInputResult, FrameGraphKey, FrameGraphModifiers,
     FrameGraphPointerButton, FrameGraphPointerPosition, FrameGraphScrollInput,
     SharedFrameGraphState,
 };
-use shrimply_surface_metal_skia::Renderer;
+use shrimply_surface_metal::Renderer;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
@@ -221,22 +221,22 @@ define_class!(
 
         #[unsafe(method(touchesBeganWithEvent:))]
         fn touches_begin(&self, event: &NSEvent) {
-            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Began, shrimply_components_skia::input::TouchPhase::Begin);
+            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Began, shrimply_components_nori::input::TouchPhase::Begin);
         }
 
         #[unsafe(method(touchesMovedWithEvent:))]
         fn touches_move(&self, event: &NSEvent) {
-            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Moved, shrimply_components_skia::input::TouchPhase::Move);
+            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Moved, shrimply_components_nori::input::TouchPhase::Move);
         }
 
         #[unsafe(method(touchesEndedWithEvent:))]
         fn touches_end(&self, event: &NSEvent) {
-            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Ended, shrimply_components_skia::input::TouchPhase::End);
+            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Ended, shrimply_components_nori::input::TouchPhase::End);
         }
 
         #[unsafe(method(touchesCancelledWithEvent:))]
         fn touches_cancel(&self, event: &NSEvent) {
-            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Cancelled, shrimply_components_skia::input::TouchPhase::Cancel);
+            self.forward_touch(event, objc2_app_kit::NSTouchPhase::Cancelled, shrimply_components_nori::input::TouchPhase::Cancel);
         }
 
         #[unsafe(method(cancelOperation:))]
@@ -274,7 +274,7 @@ impl FrameGraphView {
         &self,
         event: &NSEvent,
         native_phase: objc2_app_kit::NSTouchPhase,
-        phase: shrimply_components_skia::input::TouchPhase,
+        phase: shrimply_components_nori::input::TouchPhase,
     ) {
         let changes = event
             .touchesMatchingPhase_inView(native_phase, Some(self))
@@ -282,9 +282,9 @@ impl FrameGraphView {
             .filter(|touch| touch.r#type() == objc2_app_kit::NSTouchType::Direct)
             .map(|touch| {
                 let point = touch.locationInView(Some(self));
-                shrimply_components_skia::input::TouchChange {
+                shrimply_components_nori::input::TouchChange {
                     id: Retained::as_ptr(&touch.identity()) as usize as u64,
-                    point: shrimply_components_skia::Vec2::new(point.x as f32, point.y as f32),
+                    point: shrimply_components_nori::Vec2::new(point.x as f32, point.y as f32),
                     phase,
                 }
             })

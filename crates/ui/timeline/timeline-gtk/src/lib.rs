@@ -2,11 +2,11 @@ pub use shrimply_visual_cuda::compositor::RgbaVideoFrame as RenderedVideoFrame;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+pub use panko::Color;
+pub use panko_core::Fraction;
 pub use shrimply_audio_engine as audio;
 pub use shrimply_components_gtk::{desktop_open, playback_shortcuts, skia_font, skia_system_font};
 pub use shrimply_editor_state::player_state;
-pub use shrimply_math_color::Color;
-pub use shrimply_math_core::Fraction;
 pub use shrimply_project_document::{caption, project, time_format, timeline_search};
 pub use shrimply_timeline_edit::selection_state;
 pub use shrimply_transcription as transcription;
@@ -28,38 +28,38 @@ use gtk::glib;
 use renderer::vec2;
 use shrimply_cross_ui_theme as theme;
 use shrimply_timeline_edit::TrackKey;
-pub use shrimply_timeline_skia::{
+pub use shrimply_timeline_nori::{
     ContextItemKind, ContextMenu, ContextMenuAction, ContextMenuControl, ContextMenuEntry,
     ContextMenuItem, ContextMenuRequest, CursorTool, DragCollisionMode, FoldedItemMenuContext,
     ItemMenuContext, TimelineTools, ToolState, TrackAddAction, TrackAddMenuEntry, TrackMenuContext,
     VideoFrameSelection, track_add_menu,
 };
 
-pub use shrimply_timeline_skia::beat_grid;
+pub use shrimply_timeline_nori::beat_grid;
 mod audio_meter_gtk;
 mod clipboard;
 mod context_menu;
 mod native_menu;
 pub use shrimply_components_gtk::cursor;
-pub use shrimply_timeline_skia::drawing;
+pub use shrimply_timeline_nori::drawing;
 mod caption_tts;
 mod drag_and_drop;
 mod external_content;
-pub use shrimply_timeline_skia::folded_sequence;
+pub use shrimply_timeline_nori::folded_sequence;
 mod frame;
-pub use shrimply_timeline_skia::geometry;
+pub use shrimply_timeline_nori::geometry;
 pub mod import;
 mod interaction;
-pub use shrimply_timeline_skia::items;
+pub use shrimply_timeline_nori::items;
 mod recording;
 mod runtime;
 pub use shrimply_components_gtk::canvas as renderer;
-pub use shrimply_timeline_skia::ruler;
+pub use shrimply_timeline_nori::ruler;
 mod setup;
 mod silence;
-pub use shrimply_timeline_skia::timeline_operation;
+pub use shrimply_timeline_nori::timeline_operation;
 mod track_controls;
-pub use shrimply_timeline_skia::view;
+pub use shrimply_timeline_nori::view;
 
 use frame::timeline_gtk;
 use recording::handle_video_recording;
@@ -70,7 +70,7 @@ use view::*;
 
 use items::TrackKind;
 
-pub use shrimply_timeline_skia::metrics::*;
+pub use shrimply_timeline_nori::metrics::*;
 
 pub fn new(
     project: Rc<RefCell<Project>>,
@@ -144,7 +144,7 @@ pub fn new(
         .child(&sidebar)
         .build();
     let audio_meter = audio_meter_gtk::new(move || audio_levels.take_peaks());
-    let meter_width = shrimply_components_skia::audio_meter::DEFAULT_WIDTH;
+    let meter_width = shrimply_components_nori::audio_meter::DEFAULT_WIDTH;
     let meter_clip = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::External)
         .vscrollbar_policy(gtk::PolicyType::Never)
@@ -174,7 +174,7 @@ pub fn new(
         let width = area.width().max(1);
         let height = area.height().max(1);
         let pixels_per_point = area.scale_factor().max(1) as f32;
-        let screen_size_px = glam::UVec2::new(
+        let screen_size_px = panko::UVec2::new(
             (width as f32 * pixels_per_point).round().max(1.0) as u32,
             (height as f32 * pixels_per_point).round().max(1.0) as u32,
         );

@@ -1,6 +1,6 @@
 //! Retained shared framegraph session for native hosts with opaque control handles.
 use serde_json::{Value, json};
-use shrimply_framegraph_skia::{
+use shrimply_framegraph_nori::{
     FRAME_GRAPH_CONTEXT_ACTIONS, FrameGraphAction, FrameGraphCommand, FrameGraphCore,
     FrameGraphInputResult,
 };
@@ -16,7 +16,7 @@ pub struct GraphSession {
     target: InspectorTarget,
     control: InspectorControl,
     pub serial: u64,
-    pub pointer: shrimply_framegraph_skia::FrameGraphPointerPosition,
+    pub pointer: shrimply_framegraph_nori::FrameGraphPointerPosition,
     edit: InspectorGraphEdit,
     menu: Option<Value>,
     snapping: (bool, f64),
@@ -39,7 +39,7 @@ impl GraphSession {
             target: document.target.clone(),
             control,
             serial,
-            pointer: shrimply_framegraph_skia::FrameGraphPointerPosition {
+            pointer: shrimply_framegraph_nori::FrameGraphPointerPosition {
                 x: 0.0,
                 y: 0.0,
                 width: 0.0,
@@ -262,8 +262,8 @@ impl GraphSession {
     pub fn touch(
         &mut self,
         controller: &InspectorController,
-        changes: &[shrimply_components_skia::input::TouchChange],
-        position: shrimply_framegraph_skia::FrameGraphPointerPosition,
+        changes: &[shrimply_components_nori::input::TouchChange],
+        position: shrimply_framegraph_nori::FrameGraphPointerPosition,
     ) -> Result<Option<bool>, String> {
         let result = self.core.touch(changes, position);
         self.apply(controller, result, true)

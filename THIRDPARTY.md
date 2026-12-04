@@ -28,6 +28,14 @@ AUTHOR: Stephen Ruiz Ltd.
 
 ---
 
+COMPONENT: FunDSP-derived filter and limiter math (crates/panko/crates/panko-media)
+SOURCE: https://github.com/SamiPerttu/fundsp
+VERSION: 0.23.0
+LICENSE: MIT License
+AUTHOR: Sami Perttu
+
+---
+
 COMPONENT: NVIDIA Image Scaling SDK
 SOURCE: https://github.com/NVIDIAGameWorks/NVIDIAImageScaling
 VERSION: 1.0.3

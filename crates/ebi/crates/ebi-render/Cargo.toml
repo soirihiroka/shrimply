@@ -5,21 +5,20 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ika = { workspace = true, features = ["draw-svg", "scene"] }
 ebi-core.workspace = true
 ebi-data = { workspace = true, features = ["media"] }
 serde_json.workspace = true
 
-glam.workspace = true
+panko.workspace = true
 lyon_path.workspace = true
-lyon_tessellation.workspace = true
-bytemuck.workspace = true
 wgpu.workspace = true
 web-time.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ebi-data = { workspace = true, features = ["native-text", "media"] }
 pollster.workspace = true
-png.workspace = true
+ika = { workspace = true, features = ["image"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 wgpu = { workspace = true, features = ["vulkan"] }
@@ -32,7 +31,6 @@ wgpu = { workspace = true, features = ["metal"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { workspace = true, features = ["webgpu"] }
-futures-channel = "0.3"
 
 [dev-dependencies]
 tempfile.workspace = true

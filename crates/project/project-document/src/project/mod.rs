@@ -3,17 +3,16 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use glam::{UVec2, Vec2};
+use panko::{UVec2, Vec2};
+use panko_core::{Fraction, GenericFraction};
+pub use panko_geometry::{ResolvedTransform2D as ResolvedTransform, Transform2D};
+pub use panko_interpolation::Interpolation;
 use serde::{Deserialize, Serialize};
 pub use shrimply_asset::{Asset, AssetSnapshot};
-use shrimply_math_core::{Fraction, GenericFraction};
-pub use shrimply_math_geometry::{ResolvedTransform2D as ResolvedTransform, Transform2D};
-pub use shrimply_math_interpolation::Interpolation;
 pub use shrimply_property_model::{
-    Color, FRACTION_ZERO, LayerBlendMode, SkiaDrawingStrategy, TextureAddressMode, Time,
-    VideoSampleMethod, VisualEdges, deserialize_fraction, fraction_as_f64, fraction_as_label,
-    fraction_denominator, fraction_from_integer, fraction_new, fraction_numerator,
-    serialize_fraction,
+    Color, FRACTION_ZERO, LayerBlendMode, TextureAddressMode, Time, VideoSampleMethod, VisualEdges,
+    deserialize_fraction, fraction_as_f64, fraction_as_label, fraction_denominator,
+    fraction_from_integer, fraction_new, fraction_numerator, serialize_fraction,
 };
 use uuid::Uuid;
 
@@ -468,8 +467,6 @@ pub struct VisualItem {
     #[serde(default)]
     pub sample_method: TimelineValue<VideoSampleMethod>,
     #[serde(default)]
-    pub skia_drawing_strategy: SkiaDrawingStrategy,
-    #[serde(default)]
     pub compositing: VisualCompositing,
     #[serde(default)]
     pub visibility: TimelineValue<TimelineBool>,
@@ -602,14 +599,14 @@ pub struct VisualAlphaMask {
     pub enabled: bool,
     #[serde(default)]
     pub shape: AlphaMaskShape,
-    pub center: TimelineValue<glam::Vec2>,
-    pub size: TimelineValue<glam::Vec2>,
+    pub center: TimelineValue<panko::Vec2>,
+    pub size: TimelineValue<panko::Vec2>,
     pub rotation_degrees: TimelineValue<f32>,
     pub feather: TimelineValue<f32>,
     #[serde(default = "default_alpha_mask_rounding")]
     pub rounding: TimelineValue<f32>,
     #[serde(default = "default_alpha_mask_vertices")]
-    pub vertices: Vec<glam::Vec2>,
+    pub vertices: Vec<panko::Vec2>,
     #[serde(default)]
     pub invert: bool,
 }
@@ -618,12 +615,12 @@ fn default_alpha_mask_rounding() -> TimelineValue<f32> {
     TimelineValue::new_const(0.0)
 }
 
-fn default_alpha_mask_vertices() -> Vec<glam::Vec2> {
+fn default_alpha_mask_vertices() -> Vec<panko::Vec2> {
     vec![
-        glam::Vec2::new(-0.5, -0.5),
-        glam::Vec2::new(0.5, -0.5),
-        glam::Vec2::new(0.5, 0.5),
-        glam::Vec2::new(-0.5, 0.5),
+        panko::Vec2::new(-0.5, -0.5),
+        panko::Vec2::new(0.5, -0.5),
+        panko::Vec2::new(0.5, 0.5),
+        panko::Vec2::new(-0.5, 0.5),
     ]
 }
 
@@ -631,19 +628,19 @@ impl Default for VisualAlphaMask {
     fn default() -> Self {
         Self::new(
             AlphaMaskShape::Rectangle,
-            glam::Vec2::splat(0.5),
-            glam::Vec2::ONE,
+            panko::Vec2::splat(0.5),
+            panko::Vec2::ONE,
         )
     }
 }
 
 impl VisualAlphaMask {
-    pub fn new(shape: AlphaMaskShape, center: glam::Vec2, size: glam::Vec2) -> Self {
+    pub fn new(shape: AlphaMaskShape, center: panko::Vec2, size: panko::Vec2) -> Self {
         Self {
             enabled: true,
             shape,
             center: TimelineValue::new_const(center),
-            size: TimelineValue::new_const(size.max(glam::Vec2::ZERO)),
+            size: TimelineValue::new_const(size.max(panko::Vec2::ZERO)),
             rotation_degrees: TimelineValue::new_const(0.0),
             feather: TimelineValue::new_const(0.0),
             rounding: default_alpha_mask_rounding(),
@@ -668,13 +665,13 @@ impl VisualAlphaMask {
         .find(|value| value.id == id)
     }
 
-    pub fn number2(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec2>> {
+    pub fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
         [&self.center, &self.size]
             .into_iter()
             .find(|value| value.id == id)
     }
 
-    pub fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec2>> {
+    pub fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
         [&mut self.center, &mut self.size]
             .into_iter()
             .find(|value| value.id == id)
@@ -719,14 +716,14 @@ impl VisualModifier {
         self.effect.number_mut(id)
     }
 
-    pub fn number2(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec2>> {
+    pub fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
         self.alpha_mask
             .as_ref()
             .and_then(|mask| mask.number2(id))
             .or_else(|| self.effect.number2(id))
     }
 
-    pub fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec2>> {
+    pub fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
         if self
             .alpha_mask
             .as_ref()
@@ -898,7 +895,7 @@ impl AudioItem {
         ]
         .into_iter()
         .flatten();
-        shrimply_math_media::audio_transition_gain(self.start, self.end, transitions, position)
+        panko_media::audio_transition_gain(self.start, self.end, transitions, position)
     }
 }
 
@@ -1000,7 +997,7 @@ pub struct VisualClipTransition {
     #[serde(default = "default_visual_clip_transition_softness")]
     pub softness: f32,
     #[serde(default = "default_transition_iris_center")]
-    pub center: glam::Vec2,
+    pub center: panko::Vec2,
     #[serde(default = "default_true")]
     pub iris_from_inside: bool,
     #[serde(default = "default_true")]
@@ -1064,7 +1061,7 @@ pub struct VisualTransition {
     #[serde(default)]
     pub effect_softness: f32,
     #[serde(default = "default_transition_iris_center")]
-    pub iris_center: glam::Vec2,
+    pub iris_center: panko::Vec2,
     #[serde(default = "default_true")]
     pub effect_fade: bool,
     #[serde(default)]
@@ -1269,8 +1266,8 @@ fn default_transition_effect_detail() -> f32 {
     1.0
 }
 
-fn default_transition_iris_center() -> glam::Vec2 {
-    glam::Vec2::splat(0.5)
+fn default_transition_iris_center() -> panko::Vec2 {
+    panko::Vec2::splat(0.5)
 }
 
 fn default_transition_seed_frequency() -> u32 {
@@ -1343,7 +1340,7 @@ pub fn visual_transition_default_interpolation(
     }
 }
 
-pub type Transform = Transform2D<TimelineValue<glam::Vec2>, TimelineValue<f32>>;
+pub type Transform = Transform2D<TimelineValue<panko::Vec2>, TimelineValue<f32>>;
 
 impl VideoItem {
     pub fn source_visual_kind(&self) -> shrimply_visual_modifiers::VisualKind {
@@ -1855,7 +1852,7 @@ fn normalize_transform_to_media(
     }
 }
 
-fn scale_timeline_vector(value: &mut TimelineValue<glam::Vec2>, factor: Vec2) {
+fn scale_timeline_vector(value: &mut TimelineValue<panko::Vec2>, factor: Vec2) {
     match &mut value.base {
         TimelineBase::Const(value) => *value *= factor,
         TimelineBase::Keyframes(keyframes) => {

@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use shrimply_components_gtk::{tr, ui::I18nAlertDialogExt};
-use shrimply_timeline_skia::caption_speech::{Handle, Options, Plan, Summary, Update};
+use shrimply_timeline_nori::caption_speech::{Handle, Options, Plan, Summary, Update};
 
 use crate::{preferences::store as preferences_store, runtime::TimelineRuntime};
 

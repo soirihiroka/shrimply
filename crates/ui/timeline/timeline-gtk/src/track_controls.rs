@@ -22,7 +22,7 @@ pub(super) fn timeline_sidebar(
     toolbar.set_margin_start(4);
     toolbar.set_margin_end(4);
 
-    use shrimply_timeline_skia::TimelineTool;
+    use shrimply_timeline_nori::TimelineTool;
     let button = |tool: TimelineTool| {
         let description = tool.description();
         let button = gtk::ToggleButton::builder()

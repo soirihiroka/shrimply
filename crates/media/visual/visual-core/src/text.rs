@@ -72,12 +72,12 @@ pub fn prepare(
             *edge = edge.max(trace_outset);
         }
     }
-    let decoration_offset = glam::Vec2::new(decoration[3], decoration[0]);
+    let decoration_offset = panko::Vec2::new(decoration[3], decoration[0]);
     PreparedText {
         canvas_size,
         surface_size,
-        source_offset: shrimply_math_geometry::ComposedTransform2D {
-            matrix: glam::Mat3::from_translation(-(layout_anchor + decoration_offset)),
+        source_offset: panko_geometry::ComposedTransform2D {
+            matrix: panko::Mat3::from_translation(-(layout_anchor + decoration_offset)),
         },
         content_offset: decoration_offset,
         draw,
@@ -97,8 +97,8 @@ pub fn decoration_outset(
     let shadow_direction = number_value(&text.shadow_direction_degrees, evaluation, expressions);
     let shadow_width = number_value(&text.shadow_width, evaluation, expressions).max(0.0);
     let shadow_blur = number_value(&text.shadow_blur, evaluation, expressions).max(0.0);
-    let shadow_offset = shrimply_math_media::rotate_degrees(
-        shrimply_math_media::polar_degrees(shadow_distance, shadow_direction),
+    let shadow_offset = panko_media::rotate_degrees(
+        panko_media::polar_degrees(shadow_distance, shadow_direction),
         -rotation_degrees,
     );
     let padding = shrimply_project_evaluation::resolve_vec2(
@@ -106,13 +106,9 @@ pub fn decoration_outset(
         evaluation,
         expressions,
     )
-    .max(glam::Vec2::ZERO);
-    let mut outset = shrimply_math_media::decoration_outset(
-        outline_width,
-        shadow_offset,
-        shadow_width,
-        shadow_blur,
-    );
+    .max(panko::Vec2::ZERO);
+    let mut outset =
+        panko_media::decoration_outset(outline_width, shadow_offset, shadow_width, shadow_blur);
     outset[0] = outset[0].max(padding.y);
     outset[1] = outset[1].max(padding.x);
     outset[2] = outset[2].max(padding.y);
@@ -123,8 +119,8 @@ pub fn decoration_outset(
 pub struct PreparedText {
     pub canvas_size: CanvasSize,
     pub surface_size: CanvasSize,
-    pub source_offset: shrimply_math_geometry::ComposedTransform2D,
-    content_offset: glam::Vec2,
+    pub source_offset: panko_geometry::ComposedTransform2D,
+    content_offset: panko::Vec2,
     draw: TextDraw,
     pub evaluation: shrimply_project_evaluation::VisualEvaluation,
     transition: Option<GeneratedTransition>,
@@ -225,12 +221,12 @@ impl PreparedText {
                 paint.set_stroke_width(outline_width);
                 layers.push(crate::vector_morph::MorphPaintLayer {
                     paint,
-                    offset: glam::Vec2::ZERO,
+                    offset: panko::Vec2::ZERO,
                 });
             }
             layers.push(crate::vector_morph::MorphPaintLayer {
                 paint: fill_paint(fill),
-                offset: glam::Vec2::ZERO,
+                offset: panko::Vec2::ZERO,
             });
             layers
         };
@@ -257,7 +253,7 @@ impl PreparedText {
                 path: crate::vector_morph::skia_path_to_morph(&path),
                 appearance: vec![crate::vector_morph::MorphPaintLayer {
                     paint: fill_paint(background),
-                    offset: glam::Vec2::ZERO,
+                    offset: panko::Vec2::ZERO,
                 }],
             });
         }
@@ -284,9 +280,9 @@ struct TextDraw {
     shadow_distance: f32,
     shadow_width: f32,
     shadow_blur: f32,
-    shadow_offset: glam::Vec2,
+    shadow_offset: panko::Vec2,
     background_roundness: f32,
-    padding: glam::Vec2,
+    padding: panko::Vec2,
     fill_color: Color<u8>,
     background_color: Color<u8>,
     outline_color: Color<u8>,
@@ -331,9 +327,9 @@ fn resolve_text_draw(
         evaluation,
         expressions,
     )
-    .max(glam::Vec2::ZERO);
-    let shadow_offset = shrimply_math_media::rotate_degrees(
-        shrimply_math_media::polar_degrees(shadow_distance, shadow_direction),
+    .max(panko::Vec2::ZERO);
+    let shadow_offset = panko_media::rotate_degrees(
+        panko_media::polar_degrees(shadow_distance, shadow_direction),
         -rotation,
     );
 
@@ -423,7 +419,7 @@ fn draw_text(
     });
     let paths = affected.as_deref().unwrap_or(subpaths);
     let shadow_offset = draw.shadow_offset;
-    let origin = glam::Vec2::ZERO;
+    let origin = panko::Vec2::ZERO;
     let fill_color = draw.fill_color;
     let background_color = draw.background_color;
     let outline_color = draw.outline_color;
@@ -474,7 +470,7 @@ fn draw_text(
             }
             combined.detach()
         });
-        let draw = |canvas: &Canvas, origin: glam::Vec2, paint: &Paint| {
+        let draw = |canvas: &Canvas, origin: panko::Vec2, paint: &Paint| {
             if let Some(path) = &affected_path {
                 canvas.save();
                 canvas.translate((origin.x, origin.y));
@@ -531,7 +527,7 @@ fn draw_text(
 fn draw_text_fill(
     canvas: &Canvas,
     path: &skia_safe::Path,
-    origin: glam::Vec2,
+    origin: panko::Vec2,
     fill_color: Color<u8>,
     color_glyphs: Option<&crate::text_layout::ColorGlyphImage>,
     opacity: f32,
@@ -574,7 +570,7 @@ fn draw_text_mask(
     path_effect: Option<&skia_safe::PathEffect>,
     font_size: f32,
     outline_width: f32,
-    shadow_offset: glam::Vec2,
+    shadow_offset: panko::Vec2,
     shadow_width: f32,
     shadow_blur: f32,
 ) {
@@ -590,12 +586,8 @@ fn draw_text_mask(
         let affected = path_effect.map(|effect| crate::shaky_path::apply(&unit.path, effect, cull));
         let path = affected.as_ref().unwrap_or(&unit.path);
         let bounds = path.compute_tight_bounds();
-        let [top, right, bottom, left] = shrimply_math_media::decoration_outset(
-            outline_width,
-            shadow_offset,
-            shadow_width,
-            shadow_blur,
-        );
+        let [top, right, bottom, left] =
+            panko_media::decoration_outset(outline_width, shadow_offset, shadow_width, shadow_blur);
         let bounds = Rect::from_ltrb(
             bounds.left - left,
             bounds.top - top,
@@ -614,13 +606,9 @@ fn draw_text_mask(
             } else {
                 index
             };
-            let progress = shrimply_math_media::lagged_transition_progress(
-                mask.amount,
-                ordered_index,
-                count,
-                1.0,
-            )
-            .clamp(0.0, 1.0);
+            let progress =
+                panko_media::lagged_transition_progress(mask.amount, ordered_index, count, 1.0)
+                    .clamp(0.0, 1.0);
             match mask.partial_mode {
                 TextMaskPartialMode::Fade => alpha *= progress,
                 TextMaskPartialMode::Snap => visible &= progress >= SNAP_THRESHOLD,
@@ -630,11 +618,11 @@ fn draw_text_mask(
                         TextMaskDirection::LeftToRight => Rect::from_ltrb(
                             bounds.left,
                             bounds.top,
-                            shrimply_math_media::lerp(bounds.left, bounds.right, progress),
+                            panko_media::lerp(bounds.left, bounds.right, progress),
                             bounds.bottom,
                         ),
                         TextMaskDirection::RightToLeft => Rect::from_ltrb(
-                            shrimply_math_media::lerp(bounds.right, bounds.left, progress),
+                            panko_media::lerp(bounds.right, bounds.left, progress),
                             bounds.top,
                             bounds.right,
                             bounds.bottom,
@@ -643,11 +631,11 @@ fn draw_text_mask(
                             bounds.left,
                             bounds.top,
                             bounds.right,
-                            shrimply_math_media::lerp(bounds.top, bounds.bottom, progress),
+                            panko_media::lerp(bounds.top, bounds.bottom, progress),
                         ),
                         TextMaskDirection::BottomToTop => Rect::from_ltrb(
                             bounds.left,
-                            shrimply_math_media::lerp(bounds.bottom, bounds.top, progress),
+                            panko_media::lerp(bounds.bottom, bounds.top, progress),
                             bounds.right,
                             bounds.bottom,
                         ),
@@ -692,7 +680,7 @@ fn draw_text_mask_path(
     canvas: &Canvas,
     path: &skia_safe::Path,
     outline_width: f32,
-    shadow_offset: glam::Vec2,
+    shadow_offset: panko::Vec2,
     shadow_width: f32,
     shadow_blur: f32,
     alpha: f32,
@@ -737,7 +725,7 @@ fn draw_text_transition(
     outline_color: Color<u8>,
     outline_width: f32,
     shadow_color: Color<u8>,
-    shadow_offset: glam::Vec2,
+    shadow_offset: panko::Vec2,
     shadow_width: f32,
     shadow_blur: f32,
     fallback_trace_width: f32,
@@ -887,7 +875,7 @@ fn draw_text_transition(
                     trace_color.mix_oklaba(final_stroke_color, f64::from(style_progress)),
                 );
                 stroke.set_style(PaintStyle::Stroke);
-                stroke.set_stroke_width(shrimply_math_media::lerp(
+                stroke.set_stroke_width(panko_media::lerp(
                     fallback_trace_width.max(1.0),
                     outline_width,
                     style_progress,
@@ -898,7 +886,7 @@ fn draw_text_transition(
                 draw_text_fill(
                     canvas,
                     path,
-                    glam::Vec2::ZERO,
+                    panko::Vec2::ZERO,
                     fill_color,
                     color_glyphs,
                     style_progress,
@@ -939,7 +927,7 @@ fn draw_text_transition(
                 let center = Point::new(bounds.center_x(), bounds.center_y());
                 for facet in 0..FACETS {
                     let (offset, rotation, scale, facet_opacity) =
-                        shrimply_math_media::facet_transform(progress, facet, FACETS, extent);
+                        panko_media::facet_transform(progress, facet, FACETS, extent);
                     let clip = crate::path_transition::facet_clip(*bounds, facet, FACETS);
                     canvas.save();
                     canvas.translate((offset.x, offset.y));
@@ -1049,7 +1037,7 @@ fn draw_text_transition(
                     shadow_width,
                     shadow_blur,
                     color_glyphs,
-                    shrimply_math_media::vector_reveal_opacity(progress),
+                    panko_media::vector_reveal_opacity(progress),
                 );
                 canvas.draw_path(
                     path,
@@ -1085,7 +1073,7 @@ fn draw_text_transition(
                 };
                 let Some(filter) = filter else { continue };
                 let mut filtered = Paint::default();
-                filtered.set_alpha_f(shrimply_math_media::vector_reveal_opacity(progress));
+                filtered.set_alpha_f(panko_media::vector_reveal_opacity(progress));
                 filtered.set_image_filter(filter);
                 canvas.save_layer(&SaveLayerRec::default().paint(&filtered));
                 draw_finished_text(
@@ -1159,7 +1147,7 @@ fn draw_text_transition(
                     transition.effect_seed,
                 );
                 let opacity = if transition.effect_fade {
-                    shrimply_math_media::vector_reveal_opacity(progress)
+                    panko_media::vector_reveal_opacity(progress)
                 } else {
                     1.0
                 };
@@ -1190,7 +1178,7 @@ fn draw_finished_text(
     outline_color: Color<u8>,
     outline_width: f32,
     shadow_color: Color<u8>,
-    shadow_offset: glam::Vec2,
+    shadow_offset: panko::Vec2,
     shadow_width: f32,
     shadow_blur: f32,
     color_glyphs: Option<&crate::text_layout::ColorGlyphImage>,
@@ -1222,7 +1210,7 @@ fn draw_finished_text(
     draw_text_fill(
         canvas,
         path,
-        glam::Vec2::ZERO,
+        panko::Vec2::ZERO,
         fill_color,
         color_glyphs,
         opacity,
@@ -1240,7 +1228,7 @@ fn number_value(
 fn draw_layout(
     canvas: &Canvas,
     layout: &crate::text_layout::TextLayout,
-    origin: glam::Vec2,
+    origin: panko::Vec2,
     paint: &Paint,
 ) {
     canvas.save();

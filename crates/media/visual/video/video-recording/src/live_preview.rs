@@ -1,7 +1,7 @@
 //! Shared live video preview registry keyed per timeline item (plus legacy slot bridge).
-use glam::Vec2;
-use shrimply_math_core::Time;
-use shrimply_math_geometry::Rect;
+use panko::Vec2;
+use panko_core::Time;
+use panko_geometry::Rect;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::sync::{

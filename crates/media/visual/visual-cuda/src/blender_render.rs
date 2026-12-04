@@ -1,6 +1,5 @@
 use std::{rc::Rc, sync::Arc};
 
-use shrimply_math_color::Color;
 use shrimply_project_document::project::{
     CanvasSize, ResolvedTransform, VideoItem, VideoItemContent,
 };
@@ -9,9 +8,6 @@ use uuid::Uuid;
 use crate::gpu::{CudaVideoCompositor, VisualFrame};
 use crate::layer::{GpuFrame, RasterVisual, Visual};
 use crate::visual_source::{VisualElement, VisualRender, VisualRenderRequest, VisualSourceCache};
-
-const LOADING_COLOR: Color<u8> = Color::new(104, 51, 12, 255);
-const LOADING_PROGRESS_COLOR: Color<u8> = Color::new(255, 174, 85, 255);
 
 pub struct BlenderElement {
     canvas_size: CanvasSize,
@@ -41,13 +37,7 @@ impl BlenderElement {
                 self.canvas_size.height,
                 "persistent Blender preview",
             )?);
-            let pixels = shrimply_loading_screen_skia::render(
-                self.canvas_size.width,
-                self.canvas_size.height,
-                shrimply_i18n::text("Starting Blender…").as_ref(),
-                LOADING_COLOR,
-                LOADING_PROGRESS_COLOR,
-            )?;
+            let pixels = shrimply_visual_core::blender::loading_pixels(self.canvas_size)?;
             compositor.upload_rgba_layer_into(&frame, &pixels)?;
             self.gpu_frame = Some(frame);
         }
@@ -105,7 +95,7 @@ impl VisualElement for BlenderElement {
                 let frame = self.gpu_frame.as_ref().expect("Blender frame was uploaded");
                 compositor.prepare_host_backed_frame(frame, "persistent Blender preview")?;
                 let mut state = request.state;
-                if host.display_scale != glam::Vec2::ONE {
+                if host.display_scale != panko::Vec2::ONE {
                     state.transform = state.transform.compose(
                         ResolvedTransform {
                             scale: host.display_scale,

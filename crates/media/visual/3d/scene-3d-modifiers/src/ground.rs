@@ -27,8 +27,8 @@ pub struct GroundModifier {
     pub size: TimelineValue<f32>,
     pub composite_enabled: bool,
     pub intensity: TimelineValue<f32>,
-    pub position: TimelineValue<glam::Vec3>,
-    pub rotation_degrees: TimelineValue<glam::Vec3>,
+    pub position: TimelineValue<panko::Vec3>,
+    pub rotation_degrees: TimelineValue<panko::Vec3>,
     pub opacity: TimelineValue<f32>,
     pub shadow_strength: TimelineValue<f32>,
     pub reflection: TimelineValue<f32>,
@@ -45,7 +45,7 @@ impl Default for GroundModifier {
                 shrimply_scene_3d::DEFAULT_COMPOSED_PLANE_INTENSITY,
             ),
             position: TimelineValue::new_const(shrimply_scene_3d::DEFAULT_SHADOW_RECEIVER_POSITION),
-            rotation_degrees: TimelineValue::new_const(glam::Vec3::ZERO),
+            rotation_degrees: TimelineValue::new_const(panko::Vec3::ZERO),
             opacity: TimelineValue::new_const(shrimply_scene_3d::DEFAULT_SHADOW_RECEIVER_OPACITY),
             shadow_strength: TimelineValue::new_const(DEFAULT_SHADOW_STRENGTH),
             reflection: TimelineValue::new_const(DEFAULT_REFLECTION),
@@ -117,13 +117,13 @@ impl ModifierModel for GroundModifier {
         .find(|value| value.id == id)
     }
 
-    fn number3(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec3>> {
+    fn number3(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec3>> {
         [&self.position, &self.rotation_degrees]
             .into_iter()
             .find(|value| value.id == id)
     }
 
-    fn number3_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec3>> {
+    fn number3_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec3>> {
         [&mut self.position, &mut self.rotation_degrees]
             .into_iter()
             .find(|value| value.id == id)

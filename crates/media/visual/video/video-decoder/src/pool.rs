@@ -4,8 +4,8 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 
+use panko_core::Fraction;
 use shrimply_decoder_pool::{DecoderActivityGuard, TemporalDecoder, TemporalDecoderPool};
-use shrimply_math_core::Fraction;
 use shrimply_project_document::project::{
     CanvasSize, Time, VideoItem, playback_speed_is_negative, playback_speed_is_zero,
     video_source_time_at,

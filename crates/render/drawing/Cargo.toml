@@ -1,0 +1,19 @@
+[package]
+name = "shrimply-drawing"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+png.workspace = true
+image = { workspace = true, features = ["bmp", "hdr", "exr", "tiff", "webp"] }
+bytemuck.workspace = true
+jxl-oxide.workspace = true
+imgalifier-heif.workspace = true
+imgalifier-avif.workspace = true
+moxcms.workspace = true
+panko-core.workspace = true
+skia-safe = { workspace = true, features = ["svg"] }
+shrimply-resource-pipeline.workspace = true
+ika-fonts = { workspace = true, features = ["native"] }
+panko = { workspace = true, features = ["skia"] }
+panko-geometry = { workspace = true, features = ["svg"] }

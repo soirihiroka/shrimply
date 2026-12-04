@@ -1,0 +1,20 @@
+[package]
+name = "shrimply-preview-interaction-nori"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+shrimply-paint-edit-nori.workspace = true
+shrimply-process-reporting.workspace = true
+skia-safe = { workspace = true, features = ["textlayout"] }
+uuid.workspace = true
+shrimply-property-model = { workspace = true }
+shrimply-project-evaluation = { workspace = true }
+shrimply-visual-core = { workspace = true }
+shrimply-3dgs-core = { workspace = true }
+shrimply-preview-provider-nori = { workspace = true }
+shrimply-project-document = { workspace = true, default-features = true }
+panko = { workspace = true, features = ["skia"] }
+shrimply-components-nori = { workspace = true }
+shrimply-cross-ui-theme = { workspace = true }
+shrimply-video-recording = { workspace = true, default-features = false }

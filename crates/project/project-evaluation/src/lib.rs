@@ -3,15 +3,15 @@ mod keyframes;
 
 pub use shrimply_project_document::project;
 
-use glam::Vec2;
-use glam::Vec3;
+use panko::Vec2;
+use panko::Vec3;
 use uuid::Uuid;
 
 pub use expressions::{ExpressionDiagnostic, TransformExpressionCache, expression_symbols};
 pub use keyframes::{color_keyframes_value, scalar_keyframes_value, vec2_keyframes_value};
+use panko_core::Fraction;
+pub use panko_media::FrameVolumeMixer;
 pub use shrimply_lip_sync::{FrameAudioAnalysis, FrameMouthMixer, MouthShape, MouthValue};
-use shrimply_math_core::Fraction;
-pub use shrimply_math_media::FrameVolumeMixer;
 
 use shrimply_project_document::project::{
     AudioItem, CanvasSize, PaintDrawing, PaintFillOptions, PaintStrokeEndOptions,
@@ -607,7 +607,7 @@ pub fn resolve_scalar(
 }
 
 pub fn resolve_vec2(
-    value: &TimelineValue<glam::Vec2>,
+    value: &TimelineValue<panko::Vec2>,
     eval: &TransformEvaluation,
     cache: &mut TransformExpressionCache,
 ) -> Vec2 {

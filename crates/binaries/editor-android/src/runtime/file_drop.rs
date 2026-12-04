@@ -2,12 +2,12 @@
 use super::Runtime;
 use serde_json::{Value, json};
 use shrimply_media_import::OwnedFile;
-use shrimply_timeline_skia::import_queue::BatchId;
+use shrimply_timeline_nori::import_queue::BatchId;
 use std::{fs, path::Path};
 
 pub(super) struct Session {
     id: String,
-    destination: Option<shrimply_timeline_skia::import_queue::Destination>,
+    destination: Option<shrimply_timeline_nori::import_queue::Destination>,
     files: Vec<OwnedFile>,
     remux: Option<BatchId>,
 }
@@ -33,7 +33,7 @@ impl Runtime {
                     let y = point["y"]
                         .as_f64()
                         .ok_or("drop requires a valid y position")?;
-                    let point = glam::vec2(x as f32, y as f32);
+                    let point = panko::vec2(x as f32, y as f32);
                     if !point.is_finite() {
                         return Err(
                             "files cannot be inserted at this timeline position".to_string()

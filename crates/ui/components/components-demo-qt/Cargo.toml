@@ -13,8 +13,8 @@ cxx-qt.workspace = true
 cxx-qt-lib = { workspace = true, features = ["qt_full"] }
 shrimply-profiling = { workspace = true }
 shrimply-components-demo-core = { workspace = true }
-shrimply-keyframe-graph-skia = { workspace = true }
-shrimply-math-core = { workspace = true }
+shrimply-keyframe-graph-nori = { workspace = true }
+panko-core = { workspace = true }
 shrimply-components-qt = { workspace = true }
 shrimply-application-qt = { workspace = true }
 shrimply-process-reporting = { workspace = true }

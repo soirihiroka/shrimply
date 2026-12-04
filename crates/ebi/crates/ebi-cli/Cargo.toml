@@ -17,4 +17,4 @@ serde_json.workspace = true
 ebi-data.workspace = true
 tempfile.workspace = true
 png.workspace = true
-shrimply-math-color.workspace = true
+panko.workspace = true

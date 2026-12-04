@@ -37,7 +37,7 @@ enum ObjectSource {
 pub struct Request<'a> {
     pub project: &'a shrimply_project_document::project::Project,
     pub item: &'a VideoItem,
-    pub position: shrimply_math_core::Time,
+    pub position: panko_core::Time,
     pub audio_analysis: &'a shrimply_project_evaluation::FrameAudioAnalysis,
     pub render_canvas: CanvasSize,
     pub content_accurate: bool,
@@ -90,7 +90,7 @@ impl State {
             request.track_id,
             request.position,
         )? {
-            let (position, rotation) = shrimply_math_geometry::apply_reconstructed_camera_motion(
+            let (position, rotation) = panko_geometry::apply_reconstructed_camera_motion(
                 camera.position,
                 camera.rotation,
                 params.camera_position,
@@ -530,10 +530,10 @@ impl State {
             .as_ref()
             .expect("composed 3D scene is available");
         params.model_position = session.mesh().source_center;
-        params.model_anchor = glam::Vec3::ZERO;
-        params.model_rotation_degrees = glam::Vec3::ZERO;
+        params.model_anchor = panko::Vec3::ZERO;
+        params.model_rotation_degrees = panko::Vec3::ZERO;
         params.model_rotation_order = shrimply_scene_3d::RotationOrder::Xyz;
-        params.model_scale = glam::Vec3::splat(session.mesh().source_radius);
+        params.model_scale = panko::Vec3::splat(session.mesh().source_radius);
         params.render_quality = if request.content_accurate {
             shrimply_render_3d_core::obj::RenderQuality::Final
         } else {
@@ -564,7 +564,7 @@ impl State {
 
 fn text_geometry_key(geometry: &shrimply_text_3d::Geometry<'_>) -> u64 {
     let mut key = DefaultHasher::new();
-    shrimply_fonts::native::system_font_epoch()
+    ika_fonts::native::system_font_epoch()
         .expect("load shared native font map")
         .hash(&mut key);
     geometry.text.hash(&mut key);

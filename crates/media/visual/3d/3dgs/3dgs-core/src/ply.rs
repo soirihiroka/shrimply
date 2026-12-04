@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
-use glam::Vec3;
+use panko::Vec3;
 use rayon::prelude::*;
 
 pub(crate) const SH_COEFFICIENTS: usize = 16;

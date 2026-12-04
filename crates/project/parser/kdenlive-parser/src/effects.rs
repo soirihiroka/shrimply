@@ -1,8 +1,8 @@
 use std::{collections::BTreeSet, error::Error};
 
-use glam::{Mat3, Vec2};
+use panko::{Mat3, Vec2};
+use panko_core::Fraction;
 use shrimply_audio_modifiers::{AudioModifier, AudioModifierEffect, GainModifier};
-use shrimply_math_core::Fraction;
 use shrimply_project_document::{
     AlphaMaskShape, AudioItem, AudioTransition, LayerBlendMode, Time, TransitionSide, VideoItem,
     VisualAlphaMask, VisualModifier, VisualTransition,
@@ -321,10 +321,10 @@ impl<'a> Converter<'a> {
             )?,
             rounding: TimelineValue::new_const(0.0),
             vertices: vec![
-                glam::Vec2::new(-0.5, -0.5),
-                glam::Vec2::new(0.5, -0.5),
-                glam::Vec2::new(0.5, 0.5),
-                glam::Vec2::new(-0.5, 0.5),
+                panko::Vec2::new(-0.5, -0.5),
+                panko::Vec2::new(0.5, -0.5),
+                panko::Vec2::new(0.5, 0.5),
+                panko::Vec2::new(-0.5, 0.5),
             ],
             invert,
         }))
@@ -424,8 +424,7 @@ impl<'a> Converter<'a> {
             return Ok(None);
         }
 
-        let canvas =
-            shrimply_math_geometry::Rect::from_xywh(0.0, 0.0, canvas_size.x, canvas_size.y);
+        let canvas = panko_geometry::Rect::from_xywh(0.0, 0.0, canvas_size.x, canvas_size.y);
         let mut crop: CropAnimation = std::array::from_fn(|_| Vec::new());
         let mut approximated = false;
         for frame in frames {
@@ -554,7 +553,7 @@ impl<'a> Converter<'a> {
             );
         }
         let canvas_bounds = math::RectValue {
-            rect: shrimply_math_geometry::Rect::from_xywh(0.0, 0.0, canvas_size.x, canvas_size.y),
+            rect: panko_geometry::Rect::from_xywh(0.0, 0.0, canvas_size.x, canvas_size.y),
             opacity: 1.0,
         };
         let source = source_geometry(item);
@@ -832,7 +831,7 @@ fn qtblend_geometries(
                     Ok(vec![math::Keyframe {
                         frame: 0,
                         value: math::RectValue {
-                            rect: shrimply_math_geometry::Rect::from_xywh(
+                            rect: panko_geometry::Rect::from_xywh(
                                 0.0,
                                 0.0,
                                 canvas_size.x,
@@ -953,7 +952,7 @@ fn lerp_f32(from: f32, to: f32, progress: f32) -> f32 {
 
 fn lerp_rect(from: math::RectValue, to: math::RectValue, progress: f32) -> math::RectValue {
     math::RectValue {
-        rect: shrimply_math_geometry::Rect::from_min_max(
+        rect: panko_geometry::Rect::from_min_max(
             from.rect.min.lerp(to.rect.min, progress),
             from.rect.max.lerp(to.rect.max, progress),
         ),

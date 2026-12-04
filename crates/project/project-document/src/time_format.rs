@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use shrimply_math_core::Fraction;
+use panko_core::Fraction;
 
 use crate::project::{
     Time, fraction_as_f64, fraction_denominator, fraction_numerator, playback_speed_or_default,
@@ -26,7 +26,7 @@ pub fn project_duration(time: Time) -> String {
 
 pub fn playback_time(time: Time) -> String {
     let centiseconds =
-        shrimply_math_core::fraction_round_nonnegative_u64(time.seconds * Fraction::from(100_u64));
+        panko_core::fraction_round_nonnegative_u64(time.seconds * Fraction::from(100_u64));
     let hours = centiseconds / 360_000;
     let minutes = (centiseconds / 6_000) % 60;
     let seconds = (centiseconds / 100) % 60;

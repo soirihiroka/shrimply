@@ -1,5 +1,5 @@
 use ebi_core::{Color, math::color::*};
-use shrimply_math_color::Oklab;
+use panko::Oklab;
 
 fn near(left: f32, right: f32, tolerance: f32) {
     assert!((left - right).abs() < tolerance, "{left} versus {right}");
@@ -8,13 +8,13 @@ fn near(left: f32, right: f32, tolerance: f32) {
 #[test]
 fn float_conversions_roundtrip_without_byte_quantization() {
     // The GTK/Android byte picker delegates to these same float conversions.
-    let byte = shrimply_math_color::Color::<u8>::from_hsva(-120.0, 1.0, 1.0, 0.5);
+    let byte = panko::Color::<u8>::from_hsva(-120.0, 1.0, 1.0, 0.5);
     assert_eq!(byte.to_array(), [0, 0, 255, 128]);
     assert_eq!(
-        shrimply_math_color::Color::<u8>::from_hsv(360.0, 1.0, 1.0).to_array(),
+        panko::Color::<u8>::from_hsv(360.0, 1.0, 1.0).to_array(),
         [255, 0, 0, 255]
     );
-    let gray = shrimply_math_color::Color::<u8>::from_rgba(128, 128, 128, 128).to_hsva();
+    let gray = panko::Color::<u8>::from_rgba(128, 128, 128, 128).to_hsva();
     assert_eq!([gray[0], gray[1]], [0.0, 0.0]);
     near(gray[2], 128.0 / 255.0, 0.000001);
     for rgb in [

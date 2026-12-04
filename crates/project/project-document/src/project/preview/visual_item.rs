@@ -1,8 +1,8 @@
-use glam::{Mat3, Vec2, Vec3};
-use shrimply_math_geometry::snap::{
+use panko::{Mat3, Vec2, Vec3};
+use panko_geometry::snap::{
     rect_axis_feature, resolve_axis_snap, solve_parameter_correction, transformed_rect,
 };
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     AxisFeatures, AxisGap, AxisSnapKind, BoundsHandle, Color, Cursor, CursorUpdate, PointerEvent,
     PreviewBuilder, PreviewContext, PreviewEditOutcome, PreviewEditSink, PreviewItemGeometry,
     PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget, PreviewViewport, Rect,
@@ -17,8 +17,8 @@ use uuid::Uuid;
 
 use super::super::{ResolvedTransform, Time, VisualItem, VisualSource};
 
-pub const FACET: shrimply_preview_provider_skia::PreviewFacetKey =
-    shrimply_preview_provider_skia::PreviewFacetKey::new("visual-item.transform");
+pub const FACET: shrimply_preview_provider_nori::PreviewFacetKey =
+    shrimply_preview_provider_nori::PreviewFacetKey::new("visual-item.transform");
 
 const ROTATION_SNAP_STEP_DEGREES: f32 = 15.0;
 const MIN_SCALE: f32 = 0.001;
@@ -190,7 +190,7 @@ impl TransformHandler {
     fn hit(
         &self,
         point: Vec2,
-        modifiers: shrimply_preview_provider_skia::Modifiers,
+        modifiers: shrimply_preview_provider_nori::Modifiers,
         context: &dyn PreviewContext,
     ) -> Option<(DragKind, Cursor)> {
         let map = self.screen_map(context);
@@ -201,7 +201,7 @@ impl TransformHandler {
             return Some((DragKind::Rotate, Cursor::Grab));
         }
         if self
-            .resize_editable(modifiers.contains(shrimply_preview_provider_skia::Modifiers::CONTROL))
+            .resize_editable(modifiers.contains(shrimply_preview_provider_nori::Modifiers::CONTROL))
             && let Some(handle) = hit_bounds_handle(point, map, self.geometry.bounds)
         {
             return Some((
@@ -227,7 +227,7 @@ impl TransformHandler {
     fn apply_drag(
         &mut self,
         point: Vec2,
-        modifiers: shrimply_preview_provider_skia::Modifiers,
+        modifiers: shrimply_preview_provider_nori::Modifiers,
         context: &dyn PreviewContext,
         edits: &mut dyn PreviewEditSink,
     ) -> bool {
@@ -243,7 +243,7 @@ impl TransformHandler {
         let mut next_anchor_offset = drag.anchor_offset;
         let mut direct_resize = None;
         self.snap_feedback = SnapResult::default();
-        let snapping = (!modifiers.contains(shrimply_preview_provider_skia::Modifiers::CONTROL))
+        let snapping = (!modifiers.contains(shrimply_preview_provider_nori::Modifiers::CONTROL))
             .then_some(self.snap_scene.as_ref())
             .flatten();
         match drag.kind {
@@ -538,7 +538,7 @@ impl TransformHandler {
 impl PreviewProvider for TransformHandler {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         context: &dyn PreviewContext,
     ) {
         let color = selection_color();
@@ -622,7 +622,7 @@ impl PreviewProvider for TransformHandler {
         edits: &mut dyn PreviewEditSink,
     ) -> PreviewResponse {
         match event {
-            shrimply_preview_provider_skia::PointerEvent::Hover(input) => PreviewResponse {
+            shrimply_preview_provider_nori::PointerEvent::Hover(input) => PreviewResponse {
                 handled: self
                     .hit(input.sample.position, input.modifiers, context)
                     .is_some(),
@@ -632,11 +632,11 @@ impl PreviewProvider for TransformHandler {
                     .map_or(CursorUpdate::Clear, |(_, cursor)| CursorUpdate::Set(cursor)),
                 edit: PreviewEditOutcome::UNCHANGED,
             },
-            shrimply_preview_provider_skia::PointerEvent::Leave => PreviewResponse {
+            shrimply_preview_provider_nori::PointerEvent::Leave => PreviewResponse {
                 cursor: CursorUpdate::Clear,
                 ..PreviewResponse::IGNORED
             },
-            shrimply_preview_provider_skia::PointerEvent::Begin(input) => {
+            shrimply_preview_provider_nori::PointerEvent::Begin(input) => {
                 let Some((kind, cursor)) =
                     self.hit(input.sample.position, input.modifiers, context)
                 else {
@@ -653,10 +653,10 @@ impl PreviewProvider for TransformHandler {
                     kind,
                     free_resize: input
                         .modifiers
-                        .contains(shrimply_preview_provider_skia::Modifiers::CONTROL),
+                        .contains(shrimply_preview_provider_nori::Modifiers::CONTROL),
                     centered_resize: input
                         .modifiers
-                        .contains(shrimply_preview_provider_skia::Modifiers::ALT),
+                        .contains(shrimply_preview_provider_nori::Modifiers::ALT),
                     start_pointer: input.sample.position,
                     start: self.geometry.transform,
                     bounds: self.geometry.bounds,
@@ -672,7 +672,7 @@ impl PreviewProvider for TransformHandler {
                     edit: PreviewEditOutcome::UNCHANGED,
                 }
             }
-            shrimply_preview_provider_skia::PointerEvent::Samples { input, samples } => {
+            shrimply_preview_provider_nori::PointerEvent::Samples { input, samples } => {
                 let point = samples
                     .last()
                     .map_or(input.sample.position, |sample| sample.position);
@@ -683,7 +683,7 @@ impl PreviewProvider for TransformHandler {
                     PreviewEditOutcome::UNCHANGED
                 })
             }
-            shrimply_preview_provider_skia::PointerEvent::End(_) => {
+            shrimply_preview_provider_nori::PointerEvent::End(_) => {
                 let changed = self.drag.take().is_some_and(|drag| drag.changed);
                 self.snapshot = None;
                 self.snap_scene = None;
@@ -696,7 +696,7 @@ impl PreviewProvider for TransformHandler {
                     PreviewEditOutcome::UNCHANGED
                 })
             }
-            shrimply_preview_provider_skia::PointerEvent::Cancel => {
+            shrimply_preview_provider_nori::PointerEvent::Cancel => {
                 let changed = self.drag.take().is_some_and(|drag| drag.changed);
                 self.snap_scene = None;
                 self.snap_feedback = SnapResult::default();
@@ -1039,7 +1039,7 @@ fn transformed_resize_cursor(handle: BoundsHandle, map: Mat3) -> Cursor {
 }
 
 fn draw_snap_axis_line(
-    painter: &shrimply_preview_provider_skia::PreviewCanvas,
+    painter: &shrimply_preview_provider_nori::PreviewCanvas,
     viewport: PreviewViewport,
     axis: SnapAxis,
     value: f32,
@@ -1064,7 +1064,7 @@ fn draw_snap_axis_line(
 }
 
 fn draw_snap_gap(
-    painter: &shrimply_preview_provider_skia::PreviewCanvas,
+    painter: &shrimply_preview_provider_nori::PreviewCanvas,
     viewport: PreviewViewport,
     axis: SnapAxis,
     gap: AxisGap,

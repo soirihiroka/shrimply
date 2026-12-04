@@ -77,7 +77,6 @@ impl VisualData for DeferredTextFrame {
     fn rasterize(
         &self,
         compositor: &mut CudaVideoCompositor,
-        drawing_strategy: shrimply_project_document::project::SkiaDrawingStrategy,
         operations: &[crate::layer::VectorOperation],
     ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
         let mut operations = operations.to_vec();
@@ -92,7 +91,6 @@ impl VisualData for DeferredTextFrame {
                 },
                 &self.0.evaluation,
                 &operations,
-                drawing_strategy,
             )
             .map(Rc::new)
     }

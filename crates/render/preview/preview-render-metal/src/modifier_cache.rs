@@ -28,10 +28,9 @@ fn bake_inner(request: BakeRequest, context: &JobContext<Progress>) -> Result<()
         RgbaAlpha::Straight,
         move |project, position, _| {
             objc2::rc::autoreleasepool(|_| {
-                let Some(image) = renderer.poll_accurate_image(project, position)? else {
+                let Some(capture) = renderer.poll_accurate_rgba(project, position, size)? else {
                     return Ok(None);
                 };
-                let pixels = crate::capture::rgba(&image, size)?;
                 let mut frame = ffmpeg_next::frame::Video::new(
                     ffmpeg_next::format::Pixel::RGBA,
                     size.width,
@@ -39,7 +38,7 @@ fn bake_inner(request: BakeRequest, context: &JobContext<Progress>) -> Result<()
                 );
                 let stride = frame.stride(0);
                 let row_bytes = size.width as usize * 4;
-                for (row, source) in pixels.chunks_exact(row_bytes).enumerate() {
+                for (row, source) in capture.pixels.chunks_exact(row_bytes).enumerate() {
                     frame.data_mut(0)[row * stride..][..row_bytes].copy_from_slice(source);
                 }
                 Ok(Some(frame))

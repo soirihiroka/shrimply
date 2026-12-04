@@ -3,8 +3,8 @@ use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache, 
 
 #[derive(Clone, Copy)]
 pub struct TrackingSample {
-    pub position: glam::Vec3,
-    pub rotation: glam::Quat,
+    pub position: panko::Vec3,
+    pub rotation: panko::Quat,
     pub projection: shrimply_3dgs_core::Projection,
     pub vertical_fov_degrees: f32,
 }
@@ -16,7 +16,7 @@ pub struct Source {
 pub struct Request<'a> {
     pub project: &'a Project,
     pub item: &'a VideoItem,
-    pub position: shrimply_math_core::Time,
+    pub position: panko_core::Time,
     pub audio: &'a FrameAudioAnalysis,
     pub canvas: CanvasSize,
     pub sequence_path: &'a [uuid::Uuid],
@@ -94,7 +94,7 @@ impl Source {
 pub fn evaluate(
     project: &Project,
     item: &VideoItem,
-    position: shrimply_math_core::Time,
+    position: panko_core::Time,
     audio: &FrameAudioAnalysis,
     expressions: &mut TransformExpressionCache,
 ) -> Result<shrimply_3dgs_core::RenderParams, String> {
@@ -110,7 +110,7 @@ pub fn evaluate(
 }
 
 pub fn apply_tracking(params: &mut shrimply_3dgs_core::RenderParams, mut sample: TrackingSample) {
-    (sample.position, sample.rotation) = shrimply_math_geometry::apply_reconstructed_camera_motion(
+    (sample.position, sample.rotation) = panko_geometry::apply_reconstructed_camera_motion(
         sample.position,
         sample.rotation,
         params.camera.position,

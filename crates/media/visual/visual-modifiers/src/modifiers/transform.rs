@@ -1,12 +1,12 @@
 use hashbrown::HashSet;
 
+use panko_geometry::{ResolvedTransform2D, Transform2D};
 use serde::{Deserialize, Serialize};
-use shrimply_math_geometry::{ResolvedTransform2D, Transform2D};
 use uuid::Uuid;
 
 use super::{KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, timeline_value_span};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     Cursor, CursorUpdate, Modifiers, PointerEvent, PreviewBuilder, PreviewContext,
     PreviewEditOutcome, PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse,
     PreviewTarget,
@@ -16,7 +16,7 @@ use shrimply_property_model::timeline_value::*;
 #[cfg(feature = "preview")]
 use super::preview::{self, Handle};
 
-type AnimatedTransform2D = Transform2D<TimelineValue<glam::Vec2>, TimelineValue<f32>>;
+type AnimatedTransform2D = Transform2D<TimelineValue<panko::Vec2>, TimelineValue<f32>>;
 
 /// A complete, animated 2D transform applied after the visual source's transform.
 ///
@@ -36,7 +36,7 @@ impl Default for TransformModifier {
 }
 
 impl TransformModifier {
-    pub fn centered_at(center: glam::Vec2) -> Self {
+    pub fn centered_at(center: panko::Vec2) -> Self {
         Self {
             transform: AnimatedTransform2D::from_resolved(ResolvedTransform2D {
                 position: center,
@@ -46,19 +46,19 @@ impl TransformModifier {
         }
     }
 
-    pub fn position(&self) -> &TimelineValue<glam::Vec2> {
+    pub fn position(&self) -> &TimelineValue<panko::Vec2> {
         &self.transform.position
     }
 
-    pub fn anchor(&self) -> &TimelineValue<glam::Vec2> {
+    pub fn anchor(&self) -> &TimelineValue<panko::Vec2> {
         &self.transform.anchor
     }
 
-    pub fn scale(&self) -> &TimelineValue<glam::Vec2> {
+    pub fn scale(&self) -> &TimelineValue<panko::Vec2> {
         &self.transform.scale
     }
 
-    pub fn shear(&self) -> &TimelineValue<glam::Vec2> {
+    pub fn shear(&self) -> &TimelineValue<panko::Vec2> {
         &self.transform.shear
     }
 
@@ -101,7 +101,7 @@ impl ModifierModel for TransformModifier {
         (self.transform.rotation_degrees.id == id).then_some(&mut self.transform.rotation_degrees)
     }
 
-    fn number2(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec2>> {
+    fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
         [
             &self.transform.position,
             &self.transform.anchor,
@@ -112,7 +112,7 @@ impl ModifierModel for TransformModifier {
         .find(|value| value.id == id)
     }
 
-    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec2>> {
+    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
         [
             &mut self.transform.position,
             &mut self.transform.anchor,
@@ -129,9 +129,9 @@ impl ModifierModel for TransformModifier {
 struct TransformPreview {
     target: PreviewTarget,
     snapshot: TransformModifier,
-    screen_map: glam::Mat3,
-    canvas_to_screen: glam::Mat3,
-    size: glam::Vec2,
+    screen_map: panko::Mat3,
+    canvas_to_screen: panko::Mat3,
+    size: panko::Vec2,
     resolved: ResolvedTransform2D,
     editable: [bool; 4],
     active: Option<TransformDrag>,
@@ -151,10 +151,10 @@ enum TransformDragKind {
 #[cfg(feature = "preview")]
 struct TransformDrag {
     kind: TransformDragKind,
-    canvas_to_screen: glam::Mat3,
-    size: glam::Vec2,
+    canvas_to_screen: panko::Mat3,
+    size: panko::Vec2,
     start: ResolvedTransform2D,
-    start_pointer_parent: glam::Vec2,
+    start_pointer_parent: panko::Vec2,
 }
 
 impl TransformModifier {
@@ -196,26 +196,26 @@ impl TransformModifier {
 
 #[cfg(feature = "preview")]
 impl TransformPreview {
-    fn bounds(&self) -> shrimply_preview_provider_skia::Rect {
-        shrimply_preview_provider_skia::Rect::from_min_size(glam::Vec2::ZERO, self.size)
+    fn bounds(&self) -> shrimply_preview_provider_nori::Rect {
+        shrimply_preview_provider_nori::Rect::from_min_size(panko::Vec2::ZERO, self.size)
     }
 
-    fn anchor_screen(&self) -> glam::Vec2 {
+    fn anchor_screen(&self) -> panko::Vec2 {
         self.canvas_to_screen
             .transform_point2(self.resolved.position)
     }
 
     fn rotation_points(
         &self,
-        visible_rect: shrimply_preview_provider_skia::Rect,
-    ) -> (glam::Vec2, glam::Vec2) {
+        visible_rect: shrimply_preview_provider_nori::Rect,
+    ) -> (panko::Vec2, panko::Vec2) {
         preview::rotation_handle_segment(self.screen_map, self.bounds(), visible_rect)
     }
 
     fn hit(
         &self,
-        point: glam::Vec2,
-        visible_rect: shrimply_preview_provider_skia::Rect,
+        point: panko::Vec2,
+        visible_rect: shrimply_preview_provider_nori::Rect,
     ) -> Option<TransformDragKind> {
         let bounds = self.bounds();
         if self.editable[0] && self.editable[1] && preview::hit(point, self.anchor_screen()) {
@@ -239,7 +239,7 @@ impl TransformPreview {
 impl PreviewProvider for TransformPreview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         context: &dyn PreviewContext,
     ) {
         let color = preview::selection_color();
@@ -357,7 +357,7 @@ fn transform_edit(changed: bool, commit: bool) -> PreviewResponse {
 fn update_transform(
     modifier: &mut TransformModifier,
     drag: &TransformDrag,
-    point: glam::Vec2,
+    point: panko::Vec2,
     modifiers: Modifiers,
     time: shrimply_property_model::Time,
 ) -> Option<(bool, ResolvedTransform2D)> {
@@ -370,9 +370,9 @@ fn update_transform(
             preview::set_vec2(&mut modifier.transform.position, time, resolved.position)
         }
         TransformDragKind::Anchor => {
-            let linear = glam::Mat2::from_cols(
-                start.matrix().transform_vector2(glam::Vec2::X),
-                start.matrix().transform_vector2(glam::Vec2::Y),
+            let linear = panko::Mat2::from_cols(
+                start.matrix().transform_vector2(panko::Vec2::X),
+                start.matrix().transform_vector2(panko::Vec2::Y),
             );
             if linear.determinant().abs() <= f32::EPSILON {
                 return None;
@@ -399,7 +399,7 @@ fn update_transform(
         }
         TransformDragKind::Resize(handle) => {
             let bounds =
-                shrimply_preview_provider_skia::Rect::from_min_size(glam::Vec2::ZERO, drag.size);
+                shrimply_preview_provider_nori::Rect::from_min_size(panko::Vec2::ZERO, drag.size);
             let handle_local = preview::handle_point(handle, bounds);
             let fixed_local = preview::handle_point(handle.opposite(), bounds);
             let centered = modifiers.contains(Modifiers::ALT);
@@ -410,7 +410,7 @@ fn update_transform(
                 start.matrix().transform_point2(fixed_local)
             };
             let rotation_shear = ResolvedTransform2D {
-                scale: glam::Vec2::ONE,
+                scale: panko::Vec2::ONE,
                 ..start
             }
             .matrix();

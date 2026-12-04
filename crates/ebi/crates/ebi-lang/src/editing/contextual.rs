@@ -153,6 +153,9 @@ pub(super) fn native_callee(
     recovery: &Recovery,
     callee: &Expr,
 ) -> Option<(&'static prelude::Builtin, bool)> {
+    if let Some(builtin) = prelude::qualified_builtin(callee) {
+        return Some((builtin, false));
+    }
     match &callee.kind {
         ExprKind::Name(name) => prelude::builtin(name).map(|builtin| (builtin, false)),
         ExprKind::Member(base, method) => {
@@ -398,15 +401,22 @@ pub(super) fn completion(
         let name = &base[base
             .trim_end_matches(|c: char| c == '_' || c.is_alphanumeric())
             .len()..];
-        let ty = receiver_type(source, recovery, name, cursor)?;
-        let names = prelude::methods_for(&ty).map(|builtin| {
-            builtin
-                .name
-                .rsplit('.')
-                .next()
-                .unwrap_or(builtin.name)
-                .to_owned()
-        });
+        let mut qualified = prelude::qualified_builtins(name).peekable();
+        let ty = if qualified.peek().is_none() {
+            Some(receiver_type(source, recovery, name, cursor)?)
+        } else {
+            None
+        };
+        let names = qualified
+            .chain(ty.iter().flat_map(prelude::methods_for))
+            .map(|builtin| {
+                builtin
+                    .name
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(builtin.name)
+                    .to_owned()
+            });
         let prefix = &source[identifier.start..cursor];
         return Some(candidates(
             source,

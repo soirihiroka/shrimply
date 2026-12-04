@@ -1,0 +1,27 @@
+[package]
+name = "shrimply-preview-provider-nori"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+shrimply-profiling.workspace = true
+panko = { workspace = true, features = ["skia"] }
+panko-geometry = { workspace = true }
+panko-core = { workspace = true }
+shrimply-drawing = { workspace = true }
+shrimply-components-nori = { workspace = true }
+shrimply-cross-ui-theme = { workspace = true }
+shrimply-timeline-value = { workspace = true }
+uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+skia-safe = { workspace = true, features = ["all-linux"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+skia-safe = { workspace = true, features = ["all-macos"] }
+
+[target.'cfg(windows)'.dependencies]
+skia-safe = { workspace = true, features = ["gl", "vulkan", "textlayout", "svg", "webp-decode"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+skia-safe = { workspace = true, features = ["vulkan", "ganesh"] }

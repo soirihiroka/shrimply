@@ -610,6 +610,7 @@ pub(crate) fn make_element_with_geometry(
     let mut layout = Layout {
         plot: None,
         spatial_depth: None,
+        projected_anchor: false,
         spatial_normal: None,
         spatial_face: None,
         latex: None,
@@ -660,6 +661,18 @@ pub(crate) fn make_element_with_geometry(
         gap: number(args, "gap", Fraction::from(0))?,
         padding: number(args, "padding", Fraction::from(0))?,
         corner_radius: CornerRadius::default(),
+        corner_style: args
+            .get("corner_style")
+            .map(Value::string)
+            .transpose()?
+            .map(CornerStyle::parse)
+            .transpose()?
+            .unwrap_or_default(),
+        material: args
+            .get("material")
+            .map(Material::from_value)
+            .transpose()?
+            .map(Arc::new),
         justify,
         align,
         wrap: args

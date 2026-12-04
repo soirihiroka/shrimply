@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::{KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, timeline_value_span};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     CursorUpdate, PointerEvent, PreviewBuilder, PreviewContext, PreviewEditOutcome,
     PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget, Rect,
 };
@@ -83,8 +83,8 @@ impl ModifierModel for TextureBoundsModifier {
 struct TextureBoundsPreview {
     target: PreviewTarget,
     snapshot: TextureBoundsModifier,
-    map: glam::Mat3,
-    size: glam::Vec2,
+    map: panko::Mat3,
+    size: panko::Vec2,
     values: [f32; 4],
     editable: [bool; 4],
     active: Option<BoundsDrag>,
@@ -94,8 +94,8 @@ struct TextureBoundsPreview {
 #[derive(Clone, Copy)]
 #[cfg(feature = "preview")]
 struct BoundsDrag {
-    map: glam::Mat3,
-    size: glam::Vec2,
+    map: panko::Mat3,
+    size: panko::Vec2,
     values: [f32; 4],
     handle: Handle,
 }
@@ -138,8 +138,8 @@ impl TextureBoundsModifier {
 impl TextureBoundsPreview {
     fn rect(&self) -> Rect {
         Rect {
-            min: glam::Vec2::new(-self.values[3], -self.values[0]),
-            max: self.size + glam::Vec2::new(self.values[1], self.values[2]),
+            min: panko::Vec2::new(-self.values[3], -self.values[0]),
+            max: self.size + panko::Vec2::new(self.values[1], self.values[2]),
         }
     }
 }
@@ -148,7 +148,7 @@ impl TextureBoundsPreview {
 impl PreviewProvider for TextureBoundsPreview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         _context: &dyn PreviewContext,
     ) {
         let color = preview::selection_color();
@@ -262,7 +262,7 @@ fn bounds_edit(changed: bool, commit: bool) -> PreviewResponse {
 fn update_bounds(
     modifier: &mut TextureBoundsModifier,
     drag: &BoundsDrag,
-    point: glam::Vec2,
+    point: panko::Vec2,
     time: shrimply_property_model::Time,
 ) -> Option<(bool, [f32; 4])> {
     let local = preview::inverse_point(drag.map, point)?;

@@ -4,7 +4,7 @@ use super::{KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, tim
 use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     Cursor, CursorUpdate, PointerEvent, PreviewBuilder, PreviewContext, PreviewEditOutcome,
     PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget,
 };
@@ -24,9 +24,9 @@ pub struct ChromaticAberrationModifier {
 struct ChromaticPreview {
     target: PreviewTarget,
     snapshot: ChromaticAberrationModifier,
-    map: glam::Mat3,
-    center: glam::Vec2,
-    offsets: [glam::Vec2; 2],
+    map: panko::Mat3,
+    center: panko::Vec2,
+    offsets: [panko::Vec2; 2],
     editable: [bool; 4],
     active: Option<ChromaticDrag>,
     changed: bool,
@@ -34,8 +34,8 @@ struct ChromaticPreview {
 #[derive(Clone, Copy)]
 #[cfg(feature = "preview")]
 struct ChromaticDrag {
-    map: glam::Mat3,
-    center: glam::Vec2,
+    map: panko::Mat3,
+    center: panko::Vec2,
     red: bool,
 }
 
@@ -56,11 +56,11 @@ impl ChromaticAberrationModifier {
             map,
             center: size * 0.5,
             offsets: [
-                glam::Vec2::new(
+                panko::Vec2::new(
                     builder.resolve(&self.red_offset_x),
                     builder.resolve(&self.red_offset_y),
                 ),
-                glam::Vec2::new(
+                panko::Vec2::new(
                     builder.resolve(&self.blue_offset_x),
                     builder.resolve(&self.blue_offset_y),
                 ),
@@ -81,18 +81,18 @@ impl ChromaticAberrationModifier {
 impl PreviewProvider for ChromaticPreview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         _context: &dyn PreviewContext,
     ) {
         let center = self.map.transform_point2(self.center);
         for (offset, color) in [
             (
                 self.offsets[0],
-                shrimply_preview_provider_skia::Color::new(1.0, 0.27, 0.27, 1.0),
+                shrimply_preview_provider_nori::Color::new(1.0, 0.27, 0.27, 1.0),
             ),
             (
                 self.offsets[1],
-                shrimply_preview_provider_skia::Color::new(0.31, 0.51, 1.0, 1.0),
+                shrimply_preview_provider_nori::Color::new(0.31, 0.51, 1.0, 1.0),
             ),
         ] {
             let endpoint = self.map.transform_point2(self.center + offset);
@@ -198,9 +198,9 @@ fn chromatic_edit(changed: bool, commit: bool) -> PreviewResponse {
 fn update_chromatic(
     modifier: &mut ChromaticAberrationModifier,
     drag: &ChromaticDrag,
-    point: glam::Vec2,
+    point: panko::Vec2,
     time: shrimply_property_model::Time,
-) -> Option<(bool, bool, glam::Vec2)> {
+) -> Option<(bool, bool, panko::Vec2)> {
     let local = preview::inverse_point(drag.map, point)?;
     let value = local - drag.center;
     let changed = if drag.red {

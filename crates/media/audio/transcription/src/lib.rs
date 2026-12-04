@@ -1,7 +1,7 @@
 use hashbrown::HashMap;
 
+use panko_core::Time;
 use shrimply_audio_engine::streaming::{AudioRenderSession, AudioSourceKey, mix_project_range};
-use shrimply_math_core::Time;
 use shrimply_project_document::project::Project;
 
 const CHANNELS: usize = 2;
@@ -70,8 +70,7 @@ pub fn sanitize_transcribed_segments(
         };
         let overlap_start = segments[index].start.max(segments[index + 1].start);
         let overlap_end = segments[index].end.min(segments[index + 1].end);
-        let boundary =
-            shrimply_math_media::time_midpoint(overlap_start, overlap_end).snapped(frame_step);
+        let boundary = panko_media::time_midpoint(overlap_start, overlap_end).snapped(frame_step);
         segments[index].end = boundary;
         segments[index + 1].start = boundary;
         overlap_count += 1;

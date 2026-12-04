@@ -7,5 +7,5 @@ edition = "2024"
 hashbrown.workspace = true
 shrimply-audio-engine = { workspace = true }
 shrimply-project-document = { workspace = true, features = ["editor"] }
-shrimply-math-core = { workspace = true }
-shrimply-math-media = { workspace = true }
+panko-core = { workspace = true }
+panko-media = { workspace = true }

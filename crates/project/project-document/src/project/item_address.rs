@@ -1,4 +1,4 @@
-use shrimply_math_core::Fraction;
+use panko_core::Fraction;
 use uuid::Uuid;
 
 use super::lifecycle::replace_preserving_readers;

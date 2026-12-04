@@ -39,11 +39,9 @@ pub fn active_items<'a>(
         if transition.target_item_id != incoming.id || outgoing.end != incoming.start {
             continue;
         }
-        let Some(progress) = shrimply_math_media::clip_transition_progress(
-            outgoing.end,
-            transition.duration,
-            position,
-        ) else {
+        let Some(progress) =
+            panko_media::clip_transition_progress(outgoing.end, transition.duration, position)
+        else {
             continue;
         };
         let progress = (transition.interpolation.value(f64::from(progress)) as f32).clamp(0.0, 1.0);
@@ -85,7 +83,7 @@ pub fn active_items<'a>(
 pub fn spatial(transition: ActiveClipTransition, render_canvas: CanvasSize) -> Spatial {
     let mut spatial = Spatial {
         opacity: 1.0,
-        transform: glam::Mat3::IDENTITY,
+        transform: panko::Mat3::IDENTITY,
     };
     let definition = &transition.definition;
     let incoming = transition.role == ClipTransitionRole::Incoming;
@@ -97,41 +95,40 @@ pub fn spatial(transition: ActiveClipTransition, render_canvas: CanvasSize) -> S
             spatial.opacity *= (transition.progress * 2.0 - 1.0).max(0.0);
         }
         VisualClipTransitionKind::Slide if incoming => {
-            let distance = shrimply_math_media::clip_transition_travel_distance(
+            let distance = panko_media::clip_transition_travel_distance(
                 render_canvas,
                 definition.direction_degrees,
             );
-            let offset = shrimply_math_media::polar_degrees(
+            let offset = panko_media::polar_degrees(
                 distance * (1.0 - transition.progress),
                 definition.direction_degrees,
             );
-            spatial.transform = glam::Mat3::from_translation(offset);
+            spatial.transform = panko::Mat3::from_translation(offset);
         }
         VisualClipTransitionKind::Push => {
-            let distance = shrimply_math_media::clip_transition_travel_distance(
+            let distance = panko_media::clip_transition_travel_distance(
                 render_canvas,
                 definition.direction_degrees,
             );
-            let offset = shrimply_math_media::polar_degrees(
+            let offset = panko_media::polar_degrees(
                 match transition.role {
                     ClipTransitionRole::Outgoing => -distance * transition.progress,
                     ClipTransitionRole::Incoming => distance * (1.0 - transition.progress),
                 },
                 definition.direction_degrees,
             );
-            spatial.transform = glam::Mat3::from_translation(offset);
+            spatial.transform = panko::Mat3::from_translation(offset);
         }
         VisualClipTransitionKind::Zoom if incoming => {
             let center = definition.center
-                * glam::Vec2::new(
+                * panko::Vec2::new(
                     render_canvas.width.max(1) as f32,
                     render_canvas.height.max(1) as f32,
                 );
-            let scale =
-                shrimply_math_media::lerp(definition.zoom_start_scale, 1.0, transition.progress);
+            let scale = panko_media::lerp(definition.zoom_start_scale, 1.0, transition.progress);
             spatial.transform =
-                glam::Mat3::from_scale_angle_translation(glam::Vec2::splat(scale), 0.0, center)
-                    * glam::Mat3::from_translation(-center);
+                panko::Mat3::from_scale_angle_translation(panko::Vec2::splat(scale), 0.0, center)
+                    * panko::Mat3::from_translation(-center);
         }
         VisualClipTransitionKind::Morph
         | VisualClipTransitionKind::CrossFade

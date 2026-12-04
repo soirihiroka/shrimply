@@ -1,4 +1,4 @@
-use glam::Vec2;
+use panko::Vec2;
 use shrimply_project_document::project::{Color, Time};
 use shrimply_property_model::timeline_value::{
     TimelineScalarKeyframe, TimelineValueType, TimelineVectorKeyframe,

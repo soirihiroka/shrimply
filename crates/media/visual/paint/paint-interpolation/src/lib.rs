@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
-use glam::Vec2;
+use panko::Vec2;
 use serde::{Deserialize, Serialize};
 use shrimply_timeline_value::{
     Interpolation, Time, TimelineExpressionValue, TimelineKeyframe, TimelineValueType,

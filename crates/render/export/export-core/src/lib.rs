@@ -6,7 +6,7 @@ pub mod media;
 pub mod output;
 pub mod video;
 
-use shrimply_math_media as math;
+use panko_media as math;
 use shrimply_project_document::project::{AssetSnapshot, Project};
 
 pub(crate) fn write_packet(

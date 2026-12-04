@@ -1,5 +1,5 @@
 use super::*;
-use shrimply_preview_interaction_skia::surface::Surface;
+use shrimply_preview_interaction_nori::surface::Surface;
 use shrimply_preview_render_core::{playback::PreviewMedia, worker::VideoEvent};
 
 pub(super) mod captions;
@@ -10,7 +10,7 @@ pub struct State {
     pub media: PreviewMedia<shrimply_preview_render_metal::Frame>,
     pub presenter: shrimply_preview_render_metal::Presenter,
     startup: shrimply_preview_render_metal::Startup,
-    displayed_position: Option<shrimply_math_core::Time>,
+    displayed_position: Option<panko_core::Time>,
     presented_revision: Option<u64>,
     render_loading: bool,
     pub surface: Surface,
@@ -21,11 +21,11 @@ pub struct State {
     pub loading_done: Option<Retained<objc2_app_kit::NSButton>>,
     pub loading_spinner: Option<Retained<objc2_app_kit::NSProgressIndicator>>,
     pub frame_rate_label: Option<Retained<objc2_app_kit::NSTextField>>,
-    pub loading_indicator: shrimply_preview_provider_skia::playback::LoadingIndicator,
+    pub loading_indicator: shrimply_preview_provider_nori::playback::LoadingIndicator,
     pub cursor_hidden: bool,
-    pub last_sample: Option<shrimply_preview_provider_skia::PointerSample>,
-    pub modifiers: shrimply_preview_provider_skia::Modifiers,
-    pub caption_split_hover: Option<glam::Vec2>,
+    pub last_sample: Option<shrimply_preview_provider_nori::PointerSample>,
+    pub modifiers: shrimply_preview_provider_nori::Modifiers,
+    pub caption_split_hover: Option<panko::Vec2>,
 }
 
 impl State {
@@ -67,7 +67,7 @@ impl State {
             loading_indicator: Default::default(),
             cursor_hidden: false,
             last_sample: None,
-            modifiers: shrimply_preview_provider_skia::Modifiers::NONE,
+            modifiers: shrimply_preview_provider_nori::Modifiers::NONE,
             caption_split_hover: None,
         }
     }
@@ -76,11 +76,11 @@ impl State {
         &mut self,
         render_elapsed: Option<std::time::Duration>,
         playing: bool,
-        position: shrimply_math_core::Time,
-        tolerance: shrimply_math_core::Time,
+        position: panko_core::Time,
+        tolerance: panko_core::Time,
     ) {
         if let Some(label) = render_elapsed
-            .and_then(shrimply_preview_provider_skia::playback::rendered_frame_rate_label)
+            .and_then(shrimply_preview_provider_nori::playback::rendered_frame_rate_label)
         {
             let field = self
                 .frame_rate_label
@@ -91,7 +91,7 @@ impl State {
                 field.setStringValue(&label);
             }
         }
-        let lagging = shrimply_preview_provider_skia::playback::playback_lagging(
+        let lagging = shrimply_preview_provider_nori::playback::playback_lagging(
             playing,
             position,
             self.displayed_position,
@@ -167,7 +167,7 @@ impl CanvasView {
             },
         );
         let dirty = Rc::downgrade(&self.ivars().surface_dirty);
-        shrimply_timeline_skia::selection_state::connect_named(
+        shrimply_timeline_nori::selection_state::connect_named(
             &session.selection_state,
             "preview redraw",
             move || {
@@ -286,7 +286,7 @@ impl CanvasView {
             self.apply_preview_response(response);
         }
         if reset_cursor {
-            self.set_preview_cursor(shrimply_preview_provider_skia::CursorUpdate::Clear);
+            self.set_preview_cursor(shrimply_preview_provider_nori::CursorUpdate::Clear);
         }
     }
 

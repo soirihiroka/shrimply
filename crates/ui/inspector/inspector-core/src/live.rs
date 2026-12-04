@@ -1,7 +1,7 @@
 //! Live-input controls built from schemas reported by the capture providers.
+use panko_core::Time;
 use shrimply_editor_state::live_state::{self, LiveCommand};
 use shrimply_editor_state::player_state::{self, ProjectChange};
-use shrimply_math_core::Time;
 use shrimply_project_document::project::{
     AudioItem, ItemAddress, LiveAutomation, LiveClip, LiveDeviceRef, Project, VideoItem,
     commit_edit,

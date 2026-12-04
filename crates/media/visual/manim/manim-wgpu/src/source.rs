@@ -5,12 +5,12 @@ use std::sync::{
 };
 use std::thread::{self, JoinHandle};
 
+use panko::Color;
+use panko_core::Fraction;
 use shrimply_asset::AssetSnapshot;
 use shrimply_manim_bridge::{Progress, Settings, compile, reflected_parameters};
 use shrimply_manim_ir::CompiledAnimation;
 use shrimply_manim_state::{SourceIdentity, Update};
-use shrimply_math_color::Color;
-use shrimply_math_core::Fraction;
 use shrimply_project_document::project::{
     CanvasSize, ManimParameter, ManimParameterValue, Time, VideoItem, VideoItemContent,
 };
@@ -447,9 +447,8 @@ pub fn loading_pixels(
         }) => shrimply_i18n::text("Loading scene…").into_owned(),
         None => shrimply_i18n::text("Starting Manim…").into_owned(),
     };
-    shrimply_loading_screen_skia::render(
-        width,
-        height,
+    ika::loading_screen::render(
+        [width, height],
         &counter,
         LOADING_COLOR,
         LOADING_PROGRESS_COLOR,

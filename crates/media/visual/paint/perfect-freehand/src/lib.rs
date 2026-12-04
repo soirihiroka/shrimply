@@ -9,7 +9,7 @@
 use std::convert::identity;
 use std::f32::consts::PI;
 
-use glam::Vec2;
+use panko::Vec2;
 
 pub type Easing = fn(f32) -> f32;
 

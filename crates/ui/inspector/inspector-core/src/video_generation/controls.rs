@@ -3,7 +3,7 @@ use crate::{
     ControlKind as K, InspectorControl as C, InspectorControlAction as A, InspectorSection,
     NumberSpec, VideoCard,
 };
-use shrimply_math_core::fraction_as_f64;
+use panko_core::fraction_as_f64;
 
 fn action(path: impl Into<String>, label: &str, action: A, enabled: bool) -> C {
     C::new(K::Action, path, label)

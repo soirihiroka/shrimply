@@ -4,9 +4,9 @@ use crate::{
     draw::{Brush, Context, Drawing},
     geometry::{Rect, rect},
 };
-use ebi_data::media::svg::{self, tiny_skia_path as path};
-use glam::{Affine2, Vec2};
-use lyon_path::{FillRule, Path, math::point};
+use ebi_data::media::svg;
+use ika::draw::svg::{paints, path as lyon, transform as affine};
+use panko::{Affine2, Vec2};
 use std::sync::Arc;
 
 pub(crate) fn draw(
@@ -105,52 +105,24 @@ fn draw_path(
     }
     let bounds = path.data().bounds();
     let bounds = rect([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]);
-    let order = match path.paint_order() {
-        svg::PaintOrder::FillAndStroke => [true, false],
-        svg::PaintOrder::StrokeAndFill => [false, true],
-    };
-    for fill in order {
-        let (path, paint, rule, opacity) = if fill {
-            let Some(fill) = path.fill() else { continue };
-            (
-                lyon(path.data()),
-                fill.paint(),
-                match fill.rule() {
-                    svg::FillRule::NonZero => FillRule::NonZero,
-                    svg::FillRule::EvenOdd => FillRule::EvenOdd,
-                },
-                fill.opacity().get(),
-            )
-        } else {
-            let Some(stroke) = path.stroke() else {
-                continue;
-            };
-            let Some(stroked_path) = path.data().stroke(&stroke.to_tiny_skia(), 1.) else {
-                continue;
-            };
-            (
-                lyon(&stroked_path),
-                stroke.paint(),
-                FillRule::NonZero,
-                stroke.opacity().get(),
-            )
-        };
-        let draw =
-            drawing.path_primitive(&context, bounds, brush(paint)?, opacity, Some(hit.clone()));
-        drawing.paint_path(&context, &path, None, rule, draw)?;
+    for paint in paints(path) {
+        let draw = drawing.path_primitive(
+            &context,
+            bounds,
+            brush(paint.paint)?,
+            paint.opacity,
+            Some(hit.clone()),
+        );
+        drawing.paint_path(
+            &context,
+            &lyon(&paint.path),
+            None,
+            paint.fill_rule,
+            draw,
+            None,
+        )?;
     }
     Ok(())
-}
-
-fn affine(transform: svg::Transform) -> Affine2 {
-    Affine2::from_cols_array(&[
-        transform.sx,
-        transform.ky,
-        transform.kx,
-        transform.sy,
-        transform.tx,
-        transform.ty,
-    ])
 }
 
 fn brush(paint: &svg::Paint) -> Result<Brush, String> {
@@ -192,28 +164,4 @@ fn brush(paint: &svg::Paint) -> Result<Brush, String> {
             Err("SVG paint requires a WebGPU gradient or pattern that Ebi does not support".into())
         }
     }
-}
-
-fn lyon(source: &path::Path) -> Path {
-    use path::PathSegment::*;
-    let mut path = Path::builder().with_svg();
-    let p = |p: path::Point| point(p.x, p.y);
-    for segment in source.segments() {
-        match segment {
-            MoveTo(at) => {
-                path.move_to(p(at));
-            }
-            LineTo(to) => {
-                path.line_to(p(to));
-            }
-            QuadTo(control, to) => {
-                path.quadratic_bezier_to(p(control), p(to));
-            }
-            CubicTo(a, b, to) => {
-                path.cubic_bezier_to(p(a), p(b), p(to));
-            }
-            Close => path.close(),
-        }
-    }
-    path.build()
 }

@@ -20,7 +20,7 @@ enum Capture {
     Preview(shrimply_preview_render_vulkan::worker::Frame),
     Selected {
         project: Box<shrimply_project_document::Project>,
-        position: shrimply_math_core::Time,
+        position: panko_core::Time,
         items: Vec<uuid::Uuid>,
         decoder_limit: usize,
     },
@@ -66,7 +66,7 @@ impl Runtime {
 
     pub(super) fn capture_selected_frame(
         &mut self,
-        selection: shrimply_timeline_skia::VideoFrameSelection,
+        selection: shrimply_timeline_nori::VideoFrameSelection,
         request: ContextRequest,
     ) -> Result<(), String> {
         let (project, position, items) = self

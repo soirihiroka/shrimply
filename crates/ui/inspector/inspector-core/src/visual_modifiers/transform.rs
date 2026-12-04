@@ -49,7 +49,7 @@ fn vector(
     base: &str,
     field: &str,
     label: &'static str,
-    value: &shrimply_property_model::timeline_value::TimelineValue<glam::Vec2>,
+    value: &shrimply_property_model::timeline_value::TimelineValue<panko::Vec2>,
     runtime: InspectorRuntime,
     scale: bool,
 ) -> InspectorControl {

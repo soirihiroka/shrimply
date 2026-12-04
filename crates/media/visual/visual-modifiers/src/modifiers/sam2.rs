@@ -3,15 +3,15 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use glam::Vec2;
 use hashbrown::HashSet;
+use panko::Vec2;
 use serde::{Deserialize, Deserializer, Serialize};
 use shrimply_property_model::{Time, timeline_value::TimelineValue};
 use uuid::Uuid;
 
 use super::{KeyframeSpan, ModifierModel, ensure_unique_id};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     Cursor, CursorUpdate, Modifiers, PointerButton, PointerEvent, PreviewBuilder, PreviewContext,
     PreviewEditOutcome, PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse,
     PreviewTarget, Rect,
@@ -270,9 +270,9 @@ impl ModifierModel for Sam2Modifier {
 struct Sam2Preview {
     target: PreviewTarget,
     snapshot: Sam2Modifier,
-    item_map: glam::Mat3,
+    item_map: panko::Mat3,
     item_size: Vec2,
-    prompt_map: glam::Mat3,
+    prompt_map: panko::Mat3,
     prompt_size: Vec2,
     points: Vec<(Uuid, Vec2, Sam2PointLabel, bool)>,
     box_prompt: Option<Sam2Box>,
@@ -293,12 +293,12 @@ struct Sam2Pending {
 #[cfg(feature = "preview")]
 enum Sam2Drag {
     Point {
-        map: glam::Mat3,
+        map: panko::Mat3,
         size: Vec2,
         id: Uuid,
     },
     BoxCorner {
-        map: glam::Mat3,
+        map: panko::Mat3,
         size: Vec2,
         corner: usize,
         box_prompt: Sam2Box,
@@ -373,7 +373,7 @@ impl Sam2Preview {
 impl PreviewProvider for Sam2Preview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         _context: &dyn PreviewContext,
     ) {
         preview::draw_rect(
@@ -398,9 +398,9 @@ impl PreviewProvider for Sam2Preview {
         }
         for (_, point, label, _) in &self.points {
             let color = if *label == Sam2PointLabel::Foreground {
-                shrimply_preview_provider_skia::Color::new(0.21, 0.83, 0.34, 1.0)
+                shrimply_preview_provider_nori::Color::new(0.21, 0.83, 0.34, 1.0)
             } else {
-                shrimply_preview_provider_skia::Color::new(0.94, 0.27, 0.27, 1.0)
+                shrimply_preview_provider_nori::Color::new(0.94, 0.27, 0.27, 1.0)
             };
             preview::draw_handle(
                 painter,

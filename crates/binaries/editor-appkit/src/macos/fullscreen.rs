@@ -3,7 +3,7 @@ use block2::RcBlock;
 use objc2::rc::Weak;
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSWindowStyleMask};
 use objc2_foundation::NSMouseInRect;
-use shrimply_preview_interaction_skia::fullscreen::{CONTROLS_HIDE_DELAY, ControlsMotion};
+use shrimply_preview_interaction_nori::fullscreen::{CONTROLS_HIDE_DELAY, ControlsMotion};
 use std::time::Instant;
 
 #[derive(Default)]
@@ -305,17 +305,17 @@ impl Editor {
             let mut state = self.ivars().fullscreen.borrow_mut();
             let reveal = state
                 .motion
-                .pointer_motion(glam::Vec2::new(point.x as f32, point.y as f32));
+                .pointer_motion(panko::Vec2::new(point.x as f32, point.y as f32));
             let enter = in_controls && !state.pointer_in_controls;
             let leave = !in_controls && state.pointer_in_controls;
             let mut controls_reveal = false;
             if enter {
-                state.motion.controls_enter(glam::Vec2::new(
+                state.motion.controls_enter(panko::Vec2::new(
                     controls_point.x as f32,
                     controls_point.y as f32,
                 ));
             } else if in_controls {
-                controls_reveal = state.motion.controls_motion(glam::Vec2::new(
+                controls_reveal = state.motion.controls_motion(panko::Vec2::new(
                     controls_point.x as f32,
                     controls_point.y as f32,
                 ));

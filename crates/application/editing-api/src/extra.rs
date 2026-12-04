@@ -45,8 +45,8 @@ pub fn settings(
 
 pub fn split(project: &mut Project, request: &SplitClipRequest) -> Result<MutationResult, String> {
     let address = &request.address;
-    let time = shrimply_math_core::time_from_frame(request.frame, project.fps)
-        .ok_or("frame is out of range")?;
+    let time =
+        panko_core::time_from_frame(request.frame, project.fps).ok_or("frame is out of range")?;
     let (left, right) = edit::split_item_address(project, address, time)
         .ok_or("split frame must be inside the clip")?;
     Ok(MutationResult {
@@ -98,7 +98,7 @@ pub fn duplicate(
             "duplicate destination is incompatible or would create a recursive sequence".into(),
         );
     }
-    let start = shrimply_math_core::time_from_frame(request.start_frame, project.fps)
+    let start = panko_core::time_from_frame(request.start_frame, project.fps)
         .ok_or("frame is out of range")?;
     let start = project
         .timeline_time_to_sequence(&destination, start)

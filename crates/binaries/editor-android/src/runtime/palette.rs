@@ -1,6 +1,6 @@
 //! Native colors are data; shared theme code retains all drawing semantics.
 use serde_json::Value;
-use shrimply_components_skia::Color;
+use shrimply_components_nori::Color;
 use shrimply_cross_ui_theme::PlatformPalette;
 
 const COLOR_ROLES: [&str; 10] = [

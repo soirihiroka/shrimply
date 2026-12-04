@@ -1,4 +1,4 @@
-use shrimply_math_core::Fraction;
+use panko_core::Fraction;
 use shrimply_project_types::{
     COMMON_FRAME_RATES, CanvasSize, DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS, MAX_CANVAS_DIMENSION,
     MIN_CANVAS_DIMENSION, PROJECT_PRESETS,

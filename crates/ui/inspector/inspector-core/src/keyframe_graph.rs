@@ -2,7 +2,7 @@ use crate::InspectorRuntime;
 use shrimply_project_document::project::{ItemAddress, Time};
 use shrimply_property_model::timeline_value::{Interpolation, TimelineBase, TimelineValue};
 
-pub use shrimply_keyframe_graph_skia::*;
+pub use shrimply_keyframe_graph_nori::*;
 
 use crate::section::{ControlKind, InspectorControl, InspectorSection, NumberMapping};
 use crate::{InspectorController, InspectorTarget};
@@ -21,13 +21,13 @@ pub fn vector_control_graph(
         None => return Some(Err("vector control has no timeline ID".to_string())),
     };
     match control.kind {
-        ControlKind::LayeredVector2 => Some(vector_graph::<glam::Vec2>(
+        ControlKind::LayeredVector2 => Some(vector_graph::<panko::Vec2>(
             value,
             runtime,
             path,
             timeline_id,
         )),
-        ControlKind::LayeredVector3 => Some(vector_graph::<glam::Vec3>(
+        ControlKind::LayeredVector3 => Some(vector_graph::<panko::Vec3>(
             value,
             runtime,
             path,

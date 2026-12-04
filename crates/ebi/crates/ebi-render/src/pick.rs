@@ -4,7 +4,7 @@ use crate::{
     draw::{Command, Image, Primitive},
 };
 use ebi_core::Fraction;
-use glam::Vec2;
+use panko::Vec2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -42,10 +42,11 @@ fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Result<Option<&Hit>
                     }
                     None => return Ok(Some(candidate)),
                 };
-                let local = draw.transform.inverse().transform_point2(point);
-                let x = (local.x - draw.bounds.min.x) / draw.bounds.width() * image.width() as f32;
-                let y =
-                    (local.y - draw.bounds.min.y) / draw.bounds.height() * image.height() as f32;
+                let local = draw.geometry.transform.inverse().transform_point2(point);
+                let x = (local.x - draw.geometry.bounds.min.x) / draw.geometry.bounds.width()
+                    * image.width() as f32;
+                let y = (local.y - draw.geometry.bounds.min.y) / draw.geometry.bounds.height()
+                    * image.height() as f32;
                 if x >= 0.
                     && y >= 0.
                     && x < image.width() as f32
@@ -76,8 +77,8 @@ fn hit_depth(commands: &[Command], point: Vec2, tolerance: f32) -> Option<&Hit> 
         let Some(candidate) = pick_primitive(draw, point, tolerance) else {
             continue;
         };
-        let [x, y, offset] = draw.depth.unwrap_or_default();
-        let local = draw.transform.inverse().transform_point2(point);
+        let [x, y, offset] = draw.geometry.depth.unwrap_or_default();
+        let local = draw.geometry.transform.inverse().transform_point2(point);
         let z = (x * local.x + y * local.y + offset).clamp(0., 1.);
         if z < depth {
             depth = z;
@@ -89,18 +90,18 @@ fn hit_depth(commands: &[Command], point: Vec2, tolerance: f32) -> Option<&Hit> 
 
 fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<&Hit> {
     let hit = draw.hit.as_deref()?;
-    for clip in draw.clips.iter() {
+    for clip in draw.geometry.clips.iter() {
         if !clip.contains(point) {
             return None;
         }
     }
-    let local = draw.transform.inverse().transform_point2(point);
-    if draw.brush.alpha(local) * draw.opacity <= 0. {
+    let local = draw.geometry.transform.inverse().transform_point2(point);
+    if draw.geometry.brush.alpha(local) * draw.geometry.opacity <= 0. {
         return None;
     }
     let tolerance = if draw.stroke_hit { tolerance } else { 0. };
-    for triangle in draw.mesh.indices.as_chunks::<3>().0 {
-        let vertex = |i| Vec2::from_array(draw.mesh.vertices[triangle[i] as usize]);
+    for triangle in draw.geometry.mesh.indices.as_chunks::<3>().0 {
+        let vertex = |i| Vec2::from_array(draw.geometry.mesh.vertices[triangle[i] as usize]);
         let [a, b, c] = [vertex(0), vertex(1), vertex(2)];
         if (b - a).perp_dot(c - a) == 0. {
             continue;
@@ -112,8 +113,8 @@ fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<&Hit>
         }
         if tolerance > 0.
             && sides.into_iter().any(|(a, b)| {
-                let a = draw.transform.transform_point2(a);
-                let b = draw.transform.transform_point2(b);
+                let a = draw.geometry.transform.transform_point2(a);
+                let b = draw.geometry.transform.transform_point2(b);
                 let edge = b - a;
                 let t = ((point - a).dot(edge) / edge.length_squared()).clamp(0., 1.);
                 point.distance_squared(a + t * edge) <= tolerance * tolerance

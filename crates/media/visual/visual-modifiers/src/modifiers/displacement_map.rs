@@ -2,7 +2,7 @@ use super::{KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, tim
 use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     Color, Cursor, CursorUpdate, PointerEvent, PreviewBuilder, PreviewContext, PreviewEditOutcome,
     PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget,
 };
@@ -37,8 +37,8 @@ enum DisplacementControl {
 struct DisplacementPreview {
     target: PreviewTarget,
     original: DisplacementMapModifier,
-    map: glam::Mat3,
-    size: glam::Vec2,
+    map: panko::Mat3,
+    size: panko::Vec2,
     values: [f32; 3],
     editable: [bool; 3],
     active: Option<DisplacementControl>,
@@ -82,22 +82,22 @@ impl DisplacementMapModifier {
 }
 #[cfg(feature = "preview")]
 impl DisplacementPreview {
-    fn points(&self) -> (glam::Vec2, [glam::Vec2; 3]) {
+    fn points(&self) -> (panko::Vec2, [panko::Vec2; 3]) {
         let center = self.size * 0.5;
-        let phase = glam::Vec2::from_angle(self.values[2].to_radians())
+        let phase = panko::Vec2::from_angle(self.values[2].to_radians())
             * (self.size.min_element() * PHASE_RADIUS_RATIO).max(MIN_PHASE_RADIUS);
         (
             self.map.transform_point2(center),
             [
                 self.map
-                    .transform_point2(center + glam::Vec2::X * self.values[0]),
+                    .transform_point2(center + panko::Vec2::X * self.values[0]),
                 self.map
-                    .transform_point2(center + glam::Vec2::Y * self.values[1].max(1.0)),
+                    .transform_point2(center + panko::Vec2::Y * self.values[1].max(1.0)),
                 self.map.transform_point2(center + phase),
             ],
         )
     }
-    fn hit(&self, point: glam::Vec2) -> Option<DisplacementControl> {
+    fn hit(&self, point: panko::Vec2) -> Option<DisplacementControl> {
         let (_, handles) = self.points();
         [
             (DisplacementControl::Amount, 0),
@@ -114,7 +114,7 @@ impl DisplacementPreview {
 impl PreviewProvider for DisplacementPreview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         _context: &dyn PreviewContext,
     ) {
         let (center, handles) = self.points();

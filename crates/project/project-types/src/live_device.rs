@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
+use panko_core::Time;
 use serde::{Deserialize, Serialize};
-use shrimply_math_core::Time;
 
 pub const SCREEN_DEVICE_ID: &str = "screen";
 

@@ -3,14 +3,13 @@ use shrimply_project_document::project::CanvasSize;
 use skia_safe::{Canvas, svg::Dom};
 
 pub struct PreparedSvg {
-    shared: std::sync::Arc<shrimply_drawing_skia::media::Prepared>,
+    shared: std::sync::Arc<shrimply_drawing::media::Prepared>,
 }
 
 impl PreparedSvg {
     pub fn new(source: String) -> Result<Self, String> {
-        let shared =
-            shrimply_drawing_skia::media::prepare(std::sync::Arc::new(source.into_bytes()))?;
-        if shared.kind() != shrimply_drawing_skia::media::Kind::Svg {
+        let shared = shrimply_drawing::media::prepare(std::sync::Arc::new(source.into_bytes()))?;
+        if shared.kind() != shrimply_drawing::media::Kind::Svg {
             return Err("SVG source decoded as a bitmap".into());
         }
         Ok(Self { shared })
@@ -114,7 +113,7 @@ impl PreparedSvg {
                     paint.set_alpha_f(paint.alpha_f() * path.fill_opacity);
                     appearance.push(crate::vector_morph::MorphPaintLayer {
                         paint,
-                        offset: glam::Vec2::ZERO,
+                        offset: panko::Vec2::ZERO,
                     });
                 }
                 if path.stroke_width > 0.0 {
@@ -126,7 +125,7 @@ impl PreparedSvg {
                     paint.set_alpha_f(paint.alpha_f() * path.stroke_opacity);
                     appearance.push(crate::vector_morph::MorphPaintLayer {
                         paint,
-                        offset: glam::Vec2::ZERO,
+                        offset: panko::Vec2::ZERO,
                     });
                 }
                 crate::vector_morph::MorphObject {

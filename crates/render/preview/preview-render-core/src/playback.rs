@@ -9,8 +9,8 @@ use crate::{
 use shrimply_editor_state::player_state::{self, SharedPlayerState};
 use shrimply_playback_performance as playback_performance;
 use shrimply_preferences_core as preferences_store;
-use shrimply_preview_interaction_skia::surface::Surface;
-use shrimply_preview_provider_skia::{PreviewRefresh, PreviewResponse};
+use shrimply_preview_interaction_nori::surface::Surface;
+use shrimply_preview_provider_nori::{PreviewRefresh, PreviewResponse};
 use shrimply_project_document::project::{Project, Time};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::{
@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use shrimply_preview_provider_skia::accuracy::{FINAL_PREVIEW_DELAY, LOCAL_SCRUB_WINDOW_SECONDS};
+use shrimply_preview_provider_nori::accuracy::{FINAL_PREVIEW_DELAY, LOCAL_SCRUB_WINDOW_SECONDS};
 const SETTLED_RENDER_RETRY_DELAY: Duration = Duration::from_millis(100);
 type SettledRender = (Instant, u64, Time, CompositeAccuracy);
 

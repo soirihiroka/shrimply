@@ -1,13 +1,13 @@
 //! Android project commands and document-provider checkpoint notifications.
 //! Invoke this service on one native worker thread, never the Android UI thread.
 mod watch;
+use panko_core::Time;
 use serde_json::{Value, json};
 #[cfg(target_os = "android")]
 use shrimply_editing_runtime::{
     attached::{self, VersionMismatch, VersionPrompt},
     embedded,
 };
-use shrimply_math_core::Time;
 use shrimply_project_document::{
     self as document, Project,
     creation::{NewProject, apply_project_settings},
@@ -315,7 +315,7 @@ impl ProjectBackend {
                 let frame = request["frame"]
                     .as_u64()
                     .ok_or("frame must be a nonnegative integer")?;
-                let position = shrimply_math_core::time_from_frame(frame, self.required()?.fps)
+                let position = panko_core::time_from_frame(frame, self.required()?.fps)
                     .ok_or("frame is outside the exact timeline range")?;
                 let duration = self.required()?.duration();
                 self.cursor(position.min(duration));
@@ -381,7 +381,7 @@ impl ProjectBackend {
         if let Some(position) = request.get("position").filter(|value| !value.is_null()) {
             let position: Time = serde_json::from_value(position.clone())
                 .map_err(|error| format!("invalid insertion position: {error}"))?;
-            if !shrimply_math_core::fraction_is_finite(position.seconds) || position < Time::ZERO {
+            if !panko_core::fraction_is_finite(position.seconds) || position < Time::ZERO {
                 return Err("insertion position must be finite and nonnegative".into());
             }
             return Ok(position);
@@ -395,7 +395,7 @@ impl ProjectBackend {
             })
             .transpose()?
             .map(|frame| {
-                shrimply_math_core::time_from_frame(frame, project.fps)
+                panko_core::time_from_frame(frame, project.fps)
                     .ok_or("start_frame exceeds timeline range")
             })
             .transpose()?
@@ -415,7 +415,7 @@ impl ProjectBackend {
             })
             .transpose()?
             .map(|frame| {
-                shrimply_math_core::time_from_frame(frame, project.fps)
+                panko_core::time_from_frame(frame, project.fps)
                     .ok_or("duration_frames exceeds timeline range")
             })
             .transpose()?
@@ -916,7 +916,7 @@ impl ProjectBackend {
 }
 
 pub(super) fn remux_confirmation() -> Value {
-    let prompt = shrimply_timeline_skia::external_content::remux_prompt();
+    let prompt = shrimply_timeline_nori::external_content::remux_prompt();
     json!({"confirmation": {"title": prompt.title, "body": prompt.body,
         "confirm_label": prompt.confirm, "cancel_label": prompt.cancel}})
 }

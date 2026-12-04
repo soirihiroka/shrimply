@@ -83,7 +83,7 @@ pub fn resolve(
         })
         .ok_or("transparent fill modifier source no longer exists")?;
     let render_project = render_input_project(project, address, source_index)?;
-    let frame = shrimply_math_core::frame_index(position, project.fps)
+    let frame = panko_core::frame_index(position, project.fps)
         .ok_or("project frame rate must be positive for transparent fill")?;
     let cache_key = analysis_cache_key(
         &render_project,
@@ -484,19 +484,19 @@ pub fn analysis_frames(
     } else {
         (item.start, item.end)
     };
-    let timeline_frames = shrimply_math_core::frame_range(start, end, project.fps)
+    let timeline_frames = panko_core::frame_range(start, end, project.fps)
         .ok_or("project frame rate must be positive for transparent fill")?;
     let mut cache_indices = HashSet::new();
     let mut frames = Vec::new();
     for timeline_frame in timeline_frames {
-        let timeline_position = shrimply_math_core::time_from_frame(timeline_frame, project.fps)
+        let timeline_position = panko_core::time_from_frame(timeline_frame, project.fps)
             .ok_or("project frame rate must be positive for transparent fill")?
             .max(start);
         let Some(sequence_position) = target_sequence_position(project, address, timeline_position)
         else {
             continue;
         };
-        let cache_index = shrimply_math_core::frame_index(
+        let cache_index = panko_core::frame_index(
             snapped_transparent_fill_position(project, item, sequence_position),
             project.fps,
         )
@@ -572,7 +572,7 @@ pub fn cache_key(
 }
 
 pub fn frame_count(project: &Project, item: &VideoItem) -> Option<u64> {
-    let range = shrimply_math_core::frame_range(item.start, item.end, project.fps)?;
+    let range = panko_core::frame_range(item.start, item.end, project.fps)?;
     Some(range.end.saturating_sub(range.start))
 }
 
@@ -600,9 +600,9 @@ pub fn snapped_transparent_fill_position(
     item: &VideoItem,
     position: Time,
 ) -> Time {
-    shrimply_math_core::frame_index(position, project.fps)
+    panko_core::frame_index(position, project.fps)
         .and_then(|frame| u64::try_from(frame).ok())
-        .and_then(|frame| shrimply_math_core::time_from_frame(frame, project.fps))
+        .and_then(|frame| panko_core::time_from_frame(frame, project.fps))
         .map(|position| position.max(item.start))
         .unwrap_or(position)
 }

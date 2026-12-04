@@ -88,11 +88,11 @@ impl ModifierModel for Scene3dModifierEffect {
         self.model_mut().number_mut(id)
     }
 
-    fn number3(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec3>> {
+    fn number3(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec3>> {
         self.model().number3(id)
     }
 
-    fn number3_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec3>> {
+    fn number3_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec3>> {
         self.model_mut().number3_mut(id)
     }
 

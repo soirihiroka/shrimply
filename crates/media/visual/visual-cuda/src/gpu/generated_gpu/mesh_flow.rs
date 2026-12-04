@@ -28,9 +28,9 @@ pub(super) struct Renderer {
 pub(super) struct RenderRequest<'a> {
     pub input: vk::Buffer,
     pub output: vk::Buffer,
-    pub image_size: glam::UVec2,
-    pub grid_size: glam::UVec2,
-    pub source_offsets: &'a [glam::Vec2],
+    pub image_size: panko::UVec2,
+    pub grid_size: panko::UVec2,
+    pub source_offsets: &'a [panko::Vec2],
 }
 
 impl Renderer {
@@ -77,11 +77,11 @@ impl Renderer {
     }
 
     pub(super) fn render(&mut self, request: RenderRequest<'_>) -> Result<(), String> {
-        let glam::UVec2 {
+        let panko::UVec2 {
             x: width,
             y: height,
         } = request.image_size;
-        let glam::UVec2 {
+        let panko::UVec2 {
             x: grid_width,
             y: grid_height,
         } = request.grid_size;

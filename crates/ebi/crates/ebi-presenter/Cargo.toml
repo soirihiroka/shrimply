@@ -8,7 +8,7 @@ license.workspace = true
 ebi-core.workspace = true
 ebi-lang = { workspace = true, features = ["native-text", "media"] }
 ebi-render.workspace = true
-shrimply-math-core.workspace = true
+panko-core.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }

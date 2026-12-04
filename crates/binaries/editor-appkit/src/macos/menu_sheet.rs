@@ -13,7 +13,7 @@ const SEPARATOR_HEIGHT: f64 = 12.0;
 
 /// Render the same native menu actions and custom controls in a scrollable sheet.
 /// No timeline selection or action semantics are interpreted by this adapter.
-pub(super) fn present(view: &NSView, menu: &Retained<NSMenu>, point: glam::Vec2, touch: bool) {
+pub(super) fn present(view: &NSView, menu: &Retained<NSMenu>, point: panko::Vec2, touch: bool) {
     if !shrimply_components_core::layout::menu_uses_bottom_sheet(if touch {
         "touch"
     } else {

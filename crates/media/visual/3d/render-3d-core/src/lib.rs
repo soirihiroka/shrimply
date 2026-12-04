@@ -10,9 +10,9 @@ use std::{
     sync::Arc,
 };
 
-use glam::{Mat4, Vec3};
+use panko::Color;
+use panko::{Mat4, Vec3};
 use shrimply_asset::{Asset, AssetSnapshot};
-use shrimply_math_color::Color;
 
 pub use math::{SoftwareBvhNode, resolve_scene_uniforms, software_bvh};
 pub use shrimply_transform_3d::Projection as SceneProjection;

@@ -1,4 +1,4 @@
-use shrimply_math_core::Time;
+use panko_core::Time;
 
 pub trait TLSnappable {
     fn snap_times(self) -> Vec<Time>;
@@ -117,7 +117,7 @@ fn nearest(times: &[Time], time: Time) -> Option<Time> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shrimply_math_core::Fraction;
+    use panko_core::Fraction;
 
     #[test]
     fn ebi_event_sources_snap_moving_anchors_without_expanding_source_events() {

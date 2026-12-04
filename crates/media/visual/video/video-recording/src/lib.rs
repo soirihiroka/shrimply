@@ -1,5 +1,5 @@
 //! Native video capture, camera hardware controls, live preview registry, and low-latency streaming.
-use shrimply_math_core::{Fraction, Time};
+use panko_core::{Fraction, Time};
 use shrimply_project_types::{LiveTelemetryMap, RecordedFeatureTelemetry};
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -69,7 +69,7 @@ impl LiveVideoConfig {
             let (numerator, denominator) = rate.split_once('/').unwrap_or((rate, "1"));
             let (numerator, denominator) = (numerator.parse().ok()?, denominator.parse().ok()?);
             (numerator > 0 && denominator > 0)
-                .then(|| shrimply_math_core::fraction_new(numerator, denominator))
+                .then(|| panko_core::fraction_new(numerator, denominator))
         });
         let resolution = choice("resolution").and_then(|value| {
             let (width, height) = value.split_once('x')?;
@@ -199,7 +199,7 @@ pub struct VideoRecording {
 ))]
 impl VideoRecording {
     pub fn start(
-        fps: shrimply_math_core::Fraction,
+        fps: panko_core::Fraction,
         source: Option<&str>,
         #[cfg(windows)] native_window: usize,
     ) -> Result<Self, String> {

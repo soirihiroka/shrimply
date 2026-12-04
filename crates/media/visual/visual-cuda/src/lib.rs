@@ -40,7 +40,7 @@ pub mod video_shader {
     include!(concat!(env!("OUT_DIR"), "/slang_bindings.rs"));
 }
 
-use shrimply_math_media as math;
+use panko_media as math;
 
 pub use shrimply_project_document::project;
 

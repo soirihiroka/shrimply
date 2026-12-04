@@ -1,6 +1,8 @@
 //! Lower the checked, pure Ebi functions reachable from a texture entry point.
 use super::*;
-use crate::textures::{CONTEXT_FIELDS, ShaderType, pixel_shader, shader_function, shader_type};
+use crate::textures::{
+    CONTEXT_FIELDS, ShaderTarget, ShaderType, pixel_shader, shader_function, shader_type,
+};
 use ebi_core::math::texture::shader;
 use std::fmt::Write as _;
 
@@ -42,6 +44,7 @@ impl Runtime<'_, '_> {
         &mut self,
         shader_value: &Value,
         span: Span,
+        target: ShaderTarget,
     ) -> Result<ShaderProgram, Diagnostic> {
         let Value::Function { key, .. } = shader_value else {
             return Err(self.error("S170", "expected a declared shader function", span));
@@ -101,6 +104,19 @@ impl Runtime<'_, '_> {
             .collect::<BTreeMap<_, _>>();
         let mut offset = 1;
         let mut loads = String::new();
+        let material = target == ShaderTarget::Material;
+        let input_limit = if material {
+            ebi_core::material::SHADER_INPUT_COMPONENTS
+        } else {
+            shader::MAX_INPUT_COMPONENTS
+        };
+        let read = |index: usize| {
+            if material {
+                format!("param({}u)[{}u]", index / 4, index % 4)
+            } else {
+                format!("ebi_inputs[{index}u]")
+            }
+        };
         // Records are packed in sorted name order. Invoke the callback in its declared order.
         for (name, (position, ty)) in inputs {
             let ty = shader_type(ty).expect("checked shader input");
@@ -116,14 +132,13 @@ impl Runtime<'_, '_> {
                     ));
                 }
             };
-            if offset + components > shader::MAX_INPUT_COMPONENTS {
+            if offset + components > input_limit {
                 return Err(compiler.runtime.error(
                     "S170",
                     "shader inputs exceed the GPU input component limit",
                     span,
                 ));
             }
-            let read = |index| format!("ebi_inputs[{index}u]");
             let expression = match ty {
                 ShaderType::Number => read(offset),
                 ShaderType::Bool => format!("{} != 0.0f", read(offset)),
@@ -142,13 +157,16 @@ impl Runtime<'_, '_> {
             offset += components;
         }
 
-        let mut source = String::from(
-            "@group(0) @binding(0) var ebi_output: texture_storage_2d<rgba8unorm, write>;
+        let mut source = String::new();
+        if !material {
+            source.push_str(
+                "@group(0) @binding(0) var ebi_output: texture_storage_2d<rgba8unorm, write>;
              @group(0) @binding(1) var<storage, read> ebi_inputs: array<f32>;
 
-             struct EbiShaderContext {
 ",
-        );
+            );
+        }
+        source.push_str("struct EbiShaderContext {\n");
         for (field, ty, _) in CONTEXT_FIELDS {
             writeln!(source, "    {field}: {},", ty.wgsl()).unwrap();
         }
@@ -172,28 +190,45 @@ impl Runtime<'_, '_> {
             );
         }
         source.push_str(&compiler.source);
-        let workgroup = shader::WORKGROUP;
-        writeln!(
-            source,
-            "@compute @workgroup_size({workgroup}, {workgroup})
+        if material {
+            source.push_str(
+                "fn material(input: SurfaceInput) -> vec4f {
+    let uv = input.uv;
+    let size = max(input.bounds.zw - input.bounds.xy, vec2f(1.0e-6f));
+",
+            );
+        } else {
+            let workgroup = shader::WORKGROUP;
+            writeln!(
+                source,
+                "@compute @workgroup_size({workgroup}, {workgroup})
 fn main(@builtin(global_invocation_id) id: vec3u) {{
     let size = textureDimensions(ebi_output);
     if (any(id.xy >= size)) {{ return; }}
-    let uv = (vec2f(id.xy) + vec2f(0.5f)) / vec2f(size);
-    let ctx = EbiShaderContext({});",
+    let uv = (vec2f(id.xy) + vec2f(0.5f)) / vec2f(size);",
+            )
+            .unwrap();
+        }
+        writeln!(source, "    let dpi = {};", read(0)).unwrap();
+        writeln!(
+            source,
+            "    let ctx = EbiShaderContext({});",
             CONTEXT_FIELDS
                 .map(|(_, _, expression)| expression)
                 .join(", ")
         )
         .unwrap();
         source.push_str(&loads);
-        writeln!(
-            source,
-            "    textureStore(ebi_output, id.xy, {entry_name}({}));
-}}",
-            arguments.join(", ")
-        )
-        .unwrap();
+        let arguments = arguments.join(", ");
+        if material {
+            writeln!(source, "    return {entry_name}({arguments});\n}}").unwrap();
+        } else {
+            writeln!(
+                source,
+                "    textureStore(ebi_output, id.xy, {entry_name}({arguments}));\n}}",
+            )
+            .unwrap();
+        }
         let work = entry_work.saturating_add(offset as u64);
         Ok(ShaderProgram {
             source: Value::String(source.into()),

@@ -1,8 +1,8 @@
-use glam::Mat3;
+use panko::Mat3;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-use glam::UVec2;
+use panko::UVec2;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-use shrimply_math_geometry::optical_flow::OpticalFlowField;
+use panko_geometry::optical_flow::OpticalFlowField;
 use shrimply_vision::RgbaImage;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -105,7 +105,7 @@ impl Estimator {
                 .0
                 .iter()
                 .map(|bytes| {
-                    glam::Vec2::new(
+                    panko::Vec2::new(
                         f32::from_ne_bytes(bytes[..4].try_into().expect("flow x component")),
                         f32::from_ne_bytes(bytes[4..].try_into().expect("flow y component")),
                     )

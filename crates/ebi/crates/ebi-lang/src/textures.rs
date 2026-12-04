@@ -8,25 +8,40 @@ use ebi_core::{
     Unit, code::values::Native, math::texture::Op,
 };
 use std::sync::OnceLock;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShaderTarget {
+    Source,
+    Texture,
+    Material,
+}
+
 pub(crate) fn register(out: &mut Vec<Builtin>) {
     out.push(configuration_builtin(Native::Texture(Op::Texture)));
     let number = Type::Numeric(Unit::Number);
-    for (name, documentation, result, bake) in [
+    let (material, material_documentation) = ebi_core::material::Op::Shader.declaration();
+    for (name, documentation, result, target) in [
         (
             Op::Shader.name(),
             Op::Shader.documentation(),
             Type::union([Type::Texture, Type::Shader]).expect("shader outputs"),
-            true,
+            ShaderTarget::Texture,
         ),
         (
             "shader_wgsl",
             "Compile an Ebi pixel shader to a standalone WGSL compute shader.",
             Type::String,
-            false,
+            ShaderTarget::Source,
+        ),
+        (
+            material,
+            material_documentation,
+            ebi_core::Material::ty(),
+            ShaderTarget::Material,
         ),
     ] {
         let mut parameters = vec![];
-        if bake {
+        if target == ShaderTarget::Texture {
             parameters.push(parameter(
                 "size",
                 Type::List(Box::new(number.clone()), ListLength::Exact(2)),
@@ -54,13 +69,13 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
             documentation,
             parameters,
             result,
-            execute: Execution::Shader { bake },
+            execute: Execution::Shader { target },
             check: |builtin, actual| match builtin.execute {
-                Execution::Shader { bake: true } => {
-                    Ok(ebi_core::math::texture::shader::output_type(
-                        actual.first() != Some(&Type::Unit),
-                    ))
-                }
+                Execution::Shader {
+                    target: ShaderTarget::Texture,
+                } => Ok(ebi_core::math::texture::shader::output_type(
+                    actual.first() != Some(&Type::Unit),
+                )),
                 _ => Ok(builtin.result.clone()),
             },
             state_effect: false,
@@ -80,7 +95,7 @@ pub(crate) const CONTEXT_FIELDS: [(&str, ShaderType, &str); 6] = [
         "array<f32, 2>(f32(size.x), f32(size.y))",
     ),
     ("aspect", ShaderType::Number, "f32(size.x) / f32(size.y)"),
-    ("dpi", ShaderType::Number, "ebi_inputs[0u]"),
+    ("dpi", ShaderType::Number, "dpi"),
 ];
 
 pub(crate) fn context_type() -> Type {

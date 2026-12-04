@@ -305,10 +305,10 @@ impl Runtime<'_, '_> {
                 args.insert("sampled".into(), sampled);
                 crate::charts::evaluate_graph
             }
-            prelude::Execution::Shader { bake } => {
+            prelude::Execution::Shader { target } => {
                 let callback = args.remove("shader").expect("checked shader callback");
-                let program = self.shader_program(&callback, span)?;
-                if !bake {
+                let program = self.shader_program(&callback, span, target)?;
+                if target == crate::textures::ShaderTarget::Source {
                     return Ok(program.source);
                 }
                 args.insert("wgsl".into(), program.source);

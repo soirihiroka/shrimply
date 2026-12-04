@@ -10,7 +10,7 @@ pub(super) fn timeline_gtk(
     runtime.scene.draw_frame(
         painter.canvas(),
         vec2(width as f32, height as f32),
-        shrimply_timeline_skia::scene::Frame {
+        shrimply_timeline_nori::scene::Frame {
             before_seek: None,
             accent_color,
             active_audio_recording_key: None,

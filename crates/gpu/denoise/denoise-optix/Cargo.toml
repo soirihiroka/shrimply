@@ -6,7 +6,7 @@ build = "build.rs"
 
 [dependencies]
 shrimply-gpu-cuda.workspace = true
-shrimply-math-color = { workspace = true, features = ["cuda"] }
+panko = { workspace = true, features = ["cuda"] }
 
 [build-dependencies]
 cc.workspace = true

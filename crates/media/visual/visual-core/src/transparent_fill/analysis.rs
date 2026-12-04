@@ -433,7 +433,7 @@ fn analyze_inner(
                         let mask = if cancelled.load(Ordering::Acquire) {
                             Err("transparent fill analysis cancelled".to_string())
                         } else {
-                            shrimply_math_color::transparent_fill_mask(
+                            panko::transparent_fill_mask(
                                 &job.rgba,
                                 width,
                                 height,
@@ -515,7 +515,7 @@ fn analyze_inner(
                         let point = point
                             .position
                             .value_at(local_time)
-                            .clamp(glam::Vec2::ZERO, glam::Vec2::ONE);
+                            .clamp(panko::Vec2::ZERO, panko::Vec2::ONE);
                         (
                             (point.x * width.saturating_sub(1) as f32).round() as u32,
                             (point.y * height.saturating_sub(1) as f32).round() as u32,

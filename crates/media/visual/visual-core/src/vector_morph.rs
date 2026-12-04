@@ -11,12 +11,12 @@ use crate::generated::VectorOperation;
 #[derive(Clone)]
 pub struct MorphPaintLayer {
     pub paint: Paint,
-    pub offset: glam::Vec2,
+    pub offset: panko::Vec2,
 }
 
 #[derive(Clone)]
 pub struct MorphObject {
-    pub path: shrimply_math_geometry::MorphPath,
+    pub path: panko_geometry::MorphPath,
     pub appearance: Vec<MorphPaintLayer>,
 }
 
@@ -30,9 +30,9 @@ pub struct MorphScene {
 pub struct PreparedVectorMorph {
     source: MorphScene,
     target: MorphScene,
-    matching: shrimply_math_geometry::MorphMatching,
-    source_center: glam::Vec2,
-    target_center: glam::Vec2,
+    matching: panko_geometry::MorphMatching,
+    source_center: panko::Vec2,
+    target_center: panko::Vec2,
 }
 
 pub struct MorphPresentation<'a> {
@@ -50,7 +50,7 @@ impl PreparedVectorMorph {
     pub fn new(source: MorphScene, target: MorphScene) -> Self {
         let source_center = scene_center(&source);
         let target_center = scene_center(&target);
-        let matching = shrimply_math_geometry::match_morph_paths(
+        let matching = panko_geometry::match_morph_paths(
             &source
                 .objects
                 .iter()
@@ -122,7 +122,7 @@ impl GeneratedVisual for MorphFrame {
 impl MorphFrame {
     fn draw_side(&self, canvas: &Canvas, source: bool) {
         for pair in &self.morph.matching.pairs {
-            let path = shrimply_math_geometry::interpolate_morph_path(
+            let path = panko_geometry::interpolate_morph_path(
                 &pair.source_path,
                 &pair.target_path,
                 self.progress,
@@ -137,7 +137,7 @@ impl MorphFrame {
         if source {
             for &index in &self.morph.matching.unmatched_source {
                 let object = &self.morph.source.objects[index];
-                let path = shrimply_math_geometry::collapse_morph_path(
+                let path = panko_geometry::collapse_morph_path(
                     &object.path,
                     self.morph.target_center,
                     self.progress,
@@ -147,7 +147,7 @@ impl MorphFrame {
         } else {
             for &index in &self.morph.matching.unmatched_target {
                 let object = &self.morph.target.objects[index];
-                let path = shrimply_math_geometry::collapse_morph_path(
+                let path = panko_geometry::collapse_morph_path(
                     &object.path,
                     self.morph.source_center,
                     1.0 - self.progress,
@@ -165,7 +165,7 @@ pub fn apply_vector_operations(
     for operation in operations {
         match operation {
             VectorOperation::Transform(transform) => {
-                let matrix = shrimply_math_geometry::to_skia_matrix(transform.matrix);
+                let matrix = panko_geometry::to_skia_matrix(transform.matrix);
                 let scale = transform
                     .matrix
                     .x_axis
@@ -199,11 +199,8 @@ pub fn apply_vector_operations(
             } => {
                 for object in &mut scene.objects {
                     for layer in &mut object.appearance {
-                        let hsv = shrimply_drawing_skia::hsv_color_filter(
-                            *hue_turns,
-                            *saturation,
-                            *value,
-                        );
+                        let hsv =
+                            shrimply_drawing::hsv_color_filter(*hue_turns, *saturation, *value);
                         let filter = if let Some(previous) = layer.paint.color_filter() {
                             hsv.composed(previous)
                                 .expect("compose compatible vector color filters")
@@ -225,12 +222,12 @@ pub fn apply_vector_operations(
                     Vec::with_capacity(original.len() * *copies_x as usize * *copies_y as usize);
                 for row in 0..*copies_y {
                     for column in 0..*copies_x {
-                        let offset = *step * glam::Vec2::new(column as f32, row as f32)
+                        let offset = *step * panko::Vec2::new(column as f32, row as f32)
                             + *row_offset * row as f32;
                         repeated.extend(original.iter().cloned().map(|mut object| {
                             object.path = transform_morph_path(
                                 &object.path,
-                                glam::Mat3::from_translation(offset),
+                                panko::Mat3::from_translation(offset),
                             );
                             object
                         }));
@@ -246,17 +243,17 @@ pub fn apply_vector_operations(
     Some(scene)
 }
 
-pub fn skia_path_to_morph(path: &Path) -> shrimply_math_geometry::MorphPath {
+pub fn skia_path_to_morph(path: &Path) -> panko_geometry::MorphPath {
     let mut contours = Vec::new();
     let mut curves = Vec::new();
-    let mut current = glam::Vec2::ZERO;
-    let mut start = glam::Vec2::ZERO;
+    let mut current = panko::Vec2::ZERO;
+    let mut start = panko::Vec2::ZERO;
     let mut closed = false;
-    let flush = |contours: &mut Vec<shrimply_math_geometry::MorphContour>,
-                 curves: &mut Vec<[glam::Vec2; 4]>,
+    let flush = |contours: &mut Vec<panko_geometry::MorphContour>,
+                 curves: &mut Vec<[panko::Vec2; 4]>,
                  closed: bool| {
         if !curves.is_empty() {
-            contours.push(shrimply_math_geometry::MorphContour {
+            contours.push(panko_geometry::MorphContour {
                 curves: std::mem::take(curves),
                 closed,
             });
@@ -315,24 +312,24 @@ pub fn skia_path_to_morph(path: &Path) -> shrimply_math_geometry::MorphPath {
     }
     flush(&mut contours, &mut curves, closed);
     let fill_type = match path.fill_type() {
-        PathFillType::Winding => shrimply_math_geometry::MorphFillType::Winding,
-        PathFillType::EvenOdd => shrimply_math_geometry::MorphFillType::EvenOdd,
-        PathFillType::InverseWinding => shrimply_math_geometry::MorphFillType::InverseWinding,
-        PathFillType::InverseEvenOdd => shrimply_math_geometry::MorphFillType::InverseEvenOdd,
+        PathFillType::Winding => panko_geometry::MorphFillType::Winding,
+        PathFillType::EvenOdd => panko_geometry::MorphFillType::EvenOdd,
+        PathFillType::InverseWinding => panko_geometry::MorphFillType::InverseWinding,
+        PathFillType::InverseEvenOdd => panko_geometry::MorphFillType::InverseEvenOdd,
     };
-    shrimply_math_geometry::MorphPath {
+    panko_geometry::MorphPath {
         contours,
         fill_type,
     }
 }
 
-pub fn morph_to_skia_path(path: &shrimply_math_geometry::MorphPath) -> Path {
+pub fn morph_to_skia_path(path: &panko_geometry::MorphPath) -> Path {
     let mut builder = PathBuilder::new();
     builder.set_fill_type(match path.fill_type {
-        shrimply_math_geometry::MorphFillType::Winding => PathFillType::Winding,
-        shrimply_math_geometry::MorphFillType::EvenOdd => PathFillType::EvenOdd,
-        shrimply_math_geometry::MorphFillType::InverseWinding => PathFillType::InverseWinding,
-        shrimply_math_geometry::MorphFillType::InverseEvenOdd => PathFillType::InverseEvenOdd,
+        panko_geometry::MorphFillType::Winding => PathFillType::Winding,
+        panko_geometry::MorphFillType::EvenOdd => PathFillType::EvenOdd,
+        panko_geometry::MorphFillType::InverseWinding => PathFillType::InverseWinding,
+        panko_geometry::MorphFillType::InverseEvenOdd => PathFillType::InverseEvenOdd,
     });
     for contour in &path.contours {
         let Some(first) = contour.curves.first() else {
@@ -353,11 +350,7 @@ pub fn morph_to_skia_path(path: &shrimply_math_geometry::MorphPath) -> Path {
     builder.detach()
 }
 
-fn draw_object(
-    canvas: &Canvas,
-    path: &shrimply_math_geometry::MorphPath,
-    appearance: &[MorphPaintLayer],
-) {
+fn draw_object(canvas: &Canvas, path: &panko_geometry::MorphPath, appearance: &[MorphPaintLayer]) {
     let path = morph_to_skia_path(path);
     for layer in appearance {
         canvas.save();
@@ -367,7 +360,7 @@ fn draw_object(
     }
 }
 
-fn scene_center(scene: &MorphScene) -> glam::Vec2 {
+fn scene_center(scene: &MorphScene) -> panko::Vec2 {
     let mut points = scene.objects.iter().flat_map(|object| {
         object
             .path
@@ -376,7 +369,7 @@ fn scene_center(scene: &MorphScene) -> glam::Vec2 {
             .flat_map(|contour| contour.curves.iter().flatten().copied())
     });
     let Some(first) = points.next() else {
-        return glam::Vec2::new(
+        return panko::Vec2::new(
             scene.canvas_size.width as f32 * 0.5,
             scene.canvas_size.height as f32 * 0.5,
         );
@@ -388,14 +381,14 @@ fn scene_center(scene: &MorphScene) -> glam::Vec2 {
 }
 
 fn transform_morph_path(
-    path: &shrimply_math_geometry::MorphPath,
-    matrix: glam::Mat3,
-) -> shrimply_math_geometry::MorphPath {
-    shrimply_math_geometry::MorphPath {
+    path: &panko_geometry::MorphPath,
+    matrix: panko::Mat3,
+) -> panko_geometry::MorphPath {
+    panko_geometry::MorphPath {
         contours: path
             .contours
             .iter()
-            .map(|contour| shrimply_math_geometry::MorphContour {
+            .map(|contour| panko_geometry::MorphContour {
                 curves: contour
                     .curves
                     .iter()
@@ -408,6 +401,6 @@ fn transform_morph_path(
     }
 }
 
-fn point(point: Point) -> glam::Vec2 {
-    glam::Vec2::new(point.x, point.y)
+fn point(point: Point) -> panko::Vec2 {
+    panko::Vec2::new(point.x, point.y)
 }

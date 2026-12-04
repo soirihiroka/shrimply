@@ -13,7 +13,7 @@ shrimply-asset = { workspace = true }
 shrimply-audio-engine = { workspace = true }
 shrimply-blender-core = { workspace = true }
 shrimply-i18n = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }
 shrimply-media-import.workspace = true
 shrimply-kdenlive-parser = { workspace = true }
 shrimply-launcher-ffi.workspace = true

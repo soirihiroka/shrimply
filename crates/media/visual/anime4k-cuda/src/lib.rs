@@ -45,10 +45,10 @@ pub enum Source {
 }
 
 impl Source {
-    fn size(self) -> glam::UVec2 {
+    fn size(self) -> panko::UVec2 {
         match self {
             Self::Nv12 { width, height, .. } | Self::Rgba { width, height, .. } => {
-                glam::UVec2::new(width, height)
+                panko::UVec2::new(width, height)
             }
         }
     }
@@ -90,7 +90,7 @@ impl Workspace {
         if !scale.is_finite() || scale <= 1.0 {
             return Ok(None);
         }
-        let glam::UVec2 {
+        let panko::UVec2 {
             x: width,
             y: height,
         } = source.size();
@@ -172,7 +172,7 @@ impl Workspace {
     }
 
     fn convert_source(&self, stream: &Arc<CudaStream>, source: Source) -> Result<Image, String> {
-        let glam::UVec2 {
+        let panko::UVec2 {
             x: width,
             y: height,
         } = source.size();

@@ -1,0 +1,12 @@
+[package]
+name = "ika-icons"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+base64.workspace = true
+panko.workspace = true
+quick-xml.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true

@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 mod macos_source_access;
 
+use panko_core::Fraction;
 use shrimply_asset::{Asset, AssetSnapshot};
 pub use shrimply_manim_ir::{CompiledAnimation, PacketBody, Progress, ProgressStage};
-use shrimply_math_core::Fraction;
 use shrimply_project_document::project::{ManimParameter, ManimParameterValue};
 
 mod cache;

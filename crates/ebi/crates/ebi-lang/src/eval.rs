@@ -1515,34 +1515,39 @@ impl<'a, 's> Runtime<'a, 's> {
                     return Ok(value);
                 }
                 let mut receiver = None;
-                let native = match &callee.kind {
-                    ExprKind::Name(name) if self.builtin(name).is_some() => Some(name.clone()),
-                    ExprKind::Member(base, _)
-                        if self.checked_native_method(callee.span).is_some() =>
-                    {
-                        let name = self
-                            .checked_native_method(callee.span)
-                            .expect("checked method")
-                            .name
-                            .clone();
-                        if crate::charts::fixed_axes(&name) && self.signal_in(base, env) {
-                            return Err(self.error("S140", "plot geometry uses fixed axes; bind the axes with let and animate the data, viewport, or camera", base.span));
+                let native = if let Some(builtin) = prelude::qualified_builtin(callee) {
+                    Some(builtin.name.to_owned())
+                } else {
+                    match &callee.kind {
+                        ExprKind::Name(name) if self.builtin(name).is_some() => Some(name.clone()),
+                        ExprKind::Member(base, _)
+                            if self.checked_native_method(callee.span).is_some() =>
+                        {
+                            let name = self
+                                .checked_native_method(callee.span)
+                                .expect("checked method")
+                                .name
+                                .clone();
+                            if crate::charts::fixed_axes(&name) && self.signal_in(base, env) {
+                                return Err(self.error("S140", "plot geometry uses fixed axes; bind the axes with let and animate the data, viewport, or camera", base.span));
+                            }
+                            receiver = Some(self.expression(base, env)?);
+                            Some(name)
                         }
-                        receiver = Some(self.expression(base, env)?);
-                        Some(name)
-                    }
-                    ExprKind::Member(base, name)
-                        if prelude::builtin(name).is_some_and(|v| v.result == Type::Predicate) =>
-                    {
-                        let value = self.expression(base, env)?;
-                        if matches!(value, Value::Element(_)) {
-                            receiver = Some(value);
-                            Some(name.clone())
-                        } else {
-                            None
+                        ExprKind::Member(base, name)
+                            if prelude::builtin(name)
+                                .is_some_and(|v| v.result == Type::Predicate) =>
+                        {
+                            let value = self.expression(base, env)?;
+                            if matches!(value, Value::Element(_)) {
+                                receiver = Some(value);
+                                Some(name.clone())
+                            } else {
+                                None
+                            }
                         }
+                        _ => None,
                     }
-                    _ => None,
                 };
                 if let Some(name) = native {
                     if let Some(builtin) = prelude::builtin(&name).filter(|builtin| {

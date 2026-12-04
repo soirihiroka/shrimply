@@ -1,0 +1,38 @@
+[package]
+name = "ika"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[features]
+animation = ["dep:ika-animation"]
+draw = ["dep:ika-2d"]
+draw-svg = ["draw", "ika-2d/svg"]
+fonts = ["dep:ika-fonts"]
+gpu = ["dep:ika-wgpu"]
+icons = ["dep:ika-icons"]
+icon-draw = ["icons", "draw-svg", "scene", "dep:usvg", "dep:panko"]
+image = ["dep:ika-image"]
+layout = ["dep:ika-layout"]
+loading = ["draw", "fonts", "ika-fonts/system", "scene", "dep:panko", "dep:wgpu"]
+scene = ["gpu", "ika-wgpu/scene"]
+
+[dependencies]
+panko = { workspace = true, optional = true }
+ika-animation = { path = "crates/ika-animation", optional = true }
+ika-2d = { path = "crates/ika-2d", optional = true }
+ika-fonts = { workspace = true, optional = true }
+ika-wgpu = { path = "crates/ika-wgpu", optional = true }
+usvg = { workspace = true, optional = true }
+ika-icons = { path = "crates/ika-icons", optional = true }
+ika-image = { path = "crates/ika-image", optional = true }
+ika-layout = { path = "crates/ika-layout", optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+wgpu = { workspace = true, features = ["vulkan"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { workspace = true, features = ["dx12", "vulkan"], optional = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+wgpu = { workspace = true, features = ["metal"], optional = true }

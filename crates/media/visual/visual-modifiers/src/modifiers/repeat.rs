@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::{KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, timeline_value_span};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     Cursor, CursorUpdate, PointerEvent, PreviewBuilder, PreviewContext, PreviewEditOutcome,
     PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget,
 };
@@ -54,7 +54,7 @@ pub struct RepeatModifier {
     pub copies_x: TimelineValue<f32>,
     #[serde(default = "default_copies_y")]
     pub copies_y: TimelineValue<f32>,
-    pub step: TimelineValue<glam::Vec2>,
+    pub step: TimelineValue<panko::Vec2>,
     pub row_offset: TimelineValue<f32>,
     #[serde(default, deserialize_with = "deserialize_timeline_value")]
     pub row_offset_axis: TimelineValue<RepeatOffsetAxis>,
@@ -65,7 +65,7 @@ impl Default for RepeatModifier {
         Self {
             copies_x: default_copies_x(),
             copies_y: default_copies_y(),
-            step: TimelineValue::<glam::Vec2>::new_const(glam::Vec2::new(100.0, 100.0)),
+            step: TimelineValue::<panko::Vec2>::new_const(panko::Vec2::new(100.0, 100.0)),
             row_offset: TimelineValue::<f32>::new_const(0.0),
             row_offset_axis: TimelineValue::new_const(RepeatOffsetAxis::X),
         }
@@ -112,11 +112,11 @@ impl ModifierModel for RepeatModifier {
             .map(|value| &mut *value)
     }
 
-    fn number2(&self, id: Uuid) -> Option<&TimelineValue<glam::Vec2>> {
+    fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
         (self.step.id == id).then_some(&self.step)
     }
 
-    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<glam::Vec2>> {
+    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
         (self.step.id == id).then_some(&mut self.step)
     }
 }
@@ -126,9 +126,9 @@ impl ModifierModel for RepeatModifier {
 struct RepeatPreview {
     target: PreviewTarget,
     snapshot: RepeatModifier,
-    map: glam::Mat3,
-    size: glam::Vec2,
-    step: glam::Vec2,
+    map: panko::Mat3,
+    size: panko::Vec2,
+    step: panko::Vec2,
     row_offset: f32,
     axis: RepeatOffsetAxis,
     editable: [bool; 2],
@@ -140,12 +140,12 @@ struct RepeatPreview {
 #[cfg(feature = "preview")]
 enum RepeatDrag {
     Step {
-        map: glam::Mat3,
-        center: glam::Vec2,
+        map: panko::Mat3,
+        center: panko::Vec2,
     },
     Row {
-        map: glam::Mat3,
-        center: glam::Vec2,
+        map: panko::Mat3,
+        center: panko::Vec2,
         axis: RepeatOffsetAxis,
     },
 }
@@ -153,7 +153,7 @@ enum RepeatDrag {
 #[derive(Clone, Copy)]
 #[cfg(feature = "preview")]
 enum RepeatValue {
-    Step(glam::Vec2),
+    Step(panko::Vec2),
     Row(f32),
 }
 
@@ -188,17 +188,17 @@ impl RepeatModifier {
 
 #[cfg(feature = "preview")]
 impl RepeatPreview {
-    fn center(&self) -> glam::Vec2 {
+    fn center(&self) -> panko::Vec2 {
         self.size * 0.5
     }
-    fn step_point(&self) -> glam::Vec2 {
+    fn step_point(&self) -> panko::Vec2 {
         self.center() + self.step
     }
-    fn row_point(&self) -> glam::Vec2 {
+    fn row_point(&self) -> panko::Vec2 {
         self.center()
             + match self.axis {
-                RepeatOffsetAxis::X => glam::Vec2::X * self.row_offset,
-                RepeatOffsetAxis::Y => glam::Vec2::Y * self.row_offset,
+                RepeatOffsetAxis::X => panko::Vec2::X * self.row_offset,
+                RepeatOffsetAxis::Y => panko::Vec2::Y * self.row_offset,
             }
     }
 }
@@ -207,7 +207,7 @@ impl RepeatPreview {
 impl PreviewProvider for RepeatPreview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         _context: &dyn PreviewContext,
     ) {
         let color = preview::selection_color();
@@ -220,12 +220,12 @@ impl PreviewProvider for RepeatPreview {
             painter,
             center,
             row,
-            shrimply_preview_provider_skia::Color::new(1.0, 0.82, 0.24, 1.0),
+            shrimply_preview_provider_nori::Color::new(1.0, 0.82, 0.24, 1.0),
         );
         preview::draw_handle(
             painter,
             row,
-            shrimply_preview_provider_skia::Color::new(1.0, 0.82, 0.24, 1.0),
+            shrimply_preview_provider_nori::Color::new(1.0, 0.82, 0.24, 1.0),
         );
     }
 
@@ -326,7 +326,7 @@ fn repeat_edit(changed: bool, commit: bool) -> PreviewResponse {
 fn update_repeat(
     modifier: &mut RepeatModifier,
     drag: &RepeatDrag,
-    point: glam::Vec2,
+    point: panko::Vec2,
     time: shrimply_property_model::Time,
 ) -> Option<(bool, RepeatValue)> {
     let (map, center) = match *drag {

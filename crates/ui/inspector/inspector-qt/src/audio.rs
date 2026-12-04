@@ -2,11 +2,11 @@ use core::pin::Pin;
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QString, QStringList, QUrl};
+use panko_core::fraction_as_f64;
 use shrimply_inspector_core::{
     InspectorTarget,
     tts::{self, TtsEditorControl, TtsInputEdit},
 };
-use shrimply_math_core::fraction_as_f64;
 
 type TtsTable<'a> = (
     &'a str,
@@ -509,7 +509,7 @@ impl tts_qobject::TtsEditorBackend {
         } else {
             self.edit_settings(
                 control,
-                TtsInputEdit::Number(shrimply_math_core::fraction_new(numerator, denominator)),
+                TtsInputEdit::Number(panko_core::fraction_new(numerator, denominator)),
             )
         };
         self.as_mut().finish(result);
@@ -667,10 +667,10 @@ impl tts_qobject::TtsEditorBackend {
         &self,
         control: i32,
     ) -> Option<(
-        shrimply_math_core::Fraction,
-        shrimply_math_core::Fraction,
-        shrimply_math_core::Fraction,
-        shrimply_math_core::Fraction,
+        panko_core::Fraction,
+        panko_core::Fraction,
+        panko_core::Fraction,
+        panko_core::Fraction,
     )> {
         match self.control(control)? {
             TtsEditorControl::Number {

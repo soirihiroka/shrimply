@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use glam::Vec3;
+use panko::Vec3;
 use shrimply_asset::{Asset, AssetSnapshot};
 use shrimply_property_model::timeline_value::TimelineValue;
 pub use shrimply_transform_3d::{
@@ -121,7 +121,7 @@ pub struct RenderParams {
 impl RenderParams {
     pub fn preview_control(
         &self,
-        canvas_size: glam::Vec2,
+        canvas_size: panko::Vec2,
     ) -> Option<shrimply_3d_control_core::Control> {
         let control =
             shrimply_3d_control_core::Control::new(shrimply_3d_control_core::ControlInput {

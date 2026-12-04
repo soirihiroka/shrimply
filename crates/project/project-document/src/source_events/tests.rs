@@ -1,9 +1,9 @@
 use super::*;
 use crate::project::{Asset, GeneratedEventTiming, RepeatStrategy, generated_event_neighbors};
-use shrimply_math_core::{Fraction, fraction_from_integer};
+use panko_core::{Fraction, fraction_from_integer};
 static PUBLICATIONS: Mutex<()> = Mutex::new(());
-fn finite_index(values: Vec<Fraction>) -> Arc<shrimply_math_core::events::Index> {
-    Arc::new(shrimply_math_core::events::Index::new(values, Vec::new(), MAX_BYTES).unwrap())
+fn finite_index(values: Vec<Fraction>) -> Arc<panko_core::events::Index> {
+    Arc::new(panko_core::events::Index::new(values, Vec::new(), MAX_BYTES).unwrap())
 }
 
 fn timing() -> GeneratedEventTiming {
@@ -100,7 +100,7 @@ fn ebi_event_lookup_handles_empty_and_frozen_sources() {
     assert_eq!(
         generated_event_neighbors(
             timing,
-            &shrimply_math_core::events::Index::default(),
+            &panko_core::events::Index::default(),
             Time::ZERO,
             timing.start
         ),
@@ -116,7 +116,7 @@ fn ebi_event_lookup_handles_empty_and_frozen_sources() {
 
 #[test]
 fn ebi_event_inner_clocks_remain_visible_in_late_clip_cycles() {
-    use shrimply_math_core::events::{Group, Index};
+    use panko_core::events::{Group, Index};
     let duration = Time::from_seconds(500_001);
     let index = Index::new(
         vec![0.into(), duration.seconds],

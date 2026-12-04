@@ -12,7 +12,7 @@ pub enum Operation {
     Sam2Mask(crate::sam2::ResolvedMask),
     TransparentFillMask(crate::transparent_fill::ResolvedMask),
     Mask(ExternalMask),
-    Transform(shrimply_math_geometry::ComposedTransform2D),
+    Transform(panko_geometry::ComposedTransform2D),
     Opacity(f32),
     Sampling(VideoSampleMethod),
     TextureBounds {

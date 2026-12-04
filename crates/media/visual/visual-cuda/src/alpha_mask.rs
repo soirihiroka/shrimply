@@ -24,8 +24,8 @@ struct PendingShape {
 struct ResolvedShape {
     mask: ResolvedShapeAlphaMask,
     base: Option<Rc<VisualFrame>>,
-    canvas_to_local: glam::Mat3,
-    local_size: Option<glam::Vec2>,
+    canvas_to_local: panko::Mat3,
+    local_size: Option<panko::Vec2>,
 }
 
 impl PreservingRasterModifier for Pending {
@@ -41,7 +41,7 @@ impl PreservingRasterModifier for PendingShape {
         Box::new(ResolvedShape {
             mask: self.mask.clone(),
             base: None,
-            canvas_to_local: glam::Mat3::IDENTITY,
+            canvas_to_local: panko::Mat3::IDENTITY,
             local_size: None,
         })
     }
@@ -123,7 +123,7 @@ impl GpuModifier for ResolvedShape {
         });
         let local_size = self
             .local_size
-            .unwrap_or(glam::Vec2::new(input_width as f32, input_height as f32));
+            .unwrap_or(panko::Vec2::new(input_width as f32, input_height as f32));
         let vertex_data: Vec<_> = self
             .mask
             .vertices
@@ -160,7 +160,7 @@ impl GpuModifier for ResolvedShape {
                         rounding: self.mask.rounding,
                         shape: self.mask.shape,
                         vertices: vertices.as_ref().map_or(std::ptr::null(), |vertices| {
-                            vertices.cu_deviceptr() as usize as *const glam::Vec2
+                            vertices.cu_deviceptr() as usize as *const panko::Vec2
                         }),
                         vertex_count,
                         invert: self.mask.invert,
@@ -191,8 +191,8 @@ pub(crate) fn combine_shape(
     compositor: &mut crate::gpu::CudaVideoCompositor,
     affected: &VisualFrame,
     base: Rc<VisualFrame>,
-    canvas_to_local: glam::Mat3,
-    local_size: glam::Vec2,
+    canvas_to_local: panko::Mat3,
+    local_size: panko::Vec2,
     mask: ResolvedShapeAlphaMask,
 ) -> Result<VisualFrame, String> {
     compositor.apply_rgba_modifier(

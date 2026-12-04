@@ -755,7 +755,7 @@ pub(crate) fn visual_modifier_vector2<'a>(
     item: &'a VideoItem,
     path: &str,
     id: uuid::Uuid,
-) -> Option<&'a shrimply_property_model::timeline_value::TimelineValue<glam::Vec2>> {
+) -> Option<&'a shrimply_property_model::timeline_value::TimelineValue<panko::Vec2>> {
     let (modifier, field) = visual_modifier_at_path(item, path)?;
     match &modifier.effect {
         ModifierEffect::Vector(effect) => match &**effect {
@@ -776,7 +776,7 @@ pub(crate) fn visual_modifier_vector3<'a>(
     item: &'a VideoItem,
     path: &str,
     id: uuid::Uuid,
-) -> Option<&'a shrimply_property_model::timeline_value::TimelineValue<glam::Vec3>> {
+) -> Option<&'a shrimply_property_model::timeline_value::TimelineValue<panko::Vec3>> {
     let (modifier, field) = visual_modifier_at_path(item, path)?;
     match &modifier.effect {
         ModifierEffect::Scene3d(effect) => match &**effect {
@@ -1007,7 +1007,7 @@ pub(super) fn modifier_scalar_control(
 pub(super) fn modifier_vector2_control(
     path: String,
     label: impl Into<String>,
-    timeline: &shrimply_property_model::timeline_value::TimelineValue<glam::Vec2>,
+    timeline: &shrimply_property_model::timeline_value::TimelineValue<panko::Vec2>,
     runtime: InspectorRuntime,
     number: NumberSpec,
     lock: bool,
@@ -1030,7 +1030,7 @@ pub(super) fn modifier_vector2_control(
 pub(super) fn modifier_vector3_control(
     path: String,
     label: impl Into<String>,
-    timeline: &shrimply_property_model::timeline_value::TimelineValue<glam::Vec3>,
+    timeline: &shrimply_property_model::timeline_value::TimelineValue<panko::Vec3>,
     runtime: InspectorRuntime,
     number: NumberSpec,
     lock: bool,
@@ -1133,7 +1133,7 @@ pub(super) fn modifier_text_control(
 }
 
 pub(crate) fn vector3_speed_graph(
-    timeline: &shrimply_property_model::timeline_value::TimelineValue<glam::Vec3>,
+    timeline: &shrimply_property_model::timeline_value::TimelineValue<panko::Vec3>,
     runtime: InspectorRuntime,
 ) -> Option<crate::ScalarGraph> {
     crate::timeline_value::vector::scalar_speed_graph(timeline, runtime)
@@ -1709,7 +1709,7 @@ fn configured_effect(
     mut effect: ModifierEffect,
 ) -> ModifierEffect {
     let canvas = project.canvas_size;
-    let canvas_size = glam::Vec2::new(canvas.width.max(1) as f32, canvas.height.max(1) as f32);
+    let canvas_size = panko::Vec2::new(canvas.width.max(1) as f32, canvas.height.max(1) as f32);
     let fallback = canvas_size * 0.5;
     let center = shrimply_project_evaluation::resolve_item_transform_with_audio(
         project,

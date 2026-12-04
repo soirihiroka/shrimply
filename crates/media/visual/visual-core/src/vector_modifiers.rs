@@ -1,6 +1,6 @@
 //! Evaluation shared by vector renderers, before their rasterization boundary.
 use crate::generated::{TextMaskOperation, VectorOperation};
-use shrimply_math_geometry::ResolvedTransform2D;
+use panko_geometry::ResolvedTransform2D;
 use shrimply_project_evaluation::{
     TransformExpressionCache, VisualEvaluation, resolve_scalar, resolve_vec2,
 };
@@ -53,8 +53,8 @@ pub fn operation(
                 .max(1.0) as u32;
             let row_offset = resolve_scalar(&effect.row_offset, evaluation, expressions);
             let row_offset = match effect.row_offset_axis.value_at(evaluation.local_time()) {
-                RepeatOffsetAxis::X => glam::Vec2::new(row_offset, 0.0),
-                RepeatOffsetAxis::Y => glam::Vec2::new(0.0, row_offset),
+                RepeatOffsetAxis::X => panko::Vec2::new(row_offset, 0.0),
+                RepeatOffsetAxis::Y => panko::Vec2::new(0.0, row_offset),
             };
             VectorOperation::Repeat {
                 copies_x,
@@ -78,7 +78,7 @@ pub fn operation(
             VectorOperation::ShakyPath {
                 amplitude,
                 step_size,
-                seed: shrimply_math_media::shaky_path_seed(seed, evolution),
+                seed: panko_media::shaky_path_seed(seed, evolution),
             }
         }
         VectorModifierEffect::Hsv(effect) => {

@@ -5,11 +5,11 @@ edition = "2024"
 
 [dependencies]
 adw.workspace = true
-glam.workspace = true
+panko.workspace = true
 gtk.workspace = true
 shrimply-export-core = { workspace = true, default-features = true }
 shrimply-export-cuda = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-editor-state = { workspace = true }
 shrimply-components-gtk = { workspace = true }

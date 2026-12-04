@@ -1,5 +1,5 @@
+use panko_core::Fraction;
 use shrimply_asset::{Asset, AssetSnapshot};
-use shrimply_math_core::Fraction;
 use shrimply_project_document::project::{
     BlenderPreviewDownsample, BlenderRenderMethod, CanvasSize, VideoItem, VideoItemContent,
     generated_source_time_at,
@@ -9,11 +9,22 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+pub fn loading_pixels(size: CanvasSize) -> Result<Vec<u8>, String> {
+    use panko::Color;
+
+    ika::loading_screen::render(
+        [size.width, size.height],
+        shrimply_i18n::text("Starting Blender…").as_ref(),
+        Color::new(104, 51, 12, 255),
+        Color::new(255, 174, 85, 255),
+    )
+}
+
 pub struct Frame {
     pub pixels: Arc<[u8]>,
     pub width: u32,
     pub height: u32,
-    pub display_scale: glam::Vec2,
+    pub display_scale: panko::Vec2,
 }
 
 pub enum Status {
@@ -72,7 +83,7 @@ impl Source {
         &mut self,
         item: &VideoItem,
         canvas_size: CanvasSize,
-        position: shrimply_math_core::Time,
+        position: panko_core::Time,
         content_accurate: bool,
     ) -> Result<Status, String> {
         if !self.matches(item, canvas_size) {
@@ -206,7 +217,7 @@ impl Source {
             pixels: rendered.pixels.into(),
             width: rendered.width,
             height: rendered.height,
-            display_scale: glam::Vec2::new(
+            display_scale: panko::Vec2::new(
                 canvas_size.width as f32 / rendered.width as f32,
                 canvas_size.height as f32 / rendered.height as f32,
             ),

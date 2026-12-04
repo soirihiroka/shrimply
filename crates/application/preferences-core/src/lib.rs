@@ -1,6 +1,6 @@
+use panko::Color;
+use panko_core::{Fraction, Time};
 use rusqlite::{Connection, OptionalExtension, params};
-use shrimply_math_color::Color;
-use shrimply_math_core::{Fraction, Time};
 use shrimply_project_document::project::DEFAULT_TEXT_FONT_FAMILY;
 pub use shrimply_project_document::project::FontFamily;
 use shrimply_recent_projects::settings_db_path;

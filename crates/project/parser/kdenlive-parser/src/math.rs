@@ -1,8 +1,8 @@
-use glam::{Mat3, Vec2};
 use num_traits::ToPrimitive;
-use shrimply_math_core::{Fraction, fraction_denominator, fraction_numerator};
-use shrimply_math_geometry::Rect;
-use shrimply_math_interpolation::Interpolation;
+use panko::{Mat3, Vec2};
+use panko_core::{Fraction, fraction_denominator, fraction_numerator};
+use panko_geometry::Rect;
+use panko_interpolation::Interpolation;
 use shrimply_project_document::Time;
 
 const FULL_TURN_DEGREES: f32 = 360.0;
@@ -49,8 +49,8 @@ pub fn fit_durations(first: &mut Time, second: &mut Time, available: Time) {
     second.seconds = available.seconds - first.seconds;
 }
 
-pub fn fit_scale(container: glam::Vec2, content: glam::Vec2) -> f32 {
-    (container / content.max(glam::Vec2::ONE)).min_element()
+pub fn fit_scale(container: panko::Vec2, content: panko::Vec2) -> f32 {
+    (container / content.max(panko::Vec2::ONE)).min_element()
 }
 
 pub fn crop_percentages(crop: Rect, bounds: Rect) -> [f32; 4] {

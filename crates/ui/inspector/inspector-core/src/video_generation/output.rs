@@ -19,8 +19,8 @@ impl InspectorController {
             .filter(|item| item.video_generation.as_deref() == Some(settings))
             .ok_or("Video-generation settings changed while generating")?;
         let result = generated.metadata;
-        if !shrimply_math_core::fraction_is_finite(result.duration)
-            || result.duration <= shrimply_math_core::FRACTION_ZERO
+        if !panko_core::fraction_is_finite(result.duration)
+            || result.duration <= panko_core::FRACTION_ZERO
             || result.video_streams != 1
             || result.audio_streams > 1
             || result.width == 0

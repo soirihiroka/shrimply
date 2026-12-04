@@ -1,7 +1,7 @@
 use super::*;
 use shrimply_components_gtk::{tr, ui::I18nAlertDialogExt};
-pub(super) use shrimply_timeline_skia::audio_selection::selected_audio_project;
-use shrimply_timeline_skia::transcription::{Handle, Options, Update};
+pub(super) use shrimply_timeline_nori::audio_selection::selected_audio_project;
+use shrimply_timeline_nori::transcription::{Handle, Options, Update};
 
 pub(super) fn add_caption_item_context_actions(
     actions: &gio::SimpleActionGroup,
@@ -52,7 +52,7 @@ pub(super) fn show_transcribe_dialog(
     let (sender, receiver) = async_channel::bounded(1);
     let probe_url = server_url.clone();
     thread::spawn(move || {
-        let _ = sender.send_blocking(shrimply_timeline_skia::transcription::models(&probe_url));
+        let _ = sender.send_blocking(shrimply_timeline_nori::transcription::models(&probe_url));
     });
     let area = area.clone();
     let runtime = runtime.clone();
@@ -94,9 +94,9 @@ fn show_options(
 
     let defaults = Options::default();
     let chunked = adw::SwitchRow::new();
-    chunked.set_title(tr!(shrimply_timeline_skia::transcription::FOLLOW_CUTS_LABEL).as_ref());
+    chunked.set_title(tr!(shrimply_timeline_nori::transcription::FOLLOW_CUTS_LABEL).as_ref());
     chunked.set_active(defaults.chunked);
-    let snap_labels = shrimply_timeline_skia::transcription::SNAP_SOURCES
+    let snap_labels = shrimply_timeline_nori::transcription::SNAP_SOURCES
         .iter()
         .map(|(_, label, _)| tr!(*label))
         .collect::<Vec<_>>();
@@ -106,13 +106,13 @@ fn show_options(
         .collect::<Vec<_>>();
     let snap_list = gtk::StringList::new(&snap_labels);
     let snap = adw::ComboRow::new();
-    snap.set_title(tr!(shrimply_timeline_skia::transcription::SNAP_SOURCE_LABEL).as_ref());
+    snap.set_title(tr!(shrimply_timeline_nori::transcription::SNAP_SOURCE_LABEL).as_ref());
     snap.set_model(Some(&snap_list));
 
     shrimply_components_gtk::ui::adaptive_choice(&snap);
 
     let [tolerance, threshold] =
-        shrimply_timeline_skia::transcription::NUMBER_FIELDS.map(|field| {
+        shrimply_timeline_nori::transcription::NUMBER_FIELDS.map(|field| {
             shrimply_components_gtk::ui::number_field_row(&field, defaults.field_value(field.key))
         });
 
@@ -201,7 +201,7 @@ fn options(
         ("chunked", chunked.is_active().to_string()),
         (
             "snap_source",
-            shrimply_timeline_skia::transcription::SNAP_SOURCES[snap.selected() as usize]
+            shrimply_timeline_nori::transcription::SNAP_SOURCES[snap.selected() as usize]
                 .0
                 .to_owned(),
         ),

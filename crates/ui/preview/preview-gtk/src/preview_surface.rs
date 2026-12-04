@@ -3,10 +3,10 @@ use std::{
     rc::Rc,
 };
 
-use glam::{IVec2, Vec2 as GlamVec2};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use shrimply_preview_provider_skia::{
+use panko::{IVec2, Vec2 as GlamVec2};
+use shrimply_preview_provider_nori::{
     CursorUpdate, Key, KeyState, KeyboardEvent, Modifiers, PointerButton, PointerEvent,
     PointerInput, PointerSample, PointerTool, PreviewExtensionKey, PreviewResponse,
 };
@@ -86,7 +86,7 @@ struct VideoSurfaceState {
 impl VideoSurfaceState {
     fn configuration(&self, area: &gtk::GLArea) -> Configuration {
         Configuration {
-            size: glam::vec2(area.width().max(1) as f32, area.height().max(1) as f32),
+            size: panko::vec2(area.width().max(1) as f32, area.height().max(1) as f32),
             padding: self.preview_padding_px,
             guides_visible: self.guides_visible,
             fullscreen: self.fullscreen,
@@ -981,7 +981,7 @@ fn attach_input(preview: &PreviewController) {
                             .expect("preview must share its native coordinate space")
                     },
                 );
-            let delta = shrimply_preview_provider_skia::math::preview_scroll_delta(
+            let delta = shrimply_preview_provider_nori::math::preview_scroll_delta(
                 GlamVec2::new(dx as f32, dy as f32),
                 source.unit() == gdk::ScrollUnit::Surface,
                 state.borrow().zoom_pan_enabled,

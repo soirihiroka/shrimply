@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 hashbrown.workspace = true
-glam = { workspace = true, features = ["serde"] }
+panko.workspace = true
 serde = { workspace = true, features = ["derive"] }
 shrimply-property-model = { workspace = true }
 strum = { workspace = true, features = ["derive"] }

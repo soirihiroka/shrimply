@@ -10,8 +10,8 @@ use std::{
 use ffmpeg::format::Pixel;
 use ffmpeg::sys;
 use ffmpeg_next as ffmpeg;
+use panko_core::Fraction;
 use shrimply_export_core::video::{self as core, FrameTiming, RenderedFrame, VideoBackend};
-use shrimply_math_core::Fraction;
 use shrimply_project_document::project::{Project, Time};
 use shrimply_visual_cuda::compositor::{EXPORT_ASSETS_LOADING, VideoExportRenderer};
 use shrimply_visual_cuda::gpu::{CompositedVideoFrame, ExportPixelFormat};

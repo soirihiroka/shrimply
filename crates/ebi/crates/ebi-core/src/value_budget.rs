@@ -378,6 +378,12 @@ pub fn charge_with_budget(
         }
         fonts.observe_depth(depth);
         take(bytes, items, std::mem::size_of_val(value) + value.id.len())?;
+        if let Some(material) = value.layout.material.as_deref() {
+            take(bytes, items, std::mem::size_of_val(material))?;
+            if let crate::Material::Shader { source, .. } = material {
+                shared_text(source, bytes, items, fonts)?;
+            }
+        }
         if let Some(face) = &value.layout.spatial_face {
             take(
                 bytes,

@@ -56,9 +56,9 @@ pub fn resolve(
     if modifier.points.is_empty() && modifier.box_prompt.is_none() {
         return Ok(None);
     }
-    let frame = shrimply_math_core::frame_index(position, project.fps)
+    let frame = panko_core::frame_index(position, project.fps)
         .ok_or("project frame rate must be positive for SAM2 video tracking")?;
-    let frame_position = shrimply_math_core::time_from_frame(frame as u64, project.fps)
+    let frame_position = panko_core::time_from_frame(frame as u64, project.fps)
         .ok_or("project frame rate must be positive for SAM2 video tracking")?;
     let prompt_time = shrimply_project_document::project::generated_item_time(item, frame_position)
         .unwrap_or(Time::ZERO);

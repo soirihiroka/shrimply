@@ -8,14 +8,14 @@ shrimply-video-decoder.workspace = true
 shrimply-media-info.workspace = true
 ebi-lang = { workspace = true, features = ["native-text", "media"] }
 shrimply-trust-core.workspace = true
-shrimply-drawing-skia.workspace = true
+shrimply-drawing.workspace = true
 ffmpeg-next.workspace = true
-glam.workspace = true
+panko.workspace = true
 hashbrown.workspace = true
 shrimply-3dgs-core = { workspace = true }
 shrimply-blender-core.workspace = true
 shrimply-property-model = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }
 shrimply-pdf.workspace = true
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-resource-pipeline = { workspace = true }

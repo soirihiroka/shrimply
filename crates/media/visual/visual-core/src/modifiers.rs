@@ -133,13 +133,13 @@ pub fn corner_pin(
         &effect.bottom_left,
     ]
     .map(|value| {
-        resolve_vec2(value, evaluation, expressions).clamp(glam::Vec2::ZERO, glam::Vec2::ONE)
+        resolve_vec2(value, evaluation, expressions).clamp(panko::Vec2::ZERO, panko::Vec2::ONE)
     });
     let perspective = resolve_scalar(&effect.perspective, evaluation, expressions).clamp(0.0, 1.0);
-    let inverse_homography = if corners == shrimply_math_geometry::UNIT_QUAD {
-        glam::Mat3::IDENTITY
+    let inverse_homography = if corners == panko_geometry::UNIT_QUAD {
+        panko::Mat3::IDENTITY
     } else {
-        shrimply_math_geometry::corner_pin_inverse(corners)
+        panko_geometry::corner_pin_inverse(corners)
             .ok_or("corner pin destination must be a non-degenerate convex quadrilateral")?
     };
     Ok(PixelEffect::CornerPin(
@@ -184,7 +184,7 @@ pub fn gaussian_blur(
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
     let radius = resolve_vec2(&modifier.radius, evaluation, expressions)
-        .clamp(glam::Vec2::ZERO, glam::Vec2::splat(100.0));
+        .clamp(panko::Vec2::ZERO, panko::Vec2::splat(100.0));
     let (blur_rgb, blur_alpha) = match modifier.channels {
         GaussianBlurChannels::Rgba => (true, true),
         GaussianBlurChannels::Rgb => (true, false),
@@ -307,7 +307,7 @@ pub fn zoom_blur(
 ) -> PixelEffect {
     PixelEffect::ZoomBlur(shrimply_render_core::ZoomBlurParams {
         center: resolve_vec2(&modifier.center, evaluation, expressions)
-            .clamp(glam::Vec2::ZERO, glam::Vec2::ONE),
+            .clamp(panko::Vec2::ZERO, panko::Vec2::ONE),
         strength: resolve_scalar(&modifier.strength, evaluation, expressions).clamp(-1.0, 1.0),
         samples: resolve_scalar(&modifier.samples, evaluation, expressions).clamp(1.0, 128.0)
             as u32,
@@ -321,7 +321,7 @@ pub fn radial_blur(
 ) -> PixelEffect {
     PixelEffect::RadialBlur(shrimply_render_core::RadialBlurParams {
         center: resolve_vec2(&modifier.center, evaluation, expressions)
-            .clamp(glam::Vec2::ZERO, glam::Vec2::ONE),
+            .clamp(panko::Vec2::ZERO, panko::Vec2::ONE),
         angle: resolve_scalar(&modifier.angle_degrees, evaluation, expressions)
             .clamp(-360.0, 360.0)
             .to_radians(),
@@ -415,7 +415,7 @@ pub fn channel_mixer(
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
     let mut resolve = |value| resolve_scalar(value, evaluation, expressions).clamp(-2.0, 2.0);
-    PixelEffect::ChannelMixer(glam::Mat3::from_cols_array(&[
+    PixelEffect::ChannelMixer(panko::Mat3::from_cols_array(&[
         resolve(&modifier.rr),
         resolve(&modifier.gr),
         resolve(&modifier.br),
@@ -474,7 +474,7 @@ pub fn bulge_pinch(
 ) -> PixelEffect {
     PixelEffect::BulgePinch {
         center: resolve_vec2(&modifier.center, evaluation, expressions)
-            .clamp(glam::Vec2::ZERO, glam::Vec2::ONE),
+            .clamp(panko::Vec2::ZERO, panko::Vec2::ONE),
         radius_fraction: resolve_scalar(&modifier.radius, evaluation, expressions).clamp(0.0, 1.0),
         strength: resolve_scalar(&modifier.strength, evaluation, expressions).clamp(-1.0, 1.0),
     }
@@ -487,7 +487,7 @@ pub fn twirl(
 ) -> PixelEffect {
     PixelEffect::Twirl {
         center: resolve_vec2(&modifier.center, evaluation, expressions)
-            .clamp(glam::Vec2::ZERO, glam::Vec2::ONE),
+            .clamp(panko::Vec2::ZERO, panko::Vec2::ONE),
         radius_fraction: resolve_scalar(&modifier.radius, evaluation, expressions).clamp(0.0, 1.0),
         angle: resolve_scalar(&modifier.angle_degrees, evaluation, expressions).to_radians(),
     }
@@ -526,7 +526,7 @@ pub fn fisheye(
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
     let center = resolve_vec2(&modifier.center, evaluation, expressions)
-        .clamp(glam::Vec2::ZERO, glam::Vec2::ONE);
+        .clamp(panko::Vec2::ZERO, panko::Vec2::ONE);
     PixelEffect::Fisheye {
         intensity: resolve_scalar(&modifier.intensity, evaluation, expressions).clamp(-1.0, 1.0),
         center,
@@ -539,7 +539,7 @@ pub fn lens_distortion(
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
     let center = resolve_vec2(&modifier.center, evaluation, expressions)
-        .clamp(glam::Vec2::ZERO, glam::Vec2::ONE);
+        .clamp(panko::Vec2::ZERO, panko::Vec2::ONE);
     PixelEffect::LensDistortion {
         distortion: resolve_scalar(&modifier.distortion, evaluation, expressions).clamp(-2.0, 2.0),
         center,
@@ -553,7 +553,7 @@ pub fn kaleidoscope(
 ) -> PixelEffect {
     PixelEffect::Kaleidoscope(shrimply_render_core::KaleidoscopeParams {
         center: resolve_vec2(&modifier.center, evaluation, expressions)
-            .clamp(glam::Vec2::ZERO, glam::Vec2::ONE),
+            .clamp(panko::Vec2::ZERO, panko::Vec2::ONE),
         segments: resolve_scalar(&modifier.segments, evaluation, expressions).clamp(2.0, 64.0)
             as u32,
         rotation: resolve_scalar(&modifier.rotation_degrees, evaluation, expressions).to_radians(),

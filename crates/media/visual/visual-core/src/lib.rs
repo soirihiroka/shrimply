@@ -14,7 +14,7 @@ pub mod modifiers;
 pub mod motion_blur;
 pub mod obj;
 pub mod paint;
-pub use shrimply_drawing_skia::path;
+pub use shrimply_drawing::path;
 pub mod ebi;
 pub mod path_transition;
 pub mod raster_modifiers;

@@ -4,15 +4,15 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-glam.workspace = true
+panko.workspace = true
 num-traits.workspace = true
 quick-xml.workspace = true
 serde_json.workspace = true
 shrimply-audio-modifiers = { workspace = true }
 shrimply-property-model = { workspace = true }
-shrimply-math-interpolation = { workspace = true }
-shrimply-math-geometry = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-interpolation = { workspace = true }
+panko-geometry = { workspace = true }
+panko-core = { workspace = true }
 shrimply-media-import.workspace = true
 shrimply-media-info.workspace = true
 shrimply-project-document = { workspace = true, default-features = false }

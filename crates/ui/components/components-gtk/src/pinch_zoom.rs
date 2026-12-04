@@ -25,8 +25,7 @@ pub fn connect_pinch_zoom(
     zoom.connect_scale_changed({
         let area = area.clone();
         move |gesture, scale| {
-            let Some(magnification) =
-                shrimply_math_core::pinch_magnification(scale, previous_scale.get())
+            let Some(magnification) = panko_core::pinch_magnification(scale, previous_scale.get())
             else {
                 return;
             };

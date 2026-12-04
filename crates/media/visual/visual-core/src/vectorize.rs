@@ -73,8 +73,7 @@ impl Plan {
         if self.modifier.color_mode == VectorizeColorMode::BlackAndWhite {
             for pixel in pixels.as_chunks_mut::<RGBA_CHANNELS>().0 {
                 let value = if pixel[3] == 0
-                    || shrimply_math_color::Color::<u8>::from([pixel[0], pixel[1], pixel[2]])
-                        .rec709_luma()
+                    || panko::Color::<u8>::from([pixel[0], pixel[1], pixel[2]]).rec709_luma()
                         >= self.modifier.binary_threshold.min(MAX_BINARY_THRESHOLD) as u8
                 {
                     u8::MAX

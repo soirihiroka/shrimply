@@ -1,4 +1,4 @@
-use shrimply_math_geometry::ComposedTransform2D;
+use panko_geometry::ComposedTransform2D;
 use shrimply_project_document::project::{
     MAX_MOTION_BLUR_SAMPLES, MAX_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
     MAX_MOTION_BLUR_SHUTTER_PHASE_DEGREES, MIN_MOTION_BLUR_SAMPLES,
@@ -43,7 +43,7 @@ pub fn sample_transforms(
     if !content_accurate {
         samples = samples.min(BEST_EFFORT_MOTION_BLUR_SAMPLE_CAP);
     }
-    let positions = shrimply_math_media::motion_blur_sample_positions(
+    let positions = panko_media::motion_blur_sample_positions(
         position,
         item.start,
         item.end,

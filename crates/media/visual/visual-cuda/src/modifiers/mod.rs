@@ -10,7 +10,7 @@ use crate::visual_source::VisualModifierContext;
 use shrimply_visual_modifiers::ModifierEffect;
 
 pub(crate) fn stabilization_warp(
-    source_transform: glam::Mat3,
+    source_transform: panko::Mat3,
 ) -> Box<dyn crate::layer::PreservingRasterModifier> {
     Box::new(stabilization_warp::Source { source_transform })
 }
@@ -52,9 +52,7 @@ pub(crate) fn apply_source(
                 context.accuracy.content_accurate(),
             );
             Ok(Visual::Raster(match input {
-                Visual::Vector(input) => {
-                    input.rasterize(context.item.skia_drawing_strategy, sample_method)
-                }
+                Visual::Vector(input) => input.rasterize(sample_method),
                 // Scene3D sources are already canvas-sized CUDA RGBA. Rasterize is their
                 // semantic kind boundary and intentionally performs no copy.
                 Visual::Raster(input) => input,

@@ -1,12 +1,12 @@
-use glam::{Mat3, Vec2};
-pub use shrimply_preview_provider_skia::{
+use panko::{Mat3, Vec2};
+pub use shrimply_preview_provider_nori::{
     BOUNDS_HANDLES as HANDLES, BoundsHandle as Handle, CONTROL_LINE_WIDTH as LINE_WIDTH,
     bounds_handle_cursor as resize_cursor, bounds_handle_position as handle_point, draw_anchor,
     draw_bounds_handles, draw_control_line as draw_line, draw_control_rect as draw_rect,
     draw_keypoint as draw_handle, draw_rotation_handle, hit_bounds_handle, hit_keypoint as hit,
     rotation_handle_segment, selection_color,
 };
-use shrimply_preview_provider_skia::{PreviewContext, PreviewFacetKey, PreviewTarget};
+use shrimply_preview_provider_nori::{PreviewContext, PreviewFacetKey, PreviewTarget};
 use shrimply_property_model::timeline_value::{
     Time, TimelineBase, TimelineCurveKeyframe, TimelineValue, TimelineValueType,
 };
@@ -55,7 +55,7 @@ pub fn set_vec2(value: &mut TimelineValue<Vec2>, time: Time, next: Vec2) -> bool
         return false;
     }
     set_curve(value, time, next, |left, right| {
-        (left - right).length_squared() <= 0.000_001
+        left.distance_squared(*right) <= 0.000_001
     })
 }
 

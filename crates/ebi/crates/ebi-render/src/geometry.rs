@@ -1,15 +1,11 @@
 use ebi_core::{math::to_f64, *};
+use ika::draw::{Corners, box_path};
+pub(crate) use ika::draw::{Mesh, Rect, rect, rounded_rect, tessellate};
 use lyon_path::{
     Path, PathEvent, Winding,
-    builder::BorderRadii,
     iterator::PathIterator,
     math::{Point, point},
 };
-use lyon_tessellation::{
-    BuffersBuilder, FillOptions, FillTessellator, FillVertex, StrokeOptions, StrokeTessellator,
-    StrokeVertex, VertexBuffers,
-};
-pub(crate) type Rect = lyon_path::math::Box2D;
 use std::{
     rc::{Rc, Weak as PathWeak},
     sync::{Arc, Weak},
@@ -51,7 +47,7 @@ pub(crate) struct GeometryHint {
     source: GeometrySource,
     pub(super) key: String,
     pub(super) path: PathWeak<PreparedPath>,
-    box_dimensions: Option<[Option<Number>; 2]>,
+    box_layout: Option<([Option<Number>; 2], CornerStyle)>,
 }
 impl GeometryHint {
     pub(super) fn alive(&self) -> bool {
@@ -74,8 +70,10 @@ pub(crate) fn prepared_path(
                 .into(),
         );
     }
-    let box_dimensions = matches!(element.geometry.as_ref(), Geometry::Box { .. })
-        .then_some([element.layout.width, element.layout.height]);
+    let box_layout = matches!(element.geometry.as_ref(), Geometry::Box { .. }).then_some((
+        [element.layout.width, element.layout.height],
+        element.layout.corner_style,
+    ));
     // Layout can rebuild Text's presentation while preserving its immutable outline.
     let source = match element.geometry.as_ref() {
         Geometry::Text { outline, .. } => GeometrySource::TextOutline(Arc::downgrade(outline)),
@@ -85,19 +83,20 @@ pub(crate) fn prepared_path(
     if let Some(path) = renderer
         .geometry_hints
         .get(&identity)
-        .filter(|hint| hint.box_dimensions == box_dimensions)
+        .filter(|hint| hint.box_layout == box_layout)
         .and_then(|hint| hint.path.upgrade())
     {
         renderer.geometry_key_hits += 1;
         renderer.geometry_cache_hits += 1;
         return Ok(path);
     }
-    // Child state does not change a Box surface; resolved layout dimensions do.
+    // Child state does not affect the Box outline.
+    let box_corners = box_layout.map(|_| box_corners(element)).transpose()?;
     let key = if let Geometry::Text { outline, .. } = element.geometry.as_ref() {
         digest(&serde_json::to_vec(outline.as_ref()).map_err(|error| error.to_string())?)
-    } else if let Geometry::Box { radius, .. } = element.geometry.as_ref() {
+    } else if let Some(corners) = box_corners {
         digest(
-            &serde_json::to_vec(&("Box", box_dimensions, radius))
+            &serde_json::to_vec(&("Box", box_layout, corners.radius().to_bits()))
                 .map_err(|error| error.to_string())?,
         )
     } else {
@@ -115,9 +114,9 @@ pub(crate) fn prepared_path(
             }
             Geometry::Box { .. } => {
                 let edges = ebi_core::scrolling::viewport(element)?;
-                rounded_rect(
+                box_path(
                     rect(edges.map(|value| value as f32)),
-                    to_f64(element.resolved_corner_radius()?)? as f32,
+                    box_corners.expect("prepared Box corners"),
                 )
             }
             Geometry::Line { end, .. } => points([[0., 0.], end.values], false),
@@ -128,23 +127,7 @@ pub(crate) fn prepared_path(
                 points(vertices.iter().map(|p| p.values), true)
             }
             Geometry::Text { outline, .. } | Geometry::Outline { outline, .. } => {
-                let mut path = Path::builder().with_svg();
-                let position = |p: [f64; 2]| point(p[0] as f32, p[1] as f32);
-                for segment in outline.iter() {
-                    match *segment {
-                        TextSegment::Move(p) => {
-                            path.move_to(position(p));
-                        }
-                        TextSegment::Line(p) => {
-                            path.line_to(position(p));
-                        }
-                        TextSegment::Curve(a, b, c) => {
-                            path.cubic_bezier_to(position(a), position(b), position(c));
-                        }
-                        TextSegment::Close => path.close(),
-                    }
-                }
-                path.build()
+                ika::draw::outline(outline)
             }
             Geometry::Code { .. } | Geometry::Media { .. } => {
                 unreachable!("groups handled before geometry preparation")
@@ -179,15 +162,19 @@ pub(crate) fn prepared_path(
                 source,
                 key,
                 path: Rc::downgrade(&prepared),
-                box_dimensions,
+                box_layout,
             },
         );
     }
     Ok(prepared)
 }
 
-pub(crate) fn rect([x0, y0, x1, y1]: [f32; 4]) -> Rect {
-    Rect::new(point(x0, y0), point(x1, y1))
+pub(crate) fn box_corners(element: &Element) -> Result<Corners, String> {
+    let radius = to_f64(element.resolved_corner_radius()?)? as f32;
+    Ok(match element.layout.corner_style {
+        CornerStyle::Round => Corners::Round(radius),
+        CornerStyle::Continuous => Corners::Continuous(radius),
+    })
 }
 
 pub(crate) fn corners(bounds: Rect) -> [Point; 4] {
@@ -197,16 +184,6 @@ pub(crate) fn corners(bounds: Rect) -> [Point; 4] {
         bounds.max,
         point(bounds.min.x, bounds.max.y),
     ]
-}
-
-pub(crate) fn rounded_rect(bounds: Rect, radius: f32) -> Path {
-    let mut path = Path::builder();
-    if radius > 0. {
-        path.add_rounded_rectangle(&bounds, &BorderRadii::new(radius), Winding::Positive);
-    } else {
-        path.add_rectangle(&bounds, Winding::Positive);
-    }
-    path.build()
 }
 
 fn points(vertices: impl IntoIterator<Item = [f64; 2]>, close: bool) -> Path {
@@ -353,50 +330,4 @@ impl Contours {
         }
         Some(path.build())
     }
-}
-
-pub(crate) type Mesh = VertexBuffers<[f32; 2], u32>;
-
-pub(crate) fn tessellate(
-    path: &Path,
-    stroke: Option<f32>,
-    fill: lyon_path::FillRule,
-    tolerance: f32,
-    work: &mut usize,
-) -> Result<Mesh, String> {
-    let mut mesh = Mesh::new();
-    // Refuse unbounded subdivision before admitting a tessellated path to the frame.
-    let mut path_cost = 0;
-    for _ in path.iter().flattened(tolerance) {
-        path_cost += 1;
-        if path_cost > *work {
-            return Err("path rendering exceeds render work budget".into());
-        }
-    }
-    *work -= path_cost;
-    if let Some(width) = stroke {
-        StrokeTessellator::new().tessellate_path(
-            path,
-            &StrokeOptions::default()
-                .with_line_width(width)
-                .with_tolerance(tolerance)
-                .with_line_join(lyon_path::LineJoin::Round),
-            &mut BuffersBuilder::new(&mut mesh, |vertex: StrokeVertex| {
-                vertex.position().to_array()
-            }),
-        )
-    } else {
-        FillTessellator::new().tessellate_path(
-            path,
-            &FillOptions::default()
-                .with_fill_rule(fill)
-                .with_tolerance(tolerance),
-            &mut BuffersBuilder::new(&mut mesh, |vertex: FillVertex| vertex.position().to_array()),
-        )
-    }
-    .map_err(|error| format!("path tessellation: {error:?}"))?;
-    *work = work
-        .checked_sub(mesh.indices.len())
-        .ok_or("path triangles exceed render work budget")?;
-    Ok(mesh)
 }

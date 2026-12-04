@@ -1,0 +1,16 @@
+[package]
+name = "shrimply-paint-edit-nori"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+shrimply-i18n.workspace = true
+panko.workspace = true
+shrimply-paint-geometry = { workspace = true }
+shrimply-paint-model = { workspace = true }
+shrimply-paint-render = { workspace = true }
+shrimply-preview-provider-nori = { workspace = true }
+shrimply-timeline-value = { workspace = true }
+panko-geometry = { workspace = true, features = ["skia"] }
+uuid.workspace = true
+skia-safe.workspace = true

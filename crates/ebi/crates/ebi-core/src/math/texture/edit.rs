@@ -1,6 +1,6 @@
 use super::*;
 use ::image::imageops::FilterType;
-use shrimply_math_color::LayerBlendMode;
+use panko::LayerBlendMode;
 fn source_size(source: &Texture) -> [u32; 2] {
     [source.width(), source.height()]
 }
@@ -358,8 +358,7 @@ pub(super) fn execute(operation: Op, args: &Arguments) -> Result<Value, String> 
                 .try_into()
                 .expect("validated pixel");
             return math::color::from_rgba(
-                shrimply_math_color::Color::<f32>::from_rgba_u32(u32::from_le_bytes(pixel))
-                    .to_array(),
+                panko::Color::<f32>::from_rgba_u32(u32::from_le_bytes(pixel)).to_array(),
             )
             .map(Value::Color);
         }

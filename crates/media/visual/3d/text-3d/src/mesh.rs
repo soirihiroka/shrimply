@@ -1,5 +1,5 @@
 use super::*;
-use glam::{Vec2, Vec3};
+use ika_fonts::native as fonts;
 use lyon_tessellation::{
     FillOptions, FillRule, FillTessellator, VertexBuffers,
     geometry_builder::{BuffersBuilder, Positions},
@@ -7,7 +7,7 @@ use lyon_tessellation::{
     path::Path as LyonPath,
 };
 use pango::Alignment;
-use shrimply_fonts::native as fonts;
+use panko::{Vec2, Vec3};
 use shrimply_scene_3d::{MeshMaterial, ObjMesh, TextureAtlas};
 use std::fmt;
 #[path = "math.rs"]
@@ -171,20 +171,20 @@ fn outline(geometry: &Geometry<'_>) -> Result<LyonPath, Text3dError> {
     let mut open = false;
     for segment in shaped.outline.iter() {
         match segment {
-            shrimply_fonts::TextSegment::Move(to) => {
+            ika_fonts::TextSegment::Move(to) => {
                 if open {
                     output.end(false);
                 }
                 output.begin(convert(*to));
                 open = true;
             }
-            shrimply_fonts::TextSegment::Line(to) => {
+            ika_fonts::TextSegment::Line(to) => {
                 output.line_to(convert(*to));
             }
-            shrimply_fonts::TextSegment::Curve(a, b, to) => {
+            ika_fonts::TextSegment::Curve(a, b, to) => {
                 output.cubic_bezier_to(convert(*a), convert(*b), convert(*to));
             }
-            shrimply_fonts::TextSegment::Close => {
+            ika_fonts::TextSegment::Close => {
                 output.end(true);
                 open = false;
             }

@@ -41,12 +41,12 @@ impl Fixture {
         item.group_id = Some(12);
         item.end = time_from_frame(503, 30.into()).unwrap();
         item.time_offset = Time {
-            seconds: shrimply_math_core::fraction_new(1, 10),
+            seconds: panko_core::fraction_new(1, 10),
         };
         item.animation_time_offset = Time {
-            seconds: shrimply_math_core::fraction_new(1, 5),
+            seconds: panko_core::fraction_new(1, 5),
         };
-        item.playback_speed = shrimply_math_core::fraction_new(2, 3);
+        item.playback_speed = panko_core::fraction_new(2, 3);
         item.source_width = 640;
         item.source_height = 360;
         item.modifiers
@@ -56,7 +56,7 @@ impl Fixture {
         item.transitions.intro = Some(VisualTransition::new(
             TransitionSide::Intro,
             Time {
-                seconds: shrimply_math_core::fraction_new(1, 5),
+                seconds: panko_core::fraction_new(1, 5),
             },
             project.canvas_size,
         ));
@@ -124,10 +124,7 @@ fn replace_clip_source_preserves_every_placement_and_effect_field() {
     let after = &prepared.project.video_tracks[0].items[0];
     assert!(matches!(after.content, VideoItemContent::Ebi(_)));
     assert_eq!(after.file.path(), fixture.source.canonicalize().unwrap());
-    assert_eq!(
-        after.source_duration.seconds,
-        shrimply_math_core::Fraction::from(3)
-    );
+    assert_eq!(after.source_duration.seconds, panko_core::Fraction::from(3));
     assert_eq!((after.source_width, after.source_height), (1080, 1920));
     let mut before = serde_json::to_value(before).unwrap();
     let mut after = serde_json::to_value(after).unwrap();
@@ -185,7 +182,7 @@ fn replace_clip_source_copy_root_promotes_dependencies_together() {
         .unwrap()
         .duration
         .seconds,
-        shrimply_math_core::Fraction::from(3)
+        panko_core::Fraction::from(3)
     );
 }
 

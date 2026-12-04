@@ -527,7 +527,7 @@ fn read_control_font_families(
 mod tests {
     use super::*;
     use crate::{ControlKind, InspectorControl, InspectorController, InspectorTarget};
-    use shrimply_math_core::Fraction;
+    use panko_core::Fraction;
     use shrimply_project_document::project::{
         CanvasSize, ItemAddress, ItemRef, Project, Time, VideoItem, VideoItemContent, VisualTrack,
     };

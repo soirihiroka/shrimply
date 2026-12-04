@@ -1,13 +1,13 @@
 use std::rc::Rc;
 
-use shrimply_math_geometry::ComposedTransform2D;
+use panko_geometry::ComposedTransform2D;
 
 use crate::gpu::modifiers::GpuModifier;
 use crate::gpu::{CudaVideoCompositor, VisualFrame};
 use crate::visual_bounds::ResolvedVisualBounds;
 use crate::visual_source::VisualSourceCache;
 use shrimply_project_document::project::{
-    CanvasSize, LayerBlendMode, SkiaDrawingStrategy, TextureAddressMode, VideoSampleMethod,
+    CanvasSize, LayerBlendMode, TextureAddressMode, VideoSampleMethod,
 };
 use uuid::Uuid;
 
@@ -46,7 +46,6 @@ pub struct VisualState {
     pub transform: ComposedTransform2D,
     pub bounds: ResolvedVisualBounds,
     pub sampling: VideoSampleMethod,
-    pub skia_drawing_strategy: SkiaDrawingStrategy,
     pub compositing: ResolvedCompositing,
 }
 
@@ -79,7 +78,6 @@ pub(crate) trait VisualData {
     fn rasterize(
         &self,
         compositor: &mut CudaVideoCompositor,
-        drawing_strategy: SkiaDrawingStrategy,
         operations: &[VectorOperation],
     ) -> Result<Rc<VisualFrame>, String>;
 }
@@ -95,11 +93,11 @@ enum PlannedOperation {
     Spatial(Box<dyn FnOnce(&mut VisualState)>),
     Pixel(Box<dyn GpuModifier>),
     PreservingPixel(Box<dyn PreservingRasterModifier>),
-    Rasterize(SkiaDrawingStrategy, VideoSampleMethod),
+    Rasterize(VideoSampleMethod),
     MeshFlow {
         grid_width: u32,
         grid_height: u32,
-        source_offsets: Vec<glam::Vec2>,
+        source_offsets: Vec<panko::Vec2>,
     },
     MotionBlur(Rc<[ComposedTransform2D]>),
     BeginAlphaMask(crate::alpha_mask::ResolvedShapeAlphaMask),
@@ -154,14 +152,10 @@ impl VectorVisual {
         self.0.vector_operations.push(operation);
     }
 
-    pub fn rasterize(
-        mut self,
-        drawing_strategy: SkiaDrawingStrategy,
-        sample_method: VideoSampleMethod,
-    ) -> RasterVisual {
+    pub fn rasterize(mut self, sample_method: VideoSampleMethod) -> RasterVisual {
         self.0
             .operations
-            .push(PlannedOperation::Rasterize(drawing_strategy, sample_method));
+            .push(PlannedOperation::Rasterize(sample_method));
         RasterVisual(self.0)
     }
 
@@ -212,7 +206,7 @@ impl RasterVisual {
         &mut self,
         grid_width: u32,
         grid_height: u32,
-        source_offsets: Vec<glam::Vec2>,
+        source_offsets: Vec<panko::Vec2>,
     ) {
         self.0.operations.push(PlannedOperation::MeshFlow {
             grid_width,
@@ -246,13 +240,9 @@ impl Visual {
         }
     }
 
-    pub fn rasterize(
-        self,
-        drawing_strategy: SkiaDrawingStrategy,
-        sample_method: VideoSampleMethod,
-    ) -> Self {
+    pub fn rasterize(self, sample_method: VideoSampleMethod) -> Self {
         match self {
-            Self::Vector(value) => Self::Raster(value.rasterize(drawing_strategy, sample_method)),
+            Self::Vector(value) => Self::Raster(value.rasterize(sample_method)),
             raster @ Self::Raster(_) => raster,
         }
     }
@@ -280,8 +270,7 @@ impl Visual {
         current: ComposedTransform2D,
         samples: Vec<ComposedTransform2D>,
     ) {
-        let Some(transforms) = shrimply_math_geometry::relative_motion_transforms(current, samples)
-        else {
+        let Some(transforms) = panko_geometry::relative_motion_transforms(current, samples) else {
             return;
         };
         let transforms: Rc<[ComposedTransform2D]> = transforms.into();
@@ -370,8 +359,7 @@ impl LazyVisual {
                     )?;
                     execution = ExecutionState::Materialized { frame, state };
                 }
-                PlannedOperation::Rasterize(drawing_strategy, sample_method) => {
-                    execution.state_mut().skia_drawing_strategy = drawing_strategy;
+                PlannedOperation::Rasterize(sample_method) => {
                     execution.state_mut().sampling = sample_method;
                     execution = execution.materialize(compositor, canvas, cache_scope, cache)?;
                 }
@@ -463,8 +451,8 @@ fn apply_alpha_mask_branch(
     state: VisualState,
 ) -> Result<(GpuFrame, VisualState), String> {
     let source_size = match &branch.original {
-        GpuFrame::Nv12(frame) => glam::Vec2::new(frame.width() as f32, frame.height() as f32),
-        GpuFrame::Rgba(frame) => glam::Vec2::new(frame.width() as f32, frame.height() as f32),
+        GpuFrame::Nv12(frame) => panko::Vec2::new(frame.width() as f32, frame.height() as f32),
+        GpuFrame::Rgba(frame) => panko::Vec2::new(frame.width() as f32, frame.height() as f32),
     };
     let blend_mode = state.compositing.blend_mode;
     let opacity = branch.state.compositing.opacity;
@@ -508,7 +496,6 @@ fn apply_alpha_mask_branch(
             transform: ComposedTransform2D::IDENTITY,
             bounds: ResolvedVisualBounds::default(),
             sampling: state.sampling,
-            skia_drawing_strategy: state.skia_drawing_strategy,
             compositing: ResolvedCompositing {
                 opacity,
                 blend_mode,
@@ -551,11 +538,7 @@ impl ExecutionState {
             } => {
                 let (frame, state) = match source {
                     LazySource::Data(data) => {
-                        let layer = data.rasterize(
-                            compositor,
-                            state.skia_drawing_strategy,
-                            &vector_operations,
-                        )?;
+                        let layer = data.rasterize(compositor, &vector_operations)?;
                         (GpuFrame::Rgba(layer), state.baked())
                     }
                     LazySource::Frame(frame) => {
@@ -617,7 +600,6 @@ fn apply_pixel(
             transform: ComposedTransform2D::IDENTITY,
             bounds: ResolvedVisualBounds::default(),
             sampling: state.sampling,
-            skia_drawing_strategy: state.skia_drawing_strategy,
             compositing,
         },
     ))
@@ -669,7 +651,7 @@ fn apply_mesh_flow(
     state: VisualState,
     grid_width: u32,
     grid_height: u32,
-    source_offsets: &[glam::Vec2],
+    source_offsets: &[panko::Vec2],
 ) -> Result<GpuFrame, String> {
     let layer = match frame {
         GpuFrame::Rgba(layer) => layer,
@@ -740,8 +722,8 @@ fn apply_motion_blur(
 
 pub(crate) fn frame_layer(frame: GpuFrame, state: VisualState) -> VideoLayer {
     let source_size = match &frame {
-        GpuFrame::Nv12(frame) => glam::Vec2::new(frame.width() as f32, frame.height() as f32),
-        GpuFrame::Rgba(layer) => glam::Vec2::new(layer.width() as f32, layer.height() as f32),
+        GpuFrame::Nv12(frame) => panko::Vec2::new(frame.width() as f32, frame.height() as f32),
+        GpuFrame::Rgba(layer) => panko::Vec2::new(layer.width() as f32, layer.height() as f32),
     };
     let (crop, padding) = crate::visual_bounds::sampling_bounds(state.bounds, source_size);
     match frame {

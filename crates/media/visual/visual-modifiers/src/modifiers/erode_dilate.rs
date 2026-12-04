@@ -2,7 +2,7 @@ use hashbrown::HashSet;
 
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     Color, Cursor, CursorUpdate, PointerEvent, PreviewBuilder, PreviewContext, PreviewEditOutcome,
     PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget,
 };
@@ -25,8 +25,8 @@ const RADIUS_COLOR: Color = Color::new(0.35, 0.82, 1.0, 1.0);
 struct ErodeDilatePreview {
     target: PreviewTarget,
     original: ErodeDilateModifier,
-    map: glam::Mat3,
-    size: glam::Vec2,
+    map: panko::Mat3,
+    size: panko::Vec2,
     radius: f32,
     active: bool,
     changed: bool,
@@ -56,12 +56,12 @@ impl ErodeDilateModifier {
 }
 #[cfg(feature = "preview")]
 impl ErodeDilatePreview {
-    fn points(&self) -> (glam::Vec2, glam::Vec2) {
+    fn points(&self) -> (panko::Vec2, panko::Vec2) {
         let center = self.size * 0.5;
         (
             self.map.transform_point2(center),
             self.map
-                .transform_point2(center + glam::Vec2::X * self.radius.max(0.0)),
+                .transform_point2(center + panko::Vec2::X * self.radius.max(0.0)),
         )
     }
 }
@@ -69,7 +69,7 @@ impl ErodeDilatePreview {
 impl PreviewProvider for ErodeDilatePreview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         _context: &dyn PreviewContext,
     ) {
         let (center, handle) = self.points();

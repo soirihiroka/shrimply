@@ -1,6 +1,6 @@
-//! GTK widgets render the shared paint toolbar; tool policy lives in paint-edit-skia.
+//! GTK widgets render the shared paint toolbar; tool policy lives in paint-edit-nori.
 use super::*;
-use shrimply_paint_edit_skia::toolbar::{self, Action, Presentation};
+use shrimply_paint_edit_nori::toolbar::{self, Action, Presentation};
 
 struct Widgets {
     button: gtk::ToggleButton,

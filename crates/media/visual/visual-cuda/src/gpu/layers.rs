@@ -8,7 +8,7 @@ use super::kernels::{LayerKind, Nv12LayerParams};
 
 pub(super) struct PreparedLayers {
     pub(super) params: Vec<Nv12LayerParams>,
-    pub(super) motion_transforms: Vec<glam::Mat3>,
+    pub(super) motion_transforms: Vec<panko::Mat3>,
     pub(super) frame_streams: Vec<sys::CUstream>,
     pub(super) anime4k: Vec<Anime4kRequest>,
 }
@@ -199,11 +199,8 @@ pub(super) fn prepare(
                 scale: motion_blur
                     .iter()
                     .flat_map(|samples| samples.iter())
-                    .map(|sample| shrimply_math_geometry::max_affine_scale(sample.matrix))
-                    .fold(
-                        shrimply_math_geometry::max_affine_scale(transform.matrix),
-                        f32::max,
-                    ),
+                    .map(|sample| panko_geometry::max_affine_scale(sample.matrix))
+                    .fold(panko_geometry::max_affine_scale(transform.matrix), f32::max),
             });
         }
     }
@@ -246,11 +243,12 @@ pub(super) fn apply_anime4k(
         };
         let scale_x = frame.width as f32 / params.source_width as f32;
         let scale_y = frame.height as f32 / params.source_height as f32;
-        params.inverse = glam::Mat3::from_scale(glam::Vec2::new(scale_x, scale_y)) * params.inverse;
+        params.inverse =
+            panko::Mat3::from_scale(panko::Vec2::new(scale_x, scale_y)) * params.inverse;
         let motion_start = params.motion_transform_offset as usize;
         let motion_end = motion_start + params.motion_transform_count as usize;
         for inverse in &mut prepared.motion_transforms[motion_start..motion_end] {
-            *inverse = glam::Mat3::from_scale(glam::Vec2::new(scale_x, scale_y)) * *inverse;
+            *inverse = panko::Mat3::from_scale(panko::Vec2::new(scale_x, scale_y)) * *inverse;
         }
         params.padding[0] *= scale_y;
         params.padding[1] *= scale_x;
@@ -271,6 +269,6 @@ pub(super) fn apply_anime4k(
     Ok(buffers)
 }
 
-fn inverse_affine(transform: shrimply_math_geometry::ComposedTransform2D) -> Option<glam::Mat3> {
+fn inverse_affine(transform: panko_geometry::ComposedTransform2D) -> Option<panko::Mat3> {
     shrimply_render_core::math::inverse_affine(transform.matrix)
 }

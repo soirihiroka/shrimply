@@ -271,7 +271,7 @@ fn projection_key(projection: CameraProjection) -> String {
 fn vector(
     path: &'static str,
     label: &'static str,
-    value: &TimelineValue<glam::Vec3>,
+    value: &TimelineValue<panko::Vec3>,
     runtime: InspectorRuntime,
     lock: bool,
     degrees: bool,

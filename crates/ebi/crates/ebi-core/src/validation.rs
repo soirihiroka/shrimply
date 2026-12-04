@@ -1,5 +1,5 @@
 //! Validate runtime values against their complete static schema.
-use crate::{Fraction, Type, Value, math};
+use crate::{Type, Value, math};
 
 pub fn validate_value(ty: &Type, value: &Value) -> Result<(), String> {
     validate(ty, value, false, &mut |_| Ok(()))
@@ -115,12 +115,7 @@ fn validate(
         (Type::Numeric(_), Value::Number(n)) if !math::finite(&n.value) => {
             return Err("non-finite numeric input".into());
         }
-        (Type::Color, Value::Color(color))
-            if color
-                .0
-                .iter()
-                .any(|v| !math::finite(v) || *v < Fraction::from(0) || *v > Fraction::from(1)) =>
-        {
+        (Type::Color, Value::Color(color)) if !color.has_valid_channels() => {
             return Err("color channels must be in [0, 1]".into());
         }
         (Type::Enum { variants, .. }, Value::Variant { tag, fields, .. }) => {

@@ -1,0 +1,119 @@
+//! Path geometry and tessellation for 2D drawing.
+
+use lyon_path::{Path, Winding, builder::BorderRadii, iterator::PathIterator, math::point};
+use lyon_tessellation::{
+    BuffersBuilder, FillOptions, FillTessellator, FillVertex, StrokeOptions, StrokeTessellator,
+    StrokeVertex, VertexBuffers,
+};
+use panko::Color;
+
+mod corners;
+mod loading_circle;
+pub use corners::{Corners, box_contains, box_path};
+pub use loading_circle::LoadingCircle;
+pub use lyon_path::FillRule;
+
+pub fn outline(segments: &[ika_fonts::TextSegment]) -> Path {
+    use ika_fonts::TextSegment::{Close, Curve, Line, Move};
+
+    let mut path = Path::builder().with_svg();
+    let position = |[x, y]: [f64; 2]| point(x as f32, y as f32);
+    for segment in segments {
+        match *segment {
+            Move(p) => {
+                path.move_to(position(p));
+            }
+            Line(p) => {
+                path.line_to(position(p));
+            }
+            Curve(a, b, c) => {
+                path.cubic_bezier_to(position(a), position(b), position(c));
+            }
+            Close => path.close(),
+        }
+    }
+    path.build()
+}
+
+pub type Rect = lyon_path::math::Box2D;
+
+#[derive(Clone, Copy)]
+pub struct RoundedRect {
+    pub bounds: Rect,
+    pub radius: f32,
+    pub color: Color,
+    pub stroke: Option<f32>,
+}
+
+pub fn rect([x0, y0, x1, y1]: [f32; 4]) -> Rect {
+    Rect::new(point(x0, y0), point(x1, y1))
+}
+
+pub fn rounded_rect(bounds: Rect, radius: f32) -> Path {
+    let mut path = Path::builder();
+    if radius > 0. {
+        path.add_rounded_rectangle(&bounds, &BorderRadii::new(radius), Winding::Positive);
+    } else {
+        path.add_rectangle(&bounds, Winding::Positive);
+    }
+    path.build()
+}
+
+pub type Mesh = VertexBuffers<[f32; 2], u32>;
+
+pub fn tessellate(
+    path: &Path,
+    stroke: Option<f32>,
+    fill: lyon_path::FillRule,
+    tolerance: f32,
+    work: &mut usize,
+) -> Result<Mesh, String> {
+    let stroke = stroke.map(|width| StrokeOptions::default().with_line_width(width));
+    tessellate_path(path, stroke, fill, tolerance, work)
+}
+
+fn tessellate_path(
+    path: &Path,
+    stroke: Option<StrokeOptions>,
+    fill: FillRule,
+    tolerance: f32,
+    work: &mut usize,
+) -> Result<Mesh, String> {
+    let mut mesh = Mesh::new();
+    // Refuse unbounded subdivision before admitting a tessellated path to the frame.
+    let mut path_cost = 0;
+    for _ in path.iter().flattened(tolerance) {
+        path_cost += 1;
+        if path_cost > *work {
+            return Err("path rendering exceeds render work budget".into());
+        }
+    }
+    *work -= path_cost;
+    if let Some(stroke) = stroke {
+        StrokeTessellator::new().tessellate_path(
+            path,
+            &stroke
+                .with_tolerance(tolerance)
+                .with_line_join(lyon_path::LineJoin::Round),
+            &mut BuffersBuilder::new(&mut mesh, |vertex: StrokeVertex| {
+                vertex.position().to_array()
+            }),
+        )
+    } else {
+        FillTessellator::new().tessellate_path(
+            path,
+            &FillOptions::default()
+                .with_fill_rule(fill)
+                .with_tolerance(tolerance),
+            &mut BuffersBuilder::new(&mut mesh, |vertex: FillVertex| vertex.position().to_array()),
+        )
+    }
+    .map_err(|error| format!("path tessellation: {error:?}"))?;
+    *work = work
+        .checked_sub(mesh.indices.len())
+        .ok_or("path triangles exceed render work budget")?;
+    Ok(mesh)
+}
+
+#[cfg(feature = "svg")]
+pub mod svg;

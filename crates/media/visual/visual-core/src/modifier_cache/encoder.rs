@@ -1,7 +1,8 @@
 use ffmpeg::format::Pixel;
 use ffmpeg_next as ffmpeg;
 use libc::EAGAIN;
-use shrimply_math_core::Fraction;
+use panko::Color;
+use panko_core::Fraction;
 use shrimply_project_document::project::{fraction_denominator, fraction_numerator};
 use std::path::Path;
 
@@ -173,25 +174,23 @@ impl VideoCacheEncoder {
             let source_row = &source.data(0)[row * source_stride..][..source_width * 4];
             let destination_row =
                 &mut rgba.data_mut(0)[row * destination_stride..][..source_width * 4];
+            if matches!(alpha_mode, RgbaAlpha::Straight) {
+                destination_row.copy_from_slice(source_row);
+                continue;
+            }
             for (source, destination) in source_row
                 .as_chunks::<4>()
                 .0
                 .iter()
                 .zip(destination_row.as_chunks_mut::<4>().0.iter_mut())
             {
-                let alpha = u16::from(source[3]);
-                destination[3] = source[3];
-                destination[..3].fill(0);
-                if matches!(alpha_mode, RgbaAlpha::Straight) {
-                    destination[..3].copy_from_slice(&source[..3]);
-                } else if alpha != 0 {
-                    for channel in 0..3 {
-                        destination[channel] = (u16::from(source[channel]) * 255 + alpha / 2)
-                            .checked_div(alpha)
-                            .expect("nonzero alpha must divide")
-                            .min(255) as u8;
-                    }
+                let color = Color::from(*source);
+                *destination = if color.a == 0 {
+                    Color::<u8>::TRANSPARENT
+                } else {
+                    color.unpremultiply()
                 }
+                .to_array();
             }
         }
         let mut color = ffmpeg::frame::Video::new(self.pixel, self.width, self.height);

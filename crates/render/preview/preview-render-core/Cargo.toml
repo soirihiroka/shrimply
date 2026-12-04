@@ -4,13 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ika = { workspace = true, features = ["image"] }
 shrimply-profiling.workspace = true
 shrimply-preferences-core.workspace = true
 shrimply-editor-state.workspace = true
 shrimply-playback-performance.workspace = true
-shrimply-drawing-skia.workspace = true
+shrimply-drawing.workspace = true
 shrimply-pdf = { workspace = true }
-shrimply-paint-skia = { workspace = true }
+shrimply-paint-render = { workspace = true }
 shrimply-audio-engine = { workspace = true }
 shrimply-render-core = { workspace = true, features = ["shaders"] }
 ffmpeg-next.workspace = true
@@ -22,23 +23,21 @@ shrimply-project-document = { workspace = true, default-features = true }
 shrimply-property-model.workspace = true
 shrimply-manim-state = { workspace = true }
 shrimply-project-evaluation = { workspace = true }
-shrimply-math-core = { workspace = true }
-shrimply-math-media = { workspace = true }
+panko-core = { workspace = true }
+panko-media = { workspace = true }
 shrimply-background = { workspace = true }
 uuid.workspace = true
 tracing.workspace = true
-shrimply-preview-provider-skia = { workspace = true }
-shrimply-preview-interaction-skia = { workspace = true }
+shrimply-preview-provider-nori = { workspace = true }
+shrimply-preview-interaction-nori = { workspace = true }
 shrimply-visual-core = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, default-features = true }
-shrimply-math-geometry = { workspace = true }
-shrimply-math-color = { workspace = true }
-shrimply-loading-screen-skia = { workspace = true }
+panko-geometry = { workspace = true }
+panko = { workspace = true }
 shrimply-i18n = { workspace = true }
 shrimply-layered-image-loader = { workspace = true }
 shrimply-scene-3d = { workspace = true }
 shrimply-manim-wgpu = { workspace = true }
-glam.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 shrimply-render-vulkan = { workspace = true, default-features = true }

@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use shrimply_math_core::Fraction;
+use panko_core::Fraction;
 
 use shrimply_project_document::project::{
     Project, default_playback_speed, fraction_denominator, fraction_numerator,

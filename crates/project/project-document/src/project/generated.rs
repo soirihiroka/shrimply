@@ -192,7 +192,7 @@ pub struct LayerVisibility {
 pub struct ShapeItem {
     #[serde(deserialize_with = "deserialize_timeline_value")]
     pub shape: TimelineValue<ShapeKind>,
-    pub size: TimelineValue<glam::Vec2>,
+    pub size: TimelineValue<panko::Vec2>,
     #[serde(default = "default_star_points")]
     pub star_points: TimelineValue<u32>,
     #[serde(default = "default_star_inner_radius_percent")]
@@ -256,7 +256,7 @@ pub struct TextItem {
     #[serde(default)]
     pub background_roundness: TimelineValue<f32>,
     #[serde(default)]
-    pub background_padding: TimelineValue<glam::Vec2>,
+    pub background_padding: TimelineValue<panko::Vec2>,
     #[serde(default)]
     pub outline_color: TimelineValue<shrimply_property_model::Color<u8>>,
     #[serde(default)]
@@ -380,13 +380,12 @@ impl VisualItem {
             animation_time_offset: Time::ZERO,
             motion_blur: Default::default(),
             transform: Transform::from_resolved(ResolvedTransform {
-                position: glam::Vec2::new(width as f32 * 0.5, height as f32 * 0.5),
-                anchor: glam::Vec2::ZERO,
+                position: panko::Vec2::new(width as f32 * 0.5, height as f32 * 0.5),
+                anchor: panko::Vec2::ZERO,
                 ..ResolvedTransform::IDENTITY
             }),
             modifiers: Vec::new(),
             sample_method: Default::default(),
-            skia_drawing_strategy: Default::default(),
             compositing: VisualCompositing::default(),
             visibility: TimelineValue::new_const(TimelineBool::True),
             alpha_mask_video: None,
@@ -414,7 +413,7 @@ impl VisualItem {
                 color: TimelineValue::<Color<u8>>::new_const(Color::<u8>::WHITE),
                 background_color: default_text_background_color(),
                 background_roundness: TimelineValue::<f32>::new_const(0.0),
-                background_padding: TimelineValue::<glam::Vec2>::new_const(glam::Vec2::ZERO),
+                background_padding: TimelineValue::<panko::Vec2>::new_const(panko::Vec2::ZERO),
                 outline_color: TimelineValue::<Color<u8>>::new_const(Color::<u8>::BLACK),
                 outline_width: TimelineValue::<f32>::new_const(0.0),
                 shadow_color: TimelineValue::<Color<u8>>::new_const(Color::<u8>::BLACK),
@@ -432,7 +431,7 @@ impl VisualItem {
     pub fn shape_item(canvas_size: CanvasSize, start: Time, end: Time) -> Self {
         let width = canvas_size.width.max(1);
         let height = canvas_size.height.max(1);
-        let shape_size = glam::Vec2::splat(300.0);
+        let shape_size = panko::Vec2::splat(300.0);
         Self {
             id: Uuid::new_v4(),
             start,
@@ -459,13 +458,12 @@ impl VisualItem {
             animation_time_offset: Time::ZERO,
             motion_blur: Default::default(),
             transform: Transform::from_resolved(ResolvedTransform {
-                position: glam::Vec2::new(width as f32 * 0.5, height as f32 * 0.5),
+                position: panko::Vec2::new(width as f32 * 0.5, height as f32 * 0.5),
                 anchor: shape_size * 0.5,
                 ..ResolvedTransform::IDENTITY
             }),
             modifiers: Vec::new(),
             sample_method: Default::default(),
-            skia_drawing_strategy: Default::default(),
             compositing: VisualCompositing::default(),
             visibility: TimelineValue::new_const(TimelineBool::True),
             alpha_mask_video: None,
@@ -478,7 +476,7 @@ impl VisualItem {
             render_canvas_size: None,
             content: VisualSource::Shape(Box::new(ShapeItem {
                 shape: TimelineValue::new_const(ShapeKind::Rect),
-                size: TimelineValue::<glam::Vec2>::new_const(shape_size),
+                size: TimelineValue::<panko::Vec2>::new_const(shape_size),
                 star_points: default_star_points(),
                 star_inner_radius_percent: default_star_inner_radius_percent(),
                 arrow_shaft_width_percent: default_arrow_shaft_width_percent(),

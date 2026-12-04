@@ -1,4 +1,5 @@
-use shrimply_components_skia::{
+use panko::Color;
+use shrimply_components_nori::{
     canvas::{Vec2, vec2},
     cursor::SoftwareCursor,
 };
@@ -6,15 +7,14 @@ use shrimply_editor_state::{
     player_state::{self, SharedPlayerState},
     preferences::SharedPreferences,
 };
-use shrimply_math_color::Color;
 use shrimply_playback_performance as playback_performance;
 #[cfg(target_os = "linux")]
 use shrimply_pointer_lock_wayland::WaylandPointerLock;
 use shrimply_project_document::project::Project;
-use shrimply_surface_gl_skia::TimelineRenderer;
+use shrimply_surface_gl::TimelineRenderer;
 use shrimply_timeline_edit::selection_state::SharedSelectionState;
-pub use shrimply_timeline_skia::scene::PointerButton as ToolkitPointerButton;
-use shrimply_timeline_skia::{
+pub use shrimply_timeline_nori::scene::PointerButton as ToolkitPointerButton;
+use shrimply_timeline_nori::{
     ContextMenu, ContextMenuAction, ContextMenuControl, ContextMenuRequest, CursorTool,
     DragCollisionMode, TimelineTools, ToolState, TrackAddAction, TrackAddOutcome,
     VideoFrameSelection,
@@ -56,8 +56,8 @@ pub struct ToolkitTimeline {
     context_menu_request: Option<(Vec2, bool)>,
     track_add_request: Option<TrackAddMenuRequest>,
     track_add_presentation: Option<TrackAddMenuPresentation>,
-    track_remux_request: Option<shrimply_timeline_skia::import_queue::BatchId>,
-    source_deletion: Option<shrimply_timeline_skia::import_queue::SourceDeletion>,
+    track_remux_request: Option<shrimply_timeline_nori::import_queue::BatchId>,
+    source_deletion: Option<shrimply_timeline_nori::import_queue::SourceDeletion>,
     interaction_error: Option<String>,
     video_recording: Option<video_recording::VideoRecording>,
     #[cfg(windows)]
@@ -132,7 +132,7 @@ impl ToolkitTimeline {
             return Ok(());
         }
         let painter = self.renderer.begin_frame(
-            glam::UVec2::new(width.max(1), height.max(1)),
+            panko::UVec2::new(width.max(1), height.max(1)),
             scale,
             shrimply_cross_ui_theme::current().view_bg,
         )?;
@@ -227,7 +227,7 @@ impl ToolkitTimeline {
     fn apply_video_recording_commands(&mut self) -> Result<(), String> {
         while let Some(command) = self.scene.take_video_recording_command() {
             match command {
-                shrimply_timeline_skia::recording::VideoRecordingCommand::Start { fps, source } => {
+                shrimply_timeline_nori::recording::VideoRecordingCommand::Start { fps, source } => {
                     if self.video_recording.is_some() {
                         return Err("A video recording is already active".into());
                     }
@@ -242,13 +242,13 @@ impl ToolkitTimeline {
                     match result {
                         Ok(recording) => self.video_recording = Some(recording),
                         Err(error) => self.scene.handle_video_recording_event(
-                            shrimply_timeline_skia::recording::VideoRecordingEvent::Finished(Err(
+                            shrimply_timeline_nori::recording::VideoRecordingEvent::Finished(Err(
                                 error,
                             )),
                         )?,
                     }
                 }
-                shrimply_timeline_skia::recording::VideoRecordingCommand::Stop => {
+                shrimply_timeline_nori::recording::VideoRecordingCommand::Stop => {
                     if let Some(recording) = self.video_recording.as_ref() {
                         recording.stop();
                     }
@@ -342,7 +342,7 @@ impl ToolkitTimeline {
         self.scene
             .event(Event::RelativeMotion { delta: vec2(x, y) });
     }
-    pub fn touch(&mut self, changes: Vec<shrimply_components_skia::input::TouchChange>) {
+    pub fn touch(&mut self, changes: Vec<shrimply_components_nori::input::TouchChange>) {
         self.scene.event(Event::Touch(changes));
     }
     pub fn cancel_input(&mut self) {
@@ -532,7 +532,7 @@ impl ToolkitTimeline {
         selection: VideoFrameSelection,
     ) -> Result<RenderedVideoFrame, String> {
         let (project, position, ids) =
-            shrimply_timeline_skia::video_selection::prepare_selected_video_frame(
+            shrimply_timeline_nori::video_selection::prepare_selected_video_frame(
                 &self.project,
                 &self.player,
                 &self.selection,
@@ -553,7 +553,7 @@ impl ToolkitTimeline {
         self.scene.confirm_delete_selected_tracks(deletion)
     }
     pub fn paste_context_clipboard_text(&mut self, text: String) -> Result<(), String> {
-        if text == shrimply_timeline_skia::TIMELINE_CLIPBOARD_MARKER {
+        if text == shrimply_timeline_nori::TIMELINE_CLIPBOARD_MARKER {
             self.scene.paste_context_clipboard()
         } else if self.scene.insert_external_text(text, None) {
             Ok(())

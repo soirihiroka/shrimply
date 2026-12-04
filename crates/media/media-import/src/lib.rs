@@ -13,8 +13,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use glam::UVec2;
-use shrimply_math_core::Fraction;
+use panko::UVec2;
+use panko_core::Fraction;
 use shrimply_resource_pipeline::{JobContext, Pipeline, Processor, Subscription};
 
 use shrimply_project_document::project::{
@@ -338,7 +338,7 @@ pub fn inspect(
         kind @ (VisualMediaKind::Image | VisualMediaKind::Svg | VisualMediaKind::Gif),
     ) = file_kind
     {
-        use shrimply_drawing_skia::media::{self, animation::Animation};
+        use shrimply_drawing::media::{self, animation::Animation};
         let bytes = snapshot.read_bounded(media::MAX_SOURCE_BYTES)?;
         let (visual_kind, [width, height], duration, video_fps) =
             if let Some(mut animation) = Animation::probe(&bytes)? {
@@ -676,7 +676,6 @@ fn apply_video_to_tracks(
                     Default::default()
                 },
             ),
-            skia_drawing_strategy: Default::default(),
             compositing: Default::default(),
             visibility: TimelineValue::new_const(TimelineBool::True),
             alpha_mask_video: None,

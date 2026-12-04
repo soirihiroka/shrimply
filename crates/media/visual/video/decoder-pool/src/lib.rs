@@ -10,8 +10,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use hashbrown::HashMap;
+use panko_core::Time;
 use retirement::Retirement;
-use shrimply_math_core::Time;
 
 const FOREGROUND_RECONFIGURE_DELAY: Duration = Duration::from_secs(1);
 

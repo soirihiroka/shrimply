@@ -36,7 +36,7 @@ pub struct TimeMap {
     #[serde(skip)]
     sources: BTreeMap<String, SourceIndex>,
     #[serde(skip)]
-    event_index: Arc<shrimply_math_core::events::Index>,
+    event_index: Arc<panko_core::events::Index>,
     #[serde(skip)]
     metadata_bytes: usize,
 }
@@ -81,7 +81,7 @@ impl TimeMap {
         self.frames.count()
     }
     /// Shared exact finite and periodic execution boundaries, without expanding playback cycles.
-    pub fn event_index(&self) -> Arc<shrimply_math_core::events::Index> {
+    pub fn event_index(&self) -> Arc<panko_core::events::Index> {
         self.event_index.clone()
     }
     /// Indexed overlapping source spans; repeated calls are aggregated at their earliest use.
@@ -112,7 +112,7 @@ impl TimeMap {
             (None, _) => Some(0),
         };
         let mut source_spans = BTreeMap::<String, BTreeMap<(usize, usize), Fraction>>::new();
-        let mut event_index = shrimply_math_core::events::Builder::new(max_bytes);
+        let mut event_index = panko_core::events::Builder::new(max_bytes);
         self.metadata_bytes = 0;
         for entry in &self.entries {
             event_index.boundaries([Some(entry.start), entry.end].into_iter().flatten().filter(

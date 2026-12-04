@@ -64,14 +64,13 @@ pub(super) fn inspect(
         if stream.duration() > 0 && base.numerator() > 0 && base.denominator() > 0 {
             let ticks_per_second =
                 Fraction::new_raw(base.denominator() as u64, base.numerator() as u64);
-            let duration =
-                shrimply_math_core::time_from_signed_frame(stream.duration(), ticks_per_second)
-                    .ok_or_else(|| {
-                        format!(
-                            "{} has a stream duration outside the exact timeline range",
-                            path.display()
-                        )
-                    })?;
+            let duration = panko_core::time_from_signed_frame(stream.duration(), ticks_per_second)
+                .ok_or_else(|| {
+                    format!(
+                        "{} has a stream duration outside the exact timeline range",
+                        path.display()
+                    )
+                })?;
             stream_duration = stream_duration.max(duration);
         }
     }

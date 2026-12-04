@@ -4,11 +4,11 @@ use ebi_core::{List, ListLength, Number, Type, Unit, Value};
 pub use shapes::{ShapeKind, ShapeRoundingStrategy};
 use std::fmt::Debug;
 
-use glam::{Vec2, Vec3};
 use num_traits::{Bounded, ToPrimitive};
+use panko::{Color, LayerBlendMode};
+use panko::{Vec2, Vec3};
+use panko_geometry::{ScalarValue, Vector2Value};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use shrimply_math_color::{Color, LayerBlendMode};
-use shrimply_math_geometry::{ScalarValue, Vector2Value};
 use shrimply_render_core::VideoSampleMethod;
 use shrimply_transform_3d::{
     RotationOrder, RotationOrderValue, ScalarValue as Scalar3DValue, Vector3Value,
@@ -25,9 +25,9 @@ pub use edit::{
 };
 use math::{scalar_value_at, text_value_at};
 pub use math::{text_edit_count, vector_value_at};
-pub use shrimply_math_interpolation::Interpolation;
+pub use panko_interpolation::Interpolation;
 
-pub use shrimply_math_core::{
+pub use panko_core::{
     FRACTION_ZERO, Fraction, Time, deserialize_fraction, fraction_as_f64, fraction_as_label,
     fraction_denominator, fraction_from_f64, fraction_from_integer, fraction_is_finite,
     fraction_new, fraction_numerator, serialize_fraction,
@@ -359,7 +359,7 @@ where
     })
 }
 
-impl Vector2Value for TimelineValue<glam::Vec2> {
+impl Vector2Value for TimelineValue<panko::Vec2> {
     fn constant(value: Vec2) -> Self {
         Self::new_const(value)
     }
@@ -369,7 +369,7 @@ impl Vector2Value for TimelineValue<glam::Vec2> {
     }
 }
 
-impl Vector3Value for TimelineValue<glam::Vec3> {
+impl Vector3Value for TimelineValue<panko::Vec3> {
     fn constant(value: Vec3) -> Self {
         Self::new_const(value)
     }
@@ -843,7 +843,7 @@ impl TimelineExpressionValue for Color<u8> {
     }
 
     fn expression_input(&self) -> Result<Value, String> {
-        Ok(Value::Color(ebi_core::Color(self.to_array().map(
+        Ok(Value::Color(ebi_core::Color::from(self.to_array().map(
             |channel| Fraction::new(u64::from(channel), u64::from(u8::MAX)),
         ))))
     }

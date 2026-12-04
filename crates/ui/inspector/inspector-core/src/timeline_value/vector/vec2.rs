@@ -1,4 +1,4 @@
-use glam::Vec2;
+use panko::Vec2;
 use shrimply_project_document::project::Time;
 use shrimply_property_model::timeline_value::{
     CurveEditPolicy, CurveKeyframeInsert, TimelineValue, edit_curve_value,

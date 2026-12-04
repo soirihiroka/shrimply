@@ -73,7 +73,7 @@ pub fn run(options: Options, force_version: bool) -> Result<(), String> {
 #[cfg(not(target_os = "macos"))]
 fn settings(
     options: &Options,
-    fps: shrimply_math_core::Fraction,
+    fps: panko_core::Fraction,
     preferences: &preferences::PreferencesSnapshot,
     encoder: VideoEncoder,
 ) -> shrimply_export_cuda::ExportSettings {
@@ -122,7 +122,7 @@ fn settings(
 #[cfg(target_os = "macos")]
 fn settings(
     options: &Options,
-    fps: shrimply_math_core::Fraction,
+    fps: panko_core::Fraction,
     preferences: &preferences::PreferencesSnapshot,
     encoder: VideoEncoder,
 ) -> shrimply_export_metal::ExportSettings {

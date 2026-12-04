@@ -1,8 +1,8 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gtk::{glib, prelude::*};
-use shrimply_components_skia::{audio_meter::DEFAULT_WIDTH, canvas::UVec2};
-use shrimply_surface_gl_skia::GlAudioMeter;
+use shrimply_components_nori::{audio_meter::DEFAULT_WIDTH, canvas::UVec2};
+use shrimply_surface_gl::GlAudioMeter;
 
 pub fn new(peaks: impl Fn() -> [f32; 2] + 'static) -> gtk::GLArea {
     let area = gtk::GLArea::builder()

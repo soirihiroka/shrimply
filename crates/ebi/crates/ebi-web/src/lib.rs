@@ -5,7 +5,7 @@ use ebi_core::{Fraction, Viewport, math::to_f64};
 use ebi_lang::editing::parse_source;
 use ebi_render::{GpuRenderer, Options, Renderer, Scene, TextureBake, wgpu};
 use ebi_runtime::SourceRuntime;
-use shrimply_math_core::{Time, nonnegative_frame_index};
+use panko_core::{Time, nonnegative_frame_index};
 use std::time::Duration;
 use wasm_bindgen::prelude::*;
 mod editor;

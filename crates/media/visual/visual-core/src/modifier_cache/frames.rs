@@ -39,11 +39,7 @@ pub fn render_and_store_images(
     std::fs::create_dir(&request.output)
         .map_err(|error| format!("could not create cache frames folder: {error}"))?;
     render_frames(&request, context, render, |pixels, index| {
-        let png = shrimply_drawing_skia::media::encode_rgba_png(
-            i32::try_from(request.width).map_err(|_| "cache width is too large")?,
-            i32::try_from(request.height).map_err(|_| "cache height is too large")?,
-            &pixels,
-        )?;
+        let png = ika::image::encode_png(request.width, request.height, &pixels)?;
         std::fs::write(request.output.join(super::image_frame_name(index)), png)
             .map_err(|error| format!("could not write cache frame {index}: {error}"))
     })
@@ -56,7 +52,7 @@ fn render_frames<T>(
     mut store: impl FnMut(T, u64) -> Result<(), String>,
 ) -> Result<(), String> {
     for frame_index in 0..request.total_frames {
-        let position = shrimply_math_core::time_from_frame(
+        let position = panko_core::time_from_frame(
             request.first_frame.saturating_add(frame_index),
             request.project.fps,
         )

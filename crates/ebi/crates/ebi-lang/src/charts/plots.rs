@@ -169,7 +169,11 @@ pub(super) fn builtins(common: &[Parameter]) -> Vec<Builtin> {
                             p("values", list(num.clone()), true),
                             p("bins", num.clone(), false),
                             p("edges", list(num.clone()), false),
-                            p("normalization", Normalization::ty(), false),
+                            p(
+                                "normalization",
+                                Type::string_choices(Normalization::names()),
+                                false,
+                            ),
                             p("gap", num.clone(), false),
                         ]),
                         Kind::Density | Kind::Normal => {

@@ -252,7 +252,7 @@ fn present_frame(
     let height = area.height();
     let rect = Rect::from_min_max(vec2(0.0, 0.0), vec2(width as f32, height as f32));
     let result = renderer.render(
-        glam::IVec2::new(width, height),
+        panko::IVec2::new(width, height),
         1.0,
         Some(frame),
         Appearance {

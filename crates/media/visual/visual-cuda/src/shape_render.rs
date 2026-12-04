@@ -62,8 +62,8 @@ impl VisualElement for ShapeElement {
             request.generated_transition,
             &mut self.expressions,
         );
-        let source_offset = shrimply_math_geometry::ComposedTransform2D {
-            matrix: glam::Mat3::from_translation(-prepared.content_offset),
+        let source_offset = panko_geometry::ComposedTransform2D {
+            matrix: panko::Mat3::from_translation(-prepared.content_offset),
         };
         let mut state = request.state;
         state.transform = state.transform.compose(source_offset);
@@ -84,7 +84,6 @@ impl VisualData for DeferredShapeFrame {
     fn rasterize(
         &self,
         compositor: &mut CudaVideoCompositor,
-        drawing_strategy: shrimply_project_document::project::SkiaDrawingStrategy,
         operations: &[crate::layer::VectorOperation],
     ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
         compositor
@@ -94,7 +93,6 @@ impl VisualData for DeferredShapeFrame {
                 &self.0,
                 &self.0.evaluation,
                 operations,
-                drawing_strategy,
             )
             .map(Rc::new)
     }

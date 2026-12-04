@@ -2,7 +2,7 @@ use super::{KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, tim
 use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     Color, Cursor, CursorUpdate, PointerEvent, PreviewBuilder, PreviewContext, PreviewEditOutcome,
     PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget,
 };
@@ -33,9 +33,9 @@ enum CrtControl {
 struct CrtPreview {
     target: PreviewTarget,
     original: ScanlinesCrtModifier,
-    map: glam::Mat3,
-    size: glam::Vec2,
-    values: glam::Vec2,
+    map: panko::Mat3,
+    size: panko::Vec2,
+    values: panko::Vec2,
     editable: [bool; 2],
     active: Option<CrtControl>,
     changed: bool,
@@ -64,7 +64,7 @@ impl ScanlinesCrtModifier {
             original: self.clone(),
             map,
             size,
-            values: glam::Vec2::new(
+            values: panko::Vec2::new(
                 builder.resolve(&self.spacing),
                 builder.resolve(&self.curvature),
             ),
@@ -76,20 +76,20 @@ impl ScanlinesCrtModifier {
 }
 #[cfg(feature = "preview")]
 impl CrtPreview {
-    fn points(&self) -> (glam::Vec2, [glam::Vec2; 2]) {
+    fn points(&self) -> (panko::Vec2, [panko::Vec2; 2]) {
         let center = self.size * 0.5;
         (
             self.map.transform_point2(center),
             [
                 self.map
-                    .transform_point2(center + glam::Vec2::X * self.values.x.max(1.0)),
+                    .transform_point2(center + panko::Vec2::X * self.values.x.max(1.0)),
                 self.map.transform_point2(
-                    center + glam::Vec2::Y * self.values.y * self.size.y * CURVATURE_SCALE,
+                    center + panko::Vec2::Y * self.values.y * self.size.y * CURVATURE_SCALE,
                 ),
             ],
         )
     }
-    fn hit(&self, point: glam::Vec2) -> Option<CrtControl> {
+    fn hit(&self, point: panko::Vec2) -> Option<CrtControl> {
         let (_, handles) = self.points();
         if self.editable[0] && super::preview::hit(point, handles[0]) {
             Some(CrtControl::Spacing)
@@ -104,7 +104,7 @@ impl CrtPreview {
 impl PreviewProvider for CrtPreview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         _context: &dyn PreviewContext,
     ) {
         let (center, handles) = self.points();

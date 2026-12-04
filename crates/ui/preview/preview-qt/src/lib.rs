@@ -5,7 +5,7 @@ mod system_cursor;
 pub use preview::ToolkitPreview;
 
 use shrimply_audio_engine::{AudioPlayer, SharedAudioLevels};
-use shrimply_components_skia::canvas::{UVec2, vec2};
+use shrimply_components_nori::canvas::{UVec2, vec2};
 use shrimply_editor_state::player_state::{self, SharedPlayerState};
 use shrimply_playback_performance as playback_performance;
 use shrimply_preview_runtime_cuda::captions::CaptionAppearance;
@@ -13,14 +13,14 @@ use shrimply_preview_runtime_cuda::preferences::store as preferences_store;
 use shrimply_preview_runtime_cuda::renderer::{Appearance, VideoRenderer};
 use shrimply_preview_runtime_cuda::{PreviewMedia, rendered_frame_rate_label};
 use shrimply_project_document::project::Project;
-use shrimply_surface_gl_skia::GlAudioMeter;
+use shrimply_surface_gl::GlAudioMeter;
 use shrimply_visual_cuda::compositor::VideoEvent;
 use shrimply_visual_cuda::gpu::CompositedVideoFrame;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use panko::Color;
 use shrimply_cross_ui_core::editor::EditorSession;
-use shrimply_math_color::Color;
 use shrimply_timeline_qt::{
     ContextMenuControl, ContextMenuRequest, CursorTool, DragCollisionMode,
     TIMELINE_CLIPBOARD_MARKER,
@@ -33,7 +33,7 @@ use std::path::PathBuf;
 struct Surfaces {
     timeline: ToolkitTimeline,
     timeline_menu: shrimply_timeline_qt::MenuModel,
-    timeline_context: Option<(glam::Vec2, bool)>,
+    timeline_context: Option<(panko::Vec2, bool)>,
     track_add_menu: shrimply_timeline_qt::TrackAddMenuModel,
     track_add_kind: shrimply_timeline_edit::TrackKind,
     track_add_x: f32,
@@ -593,7 +593,7 @@ pub struct NativeTouchPoint {
 /// `points` must reference `count` initialized native contact records for this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn shrimply_qt_timeline_touch(points: *const NativeTouchPoint, count: usize) {
-    use shrimply_components_skia::input::{TouchChange, TouchPhase};
+    use shrimply_components_nori::input::{TouchChange, TouchPhase};
     assert!(!points.is_null() || count == 0);
     let changes = if count == 0 {
         Vec::new()
@@ -1305,14 +1305,14 @@ pub unsafe extern "C" fn shrimply_qt_preview_keyboard(
     let text = std::str::from_utf8(text).expect("Qt preview key text is valid UTF-8");
     let mut modifiers = preview::pointer_modifiers(control, shift, alt);
     if meta {
-        modifiers |= shrimply_preview_provider_skia::Modifiers::META;
+        modifiers |= shrimply_preview_provider_nori::Modifiers::META;
     }
-    let event = shrimply_preview_provider_skia::KeyboardEvent {
+    let event = shrimply_preview_provider_nori::KeyboardEvent {
         key: preview::keyboard_key(key, text),
         state: if pressed {
-            shrimply_preview_provider_skia::KeyState::Pressed
+            shrimply_preview_provider_nori::KeyState::Pressed
         } else {
-            shrimply_preview_provider_skia::KeyState::Released
+            shrimply_preview_provider_nori::KeyState::Released
         },
         repeat,
         modifiers,
@@ -1320,7 +1320,7 @@ pub unsafe extern "C" fn shrimply_qt_preview_keyboard(
     SURFACES.with_borrow_mut(|surfaces| {
         surfaces
             .as_mut()
-            .is_some_and(|surfaces| surfaces.preview.keyboard(glam::vec2(width, height), event))
+            .is_some_and(|surfaces| surfaces.preview.keyboard(panko::vec2(width, height), event))
     })
 }
 
@@ -1519,12 +1519,12 @@ pub extern "C" fn shrimply_qt_preview_navigation(
     phase: u8,
     steps: f32,
 ) -> bool {
-    use shrimply_preview_provider_skia::{
+    use shrimply_preview_provider_nori::{
         PointerButton, PointerEvent, PointerInput, PointerSample,
     };
     let input = PointerInput {
         sample: PointerSample {
-            position: glam::vec2(x, y),
+            position: panko::vec2(x, y),
             ..Default::default()
         },
         button: PointerButton::Middle,
@@ -1538,13 +1538,13 @@ pub extern "C" fn shrimply_qt_preview_navigation(
         PAN_END => PointerEvent::End(input),
         ZOOM => PointerEvent::Scroll {
             input,
-            delta: glam::vec2(0.0, steps),
+            delta: panko::vec2(0.0, steps),
         },
         _ => panic!("unknown preview navigation event"),
     };
     SURFACES.with_borrow_mut(|surfaces| {
         surfaces
             .as_mut()
-            .is_some_and(|surfaces| surfaces.preview.navigate(glam::vec2(width, height), event))
+            .is_some_and(|surfaces| surfaces.preview.navigate(panko::vec2(width, height), event))
     })
 }

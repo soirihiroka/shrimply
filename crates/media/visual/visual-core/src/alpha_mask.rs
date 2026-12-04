@@ -6,18 +6,18 @@ use shrimply_render_core::ShapeAlphaMaskKind;
 
 #[derive(Clone)]
 pub struct ResolvedShapeAlphaMask {
-    pub center: glam::Vec2,
-    pub size: glam::Vec2,
+    pub center: panko::Vec2,
+    pub size: panko::Vec2,
     pub rotation_degrees: f32,
     pub feather: f32,
     pub rounding: f32,
     pub shape: ShapeAlphaMaskKind,
-    pub vertices: Vec<glam::Vec2>,
+    pub vertices: Vec<panko::Vec2>,
     pub invert: bool,
 }
 
 pub struct Branch {
-    pub canvas_to_local: glam::Mat3,
+    pub canvas_to_local: panko::Mat3,
     pub affected_opacity: f32,
 }
 
@@ -53,7 +53,7 @@ pub fn video_source(
 /// Mask coordinates belong to the original raster. Bake only the modifier's
 /// opacity change into its branch; the original layer opacity is applied later.
 pub fn branch(
-    transform: glam::Mat3,
+    transform: panko::Mat3,
     original_opacity: f32,
     affected_opacity: f32,
 ) -> Result<Branch, String> {
@@ -73,7 +73,7 @@ pub fn resolve(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> ResolvedShapeAlphaMask {
-    let size = resolve_vec2(&mask.size, evaluation, expressions).max(glam::Vec2::ZERO);
+    let size = resolve_vec2(&mask.size, evaluation, expressions).max(panko::Vec2::ZERO);
     ResolvedShapeAlphaMask {
         center: resolve_vec2(&mask.center, evaluation, expressions),
         size,

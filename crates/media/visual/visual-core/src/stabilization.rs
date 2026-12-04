@@ -53,16 +53,16 @@ struct AffineChunk {
     first_frame: u64,
     frame_rate_numerator: u32,
     frame_rate_denominator: u32,
-    source_transforms: Vec<glam::Mat3>,
+    source_transforms: Vec<panko::Mat3>,
 }
 
 #[derive(Clone, Debug)]
 pub enum StabilizationWarp {
-    Affine(glam::Mat3),
+    Affine(panko::Mat3),
     Mesh {
         grid_width: u32,
         grid_height: u32,
-        source_offsets: Vec<glam::Vec2>,
+        source_offsets: Vec<panko::Vec2>,
     },
 }
 
@@ -607,7 +607,7 @@ impl Cache {
                 .0
                 .iter()
                 .map(|transform| {
-                    glam::Mat3::from_cols_array(&std::array::from_fn(|component| {
+                    panko::Mat3::from_cols_array(&std::array::from_fn(|component| {
                         let start = component * 4;
                         f32::from_le_bytes(
                             transform[start..start + 4]
@@ -638,7 +638,7 @@ impl Cache {
                     .0
                     .iter()
                     .map(|offset| {
-                        glam::Vec2::new(
+                        panko::Vec2::new(
                             f32::from_le_bytes(offset[..4].try_into().expect("MeshFlow x offset")),
                             f32::from_le_bytes(offset[4..].try_into().expect("MeshFlow y offset")),
                         )

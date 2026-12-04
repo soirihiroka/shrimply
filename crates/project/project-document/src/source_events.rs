@@ -22,7 +22,7 @@ enum Key {
 
 pub struct Events {
     pub duration: Time,
-    pub index: Arc<shrimply_math_core::events::Index>,
+    pub index: Arc<panko_core::events::Index>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -30,7 +30,7 @@ struct Context {
     path: PathBuf,
     parameters: BTreeMap<String, serde_json::Value>,
     canvas: CanvasSize,
-    timing: Option<(Time, shrimply_math_core::Fraction, Time)>,
+    timing: Option<(Time, panko_core::Fraction, Time)>,
 }
 impl Context {
     fn matches(&self, item: &VideoItem, canvas: CanvasSize, duration: Time) -> bool {
@@ -51,7 +51,7 @@ impl Context {
                 }
                 None => {
                     item.end.signed_sub(item.start) == duration
-                        && item.playback_speed == shrimply_math_core::Fraction::from(1)
+                        && item.playback_speed == panko_core::Fraction::from(1)
                         && item.animation_time_offset == Time::ZERO
                 }
             }

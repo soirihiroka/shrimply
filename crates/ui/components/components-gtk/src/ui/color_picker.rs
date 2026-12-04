@@ -6,13 +6,13 @@ use gtk::cairo;
 use gtk::gio;
 use gtk::gio::prelude::SettingsExt;
 use gtk::glib;
+use panko::{Color, parse_css_color};
 use shrimply_components_core::color::picker::{
     BAR_SIZE, CHECKER_DARK, CHECKER_LIGHT, CHECKER_SIZE, SELECTION_SIZE, THUMB_RADIUS, TRACK_SIZE,
     alpha_stops, hue_stops, plane_stops,
 };
 use shrimply_components_core::color::{Hsva, PALETTE, RECENT_LIMIT, color_hex};
 use shrimply_components_core::math::{ColorSelection, color_selection, color_selection_key};
-use shrimply_math_color::{Color, parse_css_color};
 
 use super::color_swatch::{ColorSwatch, SwatchShape};
 

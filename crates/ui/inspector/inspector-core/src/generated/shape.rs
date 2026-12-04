@@ -286,7 +286,7 @@ fn number_control(
 fn vector_control(
     path: &'static str,
     label: &'static str,
-    timeline: &TimelineValue<glam::Vec2>,
+    timeline: &TimelineValue<panko::Vec2>,
     runtime: InspectorRuntime,
     number: NumberSpec,
     prefixes: [&'static str; 2],

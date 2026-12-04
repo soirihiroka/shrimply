@@ -1,0 +1,11 @@
+[package]
+name = "shrimply-framegraph-nori"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+panko-interpolation = { workspace = true }
+shrimply-keyframe-graph-nori = { workspace = true }
+panko-core = { workspace = true }
+shrimply-components-nori = { workspace = true }
+uuid.workspace = true

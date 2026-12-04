@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 gtk.workspace = true
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }
 shrimply-editor-state = { workspace = true }
 shrimply-tts = { workspace = true }
 shrimply-components-gtk = { workspace = true }

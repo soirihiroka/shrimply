@@ -1,5 +1,5 @@
-use glam::Vec2;
 use hashbrown::HashSet;
+use panko::Vec2;
 use serde::{Deserialize, Serialize};
 use shrimply_property_model::{
     Color,

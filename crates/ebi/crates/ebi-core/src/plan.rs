@@ -1,85 +1,15 @@
 //! Immutable animation values. Construction describes work; lowering alone creates tracks.
-mod layout;
 use crate::{Easing, Element, Fraction, Justify, Overflow, Value};
-pub use layout::{Layout, MAX_PLAN_DEPTH, MAX_PLAN_NODES, Placement};
+use ika::animation::schedule;
+
+pub use schedule::{Extent, Flow, MAX_PLAN_DEPTH, MAX_PLAN_NODES, TimeDimension};
+pub type LayoutError = schedule::LayoutError<crate::SourceLocation>;
+pub type Layout = schedule::Layout<Animation>;
+pub type Placement = schedule::Placement<Animation>;
+pub type Receipt = schedule::Receipt<Origin>;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LayoutError {
-    MissingParent,
-    CyclicParent,
-    Invalid(String),
-    InvalidAt {
-        location: crate::SourceLocation,
-        message: String,
-    },
-}
-impl std::fmt::Display for LayoutError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self{
-        Self::MissingParent=>f.write_str("root Animation match_parent requires an external time viewport; provide the clip duration or an explicit Animation duration"),
-        Self::CyclicParent=>f.write_str("Animation match_parent cannot size itself from an unconstrained auto parent; give the enclosing Animation an explicit duration or match_parent size"),
-        Self::Invalid(message) | Self::InvalidAt{message,..}=>f.write_str(message),
-    }
-    }
-}
-impl std::error::Error for LayoutError {}
-impl From<String> for LayoutError {
-    fn from(message: String) -> Self {
-        Self::Invalid(message)
-    }
-}
-impl From<&str> for LayoutError {
-    fn from(message: &str) -> Self {
-        Self::Invalid(message.into())
-    }
-}
-impl From<LayoutError> for String {
-    fn from(error: LayoutError) -> Self {
-        error.to_string()
-    }
-}
-
-/// Concrete temporal size of an immutable animation value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Extent {
-    Finite(Fraction),
-    Infinite,
-}
-impl std::fmt::Display for Extent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Finite(duration) => write!(f, "{duration}s"),
-            Self::Infinite => f.write_str("forever"),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TimeDimension {
-    #[default]
-    Auto,
-    Fixed(Fraction),
-    MatchParent,
-    Infinite,
-}
-impl std::fmt::Display for TimeDimension {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Auto => f.write_str("auto"),
-            Self::Fixed(duration) => write!(f, "{duration}s"),
-            Self::MatchParent => f.write_str("match_parent"),
-            Self::Infinite => f.write_str("forever"),
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Flow {
-    #[default]
-    Parallel,
-    Sequence,
-}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Style {
     pub duration: TimeDimension,
@@ -159,40 +89,80 @@ pub enum Node {
     },
     Page,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Receipt {
-    pub origin: Option<Origin>,
-    pub intrinsic: Extent,
-    pub requested: TimeDimension,
-    pub resolved: Extent,
-    pub start: Fraction,
-    pub parent: Option<Fraction>,
-    pub clip: Option<(Fraction, Fraction)>,
-    pub clock: Option<Arc<crate::math::cycle::Cycle>>,
-}
-
-impl Receipt {
-    pub fn natural_extent(&self) -> Extent {
-        match self.requested {
-            TimeDimension::Fixed(value) => Extent::Finite(value),
-            TimeDimension::Infinite => Extent::Infinite,
-            TimeDimension::Auto | TimeDimension::MatchParent => self.intrinsic,
+impl Animation {
+    pub fn new(node: Node) -> Self {
+        let mut style = Style::default();
+        if matches!(node, Node::Element(_)) {
+            style.overflow = Overflow::Visible;
+        }
+        Self {
+            node: Arc::new(node),
+            style,
+            origin: None,
         }
     }
-    /// Actual visible temporal bounds; editor source maps share the runtime's window math.
-    pub fn active_interval(
+
+    pub fn measure(&self) -> Result<Extent, LayoutError> {
+        schedule::measure_extent(self)
+    }
+
+    pub fn layout(
         &self,
-        horizon: Fraction,
-    ) -> Result<Option<(Fraction, Fraction)>, String> {
-        let duration = match self.resolved {
-            Extent::Finite(duration) => duration,
-            Extent::Infinite => crate::math::arithmetic("-", horizon.max(self.start), self.start)?,
-        };
-        Ok(crate::math::temporal::Window {
-            cycle: None,
-            clip: self.clip,
+        available: Option<Fraction>,
+        max_nodes: usize,
+    ) -> Result<Layout, LayoutError> {
+        schedule::layout(self, available, max_nodes)
+    }
+}
+
+impl schedule::PlanNode for Animation {
+    type Element = Element;
+    type Location = crate::SourceLocation;
+    type Origin = Origin;
+
+    fn style(&self) -> schedule::Style {
+        let style = &self.style;
+        schedule::Style {
+            duration: style.duration,
+            flow: style.flow,
+            justify: style.justify.into(),
+            gap: style.gap,
+            padding_start: style.padding_start,
+            padding_end: style.padding_end,
+            margin_start: style.margin_start,
+            margin_end: style.margin_end,
+            offset: style.offset,
+            absolute: style.position_mode == crate::PositionMode::Absolute,
+            clips: style.overflow == Overflow::Hidden,
         }
-        .interval(self.start, duration)?
-        .map(|interval| (interval.start, interval.end)))
+    }
+
+    fn origin(&self) -> Option<Origin> {
+        self.origin.clone()
+    }
+
+    fn kind(&self) -> schedule::Kind<'_, Self> {
+        match self.node.as_ref() {
+            Node::Hold(value) => schedule::Kind::Hold(*value),
+            Node::Element(element) => schedule::Kind::Element(element),
+            Node::Container(children) => schedule::Kind::Container(children),
+            Node::Effect { effect, children } => schedule::Kind::Effect {
+                duration: effect.duration,
+                children,
+            },
+            Node::Scope { elements, children } => schedule::Kind::Scope { elements, children },
+            Node::Cell { duration, .. } => schedule::Kind::Cell {
+                duration: *duration,
+            },
+            Node::Repeat { animation, count } => schedule::Kind::Repeat {
+                animation,
+                count: *count,
+            },
+            Node::Page => schedule::Kind::Page,
+        }
+    }
+
+    fn element_id(element: &Element) -> &str {
+        &element.id
     }
 }

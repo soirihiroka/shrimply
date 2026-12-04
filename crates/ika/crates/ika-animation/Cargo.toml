@@ -1,0 +1,13 @@
+[package]
+name = "ika-animation"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+fraction = { version = "0.17", features = ["with-serde-support"] }
+imbl.workspace = true
+num-traits.workspace = true
+serde = { workspace = true, features = ["derive", "rc"] }
+panko-core.workspace = true
+panko-interpolation.workspace = true

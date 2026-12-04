@@ -1,7 +1,7 @@
 use crate::timeline_value::*;
 use crate::{Color, Time, VideoSampleMethod};
-use glam::{Vec2, Vec3};
 use hashbrown::HashSet;
+use panko::{Vec2, Vec3};
 use uuid::Uuid;
 
 pub type KeyframeSpan = Option<(Time, Time)>;
@@ -19,16 +19,16 @@ pub trait ModifierModel {
     fn number_mut(&mut self, _id: Uuid) -> Option<&mut TimelineValue<f32>> {
         None
     }
-    fn number2(&self, _id: Uuid) -> Option<&TimelineValue<glam::Vec2>> {
+    fn number2(&self, _id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
         None
     }
-    fn number2_mut(&mut self, _id: Uuid) -> Option<&mut TimelineValue<glam::Vec2>> {
+    fn number2_mut(&mut self, _id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
         None
     }
-    fn number3(&self, _id: Uuid) -> Option<&TimelineValue<glam::Vec3>> {
+    fn number3(&self, _id: Uuid) -> Option<&TimelineValue<panko::Vec3>> {
         None
     }
-    fn number3_mut(&mut self, _id: Uuid) -> Option<&mut TimelineValue<glam::Vec3>> {
+    fn number3_mut(&mut self, _id: Uuid) -> Option<&mut TimelineValue<panko::Vec3>> {
         None
     }
     fn color_mut(&mut self, _id: Uuid) -> Option<&mut TimelineValue<Color<u8>>> {

@@ -1,4 +1,4 @@
-use glam::Vec2;
+use panko::Vec2;
 use uuid::Uuid;
 
 use super::geometry::{centroid, polyline_length};

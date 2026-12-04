@@ -149,33 +149,10 @@ pub(super) async fn view_frame(
         }
     };
     #[cfg(not(target_os = "macos"))]
-    let png = {
-        let info = skia_safe::ImageInfo::new(
-            (
-                i32::try_from(canvas.width).map_err(|_| "canvas width is too large")?,
-                i32::try_from(canvas.height).map_err(|_| "canvas height is too large")?,
-            ),
-            skia_safe::ColorType::RGBA8888,
-            skia_safe::AlphaType::Unpremul,
-            None,
-        );
-        let image = skia_safe::images::raster_from_data(
-            &info,
-            skia_safe::Data::new_copy(&pixels),
-            canvas.width as usize * std::mem::size_of::<u32>(),
-        )
-        .ok_or("could not construct frame image")?;
-        let png = image
-            .encode(None, skia_safe::EncodedImageFormat::PNG, None)
-            .ok_or("could not encode frame PNG")?;
-        use base64::Engine as _;
-        base64::engine::general_purpose::STANDARD.encode(png.as_bytes())
-    };
-    #[cfg(target_os = "macos")]
-    let png = {
-        use base64::Engine as _;
-        base64::engine::general_purpose::STANDARD.encode(pixels)
-    };
+    let pixels = ika::image::encode_png(canvas.width, canvas.height, &pixels)?;
+
+    use base64::Engine as _;
+    let png = base64::engine::general_purpose::STANDARD.encode(pixels);
     serde_json::to_value(ViewFrameResponse {
         frame: shrimply_editing_api::query::frame_time(frame, fps)?,
         png,

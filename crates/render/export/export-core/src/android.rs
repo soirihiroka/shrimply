@@ -295,7 +295,7 @@ impl VideoBackend for Backend {
         // Android's Vulkan WSI forwards desiredPresentTime to the window's
         // buffer timestamp. Zero means automatic wall-clock timing, so use 1ns
         // for the first frame; MediaCodec rounds that to the intended 0us PTS.
-        let timestamp = shrimply_math_core::time_ticks(position, 1_000_000_000)
+        let timestamp = panko_core::time_ticks(position, 1_000_000_000)
             .ok_or("export timestamp exceeds the native range")?
             .max(1);
         let valid = self

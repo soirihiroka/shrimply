@@ -6,14 +6,14 @@ edition = "2024"
 [features]
 default = ["editor", "preview"]
 editor = []
-preview = ["dep:shrimply-paint-edit-skia", "dep:shrimply-preview-provider-skia", "shrimply-visual-modifiers/preview", "shrimply-visual-modifiers/text-mesh"]
+preview = ["dep:shrimply-paint-edit-nori", "dep:shrimply-preview-provider-nori", "shrimply-visual-modifiers/preview", "shrimply-visual-modifiers/text-mesh"]
 
 [dependencies]
 shrimply-trust-core.workspace = true
 shrimply-resource-pipeline.workspace = true
 hashbrown.workspace = true
 icu_locale.workspace = true
-glam = { workspace = true, features = ["serde"] }
+panko.workspace = true
 libc.workspace = true
 pest.workspace = true
 pest_derive.workspace = true
@@ -23,16 +23,16 @@ serde_json.workspace = true
 schemars = { workspace = true, features = ["uuid1"] }
 serde-value.workspace = true
 strum = { workspace = true, features = ["derive"] }
-shrimply-math-interpolation = { workspace = true }
-shrimply-math-media = { workspace = true }
-shrimply-math-core = { workspace = true }
-shrimply-math-geometry = { workspace = true }
+panko-interpolation = { workspace = true }
+panko-media = { workspace = true }
+panko-core = { workspace = true }
+panko-geometry = { workspace = true }
 shrimply-asset = { workspace = true }
 shrimply-paint-model = { workspace = true }
-shrimply-paint-edit-skia = { workspace = true, optional = true }
+shrimply-paint-edit-nori = { workspace = true, optional = true }
 shrimply-path-core.workspace = true
 shrimply-project-types = { workspace = true }
-shrimply-preview-provider-skia = { workspace = true, optional = true }
+shrimply-preview-provider-nori = { workspace = true, optional = true }
 shrimply-3dgs-core = { workspace = true }
 shrimply-3d-control-core = { workspace = true }
 shrimply-transform-3d = { workspace = true }

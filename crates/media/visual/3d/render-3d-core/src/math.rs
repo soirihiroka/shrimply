@@ -1,6 +1,6 @@
 mod bvh;
 pub use bvh::{SoftwareBvhNode, software_bvh};
-use glam::{Mat4, Vec3, camera::rh::proj::directx};
+use panko::{Mat4, Vec3, math::camera};
 
 use crate::{
     GroundShape, MAX_SCENE_GROUNDS, MAX_SCENE_LIGHTS, Render3dError, SceneProjection,
@@ -47,25 +47,24 @@ pub fn resolve_scene_uniforms(
         .clamp(MIN_VERTICAL_FOV_DEGREES, MAX_VERTICAL_FOV_DEGREES);
     let projection = match params.camera_projection {
         SceneProjection::Perspective => {
-            directx::perspective(vertical_fov_degrees.to_radians(), aspect, near, far)
+            camera::perspective(vertical_fov_degrees.to_radians(), aspect, [near, far])
         }
         SceneProjection::Orthographic => {
             let half_height = params
                 .orthographic_height
                 .clamp(MIN_ORTHOGRAPHIC_HEIGHT, MAX_CAMERA_DISTANCE)
                 * 0.5;
-            directx::orthographic(
-                -half_height * aspect,
-                half_height * aspect,
-                -half_height,
-                half_height,
-                near,
-                far,
+            camera::orthographic(
+                [-half_height * aspect, half_height * aspect],
+                [-half_height, half_height],
+                [near, far],
             )
         }
         SceneProjection::Equirectangular
         | SceneProjection::Cylindrical
-        | SceneProjection::Fisheye => directx::perspective(90.0f32.to_radians(), aspect, near, far),
+        | SceneProjection::Fisheye => {
+            camera::perspective(90.0f32.to_radians(), aspect, [near, far])
+        }
     };
     let environment_inverse_rotation = Mat4::from_quat(
         shrimply_transform_3d::rotation(

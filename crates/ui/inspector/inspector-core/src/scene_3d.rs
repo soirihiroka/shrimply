@@ -855,7 +855,7 @@ fn light_sampling(value: LightSamplingQuality) -> InspectorControl {
 fn vector(
     path: &'static str,
     label: &'static str,
-    timeline: &TimelineValue<glam::Vec3>,
+    timeline: &TimelineValue<panko::Vec3>,
     runtime: InspectorRuntime,
     degrees: bool,
 ) -> InspectorControl {
@@ -1137,7 +1137,7 @@ fn camera_numbers_mut(camera: &mut Camera3d) -> Vec<&mut TimelineValue<f32>> {
     ]
 }
 
-pub fn vector3(scene: &ObjScene, id: uuid::Uuid) -> Option<&TimelineValue<glam::Vec3>> {
+pub fn vector3(scene: &ObjScene, id: uuid::Uuid) -> Option<&TimelineValue<panko::Vec3>> {
     [
         &scene.camera.position,
         &scene.camera.rotation_degrees,
@@ -1146,7 +1146,10 @@ pub fn vector3(scene: &ObjScene, id: uuid::Uuid) -> Option<&TimelineValue<glam::
     .into_iter()
     .find(|value| value.id == id)
 }
-pub fn vector3_mut(scene: &mut ObjScene, id: uuid::Uuid) -> Option<&mut TimelineValue<glam::Vec3>> {
+pub fn vector3_mut(
+    scene: &mut ObjScene,
+    id: uuid::Uuid,
+) -> Option<&mut TimelineValue<panko::Vec3>> {
     [
         &mut scene.camera.position,
         &mut scene.camera.rotation_degrees,

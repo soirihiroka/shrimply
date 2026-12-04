@@ -1,1 +1,1 @@
-pub use shrimply_timeline_skia::import::*;
+pub use shrimply_timeline_nori::import::*;

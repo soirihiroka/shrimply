@@ -1,7 +1,7 @@
 use crate::{FinishedVideoRecording, remove_incomplete_recording};
 use ffmpeg::{format::Pixel, software::scaling};
 use ffmpeg_next as ffmpeg;
-use shrimply_math_core::{Fraction, Time};
+use panko_core::{Fraction, Time};
 
 use std::{fs, path::PathBuf, time::Instant};
 use uuid::Uuid;
@@ -71,9 +71,7 @@ fn open_hevc_encoder(
 }
 
 pub(super) fn valid_fps(fps: Fraction) -> Fraction {
-    if shrimply_math_core::fraction_numerator(fps) > 0
-        && shrimply_math_core::fraction_denominator(fps) > 0
-    {
+    if panko_core::fraction_numerator(fps) > 0 && panko_core::fraction_denominator(fps) > 0 {
         fps
     } else {
         Fraction::new_raw(DEFAULT_FPS_NUMERATOR, DEFAULT_FPS_DENOMINATOR)
@@ -81,8 +79,8 @@ pub(super) fn valid_fps(fps: Fraction) -> Fraction {
 }
 
 fn fps_parts_i32(fps: Fraction) -> Result<(i32, i32), String> {
-    let numerator = shrimply_math_core::fraction_numerator(fps);
-    let denominator = shrimply_math_core::fraction_denominator(fps);
+    let numerator = panko_core::fraction_numerator(fps);
+    let denominator = panko_core::fraction_denominator(fps);
     if numerator <= 0
         || denominator <= 0
         || numerator > i64::from(i32::MAX)
@@ -327,7 +325,7 @@ impl VideoWriter {
             }
             None => elapsed_ns,
         };
-        let pts = shrimply_math_core::frame_index(Time::from_nanos(elapsed), self.fps)
+        let pts = panko_core::frame_index(Time::from_nanos(elapsed), self.fps)
             .ok_or("Invalid recording frame rate")?;
         if self.last_pts.is_some_and(|last| pts <= last) {
             return Ok(());
@@ -378,7 +376,7 @@ impl VideoWriter {
             .started
             .expect("encoded frame has a start time")
             .elapsed();
-        let end = shrimply_math_core::frame_index(
+        let end = panko_core::frame_index(
             Time::from_nanos(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)),
             self.fps,
         )
@@ -396,8 +394,8 @@ impl VideoWriter {
         fs::rename(&self.temporary_path, &self.final_path).map_err(|e| e.to_string())?;
         let duration = Time::from_fraction(
             end.saturating_add(1)
-                .saturating_mul(shrimply_math_core::fraction_denominator(self.fps)),
-            shrimply_math_core::fraction_numerator(self.fps),
+                .saturating_mul(panko_core::fraction_denominator(self.fps)),
+            panko_core::fraction_numerator(self.fps),
         );
         Ok(FinishedVideoRecording::new(
             self.final_path,

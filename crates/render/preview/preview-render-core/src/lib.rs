@@ -9,7 +9,7 @@ mod items;
 mod layers;
 pub mod math;
 mod media;
-pub use shrimply_drawing_skia::media::rgba_pixels;
+pub use shrimply_drawing::media::rgba_pixels;
 pub mod playback;
 pub mod worker;
 pub use worker::ProjectInvalidation;
@@ -17,8 +17,8 @@ pub use worker::ProjectInvalidation;
 pub use shrimply_project_evaluation::FrameAudioAnalysis;
 pub use shrimply_video_recording::live_preview::{LivePreviewFrame, LivePreviewPixels};
 
-use shrimply_math_core::Time;
-pub use shrimply_preview_provider_skia::accuracy::CompositeAccuracy;
+use panko_core::Time;
+pub use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
 use shrimply_project_document::project::{
     ItemAddress, Project, TrackAddress, VideoItemContent, video_source_time_at,
 };
@@ -36,7 +36,7 @@ pub struct Layer {
     pub effects: Vec<shrimply_visual_core::raster_modifiers::Modifier>,
     pub render_size: (u32, u32),
     pub output_transform: shrimply_render_core::math::Mat3,
-    pub motion_blur: Option<Vec<shrimply_math_geometry::ComposedTransform2D>>,
+    pub motion_blur: Option<Vec<panko_geometry::ComposedTransform2D>>,
     pub morph_scene: Option<shrimply_visual_core::vector_morph::MorphScene>,
     pub alpha_mask: Option<shrimply_visual_core::alpha_mask::ResolvedShapeAlphaMask>,
     pub video_mask: Option<VideoMask>,
@@ -154,7 +154,7 @@ pub enum CaptureTarget {
 pub struct Scene {
     paint_caches: std::collections::HashMap<
         uuid::Uuid,
-        std::rc::Rc<std::cell::RefCell<shrimply_paint_skia::PaintCache>>,
+        std::rc::Rc<std::cell::RefCell<shrimply_paint_render::PaintCache>>,
     >,
     media: media::Media,
     /// Evaluation and vector drawing share one engine and compiled-expression lifetime.
@@ -244,19 +244,19 @@ pub fn live_preview_item(
 pub fn live_clip_frame_transform(
     item: &shrimply_project_document::VideoItem,
     frame: &shrimply_video_recording::live_preview::LivePreviewFrame,
-) -> glam::Mat3 {
-    use glam::{Mat3, Vec2};
+) -> panko::Mat3 {
+    use panko::{Mat3, Vec2};
 
     let pixels = Vec2::new(frame.width as f32, frame.height as f32).max(Vec2::ONE);
     let bounds = frame.fitted_bounds(item.source_width, item.source_height);
     let oriented_pixels = frame.oriented_size(pixels);
     Mat3::from_translation(bounds.min)
         * Mat3::from_scale(bounds.size() / oriented_pixels)
-        * shrimply_math_geometry::ResolvedTransform2D {
+        * panko_geometry::ResolvedTransform2D {
             position: oriented_pixels * 0.5,
             anchor: pixels * 0.5,
             rotation_degrees: frame.rotation_degrees as f32,
-            ..shrimply_math_geometry::ResolvedTransform2D::IDENTITY
+            ..panko_geometry::ResolvedTransform2D::IDENTITY
         }
         .matrix()
 }
@@ -264,14 +264,11 @@ pub fn live_clip_frame_transform(
 pub fn live_recording_transform(
     canvas_size: shrimply_project_document::project::CanvasSize,
     frame: &shrimply_video_recording::live_preview::LivePreviewFrame,
-) -> shrimply_math_geometry::ResolvedTransform2D {
-    let mut transform = shrimply_math_geometry::ResolvedTransform2D::natural_size(
-        canvas_size,
-        frame.width,
-        frame.height,
-    );
+) -> panko_geometry::ResolvedTransform2D {
+    let mut transform =
+        panko_geometry::ResolvedTransform2D::natural_size(canvas_size, frame.width, frame.height);
     if frame.display_width != frame.width || frame.display_height != frame.height {
-        transform.scale = glam::Vec2::new(
+        transform.scale = panko::Vec2::new(
             frame.display_width.max(1) as f32 / frame.width.max(1) as f32,
             frame.display_height.max(1) as f32 / frame.height.max(1) as f32,
         );

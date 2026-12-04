@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 shrimply-code-editor-ffi.workspace = true
-shrimply-surface-gl-skia = { workspace = true }
+shrimply-surface-gl = { workspace = true }
 cxx.workspace = true
 cxx-qt.workspace = true
 cxx-qt-lib = { workspace = true, features = ["qt_full"] }
@@ -14,13 +14,13 @@ shrimply-components-core = { workspace = true }
 shrimply-cross-ui-core = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-i18n-qt = { workspace = true }
-shrimply-math-interpolation = { workspace = true }
-shrimply-keyframe-graph-skia = { workspace = true }
-shrimply-math-color = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-interpolation = { workspace = true }
+shrimply-keyframe-graph-nori = { workspace = true }
+panko = { workspace = true }
+panko-core = { workspace = true }
 shrimply-project-types = { workspace = true }
 shrimply-application-qt = { workspace = true }
-shrimply-components-skia = { workspace = true }
+shrimply-components-nori = { workspace = true }
 shrimply-process-reporting = { workspace = true }
 uuid.workspace = true
 

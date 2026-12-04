@@ -23,12 +23,12 @@ use ffmpeg::format::Pixel;
 use ffmpeg_next as ffmpeg;
 use gio::prelude::{DBusProxyExt, UnixFDListExtManual};
 use glib::variant::{Handle, ObjectPath, ToVariant};
+use panko_core::Fraction;
 use pipewire as pw;
 use pw::spa;
 use pw::spa::buffer::meta::{MetaHeader, MetaHeaderFlags};
 use pw::spa::param::format::{MediaSubtype, MediaType};
 use pw::spa::pod::Pod;
-use shrimply_math_core::Fraction;
 
 const PORTAL_DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -423,8 +423,8 @@ fn capture_format(
 
 fn fps_parts(fps: Fraction) -> (u32, u32) {
     (
-        shrimply_math_core::fraction_numerator(fps).clamp(1, i64::from(u32::MAX)) as u32,
-        shrimply_math_core::fraction_denominator(fps).clamp(1, i64::from(u32::MAX)) as u32,
+        panko_core::fraction_numerator(fps).clamp(1, i64::from(u32::MAX)) as u32,
+        panko_core::fraction_denominator(fps).clamp(1, i64::from(u32::MAX)) as u32,
     )
 }
 

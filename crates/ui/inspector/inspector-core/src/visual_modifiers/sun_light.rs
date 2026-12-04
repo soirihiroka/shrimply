@@ -77,7 +77,7 @@ pub(super) fn vector3<'a>(
     value: &'a SunLightModifier,
     field: &str,
     timeline_id: uuid::Uuid,
-) -> Option<&'a shrimply_property_model::timeline_value::TimelineValue<glam::Vec3>> {
+) -> Option<&'a shrimply_property_model::timeline_value::TimelineValue<panko::Vec3>> {
     (field == "effect/effect/config/rotation_degrees" && value.rotation_degrees.id == timeline_id)
         .then_some(&value.rotation_degrees)
 }

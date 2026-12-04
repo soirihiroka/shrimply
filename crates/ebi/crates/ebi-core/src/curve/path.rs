@@ -1,7 +1,7 @@
 //! Immutable geometric curves with a bounded arc-length lookup.
 mod math;
 use crate::Fraction;
-use glam::DVec3;
+use panko::DVec3;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::{Arc, OnceLock};
 

@@ -1,14 +1,14 @@
 use std::{error::Error, fmt, path::Path};
 
-use glam::{Mat3, Mat4, Vec2, Vec3};
 use gltf::{
     image::{Data as ImageData, Format},
     material::AlphaMode,
     mesh::Mode,
     texture::{MagFilter, WrappingMode},
 };
+use panko::Color;
+use panko::{Mat3, Mat4, Vec2, Vec3};
 use rayon::prelude::*;
-use shrimply_math_color::Color;
 
 use crate::obj::{MeshMaterial, ObjMesh, TextureAtlas, TextureMapping};
 

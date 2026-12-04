@@ -1,9 +1,9 @@
 use shrimply_asset::Asset;
 
-use glam::Vec2;
+use panko::Color;
+use panko::Vec2;
+use panko_geometry::{Size2D, Transform2D};
 use serde::{Deserialize, Serialize};
-use shrimply_math_color::Color;
-use shrimply_math_geometry::{Size2D, Transform2D};
 use shrimply_timeline_value::{TimelineBool, TimelineStepVariant, TimelineValue};
 
 pub const DEFAULT_STROKE_WIDTH: f32 = 16.0;

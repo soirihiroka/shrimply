@@ -213,15 +213,15 @@ impl Op {
                     math::to_f64(amount)?,
                     options,
                 )?)?;
-                if color.0[3] == other.0[3] {
-                    mixed.0[3] = color.0[3];
+                if color.0.a == other.0.a {
+                    mixed.0.a = color.0.a;
                 }
                 Ok(Value::Color(mixed))
             }
             Self::Alpha => {
                 bounded(args, "alpha", None)?;
                 let mut color = color.clone();
-                color.0[3] = required(args, "alpha")?.number()?.value;
+                color.0.a = required(args, "alpha")?.number()?.value;
                 Ok(Value::Color(color))
             }
             Self::Lightness | Self::Chroma | Self::Hue | Self::Rotate => {
@@ -240,13 +240,13 @@ impl Op {
                 }
                 let mut adjusted =
                     from_rgba(map_oklab(oklch_to_oklab(lch), rgba[3], gamut(args)?)?)?;
-                adjusted.0[3] = color.0[3];
+                adjusted.0.a = color.0.a;
                 Ok(Value::Color(adjusted))
             }
             Self::Luminance => value(relative_luminance(rgba)?, Unit::Number),
             Self::Contrast => {
                 let other = self::color(args, "other")?;
-                if color.0[3] != Fraction::from(1) || other.0[3] != Fraction::from(1) {
+                if color.0.a != Fraction::from(1) || other.0.a != Fraction::from(1) {
                     return Err(
                         "contrast requires opaque colors; use .over(background) first".into(),
                     );
@@ -256,13 +256,13 @@ impl Op {
             Self::Over => {
                 let background = self::color(args, "background")?;
                 let background_rgba = background.srgba()?;
-                if color.0[3] == Fraction::from(0) && background.0[3] == Fraction::from(0) {
-                    return Ok(Value::Color(Color([Fraction::from(0); 4])));
+                if color.0.a == Fraction::from(0) && background.0.a == Fraction::from(0) {
+                    return Ok(Value::Color(Color::from([Fraction::from(0); 4])));
                 }
-                if color.0[3] == Fraction::from(1) || background.0[3] == Fraction::from(0) {
+                if color.0.a == Fraction::from(1) || background.0.a == Fraction::from(0) {
                     return Ok(Value::Color(color.clone()));
                 }
-                if color.0[3] == Fraction::from(0) {
+                if color.0.a == Fraction::from(0) {
                     return Ok(Value::Color(background.clone()));
                 }
                 from_rgba(over(rgba, background_rgba)?).map(Value::Color)

@@ -6,8 +6,8 @@ edition = "2024"
 [dependencies]
 ebi-lang.workspace = true
 shrimply-property-model = { workspace = true }
-shrimply-math-interpolation = { workspace = true }
-shrimply-keyframe-graph-skia = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-interpolation = { workspace = true }
+shrimply-keyframe-graph-nori = { workspace = true }
+panko-core = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, default-features = true }
 uuid.workspace = true

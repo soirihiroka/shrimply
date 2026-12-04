@@ -1,6 +1,6 @@
 mod math;
 
-use glam::{Vec2, Vec3};
+use panko::{Vec2, Vec3};
 pub use shrimply_transform_3d::{Projection, ResolvedTransform3D};
 
 const ROTATION_SEGMENTS: usize = 64;

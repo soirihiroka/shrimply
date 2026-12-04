@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
+use panko::Color;
 use shrimply_gpu_cuda::cuda_launch;
 use shrimply_gpu_cuda::{
     CudaContext, CudaModule, CudaStream, DeviceBuffer, DriverError, LaunchConfig,
 };
-use shrimply_math_color::Color;
 use shrimply_project_document::project;
 use shrimply_render_core::LayerCompositeParams;
 
@@ -51,7 +51,7 @@ impl PreviewModule {
         stream: &Arc<CudaStream>,
         config: LaunchConfig,
         layers: &DeviceBuffer<Nv12LayerParams>,
-        motion_transforms: &DeviceBuffer<glam::Mat3>,
+        motion_transforms: &DeviceBuffer<panko::Mat3>,
         output: &mut DeviceBuffer<u32>,
         background: u32,
     ) -> Result<(), DriverError> {

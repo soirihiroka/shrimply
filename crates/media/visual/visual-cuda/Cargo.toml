@@ -16,7 +16,6 @@ cached.workspace = true
 cairo = { workspace = true, features = ["freetype"] }
 shrimply-gpu-cuda.workspace = true
 ffmpeg-next.workspace = true
-glam.workspace = true
 glib.workspace = true
 libc.workspace = true
 num-traits.workspace = true
@@ -40,11 +39,10 @@ shrimply-gpu-cuda-memory = { workspace = true }
 shrimply-i18n = { workspace = true }
 shrimply-visual-frame = { workspace = true, features = ["cuda"] }
 shrimply-layered-image-loader = { workspace = true }
-shrimply-loading-screen-skia = { workspace = true }
-shrimply-math-media = { workspace = true }
-shrimply-math-core = { workspace = true }
-shrimply-math-color = { workspace = true, features = ["cuda", "skia"] }
-shrimply-math-geometry = { workspace = true, features = ["skia"] }
+panko-media = { workspace = true }
+panko-core = { workspace = true }
+panko = { workspace = true, features = ["cuda", "skia"] }
+panko-geometry = { workspace = true, features = ["skia"] }
 shrimply-manim-bridge = { workspace = true }
 shrimply-manim-wgpu = { workspace = true }
 shrimply-manim-state = { workspace = true }
@@ -52,14 +50,14 @@ shrimply-manim-cuda = { workspace = true }
 shrimply-nvidia-optical-flow = { workspace = true }
 shrimply-denoise-optix = { workspace = true }
 shrimply-denoise-oidn.workspace = true
-shrimply-paint-skia = { workspace = true }
+shrimply-paint-render = { workspace = true }
 shrimply-path-core.workspace = true
 shrimply-pdf = { workspace = true }
-shrimply-drawing-skia = { workspace = true }
+shrimply-drawing = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-render-core = { workspace = true, features = ["cuda"] }
 shrimply-render-kernels-cuda = { workspace = true }
-shrimply-preview-provider-skia = { workspace = true }
+shrimply-preview-provider-nori = { workspace = true }
 shrimply-render-3d-core = { workspace = true }
 shrimply-resource-pipeline = { workspace = true }
 shrimply-scene-3d = { workspace = true }

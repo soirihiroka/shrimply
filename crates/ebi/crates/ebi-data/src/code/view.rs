@@ -1,5 +1,5 @@
 #[cfg(all(test, feature = "native-text"))]
-#[path = "../../../../../media/fonts/tests/support/fixture.rs"]
+#[path = "../../../../../ika/crates/ika-fonts/tests/support/fixture.rs"]
 mod font_fixture;
 mod gutter;
 mod layout;
@@ -93,7 +93,7 @@ fn local_position(geometry: &Geometry, position: [f64; 2]) -> Result<[f64; 2], S
         String::new(),
         Arc::new(geometry.clone()),
         [0.; 2],
-        Color([Fraction::from(0); 4]),
+        Color::from([Fraction::from(0); 4]),
         1.into(),
     );
     let bounds = verify::bounds(&dummy)?;

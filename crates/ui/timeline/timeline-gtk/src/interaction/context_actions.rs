@@ -4,7 +4,7 @@ use shrimply_components_gtk::tr;
 use shrimply_components_gtk::ui::I18nAlertDialogExt;
 use shrimply_components_gtk::ui::I18nFileFilterExt;
 use shrimply_export_core::job::{Job, Outcome, Update};
-use shrimply_timeline_skia::{ContextMenuControl, ContextMenuRequest, VideoFrameSelection};
+use shrimply_timeline_nori::{ContextMenuControl, ContextMenuRequest, VideoFrameSelection};
 
 pub(crate) fn show_timeline_item_context_menu(
     area: &gtk::GLArea,
@@ -352,7 +352,7 @@ fn render_selected_video_frame(
     done: impl FnOnce(Result<RenderedVideoFrame, String>) + 'static,
 ) {
     let (project, position, item_ids) =
-        shrimply_timeline_skia::video_selection::prepare_selected_video_frame(
+        shrimply_timeline_nori::video_selection::prepare_selected_video_frame(
             project,
             player_state,
             selection_state,

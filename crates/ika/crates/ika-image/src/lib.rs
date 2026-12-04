@@ -1,0 +1,21 @@
+//! Lossless output for completed render frames.
+
+/// Encode tightly packed straight-alpha RGBA pixels as an 8-bit PNG.
+pub fn encode_png(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, String> {
+    let bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|size| size.checked_mul(4));
+    if width == 0 || height == 0 || bytes != Some(pixels.len()) {
+        return Err("invalid RGBA frame dimensions or length".into());
+    }
+
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let error = |error| format!("encode frame PNG: {error}");
+    let mut writer = encoder.write_header().map_err(error)?;
+    writer.write_image_data(pixels).map_err(error)?;
+    writer.finish().map_err(error)?;
+    Ok(png)
+}

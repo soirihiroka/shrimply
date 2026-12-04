@@ -5,11 +5,11 @@ use crate::gpu::modifiers::{CanvasRgbaFrame, GpuModifier, ModifierContext};
 use crate::layer::{PreservingRasterModifier, VisualState};
 
 pub(super) struct Source {
-    pub source_transform: glam::Mat3,
+    pub source_transform: panko::Mat3,
 }
 
 struct Resolved {
-    pub source_transform: glam::Mat3,
+    pub source_transform: panko::Mat3,
 }
 
 impl PreservingRasterModifier for Source {

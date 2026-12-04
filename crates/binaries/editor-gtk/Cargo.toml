@@ -23,7 +23,7 @@ shrimply-components-core = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-export-gtk = { workspace = true }
 shrimply-inspector-gtk = { workspace = true }
-shrimply-math-core = { workspace = true }
+panko-core = { workspace = true }
 shrimply-manim-bridge = { workspace = true }
 shrimply-otio-parser = { workspace = true }
 shrimply-kdenlive-parser = { workspace = true }
@@ -47,6 +47,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-glam.workspace = true
+panko.workspace = true
 glow.workspace = true
 shrimply-preview-runtime-cuda.workspace = true

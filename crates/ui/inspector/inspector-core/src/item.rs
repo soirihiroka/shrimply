@@ -1,4 +1,4 @@
-use shrimply_preview_provider_skia::{PreviewFacetKey, PreviewTarget};
+use shrimply_preview_provider_nori::{PreviewFacetKey, PreviewTarget};
 use shrimply_project_document::project::{ITEM_PREVIEW_FACET, ItemAddress, VideoItem};
 use uuid::Uuid;
 

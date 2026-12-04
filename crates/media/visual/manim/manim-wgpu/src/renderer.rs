@@ -1,7 +1,8 @@
 use std::borrow::Cow;
-use std::sync::{Arc, Weak, mpsc};
+use std::sync::{Arc, Weak};
 
 use hashbrown::HashMap;
+use ika::gpu::{RgbaReadback, texture_2d};
 use shrimply_manim_ir::{
     CompareFunction, CompiledAnimation, PipelineResource, StencilFaceState, StencilOperation,
     TextureAddress, TextureFilter, TextureKind, TextureResource,
@@ -226,13 +227,12 @@ impl Renderer {
         frame_index: usize,
     ) -> Result<RenderedFrame, String> {
         let descriptor = Self::external_frame_descriptor(animation);
-        let output = make_render_texture(
+        let output = texture_2d(
             &self.device,
             "Manim validation output",
-            descriptor.width,
-            descriptor.height,
-            1,
+            [descriptor.width, descriptor.height],
             COLOR_FORMAT,
+            1,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         );
         let mut encoder = self
@@ -241,13 +241,15 @@ impl Renderer {
                 label: Some("Manim validation frame"),
             });
         self.encode(0, animation, frame_index, output, &mut encoder)?;
-        self.queue.submit([encoder.finish()]);
-
-        let pixels = self
+        let output = &self
             .targets
             .get(&0)
             .expect("Manim target was initialized")
-            .read_pixels(&self.device, &self.queue)?;
+            .output;
+        let readback = RgbaReadback::copy(&self.device, &mut encoder, output)?;
+        let submission = self.queue.submit([encoder.finish()]);
+        readback.wait(&self.device, submission)?;
+        let pixels = readback.into_pixels()?;
         Ok(RenderedFrame {
             width: descriptor.width,
             height: descriptor.height,
@@ -971,26 +973,24 @@ impl Target {
         }
         let output_view = output.create_view(&Default::default());
         let multisample = (samples > 1).then(|| {
-            make_render_texture(
+            texture_2d(
                 device,
                 "Manim multisample color",
-                width,
-                height,
-                samples,
+                [width, height],
                 COLOR_FORMAT,
+                samples,
                 wgpu::TextureUsages::RENDER_ATTACHMENT,
             )
         });
         let multisample_view = multisample
             .as_ref()
             .map(|texture| texture.create_view(&Default::default()));
-        let depth = make_render_texture(
+        let depth = texture_2d(
             device,
             "Manim depth and stencil",
-            width,
-            height,
-            samples,
+            [width, height],
             DEPTH_FORMAT,
+            samples,
             wgpu::TextureUsages::RENDER_ATTACHMENT,
         );
         let depth_view = depth.create_view(&Default::default());
@@ -1055,106 +1055,4 @@ impl Target {
             pass.execute_bundles([&frame.bundle]);
         }
     }
-
-    fn read_pixels(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Vec<u8>, String> {
-        let row_bytes = self
-            .width
-            .checked_mul(PIXEL_BYTES)
-            .ok_or_else(|| "Manim readback row size overflow".to_string())?;
-        let padded_row_bytes = row_bytes.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let readback_size = u64::from(padded_row_bytes)
-            .checked_mul(u64::from(self.height))
-            .ok_or_else(|| "Manim readback size overflow".to_string())?;
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Manim test readback"),
-            size: readback_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Manim test readback encoder"),
-        });
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.output,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded_row_bytes),
-                    rows_per_image: Some(self.height),
-                },
-            },
-            wgpu::Extent3d {
-                width: self.width,
-                height: self.height,
-                depth_or_array_layers: 1,
-            },
-        );
-        let submission = queue.submit([encoder.finish()]);
-        let (send, receive) = mpsc::sync_channel(1);
-        readback
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = send.send(result);
-            });
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: None,
-            })
-            .map_err(|error| format!("wait for Manim test readback: {error}"))?;
-        receive
-            .recv()
-            .map_err(|error| format!("receive Manim test readback: {error}"))?
-            .map_err(|error| format!("map Manim test readback: {error}"))?;
-        let mapped = readback
-            .slice(..)
-            .get_mapped_range()
-            .map_err(|error| format!("read mapped Manim test frame: {error}"))?;
-        let row_bytes = usize::try_from(row_bytes)
-            .map_err(|_| "Manim row size does not fit memory".to_string())?;
-        let padded = usize::try_from(padded_row_bytes)
-            .map_err(|_| "Manim padded row size does not fit memory".to_string())?;
-        let pixel_bytes = row_bytes
-            .checked_mul(self.height as usize)
-            .ok_or_else(|| "Manim frame size overflow".to_string())?;
-        let mut pixels = Vec::with_capacity(pixel_bytes);
-        for row in mapped.chunks_exact(padded).take(self.height as usize) {
-            pixels.extend_from_slice(&row[..row_bytes]);
-        }
-        drop(mapped);
-        readback.unmap();
-        Ok(pixels)
-    }
-}
-
-fn make_render_texture(
-    device: &wgpu::Device,
-    label: &'static str,
-    width: u32,
-    height: u32,
-    samples: u32,
-    format: wgpu::TextureFormat,
-    usage: wgpu::TextureUsages,
-) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: samples,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage,
-        view_formats: &[],
-    })
 }

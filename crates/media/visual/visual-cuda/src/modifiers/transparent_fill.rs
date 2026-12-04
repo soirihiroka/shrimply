@@ -56,11 +56,11 @@ mod tests {
     };
     use uuid::Uuid;
 
-    use glam::Vec2;
+    use panko::Vec2;
+    use panko_core::{Time, fraction_new};
     use shrimply_asset::Asset;
     use shrimply_gpu_cuda::CudaContext;
     use shrimply_gpu_cuda_memory::AllocationClass;
-    use shrimply_math_core::{Time, fraction_new};
     use shrimply_project_document::project::{
         CanvasSize, ItemAddress, Project, VideoItem, VideoItemContent, VideoTrack, VisualModifier,
         activate_project, create_project_file, prepare_project, shutdown_history,
@@ -163,7 +163,7 @@ mod tests {
         let mut renderer = VideoExportRenderer::new(48_000).expect("create export renderer");
         for frame_index in E2E_FIRST_PROJECT_FRAME..E2E_FIRST_PROJECT_FRAME + E2E_PROJECT_FRAMES {
             let position =
-                shrimply_math_core::time_from_frame(frame_index, fraction_new(E2E_PROJECT_FPS, 1))
+                panko_core::time_from_frame(frame_index, fraction_new(E2E_PROJECT_FPS, 1))
                     .expect("end-to-end project frame position");
             let composited = renderer
                 .render(&project, position, 0)
@@ -364,7 +364,7 @@ mod tests {
 
         let (commands, events) = spawn_worker(project);
         for frame in [5_897, 5_895, 5_899, 5_896, 5_902, 5_898, 5_909, 5_900] {
-            let position = shrimply_math_core::time_from_frame(frame, fraction_new(30, 1))
+            let position = panko_core::time_from_frame(frame, fraction_new(30, 1))
                 .expect("project frame position")
                 .saturating_add(Time::from_fraction(1, 180));
             commands
@@ -492,7 +492,7 @@ mod tests {
             CompositeAccuracy::CONTINUOUS_TIME_ACCURATE,
         ] {
             for frame in order {
-                let position = shrimply_math_core::time_from_frame(frame, fraction_new(30, 1))
+                let position = panko_core::time_from_frame(frame, fraction_new(30, 1))
                     .expect("project frame position")
                     .saturating_add(Time::from_fraction(1, 180));
                 commands
@@ -665,13 +665,13 @@ mod tests {
 
     fn assert_transparent_fill_frame(pixels: &[u8], project_frame: u64) {
         let project_position =
-            shrimply_math_core::time_from_frame(project_frame, fraction_new(E2E_PROJECT_FPS, 1))
+            panko_core::time_from_frame(project_frame, fraction_new(E2E_PROJECT_FPS, 1))
                 .expect("end-to-end assertion project position");
         let source_position =
             Time::from_fraction(E2E_SOURCE_OFFSET_NUMERATOR, E2E_SOURCE_OFFSET_DENOMINATOR)
                 .saturating_add(project_position.saturating_sub(Time::from_fraction(393, 2)));
         let source_frame =
-            shrimply_math_core::frame_index(source_position, fraction_new(E2E_SOURCE_FPS, 1))
+            panko_core::frame_index(source_position, fraction_new(E2E_SOURCE_FPS, 1))
                 .and_then(|frame| u64::try_from(frame).ok())
                 .expect("end-to-end assertion source frame");
         let square_x = ((source_frame as u32 + 1) * E2E_SQUARE_STEP) % E2E_SQUARE_RANGE;

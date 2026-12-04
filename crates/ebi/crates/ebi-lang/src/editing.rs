@@ -534,6 +534,14 @@ fn symbol_hover(
         .iter()
         .find(|member| member.start == start);
     if let Some(member) = member
+        && let Some(builtin) = prelude::qualified_builtin_member(&member.qualifier, name)
+    {
+        return Some((
+            format_native_signature(builtin, false, true).0,
+            builtin.documentation,
+        ));
+    }
+    if let Some(member) = member
         && let Some((_, description)) = prelude::types()
             .get(member.qualifier.as_str())
             .and_then(|entry| entry.variant(name))

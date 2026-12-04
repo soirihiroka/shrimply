@@ -23,7 +23,7 @@ impl Default for ResolvedVisualBounds {
 
 pub fn sampling_bounds(
     bounds: ResolvedVisualBounds,
-    source_size: glam::Vec2,
+    source_size: panko::Vec2,
 ) -> ([f32; 4], [f32; 4]) {
     crate::math::signed_edges_bounds(
         bounds.edges,
@@ -35,8 +35,8 @@ pub fn sampling_bounds(
 
 pub fn source_size_for_frame_size(
     bounds: ResolvedVisualBounds,
-    frame_size: glam::Vec2,
-) -> glam::Vec2 {
+    frame_size: panko::Vec2,
+) -> panko::Vec2 {
     crate::math::source_size_for_signed_frame(
         bounds.edges,
         bounds.modifier_crop,

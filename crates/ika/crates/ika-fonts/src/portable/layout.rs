@@ -1,0 +1,288 @@
+//! Shared horizontal Parley layout and live font registration.
+
+use crate::{Font, FontEpoch};
+use parley::{
+    FontContext, FontFamily, FontFamilyName, Layout, LayoutContext, RangedBuilder, StyleProperty,
+    fontique::{Blob, Collection, CollectionOptions, GenericFamily},
+    style::OverflowWrap,
+};
+use std::{
+    cell::RefCell,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+type Faces = Vec<([u8; 32], Arc<Vec<u8>>)>;
+static FACES: Mutex<Faces> = Mutex::new(Vec::new());
+static DEFAULTS: OnceLock<(String, String)> = OnceLock::new();
+static REVISION: AtomicU64 = AtomicU64::new(0);
+
+struct Context {
+    fonts: FontContext,
+    layout: LayoutContext<()>,
+    faces: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    files: usize,
+    epoch: Option<FontEpoch>,
+}
+
+thread_local! {
+    static CONTEXT: RefCell<Context> = RefCell::new(Context {
+        fonts: FontContext::new(),
+        layout: LayoutContext::new(),
+        faces: 0,
+        #[cfg(not(target_arch = "wasm32"))]
+        files: 0,
+        epoch: None,
+    });
+}
+
+pub fn epoch() -> FontEpoch {
+    FontEpoch {
+        revision: REVISION.load(Ordering::Acquire) + crate::application_font_revision(),
+        serial: 0,
+    }
+}
+
+fn register(context: &mut FontContext, bytes: Arc<Vec<u8>>) -> Result<(), String> {
+    if context
+        .collection
+        .register_fonts(Blob::new(bytes), None)
+        .is_empty()
+    {
+        return Err("font resource has no usable family".into());
+    }
+    Ok(())
+}
+
+pub fn register_font_faces(faces: &[Arc<Vec<u8>>], max_bytes: usize) -> Result<(), String> {
+    let mut registered = FACES.lock().expect("font registry poisoned");
+    let mut isolated = isolated_fonts();
+    let mut total = registered
+        .iter()
+        .map(|(_, bytes)| bytes.len())
+        .sum::<usize>();
+    let mut new = Vec::new();
+    for bytes in faces {
+        let key = shrimply_resource_pipeline::fingerprint::digest_bytes(bytes);
+        if registered
+            .iter()
+            .chain(&new)
+            .any(|(known, _)| known == &key)
+        {
+            continue;
+        }
+        total = total
+            .checked_add(bytes.len())
+            .filter(|size| *size <= max_bytes)
+            .ok_or("registered font assets exceed the font byte budget")?;
+        register(&mut isolated, bytes.clone())?;
+        new.push((key, bytes.clone()));
+    }
+    if !new.is_empty() {
+        registered.extend(new);
+        REVISION.fetch_add(1, Ordering::Release);
+        drop(registered);
+        crate::notify_subscribers();
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn configure_web_fonts(
+    sans: &str,
+    monospace: &str,
+    faces: &[Arc<Vec<u8>>],
+    max_bytes: usize,
+) -> Result<(), String> {
+    register_font_faces(faces, max_bytes)?;
+    for family in [sans, monospace] {
+        if !family_available(family)? {
+            return Err(format!("font files do not contain {family}"));
+        }
+    }
+    if DEFAULTS
+        .set((sans.to_owned(), monospace.to_owned()))
+        .is_ok()
+    {
+        REVISION.fetch_add(1, Ordering::Release);
+    }
+    Ok(())
+}
+
+pub fn family_available(family: &str) -> Result<bool, String> {
+    CONTEXT.with_borrow_mut(|context| {
+        context.sync()?;
+        Ok(context.fonts.collection.family_id(family).is_some())
+    })
+}
+
+fn isolated_fonts() -> FontContext {
+    FontContext {
+        collection: Collection::new(CollectionOptions {
+            system_fonts: false,
+            ..Default::default()
+        }),
+        source_cache: Default::default(),
+    }
+}
+
+impl Context {
+    fn sync(&mut self) -> Result<(), String> {
+        let epoch = epoch();
+        if self.epoch == Some(epoch) {
+            return Ok(());
+        }
+        let faces = FACES.lock().expect("font registry poisoned");
+        for (_, bytes) in &faces[self.faces..] {
+            register(&mut self.fonts, bytes.clone())?;
+            self.faces += 1;
+        }
+        drop(faces);
+        #[cfg(not(target_arch = "wasm32"))]
+        for path in crate::application_font_files(self.files) {
+            register(
+                &mut self.fonts,
+                Arc::new(std::fs::read(path).map_err(|error| error.to_string())?),
+            )?;
+            self.files += 1;
+        }
+        if let Some((sans, monospace)) = DEFAULTS.get() {
+            for (generic, family) in [
+                (GenericFamily::SansSerif, sans),
+                (GenericFamily::SystemUi, sans),
+                (GenericFamily::Serif, sans),
+                (GenericFamily::Monospace, monospace),
+            ] {
+                if let Some(id) = self.fonts.collection.family_id(family) {
+                    self.fonts
+                        .collection
+                        .set_generic_families(generic, [id].into_iter());
+                }
+            }
+        }
+        self.epoch = Some(epoch);
+        Ok(())
+    }
+}
+
+/// Size, wrapping and source budget supplied by the caller.
+#[derive(Clone, Copy)]
+pub struct LayoutOptions {
+    pub size: f32,
+    pub width: Option<f32>,
+    pub overflow_wrap: Option<OverflowWrap>,
+    pub max_bytes: usize,
+}
+
+pub fn layout(
+    font: &Font,
+    text: &str,
+    options: LayoutOptions,
+    style: impl FnOnce(&mut RangedBuilder<'_, ()>),
+) -> Result<Layout<()>, String> {
+    font.validate()?;
+    if !options.size.is_finite()
+        || options.size <= 0.
+        || options
+            .width
+            .is_some_and(|width| !width.is_finite() || width < 0.)
+    {
+        return Err("text size or wrapping width is outside Parley's layout range".into());
+    }
+    if text.len() > options.max_bytes {
+        return Err("text exceeds its source byte budget".into());
+    }
+    CONTEXT.with_borrow_mut(|context| {
+        let mut asset_fonts;
+        let (fonts, family) = match font {
+            Font::Asset(bytes) => {
+                asset_fonts = isolated_fonts();
+                let registered = asset_fonts
+                    .collection
+                    .register_fonts(Blob::new(bytes.clone()), None);
+                let family = registered
+                    .first()
+                    .and_then(|(id, _)| asset_fonts.collection.family_name(*id))
+                    .ok_or("font asset has no usable family")?
+                    .to_owned();
+                (&mut asset_fonts, FontFamily::named(&family).into_owned())
+            }
+            Font::Family(families) => {
+                context.sync()?;
+                let names = families
+                    .iter()
+                    .filter_map(|name| FontFamilyName::parse(name).map(FontFamilyName::into_owned))
+                    .collect::<Vec<_>>();
+                (&mut context.fonts, FontFamily::List(names.into()))
+            }
+        };
+        let layout = build_layout(
+            fonts,
+            &mut context.layout,
+            text,
+            Some(family),
+            options,
+            style,
+        );
+        if unavailable(&layout, text) {
+            return Err("no font is available to shape this text".into());
+        }
+        Ok(layout)
+    })
+}
+
+fn build_layout(
+    fonts: &mut FontContext,
+    context: &mut LayoutContext<()>,
+    text: &str,
+    family: Option<FontFamily<'_>>,
+    options: LayoutOptions,
+    style: impl FnOnce(&mut RangedBuilder<'_, ()>),
+) -> Layout<()> {
+    let mut builder = context.ranged_builder(fonts, text, 1., true);
+    if let Some(family) = family {
+        builder.push_default(StyleProperty::FontFamily(family));
+    }
+    builder.push_default(StyleProperty::FontSize(options.size));
+    style(&mut builder);
+    if let Some(wrap) = options.overflow_wrap {
+        builder.push_default(StyleProperty::OverflowWrap(wrap));
+    }
+    let mut layout = builder.build(text);
+    layout.break_all_lines(options.width);
+    layout
+}
+
+fn unavailable(layout: &Layout<()>, text: &str) -> bool {
+    !text.trim().is_empty() && !layout.lines().any(|line| line.runs().next().is_some())
+}
+
+#[cfg(all(feature = "system", not(target_arch = "wasm32")))]
+pub fn system_outlines(
+    text: &str,
+    font_size: f32,
+    max_bytes: usize,
+) -> Result<Arc<crate::ShapedText>, String> {
+    thread_local! {
+        static SYSTEM: RefCell<(FontContext, LayoutContext<()>)> = RefCell::default();
+    }
+    if !font_size.is_finite() || font_size <= 0. || text.len() > max_bytes {
+        return Err("text size or source exceeds the glyph layout budget".into());
+    }
+    SYSTEM.with_borrow_mut(|(fonts, context)| {
+        let options = LayoutOptions {
+            size: font_size,
+            width: None,
+            overflow_wrap: None,
+            max_bytes,
+        };
+        let layout = build_layout(fonts, context, text, None, options, |_| {});
+        if unavailable(&layout, text) {
+            return Err("no system font is available to shape this text".into());
+        }
+        super::outlines(&layout, max_bytes)
+    })
+}

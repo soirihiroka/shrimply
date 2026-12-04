@@ -1,7 +1,3 @@
-pub fn ease_out_cubic(progress: f64) -> f64 {
-    1.0 - (1.0 - progress.clamp(0.0, 1.0)).powi(3)
-}
-
 pub fn number_rotation(value: f64, offset_degrees: f64) -> u16 {
     const FULL_ROTATION_DEGREES: i64 = 360;
     ((value + offset_degrees).round() as i64).rem_euclid(FULL_ROTATION_DEGREES) as u16

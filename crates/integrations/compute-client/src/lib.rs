@@ -153,7 +153,7 @@ pub enum Sam2Model {
 }
 
 pub struct Sam2Point {
-    pub position: glam::Vec2,
+    pub position: panko::Vec2,
     pub label: u8,
 }
 
@@ -169,8 +169,8 @@ impl Serialize for Sam2Point {
 
 #[derive(Serialize)]
 pub struct Sam2Box {
-    pub minimum: glam::Vec2,
-    pub maximum: glam::Vec2,
+    pub minimum: panko::Vec2,
+    pub maximum: panko::Vec2,
 }
 
 #[derive(Serialize)]
@@ -258,7 +258,7 @@ impl Tracking3dAnalysisRequest {
 pub struct Tracking3dCamera {
     pub frame_index: u64,
     #[serde(flatten)]
-    pub pose: shrimply_math_geometry::CameraPose,
+    pub pose: panko_geometry::CameraPose,
     pub projection: String,
     pub image_width: u32,
     pub image_height: u32,

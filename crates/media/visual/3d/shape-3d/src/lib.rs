@@ -1,8 +1,8 @@
 mod math;
 mod mesh;
 
-use glam::Vec3;
 use hashbrown::HashSet;
+use panko::Vec3;
 use serde::{Deserialize, Serialize};
 use shrimply_property_model::{
     Color,

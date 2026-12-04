@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use shrimply_math_core::{Fraction, Time, fraction_new, time_from_frame};
+use panko_core::{Fraction, Time, fraction_new, time_from_frame};
 use shrimply_project_document::project::{
     AudioTransition, CaptionItem, ItemAddress, ItemKind, ItemMut, Project, ProjectItem,
     SequenceScopeId, Time as ProjectTime, TrackAddress as ModelTrackAddress, TrackRef, Transform,

@@ -1,7 +1,7 @@
 //! Native color controls render this draft; only confirmation commits inspector components.
+use panko::{Color, parse_css_color};
 use serde_json::{Value, json};
 use shrimply_i18n::text;
-use shrimply_math_color::{Color, parse_css_color};
 
 use super::{Hsva, PALETTE, color_hex, remember_color};
 use crate::math::{ColorSelection, color_selection, color_selection_key};

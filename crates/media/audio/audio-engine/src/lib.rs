@@ -1,4 +1,4 @@
-use shrimply_math_media as math;
+use panko_media as math;
 pub use shrimply_project_document::project;
 
 pub mod beat;

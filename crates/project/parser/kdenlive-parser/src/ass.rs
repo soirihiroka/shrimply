@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use shrimply_math_core::{Fraction, time_from_frame};
+use panko_core::{Fraction, time_from_frame};
 use shrimply_project_document::{
     CaptionEdgeStyle, CaptionFont, CaptionItem, Color, HorizontalAlign, VerticalAlign,
 };

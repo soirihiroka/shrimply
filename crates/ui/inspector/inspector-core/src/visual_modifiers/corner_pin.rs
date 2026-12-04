@@ -11,7 +11,7 @@ pub(super) fn presentation(
 ) -> InspectorSection {
     let base = format!("/modifiers/{index}/effect/effect/config");
     let mut section = InspectorSection::default();
-    let corners: [(&str, &'static str, &TimelineValue<glam::Vec2>); 4] = [
+    let corners: [(&str, &'static str, &TimelineValue<panko::Vec2>); 4] = [
         ("top_left", "Top left", &value.top_left),
         ("top_right", "Top right", &value.top_right),
         ("bottom_right", "Bottom right", &value.bottom_right),

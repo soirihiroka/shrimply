@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 half.workspace = true
-glam.workspace = true
+panko.workspace = true
 lzf.workspace = true
 moxcms.workspace = true
 quick-xml.workspace = true

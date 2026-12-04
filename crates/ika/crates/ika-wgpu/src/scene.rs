@@ -1,0 +1,1013 @@
+//! WebGPU scene rendering for native textures and browser canvases.
+use bytemuck::{Pod, Zeroable};
+use panko::Vec2;
+use shrimply_resource_pipeline::cache::Cache;
+use std::{collections::HashMap, ops::Range, sync::Arc};
+
+const SAMPLES: u32 = 4;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+mod commands;
+pub use commands::*;
+#[cfg(not(target_arch = "wasm32"))]
+mod headless;
+pub mod materials;
+#[cfg(not(target_arch = "wasm32"))]
+pub use headless::headless_renderer;
+
+use crate::{RgbaReadback, texture_2d};
+
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct Vertex {
+    position: [f32; 3],
+    local: [f32; 2],
+    uv: [f32; 2],
+    draw: u32,
+}
+
+impl Vertex {
+    const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Self>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Uint32],
+    };
+}
+
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct Paint {
+    axis_opacity: [f32; 4],
+    depth: [f32; 4],
+    normal: [f32; 4],
+    projection: [[f32; 4]; 4],
+    stops: [u32; 2],
+    clips: [u32; 2],
+    image: [u32; 4],
+}
+
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct Stop {
+    color: [f32; 4],
+    offset: f32,
+    padding: [f32; 3],
+}
+
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct PackedClip {
+    bounds: [f32; 4],
+    x_axis: [f32; 4],
+    y_axis: [f32; 4],
+}
+
+struct Draw {
+    indices: Range<u32>,
+    kind: DrawKind,
+}
+
+enum DrawKind {
+    Geometry {
+        texture: Arc<wgpu::BindGroup>,
+        coverage: Coverage,
+    },
+    Material(Box<materials::Prepared>),
+    BackdropLayer {
+        pass: usize,
+        seed: Range<u32>,
+        texture: Arc<wgpu::BindGroup>,
+        opacity: f32,
+    },
+}
+
+impl Draw {
+    fn coverage(&self) -> Coverage {
+        match &self.kind {
+            DrawKind::Geometry { coverage, .. } => *coverage,
+            DrawKind::Material(_) | DrawKind::BackdropLayer { .. } => {
+                unreachable!("materials render in flat layers")
+            }
+        }
+    }
+
+    fn material(&self) -> Option<&materials::Prepared> {
+        match &self.kind {
+            DrawKind::Material(material) => Some(material),
+            _ => None,
+        }
+    }
+
+    fn reads_backdrop(&self) -> bool {
+        match &self.kind {
+            DrawKind::Geometry { .. } => false,
+            DrawKind::Material(material) => material.backdrop,
+            DrawKind::BackdropLayer { .. } => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Coverage {
+    Opaque,
+    Translucent,
+    Mixed,
+}
+
+impl Coverage {
+    fn from_primitive(primitive: &Geometry) -> Self {
+        if primitive.depth.is_none() {
+            return Self::Opaque;
+        }
+        if primitive.opacity < 1. || primitive.brush.stops.iter().all(|stop| stop[3] < 1.) {
+            return Self::Translucent;
+        }
+        if primitive.brush.stops.iter().any(|stop| stop[3] < 1.)
+            || primitive
+                .clips
+                .iter()
+                .any(|clip| clip.corners.fitted_radius(clip.bounds) > 0.)
+        {
+            Self::Mixed
+        } else {
+            Self::Opaque
+        }
+    }
+}
+
+struct Pass {
+    depth: bool,
+    inherited: bool,
+    size: [u32; 2],
+    draws: Vec<Draw>,
+    target: wgpu::TextureView,
+}
+
+#[derive(Default)]
+struct FrameData {
+    shader_images: HashMap<usize, Arc<wgpu::BindGroup>>,
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
+    paints: Vec<Paint>,
+    stops: Vec<Stop>,
+    clips: Vec<PackedClip>,
+    passes: Vec<Pass>,
+}
+
+pub struct GpuRenderer {
+    uploads: [upload::Upload; 5],
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    format: wgpu::TextureFormat,
+    pipeline: wgpu::RenderPipeline,
+    backdrop_composite: wgpu::RenderPipeline,
+    spatial_pipeline: wgpu::RenderPipeline,
+    translucent_pipeline: wgpu::RenderPipeline,
+    transparency: transparency::Composite,
+    materials: materials::Renderer,
+    scene_layout: wgpu::BindGroupLayout,
+    image_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    white: Arc<wgpu::BindGroup>,
+    images: Cache<u64, wgpu::BindGroup>,
+    shaders: Cache<String, wgpu::ComputePipeline>,
+    shader_targets: Cache<shader::TargetKey, shader::Target>,
+    multisample: Option<([u32; 2], wgpu::TextureView)>,
+}
+
+impl GpuRenderer {
+    /// The caller supplies the device and the format of its render attachment.
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Ika scene layout"),
+            entries: &[0, 1, 2].map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: if binding == 0 {
+                    wgpu::ShaderStages::VERTEX_FRAGMENT
+                } else {
+                    wgpu::ShaderStages::FRAGMENT
+                },
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }),
+        });
+        let image_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Ika image layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Ika WebGPU layout"),
+            bind_group_layouts: &[Some(&scene_layout), Some(&image_layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
+        let color_target = [Some(wgpu::ColorTargetState {
+            format,
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let scene_pipeline = |entry, depth, targets: &[Option<wgpu::ColorTargetState>]| {
+            geometry_pipeline(&device, &layout, &shader, entry, depth, targets)
+        };
+        let depth_state = |write| {
+            Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(write),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            })
+        };
+        let pipeline = scene_pipeline("fragment", None, &color_target);
+        let weighted = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Constant,
+            dst_factor: wgpu::BlendFactor::OneMinusConstant,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let backdrop_composite = scene_pipeline(
+            "fragment",
+            None,
+            &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState {
+                    color: weighted,
+                    alpha: weighted,
+                }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        );
+        let spatial_pipeline = scene_pipeline("spatial_opaque", depth_state(true), &color_target);
+        let translucent_pipeline =
+            scene_pipeline("translucent", depth_state(false), &transparency::targets());
+        let transparency = transparency::Composite::new(&device, format);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let white = image_view(&device, &queue, [1, 1], &[255; 4]);
+        let materials = materials::Renderer::new(&device, &scene_layout, white.clone());
+        let white = Arc::new(bind_image(&device, &image_layout, &sampler, &white));
+        Self {
+            uploads: Default::default(),
+            device,
+            queue,
+            format,
+            pipeline,
+            backdrop_composite,
+            spatial_pipeline,
+            translucent_pipeline,
+            transparency,
+            materials,
+            scene_layout,
+            image_layout,
+            sampler,
+            white,
+            images: Cache::new(128 * 1024 * 1024, 256),
+            shaders: Cache::new(4 * 1024 * 1024, 32),
+            shader_targets: Cache::new(64 * 1024 * 1024, 32),
+            multisample: None,
+        }
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Encode and submit a scene to the caller’s render attachment.
+    pub fn render(
+        &mut self,
+        size: [u32; 2],
+        commands: &[impl DrawCommand],
+        target: &wgpu::TextureView,
+        clear: wgpu::Color,
+    ) -> Result<wgpu::SubmissionIndex, String> {
+        self.check_dimensions(size)?;
+        // Child render passes resolve before the parent draws their textures.
+        let mut frame = FrameData::default();
+        let mut root = Vec::new();
+        let region = Region {
+            origin: [0; 2],
+            size,
+        };
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Ika frame"),
+            });
+        let uses_backdrop = commands.iter().any(DrawCommand::reads_backdrop);
+        self.collect(
+            commands,
+            region,
+            uses_backdrop,
+            &mut frame,
+            &mut root,
+            &mut encoder,
+        )?;
+        frame.passes.push(Pass {
+            depth: false,
+            inherited: false,
+            size,
+            draws: root,
+            target: target.clone(),
+        });
+        let [vertices, indices, paints, stops, clips] = &mut self.uploads;
+        let vertex = vertices.write(
+            &self.device,
+            &self.queue,
+            "Ika vertices",
+            &frame.vertices,
+            wgpu::BufferUsages::VERTEX,
+        )?;
+        let index = indices.write(
+            &self.device,
+            &self.queue,
+            "Ika indices",
+            &frame.indices,
+            wgpu::BufferUsages::INDEX,
+        )?;
+        let paint = paints.write(
+            &self.device,
+            &self.queue,
+            "Ika paints",
+            &frame.paints,
+            wgpu::BufferUsages::STORAGE,
+        )?;
+        let stops = stops.write(
+            &self.device,
+            &self.queue,
+            "Ika gradient stops",
+            &frame.stops,
+            wgpu::BufferUsages::STORAGE,
+        )?;
+        let clips = clips.write(
+            &self.device,
+            &self.queue,
+            "Ika clips",
+            &frame.clips,
+            wgpu::BufferUsages::STORAGE,
+        )?;
+        let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Ika frame buffers"),
+            layout: &self.scene_layout,
+            entries: [&paint, &stops, &clips]
+                .into_iter()
+                .enumerate()
+                .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                    binding: binding as u32,
+                    resource: buffer.as_entire_binding(),
+                })
+                .collect::<Vec<_>>()
+                .as_slice(),
+        });
+        if self
+            .multisample
+            .as_ref()
+            .is_none_or(|(previous, _)| *previous != size)
+        {
+            let msaa = texture_2d(
+                &self.device,
+                "Ika frame multisample color",
+                size,
+                self.format,
+                SAMPLES,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            );
+            self.multisample = Some((size, msaa.create_view(&Default::default())));
+        }
+        let root_msaa = &self.multisample.as_ref().expect("multisample attachment").1;
+        let mut attachments = std::collections::HashMap::new();
+        let mut depth_attachments = HashMap::new();
+        let buffers = FrameBuffers {
+            vertex: &vertex,
+            index: &index,
+            bindings: &bindings,
+        };
+        let pass_count = frame.passes.len();
+        let mut flat = materials::FlatFrame::new(self, &buffers, &frame.passes);
+        for (index_pass, pass) in frame.passes.iter().enumerate() {
+            if pass.inherited {
+                continue;
+            }
+            let msaa = if pass.size == size {
+                root_msaa
+            } else {
+                attachments.entry(pass.size).or_insert_with(|| {
+                    texture_2d(
+                        &self.device,
+                        "Ika layer multisample color",
+                        pass.size,
+                        self.format,
+                        SAMPLES,
+                        wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    )
+                    .create_view(&Default::default())
+                })
+            };
+            let clear = if index_pass + 1 == pass_count {
+                clear
+            } else {
+                wgpu::Color::TRANSPARENT
+            };
+            if !pass.depth {
+                flat.render(&mut encoder, index_pass, msaa, clear, None, 0);
+                continue;
+            }
+            let depth = depth_attachments.entry(pass.size).or_insert_with(|| {
+                texture_2d(
+                    &self.device,
+                    "Ika layer depth",
+                    pass.size,
+                    DEPTH,
+                    SAMPLES,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT,
+                )
+                .create_view(&Default::default())
+            });
+            let translucent = pass
+                .draws
+                .iter()
+                .any(|draw| draw.coverage() != Coverage::Opaque);
+            {
+                let mut gpu_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Ika layer"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: msaa,
+                        depth_slice: None,
+                        resolve_target: (!translucent).then_some(&pass.target),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(clear),
+                            store: if translucent {
+                                wgpu::StoreOp::Store
+                            } else {
+                                wgpu::StoreOp::Discard
+                            },
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.),
+                            store: if translucent {
+                                wgpu::StoreOp::Store
+                            } else {
+                                wgpu::StoreOp::Discard
+                            },
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                buffers.draw(
+                    &mut gpu_pass,
+                    &self.spatial_pipeline,
+                    pass.draws
+                        .iter()
+                        .filter(|draw| draw.coverage() != Coverage::Translucent),
+                );
+            }
+            if translucent {
+                let layer = transparency::Layer::new(&self.device, pass.size);
+                {
+                    let mut gpu_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Ika translucent geometry"),
+                        color_attachments: &layer.attachments(),
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: depth,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Discard,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        ..Default::default()
+                    });
+                    buffers.draw(
+                        &mut gpu_pass,
+                        &self.translucent_pipeline,
+                        pass.draws
+                            .iter()
+                            .filter(|draw| draw.coverage() != Coverage::Opaque),
+                    );
+                }
+                self.transparency
+                    .draw(&self.device, &mut encoder, &layer, msaa, &pass.target);
+            }
+        }
+        Ok(self.queue.submit([encoder.finish()]))
+    }
+
+    fn check_dimensions(&self, size: [u32; 2]) -> Result<(), String> {
+        let max_texture = self.device.limits().max_texture_dimension_2d;
+        if size.iter().any(|&side| side == 0 || side > max_texture) {
+            return Err(format!(
+                "WebGPU output dimensions must be between 1 and {max_texture}"
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn copy_frame(
+        &mut self,
+        size: [u32; 2],
+        commands: &[impl DrawCommand],
+        clear: wgpu::Color,
+    ) -> Result<(RgbaReadback, wgpu::SubmissionIndex), String> {
+        if self.format != RGBA {
+            return Err("RGBA readback requires an RGBA8 WebGPU renderer".into());
+        }
+        self.check_dimensions(size)?;
+        let texture = texture_2d(
+            &self.device,
+            "Ika RGBA frame",
+            size,
+            RGBA,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        self.render(
+            size,
+            commands,
+            &texture.create_view(&Default::default()),
+            clear,
+        )?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let readback = RgbaReadback::copy(&self.device, &mut encoder, &texture)?;
+        let submission = self.queue.submit([encoder.finish()]);
+        Ok((readback, submission))
+    }
+
+    fn collect(
+        &mut self,
+        commands: &[impl DrawCommand],
+        region: Region,
+        uses_backdrop: bool,
+        frame: &mut FrameData,
+        draws: &mut Vec<Draw>,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<(), String> {
+        for command in commands {
+            match command.draw_command() {
+                Command::Replay(commands) => {
+                    self.collect(commands, region, uses_backdrop, frame, draws, encoder)?
+                }
+                Command::Draw {
+                    geometry,
+                    projection,
+                    image,
+                } => {
+                    let (image, mode) = match image {
+                        None => (self.white.clone(), 0),
+                        Some(Image::Bitmap {
+                            revision,
+                            size,
+                            pixels,
+                        }) => (self.image(revision, size, pixels)?, 1),
+                        Some(Image::Shader { identity, shader }) => {
+                            let slot = frame.shader_images.len();
+                            let group = match frame.shader_images.entry(identity) {
+                                std::collections::hash_map::Entry::Occupied(entry) => {
+                                    entry.get().clone()
+                                }
+                                std::collections::hash_map::Entry::Vacant(entry) => entry
+                                    .insert(self.render_shader(encoder, shader, slot)?)
+                                    .clone(),
+                            };
+                            (group, 1)
+                        }
+                    };
+                    let indices = frame.push(geometry, projection, region, mode)?;
+                    append_draw(draws, indices, image, Coverage::from_primitive(geometry));
+                }
+                Command::Material { geometry, material } => {
+                    let indices = frame.push(geometry, None, region, 1)?;
+                    let prepared = self.materials.prepare(
+                        &self.device,
+                        self.format,
+                        material,
+                        geometry.bounds,
+                        region.size,
+                    )?;
+                    draws.push(Draw {
+                        indices,
+                        kind: DrawKind::Material(Box::new(prepared)),
+                    });
+                }
+                Command::Layer {
+                    depth,
+                    commands,
+                    opacity,
+                    region: child_region,
+                } => {
+                    self.check_dimensions(child_region.size)?;
+                    let inherited =
+                        uses_backdrop && commands.iter().any(DrawCommand::reads_backdrop);
+                    // Preserve the entire parent sampling domain, including
+                    // the pixels outside the group's output rectangle.
+                    let child_target = if inherited { region } else { child_region };
+                    let mut child = Vec::new();
+                    self.collect(
+                        commands,
+                        child_target,
+                        inherited,
+                        frame,
+                        &mut child,
+                        encoder,
+                    )?;
+                    if depth && (inherited || child.iter().any(|draw| draw.material().is_some())) {
+                        return Err("surface materials require a 2D layer".into());
+                    }
+                    let view = texture_2d(
+                        &self.device,
+                        "Ika layer color",
+                        child_target.size,
+                        self.format,
+                        1,
+                        wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                    )
+                    .create_view(&Default::default());
+                    let image = Arc::new(bind_image(
+                        &self.device,
+                        &self.image_layout,
+                        &self.sampler,
+                        &view,
+                    ));
+                    let pass = frame.passes.len();
+                    frame.passes.push(Pass {
+                        depth,
+                        inherited,
+                        size: child_target.size,
+                        draws: child,
+                        target: view,
+                    });
+                    if inherited {
+                        draws.push(Draw {
+                            indices: frame.composite(1., region, child_region, child_target)?,
+                            kind: DrawKind::BackdropLayer {
+                                pass,
+                                seed: frame.composite(1., region, region, region)?,
+                                texture: image,
+                                opacity,
+                            },
+                        });
+                    } else {
+                        append_draw(
+                            draws,
+                            frame.composite(opacity, region, child_region, child_target)?,
+                            image,
+                            Coverage::Opaque,
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn image(
+        &mut self,
+        key: u64,
+        size: [u32; 2],
+        pixels: &[u8],
+    ) -> Result<Arc<wgpu::BindGroup>, String> {
+        if let Some(binding) = self.images.get(&key) {
+            return Ok(binding);
+        }
+        if size.into_iter().max().unwrap() > self.device.limits().max_texture_dimension_2d {
+            return Err("image exceeds WebGPU texture dimensions".into());
+        }
+        let view = image_view(&self.device, &self.queue, size, pixels);
+        let binding = Arc::new(bind_image(
+            &self.device,
+            &self.image_layout,
+            &self.sampler,
+            &view,
+        ));
+        self.images.insert(key, binding.clone(), pixels.len());
+        Ok(binding)
+    }
+}
+
+struct FrameBuffers<'a> {
+    vertex: &'a wgpu::Buffer,
+    index: &'a wgpu::Buffer,
+    bindings: &'a wgpu::BindGroup,
+}
+
+impl FrameBuffers<'_> {
+    fn bind(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, self.bindings, &[]);
+        pass.set_vertex_buffer(0, self.vertex.slice(..));
+        pass.set_index_buffer(self.index.slice(..), wgpu::IndexFormat::Uint32);
+    }
+
+    fn draw<'a>(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        draws: impl Iterator<Item = &'a Draw>,
+    ) {
+        self.bind(pass, pipeline);
+        for draw in draws {
+            let DrawKind::Geometry { texture, .. } = &draw.kind else {
+                unreachable!("material must bind its own pipeline");
+            };
+            pass.set_bind_group(1, &**texture, &[]);
+            pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+        }
+    }
+}
+
+fn append_draw(
+    draws: &mut Vec<Draw>,
+    indices: Range<u32>,
+    texture: Arc<wgpu::BindGroup>,
+    coverage: Coverage,
+) {
+    if let Some(last) = draws.last_mut()
+        && let DrawKind::Geometry {
+            texture: previous,
+            coverage: previous_coverage,
+        } = &last.kind
+        && Arc::ptr_eq(previous, &texture)
+        && last.indices.end == indices.start
+        && *previous_coverage == coverage
+    {
+        last.indices.end = indices.end;
+    } else {
+        draws.push(Draw {
+            indices,
+            kind: DrawKind::Geometry { texture, coverage },
+        });
+    }
+}
+
+fn geometry_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    entry: &str,
+    depth: Option<wgpu::DepthStencilState>,
+    targets: &[Option<wgpu::ColorTargetState>],
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vertex"),
+            compilation_options: Default::default(),
+            buffers: &[Some(Vertex::LAYOUT)],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets,
+        }),
+        primitive: Default::default(),
+        depth_stencil: depth,
+        multisample: wgpu::MultisampleState {
+            count: SAMPLES,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+impl FrameData {
+    fn push(
+        &mut self,
+        primitive: &Geometry,
+        face: Option<Projection<'_>>,
+        region: Region,
+        mode: u32,
+    ) -> Result<Range<u32>, String> {
+        let stops = self.stops.len() as u32;
+        self.stops.extend(
+            primitive
+                .brush
+                .stops
+                .iter()
+                .map(|&[r, g, b, a, offset]| Stop {
+                    color: [r, g, b, a],
+                    offset,
+                    padding: [0.; 3],
+                }),
+        );
+        let origin = Vec2::from_array(region.origin.map(|value| value as f32));
+        let viewport = Vec2::from_array(region.size.map(|value| value as f32));
+        let clips = self.clips.len() as u32;
+        self.clips.extend(primitive.clips.iter().map(|clip| {
+            let translation = clip.inverse.transform_point2(origin);
+            PackedClip {
+                bounds: [
+                    clip.bounds.min.x,
+                    clip.bounds.min.y,
+                    clip.bounds.max.x,
+                    clip.bounds.max.y,
+                ],
+                x_axis: [
+                    clip.inverse.matrix2.x_axis.x,
+                    clip.inverse.matrix2.y_axis.x,
+                    translation.x,
+                    clip.corners.fitted_radius(clip.bounds),
+                ],
+                y_axis: [
+                    clip.inverse.matrix2.x_axis.y,
+                    clip.inverse.matrix2.y_axis.y,
+                    translation.y,
+                    u8::from(matches!(clip.corners, ika_2d::Corners::Continuous(_))) as f32,
+                ],
+            }
+        }));
+        let [x, y, offset] = primitive.brush.axis;
+        let projection = face.as_ref().map_or([[0.; 4]; 4], |face| {
+            let scale = Vec2::new(2. / viewport.x, -2. / viewport.y);
+            let transform = primitive.transform;
+            let x = transform.matrix2.x_axis * scale * face.zoom;
+            let y = transform.matrix2.y_axis * scale * -face.zoom;
+            let offset = (transform.translation - origin) * scale + Vec2::new(-1., 1.);
+            [
+                [x.x, y.x, offset.x * face.weight_z, offset.x],
+                [x.y, y.y, offset.y * face.weight_z, offset.y],
+                [0., 0., face.clip_depth[0], face.clip_depth[1]],
+                [0., 0., face.weight_z, 1.],
+            ]
+        });
+        let draw = self.paints.len() as u32;
+        self.paints.push(Paint {
+            axis_opacity: [x, y, offset, primitive.opacity],
+            projection,
+            normal: primitive.normal.map_or([0.; 4], |[x, y, z]| [x, y, z, 1.]),
+            depth: primitive.depth.map_or([0.; 4], |[x, y, z]| [x, y, z, 0.]),
+            stops: [stops, self.stops.len() as u32],
+            clips: [clips, self.clips.len() as u32],
+            image: [mode, 0, 0, 0],
+        });
+        let bounds = primitive.bounds;
+        let vertices = primitive
+            .mesh
+            .vertices
+            .iter()
+            .enumerate()
+            .map(|(index, &local)| {
+                let point = (primitive
+                    .transform
+                    .transform_point2(Vec2::from_array(local))
+                    - origin)
+                    / viewport;
+                Vertex {
+                    position: face
+                        .as_ref()
+                        .map_or([point.x * 2. - 1., 1. - point.y * 2., 0.], |face| {
+                            face.positions[index]
+                        }),
+                    local,
+                    uv: if mode == 0 {
+                        [0.; 2]
+                    } else {
+                        [
+                            (local[0] - bounds.min.x) / bounds.width(),
+                            (local[1] - bounds.min.y) / bounds.height(),
+                        ]
+                    },
+                    draw,
+                }
+            });
+        self.mesh(vertices, &primitive.mesh.indices)
+    }
+
+    fn composite(
+        &mut self,
+        opacity: f32,
+        parent: Region,
+        child: Region,
+        source: Region,
+    ) -> Result<Range<u32>, String> {
+        self.image_quad(opacity, |uv| {
+            (region_uv(parent, child, uv), region_uv(source, child, uv))
+        })
+    }
+
+    fn image_quad(
+        &mut self,
+        opacity: f32,
+        place: impl Fn(Vec2) -> (Vec2, Vec2),
+    ) -> Result<Range<u32>, String> {
+        let draw = self.paints.len() as u32;
+        self.paints.push(Paint {
+            axis_opacity: [0., 0., 0., opacity],
+            image: [2, 0, 0, 0],
+            ..Paint::zeroed()
+        });
+        let vertices = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]].map(|uv| {
+            let (point, uv) = place(Vec2::from_array(uv));
+            Vertex {
+                position: [point.x * 2. - 1., 1. - point.y * 2., 0.],
+                local: [0.; 2],
+                uv: uv.to_array(),
+                draw,
+            }
+        });
+        self.mesh(vertices, &[0, 1, 2, 2, 3, 0])
+    }
+
+    fn mesh(
+        &mut self,
+        vertices: impl IntoIterator<Item = Vertex>,
+        indices: &[u32],
+    ) -> Result<Range<u32>, String> {
+        let base = u32::try_from(self.vertices.len()).map_err(|_| "too many WebGPU vertices")?;
+        let start = u32::try_from(self.indices.len()).map_err(|_| "too many WebGPU indices")?;
+        let count = u32::try_from(indices.len()).map_err(|_| "too many WebGPU indices")?;
+        let end = start.checked_add(count).ok_or("too many WebGPU indices")?;
+        self.vertices.extend(vertices);
+        if self.vertices.len() > u32::MAX as usize {
+            return Err("too many WebGPU vertices".into());
+        }
+        self.indices
+            .extend(indices.iter().map(|&index| index + base));
+        Ok(start..end)
+    }
+}
+
+fn region_uv(parent: Region, child: Region, uv: Vec2) -> Vec2 {
+    let vector = |point: [u32; 2]| Vec2::from_array(point.map(|value| value as f32));
+    (vector(child.origin) + uv * vector(child.size) - vector(parent.origin)) / vector(parent.size)
+}
+
+fn image_view(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    size: [u32; 2],
+    pixels: &[u8],
+) -> wgpu::TextureView {
+    let image = texture_2d(
+        device,
+        "Ika bitmap",
+        size,
+        RGBA,
+        1,
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    );
+    queue.write_texture(
+        image.as_image_copy(),
+        pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size[0] * 4),
+            rows_per_image: Some(size[1]),
+        },
+        image.size(),
+    );
+    image.create_view(&Default::default())
+}
+
+fn bind_image(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Ika image"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
+}
+
+mod shader;
+mod transparency;
+
+mod upload;

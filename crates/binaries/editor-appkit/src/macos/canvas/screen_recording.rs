@@ -52,7 +52,7 @@ impl CanvasView {
                 break;
             };
             match command {
-                shrimply_timeline_skia::recording::VideoRecordingCommand::Start { fps, source } => {
+                shrimply_timeline_nori::recording::VideoRecordingCommand::Start { fps, source } => {
                     if self.ivars().video_recording.borrow().is_some() {
                         failure.get_or_insert_with(|| "A video recording is already active".into());
                         continue;
@@ -77,7 +77,7 @@ impl CanvasView {
                         }
                     }
                 }
-                shrimply_timeline_skia::recording::VideoRecordingCommand::Stop => {
+                shrimply_timeline_nori::recording::VideoRecordingCommand::Stop => {
                     if let Some(recording) = self.ivars().video_recording.borrow().as_ref() {
                         recording.stop();
                     }

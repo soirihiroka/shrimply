@@ -5,11 +5,11 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use glam::Vec2;
 use hashbrown::HashSet;
+use panko::Vec2;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_skia::{
+use shrimply_preview_provider_nori::{
     Cursor, CursorUpdate, PointerButton, PointerEvent, PreviewBuilder, PreviewContext,
     PreviewEditOutcome, PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse,
     PreviewTarget, Rect,
@@ -135,9 +135,9 @@ impl ModifierModel for TransparentFillModifier {
 struct TransparentFillPreview {
     target: PreviewTarget,
     snapshot: TransparentFillModifier,
-    item_map: glam::Mat3,
+    item_map: panko::Mat3,
     item_size: Vec2,
-    canvas_map: glam::Mat3,
+    canvas_map: panko::Mat3,
     canvas_size: Vec2,
     points: Vec<(Uuid, Vec2, bool)>,
     active: Option<Uuid>,
@@ -208,7 +208,7 @@ impl TransparentFillPreview {
 impl PreviewProvider for TransparentFillPreview {
     fn on_draw(
         &mut self,
-        painter: &shrimply_preview_provider_skia::PreviewCanvas,
+        painter: &shrimply_preview_provider_nori::PreviewCanvas,
         _context: &dyn PreviewContext,
     ) {
         preview::draw_rect(
@@ -217,7 +217,7 @@ impl PreviewProvider for TransparentFillPreview {
             Rect::from_min_size(Vec2::ZERO, self.item_size),
             preview::selection_color(),
         );
-        let color = shrimply_preview_provider_skia::Color::new(0.94, 0.27, 0.27, 1.0);
+        let color = shrimply_preview_provider_nori::Color::new(0.94, 0.27, 0.27, 1.0);
         for (_, point, _) in &self.points {
             preview::draw_handle(
                 painter,

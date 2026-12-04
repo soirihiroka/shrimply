@@ -7,9 +7,13 @@ export async function ebiRuntimeKey() {
   const crates = [
     ...["core", "data", "editor", "lang", "render", "runtime", "web"]
       .map((name) => "crates/ebi/crates/ebi-" + name),
-    "crates/math/color",
-    "crates/math/core",
-    "crates/media/fonts",
+    "crates/ika",
+    ...["2d", "animation", "fonts", "image", "layout", "wgpu"]
+      .map((name) => "crates/ika/crates/ika-" + name),
+    "crates/nori",
+    "crates/panko",
+    "crates/panko/crates/panko-core",
+    "crates/panko/crates/panko-interpolation",
     "crates/resource-pipeline",
   ];
   const files = [

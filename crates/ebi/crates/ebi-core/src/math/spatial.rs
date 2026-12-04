@@ -7,8 +7,8 @@ use crate::{
         triangle_list, vector_list, vector_type,
     },
 };
-use glam::{DQuat, DVec3, EulerRot};
 use imbl::OrdMap;
+use panko::{DQuat, DVec3, EulerRot};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
 

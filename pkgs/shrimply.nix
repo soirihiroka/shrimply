@@ -188,6 +188,8 @@ rustPlatform.buildRustPackage {
       "$out/share/licenses/shrimply/OpenCV-Vision.txt"
     install -Dm644 vendor/rubberband/COPYING \
       "$out/share/licenses/shrimply/Rubber-Band.txt"
+    install -Dm644 crates/panko/crates/panko-media/LICENSE-FunDSP \
+      "$out/share/licenses/shrimply/FunDSP.txt"
 
     install -Dm644 assets/icons/dev.shrimply.Shrimply.svg \
       "$out/share/icons/hicolor/scalable/apps/dev.shrimply.Shrimply.svg"

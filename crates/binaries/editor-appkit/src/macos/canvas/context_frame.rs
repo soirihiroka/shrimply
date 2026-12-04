@@ -11,7 +11,8 @@ use objc2_foundation::{
 };
 use objc2_uniform_type_identifiers::UTTypePNG;
 use shrimply_export_core::job::{Job, Outcome, Update};
-use shrimply_timeline_skia::{VideoFrameSelection, video_selection};
+use shrimply_preview_render_core::capture::RgbaFrame;
+use shrimply_timeline_nori::{VideoFrameSelection, video_selection};
 use std::{io::Write, path::PathBuf, sync::atomic::Ordering};
 
 enum Destination {
@@ -20,10 +21,10 @@ enum Destination {
 }
 
 enum Source {
-    Presented(skia_safe::Image),
+    Presented(RgbaFrame),
     Selected {
         project: Box<shrimply_project_document::project::Project>,
-        position: shrimply_math_core::Time,
+        position: panko_core::Time,
     },
 }
 
@@ -62,19 +63,19 @@ impl CanvasView {
     }
 
     pub(super) fn capture_preview_image(&self, save: bool) -> Result<(), String> {
-        let image = {
+        let frame = {
             let content = self.ivars().content.borrow();
             let Content::Preview(state) = &*content else {
                 return Ok(());
             };
-            state.presenter.capture_image()?
+            state.presenter.capture_rgba()?
         };
-        let Some(image) = image else {
+        let Some(frame) = frame else {
             return Ok(());
         };
         // Snapshot the displayed frame before opening a picker or yielding to playback.
         let original = self.ivars().session.project.borrow().clone();
-        self.capture_frame(original, Source::Presented(image), save)
+        self.capture_frame(original, Source::Presented(frame), save)
     }
 
     fn capture_frame(
@@ -174,12 +175,7 @@ impl CanvasView {
                             &cancelled,
                         )?
                     }
-                    Source::Presented(image) => {
-                        skia_safe::png_encoder::encode_image(None, &image, &Default::default())
-                            .ok_or("Could not encode the preview image")?
-                            .as_bytes()
-                            .to_vec()
-                    }
+                    Source::Presented(frame) => frame.png()?,
                 };
                 if cancelled.load(Ordering::Acquire) {
                     return Err("Frame capture cancelled".into());

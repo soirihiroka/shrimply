@@ -1,11 +1,11 @@
 use super::*;
 use shrimply_editor_state::{player_state, preferences, preview_focus};
-use shrimply_preview_interaction_skia::surface::{Clock, Configuration};
-use shrimply_preview_provider_skia::{
+use shrimply_preview_interaction_nori::surface::{Clock, Configuration};
+use shrimply_preview_provider_nori::{
     Cursor, CursorUpdate, Key, KeyState, KeyboardEvent, Modifiers, PointerButton, PointerEvent,
     PointerInput, PointerSample, PointerTool, PreviewResponse,
 };
-use shrimply_timeline_skia::selection_state;
+use shrimply_timeline_nori::selection_state;
 
 impl CanvasView {
     pub(in crate::macos::canvas) fn preview_configuration(
@@ -15,7 +15,7 @@ impl CanvasView {
     ) -> Configuration {
         let size = self.bounds().size;
         Configuration {
-            size: glam::vec2(size.width.max(1.0) as f32, size.height.max(1.0) as f32),
+            size: panko::vec2(size.width.max(1.0) as f32, size.height.max(1.0) as f32),
             padding: prefs.preview_padding_px,
             guides_visible: state.guides_visible,
             fullscreen: state.fullscreen,
@@ -235,7 +235,7 @@ impl CanvasView {
         };
         let tilt = tablet.then(|| {
             let tilt = event.tilt();
-            glam::Vec2::new(tilt.x as f32, tilt.y as f32)
+            panko::Vec2::new(tilt.x as f32, tilt.y as f32)
         });
         PointerInput {
             sample: PointerSample {

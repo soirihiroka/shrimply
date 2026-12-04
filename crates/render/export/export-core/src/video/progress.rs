@@ -1,11 +1,9 @@
 //! Labels, progress and exact-time ETA shared by the native export dialogs.
 use super::ExportProgress;
+use panko_media::{completed_fraction, duration_for_frames_at_millifps, frames_per_second_milli};
 use serde::Serialize;
 use shrimply_dependency_queue::Status;
 use shrimply_i18n::{text, text_args};
-use shrimply_math_media::{
-    completed_fraction, duration_for_frames_at_millifps, frames_per_second_milli,
-};
 use shrimply_project_document::time_format::human_duration;
 use std::{
     collections::VecDeque,
