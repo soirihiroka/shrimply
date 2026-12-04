@@ -11,7 +11,9 @@ impl Area {
         sigma: f32,
         displacement: f32,
     ) -> Option<Self> {
-        let ika_2d::Rect { min, max } = geometry.bounds;
+        let bounds = geometry.bounds;
+        let min = Vec2::new(bounds.min.x, bounds.min.y);
+        let max = Vec2::new(bounds.max.x, bounds.max.y);
         let corners = [min, Vec2::new(max.x, min.y), Vec2::new(min.x, max.y), max];
         let origin = Vec2::from_array(region.origin.map(|value| value as f32));
         let size = Vec2::from_array(region.size.map(|value| value as f32));
