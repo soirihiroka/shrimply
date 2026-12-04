@@ -10,7 +10,7 @@ use shrimply_project_document::project::{
     VisualTransitionKind,
 };
 use shrimply_project_evaluation::{
-    TransformEvaluation, TransformExpressionCache, VisualEvaluation, resolve_paint_fill_options,
+    TransformExpressionCache, VisualEvaluation, resolve_paint_fill_options,
     resolve_paint_stroke_options, resolve_paint_texture_options,
 };
 

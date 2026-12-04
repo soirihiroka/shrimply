@@ -9,7 +9,8 @@ ebi-core.workspace = true
 ebi-editor.workspace = true
 panko-geometry.workspace = true
 shrimply-cross-ui-theme.workspace = true
+shrimply-resource-pipeline.workspace = true
 panko.workspace = true
 ika = { workspace = true, features = ["draw", "scene"] }
-ika-fonts = { workspace = true, features = ["system"] }
+ika-fonts = { workspace = true, features = ["catalog"] }
 parley = { version = "0.12", default-features = false, features = ["std"] }

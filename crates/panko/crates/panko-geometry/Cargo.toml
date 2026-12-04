@@ -4,10 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-bezier-boolean = ["dep:flo_curves"]
+bezier-boolean = ["dep:flo_curves", "dep:kurbo"]
 
 [dependencies]
 flo_curves = { version = "0.8", optional = true }
+kurbo = { version = "0.11", optional = true }
 panko.workspace = true
 lyon_path = "1"
 rayon.workspace = true

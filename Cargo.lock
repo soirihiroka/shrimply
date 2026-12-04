@@ -5274,6 +5274,7 @@ name = "panko-geometry"
 version = "0.1.0"
 dependencies = [
  "flo_curves 0.8.1",
+ "kurbo",
  "lyon_path",
  "panko",
  "rayon",
@@ -7327,6 +7328,7 @@ dependencies = [
  "panko-geometry",
  "parley",
  "shrimply-cross-ui-theme",
+ "shrimply-resource-pipeline",
 ]
 
 [[package]]

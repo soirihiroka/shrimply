@@ -1,10 +1,11 @@
-use flo_curves::Coord2;
 use flo_curves::bezier::path::{
-    BezierPath, GraphPath, PathLabel, PathWithIsClockwise, SimpleBezierPath, path_contains_point,
-    path_to_curves,
+    BezierPath, GraphPath, GraphPathEdgeKind, SimpleBezierPath, path_to_curves,
 };
 use flo_curves::bezier::{BezierCurve, Curve, Tangent};
+use flo_curves::{Coord2, Coordinate};
+use kurbo::{BezPath, Point, Shape};
 use panko::DVec2;
+use std::collections::HashMap;
 
 pub type CubicContour = (DVec2, Vec<[DVec2; 3]>);
 pub type CubicPath = Vec<CubicContour>;
@@ -17,7 +18,7 @@ pub enum PathBoolean {
     Xor,
 }
 
-const COLLISION_TOLERANCE: f64 = 1e-3;
+const COLLISION_TOLERANCES: [f64; 3] = [1e-2, 1e-3, 1e-1];
 // Keep the collision library's absolute tolerances independent of scene coordinates.
 const NORMALIZED_SPAN: f64 = 4_096.;
 
@@ -53,75 +54,137 @@ pub fn path_boolean(
         let DVec2 { x, y } = ((point - lower) / span) * NORMALIZED_SPAN;
         Coord2(x, y)
     };
-    let paths: Vec<(SimpleBezierPath, PathLabel)> = paths
+    let paths: Vec<Vec<SimpleBezierPath>> = paths
         .into_iter()
-        .enumerate()
-        .flat_map(|(index, contours)| {
+        .map(|contours| {
             contours
                 .into_iter()
                 .filter(|(_, curves)| !curves.is_empty())
-                .map(move |(start, curves)| {
-                    let contour: SimpleBezierPath = (
+                .map(|(start, curves)| {
+                    (
                         map(start),
                         curves
                             .into_iter()
                             .map(|[first, second, end]| (map(first), map(second), map(end)))
                             .collect(),
-                    );
-                    // The graph turns all inputs clockwise. Separate the original
-                    // directions so counterclockwise contours subtract their winding.
-                    let label = index * 2 + usize::from(!contour.is_clockwise());
-                    (contour, PathLabel(label as u32))
+                    )
                 })
+                .collect()
         })
         .collect();
-    let mut graph = paths.iter().fold(GraphPath::new(), |graph, (path, label)| {
-        let mut contour = GraphPath::from_path(path, *label);
-        contour.self_collide(COLLISION_TOLERANCE);
-        graph.collide(contour, COLLISION_TOLERANCE)
-    });
-    graph.round(COLLISION_TOLERANCE);
-    // The library tracks each vertex's visited edges in a u64 bit set.
-    if (0..graph.num_points())
-        .any(|index| graph.edge_refs_for_point(index).count() > u64::BITS as usize)
-    {
-        return Err("path Boolean has too many edges meeting at one point".into());
-    }
     let unmap =
         |Coord2(x, y)| (DVec2::new(x, y) / NORMALIZED_SPAN).mul_add(DVec2::splat(span), lower);
-    let select = |graph, visible| extract_contours(graph, left_operands, visible, unmap);
-    match operation {
-        PathBoolean::Union => select(graph, |left, right| left || right),
-        PathBoolean::Difference => select(graph, |left, right| left && !right),
-        PathBoolean::Intersection => select(graph, |left, right| left && right),
-        PathBoolean::Xor => {
-            // The two sides meet at crossings. Extract them separately so graph
-            // loop selection cannot reconnect the boundary across a crossing.
-            let mut left = select(graph.clone(), |left, right| left && !right)?;
-            left.extend(select(graph, |left, right| !left && right)?);
-            Ok(left)
+    let operands: Vec<_> = paths
+        .iter()
+        .map(|contours| {
+            let path = bezier_path(contours);
+            let bounds = path.bounding_box();
+            (path, bounds)
+        })
+        .collect();
+    let (left, right) = operands.split_at(left_operands);
+    let inside = |side: &[(BezPath, kurbo::Rect)], point| {
+        side.iter()
+            .any(|(path, bounds)| bounds.contains(point) && path.winding(point) != 0)
+    };
+    let solve = |tolerance| {
+        let graph = paths
+            .iter()
+            .flatten()
+            .fold(GraphPath::new(), |graph, path| {
+                let mut contour = GraphPath::from_path(path, ());
+                contour.self_collide(tolerance);
+                graph.collide(contour, tolerance)
+            });
+        // The graph library tracks each vertex's visited edges in a u64 bit set.
+        if (0..graph.num_points())
+            .any(|index| graph.edge_refs_for_point(index).count() > u64::BITS as usize)
+        {
+            return Err("path Boolean has too many edges meeting at one point".into());
         }
-    }
+        let select = |graph, visible: fn(bool, bool) -> bool| {
+            extract_contours(
+                graph,
+                tolerance,
+                |point| visible(inside(left, point), inside(right, point)),
+                unmap,
+            )
+        };
+        match operation {
+            PathBoolean::Union => select(graph, |left, right| left || right),
+            PathBoolean::Difference => select(graph, |left, right| left && !right),
+            PathBoolean::Intersection => select(graph, |left, right| left && right),
+            PathBoolean::Xor => {
+                // The two sides meet at crossings. Extract them separately so graph
+                // loop selection cannot reconnect the boundary across a crossing.
+                let mut left = select(graph.clone(), |left, right| left && !right)?;
+                left.extend(select(graph, |left, right| !left && right)?);
+                Ok(left)
+            }
+        }
+    };
+    // Near tangencies or coincident endpoints can leave the split graph open.
+    let [preferred, finer, coarser] = COLLISION_TOLERANCES;
+    solve(preferred)
+        .or_else(|_| solve(finer))
+        .or_else(|_| solve(coarser))
 }
 
 fn extract_contours(
-    mut graph: GraphPath<Coord2, PathLabel>,
-    left_operands: usize,
-    visible: fn(bool, bool) -> bool,
+    mut graph: GraphPath<Coord2, ()>,
+    tolerance: f64,
+    visible: impl Fn(Point) -> bool,
     unmap: impl Fn(Coord2) -> DVec2,
 ) -> Result<CubicPath, String> {
-    graph.set_edge_kinds_by_ray_casting(|crossings| {
-        let (left, right) = crossings.split_at((left_operands * 2).min(crossings.len()));
-        let inside = |side: &[i32]| {
-            side.chunks(2)
-                .any(|pair| pair[0] != pair.get(1).copied().unwrap_or_default())
-        };
-        visible(inside(left), inside(right))
-    });
-    // Near tangency, a short unrelated open edge can remain. Extract the closed
-    // fill boundaries even when the graph cannot connect every open edge.
-    graph.heal_exterior_gaps();
+    let mut boundaries = HashMap::<(usize, usize), Vec<DVec2>>::new();
+    let exterior: Vec<_> = graph
+        .all_edge_refs()
+        .filter(|&reference| {
+            let edge = graph.get_edge(reference);
+            let tangent = Tangent::from(&edge);
+            let Coord2(dx, dy) = tangent.tangent(0.5);
+            let Some(normal) = DVec2::new(-dy, dx).try_normalize() else {
+                return false;
+            };
+            let Coord2(x, y) = edge.point_at_pos(0.5);
+            let point = DVec2::new(x, y);
+            let offset = normal * (tolerance * 2.);
+            let covered = |point: DVec2| visible(Point::new(point.x, point.y));
+            if covered(point + offset) == covered(point - offset) {
+                return false;
+            }
+            // Coincident edges from separate operands have the same endpoints
+            // and midpoint. Keep a single copy of each fill boundary.
+            let start = edge.start_point_index();
+            let end = edge.end_point_index();
+            let candidates = boundaries
+                .entry((start.min(end), start.max(end)))
+                .or_default();
+            if candidates
+                .iter()
+                .any(|other| (*other - point).length() < tolerance)
+            {
+                return false;
+            }
+            candidates.push(point);
+            true
+        })
+        .collect();
+    let mut degrees = vec![0_usize; graph.num_points()];
+    for edge in exterior {
+        let boundary = graph.get_edge(edge);
+        degrees[boundary.start_point_index()] += 1;
+        degrees[boundary.end_point_index()] += 1;
+        graph.set_edge_kind(edge, GraphPathEdgeKind::Exterior);
+    }
+    if degrees.into_iter().any(|degree| !degree.is_multiple_of(2)) {
+        return Err("path Boolean left an open fill boundary".into());
+    }
     let contours = graph.exterior_paths::<SimpleBezierPath>();
+    let shape: Vec<_> = contours
+        .iter()
+        .map(|path| bezier_path(std::slice::from_ref(path)))
+        .collect();
     contours
         .iter()
         .enumerate()
@@ -129,16 +192,17 @@ fn extract_contours(
             // The graph stores unoriented loops. Give holes and their containing loops
             // opposite orientations for the nonzero fill rule.
             let curves = || path_to_curves::<_, Curve<_>>(path);
-            let sample = curves()
+            let Coord2(x, y) = curves()
                 .next()
                 .ok_or_else(|| "path Boolean produced an empty contour".to_string())?
                 .point_at_pos(0.5);
-            let contained = contours
+            let sample = Point::new(x, y);
+            let contained = shape
                 .iter()
                 .enumerate()
-                .filter(|(other, path)| *other != index && path_contains_point(*path, &sample))
+                .filter(|(other, path)| *other != index && path.winding(sample) != 0)
                 .count();
-            let clockwise = curves().map(signed_area).sum::<f64>() < 0.;
+            let clockwise = shape[index].area() < 0.;
             let output = if clockwise == contained.is_multiple_of(2) {
                 path.clone()
             } else {
@@ -156,16 +220,29 @@ fn extract_contours(
         .collect()
 }
 
-fn signed_area(curve: Curve<Coord2>) -> f64 {
-    // Three-point Gaussian quadrature integrates the cubic curve's area exactly.
-    let tangent = Tangent::from(&curve);
-    let offset = (3_f64 / 5.).sqrt() * 0.5;
-    [(0.5 - offset, 5.), (0.5, 8.), (0.5 + offset, 5.)]
-        .into_iter()
-        .map(|(t, weight)| {
-            let Coord2(x, y) = curve.point_at_pos(t);
-            let Coord2(dx, dy) = tangent.tangent(t);
-            weight * DVec2::new(x, y).perp_dot(DVec2::new(dx, dy))
-        })
-        .sum()
+fn bezier_path(contours: &[SimpleBezierPath]) -> BezPath {
+    let mut path = BezPath::new();
+    let point = |Coord2(x, y)| Point::new(x, y);
+    for (start, curves) in contours {
+        path.move_to(point(*start));
+        let mut previous = *start;
+        for &(first, second, end) in curves {
+            let first_quadratic = first * 1.5 - previous * 0.5;
+            let second_quadratic = second * 1.5 - end * 0.5;
+            let rounding = f64::EPSILON * NORMALIZED_SPAN * 8.;
+            if first_quadratic.distance_to(&second_quadratic) <= rounding {
+                // Degree-elevated quadratics have a vanishing cubic coefficient.
+                // Use their quadratic roots directly for stable winding tests.
+                path.quad_to(
+                    point((first_quadratic + second_quadratic) * 0.5),
+                    point(end),
+                );
+            } else {
+                path.curve_to(point(first), point(second), point(end));
+            }
+            previous = end;
+        }
+        path.close_path();
+    }
+    path
 }

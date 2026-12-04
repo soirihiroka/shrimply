@@ -412,29 +412,31 @@ impl TextRendering<'_> {
             Corners::Round(text.background_roundness),
             text.background_color.into(),
         );
-        let mask = self.mask(masks, shaky, work)?;
-        let content = || self.record_glyphs(shaky, work);
         if masks.is_empty() {
-            return content();
+            return self.record_glyphs(shaky, work);
         }
-        canvas.mask(content, || {
-            for MaskDraw { path, clip, alpha } in mask {
-                let draw_mask = || {
-                    canvas.save_layer(alpha);
-                    self.shadow(&path, Color::WHITE);
-                    self.stroke(&path, Color::WHITE, text.outline_width);
-                    canvas.fill(&path, Color::WHITE, FillRule::NonZero);
-                    canvas.restore();
-                };
-                if let Some(clip) = clip {
-                    canvas.mask(draw_mask, || {
-                        canvas.rect(clip, Corners::Round(0.), Color::WHITE)
-                    });
-                } else {
-                    draw_mask();
+        let mask = self.mask(masks, shaky, work)?;
+        canvas.mask(
+            || self.record_glyphs(shaky, work),
+            || {
+                for MaskDraw { path, clip, alpha } in mask {
+                    let draw_mask = || {
+                        canvas.save_layer(alpha);
+                        self.shadow(&path, Color::WHITE);
+                        self.stroke(&path, Color::WHITE, text.outline_width);
+                        canvas.fill(&path, Color::WHITE, FillRule::NonZero);
+                        canvas.restore();
+                    };
+                    if let Some(clip) = clip {
+                        canvas.mask(draw_mask, || {
+                            canvas.rect(clip, Corners::Round(0.), Color::WHITE)
+                        });
+                    } else {
+                        draw_mask();
+                    }
                 }
-            }
-        })
+            },
+        )
     }
 
     fn record_glyphs(&self, shaky: &[ResolvedShakyPath], work: &mut usize) -> Result<(), String> {
@@ -478,7 +480,7 @@ impl TextRendering<'_> {
             text.shadow_blur,
         );
         for (index, unit) in text.layout.mask_units.iter().enumerate() {
-            if unit.path.is_empty() {
+            if unit.path.as_slice().is_empty() {
                 continue;
             }
             let path = draw::shake(&unit.path, shaky, work)?;

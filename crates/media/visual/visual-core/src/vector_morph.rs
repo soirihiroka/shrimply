@@ -317,8 +317,8 @@ fn draw_object(
     for layer in appearance.iter().filter(|layer| layer.color.a > 0.) {
         canvas.save();
         canvas.translate(layer.offset);
-        for &effect in layer.effects.iter().rev() {
-            canvas.save_layer_with(1., effect);
+        for effect in layer.effects.iter().rev() {
+            canvas.save_layer_with(1., effect.clone());
         }
         canvas.blur(layer.blur, || {
             let mut color = layer.color;

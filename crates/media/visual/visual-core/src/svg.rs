@@ -163,7 +163,7 @@ fn silhouette(canvas: &Canvas, choice: &VectorPath, path: &Path, opacity: f32) {
         choice.fill.is_some(),
         choice.stroke.map_or(0., |(_, width)| width),
     );
-    let color = Color::WHITE.alpha_multiply(opacity);
+    let color = Color::<f32>::WHITE.with_alpha(opacity);
     if fill && stroke > 0. && opacity < 1. {
         canvas.save_layer(opacity);
         canvas.fill(path, Color::WHITE, choice.fill_rule);

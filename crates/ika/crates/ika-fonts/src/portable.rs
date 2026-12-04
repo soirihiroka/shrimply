@@ -10,7 +10,7 @@ pub use layout::{
 };
 
 use crate::{ShapedText, TextSegment};
-use parley::{Brush, GlyphRun, Layout, PositionedLayoutItem};
+use parley::{Brush, FontData, GlyphRun, Layout, PositionedLayoutItem};
 use skrifa::{
     FontRef, MetadataProvider,
     instance::Size,
@@ -51,7 +51,7 @@ pub fn outlines(layout: &Layout<()>, max_bytes: usize) -> Result<Arc<ShapedText>
             let PositionedLayoutItem::GlyphRun(glyphs) = item else {
                 continue;
             };
-            append_run(&mut pen, &glyphs, baseline, max_bytes)?;
+            append_run(&mut pen, &glyphs, baseline, max_bytes, None)?;
         }
     }
     Ok(Arc::new(ShapedText::from_outlines(
@@ -62,12 +62,25 @@ pub fn outlines(layout: &Layout<()>, max_bytes: usize) -> Result<Arc<ShapedText>
     )))
 }
 
-/// Visit styled outlines in top-left layout coordinates.
+/// A styled outline batch or a glyph that needs its font's paint or bitmap tables.
+pub enum GlyphDrawing<'a> {
+    Outline(&'a [TextSegment]),
+    Raster(RasterGlyph<'a>),
+}
+
+pub struct RasterGlyph<'a> {
+    pub font: &'a FontData,
+    pub id: u32,
+    pub position: [f32; 2],
+    pub size: f32,
+}
+
+/// Visit styled glyphs in top-left layout coordinates and in painting order.
 pub fn visit_runs<B: Brush>(
     layout: &Layout<B>,
     visible_y: Option<[f32; 2]>,
     max_bytes: usize,
-    mut visit: impl FnMut(&B, &[TextSegment]),
+    mut visit: impl FnMut(&B, GlyphDrawing<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut pen = Pen {
         outline: Vec::new(),
@@ -88,20 +101,48 @@ pub fn visit_runs<B: Brush>(
             let PositionedLayoutItem::GlyphRun(glyphs) = item else {
                 continue;
             };
-            pen.outline.clear();
-            append_run(&mut pen, &glyphs, 0., remaining)?;
-            remaining -= pen.outline.len() * std::mem::size_of::<TextSegment>();
-            visit(&glyphs.style().brush, &pen.outline);
+            let brush = &glyphs.style().brush;
+            let budget = remaining;
+            append_run(
+                &mut pen,
+                &glyphs,
+                0.,
+                budget,
+                Some(&mut |pen, glyph| {
+                    visit_outline(&mut visit, brush, pen, &mut remaining)?;
+                    visit(brush, GlyphDrawing::Raster(glyph))
+                }),
+            )?;
+            visit_outline(&mut visit, brush, &mut pen, &mut remaining)?;
         }
     }
     Ok(())
 }
+
+fn visit_outline<B>(
+    visit: &mut impl FnMut(&B, GlyphDrawing<'_>) -> Result<(), String>,
+    brush: &B,
+    pen: &mut Pen,
+    remaining: &mut usize,
+) -> Result<(), String> {
+    if !pen.outline.is_empty() {
+        *remaining = remaining
+            .checked_sub(pen.outline.len() * std::mem::size_of::<TextSegment>())
+            .ok_or("text exceeds its glyph outline byte budget")?;
+        visit(brush, GlyphDrawing::Outline(&pen.outline))?;
+        pen.outline.clear();
+    }
+    Ok(())
+}
+
+type GlyphFallback<'a> = dyn FnMut(&mut Pen, RasterGlyph<'_>) -> Result<(), String> + 'a;
 
 fn append_run<B: Brush>(
     pen: &mut Pen,
     glyphs: &GlyphRun<'_, B>,
     baseline: f32,
     max_bytes: usize,
+    mut fallback: Option<&mut GlyphFallback<'_>>,
 ) -> Result<(), String> {
     let run = glyphs.run();
     let font = run.font();
@@ -117,16 +158,35 @@ fn append_run<B: Brush>(
         .iter()
         .map(|coord| skrifa::instance::NormalizedCoord::from_bits(coord.to_bits()))
         .collect();
-    let settings = || DrawSettings::unhinted(Size::new(run.font_size()), coords.as_slice());
+    let size = Size::new(run.font_size());
+    let settings = || DrawSettings::unhinted(size, coords.as_slice());
+    let colors = face.color_glyphs();
+    let bitmaps = face.bitmap_strikes();
     for glyph in glyphs.positioned_glyphs() {
-        if glyph.id == 0 {
+        let id = glyph.id.into();
+        let outline = outlines.get(id);
+        if let Some(fallback) = &mut fallback
+            && (outline.is_none()
+                || colors.get(id).is_some()
+                || bitmaps.glyph_for_size(size, id).is_some())
+        {
+            fallback(
+                pen,
+                RasterGlyph {
+                    font,
+                    id: glyph.id,
+                    position: [glyph.x, glyph.y],
+                    size: run.font_size(),
+                },
+            )?;
+            continue;
+        }
+        if glyph.id == 0 && fallback.is_none() {
             return Err(
                 "font has a missing glyph; choose an outline font with the necessary glyphs".into(),
             );
         }
-        let outline = outlines
-            .get(glyph.id.into())
-            .ok_or("color and bitmap glyphs require an outline font")?;
+        let outline = outline.ok_or("color and bitmap glyphs require an outline font")?;
         pen.offset = [f64::from(glyph.x), f64::from(glyph.y - baseline)];
         outline
             .draw(settings(), pen)

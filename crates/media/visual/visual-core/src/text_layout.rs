@@ -490,12 +490,12 @@ fn build(key: &Key) -> TextLayout {
         .collect();
     let subpaths = subpaths
         .into_iter()
-        .filter(|path| !path.is_empty())
+        .filter(|path| !path.as_slice().is_empty())
         .collect::<Vec<_>>();
     let word_subpaths = word_subpaths
         .into_iter()
         .map(|builder| builder.build())
-        .filter(|path| !path.is_empty())
+        .filter(|path| !path.as_slice().is_empty())
         .collect::<Vec<_>>();
 
     TextLayout {

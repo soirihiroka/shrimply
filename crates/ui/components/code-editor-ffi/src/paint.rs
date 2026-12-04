@@ -176,13 +176,75 @@ fn code_layout(
         .expect("shape native editor text")
 }
 
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(super) struct GlyphKey {
+    font: u64,
+    face: u32,
+    id: u32,
+    size: u32,
+    color: [u32; 4],
+}
+
+pub(super) struct GlyphBitmap {
+    bitmap: ika::gpu::canvas::Bitmap,
+    origin: [i32; 2],
+}
+
+pub(super) type GlyphCache =
+    shrimply_resource_pipeline::cache::Cache<GlyphKey, Option<GlyphBitmap>>;
+
 fn draw_layout(
     canvas: &Canvas,
     layout: &Layout<Color>,
     visible_y: Option<[f32; 2]>,
+    cache: &mut GlyphCache,
 ) -> Result<(), String> {
-    portable::visit_runs(layout, visible_y, OUTLINE_BUDGET, |color, outline| {
-        canvas.fill(&draw::outline(outline), *color, FillRule::NonZero);
+    let scale = canvas.pixel_scale().max_element().max(1.);
+    portable::visit_runs(layout, visible_y, OUTLINE_BUDGET, |color, drawing| {
+        match drawing {
+            portable::GlyphDrawing::Outline(outline) => {
+                canvas.fill(&draw::outline(outline), *color, FillRule::NonZero);
+            }
+            portable::GlyphDrawing::Raster(glyph) => {
+                let key = GlyphKey {
+                    font: glyph.font.data.id(),
+                    face: glyph.font.index,
+                    id: glyph.id,
+                    size: (glyph.size * scale).to_bits(),
+                    color: color.to_array().map(f32::to_bits),
+                };
+                let saved = if let Some(saved) = cache.get(&key) {
+                    saved
+                } else {
+                    let mut bytes = 0;
+                    let raster = glyph.rasterize(scale, color.to_array())?;
+                    let saved = raster
+                        .map(|raster| {
+                            bytes = raster.pixels.len();
+                            Ok::<_, String>(GlyphBitmap {
+                                origin: raster.origin,
+                                bitmap: ika::gpu::canvas::Bitmap::from_premultiplied(
+                                    raster.size,
+                                    raster.pixels,
+                                )?,
+                            })
+                        })
+                        .transpose()?;
+                    let saved = std::sync::Arc::new(saved);
+                    cache.insert(key, saved.clone(), bytes);
+                    saved
+                };
+                if let Some(raster) = saved.as_ref() {
+                    let [x, y] = glyph.position;
+                    let [left, top] = raster.origin.map(|side| side as f32 / scale);
+                    let [width, height] = raster.bitmap.size().map(|side| side as f32 / scale);
+                    let bounds =
+                        draw::rect([x + left, y + top, x + left + width, y + top + height]);
+                    canvas.image(bounds, &raster.bitmap, 1.);
+                }
+            }
+        }
+        Ok(())
     })
 }
 
@@ -292,7 +354,12 @@ impl Editor {
         for rect in range_boxes(layout, display, selection) {
             fill(canvas, rect, theme.accent_bg.alpha_multiply(0.32));
         }
-        let drawn = draw_layout(canvas, layout, Some([-origin.y, viewport[1] - origin.y]));
+        let drawn = draw_layout(
+            canvas,
+            layout,
+            Some([-origin.y, viewport[1] - origin.y]),
+            &mut self.glyphs,
+        );
         let underlines = marks
             .into_iter()
             .chain(definition.map(|range| (range, theme.accent_blue_standalone)))
@@ -352,7 +419,7 @@ impl Editor {
                     popup.left() + INSET,
                     top + (SUGGESTION_HEIGHT - label.height()) / 2.,
                 ));
-                let result = draw_layout(canvas, &label, None);
+                let result = draw_layout(canvas, &label, None, &mut self.glyphs);
                 canvas.restore();
                 if let Err(error) = result {
                     canvas.restore();

@@ -53,6 +53,7 @@ class Path:
         self._contours.append(((float(x), float(y)), []))
 
     def lineTo(self, x: float, y: float) -> None:
+        x, y = float(x), float(y)
         x0, y0 = self._current_point()
         self.cubicTo(
             (2 * x0 + x) / 3,
@@ -64,6 +65,7 @@ class Path:
         )
 
     def quadTo(self, x1: float, y1: float, x: float, y: float) -> None:
+        x1, y1, x, y = float(x1), float(y1), float(x), float(y)
         x0, y0 = self._current_point()
         self.cubicTo(
             (x0 + 2 * x1) / 3,

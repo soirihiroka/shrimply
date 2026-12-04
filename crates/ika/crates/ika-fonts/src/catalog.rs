@@ -95,31 +95,13 @@ impl FontFace {
         size: f32,
         color: [f32; 4],
     ) -> Result<Option<RasterizedText>, String> {
-        let library = Library::init().map_err(|error| error.to_string())?;
-        let face = library
-            .new_memory_face(self.bytes().to_vec(), self.index as isize)
-            .map_err(|error| error.to_string())?;
-        let face = cairo::FontFace::create_from_ft(&face).map_err(|error| error.to_string())?;
-        let measure = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1)
-            .map_err(|error| error.to_string())?;
-        let context = cairo::Context::new(&measure).map_err(|error| error.to_string())?;
-        context.set_font_face(&face);
-        context.set_font_size(f64::from(size));
-        let ink = context
-            .text_extents(text)
-            .map_err(|error| error.to_string())?;
-        let x = ink.x_bearing().floor() as i32;
-        let y = ink.y_bearing().floor() as i32;
-        let width = (ink.x_bearing() + ink.width()).ceil() as i32 - x;
-        let height = (ink.y_bearing() + ink.height()).ceil() as i32 - y;
-        raster::draw_region([x, y, width, height], |context| {
-            context.set_font_face(&face);
-            context.set_font_size(f64::from(size));
-            let [r, g, b, a] = color.map(f64::from);
-            context.set_source_rgba(r, g, b, a);
-            context.move_to(0., 0.);
-            context.show_text(text).map_err(|error| error.to_string())
-        })
+        raster::exact(
+            &self.data,
+            self.index,
+            size,
+            color,
+            raster::GlyphInput::Text(text),
+        )
     }
 
     fn font(&self) -> FontRef<'_> {

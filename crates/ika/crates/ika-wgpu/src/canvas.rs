@@ -43,6 +43,13 @@ impl Bitmap {
         })
     }
 
+    pub fn from_premultiplied(size: [u32; 2], mut pixels: Vec<u8>) -> Result<Self, String> {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            *pixel = Color::from(*pixel).unpremultiply().to_array();
+        }
+        Self::new(size, pixels)
+    }
+
     pub fn size(&self) -> [u32; 2] {
         self.size
     }

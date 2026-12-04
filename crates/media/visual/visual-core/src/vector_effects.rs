@@ -256,7 +256,7 @@ impl EffectPath<'_> {
                         || {
                             canvas.fill(
                                 path,
-                                Color::WHITE.alpha_multiply(opacity),
+                                Color::<f32>::WHITE.with_alpha(opacity),
                                 FillRule::NonZero,
                             )
                         },
@@ -274,7 +274,7 @@ impl EffectPath<'_> {
                 let width = (trace_width * 1.6 * transition.effect_amount).max(1.);
                 canvas.stroke(
                     &partial,
-                    Color::WHITE.alpha_multiply(opacity),
+                    Color::<f32>::WHITE.with_alpha(opacity),
                     draw::StrokeOptions::default().with_line_width(width),
                 );
             }

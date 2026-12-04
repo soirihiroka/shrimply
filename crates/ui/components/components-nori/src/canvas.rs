@@ -409,11 +409,8 @@ pub fn ika_rect(bounds: Rect) -> draw::Rect {
 }
 
 pub(crate) fn glyph_bitmap(raster: ika_fonts::native::RasterizedText) -> (Bitmap, Rect) {
-    let mut pixels = raster.pixels;
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        *pixel = Color::from(*pixel).unpremultiply().to_array();
-    }
-    let bitmap = Bitmap::new(raster.size, pixels).expect("valid color glyph bitmap");
+    let bitmap =
+        Bitmap::from_premultiplied(raster.size, raster.pixels).expect("valid color glyph bitmap");
     let bounds = Rect::from_min_size(
         Vec2::from(raster.origin.map(|value| value as f32)),
         Vec2::from(raster.size.map(|value| value as f32)),
