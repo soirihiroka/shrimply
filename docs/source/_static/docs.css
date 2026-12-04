@@ -4,6 +4,7 @@
   color-scheme: light dark;
   --page: light-dark(#fff, #222226);
   --surface: light-dark(#fff, #2e2e32);
+  --card-surface: light-dark(#f3f3f5, var(--surface));
   --text: light-dark(rgb(0 0 6 / 80%), #fff);
   --muted: light-dark(#5e5c64, #c0bfbc);
   --border: light-dark(rgb(0 0 6 / 7%), rgb(255 255 255 / 15%));
@@ -63,19 +64,23 @@ button {
 #page-content { display: contents; }
 
 .site-header {
+  --header-shadow: 0 2px 5px light-dark(rgb(0 0 6 / 12%), rgb(0 0 6 / 36%));
   grid-area: header;
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: .5rem;
   padding: .4rem .75rem;
   background: var(--surface);
-  border-bottom: 1px solid var(--border);
   font-size: .9rem;
   font-weight: 750;
 }
+.site-header:not(:has(+ .sidebar)) { box-shadow: var(--header-shadow); }
 .site-header a { color: var(--text); text-decoration: none; }
 .site-brand, .site-header nav { display: flex; align-items: center; gap: .4rem; }
+.site-brand { margin-inline-start: -.4rem; padding: .15rem .4rem; border-radius: 8px; }
 .site-brand .icon { width: 1.8rem; height: 1.8rem; }
 .site-header nav { margin-inline-start: auto; }
 .site-header nav a { padding: .45rem .65rem; border-radius: 8px; }
@@ -88,11 +93,12 @@ button {
   padding: 0;
   background: none;
 }
-.site-header nav a:hover, .site-header nav [aria-current],
+.site-brand:hover, .site-header nav a:hover, .site-header nav [aria-current],
 #nav-toggle:hover, #nav-toggle[aria-expanded="true"] {
   background: color-mix(in srgb, var(--text) 8%, transparent);
 }
 @media (width < 63rem) {
+  .site-header:has(#nav-toggle[aria-expanded="false"]:not([hidden])) { box-shadow: var(--header-shadow); }
   .site-header:has(#nav-toggle[aria-expanded="false"]:not([hidden])) + .sidebar { display: none; }
 }
 
@@ -270,7 +276,6 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   padding-inline: clamp(1rem, 4vw, 3rem);
 }
 .landing {
-  --card-surface: light-dark(#f3f3f5, var(--surface));
   --card-accent-weight: 32%;
   display: grid;
   gap: clamp(1.5rem, 3vw, 2.5rem);
@@ -408,8 +413,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 }
 .landing-footer {
   margin-block-start: auto;
-  background: var(--surface);
-  border-block-start: 1px solid var(--border);
+  background: var(--card-surface);
 }
 .landing-footer nav {
   display: grid;
@@ -515,7 +519,6 @@ td img:not(.action-icon) { max-width: none; }
     top: 0;
     height: 100dvh;
     overflow: auto;
-    border-inline-end: 1px solid var(--border);
   }
   .sidebar-content { width: var(--sidebar-width); max-width: 100%; margin-inline-start: auto; }
 }
