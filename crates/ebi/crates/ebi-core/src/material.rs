@@ -71,15 +71,8 @@ pub enum Material {
         color: Color,
         grain: f32,
         scale: f32,
-    },
-    Hatches {
-        color: Color,
-        density: f32,
-        angle: f32,
-        width: f32,
-        crosshatch: bool,
-        length: f32,
-        roughness: f32,
+        #[serde(default)]
+        seed: f32,
     },
     Eggshell {
         color: Color,
@@ -112,15 +105,18 @@ impl Material {
                 progress: scalar(progress, "progress", Unit::Number, 0.0..=1.0)?,
                 grain: scalar(grain, "grain", Unit::Number, 0.0..=1.0)?,
             }),
-            ("paper" | "eggshell", [base, grain, scale]) => {
+            ("paper" | "eggshell", [base, grain, scale, variation @ ..])
+                if variation.len() == usize::from(tag == "paper") =>
+            {
                 let color = color(base, "color")?;
                 let grain = scalar(grain, "grain", Unit::Number, 0.0..=1.0)?;
                 let scale = scalar(scale, "scale", Unit::Number, 0.01..=100.0)?;
-                Ok(if tag == "paper" {
+                Ok(if let [seed] = variation {
                     Self::Paper {
                         color,
                         grain,
                         scale,
+                        seed: scalar(seed, "seed", Unit::Number, 0.0..=16_777_215.0)?,
                     }
                 } else {
                     Self::Eggshell {
@@ -128,17 +124,6 @@ impl Material {
                         grain,
                         scale,
                     }
-                })
-            }
-            ("hatches", [ink, density, angle, width, crosshatch, length, roughness]) => {
-                Ok(Self::Hatches {
-                    color: color(ink, "color")?,
-                    density: scalar(density, "density", Unit::Number, 0.01..=1000.0)?,
-                    angle: scalar(angle, "angle", Unit::Angle, -f32::MAX..=f32::MAX)?,
-                    width: scalar(width, "width", Unit::Length, 0.0..=100.0)?,
-                    crosshatch: crosshatch.boolean()?,
-                    length: scalar(length, "length", Unit::Length, 1.0..=1000.0)?,
-                    roughness: scalar(roughness, "roughness", Unit::Number, 0.0..=1.0)?,
                 })
             }
             ("shader", [Value::String(source), inputs, backdrop, work]) => {
@@ -212,43 +197,26 @@ impl Material {
                 color,
                 grain,
                 scale,
+                ..
             }
             | Self::Eggshell {
                 color,
                 grain,
                 scale,
-            } => (
-                if matches!(self, Self::Paper { .. }) {
-                    Op::Paper
-                } else {
-                    Op::Eggshell
-                },
-                vec![
+            } => {
+                let mut fields = vec![
                     rgba(color),
                     numeric(*grain, Unit::Number)?,
                     numeric(*scale, Unit::Number)?,
-                ],
-            ),
-            Self::Hatches {
-                color,
-                density,
-                angle,
-                width,
-                crosshatch,
-                length,
-                roughness,
-            } => (
-                Op::Hatches,
-                vec![
-                    rgba(color),
-                    numeric(*density, Unit::Number)?,
-                    numeric(*angle, Unit::Angle)?,
-                    numeric(*width, Unit::Length)?,
-                    Value::Bool(*crosshatch),
-                    numeric(*length, Unit::Length)?,
-                    numeric(*roughness, Unit::Number)?,
-                ],
-            ),
+                ];
+                let op = if let Self::Paper { seed, .. } = self {
+                    fields.push(numeric(*seed, Unit::Number)?);
+                    Op::Paper
+                } else {
+                    Op::Eggshell
+                };
+                (op, fields)
+            }
             Self::Shader {
                 source,
                 inputs,
@@ -277,17 +245,15 @@ pub enum Op {
     Ripple,
     Shader,
     Paper,
-    Hatches,
     Eggshell,
 }
 
 impl Op {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Glass,
         Self::Ripple,
         Self::Shader,
         Self::Paper,
-        Self::Hatches,
         Self::Eggshell,
     ];
 
@@ -303,15 +269,11 @@ impl Op {
             ),
             Self::Paper => (
                 "Material.paper",
-                "Draw smooth matte paper with fine pulp fibers and a base color. Grain controls contrast from 0 to 1. Scale changes the texture size from 0.01 to 100.",
+                "Draw smooth matte paper with fine pulp fibers and subtle grain. Animate seed to blend between repeatable patterns.",
             ),
             Self::Eggshell => (
                 "Material.eggshell",
                 "Draw a softly textured eggshell finish with a base color. Grain controls contrast from 0 to 1. Scale changes the texture size from 0.01 to 100.",
-            ),
-            Self::Hatches => (
-                "Material.hatches",
-                "Draw bundles of short ink strokes. Density is measured in lines per 100 points. Roughness varies the strokes from 0 to 1. Crosshatch adds a perpendicular pass.",
             ),
             Self::Shader => (
                 "Material.shader",
@@ -343,20 +305,17 @@ impl Op {
                 ("progress", number.clone(), false),
                 ("grain", number, false),
             ],
-            Self::Paper | Self::Eggshell => vec![
-                ("color", Type::Color, false),
-                ("grain", number.clone(), false),
-                ("scale", number, false),
-            ],
-            Self::Hatches => vec![
-                ("color", Type::Color, false),
-                ("density", number.clone(), false),
-                ("angle", Type::Numeric(Unit::Angle), false),
-                ("width", length.clone(), false),
-                ("crosshatch", Type::Bool, false),
-                ("length", length, false),
-                ("roughness", number, false),
-            ],
+            Self::Paper | Self::Eggshell => {
+                let mut parameters = vec![
+                    ("color", Type::Color, false),
+                    ("grain", number.clone(), false),
+                    ("scale", number.clone(), false),
+                ];
+                if self == Self::Paper {
+                    parameters.push(("seed", number, false));
+                }
+                parameters
+            }
             Self::Shader => vec![
                 ("source", Type::String, true),
                 ("inputs", numbers(SHADER_INPUT_COMPONENTS), false),
@@ -413,23 +372,17 @@ impl Op {
                 raw("progress", number(Fraction::new(1u64, 2u64), Unit::Number)),
                 raw("grain", number(Fraction::new(1u64, 4u64), Unit::Number)),
             ],
-            Self::Paper | Self::Eggshell => vec![
-                default_color("color", "light2", 1.into())?,
-                raw("grain", number(Fraction::new(1u64, 2u64), Unit::Number)),
-                raw("scale", number(1.into(), Unit::Number)),
-            ],
-            Self::Hatches => vec![
-                default_color("color", "dark4", Fraction::new(18u64, 25u64))?,
-                raw("density", number(220.into(), Unit::Number)),
-                raw("angle", number(45.into(), Unit::Angle)),
-                raw("width", number(Fraction::new(15u64, 100u64), Unit::Length)),
-                raw("crosshatch", Value::Bool(true)),
-                raw("length", number(12.into(), Unit::Length)),
-                raw(
-                    "roughness",
-                    number(Fraction::new(22u64, 25u64), Unit::Number),
-                ),
-            ],
+            Self::Paper | Self::Eggshell => {
+                let mut fields = vec![
+                    default_color("color", "light2", 1.into())?,
+                    raw("grain", number(Fraction::new(1u64, 2u64), Unit::Number)),
+                    raw("scale", number(1.into(), Unit::Number)),
+                ];
+                if self == Self::Paper {
+                    fields.push(raw("seed", number(0.into(), Unit::Number)));
+                }
+                fields
+            }
             Self::Shader => {
                 let Some(Value::String(source)) = args.get("wgsl") else {
                     return Err("Material.shader needs a compiled GPU function".into());

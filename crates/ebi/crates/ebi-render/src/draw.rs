@@ -62,7 +62,7 @@ impl Surface {
         element: &Element,
         transform: Affine2,
     ) -> Result<Option<Self>, String> {
-        use render::materials::{Eggshell, Glass, Hatches, Paper, Ripple};
+        use render::materials::{Eggshell, Glass, Paper, Ripple};
         let scale = transform
             .matrix2
             .x_axis
@@ -80,14 +80,11 @@ impl Surface {
             {
                 return Ok(None);
             }
-            Material::Paper { color, .. }
-            | Material::Eggshell { color, .. }
-            | Material::Hatches { color, .. }
+            Material::Paper { color, .. } | Material::Eggshell { color, .. }
                 if color.0.a == 0.into() =>
             {
                 return Ok(None);
             }
-            Material::Hatches { width, .. } if *width == 0. => return Ok(None),
             Material::Glass {
                 blur,
                 refraction,
@@ -119,6 +116,7 @@ impl Surface {
                 color: base,
                 grain,
                 scale,
+                ..
             }
             | Material::Eggshell {
                 color: base,
@@ -129,6 +127,10 @@ impl Surface {
                     color: color(base)?,
                     grain: *grain,
                     scale: *scale,
+                    seed: match material {
+                        Material::Paper { seed, .. } => *seed,
+                        _ => 0.,
+                    },
                 };
                 Self::BuiltIn(if matches!(material, Material::Paper { .. }) {
                     surface.material()
@@ -136,26 +138,6 @@ impl Surface {
                     Eggshell(surface).material()
                 })
             }
-            Material::Hatches {
-                color: ink,
-                density,
-                angle,
-                width,
-                crosshatch,
-                length,
-                roughness,
-            } => Self::BuiltIn(
-                Hatches {
-                    color: color(ink)?,
-                    density: *density,
-                    angle: angle.rem_euclid(360.).to_radians(),
-                    width: *width,
-                    cross: *crosshatch,
-                    length: *length,
-                    roughness: *roughness,
-                }
-                .material(),
-            ),
             Material::Shader {
                 source,
                 inputs,

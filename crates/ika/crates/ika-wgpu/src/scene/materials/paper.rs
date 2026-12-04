@@ -8,6 +8,8 @@ pub struct Paper {
     pub grain: f32,
     /// Grain size multiplier from 0.01 to 100.
     pub scale: f32,
+    /// Integer seeds are repeatable. Fractions blend adjacent patterns.
+    pub seed: f32,
 }
 
 impl Paper {
@@ -20,7 +22,7 @@ impl Paper {
             wgsl,
             inputs: [
                 self.color.to_array(),
-                [self.grain, self.scale, 0., 0.],
+                [self.grain, self.scale, self.seed, 0.],
                 [0.; 4],
                 [0.; 4],
             ],

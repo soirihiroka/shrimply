@@ -20,10 +20,7 @@ fn material_constructors_appear_in_editor_completion() {
         .iter()
         .map(|candidate| candidate.name.as_str())
         .collect();
-    assert_eq!(
-        names,
-        ["eggshell", "glass", "hatches", "paper", "ripple", "shader"]
-    );
+    assert_eq!(names, ["eggshell", "glass", "paper", "ripple", "shader"]);
 }
 
 #[test]

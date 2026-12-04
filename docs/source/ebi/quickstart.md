@@ -27,9 +27,6 @@ let eggshell_start = launch_position(eggshell_rng)
 let glass = Material.glass(blur = 4pt, refraction = 14pt, tint = Color("blue1").alpha(32%))
 let paper = Material.paper(color = Color("light2"), grain = 0.7)
 let eggshell = Material.eggshell(color = Color("purple1"))
-let hatches = Material.hatches(
-    color = Color("dark4").alpha(58%), density = 250, width = 0.13pt, length = 9pt, roughness = 0.86,
-)
 let rest_radius = 40pt
 mut tonal_radius = rest_radius
 let blue = <Box position={blue_start} w-126 h-126 rounded-32 corner_style="continuous" material={glass}
@@ -38,7 +35,7 @@ let orange = <Box position={orange_start} w-150 h-84 radius={tonal_radius}
     fill="orange1" rotation={-24deg} x_align={Align.Center} y_align={Align.Center}/>
 let sheet = <Box position={paper_start} w-114 h-66 rounded-2 material={paper}
     rotation={24deg} x_align={Align.Center} y_align={Align.Center}/>
-let green = <Box position={green_start} w-96 h-96 rounded-full fill="green1" material={hatches}
+let green = <Box position={green_start} w-96 h-96 rounded-full fill="green1"
     x_align={Align.Center} y_align={Align.Center}/>
 let painted = <Box position={eggshell_start} w-92 h-68 rounded-10 material={eggshell}
     x_align={Align.Center} y_align={Align.Center}/>
@@ -125,8 +122,7 @@ Change the alpha of its Adwaita blue tint to adjust how much of the artwork
 shows through. The orange shape animates its corner radius over a tonal fill,
 inspired by Material 3 Expressive.
 The light sheet uses `Material.paper` for subtle fibers, the purple shape
-uses `Material.eggshell` for a stippled paint finish, and the green circle
-uses `Material.hatches` for densely layered ink.
+uses `Material.eggshell` for a fine, pebbled finish.
 [Surface controls and more examples](layout.md#surface-materials)
 
 ```console

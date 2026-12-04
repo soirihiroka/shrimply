@@ -127,16 +127,18 @@ animate(strength, to=35%, duration=1s, ease="linear")
 }
 
 #[test]
-fn paper_material_renders_tint_grain_and_scale() {
+fn paper_material_renders_tint_grain_scale_and_animated_seed() {
     let scene = scene_in(
         r#"
 mut grain = 0
 mut scale = 1
-sig paper = Material.paper(color=Color("brown3"), grain=grain, scale=scale)
+mut seed = 0
+sig paper = Material.paper(color=Color("brown3"), grain=grain, scale=scale, seed=seed)
 Animation(children=[Box(width=48pt, height=48pt, radius=8pt, material=paper,
     x_align=Align.Center, y_align=Align.Center)])
 animate(grain, to=1, duration=1s, ease="linear")
 animate(scale, to=2, duration=1s, ease="linear")
+animate(seed, to=1, duration=1s, ease="linear")
 "#,
         64,
         64,
@@ -146,51 +148,33 @@ animate(scale, to=2, duration=1s, ease="linear")
     let flat = renderer.render(&scene, 0.into(), &options).unwrap();
     let textured = renderer.render(&scene, 1.into(), &options).unwrap();
     let rescaled = renderer.render(&scene, 2.into(), &options).unwrap();
-    let [flat, textured, rescaled] =
-        [&flat, &textured, &rescaled].map(|frame| frame.rgba.as_chunks::<4>().0);
+    let blended = renderer
+        .render(&scene, Fraction::new(5u64, 2u64), &options)
+        .unwrap();
+    let reseeded = renderer.render(&scene, 3.into(), &options).unwrap();
+    let [flat, textured, rescaled, blended, reseeded] =
+        [&flat, &textured, &rescaled, &blended, &reseeded]
+            .map(|frame| frame.rgba.as_chunks::<4>().0);
     let inside = || (20..44).flat_map(|y| (20..44).map(move |x| y * 64 + x));
     assert!(inside().all(|i| flat[i] == [152, 106, 68, 255]));
     assert!(inside().any(|i| textured[i][0].abs_diff(flat[i][0]) > 2));
     assert!(inside().any(|i| rescaled[i][0].abs_diff(textured[i][0]) > 2));
+    assert!(inside().any(|i| blended[i] != rescaled[i]));
+    assert!(inside().any(|i| blended[i] != reseeded[i]));
     assert_eq!(textured[0][3], 0);
 }
 
 #[test]
-fn hatches_material_renders_ink_with_gaps_and_rotates() {
-    let scene = scene_in(
-        r#"
-mut angle = 0deg
-sig ink = Material.hatches(color=Color("dark5"), density=20, angle=angle,
-    width=1pt, crosshatch=true, length=20pt, roughness=0.7)
-Animation(children=[Box(width=48pt, height=48pt, material=ink,
-    x_align=Align.Center, y_align=Align.Center)])
-animate(angle, to=35deg, duration=1s, ease="linear")
-"#,
-        64,
-        64,
-    );
-    let mut renderer = Renderer::default();
-    let options = Options::for_animation(scene.animation());
-    let initial = renderer.render(&scene, 0.into(), &options).unwrap();
-    let rotated = renderer.render(&scene, 1.into(), &options).unwrap();
-    let pixels = initial.rgba.as_chunks::<4>().0;
-    let inside = || (20..44).flat_map(|y| (20..44).map(move |x| y * 64 + x));
-    assert!(inside().any(|i| pixels[i][3] > 128));
-    assert!(inside().any(|i| pixels[i][3] < 16));
-    assert_ne!(initial.rgba, rotated.rgba);
-}
-
-#[test]
-fn paper_and_hatches_follow_box_translation_and_rotation() {
+fn paper_and_eggshell_follow_box_translation_and_rotation() {
     let scene = scene_in(
         r#"
 let paper = Material.paper(grain=1)
-let ink = Material.hatches(color=Color("black"), density=38, crosshatch=true)
+let eggshell = Material.eggshell(color=Color("blue1"), grain=1)
 <Animation>
     <Box w-32 h-32 position={[-32pt, -32pt]} material={paper} x_align={Align.Center} y_align={Align.Center}/>
     <Box w-32 h-32 position={[32pt, -32pt]} rotation={90deg} material={paper} x_align={Align.Center} y_align={Align.Center}/>
-    <Box w-32 h-32 position={[-32pt, 32pt]} material={ink} x_align={Align.Center} y_align={Align.Center}/>
-    <Box w-32 h-32 position={[32pt, 32pt]} rotation={90deg} material={ink} x_align={Align.Center} y_align={Align.Center}/>
+    <Box w-32 h-32 position={[-32pt, 32pt]} material={eggshell} x_align={Align.Center} y_align={Align.Center}/>
+    <Box w-32 h-32 position={[32pt, 32pt]} rotation={90deg} material={eggshell} x_align={Align.Center} y_align={Align.Center}/>
 </Animation>
 "#,
         128,

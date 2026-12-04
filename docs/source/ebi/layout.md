@@ -199,14 +199,20 @@ wait(350ms)
 
 ### Paper
 
-`Material.paper` shows fine, faint fibers on a smooth sheet. Set `color`
-for the sheet's own base tone, `grain` from 0 to 1 for texture strength, and
-`scale` from 0.01 to 100 to size the texture. A scale of 2 makes the
-texture twice as large. The finish moves and rotates with its box.
+`Material.paper` shows fine fibers and faint gradient noise on a smooth
+sheet. Set `color` for the sheet's base tone, `grain` from 0 to 1 for
+texture strength, and `scale` from 0.01 to 100 to size the texture. The
+finish moves and rotates with its box.
+
+Set `seed` to a whole number for a repeatable pattern. Fractional seeds
+blend neighboring patterns. The blue paper below animates `seed` from 0
+to 2 and back.
 
 ```ebi-demo
 let white = Material.paper()
 let blue = Color("blue1")
+mut seed = 0
+sig blue_paper = Material.paper(color = blue, seed = seed)
 
 <Box w-full h-full p-12 gap-8 flex-row items-center fill="dark4">
     <Box flex-1 h-166 gap-6 flex-col>
@@ -215,39 +221,20 @@ let blue = Color("blue1")
     </Box>
     <Box flex-1 h-166 gap-6 flex-col>
         <Text text-sm fill="light1">Blue paper</Text>
-        <Box w-full h-144 rounded-4 material={Material.paper(color = blue)}/>
+        <Box w-full h-144 rounded-4 material={blue_paper}/>
     </Box>
     <Box flex-1 h-166 gap-6 flex-col>
         <Text text-sm fill="light1">Eggshell</Text>
         <Box w-full h-144 rounded-4 material={Material.eggshell(color = blue)}/>
     </Box>
 </Box>
+
+animate(seed, to = 2, duration = 3s, ease = "linear")
+animate(seed, to = 0, duration = 3s, ease = "linear")
 ```
 
 ### Eggshell
 
-`Material.eggshell` gives the surface a fine stippled paint finish. The
-right swatch uses the same blue as the paper beside it. Eggshell accepts
-the same `color`, `grain`, and `scale` controls.
-
-### Hatches
-
-`Material.hatches` draws short ink strokes over the box's fill. Set
-`density` in strokes per 100 points, `angle` for the base direction,
-and `width` and `length` in points. `roughness` varies stroke direction
-and how the ends break up. Set `crosshatch = true` to layer strokes across
-the base direction. An alpha channel in `color` softens the ink.
-
-```ebi-demo
-let graphite = Color("dark4").alpha(72%)
-let pencil = Material.hatches(color = graphite)
-let fine = Material.hatches(
-    color = graphite, density = 280, angle = 42deg, width = 0.12pt,
-    length = 9pt, roughness = 0.9,
-)
-
-<Box w-full h-full p-16 gap-12 flex-row items-center fill="dark4">
-    <Box flex-1 h-144 rounded-4 fill="light2" material={pencil}/>
-    <Box flex-1 h-144 rounded-4 fill="light2" material={fine}/>
-</Box>
-```
+`Material.eggshell` gives the surface a fine, pebbled finish with small
+highlights and shadows. The right swatch uses the same blue as the paper
+beside it. Eggshell accepts the same `color`, `grain`, and `scale` controls.
