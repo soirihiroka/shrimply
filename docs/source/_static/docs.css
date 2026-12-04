@@ -306,14 +306,17 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 .hero-preview {
   position: relative;
   align-self: stretch;
-  margin: var(--hero-inset) var(--hero-inset) 0 0;
+  margin-block-start: var(--hero-inset);
+  margin-inline-end: clamp(0px, calc(100% - 36rem), var(--hero-inset));
   overflow: hidden;
 }
 .landing-screenshot {
   position: absolute;
-  inset-block-start: 0;
-  inset-inline-start: 0;
+  inset: 0;
   width: 100%;
+  height: calc(100% + 1.5rem);
+  object-fit: cover;
+  object-position: left top;
 }
 .landing-install { scroll-margin-top: 1rem; }
 .landing-install h2 { margin: 0; color: var(--text); font-size: 1.55rem; }
@@ -424,6 +427,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 @media (width < 56rem) {
   .landing-hero { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .hero-preview { aspect-ratio: 12 / 5; margin: 0 var(--hero-inset); }
+  .landing-screenshot { height: auto; }
 }
 @media (width < 40rem) {
   .landing-links { grid-template-columns: minmax(0, 1fr); }

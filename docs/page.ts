@@ -86,7 +86,7 @@ function SiteDocument({ title, docsUrl = hostedDocsUrl, head, children }: Docume
 type Installation = { flatpak: string; homebrew: string; obtainium: string };
 
 function Landing({ flatpak, homebrew, obtainium }: Installation) {
-  const description = "A modern cross-platform, open-source nonlinear video editor for complex workflows.";
+  const description = "Shrimply is a modern cross-platform, open-source nonlinear video editor for complex workflows.";
   const platforms = [
     { id: "linux", name: "Linux", steps: template`<pre><code>${escape(flatpak)}</code></pre>` },
     { id: "macos", name: "macOS", steps: template`<pre><code>${escape(homebrew)}</code></pre>` },
@@ -103,7 +103,7 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
     <section class="landing-hero" aria-labelledby="landing-title">
       <div class="hero-intro">
         <img class="hero-icon" src="${hostedDocsUrl("_static/shrimply.svg")}" width="128" height="128" alt="">
-        <h1 id="landing-title"><em>shimple</em> yet <em>powerful</em></h1>
+        <h1 id="landing-title"><em>shimple</em> yet <em>powerful.</em></h1>
         <p>${escape(description)}</p>
         <div class="hero-actions">
           <a class="action-link primary" href="#install">${installIcon}Install</a>
