@@ -28,7 +28,7 @@ const PROGRESS_LOG_INTERVAL: Duration = Duration::from_secs(1);
 const PROGRESS_LOG_FRAME_INTERVAL: u64 = 30;
 const MAX_IR_PACKET_BYTES: usize = 256 * 1024 * 1024;
 static NEXT_SOCKET: AtomicU64 = AtomicU64::new(1);
-type SceneCache = HashMap<AssetSnapshot, Result<Vec<String>, String>>;
+type SceneCache = HashMap<AssetSnapshot, Vec<String>>;
 static SCENE_CACHE: OnceLock<Mutex<SceneCache>> = OnceLock::new();
 static COMPILE_GATE: Mutex<()> = Mutex::new(());
 
@@ -262,6 +262,7 @@ fn uv_executable() -> Result<PathBuf, String> {
 }
 
 fn python_command(module: &str) -> Result<(Command, bool), String> {
+    let python = "3.14";
     #[cfg(target_os = "linux")]
     let installed = std::env::current_exe()
         .map_err(|error| format!("locate installed Manim worker: {error}"))?
@@ -269,21 +270,16 @@ fn python_command(module: &str) -> Result<(Command, bool), String> {
         .map(|prefix| prefix.join("share/shrimply/crates/media/visual/manim/manim-bridge/python"))
         .find(|project| project.is_dir());
     #[cfg(target_os = "linux")]
-    if let Some(project) = installed.as_ref()
-        && project.join(".venv/bin/python").is_file()
-    {
-        // Flatpak prepares dependencies against its SDK during packaging. Run
-        // that environment directly: the runtime has no compiler or headers.
-        let mut command = Command::new(project.join(".venv/bin/python"));
-        command
-            .arg(project.join(format!("shrimply_manim/{module}.py")))
-            .env("PYTHONDONTWRITEBYTECODE", "1");
-        return Ok((command, true));
-    }
+    let flatpak = std::env::var_os("FLATPAK_ID").is_some();
     #[cfg(target_os = "linux")]
-    if std::env::var_os("FLATPAK_ID").is_some() {
-        return Err("Bundled Manim Python environment is missing".into());
-    }
+    let python = if flatpak {
+        if installed.is_none() {
+            return Err("Bundled Manim worker is missing".into());
+        }
+        "/usr/bin/python3.14"
+    } else {
+        python
+    };
     let executable = uv_executable()?;
     let macos = executable
         .parent()
@@ -304,25 +300,28 @@ fn python_command(module: &str) -> Result<(Command, bool), String> {
     let project = installed.unwrap_or(project);
     let mut command = Command::new(&executable);
     command
-        .args(["run", "--python", "3.14", "--project"])
+        .args(["run", "--python", python, "--project"])
         .arg(&project);
-    let environment = std::env::var_os("UV_PROJECT_ENVIRONMENT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| project.join(".venv"));
+    #[cfg(target_os = "linux")]
+    if flatpak {
+        command.args(["--no-python-downloads", "--no-build-package", "manimpango"]);
+    }
+    let environment = std::env::var_os("UV_PROJECT_ENVIRONMENT").map(PathBuf::from);
     #[cfg(target_os = "linux")]
     let environment = if installed_environment {
-        let environment = match std::env::var_os("UV_PROJECT_ENVIRONMENT") {
-            Some(path) => PathBuf::from(path),
+        let environment = match environment {
+            Some(path) => path,
             None => shrimply_path_core::cache_directory()?.join("manim"),
         };
         command
             .args(["--frozen", "--no-dev", "--no-editable"])
             .env("UV_PROJECT_ENVIRONMENT", &environment)
             .env("PYTHONDONTWRITEBYTECODE", "1");
-        environment
+        Some(environment)
     } else {
         environment
     };
+    let environment = environment.unwrap_or_else(|| project.join(".venv"));
     #[cfg(target_os = "macos")]
     let environment = if macos.is_some() {
         use objc2_foundation::{NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask};
@@ -486,8 +485,8 @@ pub fn discover_scenes(source: &Asset) -> Result<Vec<String>, String> {
     {
         let mut cache = cache.lock().expect("Manim scene cache poisoned");
         cache.retain(|snapshot, _| snapshot.asset() != source || snapshot == &key);
-        if let Some(result) = cache.get(&key) {
-            return result.clone();
+        if let Some(scenes) = cache.get(&key) {
+            return Ok(scenes.clone());
         }
     }
 
@@ -516,11 +515,12 @@ pub fn discover_scenes(source: &Asset) -> Result<Vec<String>, String> {
         Ok(scenes)
     });
     key.verify_current()?;
+    let scenes = result?;
     cache
         .lock()
         .expect("Manim scene cache poisoned")
-        .insert(key, result.clone());
-    result
+        .insert(key, scenes.clone());
+    Ok(scenes)
 }
 
 pub fn invalidate_ir_cache(source: &Asset) -> Result<(), String> {

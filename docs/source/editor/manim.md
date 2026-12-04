@@ -8,8 +8,9 @@ Manim files need approval before they run. See [Security](../extra/security.md).
 
 ## Create a scene
 
-Shrimply includes its own copy of Manim. Scene files import that copy through
-`manimlib` and define at least one `Scene` subclass:
+Shrimply uses a pinned version of ManimGL. The Flatpak downloads the Manim
+environment the first time you open a Manim scene, then reuses it offline.
+Scene files import `manimlib` and define at least one `Scene` subclass.
 
 ```python
 from manimlib import *
