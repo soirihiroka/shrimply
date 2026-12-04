@@ -165,7 +165,7 @@ impl QtCodeEditor {
     }
     fn caret(&mut self) -> [f32; 4] {
         let rect = self.0.caret_rect();
-        [rect.left, rect.top, rect.width(), rect.height()]
+        [rect.left(), rect.top(), rect.width(), rect.height()]
     }
     #[allow(clippy::too_many_arguments)]
     fn draw(
