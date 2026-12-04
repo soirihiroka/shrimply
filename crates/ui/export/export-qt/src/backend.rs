@@ -8,7 +8,7 @@ use shrimply_export_core::{
     job::{Job, Outcome, Update},
     video::settings,
 };
-use shrimply_export_core::{json, media::Request, output, project, time_format};
+use shrimply_export_core::{media::Request, output, project, time_format};
 use shrimply_export_cuda as video;
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -43,13 +43,10 @@ fn context() -> Context {
     })
 }
 
-enum Completion {
-    Media {
-        paths: Vec<PathBuf>,
-        elapsed: Duration,
-        kind: &'static str,
-    },
-    Json(PathBuf),
+struct Completion {
+    paths: Vec<PathBuf>,
+    elapsed: Duration,
+    kind: &'static str,
 }
 
 #[cxx_qt::bridge]
@@ -81,9 +78,6 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "startExport"]
         fn start_export(self: Pin<&mut ExportBackend>) -> bool;
-        #[qinvokable]
-        #[cxx_name = "startJson"]
-        fn start_json(self: Pin<&mut ExportBackend>) -> bool;
         #[qinvokable]
         fn cancel(self: Pin<&mut ExportBackend>);
         #[qinvokable]
@@ -216,7 +210,7 @@ impl qobject::ExportBackend {
                             )
                         },
                     )?;
-                    Ok(Completion::Media {
+                    Ok(Completion {
                         paths,
                         elapsed: started.elapsed(),
                         kind,
@@ -225,30 +219,6 @@ impl qobject::ExportBackend {
                 || {},
             ),
             title,
-        )
-    }
-
-    pub fn start_json(mut self: Pin<&mut Self>) -> bool {
-        if self.busy {
-            return false;
-        }
-        let project = context().project.borrow().clone();
-        let path = choose_path(
-            &output::default_filename(&project, "json"),
-            "Export JSON",
-            "JSON files (*.json)",
-            "json",
-        );
-        let Some(path) = path else {
-            return false;
-        };
-        let path = output::ensure_extension(path, "json");
-        self.as_mut().begin_job(
-            Job::spawn(
-                move |_, _| json::export(&project, &path).map(|()| Completion::Json(path)),
-                || {},
-            ),
-            "Exporting JSON",
         )
     }
 
@@ -342,7 +312,7 @@ impl qobject::ExportBackend {
         self.as_mut().rust_mut().get_mut().job = None;
         self.as_mut().set_busy(false);
         match result {
-            Outcome::Complete(Completion::Media {
+            Outcome::Complete(Completion {
                 paths,
                 elapsed,
                 kind,
@@ -357,11 +327,6 @@ impl qobject::ExportBackend {
                     _ => shrimply_i18n_qt::text("Subtitles exported"),
                 };
                 self.as_mut().succeeded(message);
-            }
-            Outcome::Complete(Completion::Json(path)) => {
-                self.as_mut().rust_mut().get_mut().last_output = Some(path);
-                self.as_mut()
-                    .succeeded(shrimply_i18n_qt::text("JSON exported"));
             }
             Outcome::Cancelled => self.as_mut().canceled(),
             Outcome::Failed(error) => self.as_mut().failed(

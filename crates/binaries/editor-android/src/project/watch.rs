@@ -3,6 +3,7 @@ use notify::{
     Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
     event::{AccessKind, AccessMode, CreateKind, ModifyKind},
 };
+use shrimply_project_document::is_project_path;
 use std::{
     path::Path,
     sync::{
@@ -110,20 +111,14 @@ impl Watch {
 }
 
 fn internal_file(name: &str) -> bool {
-    name.strip_suffix(".lock").is_some_and(|name| {
-        [".shrimp", ".sjson", ".json"]
-            .iter()
-            .any(|suffix| name.ends_with(suffix))
-    }) || name
-        .strip_prefix(".incoming-")
-        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    name.strip_suffix(".lock")
+        .is_some_and(|name| is_project_path(Path::new(name)))
+        || name
+            .strip_prefix(".incoming-")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
         || name
             .rsplit_once(".tmp-")
-            .filter(|(name, _)| {
-                [".shrimp", ".sjson", ".json"]
-                    .iter()
-                    .any(|ext| name.ends_with(ext))
-            })
+            .filter(|(name, _)| is_project_path(Path::new(name)))
             .map(|(_, generation)| generation)
             .is_some_and(|generation| {
                 let mut parts = generation.split('-');
@@ -142,7 +137,6 @@ mod tests {
     fn only_adapter_owned_files_are_ignored() {
         for name in [
             "actual.shrimp.lock",
-            "copy.json.lock",
             "actual.shrimp.tmp-123",
             "actual.shrimp.tmp-123-456",
             ".incoming-35f29d59-cdcc-4a91-8244-31e242b17833",
@@ -151,6 +145,7 @@ mod tests {
         }
         for name in [
             "Cargo.lock",
+            "copy.json.lock",
             "clip.tmp-final.mp4",
             "actual.shrimp.tmp-final",
             ".incoming-data.csv",

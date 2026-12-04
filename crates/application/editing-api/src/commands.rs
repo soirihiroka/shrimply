@@ -46,7 +46,7 @@ pub static COMMANDS: &[Command] = &[
     command!(
         "render_project",
         "render",
-        "Render a saved project to video or GIF without opening an editor",
+        "Render a .shrimp project to video or GIF without opening an editor",
         RenderProjectRequest,
         false
     ),

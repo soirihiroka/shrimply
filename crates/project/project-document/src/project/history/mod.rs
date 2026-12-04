@@ -4,11 +4,12 @@ mod storage;
 mod view;
 
 pub use status::{CommitStatus, connect_commit_status, poll as poll_commit_status};
-pub use storage::{create_new_project_file, create_project_file, serialize_project_json};
+pub use storage::{create_new_project_file, create_project_file};
 
 use super::*;
 
 use std::cell::{Cell, RefCell};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -198,7 +199,7 @@ pub fn saved_project_fingerprint() -> Option<String> {
 }
 
 pub fn checkpoint_fingerprint(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path)
+    let mut file = fs::File::open(path)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
     let mut hash = shrimply_resource_pipeline::fingerprint::Writer::default();
     std::io::copy(&mut file, &mut hash)
@@ -325,8 +326,7 @@ pub fn prepare_project_with_frame_grid_repair(
         let Some(bytes) = recovery::load(&recovery::path(path), &fingerprint)? else {
             return Ok(false);
         };
-        let encoding = ProjectEncoding::from_path(path).expect("validated project file extension");
-        let outcome = validate_with_frame_grid_repair(encoding.decode(&bytes)?)?;
+        let outcome = validate_with_frame_grid_repair(decode_shrimp(&bytes)?)?;
         let directory = path.parent().unwrap_or_else(|| Path::new("."));
         match prepare_validation_outcome(outcome, directory) {
             ProjectValidationOutcome::Valid(candidate) => {
@@ -609,9 +609,7 @@ pub fn shutdown_history() -> Result<(), String> {
 
 pub fn save_as(path: &Path) -> Result<(), String> {
     if !is_project_path(path) {
-        return Err(
-            "projects can only be saved as .shrimp, .sjson, or legacy .json files".to_string(),
-        );
+        return Err("projects can only be saved as .shrimp files".into());
     }
     let current_path = active_project_path();
     let path_changed = current_path != path;
@@ -1249,10 +1247,6 @@ fn write_local_checkpoint(
         recovery::discard(&recovery_path);
     }
     Ok(())
-}
-
-fn is_project_path(path: &Path) -> bool {
-    ProjectEncoding::from_path(path).is_some()
 }
 
 fn project_lock_error(error: ProjectLockError) -> ProjectLoadError {

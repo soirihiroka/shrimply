@@ -1,6 +1,6 @@
 # Property Expressions
 
-Use the code button beside a property to drive it with [Ebi](../ebi/language.md).
+Use the code button beside a property to drive it with [Ebi](language.md).
 The expression receives the property's normal or keyframed `value` and runs
 at the current clip time. The final expression supplies the new value.
 
@@ -27,7 +27,7 @@ t < 1 ? 0 : 100
 
 Property expressions support math, lists, typed functions and local variables.
 Scene construction, animation scheduling, resource reads, imports and signals
-are available when writing [Ebi scenes](../ebi/index.md).
+are available when writing [Ebi scenes](components.md).
 
 ## Property values
 

@@ -251,47 +251,66 @@ fn show_save_as_dialog(
     toasts: &adw::ToastOverlay,
     session: &Rc<shrimply_cross_ui_core::editor::EditorSession>,
 ) {
-    let window = window.clone();
+    let suggested = shrimply_cross_ui_core::editor::suggested_save_as_path();
+    let name = suggested
+        .file_name()
+        .expect("save suggestion has a filename")
+        .to_string_lossy();
+    let parent = window.clone();
     let toasts = toasts.clone();
     let session = session.clone();
-    gtk::glib::spawn_future_local(async move {
-        let selected = shrimply_components_gtk::project_save::save_as(
-            window.upcast_ref::<gtk::Window>(),
-            shrimply_cross_ui_core::editor::suggested_save_as_path(),
-        )
-        .await;
-        let (path, format) = match selected {
-            Ok(Some(selected)) => selected,
-            Ok(None) => return,
-            Err(error) => {
-                show_error_dialog(&window, "Could not save project", &error);
-                return;
-            }
-        };
-        let destination = format.normalize_path(path.clone());
-        if destination != path && destination.exists() {
-            let confirm = adw::AlertDialog::new(
-                Some(tr!("Replace existing project?").as_ref()),
-                Some(&destination.to_string_lossy()),
-            );
-            confirm.add_response("cancel", tr!("Cancel").as_ref());
-            confirm.add_response("replace", tr!("Replace").as_ref());
-            confirm.set_close_response("cancel");
-            confirm.set_default_response(Some("cancel"));
-            confirm.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
-            if confirm.choose_future(Some(&window)).await != "replace" {
-                return;
-            }
-        }
-        if let Err(error) = session.save_as(destination) {
-            show_error_dialog(&window, "Could not save project", &error);
-            return;
-        }
-        shrimply_components_gtk::toast::show_confirmation(
-            &toasts,
-            "Project saved to the new location",
-        );
-    });
+    shrimply_components_gtk::project_save::choose_destination(
+        window,
+        "Save Project As",
+        &name,
+        move |result| {
+            let path = match result {
+                Ok(file) => file
+                    .path()
+                    .ok_or_else(|| "The selected location does not have a local path.".into()),
+                Err(error)
+                    if error.matches(gtk::DialogError::Dismissed)
+                        || error.matches(gtk::DialogError::Cancelled) =>
+                {
+                    return;
+                }
+                Err(error) => Err(error.to_string()),
+            };
+            let path = match path {
+                Ok(path) => path,
+                Err(error) => {
+                    show_error_dialog(&parent, "Could not save project", &error);
+                    return;
+                }
+            };
+            glib::spawn_future_local(async move {
+                let destination = project::with_project_extension(path.clone());
+                if destination != path && destination.exists() {
+                    let confirm = adw::AlertDialog::new(
+                        Some(tr!("Replace existing project?").as_ref()),
+                        Some(&destination.to_string_lossy()),
+                    );
+                    confirm.add_response("cancel", tr!("Cancel").as_ref());
+                    confirm.add_response("replace", tr!("Replace").as_ref());
+                    confirm.set_close_response("cancel");
+                    confirm.set_default_response(Some("cancel"));
+                    confirm
+                        .set_response_appearance("replace", adw::ResponseAppearance::Destructive);
+                    if confirm.choose_future(Some(&parent)).await != "replace" {
+                        return;
+                    }
+                }
+                if let Err(error) = session.save_as(destination) {
+                    show_error_dialog(&parent, "Could not save project", &error);
+                    return;
+                }
+                shrimply_components_gtk::toast::show_confirmation(
+                    &toasts,
+                    "Project saved to the new location",
+                );
+            });
+        },
+    );
 }
 
 fn show_error_dialog(window: &adw::ApplicationWindow, heading: &str, body: &str) {

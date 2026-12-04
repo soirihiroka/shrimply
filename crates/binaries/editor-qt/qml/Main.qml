@@ -160,25 +160,14 @@ ApplicationWindow {
                 }
 
                 AdaptiveMenu {
-                    id: fileMenu
                     title: backend.translate("File")
                     pointerPopupType: Popup.Native
 
-                    AdaptiveMenu {
-                        bottomSheet: fileMenu.bottomSheet
-                        pointerPopupType: Popup.Native
-                        title: backend.translate("Export")
+                    Action {
+                        text: backend.translate("Export")
+                        shortcut: "Ctrl+E"
                         enabled: !exportWindow.busy
-
-                        Action {
-                            text: backend.translate("Export media")
-                            shortcut: "Ctrl+E"
-                            onTriggered: exportWindow.openExport()
-                        }
-                        Action {
-                            text: backend.translate("Export JSON")
-                            onTriggered: exportWindow.exportJson()
-                        }
+                        onTriggered: exportWindow.openExport()
                     }
                     MenuSeparator {}
                     Action { text: backend.translate("Quit"); shortcut: StandardKey.Quit; onTriggered: Qt.quit() }

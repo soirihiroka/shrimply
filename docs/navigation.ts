@@ -1,23 +1,28 @@
+const platformPages = ["editor/linux", "editor/macos", "editor/windows", "editor/android"];
+const mediaGuides = ["editor/blender", "editor/kdenlive-import", "editor/manim"];
+const computeFeatures = [
+  "compute/transcription", "compute/text-to-speech", "compute/video-segmentation",
+  "compute/voice-conversion", "compute/camera-tracking", "compute/video-generation",
+];
+const extraPages = ["extra/licenses", "extra/security", "extra/development"];
+
 export const sections = [
-  { title: "Installation", pages: ["linux", "macos", "windows", "android"] },
-  { title: "Editing", pages: ["guides/editor", "guides/media", "guides/modifiers", "guides/expressions", "guides/export"] },
-  { title: "Compute and automation", pages: ["server/index", "integrations/cli"] },
-  { title: "Ebi", pages: ["ebi/index"] },
-  { title: "Project information", pages: ["security", "licenses", "development"] },
+  { title: "Editor", pages: ["editor/install", "editor/index", "editor/media", "editor/modifiers", "editor/export", "editor/cli", "editor/development"] },
+  { title: "Compute", pages: ["compute/install", ...computeFeatures, "compute/development"] },
+  { title: "Collaboration", pages: ["collaboration/install", "collaboration/index", "collaboration/development"] },
+  { title: "Ebi", pages: [
+    "ebi/quickstart", "ebi/language", "ebi/expressions", "ebi/components",
+    "ebi/data-and-charts", "ebi/cli", "ebi/presenter", "ebi/editor-setup", "ebi/development",
+  ] },
+  { title: "Extra", pages: extraPages },
 ];
 
 export const children: Record<string, string[]> = {
-  "guides/media": ["guides/blender", "guides/kdenlive-import", "guides/manim"],
-  "guides/expressions": ["guides/from-after-effects", "guides/lip-sync"],
-  "server/index": [
-    "server/transcription", "server/text-to-speech", "server/video-segmentation",
-    "server/voice-conversion", "server/camera-tracking", "server/video-generation",
-  ],
-  "ebi/index": [
-    "ebi/quickstart", "ebi/language", "ebi/functions", "ebi/signals",
-    "ebi/cli", "ebi/editor-and-presenter", "ebi/editor-setup",
-    "ebi/components", "ebi/data-and-charts",
-  ],
+  "editor/install": platformPages,
+  "editor/media": mediaGuides,
+  "ebi/language": ["ebi/functions", "ebi/signals"],
+  "ebi/expressions": ["ebi/from-after-effects", "ebi/lip-sync"],
+  "ebi/editor-setup": ["ebi/editor-setup/vscode", "ebi/editor-setup/zed", "ebi/editor-setup/language-server"],
   "ebi/components": [
     "ebi/layout", "ebi/shapes", "ebi/text-wrapping", "ebi/images-and-textures", "ebi/shaders",
     "ebi/layout-and-animation", "ebi/curves", "ebi/colors",
@@ -25,6 +30,23 @@ export const children: Record<string, string[]> = {
   ],
   "ebi/data-and-charts": ["ebi/dataframes", "ebi/charts"],
 };
+
+export const movedPages = new Map([
+  ["getting-started", "index"],
+  ["guides/editor", "editor/index"],
+  ["integrations/cli", "editor/cli"],
+  ["editor/build-from-source", "editor/development"],
+  ["server/index", "compute/install"],
+  ["compute/index", "compute/install"],
+  ["ebi/index", "ebi/quickstart"],
+  ["ebi/editor-and-presenter", "ebi/presenter"],
+  ...[...platformPages, ...extraPages].map((page) => [page.split("/")[1], page]),
+  ...[
+    "editor/media", "editor/modifiers", "editor/export", ...mediaGuides,
+    "ebi/expressions", ...children["ebi/expressions"],
+  ].map((page) => ["guides/" + page.split("/")[1], page]),
+  ...computeFeatures.map((page) => [page.replace(/^compute\//, "server/"), page]),
+] as [string, string][]);
 
 export function pageTree(id: string): string[] {
   return [id, ...(children[id] ?? []).flatMap(pageTree)];

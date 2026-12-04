@@ -1,4 +1,3 @@
-use crate::project_save::ProjectFormat;
 use shrimply_editing_runtime::attached;
 pub use shrimply_editing_runtime::attached::{
     MatchVersion, OpenError, VersionMismatch, VersionPrompt, activate as activate_project_session,
@@ -327,7 +326,7 @@ impl EditorSession {
     }
 
     pub fn save_as(&self, path: PathBuf) -> Result<PathBuf, String> {
-        let path = ProjectFormat::from_path(&path).normalize_path(path);
+        let path = project::with_project_extension(path);
         let current = project::active_project_path();
         if project::normalized_project_path(&path) == project::normalized_project_path(&current) {
             self.save()?;
@@ -373,12 +372,11 @@ pub use shrimply_editor_state::player_state::change_history;
 
 pub fn suggested_save_as_path() -> PathBuf {
     let current = project::active_project_path();
-    let extension = ProjectFormat::from_path(&current).extension();
     let name = current
         .file_stem()
         .and_then(|name| name.to_str())
-        .map(|name| format!("{name} copy.{extension}"))
-        .unwrap_or_else(|| format!("project copy.{extension}"));
+        .map(|name| format!("{name} copy.shrimp"))
+        .unwrap_or_else(|| "project copy.shrimp".into());
     current.with_file_name(name)
 }
 
@@ -619,12 +617,10 @@ impl ProjectLoader {
         else {
             panic!("destination response without a pending request");
         };
-        let Some(mut destination) = destination else {
+        let Some(destination) = destination else {
             return LoadEvent::Canceled;
         };
-        if !has_extension(&destination, "shrimp") {
-            destination.set_extension("shrimp");
-        }
+        let destination = project::with_project_extension(destination);
         let cancellation = self.cancellation.clone();
         self.start_worker(move || {
             let result = match &save_kind {

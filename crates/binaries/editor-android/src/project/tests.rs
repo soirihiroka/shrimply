@@ -89,36 +89,6 @@ fn canonical_io_receipts_do_not_adopt_racing_external_writes_as_our_baseline() {
         document::saved_project_fingerprint().is_none(),
         "closing a document releases its bounded receipt"
     );
-    // Legacy JSON uses the same conversion/validation and exact-byte receipt
-    // as its existing public file API, without a second read or serialization.
-    let json_path = path.with_file_name("legacy.json");
-    fs::write(
-        &json_path,
-        document::serialize_project_json(&json_path, &external).unwrap(),
-    )
-    .unwrap();
-    let public = document::from_json_file(&json_path).unwrap();
-    let (loaded, receipt) = document::load_project_snapshot_with_fingerprint(&json_path).unwrap();
-    assert_eq!(loaded.name, public.name);
-    assert_eq!(
-        receipt,
-        document::checkpoint_fingerprint(&json_path).unwrap()
-    );
-    backend
-        .dispatch(&json!({"op":"open","path":json_path}))
-        .unwrap();
-    backend
-        .dispatch(&json!({"op":"settings","name":"JSON edit"}))
-        .unwrap();
-    assert_eq!(
-        document::from_json_file(&json_path).unwrap().name,
-        "JSON edit"
-    );
-    assert_eq!(
-        document::saved_project_fingerprint().unwrap(),
-        document::checkpoint_fingerprint(&json_path).unwrap()
-    );
-    backend.close().unwrap();
 }
 
 #[test]

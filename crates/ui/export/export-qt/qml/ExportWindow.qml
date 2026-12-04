@@ -19,11 +19,6 @@ Item {
         exportSettingsWindow.requestActivate()
     }
 
-    function exportJson() {
-        if (exportBackend.startJson())
-            progressWindow.open()
-    }
-
     ExportBackend {
         id: exportBackend
 

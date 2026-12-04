@@ -10,8 +10,7 @@ Selected audio becomes timed captions on a new caption track.
    Whisper, and Distil-Whisper.
 1. Select <span class="guilabel">Transcribe</span> and wait for it to finish.
 
-If no models appear, check the server in
-Preferences → External.
+If no models appear, check the [inference server connection](install.md#connect-shrimply).
 
 ## Follow edit points
 

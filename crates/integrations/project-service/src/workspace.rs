@@ -9,7 +9,9 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use shrimply_editing_api::protocol::MediaRewrites;
-use shrimply_project_document::project::{self, Project, ProjectChanges, ProjectEncoding};
+use shrimply_project_document::project::{
+    self, Project, ProjectChanges, decode_shrimp, encode_shrimp,
+};
 use shrimply_resource_pipeline::fingerprint;
 use uuid::Uuid;
 
@@ -167,9 +169,7 @@ impl SharedWorkspace {
     }
 
     fn check_destination(project_file: &Path) -> Result<(), String> {
-        if !project_file
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("shrimp"))
+        if !project::is_project_path(project_file)
             || !project_file.parent().is_some_and(Path::is_dir)
         {
             return Err("shared workspace needs a .shrimp path in an existing directory".into());
@@ -222,7 +222,7 @@ impl SharedWorkspace {
                         server,
                         project_id.to_string(),
                         i64::try_from(revision).map_err(text)?,
-                        ProjectEncoding::Shrimp.encode(project)?,
+                        encode_shrimp(project)?,
                     ],
                 )
                 .map_err(text)?;
@@ -239,7 +239,7 @@ impl SharedWorkspace {
         version: ProjectVersion,
     ) -> Result<(Self, Arc<Project>), String> {
         self.record_media(client, &version.project)?;
-        let document = ProjectEncoding::Shrimp.encode(&version.project)?;
+        let document = encode_shrimp(&version.project)?;
         self.sqlite
             .execute(
                 "UPDATE shared_project SET revision = ?1, document = ?2, draft = ?2 WHERE id = 1",
@@ -279,7 +279,7 @@ impl SharedWorkspace {
             changes,
         };
         let project = request.changes.apply(&draft(&transaction)?).map_err(text)?;
-        let document = ProjectEncoding::Shrimp.encode(&project)?;
+        let document = encode_shrimp(&project)?;
         transaction
             .execute(
                 "INSERT INTO pending_edits (operation) VALUES (?1)",
@@ -399,7 +399,7 @@ impl SharedWorkspace {
             let document = update
                 .version
                 .as_ref()
-                .map(|version| ProjectEncoding::Shrimp.encode(&version.project))
+                .map(|version| encode_shrimp(&version.project))
                 .transpose()?;
             let transaction = self.sqlite.transaction().map_err(text)?;
             if let Some(document) = document {
@@ -421,7 +421,7 @@ impl SharedWorkspace {
                 let directory = self.upload_directory.with_extension("conflicts");
                 fs::create_dir_all(&directory).map_err(text)?;
                 let path = directory.join(format!("{}.shrimp", Uuid::new_v4()));
-                let bytes = ProjectEncoding::Shrimp.encode(&draft(&transaction)?)?;
+                let bytes = encode_shrimp(&draft(&transaction)?)?;
                 let mut file = tempfile::NamedTempFile::new_in(&directory).map_err(text)?;
                 file.write_all(&bytes)
                     .and_then(|()| file.as_file().sync_all())
@@ -686,7 +686,7 @@ fn draft(connection: &Connection) -> Result<Project, String> {
             row.get::<_, Vec<u8>>(0)
         })
         .map_err(text)?;
-    ProjectEncoding::Shrimp.decode(&bytes)
+    decode_shrimp(&bytes)
 }
 
 fn confirmed(connection: &Connection) -> Result<Project, String> {
@@ -697,7 +697,7 @@ fn confirmed(connection: &Connection) -> Result<Project, String> {
             |row| row.get::<_, Vec<u8>>(0),
         )
         .map_err(text)?;
-    ProjectEncoding::Shrimp.decode(&snapshot)
+    decode_shrimp(&snapshot)
 }
 
 enum Publication {
@@ -810,7 +810,7 @@ fn rebase(
             }
         }
     }
-    ProjectEncoding::Shrimp.encode(&project)
+    encode_shrimp(&project)
 }
 
 fn pending(connection: &Connection) -> Result<Vec<(i64, ChangeRequest)>, String> {

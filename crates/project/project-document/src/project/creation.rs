@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use shrimply_math_core::Fraction;
 
-use super::{AudioTrack, CanvasSize, CaptionTrack, Project, VisualTrack, history, normalize_tags};
+use super::{
+    AudioTrack, CanvasSize, CaptionTrack, Project, VisualTrack, history, normalize_tags,
+    with_project_extension,
+};
 
 pub struct NewProject(Project);
 
@@ -47,14 +50,8 @@ impl NewProject {
         &self.0.name
     }
 
-    pub fn write(self, mut path: PathBuf, replace: bool) -> Result<PathBuf, String> {
-        if !path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("shrimp"))
-        {
-            path.set_extension("shrimp");
-        }
+    pub fn write(self, path: PathBuf, replace: bool) -> Result<PathBuf, String> {
+        let path = with_project_extension(path);
         if let Some(parent) = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())

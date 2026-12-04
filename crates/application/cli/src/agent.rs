@@ -272,7 +272,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
                 fps: request.fps,
             },
         )?;
-        if path.extension().and_then(|extension| extension.to_str()) != Some("shrimp") {
+        if !project::is_project_path(&path) {
             return Err("new projects require a .shrimp extension".into());
         }
         if path.try_exists().map_err(|error| error.to_string())? {

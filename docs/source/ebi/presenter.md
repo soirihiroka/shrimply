@@ -1,32 +1,4 @@
-# Shrimply and Presenter
-
-## Using Ebi in Shrimply
-
-Drag a `.ebi` file onto a video track, or import it with
-Add → Import Media….
-
-Saving the source, an imported module, or a data file updates the clip. Extend the clip on the timeline if you add more time to the source. Values exposed with `reflect(...)` appear as editable controls in the inspector.
-
-### Inspecting elements in GTK
-
-In the GTK editor, pause playback, select a Ebi clip, then click a rendered
-shape in the preview (or right-click it and choose **Inspect Ebi Element**).
-The popover shows the element's name, kind, containing groups, constructor
-line, and helper call sites, with copy buttons for `file:line:column` or the
-source line. Inspection respects clip transforms and preview zoom; disable
-external warp/distortion modifiers when inspecting source geometry.
-
-### Editing Ebi parameters from the CLI
-
-Use the project CLI ([Agent Editing CLI](../integrations/cli.md)) to inspect or update a clip's
-reflected overrides inside a `.shrimp` project:
-
-* `shrimply ebi get` reports canonical keys, labels, defaults, current
-  values, and types.
-* `shrimply ebi set` applies typed JSON `parameters` and separate
-  `reset_keys` (JSON `null` is a value, not a reset).
-
-## Ebi Presenter
+# Ebi Presenter
 
 Open a finite 2D slide deck directly with `ebi-presenter deck.ebi`.
 
@@ -55,7 +27,7 @@ third
 page()
 ```
 
-### Release archives
+## Release archives
 
 Tags beginning with `ebi-presenter-v` publish release archives to GitHub
 Releases:

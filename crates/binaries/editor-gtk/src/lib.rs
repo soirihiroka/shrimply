@@ -1,6 +1,5 @@
 use shrimply_components_gtk::tr;
 use shrimply_components_gtk::ui::I18nAlertDialogExt;
-use shrimply_components_gtk::ui::I18nFileFilterExt;
 use shrimply_export_gtk as export;
 use shrimply_process_reporting::crash;
 mod header_menu;
@@ -39,7 +38,7 @@ const LOADING_WINDOW_WIDTH: i32 = 800;
 const LOADING_WINDOW_HEIGHT: i32 = 600;
 const LOADING_SHRIMP_WIDTH: i32 = 160;
 const LOADING_SHRIMP_HEIGHT: i32 = 180;
-const KDENLIVE_IMPORT_DOCS: &str = "https://shrimply.pages.dev/docs/guides/kdenlive-import";
+const KDENLIVE_IMPORT_DOCS: &str = "https://shrimply.pages.dev/docs/editor/kdenlive-import";
 
 #[derive(Clone, Copy)]
 enum PanelSide {
@@ -759,23 +758,12 @@ fn choose_project_destination(
     title: &'static str,
     suggested_name: String,
 ) {
-    let filter = gtk::FileFilter::new();
-    filter.set_name_i18n("Shrimply projects");
-    filter.add_pattern("*.shrimp");
-    let filters = gio::ListStore::new::<gtk::FileFilter>();
-    filters.append(&filter);
-    let dialog = gtk::FileDialog::builder()
-        .title(tr!(title).as_ref())
-        .initial_name(suggested_name)
-        .filters(&filters)
-        .default_filter(&filter)
-        .build();
     let callback_app = app.clone();
     let callback_window = window.clone();
-    shrimply_components_gtk::file_picker::save(
+    shrimply_components_gtk::project_save::choose_destination(
+        window,
         title,
-        &dialog,
-        Some(window.upcast_ref::<gtk::Window>()),
+        &suggested_name,
         move |result| {
             let destination = result.ok().and_then(|file| file.path());
             let event = loader.borrow_mut().choose_destination(destination);

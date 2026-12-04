@@ -18,7 +18,7 @@ use ring::hmac;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use shrimply_audio_engine::waveform;
-use shrimply_project_document::project::{Project, ProjectEncoding};
+use shrimply_project_document::project::{Project, decode_shrimp};
 use shrimply_project_protocol::{
     DNS_SD_SERVICE, LEGACY_CHECKPOINT_FIELD, LiveRecordingSessionState, LiveSessionSummary,
     MeshHostDevices, PublishRequest, ServerVersion, SyncRequest, UPLOAD_CHUNK_BYTES, blob_digest,
@@ -737,9 +737,7 @@ fn waveform_project(value: &Value) -> Result<Project, Failure> {
                     .ok_or_else(|| Failure::BadRequest("invalid legacy checkpoint".into()))?,
             )
             .map_err(|error| Failure::BadRequest(error.to_string()))?;
-        ProjectEncoding::Shrimp
-            .decode(&bytes)
-            .map_err(Failure::BadRequest)?
+        decode_shrimp(&bytes).map_err(Failure::BadRequest)?
     } else {
         Project::deserialize(value).map_err(|error| Failure::BadRequest(error.to_string()))?
     };

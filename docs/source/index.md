@@ -1,18 +1,28 @@
 # Shrimply Documentation
 
-## Install Shrimply
+## Editor
 
 <span id="run-shrimply"></span>
-[Linux](linux.md) · [macOS](macos.md) · [Windows](windows.md) · [Android](android.md) · [Build from source](development.md)
+[Install Shrimply](editor/install.md).
 
-## Edit a video
+<span id="create-a-project"></span><span id="open-a-project"></span><span id="build-a-timeline"></span>
+[Edit on the timeline](editor/index.md), <span id="save-and-export"></span>[export a video](editor/export.md),
+or use the [CLI](editor/cli.md).
 
-1. <span id="create-a-project"></span><span id="open-a-project"></span><span id="build-a-timeline"></span>[Create a project and edit on the timeline](guides/editor.md).
-2. [Import footage and audio](guides/media.md).
-3. <span id="save-and-export"></span>[Export the finished video](guides/export.md).
+## Compute
 
-## Scripting and automation
+[Install the compute server](compute/install.md) for transcription, speech,
+segmentation, camera tracking, and generation.
 
-- [Ebi](ebi/index.md) for expressions, animations, and procedural graphics.
-- [Agent Editing CLI](integrations/cli.md) for editing projects from the command line.
-- [Compute Server](server/index.md) for transcription, segmentation, and other model-powered tools.
+## Collaboration
+
+[Install the project server](collaboration/install.md) to share projects and media.
+
+## Ebi
+
+Start with the [Quickstart](ebi/quickstart.md), learn the [language](ebi/language.md),
+or build scenes with [components](ebi/components.md).
+
+## Extra
+
+[Licenses](extra/licenses.md) · [Security](extra/security.md) · [Contributing](extra/development.md)

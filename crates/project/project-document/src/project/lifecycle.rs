@@ -12,32 +12,6 @@ pub enum ProjectValidationOutcome {
     FrameGridRepair(Project),
 }
 
-pub fn from_json_file(path: impl AsRef<Path>) -> Result<Project, String> {
-    match from_json_file_with_frame_grid_repair(path)? {
-        ProjectValidationOutcome::Valid(project) => Ok(project),
-        ProjectValidationOutcome::FrameGridRepair(_) => {
-            Err("project is not aligned to the project frame grid".to_string())
-        }
-    }
-}
-
-pub fn from_json_file_with_frame_grid_repair(
-    path: impl AsRef<Path>,
-) -> Result<ProjectValidationOutcome, String> {
-    let path = path.as_ref();
-    let contents = fs::read_to_string(path)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    let project = ProjectEncoding::Json
-        .decode(contents.as_bytes())
-        .map_err(|error| format!("could not load {}: {error}", path.display()))?;
-    let outcome = validate_with_frame_grid_repair(project)
-        .map_err(|error| format!("could not load {}: {error}", path.display()))?;
-    Ok(prepare_validation_outcome(
-        outcome,
-        path.parent().unwrap_or_else(|| Path::new(".")),
-    ))
-}
-
 pub fn from_json_value(value: serde_json::Value) -> Result<Project, String> {
     match from_json_value_with_frame_grid_repair(value)? {
         ProjectValidationOutcome::Valid(project) => Ok(project),

@@ -1,6 +1,6 @@
 use crate::protocol::{BridgeCommand, BuildVersion};
 use sha2::{Digest, Sha256};
-use shrimply_project_document::project::ProjectLockOwner;
+use shrimply_project_document::project::{ProjectLockOwner, is_project_path};
 use shrimply_rpc::editing::{self as rpc, editing_service_client::EditingServiceClient};
 #[cfg(not(target_os = "android"))]
 use std::process::{Child, Command, Stdio};
@@ -137,6 +137,12 @@ pub struct Bridge {
 impl Bridge {
     pub fn connect(path: &Path) -> Result<Self, BridgeError> {
         let path = shrimply_project_document::project::normalized_project_path(path);
+        if !is_project_path(&path) {
+            return Err(BridgeError::Rejected(format!(
+                "{} is not a supported project file",
+                path.display()
+            )));
+        }
         let owner = shrimply_project_document::project::project_lock_record(&path)
             .map_err(BridgeError::Transport)?
             .ok_or_else(|| {
@@ -178,7 +184,9 @@ impl Bridge {
         loop {
             let error = match Self::connect(path) {
                 Ok(bridge) => return Ok(bridge),
-                Err(error @ BridgeError::IncompatibleService(_)) => return Err(error),
+                Err(error @ (BridgeError::IncompatibleService(_) | BridgeError::Rejected(_))) => {
+                    return Err(error);
+                }
                 Err(error) => error,
             };
             // A working socket is sufficient for editing. Inspect the owner before

@@ -6,6 +6,7 @@ use shrimply_export_core::video::{
     ExportAudioEncoder, ExportContainer, extension_for_container, video_frame_rate, video_time_base,
 };
 use shrimply_math_core::{Fraction, fraction_new};
+use shrimply_project_document::project::is_project_path;
 use std::path::PathBuf;
 
 pub struct Options {
@@ -29,16 +30,11 @@ pub fn from_request(
     request: RenderProjectRequest,
     if_revision: Option<String>,
 ) -> Result<Options, String> {
-    if !project
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ["shrimp", "sjson", "json"]
-                .iter()
-                .any(|supported| extension.eq_ignore_ascii_case(supported))
-        })
-    {
-        return Err("Render requires a .shrimp, .sjson, or .json project. Convert imported timelines in the editor first.".into());
+    if !is_project_path(&project) {
+        return Err(
+            "Render requires a .shrimp project. Convert imported timelines in the editor first."
+                .into(),
+        );
     }
     if request.output.is_empty() {
         return Err("output path must not be empty".into());

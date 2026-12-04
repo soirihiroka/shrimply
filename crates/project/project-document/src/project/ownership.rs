@@ -17,7 +17,7 @@ use std::thread;
 #[cfg(any(unix, windows))]
 use std::time::Duration;
 
-use super::{ProjectEncoding, atomic_file};
+use super::{atomic_file, is_project_path};
 
 const LOCK_ACQUIRE_ATTEMPTS: usize = 8;
 const PROCESS_STOP_WAIT_ATTEMPTS: usize = 20;
@@ -115,7 +115,7 @@ pub fn project_lock_record(path: &Path) -> Result<Option<ProjectLockOwner>, Stri
 }
 
 pub fn acquire_project_lock(path: &Path) -> Result<(), ProjectLockError> {
-    if ProjectEncoding::from_path(path).is_none() {
+    if !is_project_path(path) {
         return Ok(());
     }
 

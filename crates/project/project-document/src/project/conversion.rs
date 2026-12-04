@@ -82,17 +82,6 @@ static CONVERTERS: [&dyn ProjectVersionConverter; 22] = [
     &V31_TO_V32,
 ];
 
-pub(super) fn from_json(contents: &str) -> Result<Project, String> {
-    let value = serde_json::from_str(contents)
-        .map_err(|error| format!("could not decode project JSON: {error}"))?;
-    let value = to_latest(value)?;
-    let bytes = serde_json::to_vec(&value)
-        .map_err(|error| format!("could not encode converted project JSON: {error}"))?;
-    serde_json::from_slice::<Project>(&bytes)
-        .map(Project::upgrade_recorded_controls)
-        .map_err(|error| format!("could not decode converted project JSON: {error}"))
-}
-
 pub(super) fn from_messagepack(bytes: &[u8]) -> Result<Project, String> {
     let value = rmp_serde::from_slice(bytes)
         .map_err(|error| format!("could not decode MessagePack project: {error}"))?;

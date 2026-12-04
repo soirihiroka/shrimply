@@ -4,7 +4,7 @@ Shrimply can put a [3b1b Manim](https://github.com/3b1b/manim) scene on the
 timeline. The scene renders at the project canvas size and frame rate, with a
 transparent background.
 
-Manim files need approval before they run. See [Security](../security.md).
+Manim files need approval before they run. See [Security](../extra/security.md).
 
 ## Create a scene
 

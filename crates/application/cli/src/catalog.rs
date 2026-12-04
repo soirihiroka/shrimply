@@ -138,7 +138,7 @@ fn leaf(name: &str, definition: &Definition) -> Command {
             Arg::new("render_project_path")
                 .value_name("PROJECT")
                 .index(1)
-                .help("Saved project (or use --project)"),
+                .help("Shrimply .shrimp project (or use --project)"),
         );
     }
     command = command.arg(Arg::new("body").long("body").help(

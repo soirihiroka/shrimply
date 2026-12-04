@@ -15,7 +15,7 @@ use futures_util::{StreamExt, stream};
 use reqwest::{Url, blocking::Client, header};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use shrimply_project_document::project::{Project, ProjectEncoding};
+use shrimply_project_document::project::{Project, decode_shrimp};
 use shrimply_project_protocol::{
     DEFAULT_HTTP_PORT, LEGACY_CHECKPOINT_FIELD, LiveControlState, LiveFrame,
     LiveRecordingSessionState, LiveSessionSummary, MediaBlob, MeshHostDevices, ProjectSummary,
@@ -838,9 +838,7 @@ fn decode_version(
                 RequestError::InvalidProject("invalid legacy project checkpoint".into())
             })?)
             .map_err(|error| RequestError::InvalidProject(error.to_string()))?;
-        ProjectEncoding::Shrimp
-            .decode(&bytes)
-            .map_err(RequestError::InvalidProject)?
+        decode_shrimp(&bytes).map_err(RequestError::InvalidProject)?
     } else {
         serde_json::from_value(value)
             .map_err(|error| RequestError::InvalidProject(error.to_string()))?

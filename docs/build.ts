@@ -3,7 +3,7 @@ import { basename, posix, resolve, sep } from "node:path";
 import { playgroundMarkup } from "../crates/ebi/web/playground-markup";
 import { playground } from "./ebi-web";
 import { highlightCode, highlightSignature, shellLanguages } from "./highlight";
-import { pageTree, sections } from "./navigation";
+import { movedPages, pageTree, sections } from "./navigation";
 import { renderLanding, renderPage, type Heading } from "./page";
 
 export const source = import.meta.dir + "/source";
@@ -42,8 +42,8 @@ export async function renderSite() {
         td: (text) => text + " ",
         th: (text) => text + " ",
         code(text, info) {
-          if (!installCommands && info?.language === "console" && (id === "linux" || id === "macos")) {
-            const commands = text.match(/^\$ (?:flatpak (?:remote-add|install)|brew install) .+$/gm);
+          if (!installCommands && info?.language === "console" && (id === "editor/linux" || id === "editor/macos")) {
+            const commands = text.match(/^\$ (?:flatpak|brew) install .+$/gm);
             installCommands = commands?.map((command) => command.slice(2)).join("\n");
           }
           if (info?.language && highlighted.has(info.language)) {
@@ -112,7 +112,7 @@ export async function renderSite() {
           element(element) {
             const href = element.getAttribute("href")!;
             const url = new URL(href, base);
-            if (id === "android" && url.hostname === "apps.obtainium.imranr.dev") obtainium = url.href;
+            if (id === "editor/android" && url.hostname === "apps.obtainium.imranr.dev") obtainium = url.href;
             if (url.origin !== site) return;
             links.push(url);
             const path = href.split(/[?#]/, 1)[0];
@@ -179,11 +179,14 @@ export async function renderSite() {
   for (const id of pages.keys()) {
     if (!ordered.has(id)) errors.push("Navigation omits " + id);
   }
+  for (const [from, to] of movedPages) {
+    if (!pages.has(to)) errors.push("Redirect from " + from + " points to missing page " + to);
+  }
   if (errors.length) throw new Error(errors.join("\n"));
 
-  const flatpak = pages.get("linux")?.installCommands;
-  const homebrew = pages.get("macos")?.installCommands;
-  const obtainium = pages.get("android")?.obtainium;
+  const flatpak = pages.get("editor/linux")?.installCommands;
+  const homebrew = pages.get("editor/macos")?.installCommands;
+  const obtainium = pages.get("editor/android")?.obtainium;
   if (!flatpak || !homebrew || !obtainium) throw new Error("Missing homepage installation instructions in the platform guides");
 
   const searchIndex = JSON.stringify(order.map((id) => {
@@ -191,17 +194,17 @@ export async function renderSite() {
     return { id, title, text: searchText };
   })).replaceAll("<", "\\u003c");
   const search = renderPage({ id: "search", title: "Search", pages, headings: [], searchIndex });
-  const redirects = new Map([...order, "search"].flatMap((id) => {
+  const routes = new Map([...order, "search"].map((id) => [id, id] as const));
+  for (const [from, to] of movedPages) routes.set(from, to);
+  const redirects = new Map([...routes].flatMap(([id, to]) => {
     const path = "/" + id;
     const directory = path.endsWith("/index") ? path.slice(0, -5) : "";
-    const target = "/docs" + (directory || path);
+    const target = "/docs/" + to.replace(/(^|\/)index$/, "$1");
     const aliases = [path, path + ".html", path + "/"];
     if (directory && directory !== "/") aliases.push(directory, directory.slice(0, -1));
+    if (id !== to) aliases.push(...aliases.map((alias) => "/docs" + alias));
     return aliases.map((alias) => [alias, target] as const);
   }));
-  for (const prefix of ["", "/docs"]) {
-    for (const suffix of ["", "/", ".html"]) redirects.set(prefix + "/getting-started" + suffix, "/docs/");
-  }
   const documents = new Map([
     ["/index.html", renderLanding({ flatpak, homebrew, obtainium })],
     ["/docs/search.html", search],

@@ -130,7 +130,7 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
           <label for="install-${id}" id="install-${id}-label">${name}</label>
           <section class="install-panel" id="install-${id}-instructions" aria-labelledby="install-${id}-label">
             ${steps}
-            ${id === "ios" ? "" : template`<a href="${hostedDocsUrl(id + ".html")}">${name} guide</a>`}
+            ${id === "ios" ? "" : template`<a href="${hostedDocsUrl("editor/" + id + ".html")}">${name} guide</a>`}
           </section>`)}
       </fieldset>
     </section>
@@ -145,7 +145,7 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
         <h2>Documentation</h2>
         <ul>
           <li><a href="${hostedDocsUrl("")}">Overview</a></li>
-          <li><a href="${hostedDocsUrl("ebi/")}">Ebi</a></li>
+          <li><a href="${hostedDocsUrl("ebi/quickstart.html")}">Ebi</a></li>
         </ul>
       </section>
       <section>
@@ -156,7 +156,7 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
         <h2>Project</h2>
         <ul>
           <li><a href="${repository}">GitHub</a></li>
-          <li><a href="${hostedDocsUrl("licenses.html")}">Licenses</a></li>
+          <li><a href="${hostedDocsUrl("extra/licenses.html")}">Licenses</a></li>
         </ul>
       </section>
     </nav>
@@ -170,7 +170,12 @@ function Layout({ id, title, html, demos, headings, pages, searchIndex, previous
   const url = (path: string) => posix.relative(posix.dirname(id), path);
   const pageUrl = (page: string) => attr(url(page + ".html"));
   const pageTitle = (page: string) => escape(page === "index" ? "Home" : pages.get(page)!.title);
-  const link = (page: string) => template`<a href="${pageUrl(page)}"${id === page ? ' aria-current="page"' : ""}>${pageTitle(page)}</a>`;
+  const link = (page: string) => {
+    const label = page.endsWith("/install") ? "Installation"
+      : page.endsWith("/development") && page !== "extra/development" ? "Development"
+      : pageTitle(page);
+    return template`<a href="${pageUrl(page)}"${id === page ? ' aria-current="page"' : ""}>${label}</a>`;
+  };
   const pager = (rel: string, page: string, label: string) => template`
     <a rel="${rel}" href="${pageUrl(page)}">
       ${chevron}<span><small>${label}</small>${pageTitle(page)}</span>

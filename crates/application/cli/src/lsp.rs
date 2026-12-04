@@ -51,15 +51,7 @@ fn runtime(explicit_project: Option<&Path>, source: &Path) -> Result<Value, Stri
         for directory in source.ancestors().skip(1) {
             for entry in std::fs::read_dir(directory).map_err(|error| error.to_string())? {
                 let path = entry.map_err(|error| error.to_string())?.path();
-                if path
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| {
-                        matches!(
-                            extension.to_ascii_lowercase().as_str(),
-                            "shrimp" | "sjson" | "json"
-                        )
-                    })
+                if project::is_project_path(&path)
                     && project::project_lock_owner(&path).ok().flatten().is_some()
                 {
                     projects.insert(project::normalized_project_path(&path));

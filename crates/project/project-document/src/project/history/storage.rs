@@ -3,40 +3,24 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{Project, ProjectEncoding, atomic_file};
+use super::{Project, atomic_file, decode_shrimp, encode_shrimp, is_project_path};
 
 const SNAPSHOT_LIMIT: usize = 20;
 
 pub fn create_project_file(path: &Path, project: &Project) -> Result<(), String> {
-    require_shrimp(path)?;
     write_project(path, project).map(|_| ())
 }
 
 pub fn create_new_project_file(path: &Path, project: &Project) -> Result<(), String> {
-    require_shrimp(path)?;
-    let bytes = ProjectEncoding::Shrimp.encode(&project_for_storage(path, project)?)?;
+    let bytes = encode_project(path, project)?;
     atomic_file::create(path, &bytes)
         .map_err(|error| format!("could not create {}: {error}", path.display()))
 }
 
-fn require_shrimp(path: &Path) -> Result<(), String> {
-    if ProjectEncoding::from_path(path) == Some(ProjectEncoding::Shrimp) {
-        Ok(())
-    } else {
-        Err("new projects must use the .shrimp extension".into())
-    }
-}
-
-pub fn serialize_project_json(path: &Path, project: &Project) -> Result<Vec<u8>, String> {
-    ProjectEncoding::Json.encode(&project_for_storage(path, project)?)
-}
-
 pub(super) fn read_project(path: &Path) -> Result<(Project, String), String> {
-    let format = ProjectEncoding::from_path(path).ok_or("unsupported project file extension")?;
     let bytes =
         fs::read(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    let project = format
-        .decode(&bytes)
+    let project = decode_shrimp(&bytes)
         .map_err(|error| format!("could not load {}: {error}", path.display()))?;
     Ok((
         project,
@@ -50,9 +34,10 @@ pub(super) fn write_project(path: &Path, project: &Project) -> Result<String, St
 }
 
 pub(super) fn encode_project(path: &Path, project: &Project) -> Result<Vec<u8>, String> {
-    let format = ProjectEncoding::from_path(path)
-        .ok_or("projects can only be saved as .shrimp, .sjson, or legacy .json files")?;
-    format.encode(&project_for_storage(path, project)?)
+    if !is_project_path(path) {
+        return Err("projects can only be saved as .shrimp files".into());
+    }
+    encode_shrimp(&project_for_storage(path, project)?)
 }
 
 pub(super) fn write_checkpoint(path: &Path, bytes: &[u8]) -> Result<String, String> {
@@ -81,7 +66,7 @@ pub(super) fn write_snapshot(path: &Path, project: &Project) -> Result<PathBuf, 
         .map_err(|error| format!("could not timestamp project snapshot: {error}"))?
         .as_millis();
     let snapshot = directory.join(format!("{stem}-{timestamp}.shrimp"));
-    let bytes = ProjectEncoding::Shrimp.encode(&project_for_storage(path, project)?)?;
+    let bytes = encode_project(path, project)?;
     atomic_file::replace(&snapshot, false, |file| file.write_all(&bytes))
         .map_err(|error| format!("could not write {}: {error}", snapshot.display()))?;
     prune_snapshots(&directory, stem)?;

@@ -1,6 +1,7 @@
 # Ebi CLI
 
-Use `shrimply ebi` or the standalone `ebi` command.
+Use `shrimply ebi` with the [editor's terminal command](../editor/cli.md),
+or run the standalone `ebi` binary.
 
 ```console
 $ shrimply ebi check scene.ebi

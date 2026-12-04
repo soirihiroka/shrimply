@@ -41,8 +41,7 @@ pub fn about_version() -> &'static str {
 
 pub const EDITOR_OPEN_CANCELED_EXIT_CODE: u8 = 2;
 
-pub const PROJECT_FILE_PATTERNS: [&str; 5] =
-    ["*.shrimp", "*.sjson", "*.json", "*.otio", "*.kdenlive"];
+pub const PROJECT_FILE_PATTERNS: [&str; 3] = ["*.shrimp", "*.otio", "*.kdenlive"];
 
 pub const UNSUPPORTED_GPU_HEADING: &str = "GPU Not Supported";
 pub const UNSUPPORTED_GPU_MESSAGE: &str = "Your GPU is not supported or the NVIDIA driver is missing or unavailable. Shrimply requires an NVIDIA GPU with a working NVIDIA driver. Install or update the NVIDIA driver if you have an NVIDIA GPU. Shrimply will now exit.";

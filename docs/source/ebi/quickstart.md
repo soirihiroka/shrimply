@@ -102,5 +102,3 @@ $ shrimply ebi video hello.ebi --output hello.mp4
 ```
 
 To set the opening greeting from Shrimply's inspector, replace `Hello World` in the `Text` with `{reflect("Hello World", label="Title")}`.
-
-Next, learn [expressions and types](language.md) or browse the [components](components.md).

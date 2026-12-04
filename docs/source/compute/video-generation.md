@@ -36,7 +36,7 @@ need the result.
 
 ## Licenses and model pages
 
-MiniMax H3 is under the [MiniMax H3 Community License Agreement](../licenses.md#minimax-h3-license).
+MiniMax H3 is under the [MiniMax H3 Community License Agreement](../extra/licenses.md#minimax-h3-license).
 Read it before downloading. Its territory limit excludes the European Union,
 the United Kingdom, South Korea, and the United States.
 

@@ -25,7 +25,7 @@ existing clips.
 The server supports Qwen3 TTS (built-in voices, voice cloning, and voice
 design) and IndexTTS 2 and 2.5.
 
-IndexTTS is under the [bilibili Model Use License Agreement](../licenses.md#indextts-license).
+IndexTTS is under the [bilibili Model Use License Agreement](../extra/licenses.md#indextts-license).
 Read that agreement before downloading the model.
 
 ## Requirements and limits

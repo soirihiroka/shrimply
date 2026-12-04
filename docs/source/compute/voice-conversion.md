@@ -5,10 +5,8 @@ installed Pneuma voice.
 
 ## Install voice models
 
-For a local server, put `.safetensors` or `.pth` models in
-`server/models`. Set `SHRIMPLY_PNEUMA_MODEL_DIR` to use another directory.
-
-With Docker Compose, put models in `server/.docker/pneuma/models`.
+Put `.safetensors` or `.pth` models in `.docker/pneuma/models` next to
+`compose.yaml`.
 
 ## Change a voice
 

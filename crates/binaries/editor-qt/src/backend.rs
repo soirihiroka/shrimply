@@ -689,6 +689,10 @@ impl qobject::EditorBackend {
             );
             return;
         };
+        if !project::is_project_path(&path) {
+            self.emit_error("Could not save project", "Choose a .shrimp filename.");
+            return;
+        }
         tracing::debug!(path = %path.display(), "Qt Save As destination accepted");
         let Some(session) = self.session.as_deref() else {
             return;

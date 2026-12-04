@@ -4,6 +4,9 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use shrimply_project_document::project::{
+    acquire_project_lock, is_project_path, release_project_lock,
+};
 use shrimply_resource_pipeline::fingerprint;
 use uuid::Uuid;
 
@@ -34,7 +37,9 @@ impl ProjectEntry {
                 .map_err(|error| error.to_string());
         }
         let path = self.path.as_deref().ok_or("Project file is missing")?;
-        use shrimply_project_document::project::{acquire_project_lock, release_project_lock};
+        if !is_project_path(path) {
+            return Err("Only .shrimp project files can be deleted here".into());
+        }
         acquire_project_lock(path)
             .map_err(|error| format!("Could not acquire the project for deletion: {error:?}"))?;
         let result = std::fs::remove_file(path).map_err(|error| error.to_string());
@@ -119,6 +124,9 @@ fn recent_workspaces(
 ) -> Result<Vec<ProjectEntry>, String> {
     let mut projects = Vec::new();
     for local in shrimply_recent_projects::load()? {
+        if !is_project_path(&local.path) {
+            continue;
+        }
         match SharedWorkspace::open(&local.path) {
             Ok(None) => projects.push(ProjectEntry {
                 name: local.name,

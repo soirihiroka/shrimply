@@ -1,7 +1,7 @@
 # From After Effects
 
 After Effects expressions use JavaScript or ExtendScript. Shrimply expressions
-use [Ebi](../ebi/language.md). The examples below translate common patterns.
+use [Ebi](language.md). The examples below translate common patterns.
 
 `value` is the property before the expression. `t` is the exact clip time.
 When an expression needs a plain number, Ebi uses its value in seconds. See
@@ -40,7 +40,7 @@ t * 40
 - `sig` creates a live formula in an Ebi scene. When a value it depends on
   changes, the signal uses the new value. Property expressions already run
   at each sample, so use `let` and `mut` in those expressions. See
-  [Bindings and reactivity](../ebi/signals.md#bindings-and-reactivity).
+  [Bindings and reactivity](signals.md#bindings-and-reactivity).
 
 <div class="code-comparison">
 

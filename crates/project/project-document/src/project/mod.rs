@@ -1,6 +1,5 @@
 use hashbrown::HashSet;
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -32,7 +31,7 @@ mod conversion;
 #[cfg(feature = "editor")]
 pub mod creation;
 pub use changes::{ChangeError, ProjectChanges};
-pub use codec::ProjectEncoding;
+pub use codec::{decode_shrimp, encode_shrimp, is_project_path, with_project_extension};
 pub use comment::{CommentColor, CommentItem, CommentTrack};
 mod generated;
 #[cfg(feature = "editor")]
@@ -74,8 +73,7 @@ pub use history::{
     load_project_snapshot, load_project_snapshot_with_fingerprint, poll_commit_status,
     prepare_project, prepare_project_with_frame_grid_repair, read_project_for_editor, redo,
     restore_editor_view, save, save_as, save_project_copy, save_view_state,
-    saved_project_fingerprint, serialize_project_json, session_is_attached, shutdown_history, undo,
-    with_provisional_edit,
+    saved_project_fingerprint, session_is_attached, shutdown_history, undo, with_provisional_edit,
 };
 pub use item_address::{
     ItemAddress, ItemKind, ItemMut, ItemRef, ProjectItem, SequenceScopeId, TrackAddress, TrackMut,

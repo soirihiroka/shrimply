@@ -1,4 +1,6 @@
-# Expressions and types
+# Syntax and types
+
+<span id="expressions-and-types"></span>
 
 ## Syntax basics
 
