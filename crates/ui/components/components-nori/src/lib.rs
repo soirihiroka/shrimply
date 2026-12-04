@@ -71,7 +71,7 @@ pub fn draw_overshoot(canvas: &Canvas, viewport: Rect, edge: Edge, distance: f64
                     [solid, 0.0, 0.0, 0.0],
                     [0.0; 4],
                 ],
-                backdrop: false,
+                backdrop: None,
             },
         );
     }

@@ -27,7 +27,7 @@ pub fn draw_background(canvas: &PreviewCanvas, appearance: Appearance) {
                 [appearance.shadow_size as f32, scale, 0.0, 0.0],
                 [0.0; 4],
             ],
-            backdrop: false,
+            backdrop: None,
         },
     );
 }
