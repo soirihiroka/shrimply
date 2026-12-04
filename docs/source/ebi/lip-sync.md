@@ -39,5 +39,4 @@ match mouth() {
 While a preview is still analyzing, `mouth()` reports that it is loading.
 Export waits until analysis finishes.
 
-The mouth-shape images are from the Rhubarb Lip Sync README and are used under
-its MIT License.
+Mouth-shape illustrations by Daniel Wolf.

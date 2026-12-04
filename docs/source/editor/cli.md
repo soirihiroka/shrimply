@@ -1,7 +1,7 @@
 # CLI
 
-Choose **Install** under **Settings → Integrations → Command Line** to add
-`shrimply` to your PATH.
+On desktop, choose **Install** under **Settings → Integrations → Command Line**
+to add `shrimply` to your PATH. Reopen your terminal to pick up the change.
 
 ## Find a command
 

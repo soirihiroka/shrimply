@@ -2,9 +2,8 @@
 
 Opening a `.kdenlive` file converts the active timeline into a new Shrimply
 project. This is a one-way conversion. The import uses original media paths
-and ignores proxies. Shrimply remuxes MKV and WebM media to MP4 beside the
-new project and uses those copies. Keep the remaining source files at their
-original paths.
+and ignores proxies. See [Media](media.md#supported-formats) for how Shrimply
+handles MKV and WebM sources in imported projects.
 
 Only the **Supported** and **Approximate** rows below are converted. Anything
 else is left out, even when Shrimply has a similar feature.
@@ -115,6 +114,5 @@ project file, a missing frame rate or timeline, bad values in a supported
 effect, and an unreadable PDF, layered image, subtitle file, or generator
 file.
 
-Relink missing MKV or WebM files before importing because Shrimply needs them
-to create the MP4 copies. Other missing media can stay offline during import
-and will appear as missing during playback.
+Missing MKV and WebM sources stop the import. Other missing media can stay
+offline during import and will appear as missing during playback.

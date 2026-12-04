@@ -77,8 +77,8 @@ AUTHOR: Daniel Wolf
 ---
 
 COMPONENT: OpenCV-derived stabilization vision primitives (Rust and Slang port)
-SOURCE: https://github.com/opencv/opencv/tree/4.13.0
-VERSION: 4.13.0
+SOURCE: https://github.com/opencv/opencv/tree/5.1.0 and https://github.com/opencv/opencv_contrib/tree/5.1.0
+VERSION: 5.1.0
 LICENSE: Apache License 2.0 and retained legacy BSD notices; see vendor/vision/LICENSE
 AUTHORS: OpenCV contributors; original per-source copyright notices retained in vendor/vision/LICENSE
 SOURCE MAP: vendor/vision/README.md
