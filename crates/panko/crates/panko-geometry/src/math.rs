@@ -21,6 +21,9 @@ pub enum PathBoolean {
 const COLLISION_TOLERANCES: [f64; 3] = [1e-2, 1e-3, 1e-1];
 // Keep the collision library's absolute tolerances independent of scene coordinates.
 const NORMALIZED_SPAN: f64 = 4_096.;
+// Probe the winding much closer to a curve than the collision search tolerance
+// so the samples do not cross nearby parallel boundaries.
+const WINDING_OFFSET: f64 = 1e-3;
 
 /// Combine filled Bézier operands using their nonzero winding. `left_operands`
 /// divides the operands into subject and clip sets.
@@ -105,7 +108,6 @@ pub fn path_boolean(
         let select = |graph, visible: fn(bool, bool) -> bool| {
             extract_contours(
                 graph,
-                tolerance,
                 |point| visible(inside(left, point), inside(right, point)),
                 unmap,
             )
@@ -132,7 +134,6 @@ pub fn path_boolean(
 
 fn extract_contours(
     mut graph: GraphPath<Coord2, ()>,
-    tolerance: f64,
     visible: impl Fn(Point) -> bool,
     unmap: impl Fn(Coord2) -> DVec2,
 ) -> Result<CubicPath, String> {
@@ -142,19 +143,25 @@ fn extract_contours(
         .filter(|&reference| {
             let edge = graph.get_edge(reference);
             let tangent = Tangent::from(&edge);
-            let Coord2(dx, dy) = tangent.tangent(0.5);
-            let Some(normal) = DVec2::new(-dy, dx).try_normalize() else {
+            let Some((at, normal)) = [0.5, 0.25, 0.75].into_iter().find_map(|at| {
+                let Coord2(dx, dy) = tangent.tangent(at);
+                DVec2::new(-dy, dx)
+                    .try_normalize()
+                    .map(|normal| (at, normal))
+            }) else {
                 return false;
             };
-            let Coord2(x, y) = edge.point_at_pos(0.5);
+            let Coord2(x, y) = edge.point_at_pos(at);
             let point = DVec2::new(x, y);
-            let offset = normal * (tolerance * 2.);
+            let offset = normal * WINDING_OFFSET;
             let covered = |point: DVec2| visible(Point::new(point.x, point.y));
             if covered(point + offset) == covered(point - offset) {
                 return false;
             }
             // Coincident edges from separate operands have the same endpoints
             // and midpoint. Keep a single copy of each fill boundary.
+            let Coord2(x, y) = edge.point_at_pos(0.5);
+            let midpoint = DVec2::new(x, y);
             let start = edge.start_point_index();
             let end = edge.end_point_index();
             let candidates = boundaries
@@ -162,11 +169,11 @@ fn extract_contours(
                 .or_default();
             if candidates
                 .iter()
-                .any(|other| (*other - point).length() < tolerance)
+                .any(|other| (*other - midpoint).length() < WINDING_OFFSET)
             {
                 return false;
             }
-            candidates.push(point);
+            candidates.push(midpoint);
             true
         })
         .collect();
