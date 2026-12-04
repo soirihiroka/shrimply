@@ -29,13 +29,19 @@ pub fn configure_gtk_backend() -> Result<(), String> {
     let selected = if preference.is_empty() {
         None
     } else {
-        let selected = super::devices::acceleration_devices()?
-            .into_iter()
-            .find(|device| device.id == preference);
-        if selected.is_none() {
-            tracing::warn!(device = %preference, "Saved acceleration device is unavailable; selecting automatically");
+        match super::devices::acceleration_devices() {
+            Ok(devices) => {
+                let selected = devices.into_iter().find(|device| device.id == preference);
+                if selected.is_none() {
+                    tracing::warn!(device = %preference, "Saved acceleration device is unavailable; selecting automatically");
+                }
+                selected
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Could not resolve the saved acceleration device");
+                None
+            }
         }
-        selected
     };
     let preferred_intel = match selected.map(|device| device.selection) {
         Some(super::devices::Selection::Cuda(ordinal)) => {
@@ -53,14 +59,20 @@ pub fn configure_gtk_backend() -> Result<(), String> {
     } else {
         match std::env::var("SHRIMPLY_GPU").as_deref() {
             Ok("intel") => true,
-            Ok("cuda") => false,
-            Ok("auto") | Err(std::env::VarError::NotPresent) => {
-                let mut device = 0;
-                unsafe {
-                    sys::cuInit(0) != sys::CUDA_SUCCESS
-                        || sys::cuDeviceGet(&mut device, 0) != sys::CUDA_SUCCESS
-                }
+            Ok("cuda") => {
+                probe_cuda().map_err(cuda_unavailable)?;
+                false
             }
+            Ok("auto") | Err(std::env::VarError::NotPresent) => match probe_cuda() {
+                Ok(()) => false,
+                Err(cuda_error) => {
+                    shrimply_render_vulkan::device::Device::render_device_path().map_err(
+                        |intel_error| format!("{} {intel_error}.", cuda_unavailable(cuda_error)),
+                    )?;
+                    tracing::debug!(%cuda_error, "CUDA probe failed; using Intel");
+                    true
+                }
+            },
             value => {
                 return Err(format!(
                     "Invalid SHRIMPLY_GPU value {value:?}; expected auto, cuda or intel"
@@ -77,6 +89,27 @@ pub fn configure_gtk_backend() -> Result<(), String> {
         "GTK GPU backend selected"
     );
     Ok(())
+}
+
+fn probe_cuda() -> Result<(), shrimply_gpu_cuda::DriverError> {
+    let result = unsafe { sys::cuInit(0) };
+    if result != sys::CUDA_SUCCESS {
+        return Err(shrimply_gpu_cuda::DriverError(result));
+    }
+    let mut device = 0;
+    let result = unsafe { sys::cuDeviceGet(&mut device, 0) };
+    (result == sys::CUDA_SUCCESS)
+        .then_some(())
+        .ok_or(shrimply_gpu_cuda::DriverError(result))
+}
+
+fn cuda_unavailable(error: shrimply_gpu_cuda::DriverError) -> String {
+    let mut message = format!("CUDA initialization failed ({error}).");
+    if std::env::var_os("FLATPAK_ID").is_some() && std::path::Path::new("/dev/nvidiactl").exists() {
+        message
+            .push_str(" Check that the Flatpak NVIDIA driver extension matches the host driver.");
+    }
+    message
 }
 
 pub fn intel_backend_selected() -> bool {
