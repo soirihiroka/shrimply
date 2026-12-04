@@ -260,26 +260,6 @@ fn morphology(uv: vec2f, step: vec2f, radius: i32, erode: bool) -> vec4f {
     return result;
 }
 
-fn layer_noise_gradient(point: vec2i, channel: u32) -> vec2f {
-    let cell = bitcast<vec2u>(point);
-    var bits = cell.x * 0x9e3779b9u ^ cell.y * 0x85ebca6bu ^ channel * 0xc2b2ae35u;
-    bits = (bits ^ (bits >> 16u)) * 0x7feb352du;
-    bits = (bits ^ (bits >> 15u)) * 0x846ca68bu;
-    let theta = f32((bits ^ (bits >> 16u)) >> 8u) * (6.28318530718 / 16777216.0);
-    return vec2f(cos(theta), sin(theta));
-}
-
-fn layer_noise(point: vec2f, channel: u32) -> f32 {
-    let cell = vec2i(floor(point));
-    let local = fract(point);
-    let blend_amount = local * local * (3.0 - 2.0 * local);
-    let a = dot(layer_noise_gradient(cell, channel), local);
-    let b = dot(layer_noise_gradient(cell + vec2i(1, 0), channel), local - vec2f(1.0, 0.0));
-    let c = dot(layer_noise_gradient(cell + vec2i(0, 1), channel), local - vec2f(0.0, 1.0));
-    let d = dot(layer_noise_gradient(cell + vec2i(1), channel), local - vec2f(1.0));
-    return mix(mix(a, b, blend_amount.x), mix(c, d, blend_amount.x), blend_amount.y);
-}
-
 fn sample_layer(uv: vec2f) -> vec4f {
     if any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0)) {
         return vec4f(0.0);
@@ -290,8 +270,8 @@ fn sample_layer(uv: vec2f) -> vec4f {
 fn displace_layer(uv: vec2f, amplitude: vec2f, frequency: vec2f, origin: vec2f) -> vec4f {
     let size = vec2f(textureDimensions(layer_source));
     let point = (uv * size + origin) * frequency;
-    let noise = vec2f(abs(layer_noise(point, 7u)), abs(layer_noise(point, 8u)))
-        + 0.5 * vec2f(abs(layer_noise(point * 2.0, 7u)), abs(layer_noise(point * 2.0, 8u)));
+    let noise = vec2f(abs(ika_gradient_noise(point, 7u, false)), abs(ika_gradient_noise(point, 8u, false)))
+        + 0.5 * vec2f(abs(ika_gradient_noise(point * 2.0, 7u, false)), abs(ika_gradient_noise(point * 2.0, 8u, false)));
     let sample_uv = uv + (noise - 0.5) * amplitude / size;
     return sample_layer(sample_uv);
 }

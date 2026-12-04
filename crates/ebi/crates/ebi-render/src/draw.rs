@@ -62,7 +62,7 @@ impl Surface {
         element: &Element,
         transform: Affine2,
     ) -> Result<Option<Self>, String> {
-        use render::materials::{Glass, Ripple};
+        use render::materials::{Glass, Hatches, Paper, Ripple};
         let scale = transform
             .matrix2
             .x_axis
@@ -80,6 +80,12 @@ impl Surface {
             {
                 return Ok(None);
             }
+            Material::Paper { color, .. } | Material::Hatches { color, .. }
+                if color.0.a == 0.into() =>
+            {
+                return Ok(None);
+            }
+            Material::Hatches { width, .. } if *width == 0. => return Ok(None),
             Material::Glass {
                 blur,
                 refraction,
@@ -104,6 +110,38 @@ impl Surface {
                     origin: *origin,
                     progress: *progress,
                     grain: *grain,
+                }
+                .material(),
+            ),
+            Material::Paper {
+                color: base,
+                grain,
+                scale,
+            } => Self::BuiltIn(
+                Paper {
+                    color: color(base)?,
+                    grain: *grain,
+                    scale: *scale,
+                }
+                .material(),
+            ),
+            Material::Hatches {
+                color: ink,
+                density,
+                angle,
+                width,
+                crosshatch,
+                length,
+                roughness,
+            } => Self::BuiltIn(
+                Hatches {
+                    color: color(ink)?,
+                    density: *density,
+                    angle: angle.rem_euclid(360.).to_radians(),
+                    width: *width,
+                    cross: *crosshatch,
+                    length: *length,
+                    roughness: *roughness,
                 }
                 .material(),
             ),

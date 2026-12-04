@@ -67,6 +67,20 @@ pub enum Material {
         #[serde(default)]
         work: usize,
     },
+    Paper {
+        color: Color,
+        grain: f32,
+        scale: f32,
+    },
+    Hatches {
+        color: Color,
+        density: f32,
+        angle: f32,
+        width: f32,
+        crosshatch: bool,
+        length: f32,
+        roughness: f32,
+    },
 }
 
 impl Material {
@@ -85,14 +99,30 @@ impl Material {
             ("glass", [blur, refraction, tint]) => Ok(Self::Glass {
                 blur: scalar(blur, "blur", Unit::Length, 0.0..=f32::MAX)?,
                 refraction: scalar(refraction, "refraction", Unit::Length, 0.0..=f32::MAX)?,
-                tint: color(tint)?,
+                tint: color(tint, "tint")?,
             }),
             ("ripple", [tint, origin, progress, grain]) => Ok(Self::Ripple {
-                tint: color(tint)?,
+                tint: color(tint, "tint")?,
                 origin: vector(origin, "origin", 0.0..=1.0)?,
                 progress: scalar(progress, "progress", Unit::Number, 0.0..=1.0)?,
                 grain: scalar(grain, "grain", Unit::Number, 0.0..=1.0)?,
             }),
+            ("paper", [base, grain, scale]) => Ok(Self::Paper {
+                color: color(base, "color")?,
+                grain: scalar(grain, "grain", Unit::Number, 0.0..=1.0)?,
+                scale: scalar(scale, "scale", Unit::Number, 0.01..=100.0)?,
+            }),
+            ("hatches", [ink, density, angle, width, crosshatch, length, roughness]) => {
+                Ok(Self::Hatches {
+                    color: color(ink, "color")?,
+                    density: scalar(density, "density", Unit::Number, 0.01..=1000.0)?,
+                    angle: scalar(angle, "angle", Unit::Angle, -f32::MAX..=f32::MAX)?,
+                    width: scalar(width, "width", Unit::Length, 0.0..=100.0)?,
+                    crosshatch: crosshatch.boolean()?,
+                    length: scalar(length, "length", Unit::Length, 1.0..=1000.0)?,
+                    roughness: scalar(roughness, "roughness", Unit::Number, 0.0..=1.0)?,
+                })
+            }
             ("shader", [Value::String(source), inputs, backdrop, work]) => {
                 validate_shader_source(source)?;
                 let inputs = inputs.list()?;
@@ -160,6 +190,38 @@ impl Material {
                     numeric(*grain, Unit::Number)?,
                 ],
             ),
+            Self::Paper {
+                color,
+                grain,
+                scale,
+            } => (
+                Op::Paper,
+                vec![
+                    rgba(color),
+                    numeric(*grain, Unit::Number)?,
+                    numeric(*scale, Unit::Number)?,
+                ],
+            ),
+            Self::Hatches {
+                color,
+                density,
+                angle,
+                width,
+                crosshatch,
+                length,
+                roughness,
+            } => (
+                Op::Hatches,
+                vec![
+                    rgba(color),
+                    numeric(*density, Unit::Number)?,
+                    numeric(*angle, Unit::Angle)?,
+                    numeric(*width, Unit::Length)?,
+                    Value::Bool(*crosshatch),
+                    numeric(*length, Unit::Length)?,
+                    numeric(*roughness, Unit::Number)?,
+                ],
+            ),
             Self::Shader {
                 source,
                 inputs,
@@ -187,10 +249,18 @@ pub enum Op {
     Glass,
     Ripple,
     Shader,
+    Paper,
+    Hatches,
 }
 
 impl Op {
-    pub const ALL: [Self; 3] = [Self::Glass, Self::Ripple, Self::Shader];
+    pub const ALL: [Self; 5] = [
+        Self::Glass,
+        Self::Ripple,
+        Self::Shader,
+        Self::Paper,
+        Self::Hatches,
+    ];
 
     pub fn declaration(self) -> (&'static str, &'static str) {
         match self {
@@ -200,7 +270,15 @@ impl Op {
             ),
             Self::Ripple => (
                 "Material.ripple",
-                "Draw a tinted ripple with a normalized origin, phase and grain.",
+                "Draw tinted press feedback with a normalized origin, progress, and grain.",
+            ),
+            Self::Paper => (
+                "Material.paper",
+                "Draw a paper surface with a base color and procedural fibers. Grain controls contrast from 0 to 1. Scale changes the size of the texture from 0.01 to 100.",
+            ),
+            Self::Hatches => (
+                "Material.hatches",
+                "Draw bundles of short ink strokes. Density is measured in lines per 100 points. Roughness varies the strokes from 0 to 1. Crosshatch adds a perpendicular pass.",
             ),
             Self::Shader => (
                 "Material.shader",
@@ -231,6 +309,20 @@ impl Op {
                 ("origin", numbers(2), false),
                 ("progress", number.clone(), false),
                 ("grain", number, false),
+            ],
+            Self::Paper => vec![
+                ("color", Type::Color, false),
+                ("grain", number.clone(), false),
+                ("scale", number, false),
+            ],
+            Self::Hatches => vec![
+                ("color", Type::Color, false),
+                ("density", number.clone(), false),
+                ("angle", Type::Numeric(Unit::Angle), false),
+                ("width", length.clone(), false),
+                ("crosshatch", Type::Bool, false),
+                ("length", length, false),
+                ("roughness", number, false),
             ],
             Self::Shader => vec![
                 ("source", Type::String, true),
@@ -267,23 +359,39 @@ impl Op {
     pub fn execute(self, args: &imbl::OrdMap<String, Value>) -> Result<Value, String> {
         let raw = |name: &str, default| args.get(name).cloned().unwrap_or(default);
         let number = |value, unit| Value::Number(Number { value, unit });
-        let tint = |default| {
-            args.get("tint")
+        let default_color = |name, default| {
+            args.get(name)
                 .cloned()
-                .map(Ok)
-                .unwrap_or_else(|| Color::parse(default).map(Value::Color))
+                .map_or_else(|| Color::parse(default).map(Value::Color), Ok)
         };
         let fields = match self {
             Self::Glass => vec![
                 raw("blur", number(12.into(), Unit::Length)),
                 raw("refraction", number(3.into(), Unit::Length)),
-                tint("#ffffff30")?,
+                default_color("tint", "#ffffff30")?,
             ],
             Self::Ripple => vec![
-                tint("#60aaffb0")?,
+                default_color("tint", "#60aaffb0")?,
                 raw("origin", Value::from_vector(vec![0.5, 0.5], Unit::Number)?),
                 raw("progress", number(Fraction::new(1u64, 2u64), Unit::Number)),
                 raw("grain", number(Fraction::new(1u64, 4u64), Unit::Number)),
+            ],
+            Self::Paper => vec![
+                default_color("color", "#f4eedf")?,
+                raw("grain", number(Fraction::new(1u64, 2u64), Unit::Number)),
+                raw("scale", number(1.into(), Unit::Number)),
+            ],
+            Self::Hatches => vec![
+                default_color("color", "#29354d55")?,
+                raw("density", number(12.into(), Unit::Number)),
+                raw("angle", number(45.into(), Unit::Angle)),
+                raw("width", number(1.into(), Unit::Length)),
+                raw("crosshatch", Value::Bool(false)),
+                raw("length", number(22.into(), Unit::Length)),
+                raw(
+                    "roughness",
+                    number(Fraction::new(7u64, 10u64), Unit::Number),
+                ),
             ],
             Self::Shader => {
                 let Some(Value::String(source)) = args.get("wgsl") else {
@@ -397,9 +505,9 @@ fn vector<const N: usize>(
     Ok(output)
 }
 
-fn color(value: &Value) -> Result<Color, String> {
+fn color(value: &Value, name: &str) -> Result<Color, String> {
     match value {
         Value::Color(color) if color.has_valid_channels() => Ok(color.clone()),
-        _ => Err("Material tint must be a valid Color".into()),
+        _ => Err(format!("Material {name} must be a valid Color")),
     }
 }

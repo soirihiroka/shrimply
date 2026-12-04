@@ -90,6 +90,102 @@ Animation(children=[Box(width=32pt, height=32pt, radius=10pt, corner_style="cont
         "viewport DPI and group opacity: {b}, {a}"
     );
 }
+
+#[test]
+fn paper_material_renders_tint_grain_and_scale() {
+    let scene = scene_in(
+        r##"
+mut grain = 0
+mut scale = 1
+sig paper = Material.paper(color=Color("#a06030"), grain=grain, scale=scale)
+Animation(children=[Box(width=48pt, height=48pt, radius=8pt, material=paper,
+    x_align=Align.Center, y_align=Align.Center)])
+animate(grain, to=1, duration=1s, ease="linear")
+animate(scale, to=2, duration=1s, ease="linear")
+"##,
+        64,
+        64,
+    );
+    let mut renderer = Renderer::default();
+    let options = Options::for_animation(scene.animation());
+    let flat = renderer.render(&scene, 0.into(), &options).unwrap();
+    let textured = renderer.render(&scene, 1.into(), &options).unwrap();
+    let rescaled = renderer.render(&scene, 2.into(), &options).unwrap();
+    let [flat, textured, rescaled] =
+        [&flat, &textured, &rescaled].map(|frame| frame.rgba.as_chunks::<4>().0);
+    let inside = || (20..44).flat_map(|y| (20..44).map(move |x| y * 64 + x));
+    assert!(inside().all(|i| flat[i] == [160, 96, 48, 255]));
+    assert!(inside().any(|i| textured[i][0].abs_diff(flat[i][0]) > 2));
+    assert!(inside().any(|i| rescaled[i][0].abs_diff(textured[i][0]) > 2));
+    assert_eq!(textured[0][3], 0);
+}
+
+#[test]
+fn hatches_material_renders_ink_with_gaps_and_rotates() {
+    let scene = scene_in(
+        r#"
+mut angle = 0deg
+sig ink = Material.hatches(color=Color("black"), density=20, angle=angle,
+    width=1pt, crosshatch=true, length=20pt, roughness=0.7)
+Animation(children=[Box(width=48pt, height=48pt, material=ink,
+    x_align=Align.Center, y_align=Align.Center)])
+animate(angle, to=35deg, duration=1s, ease="linear")
+"#,
+        64,
+        64,
+    );
+    let mut renderer = Renderer::default();
+    let options = Options::for_animation(scene.animation());
+    let initial = renderer.render(&scene, 0.into(), &options).unwrap();
+    let rotated = renderer.render(&scene, 1.into(), &options).unwrap();
+    let pixels = initial.rgba.as_chunks::<4>().0;
+    let inside = || (20..44).flat_map(|y| (20..44).map(move |x| y * 64 + x));
+    assert!(inside().any(|i| pixels[i][3] > 128));
+    assert!(inside().any(|i| pixels[i][3] < 16));
+    assert_ne!(initial.rgba, rotated.rgba);
+}
+
+#[test]
+fn paper_and_hatches_follow_box_translation_and_rotation() {
+    let scene = scene_in(
+        r#"
+let paper = Material.paper(grain=1)
+let ink = Material.hatches(color=Color("black"), density=38, crosshatch=true)
+<Animation>
+    <Box w-32 h-32 position={[-32pt, -32pt]} material={paper} x_align={Align.Center} y_align={Align.Center}/>
+    <Box w-32 h-32 position={[32pt, -32pt]} rotation={90deg} material={paper} x_align={Align.Center} y_align={Align.Center}/>
+    <Box w-32 h-32 position={[-32pt, 32pt]} material={ink} x_align={Align.Center} y_align={Align.Center}/>
+    <Box w-32 h-32 position={[32pt, 32pt]} rotation={90deg} material={ink} x_align={Align.Center} y_align={Align.Center}/>
+</Animation>
+"#,
+        128,
+        128,
+    );
+    let frame = Renderer::default()
+        .render(
+            &scene,
+            Fraction::from(0),
+            &Options::for_animation(scene.animation()),
+        )
+        .unwrap();
+    let pixels = frame.rgba.as_chunks::<4>().0;
+    for row in [0, 64] {
+        for y in 22..42 {
+            for x in 22..42 {
+                let original = pixels[(y + row) * 128 + x];
+                let transformed = pixels[(x + row) * 128 + 127 - y];
+                assert!(
+                    original
+                        .into_iter()
+                        .zip(transformed)
+                        .all(|(a, b)| a.abs_diff(b) <= 2),
+                    "texture moved relative to the box at ({x}, {y}) in row {row}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn output_resizing_preserves_relative_position() {
     let scene = scene_in(

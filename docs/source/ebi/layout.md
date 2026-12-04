@@ -167,7 +167,7 @@ let highlight = sheen(sweep = sweep)
         </Box>
     </Box>
     <Box flex-1 h-130 gap-6 flex-col>
-        <Text text-sm fill="light1">Ripple</Text>
+        <Text text-sm fill="light1">Press ripple</Text>
         <Box w-full h-108 rounded-18 corner_style="continuous" fill="#4D2B63" material={ripple}/>
     </Box>
     <Box flex-1 h-130 gap-6 flex-col>
@@ -183,10 +183,50 @@ wait(350ms)
 - `Material.glass` samples earlier drawing in the same layer. The stripes
   make the edge refraction and background blur visible. Both amounts use
   points.
-- `Material.ripple` spreads from `origin` as `progress` moves toward 1.
-  The ripple fades near the end of the animation.
+- `Material.ripple` draws visual press feedback over a box's fill. The
+  ripple spreads from `origin` and fades as `progress` approaches 1.
   The origin is relative to the box, from `[0, 0]` at the top left to
   `[1, 1]` at the bottom right. Set `grain = 0` for a smooth ripple.
 - `Material.shader` runs a GPU function directly on the box surface.
   A bound `sig` argument updates the shader as the signal changes.
   See [GPU shaders](shaders.md) for the shader context fields.
+
+### Paper
+
+`Material.paper` adds fine fibers and subtle variations in tone to a sheet
+of paper. Set `color` for the paper's base tone, `grain` from 0 to 1 for texture
+strength, and `scale` from 0.01 to 100 to size the texture. A scale of 2 makes
+the texture twice as large. Paper and hatches both move and rotate with their
+box.
+
+```ebi-demo
+let ivory = Material.paper()
+let blue = Material.paper(color = Color("#A6BDCB"), grain = 0.75, scale = 1.7)
+
+<Box w-full h-full p-16 gap-12 flex-row items-center fill="#1C2430">
+    <Box flex-1 h-144 rounded-4 material={ivory}/>
+    <Box flex-1 h-144 rounded-4 material={blue}/>
+</Box>
+```
+
+### Hatches
+
+`Material.hatches` draws short ink strokes over the box's fill. Set
+`density` in strokes per 100 points within a bundle, `angle` for the base
+direction, and `width` and `length` in points. `roughness` varies the strokes
+from regular at 0 to hand-drawn at 1. Set `crosshatch = true` to layer strokes
+across the base direction. An alpha channel in `color` softens the ink.
+
+```ebi-demo
+let graphite = Color("#2735429E")
+let pencil = Material.hatches(color = graphite, density = 24, angle = 30deg, width = 1.1pt)
+let crossed = Material.hatches(
+    color = graphite, density = 40, angle = 42deg, width = 0.9pt,
+    length = 18pt, roughness = 0.85, crosshatch = true,
+)
+
+<Box w-full h-full p-16 gap-12 flex-row items-center fill="#1C2430">
+    <Box flex-1 h-144 rounded-4 fill="#F0E8D8" material={pencil}/>
+    <Box flex-1 h-144 rounded-4 fill="#F0E8D8" material={crossed}/>
+</Box>
+```

@@ -956,7 +956,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             out.insert(name, TypeDeclaration::new(definition, documentation));
         }
         out.insert("Object3D", TypeDeclaration::new(Plain(ebi_core::math::projection::Series::ty()), "An object in a Scene3D, such as a solid, mesh, or plotted surface."));
-        out.insert("Material", TypeDeclaration::new(Plain(ebi_core::Material::ty()), "A Box surface created with Material.glass, Material.ripple, or Material.shader."));
+        out.insert("Material", TypeDeclaration::new(Plain(ebi_core::Material::ty()), "A surface or visual effect drawn on a Box."));
         out.insert("Shader", TypeDeclaration::new(
             Plain(Type::Shader),
             "A shader whose texture resolution is set by the Image that displays it.",

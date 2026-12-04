@@ -12,8 +12,12 @@ use shrimply_resource_pipeline::fingerprint::digest;
 use wgpu::util::DeviceExt;
 
 mod glass;
+mod hatches;
+mod paper;
 mod ripple;
 pub use glass::Glass;
+pub use hatches::Hatches;
+pub use paper::Paper;
 pub use ripple::Ripple;
 
 const SHADER_LIMIT: usize = 64 * 1024;
@@ -527,9 +531,10 @@ impl Renderer {
             Some(pipeline) => pipeline,
             None => {
                 let source = format!(
-                    "{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}",
                     include_str!("../scene.wgsl"),
                     include_str!("materials/surface.wgsl"),
+                    include_str!("materials/noise.wgsl"),
                     source
                 );
                 validate(&source, 6 + 2 * usize::from(layer.is_some()))?;
