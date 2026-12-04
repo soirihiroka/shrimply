@@ -123,3 +123,62 @@ Use `w-240` or `h-100` to set a size in points. Like Tailwind, `w-full` is short
 Use `width={60%}` for other percentages or `h-full` to fill a parent's set height. Explicit attributes override utilities.
 
 Use `x_align={Align.Center}` or `y_align={Align.End}` to align the element itself. `position={[x, y]}` offsets it. A child with `absolute` can overlay siblings without taking up space in the flow. For a clipped, scrollable box, see [Scrolling](scrolling.md).
+
+## Surface materials
+
+A `Box` accepts a `material` along with its usual layout attributes.
+`corner_style="continuous"` softens the transition from each straight edge
+into the corner.
+
+```ebi-demo
+fn<sig> sheen(ctx: ShaderContext, sig sweep: Number): Color {
+    let light = max(0, 1 - 4 * abs(ctx.u - 0.45 * ctx.v - sweep))
+    return Rgb(0.13 + 0.24 * light, 0.19 + 0.42 * light, 0.34 + 0.60 * light)
+}
+
+mut progress = 0.12
+sig sweep = -0.42 + 1.46 * progress
+let glass = Material.glass(blur = 5pt, refraction = 12pt, tint = Color("#B6DEFF32"))
+sig ripple = Material.ripple(
+    tint = Color("#FFD1F4E6"), origin = [0.27, 0.58], progress = progress, grain = 0.65,
+)
+let highlight = sheen(sweep = sweep)
+
+<Box w-full h-full p-14 gap-10 flex-row items-center fill="#131522">
+    <Box flex-1 h-130 gap-6 flex-col>
+        <Text text-sm fill="light1">Glass</Text>
+        <Box w-full h-108 rounded-14 flex-row items-center justify-center fill="#202C46" overflow="hidden">
+            <Box absolute w-full h-full p-6 gap-5 flex-row>
+                <Box flex-1 h-full rounded-3 fill="#E89B74"/>
+                <Box flex-1 h-full rounded-3 fill="#547AD6"/>
+                <Box flex-1 h-full rounded-3 fill="#B6D99C"/>
+                <Box flex-1 h-full rounded-3 fill="#8D70B5"/>
+                <Box flex-1 h-full rounded-3 fill="#F2C275"/>
+            </Box>
+            <Box w-76% h-66% rounded-18 corner_style="continuous" material={glass}/>
+        </Box>
+    </Box>
+    <Box flex-1 h-130 gap-6 flex-col>
+        <Text text-sm fill="light1">Ripple</Text>
+        <Box w-full h-108 rounded-18 corner_style="continuous" fill="#4D2B63" material={ripple}/>
+    </Box>
+    <Box flex-1 h-130 gap-6 flex-col>
+        <Text text-sm fill="light1">Shader</Text>
+        <Box w-full h-108 rounded-18 corner_style="continuous" material={Material.shader(shader = highlight)}/>
+    </Box>
+</Box>
+
+animate(progress, to = 1, duration = 1.8s, ease = "linear")
+wait(350ms)
+```
+
+- `Material.glass` samples earlier drawing in the same layer. The stripes
+  make the edge refraction and background blur visible. Both amounts use
+  points.
+- `Material.ripple` spreads from `origin` as `progress` moves toward 1.
+  The ripple fades near the end of the animation.
+  The origin is relative to the box, from `[0, 0]` at the top left to
+  `[1, 1]` at the bottom right. Set `grain = 0` for a smooth ripple.
+- `Material.shader` runs a GPU function directly on the box surface.
+  A bound `sig` argument updates the shader as the signal changes.
+  See [GPU shaders](shaders.md) for the shader context fields.
