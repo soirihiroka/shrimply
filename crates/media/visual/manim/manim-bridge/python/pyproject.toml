@@ -3,7 +3,7 @@ name = "shrimply-manim-parser-worker"
 version = "0.1.0"
 requires-python = ">=3.14"
 # Upstream Manim imports VideoMobject at startup and omits PyAV from its package metadata.
-dependencies = ["av>=19.0.2", "cyclopts>=5.3", "manimgl", "msgpack", "pywavefront", "trimesh>=5.1.1"]
+dependencies = ["av>=19.0.2", "cyclopts>=5.7.2", "manimgl", "msgpack", "pywavefront", "trimesh>=5.2.2"]
 
 [tool.uv]
 package = false
@@ -13,5 +13,5 @@ manimgl = { path = "../../../../../../external/manim", editable = true }
 
 [dependency-groups]
 dev = [
-    "pyrefly==1.4.0",
+    "pyrefly==1.5.2",
 ]

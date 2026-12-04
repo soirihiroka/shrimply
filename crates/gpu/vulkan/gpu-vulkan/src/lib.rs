@@ -166,46 +166,54 @@ impl ExternalImage {
         })
     }
 
-    pub fn prepare_submit(
+    pub fn prepare_external_layout(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Vulkan external image layout"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.external_layout_pipeline);
+        pass.set_bind_group(0, &self.external_layout_bind_group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+
+    pub fn submit(
         &self,
         queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
+        released_external: bool,
     ) -> Result<u64, String> {
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Vulkan external image layout"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.external_layout_pipeline);
-            pass.set_bind_group(0, &self.external_layout_bind_group, &[]);
-            pass.dispatch_workgroups(1, 1, 1);
-        }
         let semaphore_value = self
             .next_semaphore_value
             .get()
             .checked_add(1)
             .ok_or_else(|| "Vulkan timeline semaphore overflowed".to_string())?;
-        self.next_semaphore_value.set(semaphore_value);
         let hal_queue = unsafe { queue.as_hal::<wgpu::hal::api::Vulkan>() }
             .ok_or_else(|| "Vulkan queue is not Vulkan".to_string())?;
         hal_queue.add_signal_semaphore(self.semaphore, Some(semaphore_value));
         drop(hal_queue);
-
+        if queue.submit(commands).is_none() {
+            if let Some(hal_queue) = unsafe { queue.as_hal::<wgpu::hal::api::Vulkan>() } {
+                hal_queue.remove_signal_semaphore(self.semaphore);
+            }
+            return Err("Vulkan external image submission failed".into());
+        }
+        self.next_semaphore_value.set(semaphore_value);
+        if released_external {
+            self.external_owner.set(true);
+        }
         Ok(semaphore_value)
     }
 
     /// The consumer must finish reading and release ownership before the next acquire.
     pub fn acquire_external(&self, encoder: &mut wgpu::CommandEncoder) -> Result<(), String> {
-        if self.external_owner.replace(false) {
+        if self.external_owner.get() {
             self.transfer_ownership(encoder, true)?;
         }
         Ok(())
     }
 
     pub fn release_external(&self, encoder: &mut wgpu::CommandEncoder) -> Result<(), String> {
-        self.transfer_ownership(encoder, false)?;
-        self.external_owner.set(true);
-        Ok(())
+        self.transfer_ownership(encoder, false)
     }
 
     fn transfer_ownership(
@@ -437,6 +445,7 @@ fn make_export_texture(
         dimension: wgpu::TextureDimension::D2,
         format: COLOR_FORMAT,
         usage,
+        texture_binding_view_dimension: None,
         view_formats: &[],
     };
     let hal_descriptor = wgpu::hal::TextureDescriptor {
@@ -450,6 +459,7 @@ fn make_export_texture(
             | wgpu::TextureUses::STORAGE_WRITE_ONLY
             | wgpu::TextureUses::COPY_SRC,
         memory_flags: wgpu::hal::MemoryFlags::empty(),
+        texture_binding_view_dimension: None,
         view_formats: Vec::new(),
     };
     let hal_texture = unsafe {
@@ -466,6 +476,7 @@ fn make_export_texture(
             hal_texture,
             &descriptor,
             wgpu::TextureUses::UNINITIALIZED,
+            false,
         )
     };
     Ok((texture, memory, requirements.size, memory_type))

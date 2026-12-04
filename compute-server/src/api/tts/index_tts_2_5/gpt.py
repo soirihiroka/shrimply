@@ -4,6 +4,7 @@ from torch.nn import functional as F
 from transformers import GPT2Config, GPT2Model, LogitsProcessorList
 from transformers import TypicalLogitsWarper
 
+from api.gpu import generate_token_ids
 from api.tts.index_tts_2_0.conformer import ConformerEncoder
 from api.tts.index_tts_2_0.gpt import (
     ConditioningConfig,
@@ -245,10 +246,8 @@ class UnifiedVoice(nn.Module):
                     min_tokens_to_keep=2 if options.num_beams > 1 else 1,
                 )
             )
-        generate = getattr(self.inference_model, "generate", None)
-        if not callable(generate):
-            raise TypeError("IndexTTS inference model does not support generation")
-        output = generate(
+        output = generate_token_ids(
+            self.inference_model,
             input_ids,
             bos_token_id=self.start_mel_token,
             pad_token_id=self.stop_mel_token,
@@ -264,6 +263,4 @@ class UnifiedVoice(nn.Module):
             num_beams=options.num_beams,
             repetition_penalty=options.repetition_penalty,
         )
-        if not isinstance(output, torch.Tensor):
-            raise TypeError("IndexTTS inference model returned invalid token IDs")
         return output[:, input_ids.shape[1] :]

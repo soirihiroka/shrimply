@@ -432,15 +432,13 @@ fn checked_pid(pid: u32) -> Option<i32> {
 
 #[cfg(windows)]
 fn process_is_running(pid: u32) -> bool {
-    use windows::{Win32::Foundation::STILL_ACTIVE, Win32::System::Threading::*};
+    use windows::{
+        Win32::Foundation::{ERROR_INVALID_PARAMETER, STILL_ACTIVE},
+        Win32::System::Threading::*,
+    };
     let handle = match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
         Ok(handle) => handle,
-        Err(error) => {
-            return error.code()
-                != windows::core::HRESULT::from_win32(
-                    windows::Win32::Foundation::ERROR_INVALID_PARAMETER.0,
-                );
-        }
+        Err(error) => return error.code() != ERROR_INVALID_PARAMETER.to_hresult(),
     };
     let mut exit_code = 0;
     unsafe {

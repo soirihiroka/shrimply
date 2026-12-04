@@ -370,7 +370,7 @@ shrimply-pocketsphinx = { path = "vendor/pocketsphinx" }
 shrimply-rhubarb-lip-sync = { path = "vendor/rhubarb-lip-sync" }
 cc = "1"
 deep_filter = { path = "vendor/deepfilternet/libDF" }
-earshot = "1"
+earshot = "2"
 easyfft = "0.4"
 ffmpeg-next = "9.1"
 flate2 = "1"
@@ -392,15 +392,15 @@ itertools = "0.15"
 kamadak-exif = "0.6"
 libc = "0.2"
 lyon_tessellation = "1"
-usvg = { version = "0.45", default-features = false }
-taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
+usvg = { version = "0.50", default-features = false }
+taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 log = "0.4"
 lofty = "0.25"
 lzf = "1"
 moxcms = "0.9"
 ndarray = "0.17"
 nnnoiseless = "0.5"
-notify = "8"
+notify = "9"
 num-complex = "0.4"
 num-traits = "0.2"
 objc2 = "0.6"
@@ -422,6 +422,7 @@ shrimply-vision = { path = "vendor/vision" }
 shrimply-rubberband = { path = "vendor/rubberband" }
 pango = "0.22"
 pangocairo = "0.22"
+parley = { version = "0.14", default-features = false, features = ["std"] }
 pest = "2"
 pest_derive = "2"
 pipewire = { version = "0.10", features = ["v0_3_44"] }
@@ -439,7 +440,7 @@ rmp-serde = "1"
 rust-ini = "0.21"
 rust-i18n = "4"
 rustfft = "6"
-rusqlite = "0.40"
+rusqlite = "0.43"
 serde = "1"
 serde_bytes = "0.11"
 serde_json = "1"
@@ -465,10 +466,10 @@ uuid = "1"
 vtracer = { path = "external/vtracer/crates/vtracer" }
 wayland-client = "0.31"
 wayland-protocols = "0.32"
-naga = { version = "30", features = ["wgsl-in"] }
-wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl"] }
-windows = "0.62"
-windows-future = "0.3"
+naga = { version = "31", features = ["wgsl-in"] }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
+windows = "0.101"
+windows-future = "0.101"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [profile.dev]

@@ -32,7 +32,7 @@ ika-2d = { path = "crates/ika-2d", optional = true }
 ika-fonts = { workspace = true, optional = true }
 ika-wgpu = { path = "crates/ika-wgpu", optional = true }
 usvg = { workspace = true, optional = true }
-svgtypes = { version = "0.15", optional = true }
+svgtypes = { version = "0.16", optional = true }
 quick-xml = { workspace = true, optional = true }
 pango = { workspace = true, optional = true }
 lyon_path = { version = "1", optional = true }
