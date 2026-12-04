@@ -100,8 +100,6 @@ if (ready) {
   await buildRuntime();
   await Bun.write(stamp, key);
 }
-await run(["make", "web-assets", "WEB_OUTPUT=" + output], "Could not build the Ebi playground assets");
-
 const api = await import(pathToFileURL(join(pkg, "ebi_web.js")).href) as {
   initSync(options: { module: Uint8Array }): unknown;
   highlight_source(source: string, language?: string): [kind: string, text: string][];

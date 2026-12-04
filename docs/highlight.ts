@@ -1,5 +1,21 @@
 import { createOnigScanner, createOnigString, loadWASM } from "vscode-oniguruma";
 import { INITIAL, Registry } from "vscode-textmate";
+import { highlightSource } from "./ebi-web";
+
+export const shellLanguages = ["bash", "sh", "shell", "zsh", "console"];
+
+export function highlightCode(code: string, language: string) {
+  const consoleLines = language === "console" ? code.split("\n") : undefined;
+  const source = consoleLines ? code.replace(/^\$ /gm, "") : code;
+  const html = highlightSource(source, consoleLines ? "bash" : language).map(([kind, text]) => {
+    const safe = Bun.escapeHTML(text);
+    return kind ? `<span class="syntax-${kind}">${safe}</span>` : safe;
+  }).join("");
+  if (!consoleLines) return html;
+  return html.split("\n").map((line, index) => consoleLines[index]?.startsWith("$ ")
+    ? '<span class="syntax-prompt" aria-hidden="true"></span>' + line
+    : line).join("\n");
+}
 
 const definition = await Bun.file(
   import.meta.dir + "/../crates/ebi/editors/vscode/syntaxes/ebi.tmLanguage.json",

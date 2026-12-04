@@ -77,9 +77,14 @@ $ make release
 without launching. The binary is `target/qt/debug/shrimply` on Linux and
 `target/debug/shrimply.exe` on Windows.
 
-Edit the Markdown in `docs/source/`. `make docs` prerenders the site to
-`docs/build/` and checks internal links and anchors. `make docs-check` runs
-the same build in CI.
+From `docs/`, run `bun install --frozen-lockfile` and `bun run dev`. Vite
+updates styles in place and reloads the preview when Markdown or browser code
+changes. The first run prepares the Ebi WebAssembly runtime if needed, then
+reuses it as you edit. Open the local URL printed by Vite.
+
+Edit the Markdown in `docs/source/`. For a production build, `make docs`
+prerenders the site to `docs/build/` and checks internal links and anchors.
+`make docs-check` runs the same build in CI.
 
 For Cloudflare Pages, use the repository root, `make docs` as the build
 command, and `docs/build` as the output directory.

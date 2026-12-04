@@ -1,5 +1,6 @@
 import { connectEditor, type EditorModel } from "./editor";
 import { pauseIcon, playIcon, playgroundMarkup } from "./playground-markup";
+import { copyCode } from "./code-copy";
 
 type Preview = {
   resize(width: number, height: number): void;
@@ -23,7 +24,7 @@ const encoder = new TextEncoder();
 async function loadRuntime(base: URL): Promise<[EbiWeb, Response]> {
   if (base.protocol !== "file:") {
     return Promise.all([
-      import(new URL("./pkg/ebi_web.js", base).href) as Promise<EbiWeb>,
+      import(/* @vite-ignore */ new URL("./pkg/ebi_web.js", base).href) as Promise<EbiWeb>,
       fetch(new URL("./pkg/ebi_web_bg.wasm.gz", base)),
     ]);
   }
@@ -100,11 +101,12 @@ async function displayFrameRate(signal: AbortSignal) {
   });
 }
 
-async function mount({ root, source, base, signal }: {
+async function mount({ root, source, base, signal, copySource = false }: {
   root: HTMLElement;
   source: string;
   base: URL;
   signal: AbortSignal;
+  copySource?: boolean;
 }) {
   const editor = root.querySelector<HTMLCanvasElement>(".ebi-editor canvas")!;
   const menu = root.querySelector<HTMLElement>(".ebi-completions")!;
@@ -122,6 +124,7 @@ async function mount({ root, source, base, signal }: {
 
   const model = new ebi.CodeEditor(source);
   source = model.source;
+  if (copySource) root.querySelector(".ebi-editor")!.append(copyCode(() => model.source, signal));
   let player: Preview | undefined;
   let frameRate = defaultFrameRate;
   let duration = 0;
@@ -329,7 +332,7 @@ export function mountPlaygrounds(page: HTMLElement, base: URL, signal: AbortSign
         widget.focus({ preventScroll: true });
       }
       const controller = new AbortController();
-      void mount({ root: widget, source, base, signal: AbortSignal.any([signal, controller.signal]) }).catch((error) => {
+      void mount({ root: widget, source, base, copySource: true, signal: AbortSignal.any([signal, controller.signal]) }).catch((error) => {
         if (signal.aborted) return;
         controller.abort();
         code.setAttribute("data-failed", "");

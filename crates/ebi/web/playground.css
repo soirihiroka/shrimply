@@ -1,17 +1,4 @@
 .ebi-example { margin-block: 1rem; }
-.ebi-load-failed .ebi-example,
-:root:not(.ebi-load-failed) pre:has(> code[data-ebi-demo]:not([data-failed])) { display: none; }
-.ebi-start {
-  padding: .25rem .55rem;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--link);
-  cursor: pointer;
-  font-size: .8rem;
-  font-weight: 700;
-}
-.ebi-start:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
 
 #standalone {
   width: min(48rem, calc(100% - 2rem));
@@ -182,6 +169,27 @@
   margin: 4px 2px 0;
   white-space: pre-wrap;
 }
+.ebi-completions button, .ebi-playbar [data-playback] {
+  padding: 0;
+  border: 0;
+  border-radius: var(--ebi-row-radius);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color var(--control-motion, 160ms) ease;
+}
+.ebi-completions button:hover, .ebi-playbar [data-playback]:hover {
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+.ebi-completions button[aria-current="true"] {
+  background-color: color-mix(in srgb, currentColor 13%, transparent);
+}
+.ebi-completions button:active, .ebi-playbar [data-playback]:active {
+  background-color: color-mix(in srgb, currentColor 16%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ebi-completions button, .ebi-playbar [data-playback] { transition: none; }
+}
 .ebi-completions button {
   display: flex;
   align-items: center;
@@ -189,15 +197,7 @@
   width: 100%;
   min-height: 32px;
   padding: 0 .6rem;
-  border: 0;
-  border-radius: var(--ebi-row-radius);
-  background: transparent;
-  color: inherit;
   text-align: start;
-  cursor: pointer;
-}
-.ebi-completions button:is([aria-current="true"], :hover) {
-  background: color-mix(in srgb, currentColor 12%, transparent);
 }
 .ebi-completions svg {
   width: 16px;
@@ -268,14 +268,7 @@
   flex: none;
   width: 32px;
   height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--ebi-row-radius);
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
 }
-.ebi-playbar [data-playback]:hover { background: color-mix(in srgb, currentColor 15%, transparent); }
 .ebi-timeline {
   --track: linear-gradient(to right, var(--ebi-accent) var(--played, 0%), var(--ebi-border) 0);
   appearance: none;

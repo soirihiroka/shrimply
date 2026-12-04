@@ -1,5 +1,6 @@
 import { createComponent, escape, renderToString, ssr } from "@solidjs/web";
 import { posix } from "node:path";
+import { highlightCode } from "./highlight";
 import { children, pageTree, sections } from "./navigation";
 
 export type Heading = { id: string; title: string; level: number };
@@ -30,7 +31,7 @@ async function icon(path: string) {
 }
 
 const adwaita = "../external/adwaita-icon-theme/Adwaita/symbolic/";
-const [chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon, docsIcon, discussionIcon] = await Promise.all([
+const [chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon, docsIcon, discussionIcon, copyIcon] = await Promise.all([
   icon(adwaita + "ui/pan-end-symbolic.svg"),
   icon(adwaita + "actions/system-search-symbolic.svg"),
   icon("../assets/icons/pencil-symbolic.svg"),
@@ -40,6 +41,7 @@ const [chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon
   icon(adwaita + "actions/document-save-symbolic.svg"),
   icon("../assets/icons/book-symbolic.svg"),
   icon(adwaita + "actions/chat-message-new-symbolic.svg"),
+  icon(adwaita + "actions/edit-copy-symbolic.svg"),
 ]);
 
 function SiteHeader({ docsUrl }: { docsUrl?: typeof hostedDocsUrl }) {
@@ -48,14 +50,16 @@ function SiteHeader({ docsUrl }: { docsUrl?: typeof hostedDocsUrl }) {
   return template`<header class="site-header">
     ${docsUrl ? template`<button id="nav-toggle" type="button" aria-label="Documentation menu"
       aria-controls="sidebar" aria-expanded="false" hidden>${sidebarIcon}</button>` : ""}
-    <a class="site-brand" href="/"${docsUrl ? "" : ' aria-current="page"'}>
-      ${appIcon}Shrimply
+    <a class="site-brand" href="/" aria-label="Shrimply"${docsUrl ? "" : ' aria-current="page"'}>
+      ${appIcon}<span class="brand-label">Shrimply</span>
     </a>
     <nav aria-label="Main navigation">
-      <a href="${attr(docs)}"${docsUrl ? ' aria-current="true"' : ""}>Docs</a>
-      <a href="${repository}">GitHub</a>
+      <a href="${attr(docs)}" aria-label="Docs"${docsUrl ? ' aria-current="true"' : ""}>${docsIcon}<span>Docs</span></a>
+      <a href="${repository}" aria-label="GitHub">${sourceIcon}<span>GitHub</span></a>
     </nav>
-    <form class="header-search" action="${attr(search)}" role="search">
+    <button id="search-toggle" type="button" aria-label="Search documentation"
+      aria-controls="header-search" aria-expanded="false" hidden>${magnifier}</button>
+    <form class="header-search" id="header-search" action="${attr(search)}" role="search">
       ${magnifier}
       <input type="search" name="q" aria-label="Search documentation" placeholder="Search" enterkeyhint="search" required>
     </form>
@@ -79,7 +83,7 @@ function SiteDocument({ title, docsUrl = hostedDocsUrl, head, children }: Docume
   <link rel="stylesheet" href="${attr(docsUrl("_static/docs.css"))}">
   ${head}
 </head>
-<body>${children}</body>
+<body><template id="copy-code-icon">${copyIcon}</template>${children}</body>
 </html>`;
 }
 
@@ -88,8 +92,8 @@ type Installation = { flatpak: string; homebrew: string; obtainium: string };
 function Landing({ flatpak, homebrew, obtainium }: Installation) {
   const description = "Shrimply is a modern cross-platform, open-source nonlinear video editor for complex workflows.";
   const platforms = [
-    { id: "linux", name: "Linux", steps: template`<pre><code>${escape(flatpak)}</code></pre>` },
-    { id: "macos", name: "macOS", steps: template`<pre><code>${escape(homebrew)}</code></pre>` },
+    { id: "linux", name: "Linux", steps: template`<pre><code class="language-bash">${ssr(highlightCode(flatpak, "bash"))}</code></pre>` },
+    { id: "macos", name: "macOS", steps: template`<pre><code class="language-bash">${ssr(highlightCode(homebrew, "bash"))}</code></pre>` },
     { id: "windows", name: "Windows", steps: template`<p>Get the Windows ZIP from <a href="${repository}/releases">GitHub Releases</a>, extract it, and run <code>shrimply.exe</code>.</p>` },
     { id: "android", name: "Android", steps: template`<p>Install <a href="https://obtainium.imranr.dev">Obtainium</a>, then <a href="${attr(obtainium)}">add Shrimply</a>.</p>` },
     { id: "ios", name: "iOS", steps: template`<p>Coming soon.</p>` },
@@ -140,7 +144,7 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
       <section>
         <h2>Documentation</h2>
         <ul>
-          <li><a href="${hostedDocsUrl("getting-started.html")}">Getting Started</a></li>
+          <li><a href="${hostedDocsUrl("")}">Overview</a></li>
           <li><a href="${hostedDocsUrl("ebi/")}">Ebi</a></li>
         </ul>
       </section>
@@ -208,6 +212,7 @@ function Layout({ id, title, html, demos, headings, pages, searchIndex, previous
         <nav class="site-nav" aria-label="Documentation">${navigation}</nav>
       </div>
     </aside>
+    <div class="sidebar-scrim" aria-hidden="true"></div>
     <div id="page-content">
     ${search ? "" : template`<div class="toolbar">
       <a class="edit-link" rel="edit" href="${editBase + attr(encodeURI(id))}.md"

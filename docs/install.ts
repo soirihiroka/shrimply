@@ -1,3 +1,8 @@
+import { addCodeBlockCopy } from "../crates/ebi/web/code-copy";
+import "./header";
+
+addCodeBlockCopy(document);
+
 const platform = (navigator as Navigator & { userAgentData?: { platform: string } }).userAgentData?.platform || navigator.userAgent;
 const ios = /iPhone|iPad|iPod|iOS/i.test(platform) || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1);
 const system = ([

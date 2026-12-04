@@ -1,5 +1,5 @@
 export const sections = [
-  { title: "Start here", pages: ["getting-started", "linux", "macos", "windows", "android"] },
+  { title: "Installation", pages: ["linux", "macos", "windows", "android"] },
   { title: "Editing", pages: ["guides/editor", "guides/media", "guides/modifiers", "guides/expressions", "guides/export"] },
   { title: "Compute and automation", pages: ["server/index", "integrations/cli"] },
   { title: "Ebi", pages: ["ebi/index"] },

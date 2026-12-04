@@ -1,23 +1,13 @@
 import { createRouter, intentPreload, query, useLocation, useNavigate } from "@solidjs/router";
 import { createComponent, createMemo, createRenderEffect } from "solid-js";
 import { render } from "@solidjs/web";
+import { addCodeBlockCopy } from "../crates/ebi/web/code-copy";
 import { mountPlaygrounds } from "../crates/ebi/web/playground";
+import { closeHeaderControls, searchForm, searchInput } from "./header";
 
-const root = new URL("../", (document.currentScript as HTMLScriptElement).src);
+const script = document.currentScript as HTMLScriptElement | null;
+const root = script ? new URL("../", script.src) : new URL("/docs/", location.href);
 const playground = new URL("_ebi/", root);
-const menu = document.querySelector<HTMLButtonElement>("#nav-toggle")!;
-const searchForm = document.querySelector<HTMLFormElement>(".header-search")!;
-const searchInput = searchForm.querySelector<HTMLInputElement>('input[type="search"]')!;
-menu.hidden = false;
-menu.addEventListener("click", () => {
-  menu.ariaExpanded = String(menu.ariaExpanded !== "true");
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && menu.ariaExpanded === "true") {
-    menu.ariaExpanded = "false";
-    menu.focus();
-  }
-});
 
 function initToc(content: HTMLElement, signal: AbortSignal) {
   const toc = content.querySelector<HTMLDetailsElement>(".toc details");
@@ -91,6 +81,7 @@ function prepareLinks(area: ParentNode, base: URL) {
 function activate(search: string) {
   initSearch(content, search);
   initToc(content, session.signal);
+  addCodeBlockCopy(content);
   mountPlaygrounds(content, playground, session.signal);
 }
 
@@ -146,6 +137,7 @@ if (root.protocol === "http:" || root.protocol === "https:") {
       });
       createRenderEffect(() => [page(), route.search] as const, ([next, search], previous) => {
         if (!previous) return;
+        closeHeaderControls();
         if (!next) {
           location.assign(route.pathname + search + route.hash);
           return;
@@ -170,7 +162,6 @@ if (root.protocol === "http:" || root.protocol === "https:") {
         content.replaceWith(replacement);
         content = replacement;
         document.title = next.title;
-        menu.ariaExpanded = "false";
         activate(search);
         content.querySelector("main")!.focus({ preventScroll: true });
       });
