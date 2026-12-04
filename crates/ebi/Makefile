@@ -580,6 +580,7 @@ web-bindings:
 	$(call web_cargo,build --locked --profile "$(WEB_PROFILE)" --target-dir "$(WEB_TARGET_DIR)")
 	mkdir -p "$(WEB_OUTPUT)"
 	"$(WASM_BINDGEN)" --target web --remove-name-section --out-dir "$(WEB_OUTPUT)/pkg" "$(WEB_TARGET_DIR)/wasm32-unknown-unknown/$(WEB_PROFILE_DIR)/ebi_web.wasm"
+	cp ../ika/crates/ika-icons/catalogs/*-LICENSE "$(WEB_OUTPUT)/pkg/"
 	bun -e 'const wasm = Bun.file(Bun.argv[1]); await Bun.write(wasm.name + ".gz", Bun.gzipSync(await wasm.bytes()));' "$(WEB_OUTPUT)/pkg/ebi_web_bg.wasm"
 web-check:
 	@dependencies=$$($(CARGO) tree --locked --target wasm32-unknown-unknown -p ebi-web \

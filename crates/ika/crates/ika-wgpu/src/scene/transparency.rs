@@ -1,10 +1,14 @@
 //! Weighted blended transparency for spatial layers. Its GPU accumulation is
 //! order-independent and shares the opaque pass's depth attachment.
-use super::{SAMPLES, texture_2d};
+use super::{
+    SAMPLES,
+    scratch::{Kind, Scratch, Target},
+};
+use std::sync::Arc;
 use wgpu::*;
 
-const ACCUMULATED: TextureFormat = TextureFormat::Rgba16Float;
-const REVEALAGE: TextureFormat = TextureFormat::R16Float;
+pub(super) const ACCUMULATED: TextureFormat = TextureFormat::Rgba16Float;
+pub(super) const REVEALAGE: TextureFormat = TextureFormat::R16Float;
 
 pub(super) fn targets() -> [Option<ColorTargetState>; 2] {
     let blend = |src_factor, dst_factor| BlendComponent {
@@ -34,30 +38,26 @@ pub(super) fn targets() -> [Option<ColorTargetState>; 2] {
 }
 
 pub(super) struct Layer {
-    msaa: [TextureView; 2],
+    msaa: [Arc<Target>; 2],
 }
 
 impl Layer {
-    pub(super) fn new(device: &Device, size: [u32; 2]) -> Self {
+    pub(super) fn new(
+        scratch: &Scratch,
+        device: &Device,
+        format: TextureFormat,
+        size: [u32; 2],
+    ) -> Self {
         Self {
-            msaa: [ACCUMULATED, REVEALAGE].map(|format| {
-                texture_2d(
-                    device,
-                    "Ika weighted transparency",
-                    size,
-                    format,
-                    SAMPLES,
-                    TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                )
-                .create_view(&Default::default())
-            }),
+            msaa: [Kind::Accumulated, Kind::Revealage]
+                .map(|kind| scratch.target(device, format, kind, size, 0)),
         }
     }
 
     pub(super) fn attachments(&self) -> [Option<RenderPassColorAttachment<'_>>; 2] {
         std::array::from_fn(|i| {
             Some(RenderPassColorAttachment {
-                view: &self.msaa[i],
+                view: &self.msaa[i].view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: Operations {
@@ -134,13 +134,14 @@ impl Composite {
         layer: &Layer,
         msaa: &TextureView,
         target: &TextureView,
+        [width, height]: [u32; 2],
     ) {
         let bindings = device.create_bind_group(&BindGroupDescriptor {
             label: Some("Ika translucent layer textures"),
             layout: &self.layout,
             entries: &[0, 1].map(|i| BindGroupEntry {
                 binding: i as u32,
-                resource: BindingResource::TextureView(&layer.msaa[i]),
+                resource: BindingResource::TextureView(&layer.msaa[i].view),
             }),
         });
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -157,6 +158,7 @@ impl Composite {
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
+        pass.set_scissor_rect(0, 0, width, height);
         pass.set_bind_group(0, &bindings, &[]);
         pass.draw(0..3, 0..1);
     }

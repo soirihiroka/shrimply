@@ -13,6 +13,9 @@ const site = "https://docs.invalid";
 const headingOptions = { headings: { ids: true, autolink: false } };
 const adwaita = resolve(import.meta.dir, "../external/adwaita-icon-theme/Adwaita/symbolic");
 const iconRoots = [resolve(import.meta.dir, "../assets/icons") + sep, adwaita + sep];
+const iconLicenses = new Map(["Fluent-LICENSE", "Material-LICENSE"].map((file) => [
+  "_ebi/" + file, resolve(import.meta.dir, "../crates/ika/crates/ika-icons/catalogs", file),
+]));
 const playgroundModes = new Map<string, PlaygroundMode>([
   ["ebi-demo", "expression"],
   ["ebi-demo-open", "animation"],
@@ -144,7 +147,7 @@ export async function renderSite() {
     for (const url of page.links) {
       const path = decodeURIComponent(url.pathname.slice(1)) || "index.md";
       const file = path.replace(/\.html$/, ".md");
-      if (file.endsWith(".md") ? !files.has(file) : !assets.has(file)) {
+      if (file.endsWith(".md") ? !files.has(file) : !assets.has(file) && !iconLicenses.has(file)) {
         errors.push(page.id + ".md links to missing file " + path);
       } else if (url.hash && file.endsWith(".md")) {
         const id = decodeURIComponent(url.hash.slice(1));
@@ -201,6 +204,7 @@ export async function renderSite() {
   ]);
   const staticFiles = new Map([
     ...[...assets].map((file) => ["/docs/" + file, source + "/" + file] as const),
+    ...[...iconLicenses].map(([file, path]) => ["/docs/" + file, path] as const),
     ...["playground.css", "syntax.css"].map((file) => ["/docs/_ebi/" + file, ebiWeb + "/" + file] as const),
     ...["pkg/ebi_web.js", "pkg/ebi_web_bg.wasm.gz", "pkg/ebi_web_local.js"]
       .map((file) => ["/docs/_ebi/" + file, playground + "/" + file] as const),

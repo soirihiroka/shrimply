@@ -78,6 +78,19 @@ pub fn ellipse(center: panko::Vec2, radius: panko::Vec2) -> Path {
 
 pub type Mesh = VertexBuffers<[f32; 2], u32>;
 
+/// The butt-capped stroke of one straight segment.
+pub fn segment_stroke(start: panko::Vec2, end: panko::Vec2, width: f32) -> Option<Mesh> {
+    let offset = (end - start).try_normalize()?.perp() * (width * 0.5);
+    let corners = [start + offset, start - offset, end - offset, end + offset];
+    if corners.iter().any(|point| !point.is_finite()) {
+        return None;
+    }
+    Some(Mesh {
+        vertices: corners.map(|point| point.to_array()).to_vec(),
+        indices: vec![0, 1, 2, 0, 2, 3],
+    })
+}
+
 pub fn tessellate(
     path: &Path,
     stroke: Option<f32>,

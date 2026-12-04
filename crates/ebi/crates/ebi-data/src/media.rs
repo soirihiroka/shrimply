@@ -30,7 +30,7 @@ mod portable {
 
     pub enum Prepared {
         Bitmap(Arc<ebi_core::math::texture::Texture>),
-        Svg(Box<svg::Tree>),
+        Svg(Arc<svg::Tree>),
         Shader(Arc<ebi_core::math::texture::shader::Image>),
     }
 
@@ -39,10 +39,7 @@ mod portable {
             match self {
                 Self::Bitmap(image) => [image.width(), image.height()],
                 Self::Shader(image) => image.size,
-                Self::Svg(tree) => [
-                    tree.size().width().round().max(1.) as u32,
-                    tree.size().height().round().max(1.) as u32,
-                ],
+                Self::Svg(tree) => ebi_core::math::media::svg_dimensions(tree),
             }
         }
     }
@@ -83,6 +80,7 @@ mod portable {
     pub fn prepare(asset: &Asset, limits: Limits) -> Result<Arc<Prepared>, String> {
         match asset.source() {
             Source::Encoded(bytes) => encoded(bytes, asset.fingerprint(), limits),
+            Source::Icon(icon) => Ok(Arc::new(Prepared::Svg(icon.tree().clone()))),
             Source::Texture(image) => Ok(Arc::new(Prepared::Bitmap(image.clone()))),
             Source::Shader(image) => Ok(Arc::new(Prepared::Shader(image.clone()))),
             Source::Kernel(_) => Err("an unsized shader requires Image layout".into()),
@@ -126,7 +124,7 @@ mod portable {
             let retained = bytes
                 .len()
                 .saturating_add(svg_bytes(tree.root(), 0, limits)?);
-            (Prepared::Svg(Box::new(tree)), retained)
+            (Prepared::Svg(Arc::new(tree)), retained)
         };
         let prepared = Arc::new(value);
         if retained > limits.max_bytes {

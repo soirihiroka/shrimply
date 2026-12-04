@@ -1,14 +1,12 @@
-import type { Player } from "./preview";
+import { freePlayer, type Player } from "./preview";
 
 type GpuDevice = {
   lost: Promise<unknown>;
   queue: { onSubmittedWorkDone(): Promise<void> };
-  destroy(): void;
 };
 
 type GpuCanvas = {
   getConfiguration?: () => { device: GpuDevice } | null;
-  unconfigure(): void;
 };
 
 // The tree owns expansion, layout, selection and accessibility. The GPU canvas
@@ -73,13 +71,7 @@ export function inspectorTextLayer(
     player = undefined;
     device = undefined;
     ready = false;
-    if (current) {
-      const context = canvas.getContext("webgpu") as GpuCanvas | null;
-      const configured = context?.getConfiguration?.()?.device;
-      context?.unconfigure();
-      configured?.destroy();
-      current.free();
-    }
+    if (current) freePlayer(canvas, current);
   }
 
   function useFallback() {

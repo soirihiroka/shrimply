@@ -44,6 +44,12 @@ pub fn intrinsic_size(source: [u32; 2]) -> Result<[Fraction; 2], String> {
         Number::parse(&format!("{}px", source[1]))?.value,
     ])
 }
+
+pub fn svg_dimensions(tree: &usvg::Tree) -> [u32; 2] {
+    let size = tree.size();
+    [size.width(), size.height()].map(|length| length.round().max(1.) as u32)
+}
+
 pub fn aspect_size(
     source: [u32; 2],
     axis: usize,
@@ -63,7 +69,12 @@ pub fn aspect_size(
     Ok(size)
 }
 
-pub fn cover_size(source: [f32; 2], [width, height]: [f32; 2]) -> [f32; 2] {
+pub fn fit_size(fit: crate::media::Fit, source: [f32; 2], frame: [f32; 2]) -> [f32; 2] {
+    let [width, height] = frame;
     let aspect = source[0] / source[1];
-    [width.max(height * aspect), height.max(width / aspect)]
+    match fit {
+        crate::media::Fit::Fill => frame,
+        crate::media::Fit::Cover => [width.max(height * aspect), height.max(width / aspect)],
+        crate::media::Fit::Contain => [width.min(height * aspect), height.min(width / aspect)],
+    }
 }

@@ -42,6 +42,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check out bundled icons
+        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit
+
       - uses: ./.github/actions/cache-cargo
         with:
           scope: ebi-presenter
@@ -67,6 +70,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/$PACKAGE" dist
           install -m 755 crates/ebi/target/release/ebi-presenter "$RUNNER_TEMP/$PACKAGE/"
           install -m 644 LICENSE "$RUNNER_TEMP/$PACKAGE/"
+          install -m 644 crates/ika/crates/ika-icons/catalogs/*-LICENSE "$RUNNER_TEMP/$PACKAGE/"
           tar -czf "dist/$PACKAGE.tar.gz" -C "$RUNNER_TEMP" "$PACKAGE"
           mkdir "$RUNNER_TEMP/unpacked"
           tar -xzf "dist/$PACKAGE.tar.gz" -C "$RUNNER_TEMP/unpacked"
@@ -84,6 +88,7 @@ jobs:
           mkdir -p "$bundle" dist
           install -m 755 crates/ebi/target/release/ebi-presenter "$bundle/"
           install -m 644 LICENSE "$bundle/"
+          install -m 644 crates/ika/crates/ika-icons/catalogs/*-LICENSE "$bundle/"
           dylibbundler --bundle-deps --overwrite-dir \
             --fix-file "$bundle/ebi-presenter" --dest-dir "$bundle/lib" \
             --install-path '@executable_path/lib/'

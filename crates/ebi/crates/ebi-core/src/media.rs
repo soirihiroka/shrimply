@@ -2,6 +2,16 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod icon;
+pub use icon::{Icon, IconSet};
+
+pub fn svg_group_has_effects(group: &usvg::Group) -> bool {
+    group.clip_path().is_some()
+        || group.mask().is_some()
+        || !group.filters().is_empty()
+        || group.blend_mode() != usvg::BlendMode::Normal
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Bitmap,
@@ -13,11 +23,13 @@ pub enum Fit {
     #[default]
     Fill,
     Cover,
+    Contain,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Source {
     Encoded(Arc<Vec<u8>>),
+    Icon(#[serde(with = "icon")] Arc<Icon>),
     Texture(Arc<crate::math::texture::Texture>),
     /// Render-only sampling state. Prepared and serialized scenes use ordinary media.
     #[serde(skip)]
@@ -56,6 +68,21 @@ impl Asset {
             source: Source::Texture(texture),
         }
     }
+    pub fn from_icon(set: IconSet, variant: Option<&str>, name: &str) -> Result<Self, String> {
+        Ok(Self::icon(icon::load(set, variant, name)?))
+    }
+
+    fn icon(icon: Arc<Icon>) -> Self {
+        let [width, height] = icon.dimensions();
+        Self {
+            kind: Kind::Svg,
+            fingerprint: icon.fingerprint(),
+            source: Source::Icon(icon),
+            width,
+            height,
+        }
+    }
+
     pub fn source(&self) -> &Source {
         &self.source
     }
@@ -96,6 +123,14 @@ impl<'de> Deserialize<'de> for Asset {
             super::media::Source::Encoded(bytes) => {
                 Self::new(source.kind, bytes, source.width, source.height)
                     .map_err(serde::de::Error::custom)
+            }
+            super::media::Source::Icon(icon) => {
+                if source.kind != Kind::Svg || [source.width, source.height] != icon.dimensions() {
+                    return Err(serde::de::Error::custom(
+                        "icon dimensions or kind disagree with its bundled source",
+                    ));
+                }
+                Ok(Self::icon(icon))
             }
             super::media::Source::Texture(texture) => {
                 if source.kind != Kind::Bitmap

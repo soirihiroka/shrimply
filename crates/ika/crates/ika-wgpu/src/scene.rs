@@ -156,7 +156,7 @@ impl Coverage {
 }
 
 struct Pass {
-    depth: bool,
+    depth: Option<[u32; 2]>,
     inherited: bool,
     size: [u32; 2],
     draws: Vec<Draw>,
@@ -470,7 +470,7 @@ impl GpuRenderer {
             return Err("a retained stroke requires a depth layer".into());
         }
         frame.passes.push(Pass {
-            depth: false,
+            depth: None,
             inherited: false,
             size,
             draws: root,
@@ -576,10 +576,10 @@ impl GpuRenderer {
             } else {
                 wgpu::Color::TRANSPARENT
             };
-            if !pass.depth {
+            let Some([width, height]) = pass.depth else {
                 flat.render(&mut encoder, index_pass, msaa, clear, None, 0);
                 continue;
-            }
+            };
             let depth = self.scratch.target(
                 &self.device,
                 self.format,
@@ -621,6 +621,7 @@ impl GpuRenderer {
                     }),
                     ..Default::default()
                 });
+                gpu_pass.set_scissor_rect(0, 0, width, height);
                 buffers.draw(
                     &mut gpu_pass,
                     &self.spatial_pipeline,
@@ -633,7 +634,8 @@ impl GpuRenderer {
                 );
             }
             if translucent {
-                let layer = transparency::Layer::new(&self.device, pass.size);
+                let layer =
+                    transparency::Layer::new(&self.scratch, &self.device, self.format, pass.size);
                 {
                     let mut gpu_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("Ika translucent geometry"),
@@ -648,6 +650,7 @@ impl GpuRenderer {
                         }),
                         ..Default::default()
                     });
+                    gpu_pass.set_scissor_rect(0, 0, width, height);
                     buffers.draw(
                         &mut gpu_pass,
                         &self.translucent_pipeline,
@@ -657,8 +660,14 @@ impl GpuRenderer {
                         None,
                     );
                 }
-                self.transparency
-                    .draw(&self.device, &mut encoder, &layer, msaa, &pass.target);
+                self.transparency.draw(
+                    &self.device,
+                    &mut encoder,
+                    &layer,
+                    msaa,
+                    &pass.target,
+                    [width, height],
+                );
             }
         }
         Ok(encoder)
@@ -836,7 +845,7 @@ impl GpuRenderer {
                             size,
                         };
                         let (_, view) =
-                            self.collect_layer(commands, tile, false, false, frame, encoder)?;
+                            self.collect_layer(commands, tile, false, None, frame, encoder)?;
                         let image = Arc::new(bind_image(
                             &self.device,
                             &self.image_layout,
@@ -875,15 +884,29 @@ impl GpuRenderer {
                         && commands.iter().any(DrawCommand::reads_backdrop);
                     // Preserve the entire parent sampling domain, including
                     // the pixels outside the group's output rectangle.
-                    let child_target = if inherited { region } else { child_region };
-                    if inherited {
+                    let child_target = if inherited {
                         self.check_dimensions(child_region.size)?;
-                    }
+                        region
+                    } else if depth && effect.is_normal() {
+                        self.check_dimensions(child_region.size)?;
+                        // Camera motion changes the tight crop constantly. Bucket the
+                        // attachments, then retain the exact crop for scissoring and UVs.
+                        Region {
+                            size: std::array::from_fn(|axis| {
+                                let side = child_region.size[axis];
+                                let limit = region.size[axis].max(side);
+                                side.next_power_of_two().min(limit)
+                            }),
+                            ..child_region
+                        }
+                    } else {
+                        child_region
+                    };
                     let (pass, view) = self.collect_layer(
                         commands,
                         child_target,
                         inherited,
-                        depth,
+                        depth.then_some(child_region.size),
                         frame,
                         encoder,
                     )?;
@@ -937,21 +960,21 @@ impl GpuRenderer {
         commands: &[impl DrawCommand],
         target: Region,
         inherited: bool,
-        depth: bool,
+        depth: Option<[u32; 2]>,
         frame: &mut FrameData,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(usize, wgpu::TextureView), String> {
         self.check_dimensions(target.size)?;
         let mut draws = Vec::new();
         self.collect(commands, target, inherited, frame, &mut draws, encoder)?;
-        if !depth
+        if depth.is_none()
             && draws
                 .iter()
                 .any(|draw| matches!(draw.kind, DrawKind::Stroke { .. }))
         {
             return Err("a retained stroke requires a depth layer".into());
         }
-        if depth && (inherited || draws.iter().any(|draw| draw.material().is_some())) {
+        if depth.is_some() && (inherited || draws.iter().any(|draw| draw.material().is_some())) {
             return Err("surface materials require a 2D layer".into());
         }
         let pass = frame.passes.len();

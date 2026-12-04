@@ -7,14 +7,18 @@ use ebi_core::*;
 use std::sync::Arc;
 
 pub(crate) fn register(output: &mut Vec<Builtin>) {
-    let mut parameters = vec![Parameter {
-        name: "src",
-        ty: Type::union([Type::String, Type::Texture, Type::Shader]).expect("image source types"),
-        required: true,
-    }];
-    parameters.extend(crate::prelude::element_parameters());
-    parameters.push(crate::prelude::corner_radius_parameter());
-    parameters.push(crate::prelude::parameter(
+    let parameters = |source: Parameter| {
+        let mut parameters = vec![source];
+        parameters.extend(crate::prelude::element_parameters());
+        parameters.push(crate::prelude::corner_radius_parameter());
+        parameters
+    };
+    let mut image_parameters = parameters(crate::prelude::parameter(
+        "src",
+        Type::union([Type::String, Type::Texture, Type::Shader]).expect("image source types"),
+        true,
+    ));
+    image_parameters.push(crate::prelude::parameter(
         "fit",
         Type::union(["fill", "cover"].map(|name| Type::StringLiteral(name.into())))
             .expect("image fit choices"),
@@ -23,12 +27,35 @@ pub(crate) fn register(output: &mut Vec<Builtin>) {
     output.push(Builtin {
         name: "Image",
         documentation: r#"Render an image or texture. Use fit="cover" to fill its frame with a centered crop."#,
-        parameters,
+        parameters: image_parameters,
         result: Type::Element,
         state_effect: false,
         timing: Default::default(),
         content: Default::default(),
-        execute: Execution::Source(execute),
+        execute: Execution::Source(image),
+        check: native_types::fixed,
+    });
+
+    let mut icon_parameters = parameters(crate::prelude::parameter("name", Type::String, true));
+    icon_parameters.extend([
+        crate::prelude::parameter("set", Type::string_choices(media::IconSet::NAMES), false),
+        crate::prelude::parameter("variant", Type::String, false),
+    ]);
+    output.push(Builtin {
+        name: "Icon",
+        documentation: concat!(
+            "Draw a bundled Adwaita, Fluent UI System, or Material Symbols icon with a color or gradient fill. ",
+            "The artwork scales to fit its layout frame while keeping its proportions.\n",
+            "@param name Icon name within the selected set.\n",
+            "@param set Choose \"adw\" (default), \"fluent\", or \"material\".\n",
+            "@param variant Artwork style within the selected set. Fluent defaults to regular and Material defaults to outlined."
+        ),
+        parameters: icon_parameters,
+        result: Type::Element,
+        state_effect: false,
+        timing: Default::default(),
+        content: Default::default(),
+        execute: Execution::Native(icon),
         check: native_types::fixed,
     });
 }
@@ -55,8 +82,8 @@ pub(crate) fn resource(path: &str, asset: Arc<media::Asset>) -> Result<Value, St
     )
 }
 
-fn execute(
-    _name: &str,
+fn image(
+    name: &str,
     args: &imbl::OrdMap<String, Value>,
     context: native::Context<'_>,
 ) -> Result<Value, String> {
@@ -80,25 +107,40 @@ fn execute(
         Some("cover") => media::Fit::Cover,
         Some(fit) => return Err(format!("unknown Image fit '{fit}'")),
     };
-    let explicit_width = args.contains_key("width");
-    let explicit_height = args.contains_key("height");
-    let mut args = args.clone();
+    sized_element(name, args, context, asset, fit)
+}
+
+fn icon(
+    name: &str,
+    args: &imbl::OrdMap<String, Value>,
+    context: native::Context<'_>,
+) -> Result<Value, String> {
+    let icon = args.get("name").ok_or("Icon requires a name")?.string()?;
+    let set = args
+        .get("set")
+        .map(|value| media::IconSet::parse(value.string()?))
+        .transpose()?
+        .unwrap_or_default();
+    let variant = args.get("variant").map(Value::string).transpose()?;
+    let asset = Arc::new(media::Asset::from_icon(set, variant, icon)?);
+    sized_element(name, args, context, asset, media::Fit::Contain)
+}
+
+fn sized_element(
+    name: &str,
+    args: &imbl::OrdMap<String, Value>,
+    context: native::Context<'_>,
+    asset: Arc<media::Asset>,
+    fit: media::Fit,
+) -> Result<Value, String> {
     let [width, height] = math::media::element_size(
         [asset.width, asset.height],
         args.get("width").map(Value::number).transpose()?,
         args.get("height").map(Value::number).transpose()?,
     )?;
-    args.entry("width".into()).or_insert(Value::Number(Number {
-        value: width,
-        unit: Unit::Length,
-    }));
-    args.entry("height".into()).or_insert(Value::Number(Number {
-        value: height,
-        unit: Unit::Length,
-    }));
-    let Value::Element(mut root) = native::make_element_with_geometry(
-        "Image",
-        &args,
+    native::make_element_with_geometry(
+        name,
+        args,
         Geometry::Media {
             asset,
             width,
@@ -108,16 +150,5 @@ fn execute(
         context.module,
         context.identity,
         context.span,
-    )?
-    else {
-        unreachable!()
-    };
-    let element = Arc::make_mut(&mut root);
-    if !explicit_width {
-        element.layout.width = None;
-    }
-    if !explicit_height {
-        element.layout.height = None;
-    }
-    Ok(Value::Element(root))
+    )
 }

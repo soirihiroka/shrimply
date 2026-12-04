@@ -7,6 +7,7 @@ export type Player = {
   draw_async(milliseconds: number): Promise<void>;
   draw_inspector(runs: string): Uint32Array;
   readonly indefinite: boolean;
+  readonly needs_recovery: boolean;
   free(): void;
 };
 
@@ -14,6 +15,14 @@ export const defaultFrameRate = 60;
 
 export function describe(error: unknown) {
   return error instanceof Error ? error.message : String(error);
+}
+
+export function freePlayer(canvas: HTMLCanvasElement, player: Player) {
+  try {
+    (canvas.getContext("webgpu") as { unconfigure(): void } | null)?.unconfigure();
+  } finally {
+    player.free();
+  }
 }
 
 export async function displayFrameRate(signal: AbortSignal) {
@@ -79,6 +88,7 @@ export function mountPreview(
   let drawing: Promise<void> | undefined;
   let dirtySize = true;
   let failed = false;
+  let recovering = false;
   let onScreen = false;
   let frameRate = defaultFrameRate;
   void refreshRate.then((rate) => { frameRate = rate; });
@@ -113,12 +123,14 @@ export function mountPreview(
 
   async function draw(now: number) {
     const evaluation = requested!;
+    let renderer: Player | undefined;
+    let seek: number | undefined;
     try {
       player ??= createPlayer(canvas).catch((error) => {
         player = undefined;
         throw error;
       });
-      const renderer = await player;
+      renderer = await player;
       if (signal.aborted || requested !== evaluation) return;
       if (applied !== evaluation) {
         duration = 1000 * renderer.show(evaluation);
@@ -128,7 +140,7 @@ export function mountPreview(
         playbar.setAttribute("aria-hidden", String(playback.hidden));
         timeline.hidden = indefinite || playback.hidden;
         position = indefinite ? position : Math.min(position, duration);
-        seekTime = position;
+        seekTime = indefinite ? seekTime ?? position : Math.min(seekTime ?? position, duration);
         startTime = undefined;
         if (!timeline.hidden) timeline.max = String(duration / 1000);
         applied = evaluation;
@@ -142,7 +154,7 @@ export function mountPreview(
       }
       // Sample frame centers to avoid repeating frames at display-clock boundaries.
       const sample = now + 500 / frameRate;
-      const seek = seekTime;
+      seek = seekTime;
       seekTime = undefined;
       if (seek !== undefined || startTime === undefined) startTime = sample - (seek ?? position);
       const elapsed = Math.max(0, sample - startTime);
@@ -154,6 +166,14 @@ export function mountPreview(
       if (seekTime === undefined && !timeline.hidden) setPosition(time);
     } catch (error) {
       if (signal.aborted || requested !== evaluation) return;
+      if (renderer?.needs_recovery && !recovering) {
+        recovering = true;
+        seekTime ??= seek;
+        freePlayer(canvas, renderer);
+        player = applied = undefined;
+        dirtySize = true;
+        return;
+      }
       failed = true;
       playback.hidden = timeline.hidden = true;
       playbar.setAttribute("aria-hidden", "true");
@@ -183,7 +203,7 @@ export function mountPreview(
     }
     schedule();
   });
-  visibility.observe(panel);
+  visibility.observe(canvas);
   addEventListener("resize", resize, { signal });
   watchPixelDensity();
   playback.addEventListener("click", () => setPaused(!paused), { signal });
@@ -204,13 +224,16 @@ export function mountPreview(
     visibility.disconnect();
     cancelAnimationFrame(frame);
     void Promise.allSettled([drawing, player]).then(([, initialized]) => {
-      if (initialized.status === "fulfilled") initialized.value?.free();
+      if (initialized.status === "fulfilled" && initialized.value) {
+        freePlayer(canvas, initialized.value);
+      }
     });
   }, { once: true });
 
   function show(evaluation: Evaluation) {
     requested = evaluation;
     failed = false;
+    recovering = false;
     status.textContent = "";
     if (!applied) {
       spinner.removeAttribute("hidden");

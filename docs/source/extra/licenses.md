@@ -4,6 +4,10 @@ Shrimply is licensed under the GNU General Public License, version 3 or later.
 The compute server is licensed separately under the GNU Affero General Public
 License, version 3 or later.
 
+## Ebi icon artwork
+
+Ebi bundles Microsoft Fluent UI System Icons under the MIT license and Google Material Symbols under the Apache 2.0 license. The documentation includes both notices. [Fluent UI System Icons license](../_ebi/Fluent-LICENSE) and [Material Symbols license](../_ebi/Material-LICENSE).
+
 ## Non-free and separately licensed components
 
 Shrimply and the compute server are free software, but some features depend on

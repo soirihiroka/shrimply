@@ -9,6 +9,9 @@ use quick_xml::{
 use serde::Serialize;
 use std::borrow::Cow;
 
+mod catalogs;
+pub use catalogs::{fluent_svg, material_svg};
+
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 
 /// Look up a bundled SVG icon by name (with or without `.svg` suffix).

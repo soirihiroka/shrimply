@@ -10,6 +10,7 @@ use std::{
 pub struct Budget {
     assets: imbl::OrdMap<usize, Weak<Vec<u8>>>,
     media: imbl::OrdMap<usize, Weak<crate::media::Asset>>,
+    icons: imbl::OrdMap<usize, Weak<crate::media::Icon>>,
     text: imbl::OrdMap<usize, Weak<str>>,
     range_origins: imbl::OrdMap<usize, Weak<crate::code::view::RangeOrigin>>,
     type_environments: imbl::OrdMap<usize, Weak<BTreeMap<String, crate::Type>>>,
@@ -39,6 +40,7 @@ impl Budget {
     pub fn metadata_bytes(&self) -> usize {
         self.assets.len() * FONT_ENTRY_BYTES
             + self.media.len() * MEDIA_ENTRY_BYTES
+            + self.icons.len() * SHARED_ENTRY_BYTES
             + self.text.len() * TEXT_ENTRY_BYTES
             + self.range_origins.len() * RANGE_ORIGIN_ENTRY_BYTES
             + self.type_environments.len() * TYPE_ENVIRONMENT_ENTRY_BYTES
@@ -497,6 +499,18 @@ pub fn charge_with_budget(
                     )?;
                     match asset.source() {
                         crate::media::Source::Encoded(data) => take(bytes, items, data.len())?,
+                        crate::media::Source::Icon(icon) => {
+                            let id = Arc::as_ptr(icon) as usize;
+                            if !fonts
+                                .icons
+                                .get(&id)
+                                .and_then(Weak::upgrade)
+                                .is_some_and(|existing| Arc::ptr_eq(&existing, icon))
+                            {
+                                take(bytes, items, SHARED_ENTRY_BYTES + icon.retained_bytes())?;
+                                fonts.icons.insert(id, Arc::downgrade(icon));
+                            }
+                        }
                         crate::media::Source::Texture(texture) => {
                             charge_texture(texture, bytes, items, fonts)?
                         }

@@ -10,6 +10,7 @@ use wasm_bindgen::prelude::*;
 mod editor;
 mod evaluation;
 mod fonts;
+mod playback;
 
 use evaluation::{Evaluation, Evaluator};
 
@@ -66,17 +67,23 @@ fn validate_surface_size(device: &wgpu::Device, width: u32, height: u32) -> Resu
 
 fn acquire_frame(
     surface: &wgpu::Surface<'_>,
-    device: &wgpu::Device,
+    graphics: &Graphics,
     configuration: &wgpu::SurfaceConfiguration,
 ) -> Result<Option<wgpu::SurfaceTexture>, JsError> {
+    graphics.playback.ready()?;
     match surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(frame)
         | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(Some(frame)),
         wgpu::CurrentSurfaceTexture::Outdated => {
-            surface.configure(device, configuration);
+            surface.configure(&graphics.device, configuration);
             Ok(None)
         }
         wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => Ok(None),
+        wgpu::CurrentSurfaceTexture::Lost => {
+            let message = "Ebi WebGPU canvas was lost";
+            graphics.playback.fail(message.into(), true);
+            Err(JsError::new(message))
+        }
         other => Err(JsError::new(&format!(
             "Acquire Ebi WebGPU canvas: {other:?}"
         ))),
@@ -139,6 +146,7 @@ impl Player {
 
     /// Resize the canvas backing buffer while keeping the animation's logical viewport.
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), JsError> {
+        self.graphics.playback.ready()?;
         if (width, height) == (self.configuration.width, self.configuration.height) {
             return Ok(());
         }
@@ -190,8 +198,7 @@ impl Player {
                 color,
             })
             .collect();
-        let Some(texture) =
-            acquire_frame(&self.surface, &self.graphics.device, &self.configuration)?
+        let Some(texture) = acquire_frame(&self.surface, &self.graphics, &self.configuration)?
         else {
             return Ok(Vec::new());
         };
@@ -208,6 +215,7 @@ impl Player {
 
     /// Draw a sample, waiting for any newly evaluated Texture.draw operations.
     pub async fn draw_async(&mut self, milliseconds: f64) -> Result<(), JsError> {
+        self.graphics.playback.wait_for_slot().await?;
         for _ in 0..128 {
             let (result, bake) = TextureBake::capture(|| self.draw(milliseconds));
             let Some(bake) = bake.filter(|_| result.is_err()) else {
@@ -225,8 +233,14 @@ impl Player {
             .is_some_and(|scene| scene.animation().indefinite)
     }
 
+    #[wasm_bindgen(getter)]
+    pub fn needs_recovery(&self) -> bool {
+        self.graphics.playback.needs_recovery()
+    }
+
     /// Evaluate and present one sample at an elapsed browser-clock time.
     pub fn draw(&mut self, milliseconds: f64) -> Result<(), JsError> {
+        self.graphics.playback.ready()?;
         if !milliseconds.is_finite() || milliseconds < 0. {
             return Err(JsError::new("Playback time must be nonnegative and finite"));
         }
@@ -256,8 +270,7 @@ impl Player {
             .renderer
             .record_gpu(scene, time, &options)
             .map_err(|error| JsError::new(&error))?;
-        let Some(texture) =
-            acquire_frame(&self.surface, &self.graphics.device, &self.configuration)?
+        let Some(texture) = acquire_frame(&self.surface, &self.graphics, &self.configuration)?
         else {
             return Ok(());
         };
@@ -267,6 +280,7 @@ impl Player {
             .render(&recording, &view)
             .map_err(|error| JsError::new(&error))?;
         self.graphics.queue.present(texture);
+        self.graphics.playback.presented(&self.graphics.queue);
         Ok(())
     }
 }
@@ -317,11 +331,19 @@ struct Graphics {
     queue: wgpu::Queue,
     gpu: GpuRenderer,
     texture_gpu: Option<GpuRenderer>,
+    playback: playback::Playback,
+}
+
+impl Drop for Graphics {
+    fn drop(&mut self) {
+        self.device.destroy();
+    }
 }
 
 impl Graphics {
     fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         Self {
+            playback: playback::Playback::new(&device),
             gpu: GpuRenderer::new(device.clone(), queue.clone(), format),
             device,
             queue,
