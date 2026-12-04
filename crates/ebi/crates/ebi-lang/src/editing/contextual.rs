@@ -126,7 +126,11 @@ fn binding_type(
 ) -> Option<Type> {
     let symbol = collect_symbols(&recovery.module, None, source.len())
         .into_iter()
-        .filter(|symbol| symbol.name == name && visible(symbol, cursor))
+        .filter(|symbol| {
+            symbol.name == name
+                && (symbol.forward || symbol.span.end <= cursor)
+                && visible(symbol, cursor)
+        })
         .max_by_key(|symbol| (symbol.scope.start, symbol.span.start))?;
     let mut result = symbol.ty;
     for statement in &recovery.module.statements {
@@ -202,8 +206,8 @@ fn resolve_native_callee(
 }
 
 fn member_receiver<'a>(source: &str, recovery: &'a Recovery, start: usize) -> Option<&'a Expr> {
-    if let Some((offset, receiver)) = &recovery.pending_member
-        && *offset == start
+    if let Some((range, receiver)) = &recovery.pending_member
+        && range.contains(&start)
     {
         return Some(receiver);
     }

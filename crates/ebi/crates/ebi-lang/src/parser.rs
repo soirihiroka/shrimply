@@ -1,5 +1,6 @@
 use crate::ast::*;
 use ebi_core::{Diagnostic, GenericParameter, Span};
+use std::ops::RangeInclusive;
 mod markup;
 
 macro_rules! keywords {
@@ -118,8 +119,8 @@ pub struct Recovery {
     pub module: Module,
     pub diagnostic: Option<Diagnostic>,
     pub pending_calls: Vec<PendingCall>,
-    /// Receiver and member start when a dot is still missing its member.
-    pub(crate) pending_member: Option<(usize, Expr)>,
+    /// A receiver kept when typing after a dot would otherwise lose its expression.
+    pub(crate) pending_member: Option<(RangeInclusive<usize>, Expr)>,
     /// Start offsets of unparenthesized name expressions in positional argument slots.
     pub bare_call_arguments: Vec<usize>,
     pub markup: Vec<MarkupOpening>,
@@ -287,7 +288,7 @@ struct Parser<'a> {
     failure: Option<Diagnostic>,
     recovered: Option<Module>,
     pending_calls: Option<Vec<PendingCall>>,
-    pending_member: Option<(usize, Expr)>,
+    pending_member: Option<(RangeInclusive<usize>, Expr)>,
     bare_call_arguments: Option<Vec<usize>>,
     markup: Option<Vec<MarkupOpening>>,
     markup_stack: Vec<usize>,
@@ -1711,6 +1712,7 @@ impl Parser<'_> {
                     links.push(link);
                 }
                 continue_lookup = true;
+                let after_dot = self.offset + 1;
                 self.expect(".")?;
                 self.skip_lines();
                 let start = self.offset;
@@ -1718,11 +1720,17 @@ impl Parser<'_> {
                     Ok(member) => member,
                     Err(error) => {
                         if self.member_references.is_some() {
-                            self.pending_member = Some((start, left));
+                            self.pending_member = Some((after_dot..=start, left));
                         }
                         return Err(error);
                     }
                 };
+                // The next line may be a statement the editor hasn't touched.
+                if self.member_references.is_some()
+                    && self.text[after_dot..start].contains(['\r', '\n'])
+                {
+                    self.pending_member = Some((after_dot..=start, left.clone()));
+                }
                 if let Some(references) = &mut self.member_references
                     && let ExprKind::Name(qualifier) = &left.kind
                 {

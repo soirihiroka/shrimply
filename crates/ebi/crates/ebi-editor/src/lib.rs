@@ -1565,6 +1565,12 @@ wait(1s)
             (r#"Color("blue1")"#, ".", "with_alpha"),
             (r#"Color("blue1")"#, ".", "alpha"),
             (r#"Color("blue1").alpha(50%)"#, ".", "mix"),
+            (r#"Color("blue1").alpha(50%)"#, ".mi", "mix"),
+            (
+                "let blue = Color(\"blue1\")|\nlet factor = 0.5",
+                ".",
+                "with_alpha",
+            ),
             (
                 "let blue = Color(\"blue1\").alpha(50%)\nblue",
                 ".wi",
@@ -1572,8 +1578,9 @@ wait(1s)
             ),
             ("Random(51)", ".", "choose"),
         ] {
-            let mut editor = EditorBuffer::script(source.into());
-            editor.move_utf16(source.encode_utf16().count(), false);
+            let (before, after) = source.split_once('|').unwrap_or((source, ""));
+            let mut editor = EditorBuffer::script(format!("{before}{after}"));
+            editor.move_utf16(before.encode_utf16().count(), false);
             editor.type_text(input);
             let (candidates, _) = editor
                 .completion()
@@ -1583,7 +1590,7 @@ wait(1s)
                 .position(|candidate| candidate.name == expected)
                 .unwrap_or_else(|| panic!("{source}{input}: missing {expected}"));
             editor.accept_completion(index);
-            assert_eq!(editor.source(), format!("{source}.{expected}"));
+            assert_eq!(editor.source(), format!("{before}.{expected}{after}"));
         }
     }
 
