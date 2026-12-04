@@ -1,7 +1,7 @@
 const DEFAULT_MINIMUM: f64 = -1_000_000.0;
 const DEFAULT_MAXIMUM: f64 = 1_000_000.0;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ControlKind {
     Boolean,
     Number,

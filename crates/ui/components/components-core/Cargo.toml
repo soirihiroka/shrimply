@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-copilot = ["dep:async-channel", "dep:ebi-lsp", "dep:tempfile"]
+copilot = ["dep:async-channel", "dep:ebi-lsp", "dep:tempfile", "dep:windows"]
 
 [dependencies]
 async-channel = { workspace = true, optional = true }
@@ -20,3 +20,6 @@ shrimply-i18n = { workspace = true }
 typos.workspace = true
 typos-dict.workspace = true
 unicase.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_System_Threading"], optional = true }

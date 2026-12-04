@@ -1,4 +1,6 @@
-use shrimply_code_editor_ffi::{Command, Editor, KeyInput, PixelOrder, Pointer};
+use shrimply_code_editor_ffi::{
+    BitmapStyle, Command, Editor, KeyInput, PixelOrder, Pointer, copilot::Inline,
+};
 
 #[cxx::bridge(namespace = "shrimply")]
 mod ffi {
@@ -18,6 +20,8 @@ mod ffi {
         fn new_code_editor() -> Box<QtCodeEditor>;
         fn set_source(self: &mut QtCodeEditor, source: &str);
         fn set_names(self: &mut QtCodeEditor, names: &str);
+        fn set_copilot_kind(self: &mut QtCodeEditor, kind: &str);
+        fn tick_copilot(self: &mut QtCodeEditor) -> bool;
         fn source(self: &QtCodeEditor) -> &str;
         fn selected_text(self: &QtCodeEditor) -> &str;
         fn copy_to_clipboard(self: &mut QtCodeEditor, cut: bool);
@@ -52,10 +56,10 @@ mod ffi {
     }
 }
 
-struct QtCodeEditor(Editor);
+struct QtCodeEditor(Editor, Option<Inline>);
 
 fn new_code_editor() -> Box<QtCodeEditor> {
-    Box::new(QtCodeEditor(Editor::new(String::new(), Vec::new())))
+    Box::new(QtCodeEditor(Editor::new(String::new(), Vec::new()), None))
 }
 
 impl QtCodeEditor {
@@ -63,6 +67,19 @@ impl QtCodeEditor {
         let Ok(input) = serde_json::from_str::<KeyInput>(json) else {
             return false;
         };
+        if input.key.eq_ignore_ascii_case("space")
+            && input.modifiers.control
+            && input.modifiers.shift
+            && !input.modifiers.alt
+            && !input.modifiers.meta
+            && let Some(inline) = &mut self.1
+        {
+            return if probe {
+                inline.can_request(&self.0)
+            } else {
+                inline.request(&self.0)
+            };
+        }
         if probe {
             Command::from_key(&input).is_some()
         } else {
@@ -92,6 +109,15 @@ impl QtCodeEditor {
         self.0
             .set_names(names.split_whitespace().map(str::to_owned).collect());
     }
+    fn set_copilot_kind(&mut self, kind: &str) {
+        self.1 = serde_json::from_str(kind)
+            .ok()
+            .and_then(shrimply_inspector_core::expression_editor::property_expression)
+            .map(Inline::new);
+    }
+    fn tick_copilot(&mut self) -> bool {
+        self.1.as_mut().is_some_and(|inline| inline.tick(&self.0))
+    }
     fn source(&self) -> &str {
         self.0.source()
     }
@@ -115,11 +141,20 @@ impl QtCodeEditor {
     }
     fn focus(&mut self, focused: bool) {
         self.0.focus(focused);
+        if !focused && let Some(inline) = &mut self.1 {
+            inline.close();
+        }
     }
     fn changed(&mut self) -> bool {
         self.0.changed()
     }
     fn key(&mut self, key: &str, extend: bool, word: bool) -> bool {
+        if let Some(inline) = &mut self.1
+            && ((key == "tab" && inline.accept(&mut self.0))
+                || (key == "dismiss" && inline.dismiss()))
+        {
+            return true;
+        }
         Command::from_action(key).is_some_and(|command| self.0.command(command, extend, word))
     }
     fn pointer_down(&mut self, json: &str) {
@@ -177,13 +212,17 @@ impl QtCodeEditor {
         scale: f32,
         dark: bool,
     ) {
-        if let Err(error) = self.0.draw_bitmap(
+        let ghost = self.1.as_mut().and_then(|inline| inline.ghost(&mut self.0));
+        if let Err(error) = self.0.draw_bitmap_styled(
             pixels,
             (width, height),
             stride,
             scale,
-            dark,
-            PixelOrder::Bgra,
+            BitmapStyle {
+                dark,
+                order: PixelOrder::Bgra,
+                inline: ghost,
+            },
         ) {
             tracing::error!(%error, "Could not render expression editor");
         }

@@ -298,6 +298,24 @@ ApplicationWindow {
         id: preferencesWindow
         backend: backend
         owner: window
+        copilot: copilotPoll.state
+    }
+
+    Timer {
+        id: copilotPoll
+        property var state: ({})
+        interval: 150
+        running: backend.ready || preferencesWindow.visible
+        repeat: true
+        onTriggered: refresh()
+        function refresh() {
+            let next = JSON.parse(backend.copilotState())
+            if (next.browser) {
+                backend.copilotBrowserOpened(Qt.openUrlExternally(next.browser))
+                next = JSON.parse(backend.copilotState())
+            }
+            state = next
+        }
     }
 
     Pane {
@@ -743,6 +761,22 @@ ApplicationWindow {
                             }
                             onClicked: if (checked && timelineLoader.item)
                                 timelineLoader.item.selectNewTrackMode()
+                        }
+                        ToolSeparator {
+                            orientation: Qt.platform.os === "windows" ? Qt.Horizontal : Qt.Vertical
+                            Layout.fillWidth: Qt.platform.os === "windows"
+                        }
+                        ToolButton {
+                            icon.source: "qrc:/shrimply/icons/magic-wand-symbolic.svg"
+                            text: backend.translate("GitHub Copilot Inline Suggestions")
+                            display: AbstractButton.IconOnly
+                            checkable: true
+                            enabled: copilotPoll.state.connected === true
+                            Binding on checked { value: copilotPoll.state.enabled === true }
+                            onClicked: {
+                                backend.toggleCopilot()
+                                copilotPoll.refresh()
+                            }
                         }
                     }
                 }

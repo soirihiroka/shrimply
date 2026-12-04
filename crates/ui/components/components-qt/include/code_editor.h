@@ -16,6 +16,7 @@ class CodeEditorItem : public QQuickPaintedItem {
     Q_OBJECT
     Q_PROPERTY(QString source READ source WRITE setSource NOTIFY sourceChanged)
     Q_PROPERTY(QStringList names READ names WRITE setNames NOTIFY namesChanged)
+    Q_PROPERTY(QString copilotKind READ copilotKind WRITE setCopilotKind NOTIFY copilotKindChanged)
     Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged)
     Q_PROPERTY(QString hoverText READ hoverText NOTIFY hoverTextChanged)
 
@@ -28,6 +29,8 @@ public:
     QString hoverText();
     QStringList names() const;
     void setNames(const QStringList &names);
+    QString copilotKind() const { return copilotKind_; }
+    void setCopilotKind(const QString &kind);
     bool dark() const;
     void setDark(bool dark);
     void paint(QPainter *painter) override;
@@ -35,6 +38,7 @@ public:
 signals:
     void sourceChanged();
     void namesChanged();
+    void copilotKindChanged();
     void darkChanged();
     void hoverTextChanged();
     void edited(const QString &source);
@@ -66,6 +70,7 @@ private:
     std::unique_ptr<CodeEditorState> state_;
     QImage image_;
     QStringList names_;
+    QString copilotKind_;
     bool dark_ = false;
     bool dirty_ = false;
 };

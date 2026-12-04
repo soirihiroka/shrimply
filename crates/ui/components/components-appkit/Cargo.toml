@@ -12,7 +12,8 @@ objc2-core-foundation = "0.3"
 objc2-core-graphics.workspace = true
 objc2-foundation.workspace = true
 objc2-quartz-core.workspace = true
-shrimply-code-editor-ffi.workspace = true
+shrimply-code-editor-ffi = { workspace = true, features = ["copilot"] }
+shrimply-project-evaluation.workspace = true
 shrimply-components-core = { workspace = true }
 shrimply-i18n.workspace = true
 shrimply-surface-metal.workspace = true

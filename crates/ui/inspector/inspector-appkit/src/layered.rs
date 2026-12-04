@@ -263,6 +263,9 @@ pub(super) fn view(
             move || committing.commit(&committed),
             mtm,
         );
+        input.set_copilot(
+            shrimply_inspector_core::expression_editor::property_expression(control.kind),
+        );
         column_append_intrinsic(&root, &input);
     }
     root.into_super()

@@ -1,4 +1,4 @@
-use super::{Editor, PixelOrder};
+use super::{BitmapStyle, Editor, PixelOrder};
 use ebi_core::code::Highlight;
 use ebi_editor::{CaretHighlights, DisplayText, LintSeverity, byte_at_utf16, utf16_at_byte};
 use ika::{
@@ -277,6 +277,27 @@ impl Editor {
         dark: bool,
         order: PixelOrder,
     ) -> Result<(), String> {
+        self.draw_bitmap_styled(
+            pixels,
+            size,
+            stride,
+            scale,
+            BitmapStyle {
+                dark,
+                order,
+                inline: None,
+            },
+        )
+    }
+
+    pub fn draw_bitmap_styled(
+        &mut self,
+        pixels: &mut [u8],
+        size: (i32, i32),
+        stride: usize,
+        scale: f32,
+        style: BitmapStyle<'_>,
+    ) -> Result<(), String> {
         if size.0 <= 0 || size.1 <= 0 || !scale.is_finite() || scale <= 0. {
             return Err("invalid editor framebuffer size or scale".into());
         }
@@ -286,15 +307,15 @@ impl Editor {
         }
         let canvas = Canvas::new([size.0 as u32, size.1 as u32]);
         canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
-        self.viewport(size.0 as f32 / scale, size.1 as f32 / scale, dark);
-        self.draw(&canvas)?;
+        self.viewport(size.0 as f32 / scale, size.1 as f32 / scale, style.dark);
+        self.draw_with_inline(&canvas, style.inline)?;
         let rgba = canvas.read_rgba(Color::TRANSPARENT)?;
         for (dst, src) in pixels
             .chunks_exact_mut(stride)
             .zip(rgba.chunks_exact(row_size))
         {
             dst[..row_size].copy_from_slice(src);
-            if matches!(order, PixelOrder::Bgra) {
+            if matches!(style.order, PixelOrder::Bgra) {
                 for pixel in dst[..row_size].as_chunks_mut::<4>().0 {
                     pixel.swap(0, 2);
                 }

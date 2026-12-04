@@ -93,6 +93,7 @@ impl Settings {
             "settings:command-line",
         );
         groups.insert(0, group);
+        groups.push(super::copilot::settings_group());
     }
 
     pub(super) fn apply(
@@ -101,6 +102,7 @@ impl Settings {
         request: &Value,
     ) -> Result<(), String> {
         match request["action"].as_str() {
+            Some("desktop_copilot_account") => super::copilot::account_action()?,
             Some("desktop_cli_install") if self.cli.is_none() => self.check_cli(true),
             Some("desktop_blender_pick") if self.blender.is_none() => self.blender_picker = true,
             Some("desktop_blender_cancel") => self.blender_picker = false,

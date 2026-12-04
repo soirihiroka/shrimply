@@ -1,5 +1,7 @@
 //! Shared settings commands and presentation for native UI bridges.
 #[cfg(not(target_os = "android"))]
+pub mod copilot;
+#[cfg(not(target_os = "android"))]
 mod desktop;
 mod project_servers;
 mod trust;

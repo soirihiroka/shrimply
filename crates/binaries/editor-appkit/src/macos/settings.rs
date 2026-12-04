@@ -1,4 +1,5 @@
 use super::{chrome, error_alert};
+use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
@@ -126,6 +127,7 @@ pub struct PreferencesIvars {
     lists: RefCell<Vec<SettingsList>>,
     editor_command: RefCell<Option<Value>>,
     signing_in: Cell<bool>,
+    copilot_alert: RefCell<Option<Retained<NSAlert>>>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     on_close: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -328,6 +330,7 @@ impl SettingsWindow {
             lists: RefCell::new(Vec::new()),
             editor_command: RefCell::new(None),
             signing_in: Cell::new(false),
+            copilot_alert: RefCell::new(None),
             timer: RefCell::new(None),
             on_close: RefCell::new(None),
         });
@@ -362,6 +365,15 @@ impl SettingsWindow {
     }
 
     fn finish_closing(&self) {
+        shrimply_settings_ffi::copilot::cancel_login();
+        if let Some(alert) = self.ivars().copilot_alert.take() {
+            self.ivars()
+                .layout
+                .get()
+                .expect("settings layout")
+                .window
+                .endSheet(&alert.window());
+        }
         if let Some(timer) = self.ivars().timer.borrow_mut().take() {
             timer.invalidate();
         }
@@ -497,6 +509,64 @@ impl SettingsWindow {
             .borrow_mut()
             .snapshot(&self.ivars().store);
         self.render(&document);
+        self.refresh_copilot();
+    }
+
+    fn refresh_copilot(&self) {
+        use shrimply_settings_ffi::copilot;
+        let mut state = copilot::state();
+        if let Some(url) = state["browser"].as_str() {
+            copilot::browser_opened(Self::open_copilot_url(url));
+            state = copilot::state();
+        }
+        let window = &self.ivars().layout.get().expect("settings layout").window;
+        if let Some(code) = state["code"].as_str() {
+            if !window.isVisible() || self.ivars().copilot_alert.borrow().is_some() {
+                return;
+            }
+            let mtm = self.mtm();
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&NSString::from_str(
+                text("Sign in to GitHub Copilot").as_ref(),
+            ));
+            alert.setInformativeText(&NSString::from_str(
+                text("Enter this one-time code in the browser.").as_ref(),
+            ));
+            alert.addButtonWithTitle(&NSString::from_str(text("Cancel").as_ref()));
+            let content = column_stack(6.0, mtm);
+            let label = NSTextField::labelWithString(&NSString::from_str(code), mtm);
+            label.setSelectable(true);
+            column_append(&content, &label);
+            if let Some(url) = state["browserLink"].as_str() {
+                let url = url.to_owned();
+                let open = ActionButton::new(
+                    text("Open GitHub").as_ref(),
+                    move || {
+                        Self::open_copilot_url(&url);
+                    },
+                    mtm,
+                );
+                column_append(&content, open.view());
+            }
+            content.setFrameSize(content.fittingSize());
+            alert.setAccessoryView(Some(&content));
+            let weak = Weak::new(self);
+            let complete = RcBlock::new(move |_| {
+                if let Some(window) = weak.load() {
+                    window.ivars().copilot_alert.take();
+                    copilot::cancel_login();
+                }
+            });
+            self.ivars().copilot_alert.replace(Some(alert.clone()));
+            alert.beginSheetModalForWindow_completionHandler(window, Some(&complete));
+        } else if let Some(alert) = self.ivars().copilot_alert.take() {
+            window.endSheet(&alert.window());
+        }
+    }
+
+    fn open_copilot_url(url: &str) -> bool {
+        NSURL::URLWithString(&NSString::from_str(url))
+            .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
     }
 
     fn render(&self, document: &Value) {

@@ -22,6 +22,7 @@ InspectorProperty {
     property string expressionError: ""
     property var expressionDiagnosticProvider: null
     property var expressionNames: []
+    property string expressionCopilotKind: ""
     property int expressionDiagnosticDebounce: 250
     property var textInterpolationLabels: []
     property var textInterpolationTooltips: []
@@ -330,6 +331,7 @@ InspectorProperty {
                 error: root.expressionError
                 diagnosticProvider: root.expressionDiagnosticProvider
                 names: root.expressionNames
+                copilotKind: root.expressionCopilotKind
                 diagnosticDebounce: root.expressionDiagnosticDebounce
                 onEdited: function(value) { root.expressionEdited(value) }
                 onCommitted: function(value) { root.expressionCommitted(value) }

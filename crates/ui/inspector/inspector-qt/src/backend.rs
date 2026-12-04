@@ -728,6 +728,14 @@ pub(crate) mod qobject {
             control: i32,
         ) -> QStringList;
         #[qinvokable]
+        #[cxx_name = "expressionCopilotKind"]
+        fn expression_copilot_kind(
+            self: &InspectorBackend,
+            category: i32,
+            item: i32,
+            control: i32,
+        ) -> QString;
+        #[qinvokable]
         #[cxx_name = "controlGraphPointTimes"]
         fn control_graph_point_times(
             self: &InspectorBackend,

@@ -10,7 +10,8 @@ value + sin(t)
 
 ## GitHub Copilot
 
-The native GTK editor can show GitHub Copilot suggestions for property expressions.
+The GTK, Windows Qt, and macOS AppKit editors can show GitHub Copilot
+suggestions for property expressions.
 Install the [GitHub Copilot language server](https://github.com/github/copilot-language-server-release#readme)
 as `copilot-language-server` on Shrimply's PATH. Open **Settings → Integrations**
 and choose **Log In** beside **GitHub Copilot**. Enter the code shown in Shrimply

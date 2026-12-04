@@ -1,7 +1,8 @@
+use block2::RcBlock;
 use ika::gpu::canvas::Canvas;
 use objc2::{
     AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send,
-    rc::Retained,
+    rc::{Retained, Weak},
     runtime::{AnyObject, Sel},
     sel,
 };
@@ -12,10 +13,11 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSObjectProtocol,
-    NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString,
+    NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString, NSTimer,
 };
 use panko::{Affine2, Vec2};
-use shrimply_code_editor_ffi::{Command, Editor, KeyInput, Modifiers, Pointer};
+use shrimply_code_editor_ffi::{Command, Editor, KeyInput, Modifiers, Pointer, copilot::Inline};
+use shrimply_project_evaluation::PropertyExpression;
 use shrimply_surface_metal::CanvasRenderer;
 use std::{cell::RefCell, ops::Range};
 
@@ -30,6 +32,8 @@ fn modifiers(flags: NSEventModifierFlags) -> Modifiers {
 
 pub struct Ivars {
     editor: RefCell<Editor>,
+    copilot: RefCell<Option<Inline>>,
+    copilot_timer: RefCell<Option<Retained<NSTimer>>>,
     renderer: RefCell<Option<CanvasRenderer>>,
     tracking_area: RefCell<Option<Retained<NSTrackingArea>>>,
     edited: Box<dyn Fn(String)>,
@@ -70,12 +74,15 @@ define_class!(
         #[unsafe(method(becomeFirstResponder))]
         fn focus(&self) -> bool {
             self.ivars().editor.borrow_mut().focus(true);
+            self.start_copilot_timer();
             self.render();
             true
         }
 
         #[unsafe(method(resignFirstResponder))]
         fn blur(&self) -> bool {
+            if let Some(timer) = self.ivars().copilot_timer.borrow_mut().take() { timer.invalidate(); }
+            if let Some(inline) = &mut *self.ivars().copilot.borrow_mut() { inline.close(); }
             self.update(|editor| editor.focus(false));
             (self.ivars().committed)();
             true
@@ -377,6 +384,30 @@ impl CodeEditorView {
             key: key.to_string(),
             modifiers: modifiers(event.modifierFlags()),
         };
+        let copilot_handled = self
+            .ivars()
+            .copilot
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|inline| {
+                let mut editor = self.ivars().editor.borrow_mut();
+                match input.key.as_str() {
+                    " " if input.modifiers.control
+                        && input.modifiers.shift
+                        && !input.modifiers.alt
+                        && !input.modifiers.meta =>
+                    {
+                        inline.request(&editor)
+                    }
+                    "\t" if !input.modifiers.shift => inline.accept(&mut editor),
+                    "\u{1b}" => inline.dismiss(),
+                    _ => false,
+                }
+            });
+        if copilot_handled {
+            self.finish_update();
+            return true;
+        }
         let handled = self.ivars().editor.borrow_mut().shortcut(&input);
         if handled {
             self.finish_update();
@@ -423,6 +454,8 @@ impl CodeEditorView {
     ) -> Retained<Self> {
         let view = Self::alloc(mtm).set_ivars(Ivars {
             editor: RefCell::new(Editor::new(source.into(), names)),
+            copilot: RefCell::new(None),
+            copilot_timer: RefCell::new(None),
             renderer: RefCell::new(None),
             tracking_area: RefCell::new(None),
             edited: Box::new(edited),
@@ -435,6 +468,39 @@ impl CodeEditorView {
             .constraintEqualToConstant(height)
             .setActive(true);
         view
+    }
+
+    pub fn set_copilot(&self, expression: Option<PropertyExpression>) {
+        self.ivars().copilot.replace(expression.map(Inline::new));
+        if self.ivars().editor.borrow().focused() {
+            self.start_copilot_timer();
+        }
+    }
+
+    fn start_copilot_timer(&self) {
+        if self.ivars().copilot.borrow().is_none() || self.ivars().copilot_timer.borrow().is_some()
+        {
+            return;
+        }
+        let view = Weak::new(self);
+        let callback = RcBlock::new(move |timer: std::ptr::NonNull<NSTimer>| {
+            let Some(view) = view.load() else {
+                unsafe { timer.as_ref() }.invalidate();
+                return;
+            };
+            let redraw = view
+                .ivars()
+                .copilot
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(|inline| inline.tick(&view.ivars().editor.borrow()));
+            if redraw {
+                view.render();
+            }
+        });
+        let timer =
+            unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.06, true, &callback) };
+        self.ivars().copilot_timer.replace(Some(timer));
     }
 
     fn copy(&self, cut: bool) {
@@ -525,8 +591,12 @@ impl CodeEditorView {
         canvas.transform(Affine2::from_scale(Vec2::splat(scale as f32)));
         let mut editor = self.ivars().editor.borrow_mut();
         editor.viewport(size.width as f32, size.height as f32, dark);
+        let mut copilot = self.ivars().copilot.borrow_mut();
+        let ghost = copilot
+            .as_mut()
+            .and_then(|inline| inline.ghost(&mut editor));
         if let Err(error) = editor
-            .draw(&canvas)
+            .draw_with_inline(&canvas, ghost)
             .and_then(|()| renderer.present(&canvas))
         {
             tracing::error!(%error, "Could not render expression editor");

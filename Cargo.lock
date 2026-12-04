@@ -7327,7 +7327,10 @@ dependencies = [
  "panko",
  "panko-geometry",
  "parley",
+ "serde_json",
+ "shrimply-components-core",
  "shrimply-cross-ui-theme",
+ "shrimply-project-evaluation",
  "shrimply-resource-pipeline",
 ]
 
@@ -7354,6 +7357,7 @@ dependencies = [
  "shrimply-framegraph-nori",
  "shrimply-i18n",
  "shrimply-keyframe-graph-nori",
+ "shrimply-project-evaluation",
  "shrimply-surface-metal",
  "tracing",
  "uuid",
@@ -7376,6 +7380,7 @@ dependencies = [
  "typos",
  "typos-dict",
  "unicase",
+ "windows",
 ]
 
 [[package]]
@@ -7514,6 +7519,7 @@ dependencies = [
  "shrimply-cross-ui-core",
  "shrimply-cross-ui-theme",
  "shrimply-i18n-qt",
+ "shrimply-inspector-core",
  "shrimply-keyframe-graph-nori",
  "shrimply-pointer-lock-wayland",
  "shrimply-process-reporting",
@@ -9401,6 +9407,7 @@ dependencies = [
  "shrimply-components-core",
  "shrimply-font-picker-ffi",
  "shrimply-i18n",
+ "shrimply-path-core",
  "shrimply-preferences-core",
  "shrimply-project-service",
  "shrimply-trust-core",

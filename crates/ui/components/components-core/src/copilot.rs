@@ -1,4 +1,5 @@
 //! Copilot's stdio transport and the synthetic expression it edits.
+pub mod client;
 use ebi_lsp::{TextDocument, file_uri, transport};
 use serde_json::{Value, json};
 use std::{
@@ -9,6 +10,24 @@ use std::{
 };
 
 const QUEUE_CAPACITY: usize = 32;
+
+pub fn settings() -> Value {
+    json!({"telemetry":{"telemetryLevel":"off"}})
+}
+
+pub fn device_login(result: &Value) -> Option<(&str, &Value)> {
+    let command = &result["command"];
+    let code = result["userCode"].as_str()?;
+    (command["command"] == "github.copilot.finishDeviceFlow").then_some((code, command))
+}
+
+pub fn complete_login(result: &Value) -> bool {
+    !result["user"].is_null()
+        || matches!(
+            result["status"].as_str(),
+            Some("OK" | "SignedIn" | "AlreadySignedIn")
+        )
+}
 
 pub struct Process {
     child: Child,
@@ -24,7 +43,14 @@ impl Process {
             .prefix("shrimply-copilot-")
             .tempdir()
             .map_err(|error| error.to_string())?;
-        let mut child = Command::new("copilot-language-server")
+        let mut command = Command::new(executable());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+            command.creation_flags(CREATE_NO_WINDOW.0);
+        }
+        let mut child = command
             .arg("--stdio")
             .current_dir(workspace.path())
             .env("XDG_CONFIG_HOME", config)
@@ -100,6 +126,25 @@ impl Process {
     pub fn incoming(&self) -> async_channel::Receiver<Result<Value, String>> {
         self.incoming.clone()
     }
+}
+
+fn executable() -> std::ffi::OsString {
+    const NAME: &str = "copilot-language-server";
+    #[cfg(target_os = "macos")]
+    {
+        use std::{env, path::PathBuf};
+        let path = env::var_os("PATH").unwrap_or_default();
+        let bun = env::var_os("HOME").map(|home| PathBuf::from(home).join(".bun/bin"));
+        if let Some(executable) = env::split_paths(&path)
+            .chain(bun)
+            .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
+            .map(|dir| dir.join(NAME))
+            .find(|path| path.is_file())
+        {
+            return executable.into_os_string();
+        }
+    }
+    NAME.into()
 }
 
 impl Drop for Process {

@@ -7,6 +7,7 @@ use adw::prelude::*;
 use gtk::glib;
 use serde_json::{Value, json};
 use shrimply_code_editor_ffi::Editor;
+pub(super) use shrimply_code_editor_ffi::InlineSnapshot as Snapshot;
 use shrimply_components_core::copilot::Expression;
 use std::{
     cell::{Cell, RefCell},
@@ -16,7 +17,6 @@ use std::{
 
 const DEBOUNCE: Duration = Duration::from_millis(300);
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(8);
-const MAX_EXPRESSION_BYTES: usize = 16 * 1024;
 
 thread_local! {
     static NEXT_VIEW: Cell<u64> = const { Cell::new(0) };
@@ -37,28 +37,6 @@ impl Context {
             reference: Rc::new(reference),
             accepts: Rc::new(accepts),
         }
-    }
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) struct Snapshot {
-    revision: u64,
-    caret: usize,
-}
-
-impl Snapshot {
-    pub(super) fn capture(editor: &Editor) -> Option<Self> {
-        let caret = editor.caret_byte();
-        let after = &editor.source()[caret..];
-        (editor.focused()
-            && editor.selection_utf16().is_empty()
-            && editor.composition_utf16().is_none()
-            && editor.source().len() <= MAX_EXPRESSION_BYTES
-            && (after.is_empty() || after.starts_with(['\r', '\n'])))
-        .then(|| Self {
-            revision: editor.revision(),
-            caret,
-        })
     }
 }
 

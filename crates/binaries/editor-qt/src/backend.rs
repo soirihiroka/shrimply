@@ -206,6 +206,18 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "revealSettingsPath"]
         fn reveal_settings_path(self: &EditorBackend, path: &QString) -> QUrl;
+        #[qinvokable]
+        #[cxx_name = "copilotState"]
+        fn copilot_state(self: &EditorBackend) -> QString;
+        #[qinvokable]
+        #[cxx_name = "copilotBrowserOpened"]
+        fn copilot_browser_opened(self: &EditorBackend, success: bool);
+        #[qinvokable]
+        #[cxx_name = "cancelCopilotLogin"]
+        fn cancel_copilot_login(self: &EditorBackend);
+        #[qinvokable]
+        #[cxx_name = "toggleCopilot"]
+        fn toggle_copilot(self: &EditorBackend);
 
         #[qsignal]
         #[cxx_name = "projectPreferencesRequested"]
@@ -786,6 +798,22 @@ impl qobject::EditorBackend {
 
     pub fn settings_path(&self, url: &QUrl) -> QString {
         url.to_local_file_or_default()
+    }
+
+    pub fn copilot_state(&self) -> QString {
+        QString::from(shrimply_settings_ffi::copilot::state().to_string())
+    }
+
+    pub fn copilot_browser_opened(&self, success: bool) {
+        shrimply_settings_ffi::copilot::browser_opened(success);
+    }
+
+    pub fn cancel_copilot_login(&self) {
+        shrimply_settings_ffi::copilot::cancel_login();
+    }
+
+    pub fn toggle_copilot(&self) {
+        shrimply_settings_ffi::copilot::toggle();
     }
 
     pub fn reveal_settings_path(&self, path: &QString) -> QUrl {
