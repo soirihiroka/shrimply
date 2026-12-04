@@ -14,12 +14,13 @@ use std::time::{Duration, Instant};
 mod macos_source_access;
 
 use panko_core::Fraction;
+use panko_geometry::{DVec2, math};
 use shrimply_asset::{Asset, AssetSnapshot};
+use shrimply_manim_ir::{BooleanPath, PathBoolean, PathBooleanRequest};
 pub use shrimply_manim_ir::{CompiledAnimation, PacketBody, Progress, ProgressStage};
 use shrimply_project_document::project::{ManimParameter, ManimParameterValue};
 
 mod cache;
-mod math;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
 const COMPILE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -189,6 +190,46 @@ fn send<T: serde::Serialize>(
         started,
     )?;
     write_all_cancelled(socket, &encoded, cancelled, started)
+}
+
+fn path_boolean(request: PathBooleanRequest) -> Result<BooleanPath, String> {
+    let operation = match request.operation {
+        PathBoolean::Union => math::PathBoolean::Union,
+        PathBoolean::Difference => math::PathBoolean::Difference,
+        PathBoolean::Intersection => math::PathBoolean::Intersection,
+        PathBoolean::Xor => math::PathBoolean::Xor,
+    };
+    let paths = request
+        .paths
+        .into_iter()
+        .map(|path| {
+            path.into_iter()
+                .map(|(start, curves)| {
+                    (
+                        DVec2::from_array(start),
+                        curves
+                            .into_iter()
+                            .map(|curve| curve.map(DVec2::from_array))
+                            .collect(),
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let result = math::path_boolean(paths, request.left_operands, operation)
+        .map_err(|error| format!("Manim {error}"))?;
+    Ok(result
+        .into_iter()
+        .map(|(start, curves)| {
+            (
+                start.to_array(),
+                curves
+                    .into_iter()
+                    .map(|curve| curve.map(DVec2::to_array))
+                    .collect(),
+            )
+        })
+        .collect())
 }
 
 #[cached::proc_macro::cached]
@@ -568,7 +609,7 @@ pub fn compile(
         check_compile_state(cancelled, started)?;
         let packet = read_packet(&mut socket, cancelled, started)?;
         if let PacketBody::PathBoolean(request) = packet.body {
-            let result = math::path_boolean(request);
+            let result = path_boolean(request);
             send(&mut socket, &result, cancelled, started)?;
             continue;
         }

@@ -5273,6 +5273,7 @@ dependencies = [
 name = "panko-geometry"
 version = "0.1.0"
 dependencies = [
+ "flo_curves 0.8.1",
  "lyon_path",
  "panko",
  "rayon",
@@ -8444,12 +8445,12 @@ name = "shrimply-manim-bridge"
 version = "0.1.0"
 dependencies = [
  "cached",
- "flo_curves 0.8.1",
  "hashbrown 0.17.1",
  "libc",
  "objc2",
  "objc2-foundation",
  "panko-core",
+ "panko-geometry",
  "rmp-serde",
  "serde",
  "shrimply-asset",
