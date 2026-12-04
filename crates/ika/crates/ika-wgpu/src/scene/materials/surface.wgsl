@@ -12,6 +12,7 @@ struct SurfaceUniforms {
 }
 
 @group(1) @binding(2) var<uniform> surface: SurfaceUniforms;
+@group(1) @binding(3) var ika_surface_layer: texture_2d<f32>;
 
 fn param(index: u32) -> vec4f {
     return surface.parameters[min(index, 3u)];
@@ -22,6 +23,13 @@ fn backdrop(pixel: vec2f) -> vec4f {
         return vec4f(0.0);
     }
     return textureSampleLevel(image, image_sampler, pixel * surface.viewport.xy, 0.0);
+}
+
+fn frosted_backdrop(pixel: vec2f) -> vec4f {
+    if surface.viewport.w == 0.0 {
+        return backdrop(pixel);
+    }
+    return textureSampleLevel(ika_surface_layer, image_sampler, pixel * surface.viewport.xy, 0.0);
 }
 
 fn material_color(in: Vertex) -> vec4f {

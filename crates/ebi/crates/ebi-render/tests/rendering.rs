@@ -114,7 +114,15 @@ animate(strength, to=35%, duration=1s, ease="linear")
     let [clear, tinted] = [&clear, &tinted].map(|frame| frame.rgba.as_chunks::<4>().0);
     let at = |x| 32 * 128 + x;
     assert_eq!(clear[at(20)], tinted[at(20)]);
-    assert!(clear[at(63)][0] > clear[at(20)][0] + 5);
+    let weight = |offset: i32| (-0.5 * (offset as f32 / 3.).powi(2)).exp();
+    let sum = (-9..=9).map(weight).sum::<f32>();
+    let dark = f32::from(clear[at(20)][0]);
+    let light = f32::from(clear[at(110)][0]);
+    for x in [58, 61, 63, 66] {
+        let fraction = ((64 - x as i32).max(-9)..=9).map(weight).sum::<f32>() / sum;
+        let expected = (dark + (light - dark) * fraction).round() as u8;
+        assert!(clear[at(x)][0].abs_diff(expected) <= 2, "Gaussian at x={x}");
+    }
     assert!(tinted[at(48)][2] > clear[at(48)][2] + 30);
 }
 

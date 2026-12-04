@@ -17,15 +17,18 @@ let blue_rng = Random(seed)
 let orange_rng = Random(seed + 1)
 let paper_rng = Random(seed + 2)
 let green_rng = Random(seed + 3)
+let eggshell_rng = Random(seed + 4)
 let blue_start = launch_position(blue_rng)
 let orange_start = launch_position(orange_rng)
 let paper_start = launch_position(paper_rng)
 let green_start = launch_position(green_rng)
+let eggshell_start = launch_position(eggshell_rng)
 
 let glass = Material.glass(blur = 4pt, refraction = 14pt, tint = Color("blue1").alpha(32%))
 let paper = Material.paper(color = Color("light2"), grain = 0.7)
+let eggshell = Material.eggshell(color = Color("purple1"))
 let hatches = Material.hatches(
-    color = Color("dark4").alpha(58%), density = 128, width = 0.28pt, length = 28pt, roughness = 0.86,
+    color = Color("dark4").alpha(58%), density = 250, width = 0.13pt, length = 9pt, roughness = 0.86,
 )
 let rest_radius = 40pt
 mut tonal_radius = rest_radius
@@ -37,9 +40,13 @@ let sheet = <Box position={paper_start} w-114 h-66 rounded-2 material={paper}
     rotation={24deg} x_align={Align.Center} y_align={Align.Center}/>
 let green = <Box position={green_start} w-96 h-96 rounded-full fill="green1" material={hatches}
     x_align={Align.Center} y_align={Align.Center}/>
+let painted = <Box position={eggshell_start} w-92 h-68 rounded-10 material={eggshell}
+    x_align={Align.Center} y_align={Align.Center}/>
 
-let shapes = [orange, sheet, green]
+let shapes = [painted, orange, sheet, green]
 shapes.fade_out(duration = 0s)
+# Draw the lens above the shapes and keep the title above the lens.
+blue.fade_out(duration = 0s)
 
 title.write(duration = 800ms)
 wait(550ms)
@@ -58,8 +65,6 @@ for font in fonts {
 }
 title.edit(font = sans)
 wait(80ms)
-# Add the lens after the title so it passes in front of the text and shapes.
-blue.fade_out(duration = 0s)
 
 let longest_flight = 880ms
 let stagger = 80ms
@@ -96,6 +101,7 @@ fn toss(shape: Element, start: List<Percent, 2>, rng: Random, delay: Duration): 
 }
 
 <Animation duration={longest_flight + 3 * stagger}>
+    {toss(painted, eggshell_start, eggshell_rng, 0ms)}
     {toss(orange, orange_start, orange_rng, stagger)}
     {toss(sheet, paper_start, paper_rng, 2 * stagger)}
     {toss(green, green_start, green_rng, 3 * stagger)}
@@ -114,11 +120,12 @@ Change the text in `title.edit("Hello Ebi!", ...)` to try a different greeting. 
 
 Change `seed` to try different tosses. The [random source](functions.md#random-values) gives each shape repeatable directions, heights, and spins.
 
-The blue lens passes over the title and the other shapes, bending and
-softening what it overlaps. Change the alpha of its Adwaita blue tint to
-adjust how much of the artwork shows through. The orange shape animates
-its corner radius over a tonal fill, inspired by Material 3 Expressive.
-The light sheet uses `Material.paper` for fine grain, and the green circle
+The blue lens passes over the shapes while the title stays sharp above it.
+Change the alpha of its Adwaita blue tint to adjust how much of the artwork
+shows through. The orange shape animates its corner radius over a tonal fill,
+inspired by Material 3 Expressive.
+The light sheet uses `Material.paper` for subtle fibers, the purple shape
+uses `Material.eggshell` for a stippled paint finish, and the green circle
 uses `Material.hatches` for densely layered ink.
 [Surface controls and more examples](layout.md#surface-materials)
 

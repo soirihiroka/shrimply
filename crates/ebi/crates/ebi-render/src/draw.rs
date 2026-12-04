@@ -62,7 +62,7 @@ impl Surface {
         element: &Element,
         transform: Affine2,
     ) -> Result<Option<Self>, String> {
-        use render::materials::{Glass, Hatches, Paper, Ripple};
+        use render::materials::{Eggshell, Glass, Hatches, Paper, Ripple};
         let scale = transform
             .matrix2
             .x_axis
@@ -80,7 +80,9 @@ impl Surface {
             {
                 return Ok(None);
             }
-            Material::Paper { color, .. } | Material::Hatches { color, .. }
+            Material::Paper { color, .. }
+            | Material::Eggshell { color, .. }
+            | Material::Hatches { color, .. }
                 if color.0.a == 0.into() =>
             {
                 return Ok(None);
@@ -117,14 +119,23 @@ impl Surface {
                 color: base,
                 grain,
                 scale,
-            } => Self::BuiltIn(
-                Paper {
+            }
+            | Material::Eggshell {
+                color: base,
+                grain,
+                scale,
+            } => {
+                let surface = Paper {
                     color: color(base)?,
                     grain: *grain,
                     scale: *scale,
-                }
-                .material(),
-            ),
+                };
+                Self::BuiltIn(if matches!(material, Material::Paper { .. }) {
+                    surface.material()
+                } else {
+                    Eggshell(surface).material()
+                })
+            }
             Material::Hatches {
                 color: ink,
                 density,
@@ -170,7 +181,7 @@ impl Surface {
             } => render::Material {
                 wgsl: source,
                 inputs: *inputs,
-                backdrop: *backdrop,
+                backdrop: backdrop.then_some(render::Backdrop::Raw),
             },
         }
     }
@@ -275,7 +286,7 @@ impl render::DrawCommand for Command {
             Self::Draw(draw) => draw
                 .surface
                 .as_ref()
-                .is_some_and(|surface| surface.material().backdrop),
+                .is_some_and(|surface| surface.material().backdrop.is_some()),
             Self::Layer { backdrop, .. } => *backdrop,
             Self::Replay(recording) => recording.backdrop,
         }
@@ -607,7 +618,7 @@ impl Drawing<'_> {
             let work = draw
                 .surface
                 .as_ref()
-                .map(|surface| (surface.work(), surface.material().backdrop));
+                .map(|surface| (surface.work(), surface.material().backdrop.is_some()));
             let command = Command::Draw(Box::new(draw));
             if let Some((work, backdrop)) = work
                 && let Some(bounds) = command.pixel_bounds().intersection(&context.viewport)
@@ -849,7 +860,7 @@ impl Drawing<'_> {
         let path = partial.as_ref().unwrap_or(&prepared.path);
         let (background, foreground) = match element.layout.material.as_deref() {
             Some(material) => match Surface::new(material, element, context.transform)? {
-                Some(surface) if surface.material().backdrop => (Some(surface), None),
+                Some(surface) if surface.material().backdrop.is_some() => (Some(surface), None),
                 surface => (None, surface),
             },
             None => (None, None),

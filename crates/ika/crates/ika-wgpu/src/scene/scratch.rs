@@ -14,6 +14,8 @@ pub(super) enum Kind {
     Multisample,
     Depth,
     Backdrop,
+    BackdropHorizontal,
+    BackdropGaussian,
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -67,6 +69,8 @@ impl Scratch {
             Kind::Multisample => ("Ika layer multisample color", format, SAMPLES, attachment),
             Kind::Depth => ("Ika layer depth", DEPTH, SAMPLES, attachment),
             Kind::Backdrop => ("Ika backdrop snapshot", format, 1, sampled),
+            Kind::BackdropHorizontal => ("Ika horizontal Gaussian", format, 1, sampled),
+            Kind::BackdropGaussian => ("Ika Gaussian backdrop", format, 1, sampled),
         };
         let texture = texture_2d(device, label, size, format, samples, usage);
         let target = Arc::new(Target {

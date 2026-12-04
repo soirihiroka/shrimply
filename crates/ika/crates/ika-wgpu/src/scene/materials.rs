@@ -5,19 +5,21 @@
 //! `input.bounds` use its logical coordinates, and `input.pixel` uses the
 //! current compositing layer's top-left pixel origin. `param(index)` reads
 //! four input vectors. `backdrop(pixel)` samples the already-composited layer
-//! as premultiplied RGBA, or returns transparent if backdrop sampling is off.
+//! as premultiplied RGBA. `frosted_backdrop(pixel)` applies an optional Gaussian
+//! prefilter. Both return transparent if backdrop sampling is off.
 
 use super::*;
 use shrimply_resource_pipeline::fingerprint::digest;
 use wgpu::util::DeviceExt;
 
+mod blur;
 mod glass;
 mod hatches;
 mod paper;
 mod ripple;
 pub use glass::Glass;
 pub use hatches::Hatches;
-pub use paper::Paper;
+pub use paper::{Eggshell, Paper};
 pub use ripple::Ripple;
 
 const SHADER_LIMIT: usize = 64 * 1024;
@@ -71,6 +73,7 @@ struct Program<'a> {
     source: &'a str,
     output: Output,
     inputs: [[f32; 4]; 6],
+    blur_sigma: f32,
     layer: Option<wgpu::TextureView>,
     values: Option<wgpu::Buffer>,
 }
@@ -79,6 +82,7 @@ pub(super) struct Prepared {
     pipeline: Arc<wgpu::RenderPipeline>,
     offset: u32,
     pub(super) backdrop: bool,
+    blur: Option<blur::Area>,
     layer: Option<wgpu::TextureView>,
     values: Option<wgpu::Buffer>,
 }
@@ -90,11 +94,12 @@ pub(super) struct Renderer {
     fallback: wgpu::TextureView,
     empty_values: wgpu::Buffer,
     values: Cache<Arc<str>, wgpu::Buffer>,
-    pipelines: Cache<(String, Output), wgpu::RenderPipeline>,
+    pipelines: Cache<(String, Output, bool), wgpu::RenderPipeline>,
     input_bytes: Vec<u8>,
     input_stride: usize,
     input_buffer: upload::Upload,
     common_binding: std::cell::OnceCell<Arc<wgpu::BindGroup>>,
+    gaussian: std::cell::OnceCell<blur::Pass>,
     bound_inputs: Option<wgpu::Buffer>,
 }
 
@@ -168,6 +173,7 @@ impl Renderer {
                 .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment as usize),
             input_buffer: upload::Upload::default(),
             common_binding: std::cell::OnceCell::new(),
+            gaussian: std::cell::OnceCell::new(),
             bound_inputs: None,
         }
     }
@@ -203,17 +209,30 @@ impl Renderer {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         material: Material<'_>,
-        bounds: ika_2d::Rect,
-        size: [u32; 2],
+        geometry: &Geometry,
+        region: Region,
     ) -> Result<Prepared, String> {
-        self.prepare_program(
+        let (blur_sigma, area) = match material.backdrop {
+            Some(Backdrop::Gaussian {
+                sigma,
+                displacement,
+            }) if sigma > 0. => {
+                let sigma = sigma.clamp(0., 128.);
+                (
+                    sigma,
+                    blur::Area::new(geometry, region, sigma, displacement),
+                )
+            }
+            _ => (0., None),
+        };
+        let mut prepared = self.prepare_program(
             device,
             format,
-            bounds,
-            size,
+            geometry.bounds,
+            region.size,
             Program {
                 source: material.wgsl,
-                output: if material.backdrop {
+                output: if material.backdrop.is_some() {
                     Output::Replace
                 } else {
                     Output::Over
@@ -221,10 +240,13 @@ impl Renderer {
                 inputs: std::array::from_fn(|row| {
                     material.inputs.get(row).copied().unwrap_or_default()
                 }),
+                blur_sigma,
                 layer: None,
                 values: None,
             },
-        )
+        )?;
+        prepared.blur = area;
+        Ok(prepared)
     }
 
     pub(super) fn prepare_layer(
@@ -473,6 +495,7 @@ impl Renderer {
                 source,
                 output,
                 inputs,
+                blur_sigma: 0.,
                 layer: Some(layer),
                 values: buffer,
             },
@@ -519,25 +542,34 @@ impl Renderer {
             source,
             output,
             inputs,
+            blur_sigma,
             layer,
             values,
         } = program;
-        if source.len() > SHADER_LIMIT || inputs.iter().flatten().any(|v| !v.is_finite()) {
+        if source.len() > SHADER_LIMIT
+            || !blur_sigma.is_finite()
+            || inputs.iter().flatten().any(|v| !v.is_finite())
+        {
             return Err("surface shader source or inputs exceed their limits".into());
         }
         let backdrop = output == Output::Replace;
-        let key = (digest(source.as_bytes()), output);
+        let key = (digest(source.as_bytes()), output, layer.is_some());
         let pipeline = match self.pipelines.get(&key) {
             Some(pipeline) => pipeline,
             None => {
                 let source = format!(
-                    "{}\n{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}\n{}",
                     include_str!("../scene.wgsl"),
                     include_str!("materials/surface.wgsl"),
                     include_str!("materials/noise.wgsl"),
+                    if layer.is_some() {
+                        include_str!("materials/gaussian.wgsl")
+                    } else {
+                        ""
+                    },
                     source
                 );
-                validate(&source, 6 + 2 * usize::from(layer.is_some()))?;
+                validate(&source, 7 + usize::from(layer.is_some()))?;
                 let code_bytes = source.len();
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Ika surface shader"),
@@ -574,7 +606,7 @@ impl Renderer {
                 width.recip(),
                 height.recip(),
                 f32::from(u8::from(backdrop)),
-                0.,
+                blur_sigma,
             ],
         };
         let start = self.input_bytes.len();
@@ -590,6 +622,7 @@ impl Renderer {
             pipeline,
             offset,
             backdrop,
+            blur: None,
             layer,
             values,
         })
@@ -599,17 +632,22 @@ impl Renderer {
         &self,
         device: &wgpu::Device,
         backdrop: Option<&wgpu::TextureView>,
+        filtered: Option<&wgpu::TextureView>,
         material: &Prepared,
     ) -> Arc<wgpu::BindGroup> {
         let create = || {
-            Arc::new(self.create_binding(
-                device,
-                backdrop.unwrap_or(&self.fallback),
-                material.layer.as_ref().unwrap_or(&self.fallback),
-                material.values.as_ref().unwrap_or(&self.empty_values),
-            ))
+            Arc::new(
+                self.create_binding(
+                    device,
+                    backdrop.unwrap_or(&self.fallback),
+                    filtered
+                        .or(material.layer.as_ref())
+                        .unwrap_or(&self.fallback),
+                    material.values.as_ref().unwrap_or(&self.empty_values),
+                ),
+            )
         };
-        if backdrop.is_none() && material.layer.is_none() {
+        if backdrop.is_none() && filtered.is_none() && material.layer.is_none() {
             return Arc::clone(self.common_binding.get_or_init(create));
         }
         create()
@@ -728,8 +766,42 @@ impl<'a> FlatFrame<'a> {
             load = wgpu::LoadOp::Load;
             match &draw.kind {
                 DrawKind::Material(material) => {
+                    let filtered = material.blur.as_ref().map(|area| {
+                        let [horizontal, result] = [
+                            scratch::Kind::BackdropHorizontal,
+                            scratch::Kind::BackdropGaussian,
+                        ]
+                        .map(|kind| {
+                            gpu.scratch
+                                .target(&gpu.device, gpu.format, kind, pass.size, level)
+                        });
+                        let [from_backdrop, from_horizontal] = [&backdrop.view, &horizontal.view]
+                            .map(|source| {
+                                gpu.materials
+                                    .bind(&gpu.device, Some(source), None, material)
+                            });
+                        let blur = gpu.materials.gaussian.get_or_init(|| {
+                            blur::Pass::new(&gpu.device, gpu.format, &gpu.materials.bindings)
+                        });
+                        blur.encode(
+                            encoder,
+                            area,
+                            [
+                                (&horizontal.view, &from_backdrop),
+                                (&result.view, &from_horizontal),
+                            ],
+                            material.offset,
+                        );
+                        result
+                    });
                     let mut effect = begin(encoder, msaa, None, load, wgpu::StoreOp::Store);
-                    self.draw_material(&mut effect, draw, material, Some(&backdrop.view));
+                    self.draw_material(
+                        &mut effect,
+                        draw,
+                        material,
+                        Some(&backdrop.view),
+                        filtered.as_ref().map(|target| &target.view),
+                    );
                 }
                 DrawKind::BackdropLayer {
                     pass,
@@ -803,7 +875,7 @@ impl<'a> FlatFrame<'a> {
                         None,
                     );
                 }
-                self.draw_material(pass, draw, material, None);
+                self.draw_material(pass, draw, material, None, None);
                 start = index + 1;
             }
         }
@@ -823,9 +895,12 @@ impl<'a> FlatFrame<'a> {
         draw: &Draw,
         material: &Prepared,
         backdrop: Option<&wgpu::TextureView>,
+        filtered: Option<&wgpu::TextureView>,
     ) {
         let gpu = self.renderer;
-        let bindings = gpu.materials.bind(&gpu.device, backdrop, material);
+        let bindings = gpu
+            .materials
+            .bind(&gpu.device, backdrop, filtered, material);
         self.buffers.bind(pass, &material.pipeline);
         pass.set_bind_group(1, &*bindings, &[material.offset]);
         pass.draw_indexed(draw.indices.clone(), 0, 0..1);

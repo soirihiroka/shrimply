@@ -1,4 +1,3 @@
-@group(1) @binding(3) var layer_source: texture_2d<f32>;
 @group(1) @binding(4) var<storage, read> layer_values: array<f32>;
 
 fn luminosity(color: vec3f) -> f32 {
@@ -126,11 +125,6 @@ fn blend_rgb(source: vec3f, destination: vec3f, mode: u32) -> vec3f {
     }
 }
 
-fn straight(color: vec4f) -> vec4f {
-    if color.a == 0.0 { return vec4f(0.0); }
-    return vec4f(color.rgb / color.a, color.a);
-}
-
 fn blend_layer(source: vec4f, destination: vec4f, mode: u32) -> vec4f {
     let blended = blend_rgb(straight(source).rgb, straight(destination).rgb, mode);
     let rgb = (1.0 - destination.a) * source.rgb
@@ -165,58 +159,6 @@ fn shift_hsv(rgb: vec3f, adjustment: vec3f) -> vec3f {
     return value * mix(vec3f(1.0), shape, saturation);
 }
 
-fn blur_layer(uv: vec2f, sigma: f32, axis: vec2f, linear: bool) -> vec4f {
-    if sigma <= 0.0 {
-        return textureSampleLevel(layer_source, image_sampler, uv, 0.0);
-    }
-    let dimension = vec2f(textureDimensions(layer_source));
-    let direction = axis / dimension;
-    let radius = ceil(3.0 * sigma);
-    // Wide shadows sample proportionally farther apart while retaining a
-    // bounded pair of passes. Ordinary radii sample every covered pixel.
-    let step = max(radius / 24.0, 1.0);
-    let taps = i32(ceil(radius / step));
-    var total = vec4f(0.0);
-    var weight_sum = 0.0;
-    for (var i = -taps; i <= taps; i++) {
-        let offset = f32(i) * step;
-        let normalized = offset / sigma;
-        let weight = exp(-0.5 * normalized * normalized);
-        let sample_uv = uv + direction * offset;
-        weight_sum += weight;
-        if all(sample_uv >= vec2f(0.0)) && all(sample_uv < vec2f(1.0)) {
-            var premul = textureSampleLevel(layer_source, image_sampler, sample_uv, 0.0);
-            if linear {
-                let color = straight(premul);
-                premul = vec4f(svg_linear(clamp(color.rgb, vec3f(0.), vec3f(1.))) * color.a, color.a);
-            }
-            total += premul * weight;
-        }
-    }
-    let premul = total / weight_sum;
-    if linear {
-        let color = straight(premul);
-        return vec4f(svg_srgb(clamp(color.rgb, vec3f(0.), vec3f(1.))) * color.a, color.a);
-    }
-    return premul;
-}
-
-fn svg_linear(rgb: vec3f) -> vec3f {
-    return select(
-        pow((rgb + 0.055) / 1.055, vec3f(2.4)),
-        rgb / 12.92,
-        rgb <= vec3f(0.04045),
-    );
-}
-
-fn svg_srgb(rgb: vec3f) -> vec3f {
-    return select(
-        1.055 * pow(rgb, vec3f(1.0 / 2.4)) - 0.055,
-        rgb * 12.92,
-        rgb <= vec3f(0.0031308),
-    );
-}
-
 fn for_compositing(pixel: vec4f, linear: bool) -> vec4f {
     if !linear {
         return pixel;
@@ -246,14 +188,14 @@ fn compose(source: vec4f, destination: vec4f, mode: u32) -> vec4f {
 }
 
 fn morphology(uv: vec2f, step: vec2f, radius: i32, erode: bool) -> vec4f {
-    let size = vec2i(textureDimensions(layer_source));
+    let size = vec2i(textureDimensions(ika_surface_layer));
     let center = vec2i(uv * vec2f(size));
     var result = select(vec4f(0.0), vec4f(1.0), erode);
     for (var i = -radius; i <= radius; i++) {
         let pixel = center + vec2i(round(step * f32(i)));
         var sample = vec4f(0.0);
         if all(pixel >= vec2i(0)) && all(pixel < size) {
-            sample = textureLoad(layer_source, pixel, 0);
+            sample = textureLoad(ika_surface_layer, pixel, 0);
         }
         result = select(max(result, sample), min(result, sample), erode);
     }
@@ -264,11 +206,11 @@ fn sample_layer(uv: vec2f) -> vec4f {
     if any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0)) {
         return vec4f(0.0);
     }
-    return textureSampleLevel(layer_source, image_sampler, uv, 0.0);
+    return textureSampleLevel(ika_surface_layer, image_sampler, uv, 0.0);
 }
 
 fn displace_layer(uv: vec2f, amplitude: vec2f, frequency: vec2f, origin: vec2f) -> vec4f {
-    let size = vec2f(textureDimensions(layer_source));
+    let size = vec2f(textureDimensions(ika_surface_layer));
     let point = (uv * size + origin) * frequency;
     let noise = vec2f(abs(ika_gradient_noise(point, 7u, false)), abs(ika_gradient_noise(point, 8u, false)))
         + 0.5 * vec2f(abs(ika_gradient_noise(point * 2.0, 7u, false)), abs(ika_gradient_noise(point * 2.0, 8u, false)));
@@ -308,7 +250,7 @@ fn alpha_slope(pixel: vec2i, axis: vec2i, across: vec2i, size: vec2i) -> f32 {
         let last = high + shift;
         if all(first >= vec2i(0)) && all(last < size) {
             let weight = select(1.0, 2.0, offset == 0);
-            delta += weight * (textureLoad(layer_source, last, 0).a - textureLoad(layer_source, first, 0).a);
+            delta += weight * (textureLoad(ika_surface_layer, last, 0).a - textureLoad(ika_surface_layer, first, 0).a);
             divisor += weight;
         }
     }
@@ -320,7 +262,7 @@ fn unit_or_zero(value: vec3f) -> vec3f {
 }
 
 fn lighting(uv: vec2f, alpha: f32, mode: f32, linear: bool) -> vec4f {
-    let dimensions = vec2i(textureDimensions(layer_source));
+    let dimensions = vec2i(textureDimensions(ika_surface_layer));
     let sample_pixel = uv * vec2f(dimensions);
     let nearest = clamp(vec2i(sample_pixel), vec2i(0), dimensions - 1);
     let colors = param(1u);
@@ -368,7 +310,7 @@ fn turbulence(uv: vec2f, fractal: bool, linear: bool) -> vec4f {
     let fit = param(3u);
     let basis = surface.parameters[4];
     let origin = surface.parameters[5];
-    let pixel = uv * vec2f(textureDimensions(layer_source));
+    let pixel = uv * vec2f(textureDimensions(ika_surface_layer));
     var point = (origin.xy + basis.xy * pixel.x + basis.zw * pixel.y) * settings.xy;
     var span = fit.xy;
     var end = fit.zw;
@@ -395,7 +337,7 @@ fn material(input: SurfaceInput) -> vec4f {
     let settings = param(0u);
     let effect = u32(settings.x);
     let opacity = settings.y;
-    let source = textureSampleLevel(layer_source, image_sampler, input.uv, 0.0);
+    let source = textureSampleLevel(ika_surface_layer, image_sampler, input.uv, 0.0);
     switch effect {
         case 1u: {
             let linear = settings.w != 0.0;
@@ -412,7 +354,7 @@ fn material(input: SurfaceInput) -> vec4f {
         }
         case 4u: {
             let direction = select(vec2f(0., 1.), vec2f(1., 0.), settings.w != 0.0);
-            return straight(blur_layer(input.uv, settings.z, direction, false) * opacity);
+            return straight(gaussian_axis(ika_surface_layer, image_sampler, input.uv, settings.z, direction, false, false) * opacity);
         }
         case 8u: {
             let coverage = select(source.a, dot(source.rgb, vec3f(0.2126, 0.7152, 0.0722)), settings.z != 0.0);
@@ -431,12 +373,12 @@ fn material(input: SurfaceInput) -> vec4f {
             return vec4f(select(output_color.rgb, svg_srgb(output_color.rgb), linear), output_color.a * opacity);
         }
         case 10u: {
-            let size = vec2f(textureDimensions(layer_source));
+            let size = vec2f(textureDimensions(ika_surface_layer));
             let shifted = input.uv - settings.zw / size;
             return straight(sample_layer(shifted) * opacity);
         }
         case 11u: {
-            return straight(blur_layer(input.uv, settings.z, param(1u).xy, settings.w != 0.0) * opacity);
+            return straight(gaussian_axis(ika_surface_layer, image_sampler, input.uv, settings.z, param(1u).xy, settings.w != 0.0, false) * opacity);
         }
         case 12u: {
             let linear = settings.w != 0.0;
@@ -456,7 +398,7 @@ fn material(input: SurfaceInput) -> vec4f {
             let map = straight(for_compositing(backdrop(input.pixel), param(2u).x != 0.0));
             let axes = param(1u);
             let shift = axes.xy * (map[u32(settings.z)] - 0.5) + axes.zw * (map[u32(settings.w)] - 0.5);
-            return straight(sample_layer(input.uv + shift / vec2f(textureDimensions(layer_source))) * opacity);
+            return straight(sample_layer(input.uv + shift / vec2f(textureDimensions(ika_surface_layer))) * opacity);
         }
         case 14u: {
             let configuration = param(1u);

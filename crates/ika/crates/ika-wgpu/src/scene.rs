@@ -855,8 +855,8 @@ impl GpuRenderer {
                         &self.device,
                         self.format,
                         material,
-                        geometry.bounds,
-                        region.size,
+                        geometry,
+                        region,
                     )?;
                     draws.push(Draw {
                         indices,

@@ -195,7 +195,17 @@ pub struct Shader<'a> {
 pub struct Material<'a> {
     pub wgsl: &'a str,
     pub inputs: [[f32; 4]; 4],
-    pub backdrop: bool,
+    pub backdrop: Option<Backdrop>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Backdrop {
+    Raw,
+    /// Gaussian standard deviation and maximum sample displacement in device pixels.
+    Gaussian {
+        sigma: f32,
+        displacement: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -365,7 +375,7 @@ pub trait DrawCommand: Sized {
     /// Whether this command or any nested command samples its layer's backdrop.
     fn reads_backdrop(&self) -> bool {
         match self.draw_command() {
-            Command::Material { material, .. } => material.backdrop,
+            Command::Material { material, .. } => material.backdrop.is_some(),
             Command::Layer {
                 commands, effect, ..
             } => effect.is_normal() && commands.iter().any(Self::reads_backdrop),

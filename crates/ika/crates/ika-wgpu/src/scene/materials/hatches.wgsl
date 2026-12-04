@@ -1,9 +1,3 @@
-struct HatchPosition {
-    local: vec2f,
-    dx: vec2f,
-    dy: vec2f,
-}
-
 struct HatchPattern {
     rate: f32,
     width: f32,
@@ -12,55 +6,45 @@ struct HatchPattern {
 }
 
 fn hatch_coverage(phase: f32, width: f32, footprint: f32) -> f32 {
-    // Integrate the periodic stripe across the pixel footprint. Dense lines
-    // converge to their average coverage as the pattern shrinks.
     let center = fract(phase + 0.5 * width);
     let low = center - 0.5 * footprint;
     let high = center + 0.5 * footprint;
-    let cycles = floor(high) - floor(low);
-    let covered = cycles * width + min(fract(high), width) - min(fract(low), width);
+    let covered = (floor(high) - floor(low)) * width
+        + min(fract(high), width) - min(fract(low), width);
     return clamp(covered / footprint, 0.0, 1.0);
 }
 
-fn hatch_bundle(
-    point: HatchPosition,
-    pattern: HatchPattern,
-    angle: f32,
-    shift: vec2f,
-    seed: u32,
-) -> f32 {
-    let grid = point.local / pattern.length + shift;
-    let cell = vec2i(floor(grid));
-    let local = fract(grid) - 0.5;
-    let edge = max(abs(local.x), abs(local.y));
-    // Staggered cells overlap where this set fades at its tile boundaries.
-    let envelope = 1.0 - smoothstep(0.42, 0.5, edge);
-    let bundle = ika_noise_hash(cell, seed);
-    let theta = angle + (bundle - 0.5) * 2.5 * pattern.roughness;
-    let along = vec2f(cos(theta), sin(theta));
+fn hatch_strokes(local: vec2f, pattern: HatchPattern, angle: f32, seed: u32) -> f32 {
+    let along = vec2f(cos(angle), sin(angle));
     let across = vec2f(-along.y, along.x);
-    let t = dot(local, along);
-    let curvature = 0.24 * (2.0 * bundle - 1.0) * pattern.roughness;
-    let phase = (dot(local, across) + t * t * curvature) * pattern.length * pattern.rate
-        + bundle * pattern.roughness;
-    let index = bitcast<u32>(i32(floor(phase + 0.5)));
-    let stroke = ika_noise_hash(cell, seed ^ index);
-    let variation = fract(stroke * 17.0);
-    let position = abs(t + (variation - 0.5) * 0.24 * pattern.roughness);
-    let end = mix(0.5, 0.29 + 0.21 * stroke, pattern.roughness);
-    let taper = 1.0 - 0.72 * smoothstep(0.60 * end, end, position);
-    let along_pixel = (abs(dot(point.dx, along)) + abs(dot(point.dy, along))) / pattern.length;
-    let normal = across + along * (2.0 * t * curvature);
-    let across_pixel = length(vec2f(dot(point.dx, normal), dot(point.dy, normal))) * pattern.rate;
-    let cap = clamp(0.5 + (end - position) / max(along_pixel, 1e-4), 0., 1.);
-    let pressure = mix(1.0, 0.76 + 0.48 * variation, pattern.roughness);
-    let width = clamp(pattern.width * taper * pressure * pattern.rate, 0.0, 1.0);
-    let coverage = hatch_coverage(phase, width, max(across_pixel, 1e-4));
-    // Keep some of the subpixel ink where densely pitched bundles taper out.
-    // Resolved strokes still fade to clear at their ends.
-    let unresolved = smoothstep(0.32, 0.72, across_pixel);
-    let average = clamp(pattern.width * pattern.rate, 0.0, 1.0);
-    return mix(0.83 * average * unresolved, coverage, cap * envelope);
+    let coordinates = vec2f(dot(local, along), dot(local, across)) / pattern.length;
+
+    // Warp the whole stroke field, then break up the ink with independently
+    // rotated noise. Both fields stay continuous across the surface.
+    let axis = select(vec2f(0.8, 0.6), vec2f(0.8, -0.6), seed == 37u);
+    let turn = mat2x2f(axis, vec2f(-axis.y, axis.x));
+    let bending = ika_gradient_noise(turn * coordinates + vec2f(13.2, 6.6), seed, true);
+    let bent = coordinates.y + 0.48 * pattern.roughness * bending;
+    let phase = bent * pattern.length * pattern.rate;
+    let grain = transpose(turn) * vec2f(2.1 * coordinates.x, 5.4 * bent) + vec2f(23.7, 7.1);
+    let breaks = ika_gradient_noise(grain, seed + 13u, true);
+
+    let dx = dpdx(local);
+    let dy = dpdy(local);
+    let delta = vec2f(dpdx(phase), dpdy(phase));
+    let jacobian = max(abs(determinant(mat2x2f(dx, dy))), 1e-6);
+    let gradient = vec2f(dy.y * delta.x - dx.y * delta.y, dx.x * delta.y - dy.x * delta.x);
+    let width = clamp(pattern.width * mix(pattern.rate, length(gradient) / jacobian, 0.15), 0.0, 1.0);
+
+    // Integrate visible strokes and keep their average ink when spacing falls
+    // below screen resolution. The finer ink variation remains in the mask.
+    let frequency = max(abs(delta.x), abs(delta.y));
+    let resolved = 1.0 - smoothstep(0.40, 0.75, frequency);
+    let coverage = mix(width, hatch_coverage(phase, width, max(length(delta), 1e-4)), resolved);
+    let pixel_grain = max(length(dpdx(grain)), length(dpdy(grain)));
+    let detail = 1.0 - smoothstep(0.40, 1.25, pixel_grain);
+    let ink = mix(0.77, mix(0.45, 1.0, smoothstep(-0.27, 0.28, breaks)), detail);
+    return ink * coverage;
 }
 
 fn material(input: SurfaceInput) -> vec4f {
@@ -68,19 +52,10 @@ fn material(input: SurfaceInput) -> vec4f {
     let settings = param(1u);
     let shape = param(2u);
     let local = input.local - input.bounds.xy;
-    let point = HatchPosition(local, dpdx(local), dpdy(local));
-    var pattern = HatchPattern(clamp(settings.x, 0.01, 1000.0) / 100.0,
+    let pattern = HatchPattern(clamp(settings.x, 0.01, 1000.0) / 100.0,
         max(settings.z, 0.0), clamp(shape.x, 1.0, 1000.0), clamp(shape.y, 0.0, 1.0));
-    let first = hatch_bundle(point, pattern, settings.y, vec2f(0.0), 1u);
-    let turn = select(0.6 * pattern.roughness, 1.57079632679, settings.w > 0.5);
-    // Rotate the second tile lattice independently of its strokes to avoid
-    // reinforcing the first lattice's gaps.
-    const lattice_turn = 0.5410521;
-    const lattice_axis = vec2f(cos(lattice_turn), sin(lattice_turn));
-    let rotate = mat2x2f(lattice_axis, vec2f(-lattice_axis.y, lattice_axis.x));
-    let shifted = HatchPosition(rotate * local, rotate * point.dx, rotate * point.dy);
-    pattern.length *= 0.87;
-    let second = hatch_bundle(shifted, pattern, settings.y + turn + lattice_turn, vec2f(0.5), 37u);
-    let coverage = first + second * (1.0 - first);
-    return vec4f(color.rgb, color.a * coverage);
+    let first = hatch_strokes(local, pattern, settings.y, 1u);
+    let turn = select(0.42 * pattern.roughness, 1.57079632679, settings.w > 0.5);
+    let second = hatch_strokes(local, pattern, settings.y + turn, 37u);
+    return vec4f(color.rgb, color.a * (first + second * (1.0 - first)));
 }

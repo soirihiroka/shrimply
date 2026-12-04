@@ -81,6 +81,11 @@ pub enum Material {
         length: f32,
         roughness: f32,
     },
+    Eggshell {
+        color: Color,
+        grain: f32,
+        scale: f32,
+    },
 }
 
 impl Material {
@@ -107,11 +112,24 @@ impl Material {
                 progress: scalar(progress, "progress", Unit::Number, 0.0..=1.0)?,
                 grain: scalar(grain, "grain", Unit::Number, 0.0..=1.0)?,
             }),
-            ("paper", [base, grain, scale]) => Ok(Self::Paper {
-                color: color(base, "color")?,
-                grain: scalar(grain, "grain", Unit::Number, 0.0..=1.0)?,
-                scale: scalar(scale, "scale", Unit::Number, 0.01..=100.0)?,
-            }),
+            ("paper" | "eggshell", [base, grain, scale]) => {
+                let color = color(base, "color")?;
+                let grain = scalar(grain, "grain", Unit::Number, 0.0..=1.0)?;
+                let scale = scalar(scale, "scale", Unit::Number, 0.01..=100.0)?;
+                Ok(if tag == "paper" {
+                    Self::Paper {
+                        color,
+                        grain,
+                        scale,
+                    }
+                } else {
+                    Self::Eggshell {
+                        color,
+                        grain,
+                        scale,
+                    }
+                })
+            }
             ("hatches", [ink, density, angle, width, crosshatch, length, roughness]) => {
                 Ok(Self::Hatches {
                     color: color(ink, "color")?,
@@ -194,8 +212,17 @@ impl Material {
                 color,
                 grain,
                 scale,
+            }
+            | Self::Eggshell {
+                color,
+                grain,
+                scale,
             } => (
-                Op::Paper,
+                if matches!(self, Self::Paper { .. }) {
+                    Op::Paper
+                } else {
+                    Op::Eggshell
+                },
                 vec![
                     rgba(color),
                     numeric(*grain, Unit::Number)?,
@@ -251,15 +278,17 @@ pub enum Op {
     Shader,
     Paper,
     Hatches,
+    Eggshell,
 }
 
 impl Op {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Glass,
         Self::Ripple,
         Self::Shader,
         Self::Paper,
         Self::Hatches,
+        Self::Eggshell,
     ];
 
     pub fn declaration(self) -> (&'static str, &'static str) {
@@ -274,7 +303,11 @@ impl Op {
             ),
             Self::Paper => (
                 "Material.paper",
-                "Draw a paper surface with a base color and procedural fibers. Grain controls contrast from 0 to 1. Scale changes the size of the texture from 0.01 to 100.",
+                "Draw smooth matte paper with fine pulp fibers and a base color. Grain controls contrast from 0 to 1. Scale changes the texture size from 0.01 to 100.",
+            ),
+            Self::Eggshell => (
+                "Material.eggshell",
+                "Draw a softly textured eggshell finish with a base color. Grain controls contrast from 0 to 1. Scale changes the texture size from 0.01 to 100.",
             ),
             Self::Hatches => (
                 "Material.hatches",
@@ -310,7 +343,7 @@ impl Op {
                 ("progress", number.clone(), false),
                 ("grain", number, false),
             ],
-            Self::Paper => vec![
+            Self::Paper | Self::Eggshell => vec![
                 ("color", Type::Color, false),
                 ("grain", number.clone(), false),
                 ("scale", number, false),
@@ -370,7 +403,7 @@ impl Op {
         };
         let fields = match self {
             Self::Glass => vec![
-                raw("blur", number(12.into(), Unit::Length)),
+                raw("blur", number(4.into(), Unit::Length)),
                 raw("refraction", number(3.into(), Unit::Length)),
                 default_color("tint", "light1", Fraction::new(48u64, 255u64))?,
             ],
@@ -380,18 +413,18 @@ impl Op {
                 raw("progress", number(Fraction::new(1u64, 2u64), Unit::Number)),
                 raw("grain", number(Fraction::new(1u64, 4u64), Unit::Number)),
             ],
-            Self::Paper => vec![
+            Self::Paper | Self::Eggshell => vec![
                 default_color("color", "light2", 1.into())?,
                 raw("grain", number(Fraction::new(1u64, 2u64), Unit::Number)),
                 raw("scale", number(1.into(), Unit::Number)),
             ],
             Self::Hatches => vec![
                 default_color("color", "dark4", Fraction::new(18u64, 25u64))?,
-                raw("density", number(64.into(), Unit::Number)),
+                raw("density", number(220.into(), Unit::Number)),
                 raw("angle", number(45.into(), Unit::Angle)),
-                raw("width", number(Fraction::new(27u64, 50u64), Unit::Length)),
+                raw("width", number(Fraction::new(15u64, 100u64), Unit::Length)),
                 raw("crosshatch", Value::Bool(true)),
-                raw("length", number(32.into(), Unit::Length)),
+                raw("length", number(12.into(), Unit::Length)),
                 raw(
                     "roughness",
                     number(Fraction::new(22u64, 25u64), Unit::Number),

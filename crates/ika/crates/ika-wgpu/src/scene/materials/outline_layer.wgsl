@@ -1,7 +1,7 @@
 // Draw the original controls over an accent-tinted Gaussian halo.
 fn outline_layer(uv: vec2f, sigma: f32, alpha_gain: f32, tint: vec4f) -> vec4f {
-    let size = vec2i(textureDimensions(layer_source));
-    let source = textureSampleLevel(layer_source, image_sampler, uv, 0.0);
+    let size = vec2i(textureDimensions(ika_surface_layer));
+    let source = textureSampleLevel(ika_surface_layer, image_sampler, uv, 0.0);
     if sigma <= 0.0 || alpha_gain <= 0.0 || tint.a <= 0.0 || source.a >= 1.0 {
         return source;
     }
@@ -17,7 +17,7 @@ fn outline_layer(uv: vec2f, sigma: f32, alpha_gain: f32, tint: vec4f) -> vec4f {
             let weight = exp(f32(x * x + y * y) * coefficient);
             total += weight;
             if all(point >= vec2i(0)) && all(point < size) {
-                alpha += textureLoad(layer_source, point, 0).a * weight;
+                alpha += textureLoad(ika_surface_layer, point, 0).a * weight;
             }
         }
     }

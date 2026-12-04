@@ -23,7 +23,7 @@ impl Ripple {
                 [0.; 4],
                 [0.; 4],
             ],
-            backdrop: false,
+            backdrop: None,
         }
     }
 }

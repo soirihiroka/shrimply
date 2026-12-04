@@ -10,7 +10,7 @@ pub struct Hatches {
     pub angle: f32,
     /// Line width in logical points.
     pub width: f32,
-    /// Maximum stroke length in logical points.
+    /// Scale of stroke lengths and directional variation in logical points.
     pub length: f32,
     /// Variation in stroke angle, length, and placement from zero to one.
     pub roughness: f32,
@@ -33,7 +33,7 @@ impl Hatches {
                 [self.length, self.roughness, 0., 0.],
                 [0.; 4],
             ],
-            backdrop: false,
+            backdrop: None,
         }
     }
 }

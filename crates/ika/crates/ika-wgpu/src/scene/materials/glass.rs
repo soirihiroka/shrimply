@@ -1,9 +1,9 @@
-use super::Material;
+use super::{Backdrop, Material};
 use ika_2d::Corners;
 use panko::Color;
 
-/// A translucent lens over the current 2D layer. Blur and refraction are
-/// measured in destination pixels.
+/// A translucent lens over the current 2D layer. Gaussian standard deviation
+/// and maximum refraction displacement use destination pixels.
 #[derive(Clone, Copy)]
 pub struct Glass {
     pub tint: Color,
@@ -26,7 +26,14 @@ impl Glass {
                 [0.; 4],
                 [0.; 4],
             ],
-            backdrop: true,
+            backdrop: Some(if self.blur > 0. {
+                Backdrop::Gaussian {
+                    sigma: self.blur,
+                    displacement: self.refraction,
+                }
+            } else {
+                Backdrop::Raw
+            }),
         }
     }
 }
