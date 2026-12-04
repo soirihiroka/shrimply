@@ -55,7 +55,32 @@ struct Clip {
 struct Draw {
     indices: Range<u32>,
     texture: Arc<wgpu::BindGroup>,
-    translucent: bool,
+    coverage: Coverage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Coverage {
+    Opaque,
+    Translucent,
+    Mixed,
+}
+
+impl Coverage {
+    fn from_primitive(primitive: &Primitive) -> Self {
+        if primitive.depth.is_none() {
+            return Self::Opaque;
+        }
+        if primitive.opacity < 1. || primitive.brush.stops.iter().all(|stop| stop[3] < 1.) {
+            return Self::Translucent;
+        }
+        if primitive.brush.stops.iter().any(|stop| stop[3] < 1.)
+            || primitive.clips.iter().any(|clip| clip.radius > 0.)
+        {
+            Self::Mixed
+        } else {
+            Self::Opaque
+        }
+    }
 }
 
 struct Pass {
@@ -187,7 +212,7 @@ impl GpuRenderer {
         let spatial_pipeline = scene_pipeline(
             "Ebi WebGPU 3D",
             depth_state(true),
-            "fragment",
+            "spatial_opaque",
             &color_target,
         );
         let translucent_pipeline = scene_pipeline(
@@ -345,7 +370,7 @@ impl GpuRenderer {
                     .create_view(&Default::default())
                 })
             });
-            let translucent = pass.depth && pass.draws.iter().any(|draw| draw.translucent);
+            let translucent = pass.depth && pass.draws.iter().any(|draw| draw.coverage != Coverage::Opaque);
             {
                 let mut gpu_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Ebi layer"),
@@ -388,7 +413,7 @@ impl GpuRenderer {
                     pipeline,
                     pass.draws
                         .iter()
-                        .filter(|draw| !draw.translucent || !pass.depth),
+                        .filter(|draw| draw.coverage != Coverage::Translucent || !pass.depth),
                 );
             }
             if translucent {
@@ -410,7 +435,7 @@ impl GpuRenderer {
                     buffers.draw(
                         &mut gpu_pass,
                         &self.translucent_pipeline,
-                        pass.draws.iter().filter(|draw| draw.translucent),
+                        pass.draws.iter().filter(|draw| draw.coverage != Coverage::Opaque),
                     );
                 }
                 self.transparency
@@ -482,10 +507,7 @@ impl GpuRenderer {
                         }
                     };
                     let indices = frame.push(primitive, region, mode)?;
-                    let translucent = primitive.depth.is_some()
-                        && (primitive.opacity < 1.
-                            || primitive.brush.stops.iter().any(|stop| stop[3] < 1.));
-                    append_draw(draws, indices, image, translucent);
+                    append_draw(draws, indices, image, Coverage::from_primitive(primitive));
                 }
                 Command::Layer {
                     depth,
@@ -520,7 +542,7 @@ impl GpuRenderer {
                         draws,
                         frame.composite(*opacity, region, *child_region)?,
                         image,
-                        false,
+                        Coverage::Opaque,
                     );
                 }
             }
@@ -581,19 +603,19 @@ fn append_draw(
     draws: &mut Vec<Draw>,
     indices: Range<u32>,
     texture: Arc<wgpu::BindGroup>,
-    translucent: bool,
+    coverage: Coverage,
 ) {
     if let Some(last) = draws.last_mut()
         && Arc::ptr_eq(&last.texture, &texture)
         && last.indices.end == indices.start
-        && last.translucent == translucent
+        && last.coverage == coverage
     {
         last.indices.end = indices.end;
     } else {
         draws.push(Draw {
             indices,
             texture,
-            translucent,
+            coverage,
         });
     }
 }

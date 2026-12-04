@@ -474,40 +474,42 @@ impl Series {
             .collect())
     }
 
-    fn primitives(&self) -> Vec<([usize; 4], usize, bool)> {
+    fn primitive_count(&self) -> usize {
         match self.kind.as_str() {
-            "path" => (1..self.points.len())
-                .map(|i| ([i - 1, i, 0, 0], 2, false))
-                .collect(),
-            "points" => (0..self.points.len())
-                .map(|i| ([i, 0, 0, 0], 1, false))
-                .collect(),
-            "vectors" => (0..self.points.len())
-                .step_by(2)
-                .map(|i| ([i, i + 1, 0, 0], 2, false))
-                .collect(),
-            "mesh" => self
-                .triangles
-                .iter()
-                .map(|&[a, b, c]| ([a, b, c, 0], 3, false))
-                .collect(),
-            "surface" => {
-                let rows = self.points.len() / self.columns;
-                (0..rows - 1)
-                    .flat_map(|row| {
-                        (0..self.columns - 1).map(move |column| {
-                            let i = row * self.columns + column;
-                            (
-                                [i, i + 1, i + 1 + self.columns, i + self.columns],
-                                4,
-                                (row + column) % 2 != 0,
-                            )
-                        })
-                    })
-                    .collect()
-            }
-            _ => unreachable!("validated plot series"),
+            "path" => self.points.len().saturating_sub(1),
+            "points" => self.points.len(),
+            "vectors" => self.points.len() / 2,
+            "mesh" => self.triangles.len(),
+            "surface" => (self.points.len() / self.columns - 1) * (self.columns - 1),
+            _ => 0,
         }
+    }
+
+    fn projected_count(&self) -> usize {
+        self.primitive_count() * if self.kind == "surface" { 2 } else { 1 }
+    }
+
+    fn primitives(&self) -> impl Iterator<Item = ([usize; 4], usize, bool)> + '_ {
+        (0..self.primitive_count()).map(|index| match self.kind.as_str() {
+            "path" => ([index, index + 1, 0, 0], 2, false),
+            "points" => ([index, 0, 0, 0], 1, false),
+            "vectors" => ([index * 2, index * 2 + 1, 0, 0], 2, false),
+            "mesh" => {
+                let [a, b, c] = self.triangles[index];
+                ([a, b, c, 0], 3, false)
+            }
+            "surface" => {
+                let row = index / (self.columns - 1);
+                let column = index % (self.columns - 1);
+                let i = row * self.columns + column;
+                (
+                    [i, i + 1, i + 1 + self.columns, i + self.columns],
+                    4,
+                    (row + column) % 2 != 0,
+                )
+            }
+            _ => unreachable!("validated scene geometry"),
+        })
     }
 }
 
@@ -540,7 +542,7 @@ impl Scene {
         let mut count = 0usize;
         for row in rows {
             let next = Series::read(row)?;
-            count = count.saturating_add(next.points.len().max(next.triangles.len()));
+            count = count.saturating_add(next.points.len().max(next.projected_count()));
             check_elements(count, limit)?;
             series.push(next);
         }
@@ -548,6 +550,10 @@ impl Scene {
     }
 
     pub fn children(&self, root: &Element) -> Result<Vector<Element>, String> {
+        check_elements(
+            self.series.iter().map(Series::projected_count).sum(),
+            self.limit,
+        )?;
         let view = self.camera.view();
         let points: Vec<Vec<DVec3>> = self
             .series
@@ -593,8 +599,7 @@ impl Scene {
         };
         let mut children = Vector::new();
         for (label, (series, points)) in self.series.iter().zip(points).enumerate() {
-            for (index, (indices, count, alternate)) in series.primitives().into_iter().enumerate()
-            {
+            for (index, (indices, count, alternate)) in series.primitives().enumerate() {
                 let fill = if alternate {
                     series.back.as_ref().unwrap_or(&series.paint)
                 } else {
@@ -690,7 +695,6 @@ impl Scene {
                 }
             }
         }
-        check_elements(children.len(), self.limit)?;
         Ok(children)
     }
 }
@@ -865,7 +869,10 @@ impl Plot {
                     + scene
                         .series
                         .iter()
-                        .map(|series| std::mem::size_of_val(series.points.as_slice()))
+                        .map(|series| {
+                            std::mem::size_of_val(series.points.as_slice())
+                                + std::mem::size_of_val(series.triangles.as_slice())
+                        })
                         .sum::<usize>()
             }
         }

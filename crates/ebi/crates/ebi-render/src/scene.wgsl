@@ -112,6 +112,15 @@ fn fragment(in: Vertex) -> @location(0) vec4<f32> {
     return shade(in);
 }
 
+@fragment
+fn spatial_opaque(in: Vertex) -> @location(0) vec4<f32> {
+    let color = shade(in);
+    if color.a < 1.0 {
+        discard;
+    }
+    return color;
+}
+
 struct Transparency {
     @location(0) accumulated: vec4<f32>,
     @location(1) revealage: vec4<f32>,
@@ -120,6 +129,9 @@ struct Transparency {
 @fragment
 fn translucent(in: Vertex) -> Transparency {
     let color = shade(in);
+    if color.a <= 0.0 || color.a >= 1.0 {
+        discard;
+    }
     let distance = 1.0 - in.position.z;
     let weight = 0.03 + 3.0 * distance * distance * distance;
     return Transparency(color * weight, vec4<f32>(color.a));

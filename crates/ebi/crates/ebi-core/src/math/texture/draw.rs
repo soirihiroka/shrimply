@@ -1,4 +1,4 @@
-//! Optional WebGPU 2D baking; the host supplies the existing renderer, not a second painter.
+//! Optional WebGPU baking; the host supplies the existing renderer, not a second painter.
 use super::*;
 use crate::{Element, Font, Geometry};
 use std::sync::{Mutex, OnceLock, Weak};
@@ -29,7 +29,9 @@ fn backend() -> Result<&'static Backend, String> {
 fn content(args: &Arguments) -> Result<&Arc<Element>, String> {
     match required(args, "content")? {
         Value::Element(element) => Ok(element),
-        _ => Err("Texture.draw content must be a 2D Element such as Box, Text or Image".into()),
+        _ => Err(
+            "Texture.draw content must be an Element such as Box, Text, Image, or Scene3D".into(),
+        ),
     }
 }
 struct Summary {
@@ -119,9 +121,18 @@ fn inspect(root: &Element) -> Result<Summary, String> {
         if nodes.saturating_add(points) > crate::reactive::MAX_REACTIVE_NODES {
             return Err("Texture.draw content exceeds the element/path work budget".into());
         }
-        let extra = usize::from(
-            element.opacity != crate::Fraction::from(1) && element.geometry.children().is_some(),
-        ) + usize::from(element.reveal.progress < crate::Fraction::from(1));
+        // A spatial layer can retain color, depth, and two transparency
+        // attachments at four samples per pixel until it is composited.
+        let spatial = usize::from(matches!(
+            element.layout.plot.as_deref(),
+            Some(crate::math::chart::projection::Plot::Scene(_))
+        )) * 16;
+        let extra = spatial
+            + usize::from(
+                element.opacity != crate::Fraction::from(1)
+                    && element.geometry.children().is_some(),
+            )
+            + usize::from(element.reveal.progress < crate::Fraction::from(1));
         peak_layers = peak_layers.max(layers + extra);
         if let Some(children) = element.geometry.children() {
             if children.len()

@@ -4,7 +4,7 @@ use super::{SAMPLES, texture};
 use wgpu::*;
 
 const ACCUMULATED: TextureFormat = TextureFormat::Rgba16Float;
-const REVEALAGE: TextureFormat = TextureFormat::R8Unorm;
+const REVEALAGE: TextureFormat = TextureFormat::R16Float;
 
 pub(super) fn targets() -> [Option<ColorTargetState>; 2] {
     let blend = |src_factor, dst_factor| BlendComponent {
@@ -35,23 +35,20 @@ pub(super) fn targets() -> [Option<ColorTargetState>; 2] {
 
 pub(super) struct Layer {
     msaa: [TextureView; 2],
-    resolved: [TextureView; 2],
 }
 
 impl Layer {
     pub(super) fn new(device: &Device, size: [u32; 2]) -> Self {
-        let formats = [ACCUMULATED, REVEALAGE];
-        let create = |format, samples, usage| {
-            texture(device, size, format, samples, usage).create_view(&Default::default())
-        };
         Self {
-            msaa: formats.map(|format| create(format, SAMPLES, TextureUsages::RENDER_ATTACHMENT)),
-            resolved: formats.map(|format| {
-                create(
+            msaa: [ACCUMULATED, REVEALAGE].map(|format| {
+                texture(
+                    device,
+                    size,
                     format,
-                    1,
+                    SAMPLES,
                     TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
                 )
+                .create_view(&Default::default())
             }),
         }
     }
@@ -61,10 +58,10 @@ impl Layer {
             Some(RenderPassColorAttachment {
                 view: &self.msaa[i],
                 depth_slice: None,
-                resolve_target: Some(&self.resolved[i]),
+                resolve_target: None,
                 ops: Operations {
                     load: LoadOp::Clear([Color::TRANSPARENT, Color::WHITE][i]),
-                    store: StoreOp::Discard,
+                    store: StoreOp::Store,
                 },
             })
         })
@@ -86,7 +83,7 @@ impl Composite {
                 ty: BindingType::Texture {
                     sample_type: TextureSampleType::Float { filterable: false },
                     view_dimension: TextureViewDimension::D2,
-                    multisampled: false,
+                    multisampled: true,
                 },
                 count: None,
             }),
@@ -142,7 +139,7 @@ impl Composite {
             layout: &self.layout,
             entries: &[0, 1].map(|i| BindGroupEntry {
                 binding: i as u32,
-                resource: BindingResource::TextureView(&layer.resolved[i]),
+                resource: BindingResource::TextureView(&layer.msaa[i]),
             }),
         });
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {

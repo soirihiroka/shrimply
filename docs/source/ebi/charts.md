@@ -39,10 +39,10 @@ mut heading = -90deg
 mut elevation = 90deg
 mut depth = 0
 sig camera = Camera3D(azimuth=heading, elevation=elevation)
-<Plot3D camera={camera} depth={depth}>
+<Scene3D camera={camera} depth={depth}>
     {ax.frame()}
     {trace}
-</Plot3D>
+</Scene3D>
 <Animation flow="sequence">
     {wait(400ms)}
     <Animation flow="parallel">
@@ -55,8 +55,7 @@ sig camera = Camera3D(azimuth=heading, elevation=elevation)
 ```
 
 The camera starts directly above the xy-plane and `depth=0` flattens the
-z coordinates. The same points gain depth as the camera tilts. Combine
-the two signal animations in parallel, then sequence the orbit after them.
+z coordinates. The same points gain depth as the camera tilts. Animate the depth and camera angles in parallel, then sequence the orbit after them.
 
 ## Add a 3D surface
 
@@ -68,18 +67,18 @@ fn ripple(x: Number, y: Number): Number {
 let surface = ax.plot_surface(ripple, samples=24)
 mut heading = -55deg
 sig camera = Camera3D(azimuth=heading, elevation=28deg)
-<Plot3D camera={camera}>{ax.frame()}{surface}</Plot3D>
+<Scene3D camera={camera}>{ax.frame()}{surface}</Scene3D>
 animate(heading, to=305deg, duration=6s, ease="linear")
 ```
 
 `plot_surface` takes a height function. `plot_parametric_surface` takes a
 function returning `[x, y, z]`, and `plot_parametric_curve` takes three
-coordinates from one parameter. Series in one `Plot3D` share its camera.
+coordinates from one parameter. Series in one `Scene3D` share its camera.
 Set `perspective=true` for perspective, or animate `zoom`, `roll`, or
 `elevation`. To keep an annotation upright as the camera moves, place it
 at `project3d(point, camera, depth=depth)`. A regular `Text` outside the
-plot stays fixed in the frame. The renderer sorts projected primitives
-by depth, so intersecting surfaces may need to be split into smaller faces.
+plot stays fixed in the frame. The WebGPU depth buffer resolves intersections within a scene. See
+[3D scenes](scene-3d.md) for meshes, solid shapes, and object transforms.
 
 ## Plot functions, data, and annotations
 
@@ -94,7 +93,7 @@ by depth, so intersecting surfaces may need to be split into smaller faces.
 | `ax.plot_derivative_graph(f)`, `ax.plot_antiderivative_graph(f)`, `ax.get_secant_slope_group(f, x=1)` | A derivative, an integral from the lower range endpoint, or a secant with rise and run. |
 | `ax.get_lines_to_point(point)`, `ax.get_graph_label(f, text="f", x=1)`, `ax.get_axis_labels()` | Guides and annotations. |
 | `ax.get_vector(point)`, `ax.vector_field(f)`, `ax.streamlines(f)` | An arrow from the origin, arrows sampled from a vector field, or trajectories through that field. |
-| `Surface`, `SurfaceGrid`, `Wireframe`, `Sphere`, `Torus`, `Path3D`, `Scatter3D` | Standalone series for `Plot3D`. Explicit world coordinates use lengths such as `[20pt, 30pt, 0pt]`. |
+| `Surface`, `SurfaceGrid`, `Wireframe`, `Sphere`, `Torus`, `Path3D`, `Scatter3D` | Standalone series for `Scene3D`. Explicit world coordinates use lengths such as `[20pt, 30pt, 0pt]`. |
 
 Use `ax.c2p([x, y])` to position an Ebi element from data. Use
 `ax.p2c([x, y])` for the inverse. For a logarithmic axis, set

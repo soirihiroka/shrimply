@@ -144,12 +144,12 @@ impl Op {
             let points = required("points")?;
             let count = points.list()?.len() + required("triangles")?.list()?.len();
             reserve(cost(count))?;
-            let points = super::chart::projection::read_points::<3>(points, Unit::Length)?;
-            let triangles = mesh_triangles(required("triangles")?, points.len())?;
+            let positions = super::chart::projection::read_points::<3>(points, Unit::Length)?;
+            let triangles = mesh_triangles(required("triangles")?, positions.len())?;
             if triangles.is_empty() {
                 return Err("Mesh3D requires at least one triangle".into());
             }
-            return object(&points, &triangles, args);
+            return mesh_value(points.clone(), args.clone());
         }
         if self == Self::Transform {
             let Value::Record(mut fields) = required("object")?.clone() else {
@@ -350,6 +350,10 @@ fn resolution(args: &Args, key: &str, default: usize) -> Result<usize, String> {
 fn object(points: &[[f64; 3]], triangles: &[[usize; 3]], args: &Args) -> Result<Value, String> {
     let mut args = args.clone();
     args.insert("triangles".to_owned(), triangle_list(triangles));
+    mesh_value(vector_list(points, Unit::Length)?, args)
+}
+
+fn mesh_value(points: Value, mut args: Args) -> Result<Value, String> {
     args.entry("lit".to_owned()).or_insert(Value::Bool(true));
-    series_value("mesh", vector_list(points, Unit::Length)?, 0, &args)
+    series_value("mesh", points, 0, &args)
 }

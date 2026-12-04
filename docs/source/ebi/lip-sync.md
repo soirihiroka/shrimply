@@ -17,8 +17,8 @@ The result is one of these shapes:
 | `C` | <img src="../img/rhubarb/lisa-C.svg" alt="Rhubarb mouth shape C, moderately open" width="140"> | Open mouth for vowels such as “eh” and “ae.” |
 | `D` | <img src="../img/rhubarb/lisa-D.svg" alt="Rhubarb mouth shape D, wide open" width="140"> | Wide-open mouth for vowels such as “aa.” |
 | `E` | <img src="../img/rhubarb/lisa-E.svg" alt="Rhubarb mouth shape E, slightly rounded" width="140"> | Slightly rounded mouth for sounds such as “off” and “bird.” |
-| `F` | <img src="../img/rhubarb/lisa-F.png" alt="Rhubarb mouth shape F, with puckered lips" width="140"> | Puckered lips for sounds such as “you,” “show,” and “way.” |
-| `G` | <img src="../img/rhubarb/lisa-G.png" alt="Rhubarb mouth shape G, with upper teeth touching the lower lip" width="140"> | Upper teeth touching the lower lip for F and V sounds. |
+| `F` | <img src="../img/rhubarb/lisa-F.svg" alt="Rhubarb mouth shape F, with puckered lips" width="140"> | Puckered lips for sounds such as “you,” “show,” and “way.” |
+| `G` | <img src="../img/rhubarb/lisa-G.svg" alt="Rhubarb mouth shape G, with upper teeth touching the lower lip" width="140"> | Upper teeth touching the lower lip for F and V sounds. |
 | `H` | <img src="../img/rhubarb/lisa-H.png" alt="Rhubarb mouth shape H, with the tongue behind the upper teeth" width="140"> | Raised tongue behind the upper teeth for long L sounds. |
 | `X` | <img src="../img/rhubarb/lisa-X.png" alt="Rhubarb mouth shape X, with relaxed closed lips" width="140"> | Relaxed idle position used for pauses in speech. |
 

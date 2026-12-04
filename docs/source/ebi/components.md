@@ -2,6 +2,7 @@
 
 - [Layout](layout.md) arranges and sizes elements with `Box`.
 - [Shapes](shapes.md) draws rectangles, circles, lines, and polygons.
+- [3D scenes](scene-3d.md) composes meshes, solids, and a camera in one layer.
 - [Text wrapping](text-wrapping.md) styles and wraps text.
 - [Images and textures](images-and-textures.md) displays files and generates images.
 - [Animation](layout-and-animation.md) sequences or combines motion.
