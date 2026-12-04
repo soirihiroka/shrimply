@@ -106,7 +106,7 @@ impl Renderer {
             target.output.clone(),
             &mut encoder,
         )?;
-        let semaphore_value = target.prepare_submit(&self.shared.queue, &mut encoder)?;
+        target.prepare_external_layout(&mut encoder);
         commands.push(encoder.finish());
         if external_ownership {
             let mut release =
@@ -118,7 +118,7 @@ impl Renderer {
             target.release_external(&mut release)?;
             commands.push(release.finish());
         }
-        self.shared.queue.submit(commands);
+        let semaphore_value = target.submit(&self.shared.queue, commands, external_ownership)?;
         Ok(RenderedExternalFrame {
             descriptor,
             semaphore_value,

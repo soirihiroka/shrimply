@@ -19,4 +19,4 @@ shrimply-resource-pipeline.workspace = true
 panko.workspace = true
 ika = { workspace = true, features = ["draw", "scene"] }
 ika-fonts = { workspace = true, features = ["catalog"] }
-parley = { version = "0.12", default-features = false, features = ["std"] }
+parley.workspace = true

@@ -95,8 +95,7 @@ fn caption_paragraph(
     )?;
     let natural = layout.calculate_content_widths().max + PARAGRAPH_LAYOUT_EPSILON;
     let width = natural.min(width).max(1.0);
-    layout.break_all_lines(Some(width));
-    layout.align(
+    layout.set_alignment(
         match align {
             HorizontalAlign::Left => Alignment::Left,
             HorizontalAlign::Center => Alignment::Center,
@@ -104,6 +103,7 @@ fn caption_paragraph(
         },
         AlignmentOptions::default(),
     );
+    layout.break_all_lines(Some(width));
     Ok((layout, width))
 }
 

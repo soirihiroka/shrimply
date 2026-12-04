@@ -15,7 +15,7 @@ use timeline::{Span, join};
 
 pub const SAMPLE_RATE_HZ: u32 = SAMPLE_RATE;
 pub const CENTISECONDS_PER_SECOND: i64 = 100;
-pub const VAD_FRAME_SAMPLES: usize = 256;
+pub const VAD_FRAME_SAMPLES: usize = earshot::FRAME_SIZE;
 pub const VAD_THRESHOLD: f32 = 0.5;
 pub const MAX_VOICE_GAP_CENTISECONDS: i64 = 10;
 pub const MIN_VOICE_SEGMENT_CENTISECONDS: i64 = 5;
@@ -139,7 +139,7 @@ fn detect_voice_activity(samples: &[i16], duration: i64) -> Vec<Span<()>> {
         .iter()
         .enumerate()
         .filter_map(|(index, frame)| {
-            if detector.predict_i16(frame) < VAD_THRESHOLD {
+            if detector.predict(frame.as_slice()).as_f32() < VAD_THRESHOLD {
                 return None;
             }
             let sample_start = index * VAD_FRAME_SAMPLES;

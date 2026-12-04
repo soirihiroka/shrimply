@@ -6,24 +6,24 @@ license = "AGPL-3.0-or-later"
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "av>=19.0.2",
-    "diffusers==0.42.0",
+    "diffusers==0.43.0",
     "fugashi[unidic-lite]>=1.2,<2",
-    "gradio>=6.20,<7",
+    "gradio>=6.33,<7",
     "gtsam-develop",
-    "huggingface-hub>=2.3",
+    "huggingface-hub>=2.6",
     "librosa>=1,<2",
-    "msgspec>=0.21.1,<1",
+    "msgspec>=0.23,<1",
     "nemo-text-processing>=1.2,<2",
     "numpy>=2.5,<2.6",
     "onnx>=1,<2",
-    "opencv-python-headless>=5,<6",
+    "opencv-python-headless>=5.1,<6",
     "pydantic>=2.12,<3",
-    "peft>=0.20,<1",
+    "peft>=0.22,<1",
     # Gradio 6.x requires Pillow <13.
     "pillow>=12,<13",
     "pycolmap-cuda12>=4.2.1,<5",
     "pytorch-lightning>=2.6,<3",
-    "pytorch-metric-learning>=2.9,<3",
+    "pytorch-metric-learning>=3,<4",
     "qwen-tts",
     "safetensors>=0.7,<1",
     "sentencepiece>=0.2.1,<1",
@@ -39,6 +39,7 @@ dependencies = [
     "termcolor>=3.2,<4",
     "tiktoken>=0.13,<1",
     "tqdm>=4.67,<5",
+    # The pinned Qwen TTS tokenizer still subclasses the pre-5.21 Mimi layout.
     "transformers==5.20.2",
     "vggt",
     "vggt-slam",
@@ -46,7 +47,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pyrefly==1.4.0", "types-tqdm>=4.70"]
+dev = ["pyrefly==1.5.2", "types-tqdm>=4.70"]
 
 [tool.uv]
 # Upstream metadata disagreements (Qwen requests unused sox/onnxruntime and older
