@@ -187,7 +187,7 @@ impl Client {
     }
 
     fn start(&mut self, config: &Path, account: Account) -> Result<(), String> {
-        let process = Process::start(config)?;
+        let process = Process::start(config, account == Account::Restoring)?;
         let initialize = process.initialize(env!("CARGO_PKG_VERSION"))?;
         let mut connection = Connection {
             process,

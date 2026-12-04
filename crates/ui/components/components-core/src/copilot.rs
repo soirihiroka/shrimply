@@ -46,7 +46,10 @@ pub struct Process {
 }
 
 impl Process {
-    pub fn start(config: &Path) -> Result<Self, String> {
+    pub fn start(config: &Path, existing_profile_only: bool) -> Result<Self, String> {
+        if existing_profile_only && !config.is_dir() {
+            return Err("No saved Copilot profile.".into());
+        }
         std::fs::create_dir_all(config).map_err(|error| error.to_string())?;
         let workspace = tempfile::Builder::new()
             .prefix("shrimply-copilot-")
@@ -101,7 +104,7 @@ impl Process {
             workspace,
             outgoing,
             incoming,
-            inline_disabled: config.join("shrimply-inline-suggestions-disabled"),
+            inline_disabled: config.with_file_name("copilot-inline-suggestions-disabled"),
         })
     }
 

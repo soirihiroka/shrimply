@@ -67,7 +67,10 @@ pub(super) struct Session {
 
 impl Session {
     fn start(window: Option<&gtk::Window>, phase: Phase) -> Result<(), String> {
-        let process = Process::start(&glib::user_config_dir().join("shrimply/copilot"))?;
+        let process = Process::start(
+            &glib::user_config_dir().join("shrimply/copilot"),
+            phase == Phase::Restoring,
+        )?;
         let initialize = process.initialize(env!("CARGO_PKG_VERSION"))?;
         let incoming = process.incoming();
         let session = Rc::new(Self {
