@@ -16,7 +16,9 @@ pub(crate) fn draw_text(canvas: &Canvas, runs: &[TextRun]) -> Result<Vec<u32>, S
     let mut painted = Vec::with_capacity(runs.len());
     for (index, run) in runs.iter().enumerate() {
         let size = math::from_f64(f64::from(run.size))?;
-        let shape = ebi_data::font::cached_shape(&font, &run.text, size, false, false)?;
+        let Ok(shape) = ebi_data::font::cached_shape(&font, &run.text, size, false, false) else {
+            continue;
+        };
         if shape.missing_glyphs != 0 || shape.color_glyphs {
             continue;
         }

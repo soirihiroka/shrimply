@@ -28,8 +28,11 @@ function previewMarkup() {
   </div>`;
 }
 
-export function playgroundMarkup(source: string, preview: boolean, highlighted?: string) {
+export type PlaygroundMode = "expression" | "animation";
+
+export function playgroundMarkup(source: string, mode: PlaygroundMode, highlighted?: string) {
   const height = editorHeight(source.split("\n").length);
+  const preview = mode === "animation";
   return `
   ${preview ? `<div class="ebi-preview-slot" data-loading>${previewMarkup()}</div>` : ""}
   <div class="ebi-editor" style="--ebi-editor-height:${height}px">

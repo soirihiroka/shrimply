@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { basename, posix, resolve, sep } from "node:path";
-import { playgroundMarkup } from "../crates/ebi/web/playground-markup";
+import { playgroundMarkup, type PlaygroundMode } from "../crates/ebi/web/playground-markup";
 import { playground } from "./ebi-web";
 import { highlightCode, highlightSignature, shellLanguages } from "./highlight";
 import { movedPages, pageTree, sections } from "./navigation";
@@ -13,8 +13,11 @@ const site = "https://docs.invalid";
 const headingOptions = { headings: { ids: true, autolink: false } };
 const adwaita = resolve(import.meta.dir, "../external/adwaita-icon-theme/Adwaita/symbolic");
 const iconRoots = [resolve(import.meta.dir, "../assets/icons") + sep, adwaita + sep];
-const demos = new Set(["ebi-demo", "ebi-demo-open"]);
-const highlighted = new Set(["ebi", ...demos, ...shellLanguages, "ebi-signature", "javascript", "json", "python"]);
+const playgroundModes = new Map<string, PlaygroundMode>([
+  ["ebi-demo", "expression"],
+  ["ebi-demo-open", "animation"],
+]);
+const highlighted = new Set(["ebi", ...playgroundModes.keys(), ...shellLanguages, "ebi-signature", "javascript", "json", "python"]);
 
 export async function renderSite() {
   const files = new Set(Array.from(new Bun.Glob("**/*").scanSync(source), (file) => file.replaceAll(sep, "/")));
@@ -66,12 +69,12 @@ export async function renderSite() {
             const block = codeBlocks[codeIndex++];
             if (!block) throw new Error(file + " contains code outside a Markdown fence");
             if (!highlighted.has(block.language)) return;
-            const demo = demos.has(block.language);
+            const mode = playgroundModes.get(block.language);
             const html = block.language === "ebi-signature"
               ? highlightSignature(block.code)
-              : highlightCode(block.code, demo ? "ebi" : block.language);
-            if (demo) {
-              const widget = playgroundMarkup(block.code, block.language === "ebi-demo-open", html);
+              : highlightCode(block.code, mode ? "ebi" : block.language);
+            if (mode) {
+              const widget = playgroundMarkup(block.code, mode, html);
               element.replace(`<div class="ebi-widget">${widget}</div>`, { html: true });
             } else {
               element.setInnerContent(`<code class="language-${block.language}">${html}</code>`, { html: true });
@@ -80,7 +83,7 @@ export async function renderSite() {
         })
         .on("table", {
           element(element) {
-            element.before('<div class="table-scroll" tabindex="0">', { html: true });
+            element.before('<div class="table-scroll column-view" tabindex="0">', { html: true });
             element.after("</div>", { html: true });
           },
         })
@@ -128,7 +131,7 @@ export async function renderSite() {
 
       const rendered = await html.text();
       if (codeIndex !== codeBlocks.length) throw new Error(file + " contains an unprocessed code fence");
-      if (codeBlocks.filter(({ language }) => language === "ebi-demo-open").length > 1) {
+      if (codeBlocks.filter(({ language }) => playgroundModes.get(language) === "animation").length > 1) {
         errors.push(file + " opens more than one demo");
       }
       return [id, {

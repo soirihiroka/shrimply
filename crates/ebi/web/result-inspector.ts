@@ -3,7 +3,12 @@ export type ResultValue =
   | { kind: "tree"; label: string; entries: [string, ResultValue][]; omitted: number }
   | { kind: "table"; columns: string[]; rows: ResultValue[][]; truncated: boolean };
 
-function valueRow(value: ResultValue, key?: string, expanded = false): HTMLElement {
+function valueRow(
+  value: ResultValue,
+  expanded: Set<string>,
+  key?: string,
+  path = "",
+): HTMLElement {
   const label = document.createElement("span");
   label.className = "ebi-result-key";
   label.textContent = key ?? "";
@@ -37,6 +42,7 @@ function valueRow(value: ResultValue, key?: string, expanded = false): HTMLEleme
   const tree = document.createElement("details");
   const { entries, omitted } = value;
   tree.className = "ebi-result-tree";
+  tree.dataset.resultPath = path;
   const summary = document.createElement("summary");
   const type = document.createElement("span");
   type.setAttribute("data-inspector-text", "");
@@ -48,7 +54,9 @@ function valueRow(value: ResultValue, key?: string, expanded = false): HTMLEleme
   function populate() {
     const branch = document.createElement("div");
     branch.className = "ebi-result-branch";
-    for (const [key, item] of entries) branch.append(valueRow(item, key));
+    for (const [key, item] of entries) {
+      branch.append(valueRow(item, expanded, key, path + "/" + JSON.stringify(key)));
+    }
     if (omitted) {
       const more = document.createElement("div");
       more.className = "ebi-result-note";
@@ -58,7 +66,7 @@ function valueRow(value: ResultValue, key?: string, expanded = false): HTMLEleme
     }
     tree.append(branch);
   }
-  if (expanded) {
+  if (expanded.has(path)) {
     tree.open = true;
     populate();
   } else {
@@ -69,7 +77,7 @@ function valueRow(value: ResultValue, key?: string, expanded = false): HTMLEleme
 
 function resultTable(value: Extract<ResultValue, { kind: "table" }>) {
   const container = document.createElement("div");
-  container.className = "ebi-result-table";
+  container.className = "ebi-result-table column-view";
   container.tabIndex = 0;
   container.setAttribute("role", "region");
   container.setAttribute("aria-label", "Result table");
@@ -88,13 +96,10 @@ function resultTable(value: Extract<ResultValue, { kind: "table" }>) {
   for (const row of value.rows) {
     const tr = body.insertRow();
     for (const cell of row) {
+      if (cell.kind !== "scalar") throw new Error("DataFrame columns must contain scalar values.");
       const td = tr.insertCell();
-      if (cell.kind === "scalar") {
-        td.dataset.tone = cell.tone;
-        td.textContent = cell.text;
-      } else {
-        td.append(valueRow(cell));
-      }
+      td.dataset.tone = cell.tone;
+      td.textContent = cell.text;
     }
   }
   container.append(table);
@@ -107,6 +112,10 @@ function resultTable(value: Extract<ResultValue, { kind: "table" }>) {
 
 export function showResult(section: HTMLElement, value: ResultValue | null) {
   const content = section.querySelector(".ebi-result-content")!;
-  content.replaceChildren(...(value ? [valueRow(value, undefined, true)] : []));
+  const open = content.querySelectorAll<HTMLDetailsElement>("details[open][data-result-path]");
+  const expanded = new Set(content.querySelector("details")
+    ? [...open].map((tree) => tree.dataset.resultPath!)
+    : [""]);
+  content.replaceChildren(...(value ? [valueRow(value, expanded)] : []));
   section.hidden = value === null;
 }

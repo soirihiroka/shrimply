@@ -648,10 +648,7 @@ code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
 kbd, .guilabel { display: inline-block; font-family: inherit; font-weight: 650; line-height: 1.35; }
 .guilabel { border-radius: 8px; padding-inline: .48em; }
 
-.table-scroll { overflow: auto; margin: 1rem 0; }
-table { width: 100%; border-collapse: collapse; font-size: .88rem; overflow-wrap: normal; }
-th, td { padding: .35rem .45rem; text-align: start; vertical-align: top; border-bottom: 1px solid var(--border); }
-th { border-bottom-width: 2px; }
+.table-scroll { margin: 1rem 0; }
 td img:not(.action-icon) { max-width: none; }
 [data-page="editor/kdenlive-import"] table:has(th:nth-child(3)) :is(th, td):nth-child(2) { white-space: nowrap; }
 
