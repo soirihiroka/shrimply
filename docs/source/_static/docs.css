@@ -439,7 +439,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   object-position: left top;
 }
 @keyframes screenshot-parallax {
-  to { translate: 0 -1rem; }
+  from { translate: 0 -1rem; }
 }
 @media (prefers-reduced-motion: no-preference) {
   @supports (animation-timeline: scroll(root)) {
@@ -564,6 +564,11 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   .landing-screenshot { height: auto; }
 }
 @media (width < 40rem) {
+  .hero-intro { text-align: center; }
+  .hero-heading { flex-direction: column; }
+  .hero-icon { width: 4rem; }
+  .landing-hero p { margin-inline: auto; }
+  .hero-actions { justify-content: center; }
   .landing-links { grid-template-columns: minmax(0, 1fr); }
 }
 

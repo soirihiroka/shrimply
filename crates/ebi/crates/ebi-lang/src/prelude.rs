@@ -39,7 +39,9 @@ pub(crate) enum Execution {
     /// Higher-order list operations call declared functions through the runtime.
     List,
     /// Sample a pure plotting callback using the checked Ebi evaluator.
-    Plot,
+    Plot {
+        cache_expressions: bool,
+    },
     Shader {
         target: crate::textures::ShaderTarget,
     },

@@ -277,8 +277,10 @@ impl Runtime<'_, '_> {
             prelude::Execution::Native(evaluate)
             | prelude::Execution::Source(evaluate)
             | prelude::Execution::Access(evaluate) => evaluate,
-            prelude::Execution::Plot => {
+            prelude::Execution::Plot { cache_expressions } => {
                 let mut count = 0;
+                let previous = self.cache_expressions;
+                self.cache_expressions &= cache_expressions;
                 let sampled = crate::charts::sample(name, &args, |function, input| {
                     let Value::Function { key, .. } = function else {
                         return Err("expected a declared plotting function".into());
@@ -300,8 +302,10 @@ impl Runtime<'_, '_> {
                         .collect::<Result<Vec<_>, String>>()?;
                     self.invoke_sample(key, &values, span, "plot", count)
                         .map_err(|error| format!("at {input:?}: {}", error.message))
-                })
-                .map_err(|error| self.error("S305", format!("{name}: {error}"), span))?;
+                });
+                self.cache_expressions = previous;
+                let sampled = sampled
+                    .map_err(|error| self.error("S305", format!("{name}: {error}"), span))?;
                 args.insert("sampled".into(), sampled);
                 crate::charts::evaluate_graph
             }

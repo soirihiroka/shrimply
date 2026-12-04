@@ -379,6 +379,7 @@ pub(crate) struct Runtime<'a, 's> {
     total_statements: u64,
     font_keys: crate::cache::FontCache,
     expression_plans: ebi_core::cache::Cache<u64, plans::Plan>,
+    cache_expressions: bool,
     globals: imbl::OrdMap<String, Env>,
     reactive: reactive::Store,
     signal_frames: Vec<reactive::Frame>,
@@ -680,6 +681,7 @@ impl<'a, 's> Runtime<'a, 's> {
                 limits.max_cache_bytes,
                 limits.max_cache_entries,
             ),
+            cache_expressions: true,
             statistics,
             progress,
             completed_statements: 0,
@@ -1030,7 +1032,8 @@ impl<'a, 's> Runtime<'a, 's> {
             self.statistics.evaluated_expressions += 1;
             return self.expression_inner(expr, env);
         }
-        let key = if self.limits.max_cache_entries > 0
+        let key = if self.cache_expressions
+            && self.limits.max_cache_entries > 0
             && self.limits.max_cache_bytes > 0
             && !self
                 .loaded

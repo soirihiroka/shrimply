@@ -157,7 +157,13 @@ fn operation((name, doc): (&'static str, &'static str)) -> Builtin {
             } else {
                 projection::list_type(series)
             };
-            return visual(name, doc, params, result, true);
+            let mut builtin = visual(name, doc, params, result, true);
+            // Integration advances to new coordinates at each step. Cache the plot
+            // as a whole without hashing every intermediate expression value.
+            builtin.execute = Execution::Plot {
+                cache_expressions: false,
+            };
+            return builtin;
         }
         "Wireframe" => params.push(req("surface", Series::input_type())),
         _ => unreachable!("registered 3D plot"),

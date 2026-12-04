@@ -466,7 +466,9 @@ fn visual(
     }
     let mut builtin = Builtin::pure(name, doc, params, result, evaluate);
     if sampled {
-        builtin.execute = Execution::Plot;
+        builtin.execute = Execution::Plot {
+            cache_expressions: true,
+        };
         builtin.check = sample::check;
     }
     builtin
