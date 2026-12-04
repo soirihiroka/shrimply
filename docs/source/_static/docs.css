@@ -282,16 +282,17 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   align-items: center;
-  gap: clamp(1rem, 3vw, 2.5rem);
+  gap: clamp(.75rem, 1.5vw, 1.5rem);
   overflow: hidden;
   border-radius: 1rem;
   background: var(--card-surface);
 }
 .hero-intro { padding: var(--hero-inset); }
+.hero-heading { display: flex; align-items: center; gap: .75rem; }
 .landing-hero h1 {
   margin: 0;
   padding: 0;
-  font-size: clamp(2rem, 3vw, 3rem);
+  font-size: clamp(1.75rem, 2.5vw, 2.65rem);
   line-height: 1.06;
   letter-spacing: -.035em;
 }
@@ -300,8 +301,8 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 .hero-actions { display: flex; flex-wrap: wrap; gap: .65rem; }
 .hero-icon {
   display: block;
-  width: clamp(4rem, 8vw, 6rem);
-  margin-block-end: .75rem;
+  flex: none;
+  width: clamp(2.5rem, 8vw, 6rem);
 }
 .hero-preview {
   position: relative;

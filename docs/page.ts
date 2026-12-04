@@ -102,8 +102,10 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
   <main class="landing">
     <section class="landing-hero" aria-labelledby="landing-title">
       <div class="hero-intro">
-        <img class="hero-icon" src="${hostedDocsUrl("_static/shrimply.svg")}" width="128" height="128" alt="">
-        <h1 id="landing-title"><em>shimple</em> yet <em>powerful.</em></h1>
+        <div class="hero-heading">
+          <img class="hero-icon" src="${hostedDocsUrl("_static/shrimply.svg")}" width="128" height="128" alt="">
+          <h1 id="landing-title"><em>shimple</em> yet <em>powerful.</em></h1>
+        </div>
         <p>${escape(description)}</p>
         <div class="hero-actions">
           <a class="action-link primary" href="#install">${installIcon}Install</a>
