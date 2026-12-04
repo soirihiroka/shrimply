@@ -81,7 +81,7 @@ pub(super) fn evaluate(
             }
         }
         Op::Plot | Op::Line | Op::Scatter => {
-            use ebi_core::math::chart::projection::{Plane, Plot, read_points};
+            use ebi_core::math::projection::{Plane, Plot, read_points};
             let (points, breaks) = if op == Op::Plot {
                 let points = sampled.iter().map(|row| [row[0], row[1]]).collect();
                 let breaks = args
@@ -95,8 +95,7 @@ pub(super) fn evaluate(
                 context.charge_work(points.len())?;
                 (points, Vec::new())
             };
-            return spatial::projected_group(
-                name,
+            return native::projected_element(
                 args,
                 &context,
                 Plot::Plane(Box::new(Plane {

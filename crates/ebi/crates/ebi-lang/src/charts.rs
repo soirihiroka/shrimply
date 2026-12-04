@@ -189,7 +189,7 @@ pub(crate) fn expensive(name: &str) -> Option<&'static str> {
 
 pub(crate) fn fixed_axes(name: &str) -> bool {
     (name.starts_with("Axes.") || name.starts_with("ThreeDAxes."))
-        && math::chart::projection::native::Op::from_method(name).is_none()
+        && math::projection::native::Op::from_method(name).is_none()
 }
 
 fn field<'a>(value: &'a Value, name: &str) -> Result<&'a Value, String> {

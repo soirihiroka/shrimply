@@ -1596,7 +1596,7 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
         | Property::PlotPoints
         | Property::PlotPaint
         | Property::PlotRadius
-        | Property::PlotStrokeWidth => math::chart::projection::Plot::property_type(property)
+        | Property::PlotStrokeWidth => math::projection::Plot::property_type(property)
             .is_some_and(|expected| expected.accepts(ty)),
         Property::Position | Property::Scroll => Type::coordinates().accepts(ty),
         Property::Rotation => math::operations::scalar_unit(ty) == Some(Unit::Angle),

@@ -14,6 +14,7 @@ pub mod linear;
 pub mod media;
 pub mod operations;
 pub mod paint;
+pub mod projection;
 pub mod scroll;
 pub mod spatial;
 pub mod string;

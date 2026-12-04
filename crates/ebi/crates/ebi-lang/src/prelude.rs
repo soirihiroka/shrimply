@@ -696,6 +696,7 @@ fn build_builtins() -> Vec<Builtin> {
         );
     }
     out.extend(crate::charts::builtins(common()));
+    out.extend(crate::spatial::builtins());
     crate::code_view::register(&mut out, common());
     crate::latex::register(&mut out, common());
     crate::media::register(&mut out);
@@ -919,6 +920,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
         ] {
             out.insert(name, TypeDeclaration::new(definition, documentation));
         }
+        out.insert("Object3D", TypeDeclaration::new(Plain(ebi_core::math::projection::Series::ty()), "An object in a Scene3D, such as a solid, mesh, or plotted surface."));
         out.insert("Shader", TypeDeclaration::new(
             Plain(Type::Shader),
             "A shader whose texture resolution is set by the Image that displays it.",

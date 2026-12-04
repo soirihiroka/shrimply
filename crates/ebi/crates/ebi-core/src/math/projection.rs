@@ -1,6 +1,6 @@
 //! Project plot primitives into the same native geometry used by other Ebi elements.
 pub mod native;
-use super::{
+use super::chart::{
     coordinates::{self, Axis},
     plot::MAX_POINTS,
 };
@@ -496,7 +496,7 @@ impl Series {
             "vectors" => ([index * 2, index * 2 + 1, 0, 0], 2, false),
             "mesh" => {
                 let [a, b, c] = self.triangles[index];
-                ([a, b, c, 0], 3, false)
+                ([a, b, c, 0], 3, index % 2 != 0)
             }
             "surface" => {
                 let row = index / (self.columns - 1);
@@ -531,7 +531,7 @@ impl Scene {
         if value.is_finite() && value >= 0. {
             Ok(value)
         } else {
-            Err("Plot3D depth must be a finite nonnegative Number".into())
+            Err("Scene3D depth must be a finite nonnegative Number".into())
         }
     }
 

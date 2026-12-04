@@ -1,7 +1,6 @@
 //! Checked chart mathematics, independent of language and rendering.
 pub mod coordinates;
 pub mod plot;
-pub mod projection;
 use super::float_arithmetic as calc;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

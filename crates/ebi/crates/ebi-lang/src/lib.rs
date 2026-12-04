@@ -35,6 +35,7 @@ pub mod progress;
 mod reflection;
 mod scrolling;
 pub mod source;
+mod spatial;
 mod textures;
 mod timing;
 mod type_algebra;

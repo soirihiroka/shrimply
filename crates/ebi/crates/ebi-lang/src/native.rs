@@ -781,6 +781,36 @@ pub(crate) fn overlay(
     Ok(root)
 }
 
+pub(crate) fn projected_element(
+    args: &imbl::OrdMap<String, Value>,
+    context: &Context<'_>,
+    projection: math::projection::Plot,
+    size: [f64; 2],
+) -> Result<Value, String> {
+    let common = crate::prelude::element_parameters();
+    let mut layout: imbl::OrdMap<String, Value> = args
+        .iter()
+        .filter(|(key, _)| {
+            common
+                .iter()
+                .any(|parameter| parameter.name == key.as_str())
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    for (key, size) in ["width", "height"].into_iter().zip(size) {
+        layout.entry(key.into()).or_insert(Value::Number(Number {
+            value: math::from_f64(size)?,
+            unit: Unit::Length,
+        }));
+    }
+    if matches!(projection, math::projection::Plot::Plane(_)) {
+        layout.remove("fill");
+    }
+    let mut root = overlay(&layout, context.module, context.identity, context.span)?;
+    math::projection::Plot::update(Arc::make_mut(&mut root), projection)?;
+    Ok(Value::Element(root))
+}
+
 /// Native composites share the same Box representation as authored containers.
 /// Generated chart coordinates are normalized once into an intrinsic, non-flow box.
 pub(crate) fn composition(

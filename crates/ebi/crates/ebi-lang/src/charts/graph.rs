@@ -692,7 +692,7 @@ fn make_axes(name: &str, args: &Values) -> Result<Value, String> {
 }
 
 pub(crate) fn evaluate(name: &str, args: &Values, context: Context<'_>) -> Result<Value, String> {
-    if let Some(operation) = math::chart::projection::native::Op::from_method(name) {
+    if let Some(operation) = math::projection::native::Op::from_method(name) {
         return operation.evaluate(args, |_| Ok(()));
     }
     if name == "Plot" {
@@ -720,9 +720,6 @@ pub(crate) fn retained_property(name: &str, field: &str) -> Option<Property> {
         }
     }
     match (name, field) {
-        ("Scene3D" | "Plot3D", "camera") => Some(Property::PlotCamera),
-        ("Scene3D" | "Plot3D", "depth") => Some(Property::PlotDepth),
-        ("Scene3D" | "Plot3D", "series" | "children") => Some(Property::PlotSeries),
         ("Axes.plot_line_graph" | "Axes.scatter", "points") => Some(Property::PlotPoints),
         _ => None,
     }

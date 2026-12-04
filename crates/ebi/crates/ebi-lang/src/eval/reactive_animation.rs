@@ -266,7 +266,9 @@ impl Runtime<'_, '_> {
                         .map(|parameter| parameter.name)
                 })
                 .unwrap_or("");
-            if label == "children" && crate::charts::retained_property(name, label).is_none() {
+            let projection = crate::spatial::retained_property(name, label)
+                .or_else(|| crate::charts::retained_property(name, label));
+            if label == "children" && projection.is_none() {
                 if name == "Plot"
                     && !matches!(expr.kind, ExprKind::List(_))
                     && (self.signal_in(expr, env) || !observed.is_empty())
@@ -329,7 +331,7 @@ impl Runtime<'_, '_> {
             // override. Both axis bindings share the same expression node.
             let properties = if name == "Image" && label == "src" {
                 vec![Property::Texture]
-            } else if let Some(property) = crate::charts::retained_property(name, label) {
+            } else if let Some(property) = projection {
                 vec![property]
             } else if label == "overflow" {
                 [
@@ -732,7 +734,7 @@ impl Runtime<'_, '_> {
         parameter: NodeId,
         env: &Env,
     ) -> Result<(), Diagnostic> {
-        use ebi_core::math::chart::projection::Plot;
+        use ebi_core::math::projection::Plot;
         let Some(Plot::Plane(plane)) = element.layout.plot.as_deref() else {
             return Err(self.error(
                 "S140",

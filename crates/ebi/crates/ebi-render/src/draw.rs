@@ -860,7 +860,7 @@ impl Drawing<'_> {
                     content.ancestors.push(element.id.clone());
                     let spatial = matches!(
                         element.layout.plot.as_deref(),
-                        Some(math::chart::projection::Plot::Scene(_))
+                        Some(math::projection::Plot::Scene(_))
                     );
                     drawing.group(&content, 1., spatial, |drawing| {
                         for child in children {

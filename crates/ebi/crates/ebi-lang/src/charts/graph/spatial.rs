@@ -1,11 +1,7 @@
 use super::*;
 use crate::charts::plots::integer;
-use ebi_core::{
-    code::values::Native,
-    math::chart::projection::{
-        self, Camera, Plot, Scene, Series, list_type, points_type, read_points, read_vector,
-        vector_list, vector_type,
-    },
+use ebi_core::math::projection::{
+    self, Series, points_type, read_points, read_vector, vector_list, vector_type,
 };
 
 const METHODS: &[(&str, &str)] = &[
@@ -54,20 +50,6 @@ pub(super) fn builtins() -> impl Iterator<Item = Builtin> {
         axis_type(),
         super::evaluate,
     );
-    let scenes = ["Scene3D", "Plot3D"].into_iter().map(|name| {
-        visual(
-            name,
-            "Compose 3D objects through a shared live camera.",
-            vec![
-                parameter("series", list_type(Series::ty()), false),
-                parameter("children", list_type(Series::ty()), false),
-                parameter("depth", NUMBER, false),
-                parameter("camera", Camera::ty(), false),
-            ],
-            Type::Element,
-            false,
-        )
-    });
     let constructors = [
         (
             "Surface",
@@ -82,17 +64,7 @@ pub(super) fn builtins() -> impl Iterator<Item = Builtin> {
             "Draw the edges of a previously sampled surface.",
         ),
     ];
-    std::iter::once(axes)
-        .chain(scenes)
-        .chain(
-            projection::native::Op::ALL
-                .into_iter()
-                .map(|op| crate::native::configuration_builtin(Native::Plot(op))),
-        )
-        .chain(math::spatial::Op::ALL.into_iter().map(|op| {
-            crate::native::configuration_builtin(Native::Plot(projection::native::Op::Spatial(op)))
-        }))
-        .chain(constructors.into_iter().map(operation))
+    std::iter::once(axes).chain(constructors.into_iter().map(operation))
 }
 
 pub(super) fn methods() -> impl Iterator<Item = Builtin> {
@@ -190,7 +162,7 @@ pub(super) fn owns(name: &str) -> bool {
     name.starts_with("ThreeDAxes.")
         || matches!(
             name,
-            "ThreeDAxes" | "Scene3D" | "Plot3D" | "Surface" | "ParametricCurve3D" | "Wireframe"
+            "ThreeDAxes" | "Surface" | "ParametricCurve3D" | "Wireframe"
         )
 }
 
@@ -334,22 +306,6 @@ pub(super) fn evaluate(
     if let Some(sampled) = args.get("sampled") {
         return Ok(sampled.clone());
     }
-    if matches!(name, "Scene3D" | "Plot3D") {
-        if args.contains_key("children") && args.contains_key("series") {
-            return Err("Scene3D accepts objects as children or through series=".into());
-        }
-        let series = args.get("series").or_else(|| args.get("children"));
-        let scene = Scene {
-            camera: projection::native::camera(args.get("camera"))?,
-            depth: Scene::depth(num(args, "depth", Scene::full_depth())?)?,
-            series: series
-                .map(|series| Scene::read_series(series, context.limits.max_elements))
-                .transpose()?
-                .unwrap_or_default(),
-            limit: context.limits.max_elements,
-        };
-        return projected_group(name, args, &context, Plot::Scene(scene), [360., 290.]);
-    }
     if name == "Wireframe" {
         let object = Series::read(required(args, "surface")?)?;
         let edges = object.wireframe()?;
@@ -432,30 +388,4 @@ pub(super) fn evaluate(
         }
         _ => unreachable!("registered plot"),
     }
-}
-
-pub(super) fn projected_group(
-    name: &str,
-    args: &Values,
-    context: &Context<'_>,
-    plot: Plot,
-    size: [f64; 2],
-) -> Result<Value, String> {
-    let mut args = args.clone();
-    for (key, size) in ["width", "height"].into_iter().zip(size) {
-        args.entry(key.into())
-            .or_insert(scalar(size, Unit::Length)?);
-    }
-    args.remove("children");
-    let Value::Element(mut element) = Chart::new(name, &args, context)?.finish()? else {
-        unreachable!()
-    };
-    let root = Arc::make_mut(&mut element);
-    if matches!(name, "Scene3D" | "Plot3D")
-        && let Some(fill) = args.get("fill")
-    {
-        root.fill = Paint::from_value(fill)?;
-    }
-    Plot::update(root, plot)?;
-    Ok(Value::Element(element))
 }

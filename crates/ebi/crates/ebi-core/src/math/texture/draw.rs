@@ -125,7 +125,7 @@ fn inspect(root: &Element) -> Result<Summary, String> {
         // attachments at four samples per pixel until it is composited.
         let spatial = usize::from(matches!(
             element.layout.plot.as_deref(),
-            Some(crate::math::chart::projection::Plot::Scene(_))
+            Some(crate::math::projection::Plot::Scene(_))
         )) * 16;
         let extra = spatial
             + usize::from(

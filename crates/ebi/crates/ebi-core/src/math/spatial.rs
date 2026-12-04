@@ -2,7 +2,7 @@
 use crate::{
     Number, Type, Unit, Value,
     code::values::NativeCost,
-    math::chart::projection::{
+    math::projection::{
         Series, list_type, mesh_triangles, native::series_value, points_type, read_vector,
         triangle_list, vector_list, vector_type,
     },
@@ -37,7 +37,7 @@ pub enum Op {
 
 const LEN: Type = Type::Numeric(Unit::Length);
 const NUM: Type = Type::Numeric(Unit::Number);
-const MAX_RESOLUTION: usize = 64;
+const MAX_RESOLUTION: usize = 96;
 type Args = OrdMap<String, Value>;
 
 impl Op {
@@ -101,12 +101,14 @@ impl Op {
                 ("radius", LEN, false),
                 ("samples", NUM, false),
                 ("v_samples", NUM, false),
+                ("alternate_fill", crate::Paint::ty(), false),
             ],
             Self::Torus => vec![
                 ("radius", LEN, false),
                 ("tube_radius", LEN, false),
                 ("samples", NUM, false),
                 ("v_samples", NUM, false),
+                ("alternate_fill", crate::Paint::ty(), false),
             ],
             Self::Cylinder | Self::Cone => vec![
                 ("radius", LEN, false),
@@ -144,7 +146,7 @@ impl Op {
             let points = required("points")?;
             let count = points.list()?.len() + required("triangles")?.list()?.len();
             reserve(cost(count))?;
-            let positions = super::chart::projection::read_points::<3>(points, Unit::Length)?;
+            let positions = super::projection::read_points::<3>(points, Unit::Length)?;
             let triangles = mesh_triangles(required("triangles")?, positions.len())?;
             if triangles.is_empty() {
                 return Err("Mesh3D requires at least one triangle".into());
@@ -159,7 +161,7 @@ impl Op {
                 .get("points")
                 .ok_or("3D object is missing its points")?;
             reserve(cost(points.list()?.len()))?;
-            let points = super::chart::projection::read_points::<3>(points, Unit::Length)?;
+            let points = super::projection::read_points::<3>(points, Unit::Length)?;
             let vector = |key, unit| {
                 args.get(key)
                     .map(|value| read_vector(value, unit))

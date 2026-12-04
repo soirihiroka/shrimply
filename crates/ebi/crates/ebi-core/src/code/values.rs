@@ -1,5 +1,5 @@
 //! Canonical pure configuration constructors, shared by preparation and retained DAGs.
-use crate::math::chart::projection::native as plot;
+use crate::math::projection::native as plot;
 use crate::{
     code::{
         Document,

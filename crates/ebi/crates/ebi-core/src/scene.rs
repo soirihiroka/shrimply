@@ -201,7 +201,7 @@ pub struct Layout {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latex: Option<Arc<math::latex::Formula>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plot: Option<Arc<math::chart::projection::Plot>>,
+    pub plot: Option<Arc<math::projection::Plot>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial_depth: Option<[f32; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -733,7 +733,7 @@ impl Element {
             | Property::PlotPaint
             | Property::PlotRadius
             | Property::PlotStrokeWidth => {
-                return math::chart::projection::Plot::property(self, property);
+                return math::projection::Plot::property(self, property);
             }
             Property::Latex => Value::Element(Arc::new(math::latex::content(self)?.clone())),
             Property::TextCursors => Value::List(crate::List::typed(
@@ -903,7 +903,7 @@ impl Element {
             | Property::PlotPaint
             | Property::PlotRadius
             | Property::PlotStrokeWidth => {
-                math::chart::projection::Plot::set(self, property, value)?;
+                math::projection::Plot::set(self, property, value)?;
             }
             Property::Latex => {
                 math::latex::content(self)?;
@@ -1404,7 +1404,7 @@ impl Animation {
                 *presentation = Some(value);
             }
         }
-        use math::chart::projection::Plot;
+        use math::projection::Plot;
         if let Some(properties) = self.reactive.properties(&out.id) {
             let mut pending_plot = None;
             for (property, node) in properties {

@@ -370,7 +370,11 @@ impl GpuRenderer {
                     .create_view(&Default::default())
                 })
             });
-            let translucent = pass.depth && pass.draws.iter().any(|draw| draw.coverage != Coverage::Opaque);
+            let translucent = pass.depth
+                && pass
+                    .draws
+                    .iter()
+                    .any(|draw| draw.coverage != Coverage::Opaque);
             {
                 let mut gpu_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Ebi layer"),
@@ -435,7 +439,9 @@ impl GpuRenderer {
                     buffers.draw(
                         &mut gpu_pass,
                         &self.translucent_pipeline,
-                        pass.draws.iter().filter(|draw| draw.coverage != Coverage::Opaque),
+                        pass.draws
+                            .iter()
+                            .filter(|draw| draw.coverage != Coverage::Opaque),
                     );
                 }
                 self.transparency
