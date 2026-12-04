@@ -57,5 +57,5 @@ pub(crate) fn bake_shader(
     inputs: &[f32],
     _: &str,
 ) -> Result<Vec<u8>, String> {
-    pollster::block_on(scene::headless_renderer()?.shader_rgba(texture_shader(wgsl, size, inputs)))
+    scene::bake_shader(texture_shader(wgsl, size, inputs))
 }

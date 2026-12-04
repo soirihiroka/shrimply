@@ -5,9 +5,9 @@ use panko::IVec2;
 use crate::cuda_gl::CudaTexture;
 use crate::gl_loader;
 use crate::preferences::store::{PreviewDownsampleMethod, PreviewUpsampleMethod};
-use crate::timeline::renderer::{Rect, TimelinePainter};
 use crate::video::gpu::{CompositedFrameStorageKey, CompositedVideoFrame};
-use shrimply_surface_gl::TimelineRenderer;
+use shrimply_preview_provider_nori::{PreviewCanvas, Rect};
+use shrimply_surface_gl::CanvasPresenter;
 
 #[derive(Clone, Copy)]
 pub struct Appearance {
@@ -34,7 +34,7 @@ pub struct VideoRenderer {
     mipmapped_frame_key: Option<CompositedFrameStorageKey>,
     surface_size_uniform: Option<glow::NativeUniformLocation>,
     content_rect_uniform: Option<glow::NativeUniformLocation>,
-    overlay_renderer: TimelineRenderer,
+    overlay_renderer: CanvasPresenter,
 }
 
 impl VideoRenderer {
@@ -65,7 +65,7 @@ impl VideoRenderer {
                 mipmapped_frame_key: None,
                 surface_size_uniform,
                 content_rect_uniform,
-                overlay_renderer: TimelineRenderer::new(),
+                overlay_renderer: CanvasPresenter::default(),
             })
         }
     }
@@ -76,18 +76,16 @@ impl VideoRenderer {
         pixels_per_point: f32,
         frame: Option<&CompositedVideoFrame>,
         appearance: Appearance,
-        draw_overlay: impl FnOnce(&TimelinePainter),
+        draw_overlay: impl FnOnce(&PreviewCanvas),
     ) -> Result<(), String> {
         let width = surface.x.max(1);
         let height = surface.y.max(1);
         let framebuffer = unsafe { self.gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING) };
-        let background = self.overlay_renderer.begin_frame(
-            panko::UVec2::new(width as u32, height as u32),
-            pixels_per_point,
-            appearance.background_color,
-        )?;
+        let size = [width as u32, height as u32];
+        let background =
+            shrimply_preview_interaction_nori::surface::overlay_canvas(size, pixels_per_point);
         shrimply_preview_interaction_nori::surface::draw_background(
-            background.canvas(),
+            &background,
             shrimply_preview_interaction_nori::surface::BackgroundAppearance {
                 content_rect: appearance.content_rect,
                 clip_rect: appearance.clip_rect,
@@ -96,7 +94,8 @@ impl VideoRenderer {
                 pixel_scale: pixels_per_point,
             },
         );
-        self.overlay_renderer.end_frame()?;
+        self.overlay_renderer
+            .present(&background, Color::TRANSPARENT, false)?;
         unsafe {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, framebuffer);
             self.gl.disable(glow::SCISSOR_TEST);
@@ -161,12 +160,11 @@ impl VideoRenderer {
 
             self.gl.use_program(None);
         }
-        let painter = self.overlay_renderer.begin_overlay_frame(
-            panko::UVec2::new(width as u32, height as u32),
-            pixels_per_point,
-        )?;
-        draw_overlay(&painter);
-        self.overlay_renderer.end_frame()
+        let overlay =
+            shrimply_preview_interaction_nori::surface::overlay_canvas(size, pixels_per_point);
+        draw_overlay(&overlay);
+        self.overlay_renderer
+            .present(&overlay, Color::TRANSPARENT, true)
     }
 
     fn upload_frame(&mut self, frame: &CompositedVideoFrame) -> Result<(), String> {

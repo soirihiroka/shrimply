@@ -59,7 +59,8 @@ pub(super) fn decode(
             .coding_independent_code_points
             .filter(|c| c.matrix_coefficients == 0)
             .and_then(|c| {
-                let space = RgbProfile::from_cicp(c.color_primaries.into(), c.transfer_function.into())?;
+                let space =
+                    RgbProfile::from_cicp(c.color_primaries.into(), c.transfer_function.into())?;
                 if !c.is_video_full_range_image {
                     // A palette's RGB entries are always 8-bit, regardless of index depth.
                     narrow_depth = Some(if info.color_type == png::ColorType::Indexed {
@@ -75,7 +76,10 @@ pub(super) fn decode(
                 if info.srgb.is_some() || (info.gama_chunk.is_none() && info.chrm_chunk.is_none()) {
                     return None;
                 }
-                Some(RgbProfile::from_png(info.chrm_chunk, info.gama_chunk.map(png::ScaledFloat::into_value)))
+                Some(RgbProfile::from_png(
+                    info.chrm_chunk,
+                    info.gama_chunk.map(png::ScaledFloat::into_value),
+                ))
             });
         png.finish()
             .map_err(|e| format!("Incomplete or corrupt PNG: {e}"))?;
@@ -102,7 +106,9 @@ pub(super) fn decode(
     }
     let size = [decoded.width(), decoded.height()];
     let pixels = match decoded.color() {
-        image::ColorType::Rgb32F | image::ColorType::Rgba32F => PixelData::Rgba32F(decoded.into_rgba32f().into_raw().into()),
+        image::ColorType::Rgb32F | image::ColorType::Rgba32F => {
+            PixelData::Rgba32F(decoded.into_rgba32f().into_raw().into())
+        }
         image::ColorType::L16
         | image::ColorType::La16
         | image::ColorType::Rgb16

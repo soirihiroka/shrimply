@@ -3,6 +3,7 @@ pub mod accuracy;
 pub mod performance;
 pub mod playback;
 
+pub use ika::gpu::canvas::Canvas as PreviewCanvas;
 pub use panko::{Color, LayerBlendMode};
 use panko::{Mat3, Vec2};
 use panko_geometry::snap::{AxisFeature, AxisTarget};
@@ -10,7 +11,6 @@ pub use panko_geometry::snap::{AxisFeatures, AxisGap, AxisSnap, AxisSnapKind, Sn
 pub use panko_geometry::{Rect, ResolvedTransform2D};
 pub use shrimply_drawing::{Paint, Stroke};
 use shrimply_timeline_value::{Time, TimelineExpressionValue, TimelineValue};
-pub use ika::gpu::canvas::Canvas as PreviewCanvas;
 use uuid::Uuid;
 
 const GUIDE_SNAP_PRIORITY: u8 = 0;

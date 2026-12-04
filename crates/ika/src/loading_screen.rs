@@ -3,7 +3,7 @@
 use crate::{
     draw::{self, FillRule, LoadingCircle},
     gpu::{
-        scene::{Brush, Geometry, headless_renderer},
+        scene::{Brush, Geometry, copy_headless_frame},
         wgpu,
     },
 };
@@ -89,9 +89,5 @@ pub fn render(
         .premultiply()
         .to_array()
         .map(f64::from);
-    let mut gpu = headless_renderer()?;
-    let (readback, submission) = gpu.copy_frame(size, &commands, wgpu::Color { r, g, b, a })?;
-    readback.wait(gpu.device(), submission)?;
-    drop(gpu);
-    readback.into_straight_pixels()
+    copy_headless_frame(size, &commands, wgpu::Color { r, g, b, a })?.into_straight_pixels()
 }

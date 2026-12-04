@@ -640,6 +640,14 @@ impl CudaVideoCompositor {
         evaluation: &shrimply_project_evaluation::VisualEvaluation,
         operations: &[crate::layer::VectorOperation],
     ) -> Result<VisualFrame, String> {
+        if let Some(pixels) = visual.rasterize_ika(render_size, canvas_size, operations) {
+            let frame = VisualFrame::from_rgba_bytes(
+                render_size.width.max(1),
+                render_size.height.max(1),
+                pixels?,
+            )?;
+            return self.upload_frame(&frame);
+        }
         let context = self.context.clone();
         let stream = self.stream.clone();
         visual.take_error();

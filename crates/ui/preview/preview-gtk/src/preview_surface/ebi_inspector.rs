@@ -50,7 +50,7 @@ impl Inspector {
 
     pub(super) fn draw(
         &self,
-        canvas: &skia_safe::Canvas,
+        canvas: &shrimply_preview_provider_nori::PreviewCanvas,
         sources: Option<&inspection::FrameSources>,
     ) {
         let panel = self.0.borrow();

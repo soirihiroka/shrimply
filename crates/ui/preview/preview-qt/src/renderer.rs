@@ -18,12 +18,10 @@ impl ToolkitPreviewRenderer {
         surface: IVec2,
         pixels_per_point: f32,
         appearance: Appearance,
-        draw_overlay: impl FnOnce(&skia_safe::Canvas),
+        draw_overlay: impl FnOnce(&shrimply_preview_provider_nori::PreviewCanvas),
     ) -> Result<(), String> {
         self.renderer
-            .render(surface, pixels_per_point, frame, appearance, |painter| {
-                draw_overlay(painter.canvas());
-            })
+            .render(surface, pixels_per_point, frame, appearance, draw_overlay)
     }
 
     pub(crate) fn destroy(&mut self) {

@@ -8,8 +8,8 @@ fn saturation(color: vec3f) -> f32 {
     return max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b));
 }
 
-fn with_luminosity(input: vec3f, target: f32) -> vec3f {
-    var color = input + (target - luminosity(input));
+fn with_luminosity(input: vec3f, requested: f32) -> vec3f {
+    var color = input + (requested - luminosity(input));
     let l = luminosity(color);
     let minimum = min(color.r, min(color.g, color.b));
     let maximum = max(color.r, max(color.g, color.b));
@@ -22,13 +22,13 @@ fn with_luminosity(input: vec3f, target: f32) -> vec3f {
     return clamp(color, vec3f(0.0), vec3f(1.0));
 }
 
-fn with_saturation(color: vec3f, target: f32) -> vec3f {
+fn with_saturation(color: vec3f, requested: f32) -> vec3f {
     let minimum = min(color.r, min(color.g, color.b));
     let range = max(color.r, max(color.g, color.b)) - minimum;
     if range == 0.0 {
         return vec3f(0.0);
     }
-    return (color - minimum) * (target / range);
+    return (color - minimum) * (requested / range);
 }
 
 fn burn(source: f32, destination: f32) -> f32 {
@@ -164,6 +164,32 @@ fn shift_hsv(rgb: vec3f, adjustment: vec3f) -> vec3f {
     return value * mix(vec3f(1.0), shape, saturation);
 }
 
+fn blur_layer(uv: vec2f, sigma: f32, horizontal: bool) -> vec4f {
+    if sigma <= 0.0 {
+        return textureSampleLevel(layer_source, image_sampler, uv, 0.0);
+    }
+    let dimension = vec2f(textureDimensions(layer_source));
+    let direction = select(vec2f(0.0, 1.0), vec2f(1.0, 0.0), horizontal) / dimension;
+    let radius = ceil(3.0 * sigma);
+    // Wide shadows sample proportionally farther apart while retaining a
+    // bounded pair of passes. Ordinary radii sample every covered pixel.
+    let step = max(radius / 24.0, 1.0);
+    let taps = i32(ceil(radius / step));
+    var total = vec4f(0.0);
+    var weight_sum = 0.0;
+    for (var i = -taps; i <= taps; i++) {
+        let offset = f32(i) * step;
+        let normalized = offset / sigma;
+        let weight = exp(-0.5 * normalized * normalized);
+        let sample_uv = uv + direction * offset;
+        weight_sum += weight;
+        if all(sample_uv >= vec2f(0.0)) && all(sample_uv < vec2f(1.0)) {
+            total += textureSampleLevel(layer_source, image_sampler, sample_uv, 0.0) * weight;
+        }
+    }
+    return total / weight_sum;
+}
+
 fn material(input: SurfaceInput) -> vec4f {
     let settings = param(0u);
     let effect = u32(settings.x);
@@ -179,6 +205,9 @@ fn material(input: SurfaceInput) -> vec4f {
         }
         case 3u: {
             return straight(outline_layer(input.uv, settings.z, settings.w, param(1u)) * opacity);
+        }
+        case 4u: {
+            return straight(blur_layer(input.uv, settings.z, settings.w != 0.0) * opacity);
         }
         default: { return straight(source * opacity); }
     }

@@ -17,6 +17,7 @@ pub(super) struct Target {
     compute: wgpu::BindGroup,
     image: Arc<wgpu::BindGroup>,
     inputs: Option<wgpu::Buffer>,
+    computed_inputs: std::sync::Mutex<Option<Vec<u8>>>,
 }
 
 impl GpuRenderer {
@@ -112,6 +113,7 @@ impl GpuRenderer {
             compute,
             image,
             inputs,
+            computed_inputs: std::sync::Mutex::new(None),
         })
     }
 
@@ -155,7 +157,17 @@ impl GpuRenderer {
                 .insert(key, target.clone(), bytes + std::mem::size_of_val(inputs));
             target
         };
-        self.encode_shader(encoder, &target, inputs);
+        let bytes = bytemuck::cast_slice(inputs);
+        let mut computed = target
+            .computed_inputs
+            .lock()
+            .expect("Ika shader target state");
+        if computed.as_deref() != Some(bytes) {
+            self.encode_shader(encoder, &target, inputs);
+            let previous = computed.get_or_insert_with(Vec::new);
+            previous.clear();
+            previous.extend_from_slice(bytes);
+        }
         Ok(target.image.clone())
     }
 

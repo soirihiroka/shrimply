@@ -1,9 +1,9 @@
 //! Shared headless scene renderer for native frame and shader readback.
 
-use super::GpuRenderer;
+use super::{DrawCommand, GpuRenderer, RgbaReadback, Shader};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-pub fn headless_renderer() -> Result<MutexGuard<'static, GpuRenderer>, String> {
+fn headless_renderer() -> Result<MutexGuard<'static, GpuRenderer>, String> {
     static GPU: OnceLock<Result<Mutex<GpuRenderer>, String>> = OnceLock::new();
     Ok(GPU
         .get_or_init(|| create_renderer().map(Mutex::new))
@@ -11,6 +11,34 @@ pub fn headless_renderer() -> Result<MutexGuard<'static, GpuRenderer>, String> {
         .map_err(Clone::clone)?
         .lock()
         .expect("Ika GPU renderer lock"))
+}
+
+/// Render an offscreen frame and wait for its private staging buffer.
+pub fn copy_headless_frame(
+    size: [u32; 2],
+    commands: &[impl DrawCommand],
+    clear: wgpu::Color,
+) -> Result<RgbaReadback, String> {
+    copy_with_background(size, commands, clear, None)
+}
+
+pub(crate) fn copy_with_background(
+    size: [u32; 2],
+    commands: &[impl DrawCommand],
+    clear: wgpu::Color,
+    background: Option<&[u8]>,
+) -> Result<RgbaReadback, String> {
+    let mut renderer = headless_renderer()?;
+    let (readback, submission) =
+        renderer.copy_frame_with_background(size, commands, clear, background)?;
+    let device = renderer.device().clone();
+    drop(renderer);
+    readback.wait(&device, submission)?;
+    Ok(readback)
+}
+
+pub fn bake_shader(shader: Shader<'_>) -> Result<Vec<u8>, String> {
+    pollster::block_on(headless_renderer()?.shader_rgba(shader))
 }
 
 fn create_renderer() -> Result<GpuRenderer, String> {

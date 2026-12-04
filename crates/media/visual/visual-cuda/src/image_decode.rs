@@ -354,7 +354,7 @@ impl ImageDecodeSession {
             self.request_animation();
             return Ok(None);
         };
-        let (position, image) = animation.frame_at(target)?;
+        let (position, raster) = animation.frame_at(target)?;
         if self
             .animation_frame
             .as_ref()
@@ -362,7 +362,7 @@ impl ImageDecodeSession {
         {
             shrimply_profiling::increment("animated image frame GPU residency / Miss");
             let source =
-                VisualFrame::from_rgba_bytes(self.width, self.height, media::rgba_pixels(&image)?)?;
+                VisualFrame::from_rgba_bytes(self.width, self.height, raster.rgba8()?.to_vec())?;
             self.animation_frame = Some((position, Rc::new(compositor.upload_frame(&source)?)));
         } else {
             shrimply_profiling::increment("animated image frame GPU residency / Hit");
@@ -485,13 +485,11 @@ impl VisualElement for ImageDecodeSession {
 }
 
 fn decode_still_rgba(snapshot: &AssetSnapshot) -> Result<([u32; 2], Vec<u8>), String> {
-    let prepared = media::prepare(std::sync::Arc::new(
-        snapshot.read_bounded(media::MAX_SOURCE_BYTES)?,
-    ))?;
-    let image = prepared
-        .bitmap()
+    let prepared = media::prepare(&snapshot.read_bounded(media::MAX_SOURCE_BYTES)?)?;
+    let raster = prepared
+        .raster()
         .ok_or("still image source is not a bitmap")?;
-    Ok((prepared.dimensions(), media::rgba_pixels(image)?))
+    Ok((raster.size(), raster.rgba8()?.to_vec()))
 }
 
 fn decode_still_image(snapshot: &AssetSnapshot) -> Result<VisualFrame, String> {

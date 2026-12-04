@@ -307,4 +307,3 @@ fn rect_corners(transform: Mat3, bounds: Rect) -> [Vec2; 4] {
     ]
     .map(|point| transform.transform_point2(point))
 }
-

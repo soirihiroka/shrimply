@@ -829,7 +829,7 @@ fn run_project(
                 preview_viewport.width as f32 / preview_viewport.density,
                 preview_viewport.height as f32 / preview_viewport.density,
             );
-            if let Err(error) = runtime.prepare_preview_overlay(size) {
+            if let Err(error) = runtime.prepare_preview_overlay(size, preview_viewport.density) {
                 runtime.error = Some(error);
                 changed = true;
             }
@@ -844,7 +844,7 @@ fn run_project(
                         palette: runtime.native_palette,
                         picture: None,
                         preview: Some(preview),
-                        density: 1.0,
+                        density: preview_viewport.density,
                         input_at: None,
                         record_ns: 0,
                     },
@@ -985,7 +985,7 @@ impl RenderState {
                 renderer,
                 preview,
                 self.density,
-                frame.size == (self.width, self.height),
+                frame.size == (self.width, self.height) && frame.density == self.density,
             )
         } else {
             renderer.draw(|canvas, _, _| {

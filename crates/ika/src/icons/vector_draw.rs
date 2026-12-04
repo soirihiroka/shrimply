@@ -1,6 +1,9 @@
 use crate::{
     draw::{self, Rect},
-    gpu::scene::{Brush, Command, DrawCommand, Geometry, Region},
+    gpu::{
+        canvas::Canvas,
+        scene::{Brush, Command, DrawCommand, Geometry, Region},
+    },
 };
 use panko::{Affine2, Color, Vec2};
 use std::sync::Arc;
@@ -40,6 +43,47 @@ impl DrawCommand for IconDraw {
     }
 }
 
+/// Draw bundled symbolic artwork in the canvas's current coordinate space.
+pub fn draw(canvas: &Canvas, name: &str, bounds: Rect, color: Color) -> Result<(), String> {
+    fn record(canvas: &Canvas, commands: Vec<IconDraw>) {
+        for command in commands {
+            match command {
+                IconDraw::Path(path) => {
+                    let Geometry {
+                        transform,
+                        mesh,
+                        mut brush,
+                        opacity,
+                        ..
+                    } = *path;
+                    for stop in &mut brush.stops {
+                        stop[3] *= opacity;
+                    }
+                    canvas.save();
+                    canvas.transform(transform);
+                    canvas.mesh(mesh, brush, None);
+                    canvas.restore();
+                }
+                IconDraw::Group {
+                    commands, opacity, ..
+                } if opacity < 1. => {
+                    canvas.save_layer(opacity);
+                    record(canvas, commands);
+                    canvas.restore();
+                }
+                IconDraw::Group { commands, .. } => record(canvas, commands),
+            }
+        }
+    }
+
+    let commands = prepare_commands(name, bounds, color, || Region {
+        origin: [0, 0],
+        size: canvas.size(),
+    })?;
+    record(canvas, commands);
+    Ok(())
+}
+
 /// Prepare bundled symbolic vector paths for Ika. Native hosts can load the
 /// original SVG with `svg` when artwork needs filters or embedded images.
 pub fn draw_commands(
@@ -47,6 +91,25 @@ pub fn draw_commands(
     bounds: Rect,
     color: Color,
     target: [u32; 2],
+) -> Result<Vec<IconDraw>, String> {
+    prepare_commands(name, bounds, color, || {
+        let first = [bounds.min.x, bounds.min.y];
+        let last = [bounds.max.x, bounds.max.y];
+        let origin = std::array::from_fn(|axis| (first[axis].floor() as u32).min(target[axis]));
+        let end =
+            std::array::from_fn::<_, 2, _>(|axis| (last[axis].ceil() as u32).min(target[axis]));
+        Region {
+            origin,
+            size: std::array::from_fn(|axis| end[axis].saturating_sub(origin[axis])),
+        }
+    })
+}
+
+fn prepare_commands(
+    name: &str,
+    bounds: Rect,
+    color: Color,
+    region: impl FnOnce() -> Region,
 ) -> Result<Vec<IconDraw>, String> {
     if !color.is_finite() {
         return Err("icon tint must have finite channels".into());
@@ -64,14 +127,7 @@ pub fn draw_commands(
     let scale = (size / art).min_element();
     let inset = (size - art * scale) / 2.;
     let transform = Affine2::from_scale_angle_translation(Vec2::splat(scale), 0., min + inset);
-    let first = [bounds.min.x, bounds.min.y];
-    let last = [bounds.max.x, bounds.max.y];
-    let origin = std::array::from_fn(|axis| (first[axis].floor() as u32).min(target[axis]));
-    let end = std::array::from_fn::<_, 2, _>(|axis| (last[axis].ceil() as u32).min(target[axis]));
-    let region = Region {
-        origin,
-        size: std::array::from_fn(|axis| end[axis].saturating_sub(origin[axis])),
-    };
+    let region = region();
     if region.size.contains(&0) {
         return Ok(Vec::new());
     }

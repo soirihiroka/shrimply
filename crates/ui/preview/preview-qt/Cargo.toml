@@ -21,7 +21,6 @@ shrimply-project-document = { workspace = true, default-features = true }
 shrimply-components-nori = { workspace = true }
 shrimply-editor-state = { workspace = true }
 shrimply-visual-cuda = { workspace = true }
-skia-safe.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 

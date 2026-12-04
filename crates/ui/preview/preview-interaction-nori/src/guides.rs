@@ -1,7 +1,6 @@
-use panko::Color;
-use panko::{IVec2, Vec2 as GlamVec2};
-use shrimply_components_nori::canvas::{Align2, FontId, Rect, Stroke, TimelinePainter, Vec2, vec2};
-use shrimply_preview_provider_nori::PreviewViewport;
+use ika::draw::Corners;
+use panko::{Affine2, Color, IVec2, Vec2, vec2};
+use shrimply_preview_provider_nori::{PreviewCanvas, PreviewViewport, Rect, Stroke, drawing};
 use shrimply_project_document::project::CanvasSize;
 use shrimply_project_document::project::{PreviewGuides, Project};
 
@@ -20,7 +19,7 @@ pub fn padding_px(preview_padding_px: u32, visible: bool, fullscreen: bool) -> u
     }
 }
 
-pub fn bounds(surface: GlamVec2, preview_padding_px: u32, visible: bool, fullscreen: bool) -> Rect {
+pub fn bounds(surface: Vec2, preview_padding_px: u32, visible: bool, fullscreen: bool) -> Rect {
     shrimply_preview_provider_nori::math::padded_preview_rect(
         surface,
         padding_px(preview_padding_px, visible, fullscreen),
@@ -69,7 +68,7 @@ impl GuideCursor {
 #[derive(Default)]
 pub struct GuideInput {
     drag: Option<GuideDrag>,
-    origin: Option<GlamVec2>,
+    origin: Option<Vec2>,
     moved: bool,
     cursor: GuideCursor,
     history_revision: Option<u64>,
@@ -90,7 +89,7 @@ impl GuideInput {
         guides: &mut PreviewGuides,
         viewport: PreviewViewport,
         visible: bool,
-        position: GlamVec2,
+        position: Vec2,
     ) {
         self.synchronize_history();
         if let Some(drag) = self.drag {
@@ -106,7 +105,7 @@ impl GuideInput {
         guides: &mut PreviewGuides,
         viewport: PreviewViewport,
         visible: bool,
-        position: GlamVec2,
+        position: Vec2,
     ) -> bool {
         self.synchronize_history();
         if !visible || self.drag.is_some() {
@@ -127,7 +126,7 @@ impl GuideInput {
         &mut self,
         guides: &mut PreviewGuides,
         viewport: PreviewViewport,
-        position: GlamVec2,
+        position: Vec2,
     ) -> Option<bool> {
         self.synchronize_history();
         let drag = self.drag.take()?;
@@ -172,7 +171,7 @@ impl GuideDrag {
     pub(super) fn begin(
         guides: &mut PreviewGuides,
         viewport: PreviewViewport,
-        position: GlamVec2,
+        position: Vec2,
     ) -> Option<Self> {
         let drag = match ruler_axis(position) {
             Some(GuideAxis::Vertical) => {
@@ -199,7 +198,7 @@ impl GuideDrag {
         self,
         guides: &mut PreviewGuides,
         viewport: PreviewViewport,
-        position: GlamVec2,
+        position: Vec2,
     ) {
         let canvas = viewport.screen_point_to_canvas(position);
         match self {
@@ -251,7 +250,7 @@ impl GuideDrag {
         self,
         guides: &mut PreviewGuides,
         viewport: PreviewViewport,
-        position: GlamVec2,
+        position: Vec2,
         moved: bool,
     ) -> bool {
         if self.returned_to_edge(position) {
@@ -279,7 +278,7 @@ impl GuideDrag {
         }
     }
 
-    const fn returned_to_edge(self, position: GlamVec2) -> bool {
+    const fn returned_to_edge(self, position: Vec2) -> bool {
         match self {
             Self::Vertical { .. } => position.x < RULER_SIZE_PX,
             Self::Horizontal { .. } => position.y < RULER_SIZE_PX,
@@ -289,14 +288,14 @@ impl GuideDrag {
     pub(super) fn existing(
         guides: &PreviewGuides,
         viewport: PreviewViewport,
-        position: GlamVec2,
+        position: Vec2,
     ) -> Option<Self> {
         if position.x < RULER_SIZE_PX || position.y < RULER_SIZE_PX {
             return None;
         }
         let mut closest = None;
         for (index, value) in guides.vertical.iter().copied().enumerate() {
-            let screen = viewport.canvas_point_to_screen(GlamVec2::new(value, 0.0)).x;
+            let screen = viewport.canvas_point_to_screen(Vec2::new(value, 0.0)).x;
             let distance = (position.x - screen).abs();
             if distance <= GUIDE_HIT_RADIUS_PX && closest.is_none_or(|(best, _)| distance < best) {
                 closest = Some((
@@ -309,7 +308,7 @@ impl GuideDrag {
             }
         }
         for (index, value) in guides.horizontal.iter().copied().enumerate() {
-            let screen = viewport.canvas_point_to_screen(GlamVec2::new(0.0, value)).y;
+            let screen = viewport.canvas_point_to_screen(Vec2::new(0.0, value)).y;
             let distance = (position.y - screen).abs();
             if distance <= GUIDE_HIT_RADIUS_PX && closest.is_none_or(|(best, _)| distance < best) {
                 closest = Some((
@@ -331,7 +330,7 @@ enum GuideAxis {
     Horizontal,
 }
 
-fn ruler_axis(position: GlamVec2) -> Option<GuideAxis> {
+fn ruler_axis(position: Vec2) -> Option<GuideAxis> {
     if position.y < RULER_SIZE_PX && position.x >= RULER_SIZE_PX {
         Some(GuideAxis::Horizontal)
     } else if position.x < RULER_SIZE_PX && position.y >= RULER_SIZE_PX {
@@ -341,7 +340,7 @@ fn ruler_axis(position: GlamVec2) -> Option<GuideAxis> {
     }
 }
 
-pub(super) fn ruler_cursor(position: GlamVec2) -> Option<GuideCursor> {
+pub(super) fn ruler_cursor(position: Vec2) -> Option<GuideCursor> {
     match ruler_axis(position)? {
         GuideAxis::Vertical => Some(GuideCursor::ResizeHorizontal),
         GuideAxis::Horizontal => Some(GuideCursor::ResizeVertical),
@@ -352,7 +351,7 @@ fn hover_cursor(
     guides: &PreviewGuides,
     viewport: PreviewViewport,
     visible: bool,
-    position: GlamVec2,
+    position: Vec2,
 ) -> GuideCursor {
     if !visible {
         return GuideCursor::Default;
@@ -364,67 +363,63 @@ fn hover_cursor(
 }
 
 pub fn draw(
-    painter: &TimelinePainter,
+    canvas: &PreviewCanvas,
     guides: &PreviewGuides,
     viewport: PreviewViewport,
     surface_rect: Rect,
 ) {
     let color = shrimply_preview_provider_nori::selection_color();
     for guide in &guides.vertical {
-        let x = viewport
-            .canvas_point_to_screen(GlamVec2::new(*guide, 0.0))
-            .x;
+        let x = viewport.canvas_point_to_screen(Vec2::new(*guide, 0.0)).x;
         line(
-            painter,
+            canvas,
             vec2(x, surface_rect.top() + RULER_SIZE_PX),
             vec2(x, surface_rect.bottom()),
             color,
         );
     }
     for guide in &guides.horizontal {
-        let y = viewport
-            .canvas_point_to_screen(GlamVec2::new(0.0, *guide))
-            .y;
+        let y = viewport.canvas_point_to_screen(Vec2::new(0.0, *guide)).y;
         line(
-            painter,
+            canvas,
             vec2(surface_rect.left() + RULER_SIZE_PX, y),
             vec2(surface_rect.right(), y),
             color,
         );
     }
-    draw_rulers(painter, viewport, surface_rect);
+    draw_rulers(canvas, viewport, surface_rect);
 }
 
-fn draw_rulers(painter: &TimelinePainter, viewport: PreviewViewport, surface_rect: Rect) {
+fn draw_rulers(canvas: &PreviewCanvas, viewport: PreviewViewport, surface_rect: Rect) {
     let content_rect = viewport.content_rect;
     let background = shrimply_cross_ui_theme::current().sidebar_bg;
     let foreground = shrimply_cross_ui_theme::current().sidebar_fg;
-    painter.rect_filled(
-        Rect::from_min_size(
+    canvas.rect(
+        drawing::path_rect(Rect::from_min_size(
             vec2(surface_rect.left(), surface_rect.top()),
             vec2(surface_rect.width(), RULER_SIZE_PX),
-        ),
-        0,
+        )),
+        Corners::Round(0.0),
         background,
     );
-    painter.rect_filled(
-        Rect::from_min_size(
+    canvas.rect(
+        drawing::path_rect(Rect::from_min_size(
             vec2(surface_rect.left(), surface_rect.top() + RULER_SIZE_PX),
             vec2(
                 RULER_SIZE_PX,
                 (surface_rect.height() - RULER_SIZE_PX).max(0.0),
             ),
-        ),
-        0,
+        )),
+        Corners::Round(0.0),
         background,
     );
     let step_x = viewport.canvas_size.x / RULER_DIVISIONS as f32;
     let first_x = viewport
-        .screen_point_to_canvas(GlamVec2::new(surface_rect.left(), content_rect.top()))
+        .screen_point_to_canvas(Vec2::new(surface_rect.left(), content_rect.top()))
         .x
         .div_euclid(step_x) as i32;
     let last_x = (viewport
-        .screen_point_to_canvas(GlamVec2::new(surface_rect.right(), content_rect.top()))
+        .screen_point_to_canvas(Vec2::new(surface_rect.right(), content_rect.top()))
         .x
         / step_x)
         .ceil() as i32;
@@ -432,23 +427,22 @@ fn draw_rulers(painter: &TimelinePainter, viewport: PreviewViewport, surface_rec
         let major = index.rem_euclid(MAJOR_TICK_INTERVAL as i32) == 0;
         let tick = if major { 9.0 } else { 5.0 };
         let value = index as f32 * step_x;
-        let screen = viewport.canvas_point_to_screen(GlamVec2::new(value, 0.0));
+        let screen = viewport.canvas_point_to_screen(Vec2::new(value, 0.0));
         if screen.x <= surface_rect.left() + RULER_SIZE_PX {
             continue;
         }
-        painter.line_segment(
-            [
-                vec2(screen.x, RULER_SIZE_PX - tick),
-                vec2(screen.x, RULER_SIZE_PX),
-            ],
-            Stroke::new(1.0, foreground),
+        drawing::line(
+            canvas,
+            vec2(screen.x, RULER_SIZE_PX - tick),
+            vec2(screen.x, RULER_SIZE_PX),
+            Stroke::new(foreground, 1.0),
         );
         if major {
-            painter.text(
+            drawing::text_at(
+                canvas,
                 vec2(screen.x + 2.0, 2.0),
-                Align2::LEFT_TOP,
-                format!("{value:.0}"),
-                FontId::proportional(9.0),
+                &format!("{value:.0}"),
+                9.0,
                 foreground,
             );
         }
@@ -456,11 +450,11 @@ fn draw_rulers(painter: &TimelinePainter, viewport: PreviewViewport, surface_rec
 
     let step_y = viewport.canvas_size.y / RULER_DIVISIONS as f32;
     let first_y = viewport
-        .screen_point_to_canvas(GlamVec2::new(content_rect.left(), surface_rect.top()))
+        .screen_point_to_canvas(Vec2::new(content_rect.left(), surface_rect.top()))
         .y
         .div_euclid(step_y) as i32;
     let last_y = (viewport
-        .screen_point_to_canvas(GlamVec2::new(content_rect.left(), surface_rect.bottom()))
+        .screen_point_to_canvas(Vec2::new(content_rect.left(), surface_rect.bottom()))
         .y
         / step_y)
         .ceil() as i32;
@@ -468,26 +462,25 @@ fn draw_rulers(painter: &TimelinePainter, viewport: PreviewViewport, surface_rec
         let major = index.rem_euclid(MAJOR_TICK_INTERVAL as i32) == 0;
         let tick = if major { 9.0 } else { 5.0 };
         let value = index as f32 * step_y;
-        let screen = viewport.canvas_point_to_screen(GlamVec2::new(0.0, value));
+        let screen = viewport.canvas_point_to_screen(Vec2::new(0.0, value));
         if screen.y <= surface_rect.top() + RULER_SIZE_PX {
             continue;
         }
-        painter.line_segment(
-            [
-                vec2(RULER_SIZE_PX - tick, screen.y),
-                vec2(RULER_SIZE_PX, screen.y),
-            ],
-            Stroke::new(1.0, foreground),
+        drawing::line(
+            canvas,
+            vec2(RULER_SIZE_PX - tick, screen.y),
+            vec2(RULER_SIZE_PX, screen.y),
+            Stroke::new(foreground, 1.0),
         );
         if major {
-            painter.text_rotated(
+            canvas.save();
+            canvas.transform(Affine2::from_scale_angle_translation(
+                Vec2::ONE,
+                std::f32::consts::FRAC_PI_2,
                 vec2(RULER_SIZE_PX - 3.0, screen.y + 2.0),
-                Align2::LEFT_TOP,
-                format!("{value:.0}"),
-                FontId::proportional(9.0),
-                foreground,
-                90.0,
-            );
+            ));
+            drawing::text_at(canvas, Vec2::ZERO, &format!("{value:.0}"), 9.0, foreground);
+            canvas.restore();
         }
     }
 }
@@ -496,6 +489,6 @@ pub fn commit_edit(project: &Project) {
     shrimply_project_document::project::commit_edit(project, "preview-guide");
 }
 
-fn line(painter: &TimelinePainter, start: Vec2, end: Vec2, color: Color) {
-    painter.line_segment([start, end], Stroke::new(1.5, color));
+fn line(canvas: &PreviewCanvas, start: Vec2, end: Vec2, color: Color) {
+    drawing::line(canvas, start, end, Stroke::new(color, 1.5));
 }

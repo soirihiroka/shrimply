@@ -7,21 +7,6 @@ struct MorphEndpoint {
     audio_pending: bool,
 }
 
-fn rgba_image(width: u32, height: u32, pixels: &[u8], error: &str) -> Result<Image, String> {
-    let info = skia_safe::ImageInfo::new(
-        (width as i32, height as i32),
-        skia_safe::ColorType::RGBA8888,
-        skia_safe::AlphaType::Unpremul,
-        None,
-    );
-    skia_safe::images::raster_from_data(
-        &info,
-        skia_safe::Data::new_copy(pixels),
-        width as usize * size_of::<u32>(),
-    )
-    .ok_or_else(|| error.to_string())
-}
-
 fn live_recording_layer(
     project: &Project,
     frame: std::sync::Arc<shrimply_video_recording::live_preview::LivePreviewFrame>,
@@ -487,11 +472,9 @@ impl Scene {
                                 project.canvas_size.height,
                                 progress,
                             )?;
-                            let image = rgba_image(
-                                project.canvas_size.width,
-                                project.canvas_size.height,
-                                &pixels,
-                                "Could not create the Manim loading frame",
+                            let image = Raster::from_rgba8(
+                                [project.canvas_size.width, project.canvas_size.height],
+                                pixels,
                             )?;
                             (
                                 Source::Image(image),
@@ -537,11 +520,9 @@ impl Scene {
                                 let pixels = shrimply_visual_core::blender::loading_pixels(
                                     project.canvas_size,
                                 )?;
-                                let image = rgba_image(
-                                    project.canvas_size.width,
-                                    project.canvas_size.height,
-                                    &pixels,
-                                    "Could not create Blender loading frame",
+                                let image = Raster::from_rgba8(
+                                    [project.canvas_size.width, project.canvas_size.height],
+                                    pixels,
                                 )?;
                                 self.blender_loading_image = Some((project.canvas_size, image));
                             }
@@ -558,11 +539,9 @@ impl Scene {
                                 .get(&item.id)
                                 .is_none_or(|(cached, _)| !std::sync::Arc::ptr_eq(cached, &frame));
                             if replace {
-                                let image = rgba_image(
-                                    frame.width,
-                                    frame.height,
-                                    &frame.pixels,
-                                    "Could not create Blender preview frame",
+                                let image = Raster::from_rgba8(
+                                    [frame.width, frame.height],
+                                    frame.pixels.clone(),
                                 )?;
                                 self.blender_images.insert(item.id, (frame.clone(), image));
                             }
@@ -573,8 +552,7 @@ impl Scene {
                                 .clone()
                         }
                     };
-                    let width = image.width() as u32;
-                    let height = image.height() as u32;
+                    let [width, height] = image.size();
                     (Source::Image(image), width, height)
                 }
                 VideoItemContent::LayeredImage(layered) => {

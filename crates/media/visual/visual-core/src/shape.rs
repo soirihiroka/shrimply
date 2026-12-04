@@ -130,36 +130,25 @@ impl PreparedShape {
                 self.content_offset.x,
                 self.content_offset.y,
             )));
+        use crate::vector_morph::MorphPaintLayer;
         let mut appearance = Vec::new();
         if shape.shadow_offset.length_squared() > f32::EPSILON
             || shape.shadow_width > 0.0
             || shape.shadow_blur > 0.0
         {
-            let mut paint = fill_paint(shape.shadow_color, 1.0);
-            if shape.shadow_width > 0.0 {
-                paint.set_style(PaintStyle::StrokeAndFill);
-                paint.set_stroke_width(shape.shadow_width);
-            }
-            if shape.shadow_blur > 0.0 {
-                paint.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, shape.shadow_blur, true));
-            }
-            appearance.push(crate::vector_morph::MorphPaintLayer {
-                paint,
-                offset: shape.shadow_offset,
-            });
+            appearance.push(MorphPaintLayer::shadow(
+                shape.shadow_color.into(),
+                shape.shadow_offset,
+                shape.shadow_width,
+                shape.shadow_blur,
+            ));
         }
-        appearance.push(crate::vector_morph::MorphPaintLayer {
-            paint: fill_paint(shape.fill, 1.0),
-            offset: panko::Vec2::ZERO,
-        });
+        appearance.push(MorphPaintLayer::fill(shape.fill.into()));
         if shape.outline_width > 0.0 {
-            let mut paint = fill_paint(shape.outline_color, 1.0);
-            paint.set_style(PaintStyle::Stroke);
-            paint.set_stroke_width(shape.outline_width);
-            appearance.push(crate::vector_morph::MorphPaintLayer {
-                paint,
-                offset: panko::Vec2::ZERO,
-            });
+            appearance.push(MorphPaintLayer::stroke(
+                shape.outline_color.into(),
+                shape.outline_width,
+            ));
         }
         Some(crate::vector_morph::MorphScene {
             objects: vec![crate::vector_morph::MorphObject {

@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 ika = { workspace = true, features = ["draw", "scene"] }
-image = { workspace = true, features = ["bmp", "ico", "webp", "tiff", "hdr", "exr"] }
+ika-image = { path = "../../../../ika/crates/ika-image", features = ["codecs"] }
 lyon_path = "1"
 shrimply-asset = { workspace = true }
 shrimply-paint-geometry = { workspace = true }

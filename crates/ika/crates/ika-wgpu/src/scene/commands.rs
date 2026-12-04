@@ -117,6 +117,7 @@ pub enum LayerEffect {
     Normal,
     Blend(LayerBlendMode),
     Add,
+    DestinationOut,
     Hsv {
         hue_turns: f32,
         saturation: f32,
@@ -127,10 +128,15 @@ pub enum LayerEffect {
         alpha_gain: f32,
         color: Color,
     },
+    /// One axis of a separable Gaussian over a premultiplied layer.
+    Blur {
+        sigma: f32,
+        horizontal: bool,
+    },
 }
 
 impl LayerEffect {
-    pub(super) fn is_normal(self) -> bool {
+    pub(crate) fn is_normal(self) -> bool {
         matches!(
             self,
             Self::Normal

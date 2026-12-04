@@ -15,7 +15,7 @@ fn shadow_layer(
     spread: f32,
     blur: f32,
 ) -> f32 {
-    let offset = abs(point - vec2f(0.0, offset_y) - center) - half_size - spread;
+    let offset = abs(point - vec2f(0.0, offset_y) - center) - half_size - vec2f(spread);
     let distance = length(max(offset, vec2f(0.0))) + min(max(offset.x, offset.y), 0.0);
     return 1.0 - smoothstep(-blur, blur, distance);
 }

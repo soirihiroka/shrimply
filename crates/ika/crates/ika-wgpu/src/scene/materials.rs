@@ -9,7 +9,6 @@
 
 use super::*;
 use shrimply_resource_pipeline::fingerprint::digest;
-use wgpu::util::DeviceExt as _;
 
 mod glass;
 mod ripple;
@@ -17,6 +16,7 @@ pub use glass::Glass;
 pub use ripple::Ripple;
 
 const SHADER_LIMIT: usize = 64 * 1024;
+const UNIFORM_BYTES: usize = std::mem::size_of::<Uniforms>();
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -31,6 +31,7 @@ enum Output {
     Over,
     Replace,
     Add,
+    DestinationOut,
 }
 
 impl Output {
@@ -38,15 +39,23 @@ impl Output {
         match self {
             Self::Over => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             Self::Replace => None,
-            Self::Add => {
-                let add = wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::One,
-                    dst_factor: wgpu::BlendFactor::One,
+            Self::Add | Self::DestinationOut => {
+                let (src_factor, dst_factor) = if self == Self::Add {
+                    (wgpu::BlendFactor::One, wgpu::BlendFactor::One)
+                } else {
+                    (
+                        wgpu::BlendFactor::Zero,
+                        wgpu::BlendFactor::OneMinusSrcAlpha,
+                    )
+                };
+                let component = wgpu::BlendComponent {
+                    src_factor,
+                    dst_factor,
                     operation: wgpu::BlendOperation::Add,
                 };
                 Some(wgpu::BlendState {
-                    color: add,
-                    alpha: add,
+                    color: component,
+                    alpha: component,
                 })
             }
         }
@@ -62,7 +71,7 @@ struct Program<'a> {
 
 pub(super) struct Prepared {
     pipeline: Arc<wgpu::RenderPipeline>,
-    uniforms: wgpu::Buffer,
+    offset: u32,
     pub(super) backdrop: bool,
     layer: Option<wgpu::TextureView>,
 }
@@ -73,6 +82,11 @@ pub(super) struct Renderer {
     sampler: wgpu::Sampler,
     fallback: wgpu::TextureView,
     pipelines: Cache<(String, Output), wgpu::RenderPipeline>,
+    input_bytes: Vec<u8>,
+    input_stride: usize,
+    input_buffer: upload::Upload,
+    common_binding: std::cell::OnceCell<Arc<wgpu::BindGroup>>,
+    bound_inputs: Option<wgpu::Buffer>,
 }
 
 impl Renderer {
@@ -92,8 +106,8 @@ impl Renderer {
                 wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<Uniforms>() as u64),
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(UNIFORM_BYTES as u64),
                 },
                 wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -128,7 +142,39 @@ impl Renderer {
             sampler,
             fallback,
             pipelines: Cache::new(1024 * 1024, 32),
+            input_bytes: Vec::new(),
+            input_stride: UNIFORM_BYTES
+                .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment as usize),
+            input_buffer: upload::Upload::default(),
+            common_binding: std::cell::OnceCell::new(),
+            bound_inputs: None,
         }
+    }
+
+    pub(super) fn begin_frame(&mut self) {
+        self.input_bytes.clear();
+    }
+
+    pub(super) fn upload_inputs(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(), String> {
+        if self.input_bytes.is_empty() {
+            return Ok(());
+        }
+        let buffer = self.input_buffer.write(
+            device,
+            queue,
+            "Ika surface inputs",
+            &self.input_bytes,
+            wgpu::BufferUsages::UNIFORM,
+        )?;
+        if self.bound_inputs.as_ref() != Some(&buffer) {
+            self.common_binding.take();
+            self.bound_inputs = Some(buffer);
+        }
+        Ok(())
     }
 
     pub(super) fn prepare(
@@ -194,9 +240,23 @@ impl Renderer {
                 inputs[1] = color.to_array();
                 Output::Over
             }
+            LayerEffect::Blur { sigma, horizontal } => {
+                let maximum = size[0].max(size[1]) as f32;
+                inputs[0] = [
+                    4.,
+                    opacity,
+                    sigma.clamp(0., maximum),
+                    u8::from(horizontal).into(),
+                ];
+                Output::Over
+            }
             LayerEffect::Add => {
                 inputs[0][1] = opacity;
                 Output::Add
+            }
+            LayerEffect::DestinationOut => {
+                inputs[0][1] = opacity;
+                Output::DestinationOut
             }
             LayerEffect::Normal => unreachable!("normal layers use the image pipeline"),
         };
@@ -254,6 +314,7 @@ impl Renderer {
                     source
                 );
                 validate(&source, 6 + usize::from(layer.is_some()))?;
+                let code_bytes = source.len();
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Ika surface shader"),
                     source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -276,28 +337,33 @@ impl Renderer {
                     None,
                     &targets,
                 ));
-                self.pipelines.insert(key, pipeline.clone(), source.len());
+                self.pipelines.insert(key, pipeline.clone(), code_bytes);
                 pipeline
             }
         };
         let [width, height] = size.map(|value| value as f32);
-        let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Ika surface inputs"),
-            usage: wgpu::BufferUsages::UNIFORM,
-            contents: bytemuck::bytes_of(&Uniforms {
-                inputs,
-                bounds: [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y],
-                viewport: [
-                    width.recip(),
-                    height.recip(),
-                    f32::from(u8::from(backdrop)),
-                    0.,
-                ],
-            }),
-        });
+        let uniforms = Uniforms {
+            inputs,
+            bounds: [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y],
+            viewport: [
+                width.recip(),
+                height.recip(),
+                f32::from(u8::from(backdrop)),
+                0.,
+            ],
+        };
+        let start = self.input_bytes.len();
+        let offset =
+            u32::try_from(start).map_err(|_| "Ika material offset exceeds WebGPU limits")?;
+        if start as u64 + self.input_stride as u64 > device.limits().max_buffer_size {
+            return Err("Ika material inputs exceed the WebGPU buffer limit".into());
+        }
+        self.input_bytes.resize(start + self.input_stride, 0);
+        self.input_bytes[start..start + UNIFORM_BYTES]
+            .copy_from_slice(bytemuck::bytes_of(&uniforms));
         Ok(Prepared {
             pipeline,
-            uniforms,
+            offset,
             backdrop,
             layer,
         })
@@ -308,17 +374,41 @@ impl Renderer {
         device: &wgpu::Device,
         backdrop: Option<&wgpu::TextureView>,
         material: &Prepared,
+    ) -> Arc<wgpu::BindGroup> {
+        let create = || {
+            Arc::new(self.create_binding(
+                device,
+                backdrop.unwrap_or(&self.fallback),
+                material.layer.as_ref().unwrap_or(&self.fallback),
+            ))
+        };
+        if backdrop.is_none() && material.layer.is_none() {
+            return Arc::clone(self.common_binding.get_or_init(create));
+        }
+        create()
+    }
+
+    fn create_binding(
+        &self,
+        device: &wgpu::Device,
+        backdrop: &wgpu::TextureView,
+        layer: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Ika surface bind group"),
             layout: &self.bindings,
             entries: &[
-                wgpu::BindingResource::TextureView(backdrop.unwrap_or(&self.fallback)),
+                wgpu::BindingResource::TextureView(backdrop),
                 wgpu::BindingResource::Sampler(&self.sampler),
-                material.uniforms.as_entire_binding(),
-                wgpu::BindingResource::TextureView(
-                    material.layer.as_ref().unwrap_or(&self.fallback),
-                ),
+                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: self
+                        .bound_inputs
+                        .as_ref()
+                        .expect("uploaded Ika material uniforms"),
+                    offset: 0,
+                    size: wgpu::BufferSize::new(UNIFORM_BYTES as u64),
+                }),
+                wgpu::BindingResource::TextureView(layer),
             ]
             .into_iter()
             .enumerate()
@@ -355,8 +445,6 @@ pub(super) struct FlatFrame<'a> {
     renderer: &'a GpuRenderer,
     buffers: &'a FrameBuffers<'a>,
     passes: &'a [Pass],
-    backdrops: HashMap<(usize, [u32; 2]), wgpu::TextureView>,
-    multisamples: HashMap<(usize, [u32; 2]), wgpu::TextureView>,
 }
 
 impl<'a> FlatFrame<'a> {
@@ -369,8 +457,6 @@ impl<'a> FlatFrame<'a> {
             renderer,
             buffers,
             passes,
-            backdrops: HashMap::new(),
-            multisamples: HashMap::new(),
         }
     }
 
@@ -391,24 +477,21 @@ impl<'a> FlatFrame<'a> {
             if !draw.reads_backdrop() {
                 continue;
             }
-            let backdrop = self
-                .backdrops
-                .entry((level, pass.size))
-                .or_insert_with(|| {
-                    texture_2d(
-                        &gpu.device,
-                        "Ika backdrop snapshot",
-                        pass.size,
-                        gpu.format,
-                        1,
-                        wgpu::TextureUsages::RENDER_ATTACHMENT
-                            | wgpu::TextureUsages::TEXTURE_BINDING,
-                    )
-                    .create_view(&Default::default())
-                })
-                .clone();
+            let backdrop = gpu.scratch.target(
+                &gpu.device,
+                gpu.format,
+                scratch::Kind::Backdrop,
+                pass.size,
+                level,
+            );
             {
-                let mut before = begin(encoder, msaa, Some(&backdrop), load, wgpu::StoreOp::Store);
+                let mut before = begin(
+                    encoder,
+                    msaa,
+                    Some(&backdrop.view),
+                    load,
+                    wgpu::StoreOp::Store,
+                );
                 self.draw_segment(&mut before, seed.take().as_ref(), &pass.draws[start..index]);
             }
             // A dependent layer reads a resolved snapshot, then blends its
@@ -417,7 +500,7 @@ impl<'a> FlatFrame<'a> {
             match &draw.kind {
                 DrawKind::Material(material) => {
                     let mut effect = begin(encoder, msaa, None, load, wgpu::StoreOp::Store);
-                    self.draw_material(&mut effect, draw, material, Some(&backdrop));
+                    self.draw_material(&mut effect, draw, material, Some(&backdrop.view));
                 }
                 DrawKind::BackdropLayer {
                     pass,
@@ -426,22 +509,15 @@ impl<'a> FlatFrame<'a> {
                     opacity,
                 } => {
                     let size = self.passes[*pass].size;
-                    let multisample = self
-                        .multisamples
-                        .entry((level + 1, size))
-                        .or_insert_with(|| {
-                            texture_2d(
-                                &gpu.device,
-                                "Ika inherited layer multisample",
-                                size,
-                                gpu.format,
-                                SAMPLES,
-                                wgpu::TextureUsages::RENDER_ATTACHMENT,
-                            )
-                            .create_view(&Default::default())
-                        })
-                        .clone();
-                    let image = bind_image(&gpu.device, &gpu.image_layout, &gpu.sampler, &backdrop);
+                    let multisample = gpu.scratch.target(
+                        &gpu.device,
+                        gpu.format,
+                        scratch::Kind::Multisample,
+                        size,
+                        level + 1,
+                    );
+                    let image =
+                        bind_image(&gpu.device, &gpu.image_layout, &gpu.sampler, &backdrop.view);
                     let seed = Draw {
                         indices: seed.clone(),
                         kind: DrawKind::Geometry {
@@ -452,7 +528,7 @@ impl<'a> FlatFrame<'a> {
                     self.render(
                         encoder,
                         *pass,
-                        &multisample,
+                        &multisample.view,
                         wgpu::Color::TRANSPARENT,
                         Some(seed),
                         level + 1,
@@ -520,7 +596,7 @@ impl<'a> FlatFrame<'a> {
         let gpu = self.renderer;
         let bindings = gpu.materials.bind(&gpu.device, backdrop, material);
         self.buffers.bind(pass, &material.pipeline);
-        pass.set_bind_group(1, &bindings, &[]);
+        pass.set_bind_group(1, &*bindings, &[material.offset]);
         pass.draw_indexed(draw.indices.clone(), 0, 0..1);
     }
 }

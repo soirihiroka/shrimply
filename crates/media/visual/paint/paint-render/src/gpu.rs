@@ -24,7 +24,11 @@ pub fn draw(
         .map(|entry| {
             Ok((
                 entry.color,
-                entry.texture.as_ref().map(|texture| prepare_texture(cache, texture)).transpose()?,
+                entry
+                    .texture
+                    .as_ref()
+                    .map(|texture| prepare_texture(cache, texture))
+                    .transpose()?,
             ))
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -39,7 +43,9 @@ pub fn draw(
 
     let mut work = MAX_DRAW_WORK;
     let mut draw = |path: &Path, rule, color_index: usize, opacity| -> Result<(), String> {
-        let (color, texture) = brushes.get(color_index).ok_or("invalid paint palette index")?;
+        let (color, texture) = brushes
+            .get(color_index)
+            .ok_or("invalid paint palette index")?;
         let opacity = f32::clamp(opacity, 0., 1.);
         if opacity == 0. || color.a == 0 {
             return Ok(());
@@ -56,24 +62,39 @@ pub fn draw(
         Ok(())
     };
     for (index, (fill, path)) in frame.geometry.fills.iter().zip(fills.iter()).enumerate() {
-        let opacity = appearance.reveal.map_or(1., |reveal| reveal.fill_opacity[index]);
+        let opacity = appearance
+            .reveal
+            .map_or(1., |reveal| reveal.fill_opacity[index]);
         draw(path, FillRule::EvenOdd, fill.color_index, opacity)?;
     }
-    for (index, (centerline, (outline, path))) in frame.geometry.centerlines.iter()
+    for (index, (centerline, (outline, path))) in frame
+        .geometry
+        .centerlines
+        .iter()
         .zip(frame.outlines.outlines.iter().zip(strokes.iter()))
         .enumerate()
     {
-        let progress = appearance.reveal.map_or(1., |reveal| reveal.stroke_progress[index]);
+        let progress = appearance
+            .reveal
+            .map_or(1., |reveal| reveal.stroke_progress[index]);
         if progress >= 1. {
             draw(path, FillRule::NonZero, outline.color_index, 1.)?;
         } else if progress > 0. {
             let partial = shrimply_paint_geometry::PreparedCenterline {
-                stroke_points: shrimply_paint_geometry::partial_stroke_points(&centerline.stroke_points, progress),
+                stroke_points: shrimply_paint_geometry::partial_stroke_points(
+                    &centerline.stroke_points,
+                    progress,
+                ),
                 completed: false,
                 ..centerline.clone()
             };
             let outline = shrimply_paint_geometry::prepare_outline(&partial, &frame.stroke_options);
-            draw(&outline_path(&outline.points), FillRule::NonZero, outline.color_index, 1.)?;
+            draw(
+                &outline_path(&outline.points),
+                FillRule::NonZero,
+                outline.color_index,
+                1.,
+            )?;
         }
     }
     Ok(())

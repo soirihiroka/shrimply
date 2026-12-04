@@ -10,7 +10,7 @@ panko-geometry = { workspace = true }
 panko-core.workspace = true
 ika = { workspace = true, features = ["draw", "scene", "fonts", "icon-draw"] }
 ika-fonts = { workspace = true, features = ["system"] }
-lyon_path.workspace = true
+lyon_path = "1"
 shrimply-drawing = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-timeline-value = { workspace = true }

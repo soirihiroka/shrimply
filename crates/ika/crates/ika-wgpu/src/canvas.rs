@@ -219,6 +219,50 @@ impl Canvas {
         self.path(path, color, rule, None);
     }
 
+    pub fn fill_brush(&self, path: &Path, brush: Brush, rule: FillRule, pattern: Option<AlphaPattern>) {
+        self.draw(path, rule, None, brush, |geometry| match pattern {
+            Some(pattern) => Item::AlphaPattern(geometry, pattern),
+            None => Item::Geometry(geometry),
+        });
+    }
+
+    /// Fill the device clip outside a local path's ordinary fill coverage.
+    pub fn fill_inverse(
+        &self,
+        path: &Path,
+        brush: Brush,
+        rule: FillRule,
+        pattern: Option<AlphaPattern>,
+    ) {
+        let transform = self.recording.borrow().state.transform;
+        if transform.matrix2.determinant() == 0. {
+            return;
+        }
+        let inverse = transform.inverse();
+        if !inverse.is_finite() {
+            return;
+        }
+        let [width, height] = self.size.map(|value| value as f32);
+        let mut viewport = Path::builder();
+        let mut corners = [Vec2::ZERO, Vec2::new(width, 0.), Vec2::new(width, height), Vec2::new(0., height)]
+            .map(|point| inverse.transform_point2(point).to_array().into())
+            .into_iter();
+        viewport.begin(corners.next().expect("viewport has four corners"));
+        for corner in corners {
+            viewport.line_to(corner);
+        }
+        viewport.close();
+
+        self.save_layer(1.);
+        self.fill_brush(&viewport.build(), brush, FillRule::NonZero, pattern);
+        self.save_layer_with(1., LayerEffect::DestinationOut);
+        // The viewport color already carries the clip's coverage.
+        self.recording.borrow_mut().state.clips = Arc::default();
+        self.fill(path, Color::WHITE, rule);
+        self.restore();
+        self.restore();
+    }
+
     pub fn stroke(&self, path: &Path, color: Color, options: StrokeOptions) {
         if options.line_width > 0. {
             self.path(path, color, FillRule::NonZero, Some(options));
@@ -330,12 +374,32 @@ impl Canvas {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_rgba(&self, clear: Color) -> Result<Vec<u8>, String> {
-        let mut renderer = crate::scene::headless_renderer()?;
-        let (readback, submission) =
-            renderer.copy_frame(self.size, &self.recorded()?.items, gpu_color(clear))?;
-        readback.wait(renderer.device(), submission)?;
-        drop(renderer);
-        readback.into_pixels()
+        self.read_rgba_inner(clear, None)
+    }
+
+    /// Whether the recording will change its result when drawn over a native frame.
+    pub fn reads_backdrop(&self) -> bool {
+        self.recording.borrow().items.iter().any(|item| {
+            matches!(item, Item::Layer(_, _, _, effect @ LayerEffect::Blend(_)) if !effect.is_normal())
+                || item.reads_backdrop()
+        })
+    }
+
+    /// Composite over tightly packed premultiplied RGBA pixels in Ika color order.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_rgba_with_backdrop(&self, pixels: &[u8]) -> Result<Vec<u8>, String> {
+        self.read_rgba_inner(Color::TRANSPARENT, Some(pixels))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_rgba_inner(&self, clear: Color, background: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        crate::scene::headless::copy_with_background(
+            self.size,
+            &self.recorded()?.items,
+            gpu_color(clear),
+            background,
+        )?
+        .into_pixels()
     }
 
     fn recorded(&self) -> Result<std::cell::Ref<'_, Recording>, String> {
@@ -365,7 +429,7 @@ pub fn flat_geometry(
     clips: Arc<Vec<Clip>>,
 ) -> Geometry {
     Geometry {
-        bounds: Rect::from_points(mesh.vertices.iter().map(|point| (*point).into())),
+        bounds: Rect::from_points(mesh.vertices.iter().copied().map(ika_2d::Point::from)),
         mesh,
         depth: None,
         normal: None,

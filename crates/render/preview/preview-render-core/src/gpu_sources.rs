@@ -1,15 +1,15 @@
 use crate::gpu::{Buffer, ImportedFrame, Renderer};
-use shrimply_preview_render_core::{DecodedImage, rgba_pixels};
+use shrimply_preview_render_core::{DecodedImage, Raster};
 use shrimply_visual_frame::{GpuFrame, VideoFrame};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct Sources {
-    images: HashMap<u32, Buffer>,
+    images: HashMap<u64, Buffer>,
     videos: HashMap<usize, ImportedFrame>,
     live_rgba: HashMap<u64, Buffer>,
-    used_images: HashSet<u32>,
+    used_images: HashSet<u64>,
     used_videos: HashSet<usize>,
     used_live_rgba: HashSet<u64>,
 }
@@ -43,17 +43,13 @@ impl Sources {
         Ok(buffer)
     }
 
-    pub(super) fn image(
-        &mut self,
-        renderer: &Renderer,
-        image: &skia_safe::Image,
-    ) -> Result<Buffer, String> {
-        let key = image.unique_id();
+    pub(super) fn image(&mut self, renderer: &Renderer, image: &Raster) -> Result<Buffer, String> {
+        let key = image.identity();
         self.used_images.insert(key);
         if let Some(buffer) = self.images.get(&key) {
             return Ok(buffer.clone());
         }
-        let buffer = renderer.upload(&rgba_pixels(image)?)?;
+        let buffer = renderer.upload(image.rgba8()?.as_ref())?;
         self.images.insert(key, buffer.clone());
         Ok(buffer)
     }

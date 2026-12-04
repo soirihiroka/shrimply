@@ -1,6 +1,10 @@
 use std::rc::Rc;
-use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
+use lyon_path::{Path, math::point};
 use panko::Color;
 use panko::Vec2;
 use panko_geometry::ResolvedTransform2D;
@@ -10,8 +14,6 @@ use shrimply_paint_geometry::{GeometryKey, OutlineKey, PreparedGeometry, Prepare
 use shrimply_paint_model::{
     PaintDrawing, ResolvedPaintFillOptions, ResolvedPaintStrokeOptions, ResolvedPaintTextureOptions,
 };
-use lyon_path::{Path, math::point};
-use image::ImageDecoder as _;
 
 mod gpu;
 mod morph;
@@ -22,9 +24,6 @@ pub use shaky::ResolvedShakyPath;
 
 const MAX_CACHED_TEXTURES: usize = 2;
 
-pub type TextureFingerprint = AssetSnapshot;
-
-const MAX_TEXTURE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TEXTURE_EDGE: u32 = 8192;
 
 #[derive(Debug)]
@@ -36,7 +35,6 @@ struct Mask {
 
 #[derive(Clone, Debug)]
 pub struct PreparedTexture {
-    pub fingerprint: TextureFingerprint,
     mask: Arc<Mask>,
     repeat_scale: f32,
     rotation_degrees: f32,
@@ -82,7 +80,7 @@ pub struct PaintCache {
     outlines: Option<(OutlineKey, Arc<PreparedOutlines>)>,
     fill_paths: Option<(GeometryKey, Rc<Vec<Path>>)>,
     stroke_paths: Option<(OutlineKey, Rc<Vec<Path>>)>,
-    textures: Vec<(TextureFingerprint, Arc<Mask>)>,
+    textures: Vec<(AssetSnapshot, Arc<Mask>)>,
 }
 
 impl PaintCache {
@@ -188,13 +186,19 @@ pub fn prepare_texture(
     texture: &ResolvedPaintTexture,
 ) -> Result<PreparedTexture, String> {
     if !texture.options.repeat_scale.is_finite() || texture.options.repeat_scale <= 0.0 {
-        return Err(format!("paint texture repeat scale must be positive: {}", texture.options.repeat_scale));
+        return Err(format!(
+            "paint texture repeat scale must be positive: {}",
+            texture.options.repeat_scale
+        ));
     }
     if !texture.options.rotation_degrees.is_finite() {
-        return Err(format!("paint texture rotation must be finite: {}", texture.options.rotation_degrees));
+        return Err(format!(
+            "paint texture rotation must be finite: {}",
+            texture.options.rotation_degrees
+        ));
     }
 
-    let fingerprint = texture_fingerprint(&texture.image_path)?;
+    let fingerprint = texture.image_path.snapshot()?;
     let mask = match cache
         .textures
         .iter()
@@ -213,7 +217,7 @@ pub fn prepare_texture(
                 .retain(|(key, _)| key.asset() != fingerprint.asset());
             cache
                 .textures
-                .push((fingerprint.clone(), Arc::clone(&mask)));
+                .push((fingerprint, Arc::clone(&mask)));
             if cache.textures.len() > MAX_CACHED_TEXTURES {
                 cache.textures.remove(0);
             }
@@ -221,39 +225,27 @@ pub fn prepare_texture(
         }
     };
     Ok(PreparedTexture {
-        fingerprint,
         mask,
         repeat_scale: texture.options.repeat_scale,
         rotation_degrees: texture.options.rotation_degrees,
     })
 }
 
-pub fn texture_fingerprint(asset: &Asset) -> Result<TextureFingerprint, String> {
-    asset.snapshot()
-}
-
 impl PreparedTexture {
-    pub fn coverage(&self) -> (&[u8], [u32; 2]) {
-        (&self.mask.pixels, self.mask.size)
-    }
-
-    /// The brush texture shares the drawing's origin before viewport transforms.
-    pub fn local_transform(&self) -> panko::Affine2 {
-        panko::Affine2::from_scale_angle_translation(
+    pub fn pattern(&self) -> ika::gpu::canvas::AlphaPattern {
+        // The brush texture shares the drawing's origin before viewport transforms.
+        let texture_to_local = panko::Affine2::from_scale_angle_translation(
             Vec2::splat(self.repeat_scale),
             self.rotation_degrees.to_radians(),
             Vec2::ZERO,
-        )
-    }
-
-    pub fn pattern(&self) -> ika::gpu::canvas::AlphaPattern {
+        );
         let size = self.mask.size;
         let dimensions = Vec2::new(size[0] as f32, size[1] as f32);
         ika::gpu::canvas::AlphaPattern {
             revision: self.mask.revision,
             size,
             pixels: self.mask.pixels.clone(),
-            uv: panko::Affine2::from_scale(dimensions.recip()) * self.local_transform().inverse(),
+            uv: panko::Affine2::from_scale(dimensions.recip()) * texture_to_local.inverse(),
         }
     }
 }
@@ -283,7 +275,7 @@ pub fn prepare_fill_paths(cache: &mut PaintCache, geometry: &PreparedGeometry) -
                 }
                 path.build()
             })
-            .collect(),
+            .collect::<Vec<_>>(),
     );
     cache.fill_paths = Some((geometry.key.clone(), paths.clone()));
     paths
@@ -302,7 +294,7 @@ pub fn prepare_stroke_paths(cache: &mut PaintCache, outlines: &PreparedOutlines)
             .outlines
             .iter()
             .map(|outline| outline_path(&outline.points))
-            .collect(),
+            .collect::<Vec<_>>(),
     );
     cache.stroke_paths = Some((outlines.key.clone(), paths.clone()));
     paths
@@ -324,35 +316,38 @@ pub fn outline_path(points: &[Vec2]) -> Path {
 }
 
 fn decode_texture_mask(snapshot: &AssetSnapshot) -> Result<Mask, String> {
-    let encoded = snapshot.read_bounded(MAX_TEXTURE_BYTES)?;
-    let decode = |error| format!("cannot decode paint texture {}: {error}", snapshot.path().display());
-    let mut source = image::ImageReader::new(std::io::Cursor::new(encoded))
-        .with_guessed_format()
-        .map_err(|error| decode(error.to_string()))?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_TEXTURE_EDGE);
-    limits.max_image_height = Some(MAX_TEXTURE_EDGE);
-    limits.max_alloc = Some(u64::from(MAX_TEXTURE_EDGE).pow(2) * 4);
-    source.limits(limits);
-    let mut decoder = source.into_decoder().map_err(|error| decode(error.to_string()))?;
-    let orientation = decoder.orientation().map_err(|error| decode(error.to_string()))?;
-    let mut decoded = image::DynamicImage::from_decoder(decoder)
-        .map_err(|error| decode(error.to_string()))?;
-    decoded.apply_orientation(orientation);
-    let rgba = decoded.into_rgba8();
-    let size = [rgba.width(), rgba.height()];
+    let encoded = snapshot.read_bounded(ika_image::codecs::MAX_SOURCE_BYTES)?;
+    let raster = ika_image::codecs::decode(&encoded, (MAX_TEXTURE_EDGE as usize).pow(2))
+        .map_err(|error| {
+            format!(
+                "cannot decode paint texture {}: {error}",
+                snapshot.path().display()
+            )
+        })?
+        .ok_or_else(|| format!("unsupported paint texture {}", snapshot.path().display()))?;
+    let size = raster.size();
     if size.contains(&0) || size.into_iter().any(|side| side > MAX_TEXTURE_EDGE) {
-        return Err(format!("invalid paint texture dimensions for {}", snapshot.path().display()));
+        return Err(format!(
+            "invalid paint texture dimensions for {}",
+            snapshot.path().display()
+        ));
     }
-    let pixels = rgba
-        .pixels()
-        .map(|image::Rgba([r, g, b, alpha])| {
-            (Color::<f32>::from_rgba8(*r, *g, *b, *alpha).rec709_luma() * f32::from(*alpha))
-                .round() as u8
+    let pixels = raster
+        .rgba8()?
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, alpha]| {
+            (Color::<f32>::from_rgba8(r, g, b, alpha).rec709_luma() * f32::from(alpha)).round()
+                as u8
         })
         .collect::<Vec<_>>()
         .into();
     static REVISION: AtomicU64 = AtomicU64::new(1);
     let revision = REVISION.fetch_add(1, Ordering::Relaxed);
-    Ok(Mask { size, pixels, revision })
+    Ok(Mask {
+        size,
+        pixels,
+        revision,
+    })
 }

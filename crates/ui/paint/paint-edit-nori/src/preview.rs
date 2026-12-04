@@ -12,9 +12,9 @@ use shrimply_paint_model::{
 use shrimply_preview_provider_nori::drawing::CanvasOperation;
 use shrimply_preview_provider_nori::{
     Color, Cursor, CursorUpdate, Key, KeyState, KeyboardEvent, LayerBlendMode, Modifiers, Paint,
-    PointerEvent, PointerInput, PointerSample, PreviewBuilder, PreviewCanvas, PreviewContext, PreviewEditOutcome,
-    PreviewEditSink, PreviewExtensionKey, PreviewFacetKey, PreviewItemGeometry, PreviewProvider,
-    PreviewRefresh, PreviewResponse, PreviewTarget, Stroke,
+    PointerEvent, PointerInput, PointerSample, PreviewBuilder, PreviewCanvas, PreviewContext,
+    PreviewEditOutcome, PreviewEditSink, PreviewExtensionKey, PreviewFacetKey, PreviewItemGeometry,
+    PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget, Stroke,
 };
 use shrimply_timeline_value::{
     Time, TimelineBase, TimelineKeyframe, TimelineValue, TimelineValueType,
@@ -516,11 +516,7 @@ impl PaintHandler {
 }
 
 impl PreviewProvider for PaintHandler {
-    fn on_draw(
-        &mut self,
-        canvas: &PreviewCanvas,
-        context: &dyn PreviewContext,
-    ) {
+    fn on_draw(&mut self, canvas: &PreviewCanvas, context: &dyn PreviewContext) {
         let mut state = context
             .extension(self.target, PAINT_PREVIEW_STATE)
             .and_then(|state| state.downcast_ref::<PaintPreviewState>())
@@ -937,7 +933,9 @@ fn draw_preview_drawing(
     renderer: PreviewPaintRenderer<'_>,
 ) {
     let frame = renderer.prepare(cache, drawing, revision);
-    draw_paint_layer(canvas, renderer, |canvas| renderer.draw(cache, canvas, &frame));
+    draw_paint_layer(canvas, renderer, |canvas| {
+        renderer.draw(cache, canvas, &frame)
+    });
 }
 
 fn draw_paint_layer(
@@ -1420,16 +1418,14 @@ impl PaintGesture {
                 palette: &self.palette,
                 ..renderer
             };
-            let base = active_renderer.prepare(drawing_cache, &self.base_drawing, self.base_revision);
+            let base =
+                active_renderer.prepare(drawing_cache, &self.base_drawing, self.base_revision);
             let active_drawing = PaintDrawing {
                 strokes: vec![stroke.clone()],
                 fills: Vec::new(),
             };
-            let active = active_renderer.prepare(
-                active_cache,
-                &active_drawing,
-                stroke.points.len() as u64,
-            );
+            let active =
+                active_renderer.prepare(active_cache, &active_drawing, stroke.points.len() as u64);
             draw_paint_layer(canvas, renderer, |canvas| {
                 for (cache, frame) in [(&mut *drawing_cache, &base), (&mut *active_cache, &active)]
                 {
@@ -1800,10 +1796,7 @@ fn draw_adjust_nodes(
     }
 }
 
-fn draw_stroke_transform(
-    painter: &PreviewCanvas,
-    mapping: &PaintMapping,
-) {
+fn draw_stroke_transform(painter: &PreviewCanvas, mapping: &PaintMapping) {
     let color = shrimply_preview_provider_nori::selection_color();
     let bounds =
         shrimply_preview_provider_nori::Rect::from_min_size(Vec2::ZERO, mapping.source_size);

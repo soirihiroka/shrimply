@@ -1,4 +1,5 @@
 use ffmpeg_next::{self as ffmpeg, util::format::pixel::Pixel};
+use ika::image::Raster;
 use panko_core::Time;
 use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
 use shrimply_project_document::project::Asset;
@@ -8,9 +9,6 @@ use shrimply_video_decoder::{
     DecodeControl, DecodeMode, DecodeOutcome, DecodedVisual, DecoderBackend, VideoDecoderSession,
 };
 use shrimply_visual_frame::VideoFrame;
-use skia_safe::Image;
-#[cfg(windows)]
-use skia_safe::{AlphaType, ColorType, Data, ImageInfo};
 use std::{
     collections::VecDeque,
     sync::{Arc, atomic::AtomicU64},
@@ -18,7 +16,7 @@ use std::{
 
 #[derive(Clone)]
 pub enum DecodedImage {
-    Raster(Image),
+    Raster(Raster),
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
     Video(Arc<VideoFrame>),
 }
@@ -26,14 +24,14 @@ pub enum DecodedImage {
 impl DecodedImage {
     pub fn width(&self) -> i32 {
         match self {
-            Self::Raster(image) => image.width(),
+            Self::Raster(image) => image.size()[0] as i32,
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
             Self::Video(video) => video.native().width() as i32,
         }
     }
     pub fn height(&self) -> i32 {
         match self {
-            Self::Raster(image) => image.height(),
+            Self::Raster(image) => image.size()[1] as i32,
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
             Self::Video(video) => video.native().height() as i32,
         }
@@ -210,15 +208,7 @@ impl Decoder {
         {
             pixels.extend_from_slice(&row[..row_bytes]);
         }
-        let info = ImageInfo::new(
-            (rgba.width() as i32, rgba.height() as i32),
-            ColorType::RGBA8888,
-            AlphaType::Unpremul,
-            None,
-        );
-        let image = skia_safe::images::raster_from_data(&info, Data::new_copy(&pixels), row_bytes)
-            .ok_or("create decoded Skia image")?;
-        Ok(DecodedImage::Raster(image))
+        Raster::from_rgba8([rgba.width(), rgba.height()], pixels).map(DecodedImage::Raster)
     }
 }
 

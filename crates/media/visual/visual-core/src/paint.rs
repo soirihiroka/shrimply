@@ -1,7 +1,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::generated::{GeneratedTransition, GeneratedVisual};
+use crate::generated::{self, GeneratedTransition, GeneratedVisual, VectorOperation};
+use ika::gpu::canvas::Canvas as IkaCanvas;
+use panko::{Affine2, Vec2};
+use panko_geometry::MorphFillType;
+use shrimply_paint_render::{ResolvedPaintAppearance, ResolvedShakyPath};
 use shrimply_project_document::project::{
     CanvasSize, DrawingFillMode, PaintTextureOptions, TransitionSide, VideoItem, VideoItemContent,
     VisualTransitionKind,
@@ -122,6 +126,15 @@ struct PaintReveal {
 }
 
 impl GeneratedVisual for PreparedPaint {
+    fn rasterize_ika(
+        &self,
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
+    ) -> Option<Result<Vec<u8>, String>> {
+        Some(self.rasterize(render_size, canvas_size, operations))
+    }
+
     fn take_error(&self) -> Option<String> {
         self.draw_error.borrow_mut().take()
     }
@@ -130,13 +143,55 @@ impl GeneratedVisual for PreparedPaint {
         canvas: &Canvas,
         _evaluation: &TransformEvaluation,
         _expressions: &mut TransformExpressionCache,
-        path_effect: Option<&skia_safe::PathEffect>,
+        _path_effect: Option<&skia_safe::PathEffect>,
     ) {
-        let result = shrimply_paint_render::draw(
+        // The transition host still exposes a Skia canvas. Present the
+        // prepared bitmap there while its caller migrates to rasterize_ika.
+        if let Err(error) = self.draw_legacy_canvas(canvas) {
+            *self.draw_error.borrow_mut() = Some(error.to_string());
+        }
+    }
+}
+
+impl PreparedPaint {
+    pub fn rasterize(
+        &self,
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
+    ) -> Result<Vec<u8>, String> {
+        let [width, height] = generated::size(render_size);
+        let [canvas_width, canvas_height] = generated::size(canvas_size);
+        let canvas = IkaCanvas::new([width, height]);
+        canvas.transform(Affine2::from_scale(Vec2::new(
+            width as f32 / canvas_width as f32,
+            height as f32 / canvas_height as f32,
+        )));
+        let shaky = operations
+            .iter()
+            .filter_map(|operation| match *operation {
+                VectorOperation::ShakyPath {
+                    amplitude,
+                    step_size,
+                    seed,
+                } => Some(ResolvedShakyPath {
+                    amplitude,
+                    step_size,
+                    seed,
+                }),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        generated::draw_ika_operations(&canvas, operations, &mut || self.draw_on(&canvas, &shaky))?;
+        generated::read_ika_canvas(&canvas)
+    }
+
+    fn draw_on(&self, canvas: &IkaCanvas, effects: &[ResolvedShakyPath]) -> Result<(), String> {
+        shrimply_paint_render::draw(
             &mut self.cache.borrow_mut(),
             canvas,
             &self.prepared,
-            shrimply_paint_render::ResolvedPaintAppearance {
+            ResolvedPaintAppearance {
                 palette: &self.palette,
                 reveal: self
                     .reveal
@@ -146,15 +201,15 @@ impl GeneratedVisual for PreparedPaint {
                         fill_opacity: &reveal.fill_opacity,
                     }),
             },
-            path_effect,
-        );
-        if let Err(error) = result {
-            *self.draw_error.borrow_mut() = Some(error.to_string());
-        }
+            effects,
+        )
     }
-}
 
-impl PreparedPaint {
+    fn draw_legacy_canvas(&self, canvas: &Canvas) -> Result<(), String> {
+        let pixels = self.rasterize(self.canvas_size, self.canvas_size, &[])?;
+        generated::present_ika_pixels(canvas, self.canvas_size, &pixels)
+    }
+
     pub fn morph_scene(&self) -> Option<crate::vector_morph::MorphScene> {
         let mut cache = self.cache.borrow_mut();
         let fill_paths =
@@ -163,15 +218,10 @@ impl PreparedPaint {
             shrimply_paint_render::prepare_stroke_paths(&mut cache, &self.prepared.outlines);
         let mut objects = Vec::with_capacity(fill_paths.len() + stroke_paths.len());
         for (fill, path) in self.prepared.geometry.fills.iter().zip(fill_paths.iter()) {
-            let paint =
-                shrimply_paint_render::morph_paint(&mut cache, self.palette.get(fill.color_index)?)
-                    .ok()?;
+            let paint = morph_paint(&mut cache, self.palette.get(fill.color_index)?).ok()?;
             objects.push(crate::vector_morph::MorphObject {
-                path: crate::vector_morph::skia_path_to_morph(path),
-                appearance: vec![crate::vector_morph::MorphPaintLayer {
-                    paint,
-                    offset: panko::Vec2::ZERO,
-                }],
+                path: shrimply_paint_render::morph_path(path, MorphFillType::EvenOdd),
+                appearance: vec![paint],
             });
         }
         for (outline, path) in self
@@ -181,17 +231,10 @@ impl PreparedPaint {
             .iter()
             .zip(stroke_paths.iter())
         {
-            let paint = shrimply_paint_render::morph_paint(
-                &mut cache,
-                self.palette.get(outline.color_index)?,
-            )
-            .ok()?;
+            let paint = morph_paint(&mut cache, self.palette.get(outline.color_index)?).ok()?;
             objects.push(crate::vector_morph::MorphObject {
-                path: crate::vector_morph::skia_path_to_morph(path),
-                appearance: vec![crate::vector_morph::MorphPaintLayer {
-                    paint,
-                    offset: panko::Vec2::ZERO,
-                }],
+                path: shrimply_paint_render::morph_path(path, MorphFillType::Winding),
+                appearance: vec![paint],
             });
         }
         Some(crate::vector_morph::MorphScene {
@@ -200,6 +243,21 @@ impl PreparedPaint {
             canvas_size: self.canvas_size,
         })
     }
+}
+
+fn morph_paint(
+    cache: &mut shrimply_paint_render::PaintCache,
+    entry: &shrimply_paint_render::ResolvedPaintPaletteEntry,
+) -> Result<crate::vector_morph::MorphPaintLayer, String> {
+    let mut paint = crate::vector_morph::MorphPaintLayer::fill(entry.color.into());
+    paint.pattern = entry
+        .texture
+        .as_ref()
+        .map(|texture| {
+            shrimply_paint_render::prepare_texture(cache, texture).map(|texture| texture.pattern())
+        })
+        .transpose()?;
+    Ok(paint)
 }
 
 fn drawing_reveal(
@@ -301,12 +359,8 @@ fn preflight_texture(
     cache: &mut shrimply_paint_render::PaintCache,
     texture: Option<&shrimply_paint_render::ResolvedPaintTexture>,
 ) -> Result<(), String> {
-    texture
-        .map(|texture| {
-            shrimply_paint_render::prepare_texture(cache, texture)
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        })
-        .transpose()
-        .map(|_| ())
+    if let Some(texture) = texture {
+        shrimply_paint_render::prepare_texture(cache, texture)?;
+    }
+    Ok(())
 }

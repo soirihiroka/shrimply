@@ -1,6 +1,6 @@
 //! HEIF and AVIF share the same Rust container, grid, crop, alpha and transform decoder.
-use imgalifier_heif::{CodecBackend, Colr, Decoder, Limits, Property, hevc::HevcBackend};
 use crate::{PixelData, Raster, RgbProfile};
+use imgalifier_heif::{CodecBackend, Colr, Decoder, Limits, Property, hevc::HevcBackend};
 
 pub(super) fn decode(bytes: &[u8], max_pixels: usize) -> Result<Raster, String> {
     let max_pixels = max_pixels.min(super::MAX_PIXELS);
@@ -47,10 +47,7 @@ pub(super) fn decode(bytes: &[u8], max_pixels: usize) -> Result<Raster, String> 
     }
 }
 
-fn render(
-    decoder: Decoder<'_, impl CodecBackend>,
-    max_pixels: usize,
-) -> Result<Raster, String> {
+fn render(decoder: Decoder<'_, impl CodecBackend>, max_pixels: usize) -> Result<Raster, String> {
     let info = decoder.info().map_err(|e| e.to_string())?;
     super::validate_size([info.width, info.height], max_pixels)?;
     let container = decoder.container();

@@ -112,7 +112,7 @@ impl Runtime {
             request["value"].as_f64().map(|value| value as f32),
         )?;
         drop(project);
-        self.prepare_preview_overlay(self.preview_size)?;
+        self.prepare_preview_overlay(self.preview_size, self.preview_density)?;
         Ok(self.preview_controls())
     }
 
@@ -273,6 +273,7 @@ impl Runtime {
                         selected.as_ref(),
                         clock,
                         configuration,
+                        self.preview_density,
                     )?,
                     ..Default::default()
                 },
@@ -331,7 +332,12 @@ impl Runtime {
         })
     }
 
-    pub fn prepare_preview_overlay(&mut self, size: panko::Vec2) -> Result<(), String> {
+    pub fn prepare_preview_overlay(
+        &mut self,
+        size: panko::Vec2,
+        density: f32,
+    ) -> Result<(), String> {
+        self.preview_density = density;
         self.dispatch_preview(size, Event::Prepare).map(|_| ())
     }
 
