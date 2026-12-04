@@ -1,4 +1,5 @@
 mod live;
+mod maintenance;
 mod media;
 mod server;
 mod store;
@@ -12,6 +13,15 @@ async fn main() -> Result<(), String> {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     if arguments.len() == 1 && arguments[0] == "--version" {
         println!("shrimply-project-server {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if arguments.len() == 1 && arguments[0] == "--build-info" {
+        println!(
+            "{}\t{}\t{}",
+            shrimply_project_protocol::SERVER_PROTOCOL,
+            env!("CARGO_PKG_VERSION"),
+            std::env::var("SHRIMPLY_BUILD_GIT_HASH").unwrap_or_default(),
+        );
         return Ok(());
     }
     let (address, database) = match arguments.as_slice() {

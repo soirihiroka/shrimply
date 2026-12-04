@@ -26,7 +26,7 @@ use shrimply_project_protocol::{
         STREAM_WINDOW_BYTES, TRANSFER_CHUNK_BYTES, validate_live_frame,
     },
 };
-use shrimply_rpc::{decode, encode, project as rpc};
+use shrimply_rpc::{decode, encode, project as rpc, project_maintenance as maintenance_rpc};
 use tokio::{
     net::TcpListener,
     sync::{RwLock, Semaphore},
@@ -41,6 +41,7 @@ use uuid::Uuid;
 
 use crate::{
     live::LiveHub,
+    maintenance,
     media::BlobStore,
     store::{Document, Failure, Presence, Store},
 };
@@ -61,6 +62,7 @@ struct Authority {
     session: hmac::Tag,
     sign_in: rpc::Session,
     login_attempts: Semaphore,
+    maintenance_socket: Option<PathBuf>,
 }
 
 pub async fn serve(
@@ -124,6 +126,9 @@ pub async fn serve(
         session,
         sign_in: rpc::Session { token },
         login_attempts: Semaphore::new(4),
+        maintenance_socket: std::env::var_os("SHRIMPLY_PROJECT_SERVER_MAINTENANCE_SOCKET")
+            .filter(|socket| !socket.is_empty())
+            .map(PathBuf::from),
     });
     let listener = TcpListener::bind(address)
         .await
@@ -152,19 +157,27 @@ pub async fn serve(
         rpc::project_service_server::ProjectServiceServer::new(ProjectRpc(authority.clone()))
             .max_decoding_message_size(MAX_RPC_BYTES)
             .max_encoding_message_size(MAX_RPC_BYTES);
-    let service = tonic::service::interceptor::InterceptedService::new(
-        service,
-        move |request: Request<()>| {
-            if !verify(&authority.signing_key, &request, &authority.session) {
-                return Err(Status::unauthenticated(
-                    "Sign in to this project server again",
-                ));
-            }
-            Ok(request)
-        },
-    );
+    let maintenance = maintenance_rpc::project_maintenance_server::ProjectMaintenanceServer::new(
+        ProjectRpc(authority.clone()),
+    )
+    .max_decoding_message_size(1024);
+    let authenticate = move |request: Request<()>| {
+        if !verify(&authority.signing_key, &request, &authority.session) {
+            return Err(Status::unauthenticated(
+                "Sign in to this project server again",
+            ));
+        }
+        Ok(request)
+    };
     let routes = Routes::new(login)
-        .add_service(service)
+        .add_service(tonic::service::interceptor::InterceptedService::new(
+            service,
+            authenticate.clone(),
+        ))
+        .add_service(tonic::service::interceptor::InterceptedService::new(
+            maintenance,
+            authenticate,
+        ))
         .into_axum_router()
         .route_service(
             "/v1",
@@ -231,6 +244,13 @@ fn advertise(address: SocketAddr, name: Option<&str>) -> mdns_sd::Result<mdns_sd
 struct ProjectRpc(Arc<Authority>);
 
 impl ProjectRpc {
+    fn maintenance_socket(&self) -> Result<&Path, Status> {
+        self.0
+            .maintenance_socket
+            .as_deref()
+            .ok_or_else(|| Status::unimplemented("Remote maintenance is disabled"))
+    }
+
     async fn store<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut Store) -> Result<T, Failure> + Send + 'static,
@@ -296,6 +316,61 @@ impl ProjectRpc {
 }
 
 #[tonic::async_trait]
+impl maintenance_rpc::project_maintenance_server::ProjectMaintenance for ProjectRpc {
+    async fn available(
+        &self,
+        _request: Request<maintenance_rpc::Empty>,
+    ) -> Reply<maintenance_rpc::Plan> {
+        let mut plan = maintenance::available(self.maintenance_socket()?).await?;
+        if self.0.version.git_hash.as_deref() == Some(plan.revision.as_str()) {
+            return Err(Status::not_found("The staged build is already running"));
+        }
+        plan.running_revision = self.0.version.git_hash.clone().unwrap_or_default();
+        Ok(Response::new(plan))
+    }
+
+    async fn apply(
+        &self,
+        request: Request<maintenance_rpc::Plan>,
+    ) -> Reply<maintenance_rpc::Empty> {
+        let socket = self.maintenance_socket()?;
+        let plan = request.into_inner();
+        maintenance::validate(&plan)?;
+        if self.0.version.git_hash.as_deref().unwrap_or_default() != plan.running_revision {
+            return Err(Status::failed_precondition(
+                "The running project server build changed",
+            ));
+        }
+        if self.0.version.git_hash.as_deref() == Some(plan.revision.as_str()) {
+            return Err(Status::failed_precondition(
+                "The staged build is already running",
+            ));
+        }
+        let action = maintenance::action_name(&plan)?;
+        let command = format!(
+            "apply\t{action}\t{}\t{}\t{}\n",
+            plan.protocol, plan.version, plan.revision,
+        );
+        self.0.live.begin_maintenance()?;
+        let result = maintenance::exchange(socket, &command)
+            .await
+            .and_then(|reply| {
+                if reply == "accepted" {
+                    Ok(Response::new(maintenance_rpc::Empty {}))
+                } else {
+                    Err(Status::failed_precondition(
+                        "The staged build changed. Check the server version again.",
+                    ))
+                }
+            });
+        if result.is_err() {
+            self.0.live.cancel_maintenance();
+        }
+        result
+    }
+}
+
+#[tonic::async_trait]
 impl rpc::project_sign_in_server::ProjectSignIn for ProjectRpc {
     async fn sign_in(&self, request: Request<rpc::Empty>) -> Reply<rpc::Session> {
         let _attempt = self.0.login_attempts.try_acquire().map_err(|_| {
@@ -333,9 +408,9 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     async fn create(&self, request: Request<rpc::CreateRequest>) -> Reply<rpc::Document> {
         let request = request.into_inner();
         let project = uuid(&request.project)?;
-        let document = decode_value(&request.document)?;
+        validate_payload_size(&request.document)?;
         let version = self
-            .store(move |store| store.create(project, document))
+            .store(move |store| store.create(project, request.document))
             .await?;
         document_reply(version)
     }
@@ -407,11 +482,12 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     async fn publish(&self, request: Request<rpc::PublishRequest>) -> Reply<rpc::Revision> {
         let request = request.into_inner();
         let project = uuid(&request.project)?;
+        validate_payload_size(&request.document)?;
         let publication = PublishRequest {
             operation_id: uuid(&request.operation)?,
             operation_digest: request.operation_digest,
             base_revision: request.base_revision,
-            project: decode_value(&request.document)?,
+            project: request.document,
             media: request.media,
         };
         let revision = self
@@ -746,12 +822,17 @@ fn waveform_project(value: &Document) -> Result<Project, Failure> {
 }
 
 fn decode_value<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Status> {
+    validate_payload_size(bytes)?;
+    decode(bytes).map_err(|error| Status::invalid_argument(error.to_string()))
+}
+
+fn validate_payload_size(bytes: &[u8]) -> Result<(), Status> {
     if bytes.len() > MAX_DOCUMENT_BYTES {
         return Err(Status::resource_exhausted(
             "project payload exceeds the maximum size",
         ));
     }
-    decode(bytes).map_err(|error| Status::invalid_argument(error.to_string()))
+    Ok(())
 }
 
 fn encode_value(value: &impl Serialize) -> Result<Vec<u8>, Status> {

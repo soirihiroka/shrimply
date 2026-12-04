@@ -27,7 +27,7 @@ use shrimply_project_protocol::{
     valid_digest,
 };
 use shrimply_resource_pipeline::fingerprint::Writer;
-use shrimply_rpc::{decode, encode, project as rpc};
+use shrimply_rpc::{decode, encode, project as rpc, project_maintenance as maintenance};
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt},
     sync::mpsc,
@@ -370,6 +370,42 @@ impl ProjectClient {
             .and_then(reqwest::blocking::Response::error_for_status)
             .and_then(reqwest::blocking::Response::json)
             .map_err(RequestError::Transport)
+    }
+
+    pub fn maintenance_plan(&self) -> Result<maintenance::Plan, RequestError> {
+        let mut rpc =
+            maintenance::project_maintenance_client::ProjectMaintenanceClient::with_origin(
+                self.control.clone(),
+                self.origin.clone(),
+            );
+        call(rpc.available(self.request(maintenance::Empty {})?))
+    }
+
+    pub fn apply_maintenance(&self, plan: maintenance::Plan) -> Result<(), String> {
+        let mut rpc =
+            maintenance::project_maintenance_client::ProjectMaintenanceClient::with_origin(
+                self.control.clone(),
+                self.origin.clone(),
+            );
+        call(
+            rpc.apply(
+                self.request(plan.clone())
+                    .map_err(|error| error.to_string())?,
+            ),
+        )
+        .map_err(|error| error.to_string())?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(50);
+        while std::time::Instant::now() < deadline {
+            if self.version().is_ok_and(|version| {
+                version.protocol == plan.protocol
+                    && version.version.as_deref() == Some(plan.version.as_str())
+                    && version.git_hash.as_deref() == Some(plan.revision.as_str())
+            }) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        Err("The project server did not return with the expected build.".into())
     }
 
     pub fn get(&self, id: Uuid) -> Result<ProjectVersion, RequestError> {

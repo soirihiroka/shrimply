@@ -116,6 +116,7 @@ internal fun ProjectApp(
     var choicesBottomSheet by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var versionOpen by rememberSaveable { mutableStateOf<String?>(null) }
     var versionMessage by rememberSaveable { mutableStateOf("") }
+    var versionMaintenance by rememberSaveable { mutableStateOf<String?>(null) }
     var comment by rememberSaveable { mutableStateOf(false) }
     var importTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingRemux by rememberSaveable(workspaceKey) { mutableStateOf<String?>(null) }
@@ -165,9 +166,11 @@ internal fun ProjectApp(
                 projectServerAccess()
             }
             val response = timeline.request(request)
+            check(!response.has("error")) { response.getString("error") }
             response.optJSONObject("version_mismatch")?.let { mismatch ->
                 versionMessage = mismatch.getString("body")
                 versionOpen = request.put("force_version", mismatch.getJSONObject("identity")).toString()
+                versionMaintenance = mismatch.optJSONObject("maintenance")?.toString()
             }
         }
         catch (failure: Exception) { files.cancelOpen(); throw failure }
@@ -409,13 +412,33 @@ internal fun ProjectApp(
     }
     versionOpen?.let { request ->
         val dismiss = { versionOpen = null; files.cancelOpen() }
+        val maintenance = versionMaintenance?.let(::JSONObject)
+        fun retry(maintain: Boolean) {
+            versionOpen = null
+            action {
+                val next = JSONObject(request)
+                if (maintain && maintenance != null) {
+                    val identity = next.remove("force_version")
+                    next.put("maintain_version", JSONObject()
+                        .put("identity", identity)
+                        .put("revision", maintenance.getString("revision")))
+                }
+                openRequest(next)
+            }
+        }
         AlertDialog(onDismissRequest = dismiss, title = { Text(tr("Service Version Mismatch")) },
             text = { Text(versionMessage) },
-            dismissButton = { TextButton(onClick = dismiss) { Text(tr("Close")) } },
-            confirmButton = { TextButton(onClick = {
-                versionOpen = null
-                action { openRequest(JSONObject(request)) }
-            }) { Text(tr("Open Anyway")) } })
+            dismissButton = {
+                TextButton(onClick = dismiss) { Text(tr("Close")) }
+                if (maintenance != null) {
+                    TextButton(onClick = { retry(false) }) { Text(tr("Open Anyway")) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { retry(maintenance != null) }) {
+                    Text(tr(maintenance?.getString("label") ?: "Open Anyway"))
+                }
+            })
     }
     if (create && schema.has("frame_rates")) AlertDialog(
         modifier = Modifier.imePadding(),

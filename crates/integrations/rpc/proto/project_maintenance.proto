@@ -1,0 +1,23 @@
+syntax = "proto3";
+package shrimply.project.maintenance.v1;
+
+service ProjectMaintenance {
+  rpc Available(Empty) returns (Plan);
+  rpc Apply(Plan) returns (Empty);
+}
+
+message Empty {}
+
+enum Action {
+  UNSPECIFIED = 0;
+  RESTART = 1;
+  UPGRADE = 2;
+}
+
+message Plan {
+  Action action = 1;
+  uint32 protocol = 2;
+  string version = 3;
+  string revision = 4;
+  string running_revision = 5;
+}

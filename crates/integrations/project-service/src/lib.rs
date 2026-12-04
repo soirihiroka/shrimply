@@ -13,6 +13,7 @@ pub use shrimply_project_protocol::{
     LiveControlState, LiveFrame, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
     MediaBlob, MeshHostDevices, SERVER_PROTOCOL, ServerVersion, blob_digest,
 };
+pub use shrimply_rpc::project_maintenance::{Action as MaintenanceAction, Plan as MaintenancePlan};
 pub use workspace::{ProjectLink, SharedWorkspace, WorkspaceUpdate, prepare_uploads};
 
 use serde::{Deserialize, Serialize};

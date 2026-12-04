@@ -6,7 +6,9 @@ use std::{cmp::Ordering, fmt, path::PathBuf};
 use shrimply_editing_api::bridge::{Bridge, BridgeError};
 use shrimply_editing_api::protocol::BuildVersion;
 use shrimply_project_document::project::ProjectLockOwner;
-use shrimply_project_service::{ProjectClient, SERVER_PROTOCOL, ServerVersion};
+use shrimply_project_service::{
+    MaintenanceAction, MaintenancePlan, ProjectClient, SERVER_PROTOCOL, ServerVersion,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VersionMismatch {
@@ -26,6 +28,10 @@ pub enum MatchVersion {
     RestartLegacyService(ProjectLockOwner),
     RestartService(ProjectLockOwner),
     RestartEditor(PathBuf),
+    MaintainRemote {
+        server: String,
+        plan: MaintenancePlan,
+    },
 }
 
 impl MatchVersion {
@@ -34,7 +40,18 @@ impl MatchVersion {
             Self::RestartLegacyService(_) => "Restart Local Service Anyway",
             Self::RestartService(_) => "Restart Local Service",
             Self::RestartEditor(_) => "Restart Shrimply",
+            Self::MaintainRemote { plan, .. } => match plan.action() {
+                MaintenanceAction::Restart => "Restart Remote Server",
+                _ => "Upgrade and Restart Remote Server",
+            },
         }
+    }
+
+    pub fn apply_remote(&self) -> Result<(), String> {
+        let Self::MaintainRemote { server, plan } = self else {
+            return Err("The action requires a local project service.".into());
+        };
+        ProjectClient::new(server)?.apply_maintenance(plan.clone())
     }
 
     /// Returns true when the current editor should retry opening the project.
@@ -52,6 +69,10 @@ impl MatchVersion {
                     .map_err(|error| error.to_string())?;
                 Ok(false)
             }
+            Self::MaintainRemote { .. } => {
+                self.apply_remote()?;
+                Ok(true)
+            }
         }
     }
 }
@@ -68,8 +89,22 @@ impl VersionPrompt {
     }
 
     pub fn remote(server: &str) -> Option<Self> {
-        let service = ProjectClient::new(server).ok()?.version().ok()?;
-        Self::for_remote(server, service)
+        let client = ProjectClient::new(server).ok()?;
+        let mut prompt = Self::for_remote(server, client.version().ok()?)?;
+        let app = BuildVersion::current();
+        prompt.action = client.maintenance_plan().ok().and_then(|plan| {
+            (plan.protocol == SERVER_PROTOCOL
+                && plan.version == app.version
+                && matches!(
+                    plan.action(),
+                    MaintenanceAction::Restart | MaintenanceAction::Upgrade
+                ))
+            .then(|| MatchVersion::MaintainRemote {
+                server: server.to_owned(),
+                plan,
+            })
+        });
+        Some(prompt)
     }
 
     pub(super) fn for_remote(server: &str, service: ServerVersion) -> Option<Self> {

@@ -177,6 +177,7 @@ struct HubInner {
     nodes: HashMap<(Uuid, String), (MeshHostDevices, Instant)>,
     channels: HashMap<(Uuid, Uuid), Arc<LiveChannel>>,
     recordings: HashMap<(Uuid, Uuid), LiveRecordingSessionState>,
+    maintenance_until: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -185,6 +186,32 @@ pub(super) struct LiveHub {
 }
 
 impl LiveHub {
+    pub(super) fn begin_maintenance(&self) -> Result<(), Status> {
+        let mut inner = self.inner.lock().expect("live hub poisoned");
+        if !inner.recordings.is_empty() {
+            return Err(Status::failed_precondition(
+                "Finish active recordings before restarting",
+            ));
+        }
+        if inner
+            .maintenance_until
+            .is_some_and(|until| until > Instant::now())
+        {
+            return Err(Status::failed_precondition(
+                "Server maintenance is already in progress",
+            ));
+        }
+        inner.maintenance_until = Some(Instant::now() + Duration::from_secs(60));
+        Ok(())
+    }
+
+    pub(super) fn cancel_maintenance(&self) {
+        self.inner
+            .lock()
+            .expect("live hub poisoned")
+            .maintenance_until = None;
+    }
+
     pub(super) fn upsert_node(&self, project: Uuid, node: MeshHostDevices) {
         let mut inner = self.inner.lock().expect("live hub poisoned");
         let host_id = node.host_id.clone();
@@ -339,6 +366,14 @@ impl LiveHub {
             return Err(Status::invalid_argument("a recording range is required"));
         }
         let mut inner = self.inner.lock().expect("live hub poisoned");
+        if inner
+            .maintenance_until
+            .is_some_and(|until| until > Instant::now())
+        {
+            return Err(Status::failed_precondition(
+                "Server maintenance is in progress",
+            ));
+        }
         let key = (project, state.recording_id);
         if let Some(prior) = inner.recordings.get(&key) {
             return Ok(prior.clone());

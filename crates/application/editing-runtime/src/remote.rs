@@ -349,13 +349,23 @@ impl Session {
                 } else {
                     RETRY_INTERVAL
                 };
-            self.last_error = match result {
+            let error = match result {
                 Ok(conflict) => conflict,
                 Err(error) => {
                     self.participants.clear();
                     Some(error)
                 }
             };
+            if error != self.last_error
+                && let Some(message) = &error
+            {
+                tracing::warn!(
+                    project = %self.workspace.link().project_id,
+                    error = %message,
+                    "Shared project synchronization failed"
+                );
+            }
+            self.last_error = error;
         }
         if Instant::now() < self.next_sync {
             return;

@@ -25,6 +25,10 @@ mod shrimply {
 
 pub use shrimply::{editing::v2 as editing, project::v4 as project, waveform};
 
+pub mod project_maintenance {
+    tonic::include_proto!("shrimply.project.maintenance.v1");
+}
+
 pub fn encode(value: &impl Serialize) -> Result<Vec<u8>, rmp_serde::encode::Error> {
     let mut data = Vec::new();
     value.serialize(

@@ -13,7 +13,7 @@ use shrimply_project_protocol::{
     LEGACY_CHECKPOINT_FIELD, LivePlaybackClaim, LivePlaybackOwner, ProjectSummary, ProjectVersion,
     PublishRequest, SyncResponse, valid_digest,
 };
-use shrimply_rpc::{decode, encode};
+use shrimply_rpc::decode;
 use uuid::Uuid;
 
 use crate::media::BlobStore;
@@ -272,12 +272,12 @@ impl Store {
     pub(super) fn create(
         &mut self,
         id: Uuid,
-        project: Document,
+        payload: Vec<u8>,
     ) -> Result<ProjectVersion<Document>, Failure> {
-        let bytes = encode_document(&project)?;
+        let project = read_document(&payload)?;
         let created = self.connection.execute(
             "INSERT INTO projects (id, revision, document, name, opened_at) VALUES (?1, 0, ?2, ?3, unixepoch()) ON CONFLICT(id) DO NOTHING",
-            params![id.to_string(), bytes, project_name(&project)],
+            params![id.to_string(), payload, project_name(&project)],
         )?;
         if created == 0 {
             return Err(Failure::Conflict(self.session(id)?.revision));
@@ -364,7 +364,7 @@ impl Store {
     pub(super) fn publish(
         &mut self,
         id: Uuid,
-        request: PublishRequest<Document>,
+        request: PublishRequest<Vec<u8>>,
     ) -> Result<u64, Failure> {
         if !valid_digest(&request.operation_digest) {
             return Err(Failure::BadRequest("invalid operation digest".into()));
@@ -391,7 +391,7 @@ impl Store {
                 )));
             }
         }
-        let bytes = encode_document(&request.project)?;
+        let document = read_document(&request.project)?;
         let key = id.to_string();
         let operation = request.operation_id.to_string();
         let previous_revision = i64::try_from(current_revision)
@@ -402,7 +402,7 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let changed = transaction.execute(
             "UPDATE projects SET revision = ?1, document = ?2, name = ?3 WHERE id = ?4 AND revision = ?5",
-            params![revision, bytes, project_name(&request.project), key, previous_revision],
+            params![revision, request.project, project_name(&document), key, previous_revision],
         )?;
         if changed != 1 {
             transaction.rollback()?;
@@ -420,7 +420,7 @@ impl Store {
         )?;
         transaction.commit()?;
         let revision = from_disk_revision(revision)?;
-        session.document = Arc::new(request.project);
+        session.document = Arc::new(document);
         session.revision = revision;
         Ok(revision)
     }
@@ -446,13 +446,15 @@ impl Store {
     }
 }
 
-fn encode_document(project: &Document) -> Result<Vec<u8>, Failure> {
+fn read_document(payload: &[u8]) -> Result<Document, Failure> {
+    let project: Document =
+        decode(payload).map_err(|error| Failure::BadRequest(error.to_string()))?;
     if project.contains_key(LEGACY_CHECKPOINT_FIELD) {
         return Err(Failure::BadRequest(
             "project document contains a reserved checkpoint field".into(),
         ));
     }
-    encode(project).map_err(|error| Failure::BadRequest(error.to_string()))
+    Ok(project)
 }
 
 fn decode_document(bytes: &[u8]) -> Result<Document, Failure> {

@@ -6,6 +6,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     println!("cargo:rerun-if-env-changed=PROTOC");
     println!("cargo:rerun-if-changed=proto/project.proto");
+    println!("cargo:rerun-if-changed=proto/project_maintenance.proto");
     println!("cargo:rerun-if-changed=proto/editing.proto");
     println!("cargo:rerun-if-changed=proto/waveform.proto");
     config.protoc_executable(protoc);
@@ -17,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         config,
         &[
             "proto/project.proto",
+            "proto/project_maintenance.proto",
             "proto/editing.proto",
             "proto/waveform.proto",
         ],

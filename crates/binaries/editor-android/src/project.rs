@@ -5,7 +5,7 @@ use panko_core::Time;
 use serde_json::{Value, json};
 #[cfg(target_os = "android")]
 use shrimply_editing_runtime::{
-    attached::{self, VersionMismatch, VersionPrompt},
+    attached::{self, MatchVersion, VersionMismatch, VersionPrompt},
     embedded,
 };
 use shrimply_project_document::{
@@ -946,11 +946,27 @@ fn check_server_version(server: &str, request: &Value) -> Result<Option<VersionM
         unreachable!("remote probe returns a remote mismatch");
     };
     let identity = json!({ "server": server, "version": service });
+    let maintenance = match &prompt.action {
+        Some(action @ MatchVersion::MaintainRemote { plan, .. }) => {
+            if request["maintain_version"]["identity"] == identity
+                && request["maintain_version"]["revision"] == plan.revision.as_str()
+            {
+                action
+                    .apply_remote()
+                    .map_err(|error| json!({"error": error}))?;
+                return Ok(None);
+            }
+            Some(json!({"label": action.label(), "revision": plan.revision}))
+        }
+        _ => None,
+    };
     if *forced == identity {
         Ok(Some(prompt.mismatch))
     } else {
         Err(json!({
-            "version_mismatch": { "body": prompt.to_string(), "identity": identity }
+            "version_mismatch": {
+                "body": prompt.to_string(), "identity": identity, "maintenance": maintenance
+            }
         }))
     }
 }
