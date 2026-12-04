@@ -3,31 +3,64 @@
 ```ebi-demo-open
 fn tiles(): List<Element> {
     return [
-        <Box w-26 h-18 shrink-0 rounded-5 bg-blue3/>,
-        <Box w-26 h-18 shrink-0 rounded-5 bg-purple3/>,
-        <Box w-26 h-18 shrink-0 rounded-5 bg-orange3/>,
-        <Box w-26 h-18 shrink-0 rounded-5 bg-green3/>,
+        <Box w-26 h-full shrink-0 rounded-5 bg-blue3/>,
+        <Box w-26 h-full shrink-0 rounded-5 bg-purple3/>,
+        <Box w-26 h-full shrink-0 rounded-5 bg-orange3/>,
+        <Box w-26 h-full shrink-0 rounded-5 bg-green3/>,
     ]
 }
 
-<Box w-94% p-12 gap-12 flex-row items-start rounded-xl bg-card_bg_dark
+mut compression = 0
+sig row_width = 100% - 42% * compression
+sig row_height = 32pt - 6pt * compression
+sig column_width = 100% - 18% * compression
+sig column_height = 198pt - 82pt * compression
+
+<Box w-94% h-244 p-10 gap-12 flex-row items-start rounded-xl bg-dark4
     x_align={Align.Center} y_align={Align.Center}>
-    <Box w-70% shrink-0 flex-col gap-6>
+    <Box w-70% shrink-0 flex-col gap-5>
         <Text text-sm fill="light1">Fixed gap</Text>
-        <Box w-full h-34 p-8 flex-row gap-10 items-center rounded-8 bg-dark3 children={tiles()}/>
+        <Box width={row_width} height={row_height} p-6 flex-row gap-10 items-center
+            rounded-8 bg-dark3 children={tiles()}/>
         <Text text-sm fill="light1">Space between</Text>
-        <Box w-full h-34 p-8 flex-row justify-between items-center rounded-8 bg-dark3 children={tiles()}/>
+        <Box width={row_width} height={row_height} p-6 flex-row justify-between items-center
+            rounded-8 bg-dark3 children={tiles()}/>
         <Text text-sm fill="light1">Space around</Text>
-        <Box w-full h-34 p-8 flex-row justify-around items-center rounded-8 bg-dark3 children={tiles()}/>
+        <Box width={row_width} height={row_height} p-6 flex-row justify-around items-center
+            rounded-8 bg-dark3 children={tiles()}/>
+        <Text text-sm fill="light1">Row growth</Text>
+        <Box width={row_width} height={row_height} p-6 gap-10 flex-row rounded-8 bg-dark3>
+            <Box w-26 h-full shrink-0 rounded-5 bg-blue3/>
+            <Box basis-48 grow h-full rounded-5 bg-purple3/>
+            <Box basis-52 flex_grow={2} h-full rounded-5 bg-orange3/>
+            <Box w-26 h-full shrink-0 rounded-5 bg-green3/>
+        </Box>
     </Box>
-    <Box grow flex-col gap-6>
-        <Text text-sm fill="light1">Column</Text>
-        <Box w-full h-138 p-8 flex-col justify-between items-center rounded-8 bg-dark3 children={tiles()}/>
+    <Box grow flex-col gap-5>
+        <Text text-sm fill="light1">Column growth</Text>
+        <Box width={column_width} height={column_height} p-6 gap-6 flex-col items-center rounded-8 bg-dark3>
+            <Box w-26 h-18 shrink-0 rounded-5 bg-blue3/>
+            <Box w-26 basis-34 grow rounded-5 bg-purple3/>
+            <Box w-26 basis-34 flex_grow={2} rounded-5 bg-orange3/>
+            <Box w-26 h-18 shrink-0 rounded-5 bg-green3/>
+        </Box>
     </Box>
 </Box>
+
+wait(450ms)
+animate(compression, to=1, duration=1100ms, ease="smootherstep")
+wait(450ms)
+animate(compression, to=0, duration=1100ms, ease="smootherstep")
 ```
 
-A fixed `gap-10` keeps the tiles 10 points apart. `justify-between` puts spare space between tiles. With `justify-around`, the outside gaps are half as wide as the gaps between tiles. The column distributes the same four tiles vertically.
+As the boxes resize, `gap-10` keeps the first row's tiles 10 points apart.
+`justify-between` puts the available space between tiles. With
+`justify-around`, the outside gaps are half as wide as the gaps between tiles.
+
+In the growth examples, the blue and green tiles keep their main-axis size with
+`shrink-0`. The purple and orange tiles start from their `basis-*` sizes and
+shrink when space runs out. With room to grow, orange takes twice as much
+extra space as purple. This changes widths in the row and heights in the column.
 
 Use [Animation](layout-and-animation.md) to lay out when actions play. Its gap and padding use durations.
 
@@ -52,7 +85,7 @@ fn tile(width: Length, color: Color): Element {
 
 mut wrap_width = 100%
 
-<Box w-94% p-12 gap-7 flex-col items-start rounded-xl bg-card_bg_dark
+<Box w-94% p-12 gap-7 flex-col items-start rounded-xl bg-dark4
     x_align={Align.Center} y_align={Align.Center}>
     <Text text-sm fill="light1">Fixed, growing, and percentage widths</Text>
     <Box w-full h-42 p-6 gap-6 flex-row rounded-8 bg-dark3>

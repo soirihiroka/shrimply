@@ -4,6 +4,8 @@
 pub use wgpu;
 
 #[cfg(feature = "scene")]
+pub mod canvas;
+#[cfg(feature = "scene")]
 pub mod scene;
 
 /// Allocate a single-layer 2D render or sampled texture.

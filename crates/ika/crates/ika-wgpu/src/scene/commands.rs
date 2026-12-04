@@ -1,5 +1,5 @@
 use ika_2d::{Corners, Mesh, Rect, box_contains};
-use panko::{Affine2, Vec2};
+use panko::{Affine2, Color, LayerBlendMode, Vec2};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -80,6 +80,14 @@ pub enum Image<'a> {
         size: [u32; 2],
         pixels: &'a [u8],
     },
+    /// Repeated single-byte alpha coverage tinted by the geometry's normal brush.
+    AlphaPattern {
+        revision: u64,
+        size: [u32; 2],
+        pixels: &'a [u8],
+        /// Maps local vertices to normalized texture coordinates.
+        uv: Affine2,
+    },
     Shader {
         /// Unique to this shader and its sampled inputs within the frame.
         identity: usize,
@@ -102,6 +110,37 @@ pub struct Material<'a> {
     pub backdrop: bool,
 }
 
+/// A filter or blend applied once to the resolved contents of a 2D layer.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LayerEffect {
+    #[default]
+    Normal,
+    Blend(LayerBlendMode),
+    Add,
+    Hsv {
+        hue_turns: f32,
+        saturation: f32,
+        value: f32,
+    },
+    Outline {
+        sigma: f32,
+        alpha_gain: f32,
+        color: Color,
+    },
+}
+
+impl LayerEffect {
+    pub(super) fn is_normal(self) -> bool {
+        matches!(
+            self,
+            Self::Normal
+                | Self::Blend(
+                    LayerBlendMode::PassThrough | LayerBlendMode::Normal | LayerBlendMode::Dissolve
+                )
+        )
+    }
+}
+
 /// Allows an application to keep metadata on its retained tree without copying it.
 pub trait DrawCommand: Sized {
     fn draw_command(&self) -> Command<'_, Self>;
@@ -110,9 +149,10 @@ pub trait DrawCommand: Sized {
     fn reads_backdrop(&self) -> bool {
         match self.draw_command() {
             Command::Material { material, .. } => material.backdrop,
-            Command::Layer { commands, .. } | Command::Replay(commands) => {
-                commands.iter().any(Self::reads_backdrop)
-            }
+            Command::Layer {
+                commands, effect, ..
+            } => effect.is_normal() && commands.iter().any(Self::reads_backdrop),
+            Command::Replay(commands) => commands.iter().any(Self::reads_backdrop),
             Command::Draw { .. } => false,
         }
     }
@@ -133,6 +173,7 @@ pub enum Command<'a, C> {
         commands: &'a [C],
         opacity: f32,
         region: Region,
+        effect: LayerEffect,
     },
     Replay(&'a [C]),
 }

@@ -11,6 +11,5 @@ shrimply-paint-model = { workspace = true }
 shrimply-paint-render = { workspace = true }
 shrimply-preview-provider-nori = { workspace = true }
 shrimply-timeline-value = { workspace = true }
-panko-geometry = { workspace = true, features = ["skia"] }
+panko-geometry.workspace = true
 uuid.workspace = true
-skia-safe.workspace = true

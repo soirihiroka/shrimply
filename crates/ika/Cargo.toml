@@ -14,8 +14,8 @@ icons = ["dep:ika-icons"]
 icon-draw = ["icons", "draw-svg", "scene", "dep:usvg", "dep:panko"]
 image = ["dep:ika-image"]
 layout = ["dep:ika-layout"]
-loading = ["draw", "fonts", "ika-fonts/system", "scene", "dep:panko", "dep:wgpu"]
-scene = ["gpu", "ika-wgpu/scene"]
+loading = ["draw", "fonts", "ika-fonts/system", "scene", "dep:panko"]
+scene = ["gpu", "ika-wgpu/scene", "dep:wgpu"]
 
 [dependencies]
 panko = { workspace = true, optional = true }

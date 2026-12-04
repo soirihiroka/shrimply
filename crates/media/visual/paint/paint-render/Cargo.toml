@@ -4,10 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-shrimply-drawing.workspace = true
-skia-safe.workspace = true
+ika = { workspace = true, features = ["draw", "scene"] }
+image = { workspace = true, features = ["bmp", "ico", "webp", "tiff", "hdr", "exr"] }
+lyon_path = "1"
 shrimply-asset = { workspace = true }
 shrimply-paint-geometry = { workspace = true }
 shrimply-paint-model = { workspace = true }
-panko = { workspace = true, features = ["skia"] }
+panko.workspace = true
+panko-core.workspace = true
 panko-geometry = { workspace = true }

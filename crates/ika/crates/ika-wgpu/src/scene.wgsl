@@ -98,7 +98,7 @@ fn shade(in: Vertex) -> vec4<f32> {
     let draw = draws[in.draw];
     let opacity = geometry_opacity(in);
 
-    if draw.image.x != 0u {
+    if draw.image.x == 1u || draw.image.x == 2u {
         let sample_color = textureSampleLevel(image, image_sampler, in.uv, 0.0);
         var premul = sample_color;
         if draw.image.x == 1u {
@@ -128,6 +128,9 @@ fn shade(in: Vertex) -> vec4<f32> {
     let diffuse = abs(dot(draw.normal.xyz, light));
     let illumination = mix(1.0, 0.45 + 0.55 * diffuse, draw.normal.w);
     color = vec4f(color.rgb * illumination, color.a * opacity);
+    if draw.image.x == 3u {
+        color.a *= textureSampleLevel(image, image_sampler, in.uv, 0.0).r;
+    }
     return vec4<f32>(color.rgb * color.a, color.a);
 }
 

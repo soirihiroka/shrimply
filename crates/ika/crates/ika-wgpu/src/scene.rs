@@ -169,8 +169,9 @@ pub struct GpuRenderer {
     scene_layout: wgpu::BindGroupLayout,
     image_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    repeat_sampler: wgpu::Sampler,
     white: Arc<wgpu::BindGroup>,
-    images: Cache<u64, wgpu::BindGroup>,
+    images: Cache<(u64, bool), wgpu::BindGroup>,
     shaders: Cache<String, wgpu::ComputePipeline>,
     shader_targets: Cache<shader::TargetKey, shader::Target>,
     multisample: Option<([u32; 2], wgpu::TextureView)>,
@@ -263,7 +264,15 @@ impl GpuRenderer {
             scene_pipeline("translucent", depth_state(false), &transparency::targets());
         let transparency = transparency::Composite::new(&device, format);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
-        let white = image_view(&device, &queue, [1, 1], &[255; 4]);
+        let repeat_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Ika repeating alpha pattern"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let white = image_view(&device, &queue, [1, 1], &[255; 4], false);
         let materials = materials::Renderer::new(&device, &scene_layout, white.clone());
         let white = Arc::new(bind_image(&device, &image_layout, &sampler, &white));
         Self {
@@ -280,6 +289,7 @@ impl GpuRenderer {
             scene_layout,
             image_layout,
             sampler,
+            repeat_sampler,
             white,
             images: Cache::new(128 * 1024 * 1024, 256),
             shaders: Cache::new(4 * 1024 * 1024, 32),
@@ -574,13 +584,19 @@ impl GpuRenderer {
                     projection,
                     image,
                 } => {
-                    let (image, mode) = match image {
-                        None => (self.white.clone(), 0),
+                    let (image, mode, uv) = match image {
+                        None => (self.white.clone(), 0, None),
                         Some(Image::Bitmap {
                             revision,
                             size,
                             pixels,
-                        }) => (self.image(revision, size, pixels)?, 1),
+                        }) => (self.image(revision, size, pixels, false)?, 1, None),
+                        Some(Image::AlphaPattern {
+                            revision,
+                            size,
+                            pixels,
+                            uv,
+                        }) => (self.image(revision, size, pixels, true)?, 3, Some(uv)),
                         Some(Image::Shader { identity, shader }) => {
                             let slot = frame.shader_images.len();
                             let group = match frame.shader_images.entry(identity) {
@@ -591,14 +607,19 @@ impl GpuRenderer {
                                     .insert(self.render_shader(encoder, shader, slot)?)
                                     .clone(),
                             };
-                            (group, 1)
+                            (group, 1, None)
                         }
                     };
-                    let indices = frame.push(geometry, projection, region, mode)?;
-                    append_draw(draws, indices, image, Coverage::from_primitive(geometry));
+                    let indices = frame.push(geometry, projection, region, mode, uv)?;
+                    let coverage = if mode == 3 && geometry.depth.is_some() {
+                        Coverage::Mixed
+                    } else {
+                        Coverage::from_primitive(geometry)
+                    };
+                    append_draw(draws, indices, image, coverage);
                 }
                 Command::Material { geometry, material } => {
-                    let indices = frame.push(geometry, None, region, 1)?;
+                    let indices = frame.push(geometry, None, region, 1, None)?;
                     let prepared = self.materials.prepare(
                         &self.device,
                         self.format,
@@ -616,10 +637,12 @@ impl GpuRenderer {
                     commands,
                     opacity,
                     region: child_region,
+                    effect,
                 } => {
                     self.check_dimensions(child_region.size)?;
-                    let inherited =
-                        uses_backdrop && commands.iter().any(DrawCommand::reads_backdrop);
+                    let inherited = effect.is_normal()
+                        && uses_backdrop
+                        && commands.iter().any(DrawCommand::reads_backdrop);
                     // Preserve the entire parent sampling domain, including
                     // the pixels outside the group's output rectangle.
                     let child_target = if inherited { region } else { child_region };
@@ -645,20 +668,35 @@ impl GpuRenderer {
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                     )
                     .create_view(&Default::default());
-                    let image = Arc::new(bind_image(
-                        &self.device,
-                        &self.image_layout,
-                        &self.sampler,
-                        &view,
-                    ));
                     let pass = frame.passes.len();
                     frame.passes.push(Pass {
                         depth,
                         inherited,
                         size: child_target.size,
                         draws: child,
-                        target: view,
+                        target: view.clone(),
                     });
+                    if !effect.is_normal() {
+                        let prepared = self.materials.prepare_layer(
+                            &self.device,
+                            self.format,
+                            region.size,
+                            effect,
+                            opacity,
+                            view,
+                        )?;
+                        draws.push(Draw {
+                            indices: frame.composite(1., region, child_region, child_target)?,
+                            kind: DrawKind::Material(Box::new(prepared)),
+                        });
+                        continue;
+                    }
+                    let image = Arc::new(bind_image(
+                        &self.device,
+                        &self.image_layout,
+                        &self.sampler,
+                        &view,
+                    ));
                     if inherited {
                         draws.push(Draw {
                             indices: frame.composite(1., region, child_region, child_target)?,
@@ -685,21 +723,31 @@ impl GpuRenderer {
 
     fn image(
         &mut self,
-        key: u64,
+        revision: u64,
         size: [u32; 2],
         pixels: &[u8],
+        repeat: bool,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
+        let key = (revision, repeat);
         if let Some(binding) = self.images.get(&key) {
             return Ok(binding);
         }
-        if size.into_iter().max().unwrap() > self.device.limits().max_texture_dimension_2d {
-            return Err("image exceeds WebGPU texture dimensions".into());
+        self.check_dimensions(size)?;
+        let pixel_bytes = (size[0] as usize)
+            .checked_mul(size[1] as usize)
+            .and_then(|count| count.checked_mul(if repeat { 1 } else { 4 }));
+        if pixel_bytes != Some(pixels.len()) {
+            return Err("image pixels do not match its dimensions".into());
         }
-        let view = image_view(&self.device, &self.queue, size, pixels);
+        let view = image_view(&self.device, &self.queue, size, pixels, repeat);
         let binding = Arc::new(bind_image(
             &self.device,
             &self.image_layout,
-            &self.sampler,
+            if repeat {
+                &self.repeat_sampler
+            } else {
+                &self.sampler
+            },
             &view,
         ));
         self.images.insert(key, binding.clone(), pixels.len());
@@ -803,6 +851,7 @@ impl FrameData {
         face: Option<Projection<'_>>,
         region: Region,
         mode: u32,
+        uv_transform: Option<Affine2>,
     ) -> Result<Range<u32>, String> {
         let stops = self.stops.len() as u32;
         self.stops.extend(
@@ -885,7 +934,9 @@ impl FrameData {
                             face.positions[index]
                         }),
                     local,
-                    uv: if mode == 0 {
+                    uv: if let Some(uv) = uv_transform {
+                        uv.transform_point2(Vec2::from_array(local)).to_array()
+                    } else if mode == 0 {
                         [0.; 2]
                     } else {
                         [
@@ -963,12 +1014,17 @@ fn image_view(
     queue: &wgpu::Queue,
     size: [u32; 2],
     pixels: &[u8],
+    alpha_mask: bool,
 ) -> wgpu::TextureView {
     let image = texture_2d(
         device,
         "Ika bitmap",
         size,
-        RGBA,
+        if alpha_mask {
+            wgpu::TextureFormat::R8Unorm
+        } else {
+            RGBA
+        },
         1,
         wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
     );
@@ -977,7 +1033,7 @@ fn image_view(
         pixels,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(size[0] * 4),
+            bytes_per_row: Some(size[0] * if alpha_mask { 1 } else { 4 }),
             rows_per_image: Some(size[1]),
         },
         image.size(),

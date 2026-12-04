@@ -1,16 +1,14 @@
-use panko::Color;
-use panko::{Mat3, Vec2};
-use panko_geometry::Rect;
-use shrimply_components_nori::icon::{self, Icon};
-use skia_safe::{
-    Canvas as PreviewCanvas, ImageFilter, Paint as SkiaPaint, PaintStyle, PathBuilder, Point,
-    RRect, TileMode,
-    canvas::SaveLayerRec,
-    color_filters, image_filters,
-    paint::{Cap, Join},
+use ika::{
+    draw::{LineCap, LineJoin, StrokeOptions},
+    gpu::scene::LayerEffect,
 };
+use panko::{Affine2, Color, Mat3, Vec2};
+use panko_geometry::Rect;
 
-use crate::Cursor;
+use crate::{
+    Cursor, Paint, PreviewCanvas, Stroke,
+    drawing::{self, circle_path, path_rect, polyline_path},
+};
 
 pub const KEYPOINT_RADIUS: f32 = 4.5;
 pub const KEYPOINT_HIT_RADIUS: f32 = 11.0;
@@ -52,11 +50,14 @@ pub fn selection_foreground() -> Color {
 /// Composites `draw` as a single control layer with a symmetric accent-tinted contrast outline
 /// so every overlay primitive stays solid, continuous, and legible on any background.
 pub fn with_control_outline(canvas: &PreviewCanvas, draw: impl FnOnce(&PreviewCanvas)) {
-    let mut paint = SkiaPaint::default();
-    if let Some(filter) = control_outline_filter() {
-        paint.set_image_filter(filter);
-    }
-    canvas.save_layer(&SaveLayerRec::default().paint(&paint));
+    canvas.save_layer_with(
+        1.0,
+        LayerEffect::Outline {
+            sigma: OUTLINE_BLUR_SIGMA,
+            alpha_gain: OUTLINE_ALPHA_GAIN,
+            color: control_outline_color(selection_color()),
+        },
+    );
     draw(canvas);
     canvas.restore();
 }
@@ -185,28 +186,15 @@ pub fn rotation_handle_segment(transform: Mat3, bounds: Rect, visible_rect: Rect
 }
 
 pub fn draw_control_line(canvas: &PreviewCanvas, start: Vec2, end: Vec2, color: Color) {
-    canvas.draw_line(
-        sk_point(start),
-        sk_point(end),
-        &stroke_paint(color, CONTROL_LINE_WIDTH, Cap::Butt, Join::Miter),
-    );
+    drawing::line(canvas, start, end, Stroke::new(color, CONTROL_LINE_WIDTH));
 }
 
 pub fn draw_control_polyline(canvas: &PreviewCanvas, points: &[Vec2], closed: bool, color: Color) {
-    let Some(&first) = points.first() else {
-        return;
-    };
-    let mut path = PathBuilder::new();
-    path.move_to(sk_point(first));
-    for &next in &points[1..] {
-        path.line_to(sk_point(next));
-    }
-    if closed {
-        path.close();
-    }
-    canvas.draw_path(
-        &path.detach(),
-        &stroke_paint(color, CONTROL_LINE_WIDTH, Cap::Butt, Join::Miter),
+    drawing::polyline(
+        canvas,
+        points,
+        closed,
+        Paint::stroke(Stroke::new(color, CONTROL_LINE_WIDTH)),
     );
 }
 
@@ -215,16 +203,7 @@ pub fn draw_control_rect(canvas: &PreviewCanvas, transform: Mat3, bounds: Rect, 
 }
 
 pub fn draw_keypoint(canvas: &PreviewCanvas, position: Vec2, color: Color) {
-    canvas.draw_circle(
-        sk_point(position),
-        KEYPOINT_RADIUS,
-        &fill_paint(HANDLE_FILL_COLOR),
-    );
-    canvas.draw_circle(
-        sk_point(position),
-        KEYPOINT_RADIUS,
-        &stroke_paint(color, HANDLE_STROKE_WIDTH, Cap::Butt, Join::Miter),
-    );
+    drawing::circle(canvas, position, KEYPOINT_RADIUS, handle_paint(color));
 }
 
 pub fn draw_keypoints(canvas: &PreviewCanvas, positions: &[Vec2], color: Color) {
@@ -249,33 +228,33 @@ pub fn draw_bounds_handles(canvas: &PreviewCanvas, transform: Mat3, bounds: Rect
 }
 
 pub fn draw_rotation_handle(canvas: &PreviewCanvas, position: Vec2) {
-    canvas.draw_circle(
-        sk_point(position),
-        ROTATION_HANDLE_RADIUS,
-        &fill_paint(selection_color()),
-    );
+    canvas.circle(position, ROTATION_HANDLE_RADIUS, selection_color());
     let scale = ROTATION_ICON_SIZE / ROTATION_ICON_VIEWBOX;
     let origin = position - ROTATION_ICON_ARC_CENTER * scale;
-    icon::draw(
+    ika::icons::draw(
         canvas,
-        Icon(ROTATION_ICON_NAME),
-        Rect::from_min_size(origin, Vec2::splat(ROTATION_ICON_SIZE)),
+        ROTATION_ICON_NAME,
+        path_rect(Rect::from_min_size(origin, Vec2::splat(ROTATION_ICON_SIZE))),
         selection_foreground(),
-    );
+    )
+    .expect("draw bundled rotation icon");
 }
 
 pub fn draw_anchor(canvas: &PreviewCanvas, position: Vec2) {
     let color = selection_color();
-    let stroke = stroke_paint(color, ANCHOR_STROKE_WIDTH, Cap::Round, Join::Round);
-    canvas.draw_circle(sk_point(position), ANCHOR_RING_RADIUS, &stroke);
+    let stroke = StrokeOptions::default()
+        .with_line_width(ANCHOR_STROKE_WIDTH)
+        .with_line_cap(LineCap::Round)
+        .with_line_join(LineJoin::Round);
+    canvas.stroke(&circle_path(position, ANCHOR_RING_RADIUS), color, stroke);
     for direction in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
-        canvas.draw_line(
-            sk_point(position + direction * ANCHOR_RING_RADIUS),
-            sk_point(position + direction * (ANCHOR_RING_RADIUS + ANCHOR_TICK_LENGTH)),
-            &stroke,
-        );
+        let ends = [
+            position + direction * ANCHOR_RING_RADIUS,
+            position + direction * (ANCHOR_RING_RADIUS + ANCHOR_TICK_LENGTH),
+        ];
+        canvas.stroke(&polyline_path(&ends, false), color, stroke);
     }
-    canvas.draw_circle(sk_point(position), ANCHOR_DOT_RADIUS, &fill_paint(color));
+    canvas.circle(position, ANCHOR_DOT_RADIUS, color);
 }
 
 fn draw_edge_handle(canvas: &PreviewCanvas, position: Vec2, edge: Vec2, color: Color) {
@@ -287,57 +266,36 @@ fn draw_edge_handle(canvas: &PreviewCanvas, position: Vec2, edge: Vec2, color: C
     let max_half =
         (length * EDGE_HANDLE_MARGIN_FACTOR - KEYPOINT_RADIUS).max(EDGE_HANDLE_HALF_THICKNESS);
     let half_length = EDGE_HANDLE_HALF_LENGTH.min(max_half);
-    let pill = RRect::new_rect_xy(
-        skia_safe::Rect::from_ltrb(
-            -half_length,
-            -EDGE_HANDLE_HALF_THICKNESS,
-            half_length,
-            EDGE_HANDLE_HALF_THICKNESS,
-        ),
-        EDGE_HANDLE_HALF_THICKNESS,
-        EDGE_HANDLE_HALF_THICKNESS,
-    );
+    let half = Vec2::new(half_length, EDGE_HANDLE_HALF_THICKNESS);
     canvas.save();
-    canvas.translate((position.x, position.y));
-    canvas.rotate(edge.y.atan2(edge.x).to_degrees(), None);
-    canvas.draw_rrect(pill, &fill_paint(HANDLE_FILL_COLOR));
-    canvas.draw_rrect(
-        pill,
-        &stroke_paint(color, HANDLE_STROKE_WIDTH, Cap::Butt, Join::Miter),
+    canvas.transform(Affine2::from_scale_angle_translation(
+        Vec2::ONE,
+        edge.y.atan2(edge.x),
+        position,
+    ));
+    drawing::rect(
+        canvas,
+        Rect::from_min_max(-half, half),
+        EDGE_HANDLE_HALF_THICKNESS,
+        handle_paint(color),
     );
     canvas.restore();
 }
 
-fn control_outline_color(accent: Color) -> Color<u8> {
+fn handle_paint(color: Color) -> Paint {
+    Paint {
+        fill: Some(HANDLE_FILL_COLOR),
+        stroke: Some(Stroke::new(color, HANDLE_STROKE_WIDTH)),
+    }
+}
+
+fn control_outline_color(accent: Color) -> Color {
     let target = if accent.rec709_luma() > LIGHT_ACCENT_LUMA_THRESHOLD {
         Color::BLACK
     } else {
         Color::WHITE
     };
-    Color::from_srgba(accent.lerp(target, OUTLINE_TINT_MIX).to_array())
-}
-
-fn control_outline_filter() -> Option<ImageFilter> {
-    let crop = image_filters::CropRect::default();
-    let blur = image_filters::blur(
-        (OUTLINE_BLUR_SIGMA, OUTLINE_BLUR_SIGMA),
-        TileMode::Decal,
-        None,
-        crop,
-    )?;
-    let outline = control_outline_color(selection_color());
-    let alpha = std::array::from_fn(|index| {
-        ((index as f32 * OUTLINE_ALPHA_GAIN).min(f32::from(u8::MAX))).round() as u8
-    });
-    let red = [outline.r; 256];
-    let green = [outline.g; 256];
-    let blue = [outline.b; 256];
-    let halo = image_filters::color_filter(
-        color_filters::table_argb(Some(&alpha), Some(&red), Some(&green), Some(&blue))?,
-        blur,
-        crop,
-    )?;
-    image_filters::merge([Some(halo), None], crop)
+    accent.lerp(target, OUTLINE_TINT_MIX)
 }
 
 fn rect_corners(transform: Mat3, bounds: Rect) -> [Vec2; 4] {
@@ -350,23 +308,3 @@ fn rect_corners(transform: Mat3, bounds: Rect) -> [Vec2; 4] {
     .map(|point| transform.transform_point2(point))
 }
 
-fn fill_paint(color: Color) -> SkiaPaint {
-    let mut paint = SkiaPaint::default();
-    paint.set_anti_alias(true);
-    paint.set_style(PaintStyle::Fill);
-    paint.set_color(color);
-    paint
-}
-
-fn stroke_paint(color: Color, width: f32, cap: Cap, join: Join) -> SkiaPaint {
-    let mut paint = fill_paint(color);
-    paint.set_style(PaintStyle::Stroke);
-    paint.set_stroke_width(width);
-    paint.set_stroke_cap(cap);
-    paint.set_stroke_join(join);
-    paint
-}
-
-fn sk_point(value: Vec2) -> Point {
-    Point::new(value.x, value.y)
-}

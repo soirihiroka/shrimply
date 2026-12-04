@@ -1,4 +1,10 @@
-//! Lossless output for completed render frames.
+//! Renderer-independent raster images and lossless output for completed frames.
+
+mod raster;
+pub use raster::{PixelData, Raster, RgbProfile};
+
+#[cfg(feature = "codecs")]
+pub mod codecs;
 
 /// Encode tightly packed straight-alpha RGBA pixels as an 8-bit PNG.
 pub fn encode_png(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, String> {

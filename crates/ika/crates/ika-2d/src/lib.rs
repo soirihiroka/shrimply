@@ -1,9 +1,9 @@
 //! Path geometry and tessellation for 2D drawing.
 
-use lyon_path::{Path, Winding, builder::BorderRadii, iterator::PathIterator, math::point};
+use lyon_path::{Winding, builder::BorderRadii, iterator::PathIterator, math::point};
 use lyon_tessellation::{
-    BuffersBuilder, FillOptions, FillTessellator, FillVertex, StrokeOptions, StrokeTessellator,
-    StrokeVertex, VertexBuffers,
+    BuffersBuilder, FillOptions, FillTessellator, FillVertex, StrokeTessellator, StrokeVertex,
+    VertexBuffers,
 };
 use panko::Color;
 
@@ -11,7 +11,8 @@ mod corners;
 mod loading_circle;
 pub use corners::{Corners, box_contains, box_path};
 pub use loading_circle::LoadingCircle;
-pub use lyon_path::FillRule;
+pub use lyon_path::{FillRule, LineCap, LineJoin, Path, path::Builder as PathBuilder};
+pub use lyon_tessellation::StrokeOptions;
 
 pub fn outline(segments: &[ika_fonts::TextSegment]) -> Path {
     use ika_fonts::TextSegment::{Close, Curve, Line, Move};
@@ -68,11 +69,15 @@ pub fn tessellate(
     tolerance: f32,
     work: &mut usize,
 ) -> Result<Mesh, String> {
-    let stroke = stroke.map(|width| StrokeOptions::default().with_line_width(width));
+    let stroke = stroke.map(|width| {
+        StrokeOptions::default()
+            .with_line_width(width)
+            .with_line_join(LineJoin::Round)
+    });
     tessellate_path(path, stroke, fill, tolerance, work)
 }
 
-fn tessellate_path(
+pub fn tessellate_path(
     path: &Path,
     stroke: Option<StrokeOptions>,
     fill: FillRule,
@@ -92,9 +97,7 @@ fn tessellate_path(
     if let Some(stroke) = stroke {
         StrokeTessellator::new().tessellate_path(
             path,
-            &stroke
-                .with_tolerance(tolerance)
-                .with_line_join(lyon_path::LineJoin::Round),
+            &stroke.with_tolerance(tolerance),
             &mut BuffersBuilder::new(&mut mesh, |vertex: StrokeVertex| {
                 vertex.position().to_array()
             }),

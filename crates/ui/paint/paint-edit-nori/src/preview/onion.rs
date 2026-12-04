@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn draw_onion_skins(
-    canvas: &shrimply_preview_provider_nori::PreviewCanvas,
+    canvas: &PreviewCanvas,
     frames: &[Option<PaintOnionFrame>; 2],
     cache: &mut shrimply_paint_render::PaintCache,
     state: &PaintPreviewState,
@@ -27,40 +27,21 @@ pub(super) fn draw_onion_skins(
                 texture: entry.texture.clone(),
             })
             .collect();
-        let prepared = shrimply_paint_render::prepare_frame(
+        draw_preview_drawing(
             cache,
-            (&frame.drawing, frame.revision),
-            &frame.stroke_options,
-            frame.fill_options,
-            &frame.path_offsets,
-            frame.mapping.stroke,
-            frame.mapping.source_size,
-        );
-        draw_paint_layer(
             canvas,
+            &frame.drawing,
+            frame.revision,
             PreviewPaintRenderer {
                 mapping: frame.mapping,
                 stroke_options: &frame.stroke_options,
                 fill_options: frame.fill_options,
                 path_offsets: &frame.path_offsets,
-                path_effect: frame.path_effect.as_ref(),
+                shaky_paths: &frame.shaky_paths,
                 canvas_operations: &frame.canvas_operations,
                 opacity: frame.opacity,
                 blend_mode: frame.blend_mode,
                 palette: &palette,
-            },
-            |canvas| {
-                shrimply_paint_render::draw(
-                    cache,
-                    canvas,
-                    &prepared,
-                    shrimply_paint_render::ResolvedPaintAppearance {
-                        palette: &palette,
-                        reveal: None,
-                    },
-                    frame.path_effect.as_ref(),
-                )
-                .expect("paint onion skin could not be rendered");
             },
         );
     }

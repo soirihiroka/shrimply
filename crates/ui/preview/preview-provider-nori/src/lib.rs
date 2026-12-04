@@ -10,18 +10,14 @@ pub use panko_geometry::snap::{AxisFeatures, AxisGap, AxisSnap, AxisSnapKind, Sn
 pub use panko_geometry::{Rect, ResolvedTransform2D};
 pub use shrimply_drawing::{Paint, Stroke};
 use shrimply_timeline_value::{Time, TimelineExpressionValue, TimelineValue};
-pub use skia_safe::Canvas as PreviewCanvas;
+pub use ika::gpu::canvas::Canvas as PreviewCanvas;
 use uuid::Uuid;
 
 const GUIDE_SNAP_PRIORITY: u8 = 0;
 const CANVAS_SNAP_PRIORITY: u8 = 1;
 const RECT_SNAP_PRIORITY: u8 = 2;
 
-pub mod drawing {
-    pub use shrimply_drawing::{
-        CanvasOperation, circle, draw_composited, draw_with_operations, line, polyline, rect, text,
-    };
-}
+pub mod drawing;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PointerTool {
@@ -870,7 +866,7 @@ pub trait PreviewProvider {
     }
 
     /// Called only after input changed provider state and before the next display frame.
-    fn on_draw(&mut self, canvas: &skia_safe::Canvas, context: &dyn PreviewContext);
+    fn on_draw(&mut self, canvas: &PreviewCanvas, context: &dyn PreviewContext);
 
     fn on_project_committed(&mut self, _revision: u64) {}
 

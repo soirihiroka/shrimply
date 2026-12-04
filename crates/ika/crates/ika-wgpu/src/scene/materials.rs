@@ -26,10 +26,45 @@ struct Uniforms {
     viewport: [f32; 4],
 }
 
+#[derive(Clone, Copy, Hash, Eq, PartialEq)]
+enum Output {
+    Over,
+    Replace,
+    Add,
+}
+
+impl Output {
+    fn blend(self) -> Option<wgpu::BlendState> {
+        match self {
+            Self::Over => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            Self::Replace => None,
+            Self::Add => {
+                let add = wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                };
+                Some(wgpu::BlendState {
+                    color: add,
+                    alpha: add,
+                })
+            }
+        }
+    }
+}
+
+struct Program<'a> {
+    source: &'a str,
+    output: Output,
+    inputs: [[f32; 4]; 4],
+    layer: Option<wgpu::TextureView>,
+}
+
 pub(super) struct Prepared {
     pipeline: Arc<wgpu::RenderPipeline>,
     uniforms: wgpu::Buffer,
     pub(super) backdrop: bool,
+    layer: Option<wgpu::TextureView>,
 }
 
 pub(super) struct Renderer {
@@ -37,7 +72,7 @@ pub(super) struct Renderer {
     pipeline_layout: wgpu::PipelineLayout,
     sampler: wgpu::Sampler,
     fallback: wgpu::TextureView,
-    pipelines: Cache<(String, bool), wgpu::RenderPipeline>,
+    pipelines: Cache<(String, Output), wgpu::RenderPipeline>,
 }
 
 impl Renderer {
@@ -59,6 +94,11 @@ impl Renderer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
                     min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<Uniforms>() as u64),
+                },
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
                 },
             ]
             .into_iter()
@@ -99,12 +139,111 @@ impl Renderer {
         bounds: ika_2d::Rect,
         size: [u32; 2],
     ) -> Result<Prepared, String> {
-        if material.wgsl.len() > SHADER_LIMIT
-            || material.inputs.iter().flatten().any(|v| !v.is_finite())
-        {
+        self.prepare_program(
+            device,
+            format,
+            bounds,
+            size,
+            Program {
+                source: material.wgsl,
+                output: if material.backdrop {
+                    Output::Replace
+                } else {
+                    Output::Over
+                },
+                inputs: material.inputs,
+                layer: None,
+            },
+        )
+    }
+
+    pub(super) fn prepare_layer(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        size: [u32; 2],
+        effect: LayerEffect,
+        opacity: f32,
+        layer: wgpu::TextureView,
+    ) -> Result<Prepared, String> {
+        let mut inputs = [[0.; 4]; 4];
+        let output = match effect {
+            LayerEffect::Blend(mode) => {
+                inputs[0] = [1., opacity, f32::from(mode as u8), 0.];
+                Output::Replace
+            }
+            LayerEffect::Hsv {
+                hue_turns,
+                saturation,
+                value,
+            } => {
+                inputs[0] = [2., opacity, 0., 0.];
+                inputs[1] = [hue_turns, saturation, value, 0.];
+                Output::Over
+            }
+            LayerEffect::Outline {
+                sigma,
+                alpha_gain,
+                color,
+            } => {
+                const MAX_OUTLINE_SIGMA: f32 = 4.;
+                if sigma > MAX_OUTLINE_SIGMA {
+                    return Err("Ika outline blur exceeds its maximum radius".into());
+                }
+                inputs[0] = [3., opacity, sigma, alpha_gain];
+                inputs[1] = color.to_array();
+                Output::Over
+            }
+            LayerEffect::Add => {
+                inputs[0][1] = opacity;
+                Output::Add
+            }
+            LayerEffect::Normal => unreachable!("normal layers use the image pipeline"),
+        };
+        static SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let source = SOURCE.get_or_init(|| {
+            use std::fmt::Write;
+            let mut source = String::new();
+            for mode in panko::LayerBlendMode::ALL {
+                writeln!(source, "const {mode:?} = {}u;", *mode as u8).expect("write to string");
+            }
+            source.push_str(include_str!("materials/layer.wgsl"));
+            source.push_str(include_str!("materials/outline_layer.wgsl"));
+            source
+        });
+        self.prepare_program(
+            device,
+            format,
+            ika_2d::rect([0., 0., 1., 1.]),
+            size,
+            Program {
+                source,
+                output,
+                inputs,
+                layer: Some(layer),
+            },
+        )
+    }
+
+    fn prepare_program(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        bounds: ika_2d::Rect,
+        size: [u32; 2],
+        program: Program<'_>,
+    ) -> Result<Prepared, String> {
+        let Program {
+            source,
+            output,
+            inputs,
+            layer,
+        } = program;
+        if source.len() > SHADER_LIMIT || inputs.iter().flatten().any(|v| !v.is_finite()) {
             return Err("surface shader source or inputs exceed their limits".into());
         }
-        let key = (digest(material.wgsl.as_bytes()), material.backdrop);
+        let backdrop = output == Output::Replace;
+        let key = (digest(source.as_bytes()), output);
         let pipeline = match self.pipelines.get(&key) {
             Some(pipeline) => pipeline,
             None => {
@@ -112,20 +251,19 @@ impl Renderer {
                     "{}\n{}\n{}",
                     include_str!("../scene.wgsl"),
                     include_str!("materials/surface.wgsl"),
-                    material.wgsl
+                    source
                 );
-                validate(&source)?;
+                validate(&source, 6 + usize::from(layer.is_some()))?;
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Ika surface shader"),
                     source: wgpu::ShaderSource::Wgsl(source.into()),
                 });
                 let targets = [Some(wgpu::ColorTargetState {
                     format,
-                    blend: (!material.backdrop)
-                        .then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    blend: output.blend(),
                     write_mask: wgpu::ColorWrites::ALL,
                 })];
-                let entry = if material.backdrop {
+                let entry = if backdrop {
                     "surface_backdrop"
                 } else {
                     "surface_overlay"
@@ -138,8 +276,7 @@ impl Renderer {
                     None,
                     &targets,
                 ));
-                self.pipelines
-                    .insert(key, pipeline.clone(), material.wgsl.len());
+                self.pipelines.insert(key, pipeline.clone(), source.len());
                 pipeline
             }
         };
@@ -148,12 +285,12 @@ impl Renderer {
             label: Some("Ika surface inputs"),
             usage: wgpu::BufferUsages::UNIFORM,
             contents: bytemuck::bytes_of(&Uniforms {
-                inputs: material.inputs,
+                inputs,
                 bounds: [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y],
                 viewport: [
                     width.recip(),
                     height.recip(),
-                    f32::from(u8::from(material.backdrop)),
+                    f32::from(u8::from(backdrop)),
                     0.,
                 ],
             }),
@@ -161,7 +298,8 @@ impl Renderer {
         Ok(Prepared {
             pipeline,
             uniforms,
-            backdrop: material.backdrop,
+            backdrop,
+            layer,
         })
     }
 
@@ -178,6 +316,9 @@ impl Renderer {
                 wgpu::BindingResource::TextureView(backdrop.unwrap_or(&self.fallback)),
                 wgpu::BindingResource::Sampler(&self.sampler),
                 material.uniforms.as_entire_binding(),
+                wgpu::BindingResource::TextureView(
+                    material.layer.as_ref().unwrap_or(&self.fallback),
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -190,7 +331,7 @@ impl Renderer {
     }
 }
 
-fn validate(source: &str) -> Result<(), String> {
+fn validate(source: &str, expected_resources: usize) -> Result<(), String> {
     let module = naga::front::wgsl::parse_str(source)
         .map_err(|error| format!("invalid surface shader: {}", error.emit_to_string(source)))?;
     let resources = module
@@ -198,7 +339,7 @@ fn validate(source: &str) -> Result<(), String> {
         .iter()
         .filter(|(_, variable)| variable.binding.is_some())
         .count();
-    if resources != 6 || module.entry_points.len() != 6 {
+    if resources != expected_resources || module.entry_points.len() != 6 {
         return Err("a surface shader may only use Ika's inputs and entry points".into());
     }
     naga::valid::Validator::new(

@@ -4,5 +4,16 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
+[features]
+codecs = ["dep:image", "dep:imgalifier-avif", "dep:imgalifier-heif", "dep:jxl-oxide", "dep:panko-core", "dep:weezl"]
+
 [dependencies]
+image = { workspace = true, features = ["bmp", "exr", "hdr", "ico", "tiff", "webp"], optional = true }
+imgalifier-avif = { workspace = true, optional = true }
+imgalifier-heif = { workspace = true, optional = true }
+jxl-oxide = { workspace = true, optional = true }
+moxcms = { workspace = true, features = ["extended_range"] }
+panko.workspace = true
+panko-core = { workspace = true, optional = true }
 png.workspace = true
+weezl = { version = "0.1", optional = true }

@@ -1,7 +1,7 @@
 //! Source-frame timing shared by animated raster formats and all renderers.
+use crate::Raster;
 use super::{gif::Gif, jxl};
 use panko_core::{Fraction, Time};
-use skia_safe::Image;
 
 pub(super) enum Decoder {
     Gif(Gif),
@@ -12,12 +12,12 @@ pub struct Animation {
     decoder: Decoder,
     starts: Vec<Time>,
     pub duration: Time,
-    last: Option<(usize, Image)>,
+    last: Option<(usize, Raster)>,
 }
 
 impl Animation {
     pub fn probe(bytes: &[u8]) -> Result<Option<Self>, String> {
-        if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        if super::gif::recognizes(bytes) {
             return Gif::open(bytes).map(Some);
         }
         if jxl::recognizes(bytes) {
@@ -63,7 +63,7 @@ impl Animation {
         Fraction::from(self.starts.len() as u64) / self.duration.seconds
     }
 
-    pub fn frame_at(&mut self, time: Time) -> Result<(Time, Image), String> {
+    pub fn frame_at(&mut self, time: Time) -> Result<(Time, Raster), String> {
         let index = self
             .starts
             .partition_point(|start| *start <= time)
@@ -74,7 +74,7 @@ impl Animation {
             return Ok((self.starts[index], image.clone()));
         }
         let image = match &mut self.decoder {
-            Decoder::Gif(gif) => gif.frame(index, self.last.as_ref())?,
+            Decoder::Gif(gif) => gif.frame(index)?,
             Decoder::JpegXl(jxl) => jxl.frame(index)?,
         };
         self.last = Some((index, image.clone()));

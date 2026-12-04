@@ -34,6 +34,7 @@ impl DrawCommand for IconDraw {
                 commands,
                 opacity: *opacity,
                 region: *region,
+                effect: Default::default(),
             },
         }
     }

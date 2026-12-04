@@ -213,6 +213,7 @@ impl render::DrawCommand for Command {
                 commands,
                 opacity: *opacity,
                 region: *region,
+                effect: Default::default(),
             },
             Self::Replay(recording) => render::Command::Replay(&recording.commands),
         }

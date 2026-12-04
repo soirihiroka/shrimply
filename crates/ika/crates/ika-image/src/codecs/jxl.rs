@@ -1,11 +1,11 @@
 //! JPEG XL codestreams and containers share the same color-managed Rust decoder.
 use super::animation::{Animation, Decoder};
+use crate::{PixelData, Raster, RgbProfile};
 use jxl_oxide::{
     AllocTracker, EnumColourEncoding, FrameBufferSample, ImageStream, InitializeResult, JxlImage,
     RenderingIntent, image::BitDepth,
 };
 use panko_core::Time;
-use skia_safe::{AlphaType, Bitmap, ColorSpace, ColorType, Image, ImageInfo};
 
 pub(super) fn recognizes(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\xff\x0a") || bytes.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n")
@@ -98,7 +98,7 @@ impl JpegXl {
         Animation::new(Decoder::JpegXl(Box::new(image)), delays).map(Some)
     }
 
-    pub(super) fn frame(&self, index: usize) -> Result<Image, String> {
+    pub(super) fn frame(&self, index: usize) -> Result<Raster, String> {
         let render = self
             .0
             .render_frame(index)
@@ -110,68 +110,47 @@ impl JpegXl {
         }
         let metadata = &self.0.image_header().metadata;
         let alpha = metadata.ec_info.iter().find(|ec| ec.is_alpha());
-        let alpha_type = match alpha.and_then(|ec| ec.alpha_associated()) {
-            None => AlphaType::Opaque,
-            Some(false) => AlphaType::Unpremul,
-            Some(true) => AlphaType::Premul,
-        };
+        let premultiplied = alpha.and_then(|ec| ec.alpha_associated()).unwrap_or(false);
         let mut depths = std::iter::once(metadata.bit_depth).chain(alpha.map(|ec| ec.bit_depth));
-        let color_type = if depths.clone().any(|depth| {
+        let pixels = if premultiplied || depths.clone().any(|depth| {
             matches!(depth, BitDepth::FloatSample { .. }) || depth.bits_per_sample() > 16
         }) {
-            ColorType::RGBAF32
-        } else if depths.any(|depth| depth.bits_per_sample() > 8) {
-            ColorType::R16G16B16A16UNorm
-        } else {
-            ColorType::RGBA8888
-        };
-        let info = ImageInfo::new(
-            (width as i32, height as i32),
-            color_type,
-            alpha_type,
-            ColorSpace::new_srgb(),
-        );
-        let mut bitmap = Bitmap::new();
-        if !bitmap.try_alloc_pixels_flags(&info) {
-            return Err("Could not allocate JPEG XL frame".into());
-        }
-        {
-            let mut map = bitmap.peek_pixels().ok_or("Missing JPEG XL frame pixels")?;
-            let stride = map.row_bytes();
-            let pixels = map
-                .bytes_mut()
-                .ok_or("JPEG XL frame pixels are read-only")?;
-            match color_type {
-                ColorType::RGBAF32 => write_pixels(&mut stream, pixels, stride, 1.0f32)?,
-                ColorType::R16G16B16A16UNorm => {
-                    write_pixels(&mut stream, pixels, stride, u16::MAX)?
+            let mut pixels = read_pixels(&mut stream, 1.0f32)?;
+            if premultiplied {
+                for pixel in pixels.as_chunks_mut::<4>().0 {
+                    if pixel[3] > 0. {
+                        for channel in 0..3 { pixel[channel] /= pixel[3]; }
+                    } else {
+                        pixel[..3].fill(0.);
+                    }
                 }
-                _ => write_pixels(&mut stream, pixels, stride, u8::MAX)?,
             }
-        }
-        Ok(super::bitmap_image(bitmap).0)
+            PixelData::Rgba32F(pixels.into())
+        } else if depths.any(|depth| depth.bits_per_sample() > 8) {
+            PixelData::Rgba16(read_pixels(&mut stream, u16::MAX)?.into())
+        } else {
+            PixelData::Rgba8(read_pixels(&mut stream, u8::MAX)?.into())
+        };
+        Raster::new([width, height], pixels, RgbProfile::Srgb)
     }
 }
 
-fn write_pixels<T: FrameBufferSample + bytemuck::Pod>(
+fn read_pixels<T: FrameBufferSample + Copy>(
     stream: &mut ImageStream<'_>,
-    pixels: &mut [u8],
-    stride: usize,
     opaque: T,
-) -> Result<(), String> {
+) -> Result<Vec<T>, String> {
     let width = stream.width() as usize;
     let channels = stream.channels() as usize;
     if !matches!(channels, 3 | 4) {
         return Err("JPEG XL could not be converted to sRGB".into());
     }
+    let mut pixels = vec![opaque; width * stream.height() as usize * 4];
     let mut rgb = if channels == 3 {
         vec![opaque; width * 3]
     } else {
         Vec::new()
     };
-    for row in pixels.chunks_mut(stride) {
-        let row = bytemuck::try_cast_slice_mut::<_, T>(&mut row[..width * 4 * size_of::<T>()])
-            .map_err(|e| format!("Invalid JPEG XL bitmap stride: {e}"))?;
+    for row in pixels.chunks_exact_mut(width * 4) {
         let samples = if channels == 3 {
             &mut rgb[..]
         } else {
@@ -191,5 +170,5 @@ fn write_pixels<T: FrameBufferSample + bytemuck::Pod>(
             }
         }
     }
-    Ok(())
+    Ok(pixels)
 }

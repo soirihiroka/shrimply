@@ -1,14 +1,16 @@
-use shrimply_components_nori::canvas::{Color, Rect, TimelinePainter, Vec2, vec2};
+use ika::{
+    draw::{self, Corners, FillRule},
+    fonts::{Font, portable::{self, LayoutOptions}},
+};
+use panko::{Color, Vec2, vec2};
+use parley::{
+    Alignment, AlignmentOptions, FontStyle, FontWeight, Layout, OverflowWrap, PositionedLayoutItem,
+    StyleProperty, editing::Cursor,
+};
+use shrimply_preview_provider_nori::{PreviewCanvas, Rect, drawing::path_rect};
 use shrimply_project_document::caption::markup::{self, Span};
 use shrimply_project_document::project::{
     CaptionFont, CaptionItem, HorizontalAlign, ItemAddress, Project, Time, VerticalAlign,
-};
-use skia_safe::{
-    FontMgr, FontStyle, Point,
-    textlayout::{
-        FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, RectHeightStyle,
-        RectWidthStyle, TextAlign, TextDecoration, TextStyle,
-    },
 };
 
 const PREVIEW_CAPTION_SAFE_MARGIN: f32 = 24.0;
@@ -19,29 +21,14 @@ const PARAGRAPH_LAYOUT_EPSILON: f32 = 1.0;
 const CAPTION_SPLIT_CARET_WIDTH: f32 = 2.0;
 const CAPTION_SPLIT_CARET_PADDING: f32 = 2.0;
 
-thread_local! {
-    static CAPTION_FONTS: FontCollection = {
-        let mut fonts = FontCollection::new();
-        fonts.set_default_font_manager(FontMgr::new(), None);
-        fonts
-    };
-}
-
-#[derive(Clone)]
-struct CaptionFontId {
-    size: f32,
-    scale: f32,
-    font: CaptionFont,
-}
+const CAPTION_TEXT_BUDGET: usize = 8 * 1024 * 1024;
 
 struct CaptionLayout {
-    paragraph: Paragraph,
-    spans: Vec<Span>,
+    paragraph: Layout<()>,
     rendered: String,
     text_pos: Vec2,
     background_rect: Rect,
-    font: CaptionFontId,
-    wrap_width: f32,
+    scale: f32,
     elapsed_millis: u32,
     vertical: bool,
 }
@@ -60,76 +47,78 @@ pub struct CaptionAppearance {
 }
 
 fn caption_paragraph(
+    rendered: &str,
     spans: &[Span],
-    font: CaptionFontId,
-    color: Color,
+    font: CaptionFont,
+    size: f32,
     width: f32,
     align: HorizontalAlign,
-) -> Paragraph {
-    let mut paragraph_style = ParagraphStyle::new();
-    paragraph_style.set_text_align(match align {
-        HorizontalAlign::Left => TextAlign::Left,
-        HorizontalAlign::Center => TextAlign::Center,
-        HorizontalAlign::Right => TextAlign::Right,
-    });
-    let mut builder =
-        CAPTION_FONTS.with(|fonts| ParagraphBuilder::new(&paragraph_style, fonts.clone()));
-    for span in spans {
-        let mut style = TextStyle::new();
-        let family = match font.font {
-            CaptionFont::Roboto => "Roboto",
-            CaptionFont::MonospaceSerif => "Courier New",
-            CaptionFont::Serif => "Times New Roman",
-            CaptionFont::MonospaceSans => "Lucida Console",
-            CaptionFont::Casual => "Comic Sans MS",
-            CaptionFont::Cursive => "Monotype Corsiva",
-            CaptionFont::SmallCapitals => "Arial",
-        };
-        style
-            .set_color(color)
-            .set_font_size(font.size.max(1.0))
-            .set_font_families(&[family]);
-        style.set_font_style(match (span.bold, span.italic) {
-            (true, true) => FontStyle::bold_italic(),
-            (true, false) => FontStyle::bold(),
-            (false, true) => FontStyle::italic(),
-            _ => FontStyle::normal(),
-        });
-        if span.underline {
-            style.set_decoration_type(TextDecoration::UNDERLINE);
-        }
-        builder.push_style(&style).add_text(
-            span.ruby
-                .as_ref()
-                .map_or(span.text.as_str(), |ruby| ruby.base.as_str()),
-        );
-    }
-    let mut paragraph = builder.build();
-    paragraph.layout(f32::MAX);
-    let unwrapped_width = paragraph.max_intrinsic_width() + PARAGRAPH_LAYOUT_EPSILON;
-    paragraph.layout(if unwrapped_width <= width {
-        unwrapped_width
-    } else {
-        width.max(1.0)
-    });
-    paragraph
+) -> Result<(Layout<()>, f32), String> {
+    let family = match font {
+        CaptionFont::Roboto => "Roboto",
+        CaptionFont::MonospaceSerif => "Courier New",
+        CaptionFont::Serif => "Times New Roman",
+        CaptionFont::MonospaceSans => "Lucida Console",
+        CaptionFont::Casual => "Comic Sans MS",
+        CaptionFont::Cursive => "Monotype Corsiva",
+        CaptionFont::SmallCapitals => "Arial",
+    };
+    let font = Font::family(family, Font::DEFAULT_FAMILY)?;
+    let mut layout = portable::layout(
+        &font,
+        rendered,
+        LayoutOptions {
+            size: size.max(1.0),
+            width: None,
+            overflow_wrap: Some(OverflowWrap::Anywhere),
+            max_bytes: CAPTION_TEXT_BUDGET,
+        },
+        |builder| {
+            let mut start = 0;
+            for span in spans {
+                let end = start + span.text.len();
+                if span.bold {
+                    builder.push(StyleProperty::FontWeight(FontWeight::BOLD), start..end);
+                }
+                if span.italic {
+                    builder.push(StyleProperty::FontStyle(FontStyle::Italic), start..end);
+                }
+                if span.underline {
+                    builder.push(StyleProperty::Underline(true), start..end);
+                }
+                start = end;
+            }
+        },
+    )?;
+    let natural = layout.calculate_content_widths().max + PARAGRAPH_LAYOUT_EPSILON;
+    let width = natural.min(width).max(1.0);
+    layout.break_all_lines(Some(width));
+    layout.align(
+        match align {
+            HorizontalAlign::Left => Alignment::Left,
+            HorizontalAlign::Center => Alignment::Center,
+            HorizontalAlign::Right => Alignment::Right,
+        },
+        AlignmentOptions::default(),
+    );
+    Ok((layout, width))
 }
 
 pub fn draw_captions(
-    painter: &TimelinePainter,
+    canvas: &PreviewCanvas,
     project: &Project,
     position: Time,
     appearance: CaptionAppearance,
     split: Option<(&ItemAddress, Vec2, Color)>,
 ) {
     let active = active_captions(project, position, appearance.background_color);
-    draw_active_captions(painter, &active, position, appearance, split);
+    draw_active_captions(canvas, &active, position, appearance, split);
 }
 
 /// A worker can send only the active immutable cues to its GPU surface, rather
 /// than copying the project or accessing the editing model on the draw thread.
 pub fn draw_active_captions(
-    painter: &TimelinePainter,
+    canvas: &PreviewCanvas,
     active: &[CaptionItem],
     position: Time,
     appearance: CaptionAppearance,
@@ -170,7 +159,7 @@ pub fn draw_active_captions(
                 .and_then(|(_, point, color)| {
                     split_for_layout(item, &layout, point).map(|split| (split, color))
                 });
-            draw_caption(painter, item, layout, split);
+            draw_caption(canvas, item, layout, split);
         }
         if automatic_bottom {
             bottom_stack += height;
@@ -289,12 +278,6 @@ fn caption_layout(
     // A compact preview shrinks the whole overlay together. Logical pixels keep
     // the same proportions on high-density surfaces without changing cue style.
     let font_size = caption_font_size * scale * f32::from(item.font_scale) / 100.0;
-    let font = CaptionFontId {
-        size: font_size,
-        scale,
-        font: item.font,
-    };
-    let text_color = item.text_color.into();
     let elapsed_millis =
         (playback_position.as_nanos_i128() - item.start.as_nanos_i128()).max(0) / 1_000_000;
     let elapsed_millis = elapsed_millis.min(i128::from(u32::MAX)) as u32;
@@ -321,8 +304,16 @@ fn caption_layout(
             ruby: None,
         }];
     }
-    let paragraph = caption_paragraph(&spans, font.clone(), text_color, wrap_width, item.h_align);
-    let text_size = Vec2::new(paragraph.max_width(), paragraph.height());
+    let (paragraph, width) = caption_paragraph(
+        &rendered,
+        &spans,
+        item.font,
+        font_size,
+        wrap_width,
+        item.h_align,
+    )
+    .expect("shape preview caption");
+    let text_size = Vec2::new(width, paragraph.height());
     if text_size.x <= 0.0 || text_size.y <= 0.0 {
         return None;
     }
@@ -347,41 +338,67 @@ fn caption_layout(
     );
     Some(CaptionLayout {
         paragraph,
-        spans,
         rendered,
         text_pos,
         background_rect,
-        font,
-        wrap_width,
+        scale,
         elapsed_millis,
         vertical,
     })
 }
 
 fn draw_caption(
-    painter: &TimelinePainter,
+    canvas: &PreviewCanvas,
     item: &CaptionItem,
     layout: CaptionLayout,
     split: Option<(CaptionSplit, Color)>,
 ) {
-    if item.background_color.a > 0 {
-        painter.rect_filled(layout.background_rect, 0, item.background_color.into());
-    }
+    canvas.rect(path_rect(layout.background_rect), Corners::Round(0.0), item.background_color.into());
+    let shaped = portable::outlines(&layout.paragraph, CAPTION_TEXT_BUDGET)
+        .expect("outline preview caption");
+    let path = draw::outline(&shaped.outline);
+    let baseline = portable::first_baseline(&layout.paragraph);
+    let paint = |offset: Vec2, color: Color| {
+        let origin = layout.text_pos + offset * layout.scale;
+        canvas.save();
+        canvas.translate(origin + Vec2::Y * baseline);
+        canvas.fill(&path, color, FillRule::NonZero);
+        canvas.restore();
+        for line in layout.paragraph.lines() {
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(run) = item else {
+                    continue;
+                };
+                let Some(underline) = &run.style().underline else {
+                    continue;
+                };
+                let metrics = run.run().font_metrics();
+                let offset = underline.offset.unwrap_or(-metrics.underline_offset);
+                let thickness = underline.size.unwrap_or(metrics.underline_size).max(1.0);
+                let position = origin + Vec2::new(run.offset(), run.baseline() + offset);
+                canvas.rect(
+                    path_rect(Rect::from_min_size(position, Vec2::new(run.advance(), thickness))),
+                    Corners::Round(0.0),
+                    color,
+                );
+            }
+        }
+    };
 
-    draw_caption_edge(
-        painter,
-        item,
-        layout.text_pos,
-        &layout.spans,
-        layout.font,
-        layout.wrap_width,
-    );
-    layout.paragraph.paint(
-        painter.canvas(),
-        Point::new(layout.text_pos.x, layout.text_pos.y),
-    );
+    use shrimply_project_document::project::CaptionEdgeStyle;
+    let offsets: &[Vec2] = match item.edge_style {
+        CaptionEdgeStyle::None => &[],
+        CaptionEdgeStyle::HardShadow => &[Vec2::splat(2.0)],
+        CaptionEdgeStyle::Bevel => &[Vec2::splat(-1.0), Vec2::ONE],
+        CaptionEdgeStyle::Glow => &[Vec2::NEG_X, Vec2::X, Vec2::NEG_Y, Vec2::Y],
+        CaptionEdgeStyle::SoftShadow => &[Vec2::ONE, Vec2::splat(2.0)],
+    };
+    for &offset in offsets {
+        paint(offset, item.edge_color.into());
+    }
+    paint(Vec2::ZERO, item.text_color.into());
     if let Some((split, color)) = split {
-        painter.rect_filled(split.caret, 0, color);
+        canvas.rect(path_rect(split.caret), Corners::Round(0.0), color);
     }
 }
 
@@ -390,17 +407,10 @@ fn split_for_layout(
     layout: &CaptionLayout,
     point: Vec2,
 ) -> Option<CaptionSplit> {
-    let hit = layout
-        .paragraph
-        .get_glyph_position_at_coordinate(Point::new(
-            point.x - layout.text_pos.x,
-            point.y - layout.text_pos.y,
-        ));
+    let local = point - layout.text_pos;
+    let hit = Cursor::from_point(&layout.paragraph, local.x, local.y);
     let rendered = &layout.rendered;
-    let mut rendered_byte = usize::try_from(hit.position).ok()?.min(rendered.len());
-    while !rendered.is_char_boundary(rendered_byte) {
-        rendered_byte -= 1;
-    }
+    let rendered_byte = hit.index().min(rendered.len());
     let visible_byte = if layout.vertical {
         rendered[..rendered_byte]
             .chars()
@@ -417,70 +427,23 @@ fn split_for_layout(
     )?;
     shrimply_project_document::caption::markup::split_at_plain_text_byte(&item.text, text_byte)?;
 
-    let (range, trailing) = if rendered_byte < rendered.len() {
-        let next = rendered[rendered_byte..].chars().next()?.len_utf8();
-        (rendered_byte..rendered_byte + next, false)
-    } else {
-        let previous = rendered[..rendered_byte].char_indices().next_back()?.0;
-        (previous..rendered_byte, true)
-    };
-    let text_box = layout
-        .paragraph
-        .get_rects_for_range(range, RectHeightStyle::Tight, RectWidthStyle::Tight)
-        .into_iter()
-        .next()?;
-    let x = layout.text_pos.x
-        + if trailing {
-            text_box.rect.right()
-        } else {
-            text_box.rect.left()
-        };
-    let top = layout.text_pos.y + text_box.rect.top() - CAPTION_SPLIT_CARET_PADDING;
-    let bottom = layout.text_pos.y + text_box.rect.bottom() + CAPTION_SPLIT_CARET_PADDING;
+    let caret = hit.geometry(&layout.paragraph, CAPTION_SPLIT_CARET_WIDTH);
     Some(CaptionSplit {
         text_byte,
         caret: Rect::from_xywh(
-            x - CAPTION_SPLIT_CARET_WIDTH / 2.0,
-            top,
+            layout.text_pos.x + caret.x0 as f32,
+            layout.text_pos.y + caret.y0 as f32 - CAPTION_SPLIT_CARET_PADDING,
             CAPTION_SPLIT_CARET_WIDTH,
-            bottom - top,
+            (caret.y1 - caret.y0) as f32 + CAPTION_SPLIT_CARET_PADDING * 2.0,
         ),
     })
-}
-
-fn draw_caption_edge(
-    painter: &TimelinePainter,
-    item: &CaptionItem,
-    position: Vec2,
-    spans: &[Span],
-    font: CaptionFontId,
-    width: f32,
-) {
-    use shrimply_project_document::project::CaptionEdgeStyle;
-    let color = item.edge_color.into();
-    let offsets: &[Vec2] = match item.edge_style {
-        CaptionEdgeStyle::None => &[],
-        CaptionEdgeStyle::HardShadow => &[Vec2::splat(2.0)],
-        CaptionEdgeStyle::Bevel => &[Vec2::splat(-1.0), Vec2::ONE],
-        CaptionEdgeStyle::Glow => &[Vec2::NEG_X, Vec2::X, Vec2::NEG_Y, Vec2::Y],
-        CaptionEdgeStyle::SoftShadow => &[Vec2::ONE, Vec2::splat(2.0)],
-    };
-    for &offset in offsets {
-        caption_paragraph(spans, font.clone(), color, width, item.h_align).paint(
-            painter.canvas(),
-            Point::new(
-                position.x + offset.x * font.scale,
-                position.y + offset.y * font.scale,
-            ),
-        );
-    }
 }
 
 fn caption_position(
     item: &CaptionItem,
     preview_rect: Rect,
     margin: f32,
-    size: shrimply_components_nori::canvas::Vec2,
+    size: Vec2,
     automatic_bottom: bool,
     bottom_inset: f32,
     scale: f32,

@@ -12,7 +12,7 @@ use shrimply_paint_model::{
 use shrimply_preview_provider_nori::drawing::CanvasOperation;
 use shrimply_preview_provider_nori::{
     Color, Cursor, CursorUpdate, Key, KeyState, KeyboardEvent, LayerBlendMode, Modifiers, Paint,
-    PointerEvent, PointerInput, PointerSample, PreviewBuilder, PreviewContext, PreviewEditOutcome,
+    PointerEvent, PointerInput, PointerSample, PreviewBuilder, PreviewCanvas, PreviewContext, PreviewEditOutcome,
     PreviewEditSink, PreviewExtensionKey, PreviewFacetKey, PreviewItemGeometry, PreviewProvider,
     PreviewRefresh, PreviewResponse, PreviewTarget, Stroke,
 };
@@ -28,12 +28,7 @@ pub const PAINT_PREVIEW_STATE: PreviewExtensionKey =
     PreviewExtensionKey::new("paint.preview-state");
 pub const DEFAULT_PAINT_ERASER_SCALE: f32 = 2.0;
 
-#[derive(Clone, Copy)]
-pub struct ResolvedShakyPath {
-    pub amplitude: f32,
-    pub step_size: f32,
-    pub seed: u32,
-}
+pub use shrimply_paint_render::ResolvedShakyPath;
 
 pub struct PaintOnionFrame {
     drawing: PaintDrawing,
@@ -42,7 +37,7 @@ pub struct PaintOnionFrame {
     stroke_options: ResolvedPaintStrokeOptions,
     fill_options: ResolvedPaintFillOptions,
     path_offsets: Vec<shrimply_paint_geometry::ResolvedPathOffset>,
-    path_effect: Option<skia_safe::PathEffect>,
+    shaky_paths: Vec<ResolvedShakyPath>,
     canvas_operations: Vec<CanvasOperation>,
     opacity: f32,
     blend_mode: LayerBlendMode,
@@ -87,7 +82,7 @@ pub fn resolve_onion_frame(
             closure_tolerance: builder.resolve(&paint.fill.closure_tolerance),
         },
         path_offsets,
-        path_effect: resolved_path_effect(shaky_paths),
+        shaky_paths,
         canvas_operations,
         opacity,
         blend_mode,
@@ -248,7 +243,7 @@ struct PaintHandler {
     stroke_options: ResolvedPaintStrokeOptions,
     fill_options: ResolvedPaintFillOptions,
     path_offsets: Vec<shrimply_paint_geometry::ResolvedPathOffset>,
-    path_effect: Option<skia_safe::PathEffect>,
+    shaky_paths: Vec<ResolvedShakyPath>,
     canvas_operations: Vec<CanvasOperation>,
     opacity: f32,
     blend_mode: LayerBlendMode,
@@ -308,7 +303,7 @@ impl PaintHandler {
                 closure_tolerance: builder.resolve(&paint.fill.closure_tolerance),
             },
             path_offsets,
-            path_effect: resolved_path_effect(shaky_paths),
+            shaky_paths,
             canvas_operations,
             opacity,
             blend_mode,
@@ -354,7 +349,7 @@ impl PaintHandler {
             stroke_options: self.stroke_options,
             palette: self.palette.clone(),
             path_offsets: self.path_offsets.clone(),
-            path_effect: self.path_effect.clone(),
+            shaky_paths: self.shaky_paths.clone(),
             base_drawing: self.drawing.clone(),
             base_revision: self.paint.revision,
             initial: Some(input.sample),
@@ -523,7 +518,7 @@ impl PaintHandler {
 impl PreviewProvider for PaintHandler {
     fn on_draw(
         &mut self,
-        canvas: &shrimply_preview_provider_nori::PreviewCanvas,
+        canvas: &PreviewCanvas,
         context: &dyn PreviewContext,
     ) {
         let mut state = context
@@ -537,7 +532,7 @@ impl PreviewProvider for PaintHandler {
             stroke_options: &self.stroke_options,
             fill_options: self.fill_options,
             path_offsets: &self.path_offsets,
-            path_effect: self.path_effect.as_ref(),
+            shaky_paths: &self.shaky_paths,
             canvas_operations: &self.canvas_operations,
             opacity: self.opacity,
             blend_mode: self.blend_mode,
@@ -546,7 +541,6 @@ impl PreviewProvider for PaintHandler {
         let drew_active = self.gesture.as_ref().is_some_and(|gesture| {
             gesture.draw_active(
                 canvas,
-                context,
                 &mut self.drawing_cache.borrow_mut(),
                 &mut self.active_cache.borrow_mut(),
                 renderer,
@@ -867,7 +861,7 @@ struct PaintGesture {
     stroke_options: ResolvedPaintStrokeOptions,
     palette: Vec<shrimply_paint_render::ResolvedPaintPaletteEntry>,
     path_offsets: Vec<shrimply_paint_geometry::ResolvedPathOffset>,
-    path_effect: Option<skia_safe::PathEffect>,
+    shaky_paths: Vec<ResolvedShakyPath>,
     base_drawing: PaintDrawing,
     base_revision: u64,
     initial: Option<PointerSample>,
@@ -890,53 +884,69 @@ struct PreviewPaintRenderer<'a> {
     stroke_options: &'a ResolvedPaintStrokeOptions,
     fill_options: ResolvedPaintFillOptions,
     path_offsets: &'a [shrimply_paint_geometry::ResolvedPathOffset],
-    path_effect: Option<&'a skia_safe::PathEffect>,
+    shaky_paths: &'a [ResolvedShakyPath],
     canvas_operations: &'a [CanvasOperation],
     opacity: f32,
     blend_mode: LayerBlendMode,
     palette: &'a [shrimply_paint_render::ResolvedPaintPaletteEntry],
 }
 
+impl PreviewPaintRenderer<'_> {
+    fn prepare(
+        self,
+        cache: &mut shrimply_paint_render::PaintCache,
+        drawing: &PaintDrawing,
+        revision: u64,
+    ) -> shrimply_paint_render::PreparedPaintFrame {
+        shrimply_paint_render::prepare_frame(
+            cache,
+            (drawing, revision),
+            self.stroke_options,
+            self.fill_options,
+            self.path_offsets,
+            self.mapping.stroke,
+            self.mapping.source_size,
+        )
+    }
+
+    fn draw(
+        self,
+        cache: &mut shrimply_paint_render::PaintCache,
+        canvas: &PreviewCanvas,
+        frame: &shrimply_paint_render::PreparedPaintFrame,
+    ) {
+        shrimply_paint_render::draw(
+            cache,
+            canvas,
+            frame,
+            shrimply_paint_render::ResolvedPaintAppearance {
+                palette: self.palette,
+                reveal: None,
+            },
+            self.shaky_paths,
+        )
+        .expect("preview paint could not be rendered");
+    }
+}
+
 fn draw_preview_drawing(
     cache: &mut shrimply_paint_render::PaintCache,
-    canvas: &shrimply_preview_provider_nori::PreviewCanvas,
+    canvas: &PreviewCanvas,
     drawing: &PaintDrawing,
     revision: u64,
     renderer: PreviewPaintRenderer<'_>,
 ) {
-    let frame = shrimply_paint_render::prepare_frame(
-        cache,
-        (drawing, revision),
-        renderer.stroke_options,
-        renderer.fill_options,
-        renderer.path_offsets,
-        renderer.mapping.stroke,
-        renderer.mapping.source_size,
-    );
-    draw_paint_layer(canvas, renderer, |canvas| {
-        shrimply_paint_render::draw(
-            cache,
-            canvas,
-            &frame,
-            shrimply_paint_render::ResolvedPaintAppearance {
-                palette: renderer.palette,
-                reveal: None,
-            },
-            renderer.path_effect,
-        )
-        .expect("preview paint could not be rendered");
-    });
+    let frame = renderer.prepare(cache, drawing, revision);
+    draw_paint_layer(canvas, renderer, |canvas| renderer.draw(cache, canvas, &frame));
 }
 
 fn draw_paint_layer(
-    canvas: &shrimply_preview_provider_nori::PreviewCanvas,
+    canvas: &PreviewCanvas,
     renderer: PreviewPaintRenderer<'_>,
-    mut draw: impl FnMut(&shrimply_preview_provider_nori::PreviewCanvas),
+    mut draw: impl FnMut(&PreviewCanvas),
 ) {
     canvas.save();
-    canvas.concat(&panko_geometry::to_skia_matrix(
-        renderer.mapping.canvas_to_screen,
-    ));
+    canvas.concat(renderer.mapping.canvas_to_screen);
     shrimply_preview_provider_nori::drawing::draw_composited(
         canvas,
         renderer.opacity,
@@ -947,9 +957,7 @@ fn draw_paint_layer(
                 renderer.canvas_operations,
                 |canvas| {
                     canvas.save();
-                    canvas.concat(&panko_geometry::to_skia_matrix(
-                        renderer.mapping.local_to_canvas,
-                    ));
+                    canvas.concat(renderer.mapping.local_to_canvas);
                     draw(canvas);
                     canvas.restore();
                 },
@@ -1385,8 +1393,7 @@ impl PaintGesture {
 
     fn draw_active(
         &self,
-        canvas: &shrimply_preview_provider_nori::PreviewCanvas,
-        _context: &dyn PreviewContext,
+        canvas: &PreviewCanvas,
         drawing_cache: &mut shrimply_paint_render::PaintCache,
         active_cache: &mut shrimply_paint_render::PaintCache,
         renderer: PreviewPaintRenderer<'_>,
@@ -1402,46 +1409,31 @@ impl PaintGesture {
             let Some(stroke) = &self.live_stroke else {
                 return false;
             };
-            let base = shrimply_paint_render::prepare_frame(
-                drawing_cache,
-                (&self.base_drawing, self.base_revision),
-                &self.stroke_options,
-                ResolvedPaintFillOptions {
+            let active_renderer = PreviewPaintRenderer {
+                mapping: self.mapping,
+                stroke_options: &self.stroke_options,
+                fill_options: ResolvedPaintFillOptions {
                     closure_tolerance: self.fill_tolerance,
                 },
-                &self.path_offsets,
-                self.mapping.stroke,
-                self.mapping.source_size,
-            );
+                path_offsets: &self.path_offsets,
+                shaky_paths: &self.shaky_paths,
+                palette: &self.palette,
+                ..renderer
+            };
+            let base = active_renderer.prepare(drawing_cache, &self.base_drawing, self.base_revision);
             let active_drawing = PaintDrawing {
                 strokes: vec![stroke.clone()],
                 fills: Vec::new(),
             };
-            let active = shrimply_paint_render::prepare_frame(
+            let active = active_renderer.prepare(
                 active_cache,
-                (&active_drawing, stroke.points.len() as u64),
-                &self.stroke_options,
-                ResolvedPaintFillOptions {
-                    closure_tolerance: self.fill_tolerance,
-                },
-                &self.path_offsets,
-                self.mapping.stroke,
-                self.mapping.source_size,
+                &active_drawing,
+                stroke.points.len() as u64,
             );
             draw_paint_layer(canvas, renderer, |canvas| {
                 for (cache, frame) in [(&mut *drawing_cache, &base), (&mut *active_cache, &active)]
                 {
-                    shrimply_paint_render::draw(
-                        cache,
-                        canvas,
-                        frame,
-                        shrimply_paint_render::ResolvedPaintAppearance {
-                            palette: &self.palette,
-                            reveal: None,
-                        },
-                        self.path_effect.as_ref(),
-                    )
-                    .expect("active paint could not be rendered");
+                    active_renderer.draw(cache, canvas, frame);
                 }
             });
             return true;
@@ -1451,7 +1443,7 @@ impl PaintGesture {
 
     fn draw_overlay(
         &self,
-        canvas: &shrimply_preview_provider_nori::PreviewCanvas,
+        canvas: &PreviewCanvas,
         selection_color: shrimply_preview_provider_nori::Color,
     ) {
         if !self.eraser {
@@ -1530,15 +1522,6 @@ fn resolve_palette(
             }),
         })
         .collect()
-}
-
-fn resolved_path_effect(shaky_paths: Vec<ResolvedShakyPath>) -> Option<skia_safe::PathEffect> {
-    shaky_paths
-        .into_iter()
-        .filter_map(|effect| {
-            skia_safe::PathEffect::discrete(effect.step_size, effect.amplitude, effect.seed)
-        })
-        .reduce(|previous, next| skia_safe::PathEffect::compose(next, previous))
 }
 
 fn resolved_stroke_at(paint: &PaintItem, time: Time) -> ResolvedTransform2D {
@@ -1721,7 +1704,7 @@ fn selected_positions(
 }
 
 fn draw_adjust_nodes(
-    painter: &shrimply_preview_provider_nori::PreviewCanvas,
+    painter: &PreviewCanvas,
     drawing: &PaintDrawing,
     mapping: &PaintMapping,
     state: &PaintPreviewState,
@@ -1818,7 +1801,7 @@ fn draw_adjust_nodes(
 }
 
 fn draw_stroke_transform(
-    painter: &shrimply_preview_provider_nori::PreviewCanvas,
+    painter: &PreviewCanvas,
     mapping: &PaintMapping,
 ) {
     let color = shrimply_preview_provider_nori::selection_color();
@@ -1913,7 +1896,7 @@ pub fn step_fill_tolerance(tolerance: f32, larger: bool) -> f32 {
 }
 
 fn draw_tool_cursor(
-    painter: &shrimply_preview_provider_nori::PreviewCanvas,
+    painter: &PreviewCanvas,
     mapping: PaintMapping,
     state: &PaintPreviewState,
     options: ResolvedPaintStrokeOptions,
