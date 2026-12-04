@@ -27,7 +27,9 @@ jobs:
           - platform: linux
             runner: ubuntu-24.04
             timeout: 240
-            command: nix develop .#gtk --accept-flake-config --command make check
+            command: >-
+              CC_wasm32_unknown_unknown=clang-18
+              nix develop .#gtk --accept-flake-config --command make check
           - platform: macos
             runner: macos-26
             command: make check
