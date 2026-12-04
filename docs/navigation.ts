@@ -22,7 +22,7 @@ export const children: Record<string, string[]> = {
   "editor/media": mediaGuides,
   "ebi/language": ["ebi/functions", "ebi/signals"],
   "ebi/expressions": ["ebi/from-after-effects", "ebi/lip-sync"],
-  "ebi/editor-setup": ["ebi/editor-setup/vscode", "ebi/editor-setup/zed", "ebi/editor-setup/language-server"],
+  "ebi/editor-setup": ["ebi/editor-setup/vscode", "ebi/editor-setup/zed", "ebi/editor-setup/neovim", "ebi/editor-setup/language-server"],
   "ebi/components": [
     "ebi/layout", "ebi/shapes", "ebi/scene-3d", "ebi/text-wrapping", "ebi/images-and-textures", "ebi/shaders",
     "ebi/layout-and-animation", "ebi/curves", "ebi/colors",

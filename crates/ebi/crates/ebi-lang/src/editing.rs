@@ -208,24 +208,25 @@ pub fn expression_completion<'a>(
         return None;
     }
     let in_literal = non_code(highlights, cursor);
-    if let Some(context) =
-        contextual::completion(source, cursor, start..end, recovery, automatic, in_literal)
-    {
-        return context;
-    }
+    let argument_names =
+        match contextual::completion(source, cursor, start..end, recovery, automatic, in_literal) {
+            Some(contextual::ContextualCompletion::Exclusive(completion)) => return completion,
+            Some(contextual::ContextualCompletion::ArgumentNames(completion)) => Some(completion),
+            None => None,
+        };
     if automatic && prefix.len() < 2
         || prefix
             .chars()
             .next()
             .is_some_and(|first| first != '_' && !first.is_ascii_alphabetic())
     {
-        return None;
+        return argument_names;
     }
     if in_literal {
         return None;
     }
     use CompletionKind::*;
-    let candidates: BTreeMap<_, _> = names
+    let expressions: BTreeMap<_, _> = names
         .into_iter()
         .map(|name| (Cow::Borrowed(name), Variable))
         .chain(
@@ -285,14 +286,17 @@ pub fn expression_completion<'a>(
         )
         .filter(|(name, _)| name.starts_with(prefix) && name.as_ref() != &source[start..end])
         .collect();
-    (!candidates.is_empty()).then(|| Completion {
-        candidates: candidates
+    let mut candidates = argument_names.map_or_else(Vec::new, |completion| completion.candidates);
+    candidates.extend(
+        expressions
             .into_iter()
             .map(|(name, kind)| CompletionCandidate {
                 name: name.into_owned(),
                 kind,
-            })
-            .collect(),
+            }),
+    );
+    (!candidates.is_empty()).then_some(Completion {
+        candidates,
         replacement: start..end,
     })
 }
@@ -479,15 +483,23 @@ pub fn function_hover(
             argument.native_parameter(builtin, receiver)?,
         ));
     }
-    let declaration = match &argument.callee.kind {
-        ExprKind::Function(declaration) => declaration,
-        ExprKind::Name(name) => {
-            let symbol = visible_symbol(source, recovery, name, argument.callee.span.start)?;
-            function_declaration(recovery, &symbol)?
-        }
-        _ => return None,
-    };
+    let declaration = local_callee(source, recovery, argument.callee)?;
     local_parameter_hover(source, recovery, declaration, argument.name, argument.index)
+}
+
+fn local_callee<'a>(
+    source: &str,
+    recovery: &'a Recovery,
+    callee: &'a ast::Expr,
+) -> Option<&'a Statement> {
+    match &callee.kind {
+        ExprKind::Function(declaration) => Some(declaration),
+        ExprKind::Name(name) => {
+            let symbol = visible_symbol(source, recovery, name, callee.span.start)?;
+            function_declaration(recovery, &symbol)
+        }
+        _ => None,
+    }
 }
 
 fn visible_symbol(source: &str, recovery: &Recovery, name: &str, offset: usize) -> Option<Symbol> {

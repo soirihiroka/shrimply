@@ -21,7 +21,7 @@ sig camera = Camera3D(azimuth=heading, elevation=elevation)
         {animate(heading, to=-45deg, duration=1.8s, ease="smootherstep")}
         {animate(depth, to=1, duration=1.8s, ease="smootherstep")}
     </Animation>
-    {animate(heading, to=180deg, duration=3s, ease="linear")}
+    {animate(heading, to=180deg, duration=3s, ease="smootherstep")}
     <Animation flow="parallel">
         {animate(elevation, to=90deg, duration=2s, ease="smootherstep")}
         {animate(heading, to=270deg, duration=2s, ease="smootherstep")}

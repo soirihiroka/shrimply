@@ -54,6 +54,7 @@ pub(crate) fn format(
 pub struct PendingCall {
     pub callee: Expr,
     pub span: Span,
+    pub arguments: Vec<(Option<String>, Expr)>,
     pub argument: usize,
     pub argument_name: Option<String>,
     pub argument_span: Option<Span>,
@@ -117,6 +118,8 @@ pub struct Recovery {
     pub module: Module,
     pub diagnostic: Option<Diagnostic>,
     pub pending_calls: Vec<PendingCall>,
+    /// Start offsets of unparenthesized name expressions in positional argument slots.
+    pub bare_call_arguments: Vec<usize>,
     pub markup: Vec<MarkupOpening>,
     pub type_references: Vec<TypeReference>,
     pub member_references: Vec<MemberReference>,
@@ -243,6 +246,7 @@ fn parse_recovering_highlighted(
                 .failure
                 .or_else(|| error.into_iter().min_by_key(|error| error.span.start)),
             pending_calls,
+            bare_call_arguments: parser.bare_call_arguments.take().unwrap_or_default(),
             markup,
             type_references: parser.type_references.take().unwrap_or_default(),
             member_references: parser.member_references.take().unwrap_or_default(),
@@ -266,6 +270,7 @@ struct Mark {
     type_references: usize,
     member_references: usize,
     declarations: usize,
+    bare_call_arguments: usize,
 }
 struct Parser<'a> {
     source: &'a str,
@@ -279,6 +284,7 @@ struct Parser<'a> {
     failure: Option<Diagnostic>,
     recovered: Option<Module>,
     pending_calls: Option<Vec<PendingCall>>,
+    bare_call_arguments: Option<Vec<usize>>,
     markup: Option<Vec<MarkupOpening>>,
     markup_stack: Vec<usize>,
     type_references: Option<Vec<TypeReference>>,
@@ -302,6 +308,7 @@ impl<'a> Parser<'a> {
             failure: None,
             recovered: None,
             pending_calls: recovery.then(Vec::new),
+            bare_call_arguments: recovery.then(Vec::new),
             markup: recovery.then(Vec::new),
             markup_stack: Vec::new(),
             type_references: None,
@@ -337,6 +344,7 @@ impl Parser<'_> {
             type_references: self.type_references.as_ref().map_or(0, Vec::len),
             member_references: self.member_references.as_ref().map_or(0, Vec::len),
             declarations: self.declarations.as_ref().map_or(0, Vec::len),
+            bare_call_arguments: self.bare_call_arguments.as_ref().map_or(0, Vec::len),
             formatting: self
                 .formatting
                 .as_ref()
@@ -357,6 +365,9 @@ impl Parser<'_> {
         }
         if let Some(references) = &mut self.member_references {
             references.truncate(mark.member_references);
+        }
+        if let Some(arguments) = &mut self.bare_call_arguments {
+            arguments.truncate(mark.bare_call_arguments);
         }
         if let Some(declarations) = &mut self.declarations {
             declarations.truncate(mark.declarations);
@@ -926,6 +937,7 @@ impl Parser<'_> {
             calls.push(PendingCall {
                 callee: callee.clone(),
                 span: callee.span,
+                arguments: Vec::new(),
                 argument: 0,
                 argument_name: None,
                 argument_span: None,
@@ -935,6 +947,23 @@ impl Parser<'_> {
             None
         };
         let mut args = vec![];
+        if let Err(error) = self.argument_list(frame, &mut args) {
+            if let (Some(frame), Some(calls)) = (frame, &mut self.pending_calls) {
+                calls[frame].arguments = args;
+            }
+            return Err(error);
+        }
+        if let (Some(_), Some(calls)) = (frame, &mut self.pending_calls) {
+            calls.pop();
+        }
+        Ok(args)
+    }
+
+    fn argument_list(
+        &mut self,
+        frame: Option<usize>,
+        args: &mut Vec<(Option<String>, Expr)>,
+    ) -> Result<(), Diagnostic> {
         if !self.eat(")") {
             loop {
                 let argument_span = self.span();
@@ -969,6 +998,13 @@ impl Parser<'_> {
                     }
                     (Some(name), self.expr(0)?)
                 } else {
+                    if frame.is_some()
+                        && candidate.span.start == argument_span.start
+                        && matches!(candidate.kind, ExprKind::Name(_))
+                        && let Some(arguments) = &mut self.bare_call_arguments
+                    {
+                        arguments.push(argument_span.start);
+                    }
                     (None, candidate)
                 };
                 args.push((named, value));
@@ -981,10 +1017,7 @@ impl Parser<'_> {
             }
             self.expect(")")?;
         }
-        if let (Some(_), Some(calls)) = (frame, &mut self.pending_calls) {
-            calls.pop();
-        }
-        Ok(args)
+        Ok(())
     }
     fn reflection_options(
         &self,

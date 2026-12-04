@@ -1,8 +1,9 @@
 # Language Server
 
-The VS Code and Zed extensions check for the [Shrimply CLI](../../editor/cli.md)
-on `PATH`, `~/.local/bin/shrimply`, and standard macOS app locations before
-falling back to standalone `ebi-lsp`.
+The VS Code, Zed, and Neovim integrations check for the
+[Shrimply CLI](../../editor/cli.md) on `PATH`, `~/.local/bin/shrimply`, and
+standard macOS app locations before falling back to standalone `ebi-lsp` on
+`PATH`.
 
 ## Live project values on hover
 

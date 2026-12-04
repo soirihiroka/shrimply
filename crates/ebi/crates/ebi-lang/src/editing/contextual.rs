@@ -1,4 +1,6 @@
-use super::{Completion, CompletionCandidate, CompletionKind, collect_symbols, visible};
+use super::{
+    Completion, CompletionCandidate, CompletionKind, collect_symbols, local_callee, visible,
+};
 use crate::{
     ast::{Expr, ExprKind, StatementKind, TypeExpr},
     core::{Color, Span, Type, code::Highlight, template::quote_string},
@@ -175,6 +177,7 @@ pub(super) struct CallArgument<'a> {
     pub callee: &'a Expr,
     pub index: usize,
     pub name: Option<&'a str>,
+    arguments: &'a [(Option<String>, Expr)],
     value: Span,
 }
 
@@ -220,6 +223,7 @@ pub(super) fn call_argument_at<'a>(
                             callee,
                             index,
                             name,
+                            arguments: args,
                             value,
                         });
                         break;
@@ -246,6 +250,7 @@ pub(super) fn call_argument_at<'a>(
                 callee: &call.callee,
                 index: call.argument,
                 name,
+                arguments: &call.arguments,
                 value,
             })
         })
@@ -288,6 +293,11 @@ fn quoted_choices(
     )
 }
 
+pub(super) enum ContextualCompletion {
+    Exclusive(Option<Completion>),
+    ArgumentNames(Completion),
+}
+
 pub(super) fn completion(
     source: &str,
     cursor: usize,
@@ -295,7 +305,8 @@ pub(super) fn completion(
     recovery: &Recovery,
     automatic: bool,
     in_literal: bool,
-) -> Option<Option<Completion>> {
+) -> Option<ContextualCompletion> {
+    use ContextualCompletion::{ArgumentNames, Exclusive};
     if let Some(opening) = markup_opening_at(&recovery.markup, cursor) {
         if contains(opening.name_span, cursor) {
             let span = opening.name_span;
@@ -306,13 +317,13 @@ pub(super) fn completion(
                         && !entry.name.contains('.')
                 })
                 .map(|entry| entry.name.to_owned());
-            return Some(candidates(
+            return Some(Exclusive(candidates(
                 source,
                 span.start..span.end,
                 &source[span.start..cursor],
                 CompletionKind::Element,
                 names,
-            ));
+            )));
         }
         if let Some(span) = opening.closing.filter(|span| contains(*span, cursor)) {
             let name = if source[span.end..].starts_with('>') {
@@ -320,13 +331,13 @@ pub(super) fn completion(
             } else {
                 format!("{}>", opening.name)
             };
-            return Some(candidates(
+            return Some(Exclusive(candidates(
                 source,
                 span.start..span.end,
                 &source[span.start..cursor],
                 CompletionKind::Element,
                 [name],
-            ));
+            )));
         }
         if let Some(attribute) = opening
             .attributes
@@ -341,13 +352,15 @@ pub(super) fn completion(
                 let span = attribute.value?;
                 let values = static_values(&parameter.ty, false);
                 if !values.is_empty() && source[span.start..].starts_with(['"', '\'']) {
-                    return Some(quoted_choices(source, cursor, span, values, automatic));
+                    return Some(Exclusive(quoted_choices(
+                        source, cursor, span, values, automatic,
+                    )));
                 }
             }
         } else if let Some(span) = markup_attribute_span(opening, cursor) {
             let prefix = &source[span.start..cursor];
             if automatic && prefix.is_empty() {
-                return Some(None);
+                return Some(Exclusive(None));
             }
             let utilities = utility_completions(opening, span, prefix)
                 .into_iter()
@@ -367,32 +380,84 @@ pub(super) fn completion(
                         })
                 })
                 .map(|parameter| parameter.name.to_owned());
-            return Some(candidates(
+            return Some(Exclusive(candidates(
                 source,
                 span.start..span.end,
                 prefix,
                 CompletionKind::Keyword,
                 utilities.chain(parameters),
-            ));
+            )));
         }
         if prelude::builtin(&opening.name)
             .is_some_and(|entry| matches!(entry.content, prelude::MarkupContent::Literal { .. }))
         {
-            return Some(None);
+            return Some(Exclusive(None));
         }
     }
 
-    if let Some(argument) = call_argument_at(source, recovery, cursor, None)
-        && let Some((builtin, receiver)) = native_callee(source, recovery, argument.callee)
-        && let Some(parameter) = argument.native_parameter(builtin, receiver)
-    {
+    if let Some(argument) = call_argument_at(source, recovery, cursor, None) {
+        let native = native_callee(source, recovery, argument.callee);
         let span = argument.value;
-        let values = static_values(&parameter.ty, builtin.name == "Color");
-        if !values.is_empty()
-            && (source[span.start..].starts_with(['"', '\'']) || !automatic)
-            && let Some(completion) = quoted_choices(source, cursor, span, values, automatic)
+        if let Some((builtin, receiver)) = native
+            && let Some(parameter) = argument.native_parameter(builtin, receiver)
         {
-            return Some(Some(completion));
+            let values = static_values(&parameter.ty, builtin.name == "Color");
+            if !values.is_empty()
+                && (source[span.start..].starts_with(['"', '\'']) || !automatic)
+                && let Some(completion) = quoted_choices(source, cursor, span, values, automatic)
+            {
+                return Some(Exclusive(Some(completion)));
+            }
+        }
+        if !in_literal
+            && cursor > identifier.start
+            && argument.name.is_none()
+            && span.start == identifier.start
+            && recovery.bare_call_arguments.contains(&identifier.start)
+            && !argument
+                .arguments
+                .iter()
+                .skip(argument.index + 1)
+                .any(|(name, _)| name.is_none())
+        {
+            let parameters: Vec<&str> = if let Some((builtin, receiver)) = native {
+                builtin
+                    .parameters
+                    .iter()
+                    .skip(usize::from(receiver))
+                    .map(|parameter| parameter.name)
+                    .collect()
+            } else if let Some(declaration) = local_callee(source, recovery, argument.callee)
+                && let StatementKind::Function { parameters, .. } = &declaration.kind
+            {
+                parameters
+                    .iter()
+                    .map(|parameter| parameter.name.as_str())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let positional = argument
+                .arguments
+                .iter()
+                .take(argument.index)
+                .filter(|(name, _)| name.is_none())
+                .count();
+            let names = parameters.into_iter().skip(positional).filter(|name| {
+                !argument
+                    .arguments
+                    .iter()
+                    .any(|(used, _)| used.as_deref() == Some(*name))
+            });
+            if let Some(completion) = candidates(
+                source,
+                identifier.clone(),
+                &source[identifier.start..cursor],
+                CompletionKind::Keyword,
+                names.map(|name| format!("{name}=")),
+            ) {
+                return Some(ArgumentNames(completion));
+            }
         }
     }
 
@@ -418,13 +483,13 @@ pub(super) fn completion(
                     .to_owned()
             });
         let prefix = &source[identifier.start..cursor];
-        return Some(candidates(
+        return Some(Exclusive(candidates(
             source,
             identifier,
             prefix,
             CompletionKind::Function,
             names,
-        ));
+        )));
     }
     None
 }
