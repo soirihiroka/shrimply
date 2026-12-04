@@ -22,7 +22,7 @@ use shrimply_project_protocol::{
     ProjectVersionReceipt, PublishRequest, SERVER_PROTOCOL, ServerVersion, UPLOAD_CHUNK_BYTES,
     grpc::{
         CONNECTION_WINDOW_BYTES, MAX_RPC_BYTES, REVISION_METADATA, STREAM_WINDOW_BYTES,
-        TRANSFER_CHUNK_BYTES, encode_json,
+        TRANSFER_CHUNK_BYTES,
     },
     valid_digest,
 };
@@ -335,7 +335,7 @@ impl ProjectClient {
         project.validate().map_err(RequestError::InvalidProject)?;
         let request = self.request(rpc::CreateRequest {
             project: id.to_string(),
-            document: encode_json(&project).map_err(RequestError::InvalidProject)?,
+            document: encode_payload(&project)?,
         })?;
         decode_document(call(self.rpc(false).create(request))?)
     }
@@ -413,7 +413,7 @@ impl ProjectClient {
             operation: request.operation_id.to_string(),
             operation_digest: request.operation_digest.clone(),
             base_revision: request.base_revision,
-            document: encode_json(request.project).map_err(RequestError::InvalidProject)?,
+            document: encode_payload(request.project)?,
             media: request.media.clone(),
         })?;
         call(self.rpc(false).publish(request))

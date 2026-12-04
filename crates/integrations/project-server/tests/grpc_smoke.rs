@@ -132,13 +132,16 @@ async fn exercise() {
         .into_inner();
     assert_eq!(initial.revision, 0);
 
-    let presence = [("Alice", Time::from_fraction(1, 2)), ("Bob", Time::from_fraction(3, 4))]
-        .map(|(name, position)| {
+    let presence = [
+        ("Alice", Time::from_fraction(1, 2)),
+        ("Bob", Time::from_fraction(3, 4)),
+    ]
+    .map(|(name, position)| {
         json!({
             "id": Uuid::new_v4(), "name": name, "position": position, "playing": true,
             "scope": {"sequence_path": []}, "clips": [], "tracks": [],
         })
-        });
+    });
     let sync = |revision, presence: &Value| rpc::ProjectValue {
         project: project.clone(),
         msgpack: encode_json(&json!({"revision": revision, "participants": [presence]})).unwrap(),

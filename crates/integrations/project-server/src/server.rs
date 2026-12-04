@@ -27,7 +27,7 @@ use shrimply_project_protocol::{
         STREAM_WINDOW_BYTES, TRANSFER_CHUNK_BYTES, encode_json, validate_live_frame,
     },
 };
-use shrimply_rpc::{decode, encode, project as rpc};
+use shrimply_rpc::{decode, project as rpc};
 use tokio::{
     net::TcpListener,
     sync::{RwLock, Semaphore},
@@ -449,9 +449,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         sync.active_live_sessions = sessions;
         sync.live_recordings = recordings;
         sync.server_version = Some(self.0.version.clone());
-        Ok(Response::new(rpc::Value {
-            msgpack: encode_json(&sync).map_err(|error| status(Failure::Storage(error)))?,
-        }))
+        value_reply(&sync)
     }
 
     async fn register_node(&self, request: Request<rpc::ProjectValue>) -> Reply<rpc::Empty> {
@@ -756,7 +754,7 @@ fn decode_value<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Status> {
 }
 
 fn encode_value(value: &impl Serialize) -> Result<Vec<u8>, Status> {
-    encode(value).map_err(|error| status(Failure::Storage(error.to_string())))
+    encode_json(value).map_err(|error| status(Failure::Storage(error)))
 }
 
 fn value_reply(value: &impl Serialize) -> Reply<rpc::Value> {
@@ -768,8 +766,7 @@ fn value_reply(value: &impl Serialize) -> Reply<rpc::Value> {
 fn document_reply(value: shrimply_project_protocol::ProjectVersion<Value>) -> Reply<rpc::Document> {
     Ok(Response::new(rpc::Document {
         revision: value.revision,
-        document: encode_json(value.project.as_ref())
-            .map_err(|error| status(Failure::Storage(error)))?,
+        document: encode_value(value.project.as_ref())?,
     }))
 }
 

@@ -25,7 +25,9 @@ pub fn encode_json(value: &impl Serialize) -> Result<Vec<u8>, String> {
                         serializer.serialize_i64(value)
                     } else if let Some(value) = number.as_u64() {
                         serializer.serialize_u64(value)
-                    } else if let Some(value) = number.as_f64().filter(|_| number.is_f64()) {
+                    } else if let Some(value) = number.as_f64().filter(|value| {
+                        serde_json::Number::from_f64(*value).as_ref() == Some(number)
+                    }) {
                         serializer.serialize_f64(value)
                     } else {
                         // Keep arbitrary-precision values exact in untyped JSON fields.
