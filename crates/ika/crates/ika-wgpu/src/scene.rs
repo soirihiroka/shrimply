@@ -3,6 +3,7 @@ use bytemuck::{Pod, Zeroable};
 use panko::{Affine2, Vec2};
 use shrimply_resource_pipeline::cache::Cache;
 use std::{collections::HashMap, ops::Range, sync::Arc};
+use wgpu::util::DeviceExt;
 
 const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -34,6 +35,17 @@ impl Vertex {
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Uint32, 4 => Snorm16x4],
     };
+}
+
+const STROKE_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: std::mem::size_of::<[[f32; 3]; 2]>() as u64,
+    step_mode: wgpu::VertexStepMode::Instance,
+    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+};
+
+struct CachedStroke {
+    _points: std::sync::Weak<Vec<[f64; 3]>>,
+    segments: wgpu::Buffer,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -75,6 +87,10 @@ enum DrawKind {
         texture: Arc<wgpu::BindGroup>,
         coverage: Coverage,
     },
+    Stroke {
+        path: Arc<CachedStroke>,
+        points: u32,
+    },
     Material(Box<materials::Prepared>),
     BackdropLayer {
         pass: usize,
@@ -88,6 +104,7 @@ impl Draw {
     fn coverage(&self) -> Coverage {
         match &self.kind {
             DrawKind::Geometry { coverage, .. } => *coverage,
+            DrawKind::Stroke { .. } => Coverage::Opaque,
             DrawKind::Material(_) | DrawKind::BackdropLayer { .. } => {
                 unreachable!("materials render in flat layers")
             }
@@ -103,7 +120,7 @@ impl Draw {
 
     fn reads_backdrop(&self) -> bool {
         match &self.kind {
-            DrawKind::Geometry { .. } => false,
+            DrawKind::Geometry { .. } | DrawKind::Stroke { .. } => false,
             DrawKind::Material(material) => material.backdrop,
             DrawKind::BackdropLayer { .. } => true,
         }
@@ -197,6 +214,7 @@ pub struct GpuRenderer {
     pipeline: wgpu::RenderPipeline,
     backdrop_composite: wgpu::RenderPipeline,
     spatial_pipeline: wgpu::RenderPipeline,
+    stroke_pipeline: wgpu::RenderPipeline,
     translucent_pipeline: wgpu::RenderPipeline,
     transparency: transparency::Composite,
     materials: materials::Renderer,
@@ -209,6 +227,7 @@ pub struct GpuRenderer {
     repeat_sampler: wgpu::Sampler,
     white: Arc<wgpu::BindGroup>,
     images: Cache<(u64, bool), CachedImage>,
+    strokes: Cache<usize, CachedStroke>,
     shaders: Cache<String, wgpu::ComputePipeline>,
     shader_targets: Cache<shader::TargetKey, shader::Target>,
     multisample: Option<([u32; 2], wgpu::TextureView)>,
@@ -268,7 +287,15 @@ impl GpuRenderer {
             write_mask: wgpu::ColorWrites::ALL,
         })];
         let scene_pipeline = |entry, depth, targets: &[Option<wgpu::ColorTargetState>]| {
-            geometry_pipeline(&device, &layout, &shader, entry, depth, targets)
+            geometry_pipeline(
+                &device,
+                &layout,
+                &shader,
+                ("vertex", entry),
+                Vertex::LAYOUT,
+                depth,
+                targets,
+            )
         };
         let depth_state = |write| {
             Some(wgpu::DepthStencilState {
@@ -298,6 +325,15 @@ impl GpuRenderer {
             })],
         );
         let spatial_pipeline = scene_pipeline("spatial_opaque", depth_state(true), &color_target);
+        let stroke_pipeline = geometry_pipeline(
+            &device,
+            &layout,
+            &shader,
+            ("stroke_vertex", "stroke_fragment"),
+            STROKE_LAYOUT,
+            depth_state(true),
+            &color_target,
+        );
         let translucent_pipeline =
             scene_pipeline("translucent", depth_state(false), &transparency::targets());
         let transparency = transparency::Composite::new(&device, format);
@@ -335,6 +371,7 @@ impl GpuRenderer {
             pipeline,
             backdrop_composite,
             spatial_pipeline,
+            stroke_pipeline,
             translucent_pipeline,
             transparency,
             materials,
@@ -347,6 +384,7 @@ impl GpuRenderer {
             repeat_sampler,
             white,
             images: Cache::new(128 * 1024 * 1024, 256),
+            strokes: Cache::new(32 * 1024 * 1024, 128),
             shaders: Cache::new(4 * 1024 * 1024, 32),
             shader_targets: Cache::new(64 * 1024 * 1024, 256),
             multisample: None,
@@ -441,6 +479,12 @@ impl GpuRenderer {
             &mut root,
             &mut encoder,
         )?;
+        if root
+            .iter()
+            .any(|draw| matches!(draw.kind, DrawKind::Stroke { .. }))
+        {
+            return Err("a retained stroke requires a depth layer".into());
+        }
         frame.passes.push(Pass {
             depth: false,
             inherited: false,
@@ -599,6 +643,7 @@ impl GpuRenderer {
                     pass.draws
                         .iter()
                         .filter(|draw| draw.coverage() != Coverage::Translucent),
+                    Some((&self.stroke_pipeline, &self.white)),
                 );
             }
             if translucent {
@@ -623,6 +668,7 @@ impl GpuRenderer {
                         pass.draws
                             .iter()
                             .filter(|draw| draw.coverage() != Coverage::Opaque),
+                        None,
                     );
                 }
                 self.transparency
@@ -761,6 +807,25 @@ impl GpuRenderer {
                     };
                     append_draw(draws, indices, image, coverage);
                 }
+                Command::Stroke { geometry, stroke } => {
+                    if stroke.points.len() < 2 {
+                        continue;
+                    }
+                    if !geometry.supports_retained_stroke() {
+                        return Err(
+                            "a retained stroke requires a single opaque color and square clips in a depth layer".into()
+                        );
+                    }
+                    let points = u32::try_from(stroke.points.len())
+                        .map_err(|_| "too many points in a retained stroke")?;
+                    let path = self.stroke_buffer(stroke.points)?;
+                    let paint = frame.stroke(geometry, stroke, region)?;
+                    let start = paint * Stroke::VERTICES_PER_POINT;
+                    draws.push(Draw {
+                        indices: start..start + Stroke::VERTICES_PER_POINT,
+                        kind: DrawKind::Stroke { path, points },
+                    });
+                }
                 Command::Tile {
                     geometry,
                     commands,
@@ -892,6 +957,13 @@ impl GpuRenderer {
         self.check_dimensions(target.size)?;
         let mut draws = Vec::new();
         self.collect(commands, target, inherited, frame, &mut draws, encoder)?;
+        if !depth
+            && draws
+                .iter()
+                .any(|draw| matches!(draw.kind, DrawKind::Stroke { .. }))
+        {
+            return Err("a retained stroke requires a depth layer".into());
+        }
         if depth && (inherited || draws.iter().any(|draw| draw.material().is_some())) {
             return Err("surface materials require a 2D layer".into());
         }
@@ -965,6 +1037,38 @@ impl GpuRenderer {
         });
         Ok(binding.clone())
     }
+
+    fn stroke_buffer(&mut self, points: &Arc<Vec<[f64; 3]>>) -> Result<Arc<CachedStroke>, String> {
+        let key = Arc::as_ptr(points) as usize;
+        if let Some(path) = self.strokes.get(&key) {
+            return Ok(path);
+        }
+        let bytes = std::mem::size_of::<[[f32; 3]; 2]>() * points.len();
+        if bytes as u64 > self.device.limits().max_buffer_size {
+            return Err("retained stroke exceeds the WebGPU buffer size".into());
+        }
+        let origin = points[0];
+        let relative =
+            |p: [f64; 3]| -> [f32; 3] { std::array::from_fn(|i| (p[i] - origin[i]) as f32) };
+        let segments: Vec<_> = points
+            .iter()
+            .zip(points.iter().skip(1).chain(points.last()))
+            .map(|(&a, &b)| [relative(a), relative(b)])
+            .collect();
+        let path = Arc::new(CachedStroke {
+            // Keep the allocation identity reserved for the lifetime of this cache entry.
+            _points: Arc::downgrade(points),
+            segments: self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Ika retained stroke segments"),
+                    contents: bytemuck::cast_slice(&segments),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+        });
+        self.strokes.insert(key, path.clone(), bytes);
+        Ok(path)
+    }
 }
 
 struct FrameTarget<'a> {
@@ -992,14 +1096,33 @@ impl FrameBuffers<'_> {
         pass: &mut wgpu::RenderPass<'_>,
         pipeline: &wgpu::RenderPipeline,
         draws: impl Iterator<Item = &'a Draw>,
+        stroke: Option<(&wgpu::RenderPipeline, &wgpu::BindGroup)>,
     ) {
         self.bind(pass, pipeline);
+        let mut stroke_bound = false;
         for draw in draws {
-            let DrawKind::Geometry { texture, .. } = &draw.kind else {
-                unreachable!("material must bind its own pipeline");
-            };
-            pass.set_bind_group(1, &**texture, &[]);
-            pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+            match &draw.kind {
+                DrawKind::Geometry { texture, .. } => {
+                    if stroke_bound {
+                        self.bind(pass, pipeline);
+                        stroke_bound = false;
+                    }
+                    pass.set_bind_group(1, &**texture, &[]);
+                    pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+                }
+                DrawKind::Stroke { path, points } => {
+                    let (pipeline, white) =
+                        stroke.expect("retained strokes use the opaque depth pass");
+                    if !stroke_bound {
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(1, white, &[]);
+                        stroke_bound = true;
+                    }
+                    pass.set_vertex_buffer(0, path.segments.slice(..));
+                    pass.draw(draw.indices.clone(), 0..*points);
+                }
+                _ => unreachable!("material must bind its own pipeline"),
+            }
         }
     }
 }
@@ -1032,7 +1155,8 @@ fn geometry_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
-    entry: &str,
+    (vertex, entry): (&str, &str),
+    vertex_layout: wgpu::VertexBufferLayout<'_>,
     depth: Option<wgpu::DepthStencilState>,
     targets: &[Option<wgpu::ColorTargetState>],
 ) -> wgpu::RenderPipeline {
@@ -1041,9 +1165,9 @@ fn geometry_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some("vertex"),
+            entry_point: Some(vertex),
             compilation_options: Default::default(),
-            buffers: &[Some(Vertex::LAYOUT)],
+            buffers: &[Some(vertex_layout)],
         },
         fragment: Some(wgpu::FragmentState {
             module,
@@ -1063,6 +1187,33 @@ fn geometry_pipeline(
 }
 
 impl FrameData {
+    fn stroke(
+        &mut self,
+        primitive: &Geometry,
+        stroke: Stroke<'_>,
+        region: Region,
+    ) -> Result<u32, String> {
+        let draw = self.push_paint(primitive, None, region, 0);
+        if draw >= u32::MAX / Stroke::VERTICES_PER_POINT
+            || !stroke.width.is_finite()
+            || stroke.width <= 0.
+        {
+            return Err("retained stroke exceeds the WebGPU draw limits".into());
+        }
+        let paint = &mut self.paints[draw as usize];
+        let [w, h] = region.size.map(|v| v as f32);
+        let origin = Vec2::from_array(region.origin.map(|v| v as f32));
+        let [xx, xy, yx, yy, _, _] = primitive.transform.to_cols_array();
+        let offset = primitive.transform.translation - origin;
+        paint.projection[..3].copy_from_slice(&stroke.camera);
+        paint.radial = [
+            [2. * xx / w, 2. * yx / w, 2. * offset.x / w - 1., 0.],
+            [-2. * xy / h, -2. * yy / h, 1. - 2. * offset.y / h, 0.],
+        ];
+        paint.depth[3] = stroke.width * 0.5;
+        Ok(draw)
+    }
+
     fn push(
         &mut self,
         primitive: &Geometry,
@@ -1071,6 +1222,57 @@ impl FrameData {
         mode: u32,
         uv_transform: Option<Affine2>,
     ) -> Result<Range<u32>, String> {
+        let draw = self.push_paint(primitive, face.as_ref(), region, mode);
+        let origin = Vec2::from_array(region.origin.map(|value| value as f32));
+        let viewport = Vec2::from_array(region.size.map(|value| value as f32));
+        let bounds = primitive.bounds;
+        let vertices = primitive
+            .mesh
+            .vertices
+            .iter()
+            .enumerate()
+            .map(|(index, &local)| {
+                let point = (primitive
+                    .transform
+                    .transform_point2(Vec2::from_array(local))
+                    - origin)
+                    / viewport;
+                Vertex {
+                    position: face
+                        .as_ref()
+                        .map_or([point.x * 2. - 1., 1. - point.y * 2., 0.], |face| {
+                            face.positions[index]
+                        }),
+                    local,
+                    uv: if let Some(uv) = uv_transform {
+                        uv.transform_point2(Vec2::from_array(local)).to_array()
+                    } else if mode == 0 {
+                        [0.; 2]
+                    } else {
+                        [
+                            (local[0] - bounds.min.x) / bounds.width(),
+                            (local[1] - bounds.min.y) / bounds.height(),
+                        ]
+                    },
+                    draw,
+                    normal: face
+                        .as_ref()
+                        .and_then(|face| face.normals.get(index))
+                        .map_or([0; 4], |&[x, y, z]| {
+                            [x, y, z, 0.].map(|n| (n * f32::from(i16::MAX)).round() as i16)
+                        }),
+                }
+            });
+        self.mesh(vertices, &primitive.mesh.indices)
+    }
+
+    fn push_paint(
+        &mut self,
+        primitive: &Geometry,
+        face: Option<&Projection<'_>>,
+        region: Region,
+        mode: u32,
+    ) -> u32 {
         let stops = self.stops.len() as u32;
         self.stops.extend(
             primitive
@@ -1141,45 +1343,7 @@ impl FrameData {
             clips: [clips, self.clips.len() as u32],
             image: [mode, primitive.brush.spread as u32, radial_mode, 0],
         });
-        let bounds = primitive.bounds;
-        let vertices = primitive
-            .mesh
-            .vertices
-            .iter()
-            .enumerate()
-            .map(|(index, &local)| {
-                let point = (primitive
-                    .transform
-                    .transform_point2(Vec2::from_array(local))
-                    - origin)
-                    / viewport;
-                Vertex {
-                    position: face
-                        .as_ref()
-                        .map_or([point.x * 2. - 1., 1. - point.y * 2., 0.], |face| {
-                            face.positions[index]
-                        }),
-                    local,
-                    uv: if let Some(uv) = uv_transform {
-                        uv.transform_point2(Vec2::from_array(local)).to_array()
-                    } else if mode == 0 {
-                        [0.; 2]
-                    } else {
-                        [
-                            (local[0] - bounds.min.x) / bounds.width(),
-                            (local[1] - bounds.min.y) / bounds.height(),
-                        ]
-                    },
-                    draw,
-                    normal: face
-                        .as_ref()
-                        .and_then(|face| face.normals.get(index))
-                        .map_or([0; 4], |&[x, y, z]| {
-                            [x, y, z, 0.].map(|n| (n * f32::from(i16::MAX)).round() as i16)
-                        }),
-                }
-            });
-        self.mesh(vertices, &primitive.mesh.indices)
+        draw
     }
 
     fn composite(

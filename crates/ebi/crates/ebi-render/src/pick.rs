@@ -30,7 +30,7 @@ fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Result<Option<&Hit>
                 }
             }
             Command::Draw(draw) => {
-                let Some(candidate) = pick_primitive(draw, point, tolerance) else {
+                let Some((candidate, _)) = pick_primitive(draw, point, tolerance) else {
                     continue;
                 };
                 let pixels;
@@ -74,12 +74,10 @@ fn hit_depth(commands: &[Command], point: Vec2, tolerance: f32) -> Option<&Hit> 
         let Command::Draw(draw) = command else {
             continue;
         };
-        let Some(candidate) = pick_primitive(draw, point, tolerance) else {
+        let Some((candidate, z)) = pick_primitive(draw, point, tolerance) else {
             continue;
         };
-        let [x, y, offset] = draw.geometry.depth.unwrap_or_default();
-        let local = draw.geometry.transform.inverse().transform_point2(point);
-        let z = (x * local.x + y * local.y + offset).clamp(0., 1.);
+        let z = z.clamp(0., 1.);
         if z < depth {
             depth = z;
             nearest = Some(candidate);
@@ -88,17 +86,39 @@ fn hit_depth(commands: &[Command], point: Vec2, tolerance: f32) -> Option<&Hit> 
     nearest
 }
 
-fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<&Hit> {
+fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<(&Hit, f32)> {
     let hit = draw.hit.as_deref()?;
     for clip in draw.geometry.clips.iter() {
         if !clip.contains(point) {
             return None;
         }
     }
-    let local = draw.geometry.transform.inverse().transform_point2(point);
+    let inverse = draw.geometry.transform.inverse();
+    let local = inverse.transform_point2(point);
     if draw.geometry.brush.alpha(local) * draw.geometry.opacity <= 0. {
         return None;
     }
+    if let Some((stroke, width)) = &draw.stroke {
+        let margin = tolerance
+            * inverse
+                .matrix2
+                .x_axis
+                .length()
+                .max(inverse.matrix2.y_axis.length());
+        if !draw
+            .geometry
+            .bounds
+            .inflate(margin, margin)
+            .contains(local.to_array().into())
+        {
+            return None;
+        }
+        return stroke
+            .depth_at(local, width * 0.5 + margin)
+            .map(|z| (hit, z));
+    }
+    let [x, y, offset] = draw.geometry.depth.unwrap_or_default();
+    let hit = (hit, x * local.x + y * local.y + offset);
     let tolerance = if draw.stroke_hit { tolerance } else { 0. };
     for triangle in draw.geometry.mesh.indices.as_chunks::<3>().0 {
         let vertex = |i| Vec2::from_array(draw.geometry.mesh.vertices[triangle[i] as usize]);

@@ -213,6 +213,8 @@ pub struct Layout {
     pub spatial_face: Option<Arc<math::spatial::Face>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial_path: Option<Arc<Vec<f32>>>,
+    #[serde(skip)]
+    pub spatial_stroke: Option<Arc<math::spatial::Stroke>>,
     pub x_align: Align,
     pub y_align: Align,
     /// Absolute children keep their parent-local coordinates instead of entering flow.

@@ -552,7 +552,8 @@ impl Renderer {
                     device,
                     &self.pipeline_layout,
                     &module,
-                    entry,
+                    ("vertex", entry),
+                    Vertex::LAYOUT,
                     None,
                     &targets,
                 ));
@@ -768,7 +769,7 @@ impl<'a> FlatFrame<'a> {
                     composite.set_bind_group(1, &**texture, &[]);
                     composite.draw_indexed(draw.indices.clone(), 0, 0..1);
                 }
-                DrawKind::Geometry { .. } => {
+                DrawKind::Geometry { .. } | DrawKind::Stroke { .. } => {
                     unreachable!("only backdrop readers split the render pass")
                 }
             }
@@ -794,6 +795,7 @@ impl<'a> FlatFrame<'a> {
                         pass,
                         &self.renderer.pipeline,
                         seed.take().into_iter().chain(&draws[start..index]),
+                        None,
                     );
                 }
                 self.draw_material(pass, draw, material, None);
@@ -805,6 +807,7 @@ impl<'a> FlatFrame<'a> {
                 pass,
                 &self.renderer.pipeline,
                 seed.into_iter().chain(&draws[start..]),
+                None,
             );
         }
     }

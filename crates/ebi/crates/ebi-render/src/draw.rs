@@ -148,6 +148,7 @@ impl Surface {
 pub(crate) struct Primitive {
     pub geometry: render::Geometry,
     pub face: Option<Arc<math::spatial::Face>>,
+    pub stroke: Option<(Arc<math::spatial::Stroke>, f32)>,
     pub image: Option<Image>,
     surface: Option<Surface>,
     pub stroke_hit: bool,
@@ -177,6 +178,16 @@ impl render::DrawCommand for Command {
             };
         }
         match self {
+            Self::Draw(draw) if let Some((stroke, width)) = &draw.stroke => {
+                render::Command::Stroke {
+                    geometry: &draw.geometry,
+                    stroke: render::Stroke {
+                        points: &stroke.points,
+                        camera: stroke.camera,
+                        width: *width,
+                    },
+                }
+            }
             Self::Draw(draw) => render::Command::Draw {
                 geometry: &draw.geometry,
                 projection: draw.face.as_ref().map(|face| render::Projection {
@@ -243,7 +254,14 @@ impl Command {
     fn pixel_bounds(&self) -> Rect {
         let (min, max) = match self {
             Self::Draw(draw) => {
-                let mut vertices = draw.geometry.mesh.vertices.iter().map(|&point| {
+                let bounds;
+                let vertices = if draw.stroke.is_some() {
+                    bounds = corners(draw.geometry.bounds).map(|point| point.to_array());
+                    bounds.as_slice()
+                } else {
+                    &draw.geometry.mesh.vertices
+                };
+                let mut vertices = vertices.iter().map(|&point| {
                     draw.geometry
                         .transform
                         .transform_point2(Point::from_array(point))
@@ -278,6 +296,10 @@ impl Command {
                         + draw.face.as_ref().map_or(0, |face| {
                             std::mem::size_of_val(face.positions.as_slice())
                                 + std::mem::size_of_val(face.normals.as_slice())
+                        })
+                        + draw.stroke.as_ref().map_or(0, |(stroke, _)| {
+                            std::mem::size_of_val(stroke.as_ref())
+                                + std::mem::size_of_val(stroke.points.as_slice())
                         })
                         + draw.geometry.brush.stops.capacity() * std::mem::size_of::<[f32; 5]>()
                         + draw.geometry.clips.capacity() * std::mem::size_of::<Clip>()
@@ -493,6 +515,7 @@ impl Drawing<'_> {
                 bounds,
             },
             face: None,
+            stroke: None,
             image: None,
             surface: None,
             stroke_hit: false,
@@ -672,17 +695,41 @@ impl Drawing<'_> {
             && let Geometry::Polyline { points, width } = element.geometry.as_ref()
         {
             let width = to_f64(*width)? as f32;
-            let points: Vec<_> = points
-                .iter()
-                .zip(depths.iter())
-                .map(|(point, &z)| [point.values[0] as f32, point.values[1] as f32, z])
-                .collect();
-            let bounds =
-                Rect::from_points(points.iter().map(|&[x, y, _]| lyon_path::math::point(x, y)))
-                    .inflate(width / 2., width / 2.);
+            let bounds = Rect::from_points(points.iter().map(|point| {
+                lyon_path::math::point(point.values[0] as f32, point.values[1] as f32)
+            }))
+            .inflate(width / 2., width / 2.);
             if context.visible(bounds) {
                 let brush = brush_for_paint(&element.fill, bounds)?;
                 if brush.stops.iter().any(|stop| stop[3] > 0.) {
+                    let mut draw = self.path_primitive(
+                        context,
+                        bounds,
+                        brush,
+                        opacity,
+                        Some(context.hit(element, bounds)),
+                    );
+                    if let Some(stroke) = &element.layout.spatial_stroke
+                        && reveal.progress == 1.into()
+                        && width.is_finite()
+                        && width > 0.
+                        && draw.geometry.supports_retained_stroke()
+                    {
+                        self.charge(
+                            stroke
+                                .points
+                                .len()
+                                .saturating_mul(render::Stroke::VERTICES_PER_POINT as usize),
+                        )?;
+                        draw.stroke = Some((stroke.clone(), width));
+                        self.commands.push(Command::Draw(Box::new(draw)));
+                        return Ok(());
+                    }
+                    let points: Vec<_> = points
+                        .iter()
+                        .zip(depths.iter())
+                        .map(|(point, &z)| [point.values[0] as f32, point.values[1] as f32, z])
+                        .collect();
                     let mesh = ika::draw::depth_stroke(
                         &points,
                         width,
@@ -691,13 +738,6 @@ impl Drawing<'_> {
                         &mut self.work,
                     )?;
                     if !mesh.indices.is_empty() {
-                        let mut draw = self.path_primitive(
-                            context,
-                            bounds,
-                            brush,
-                            opacity,
-                            Some(context.hit(element, bounds)),
-                        );
                         draw.geometry.mesh.vertices =
                             mesh.vertices.iter().map(|&[x, y, _]| [x, y]).collect();
                         draw.geometry.mesh.indices = mesh.indices;
@@ -1032,6 +1072,7 @@ impl Drawing<'_> {
                 bounds,
             },
             face: None,
+            stroke: None,
             image: Some(image),
             surface: None,
             stroke_hit: false,

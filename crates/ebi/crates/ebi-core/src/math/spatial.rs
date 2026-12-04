@@ -8,9 +8,10 @@ use crate::{
     },
 };
 use imbl::OrdMap;
-use panko::{DQuat, DVec3, EulerRot};
+use panko::{DQuat, DVec3, EulerRot, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 /// Camera-space vertices and the coefficients consumed by the GPU projection.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -21,6 +22,42 @@ pub struct Face {
     pub zoom: f32,
     pub weight_z: f32,
     pub clip_depth: [f32; 2],
+}
+
+/// An orthographic stroke's fixed world positions and per-frame camera rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stroke {
+    pub points: Arc<Vec<[f64; 3]>>,
+    pub camera: [[f32; 4]; 3],
+}
+
+impl Stroke {
+    pub fn depth_at(&self, point: Vec2, radius: f32) -> Option<f32> {
+        let origin = DVec3::from_array(*self.points.first()?);
+        let rows = self.camera.map(Vec4::from_array);
+        let project = |point| {
+            let relative = (DVec3::from_array(point) - origin).as_vec3().extend(1.);
+            Vec3::from_array(rows.map(|row| row.dot(relative)))
+        };
+        let mut a = project(origin.to_array());
+        let max_distance = radius * radius;
+        let mut depth = (point.distance_squared(a.truncate()) <= max_distance).then_some(a.z);
+        for &next in &self.points[1..] {
+            let b = project(next);
+            let start = a.truncate();
+            let edge = b.truncate() - start;
+            let t = (point - start).dot(edge) / edge.length_squared();
+            if point.distance_squared(b.truncate()) <= max_distance {
+                depth = Some(depth.map_or(b.z, |nearest| nearest.min(b.z)));
+            }
+            if (0. ..=1.).contains(&t) && point.distance_squared(start + edge * t) <= max_distance {
+                let z = a.z + (b.z - a.z) * t;
+                depth = Some(depth.map_or(z, |nearest| nearest.min(z)));
+            }
+            a = b;
+        }
+        depth
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

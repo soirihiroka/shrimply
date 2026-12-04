@@ -328,6 +328,41 @@ impl View {
         [point.x * scale, -point.y * scale]
     }
 
+    fn retained_stroke(
+        &self,
+        series: &Series,
+        depth_scale: f64,
+        origin: DVec3,
+        depth: [f64; 2],
+    ) -> Option<Arc<super::spatial::Stroke>> {
+        let first = DVec3::from_array(*series.points.first()?);
+        let extent = series.points.iter().fold(DVec3::ZERO, |bounds, &p| {
+            bounds.max((DVec3::from_array(p) - first).abs())
+        });
+        if !extent.as_vec3().is_finite() {
+            return None;
+        }
+        // Check the magnitude before subtracting opposing terms. Keep screen
+        // error subpixel even when the world-to-camera transform cancels out.
+        let row = |basis: DVec3, scale: f64, offset: f64, error: f64| {
+            let axis = basis * DVec3::new(1., 1., depth_scale) * scale;
+            let bound = axis.abs().dot(extent) + offset.abs();
+            let [x, y, z] = axis.to_array();
+            let packed = [x, y, z, offset].map(|v| v as f32);
+            (bound * f64::from(f32::EPSILON) < error && packed.iter().all(|v| v.is_finite()))
+                .then_some(packed)
+        };
+        let zoom = self.camera.zoom;
+        Some(Arc::new(super::spatial::Stroke {
+            points: series.points.clone(),
+            camera: [
+                row(self.right, zoom, origin.x * zoom, 1. / 64.)?,
+                row(self.up, -zoom, -origin.y * zoom, 1. / 64.)?,
+                row(self.depth, depth[0], depth[1], 1e-5)?,
+            ],
+        }))
+    }
+
     fn clip<T: Copy>(
         &self,
         points: &mut Vec<T>,
@@ -380,7 +415,7 @@ fn checked_projection(point: [f64; 2]) -> Result<[f64; 2], &'static str> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Series {
     kind: String,
-    points: Vec<[f64; 3]>,
+    points: Arc<Vec<[f64; 3]>>,
     columns: usize,
     #[serde(default)]
     triangles: Vec<[usize; 3]>,
@@ -477,7 +512,7 @@ impl Series {
         }
         Ok(Self {
             kind: kind.to_owned(),
-            points,
+            points: Arc::new(points),
             columns,
             triangles,
             normals,
@@ -655,18 +690,15 @@ impl Scene {
                     view: vertex.as_vec3().to_array(),
                 })
             };
-            let projected: Vec<_> = points
-                .iter()
-                .map(|&vertex| within(vertex).then(|| projection(vertex)))
-                .collect();
             if series.kind == "streamline" {
-                let mut run = Vec::new();
+                if points.len() < 2 {
+                    continue;
+                }
                 let mut part = 0;
-                let mut finish = |run: &mut Vec<ProjectedPoint>| {
-                    if run.len() >= 2 {
-                        let points = Arc::new(run.iter().map(|p| point(p.device)).collect());
+                let mut finish = |points: Vec<Vec2>, depths, stroke| {
+                    if points.len() >= 2 {
                         let geometry = Arc::new(Geometry::Polyline {
-                            points,
+                            points: Arc::new(points),
                             width: series.width,
                         });
                         let mut path = child(
@@ -676,39 +708,68 @@ impl Scene {
                             [0.; 2],
                             series.paint.clone(),
                         );
-                        path.layout.spatial_path =
-                            Some(Arc::new(run.iter().map(|p| p.depth as f32).collect()));
+                        path.layout.spatial_path = Some(Arc::new(depths));
+                        path.layout.spatial_stroke = stroke;
                         path.layout.spatial_depth = Some([0.; 3]);
                         children.push_back(path);
                         part += 1;
                     }
-                    run.clear();
                 };
-                for (i, pair) in projected.windows(2).enumerate() {
-                    match pair {
-                        [Some(a), Some(b)] => {
-                            if run.is_empty() {
-                                run.push((*a)?);
-                            }
-                            run.push((*b)?);
+                if !self.camera.perspective {
+                    let mut device = Vec::with_capacity(points.len());
+                    let mut depths = Vec::with_capacity(points.len());
+                    for &vertex in &points {
+                        device.push(point(checked_projection(view.project(vertex))?));
+                        depths.push(depth(vertex.z) as f32);
+                    }
+                    let stroke = match points.first() {
+                        Some(&origin) if matches!(series.paint, Paint::Solid(_)) => view
+                            .retained_stroke(
+                                series,
+                                self.depth,
+                                origin,
+                                [clip_depth[0], depth(origin.z)],
+                            ),
+                        _ => None,
+                    };
+                    finish(device, depths, stroke);
+                } else {
+                    let mut device = Vec::new();
+                    let mut depths = Vec::new();
+                    for pair in points.windows(2) {
+                        let [a, b] = [pair[0], pair[1]];
+                        let [in_a, in_b] = [within(a), within(b)];
+                        if !in_a && !in_b {
+                            continue;
                         }
-                        [None, None] => {}
-                        _ => {
-                            let mut edge = points[i..=i + 1].to_vec();
+                        let mut edge;
+                        let [a, b] = if in_a && in_b {
+                            [a, b]
+                        } else {
+                            edge = vec![a, b];
                             view.clip(&mut edge, false, |point| point.z, DVec3::lerp);
-                            if run.is_empty() {
-                                run.push(projection(edge[0])?);
-                            }
-                            run.push(projection(edge[1])?);
-                            if pair[1].is_none() {
-                                finish(&mut run);
-                            }
+                            [edge[0], edge[1]]
+                        };
+                        for vertex in [a, b].into_iter().skip(usize::from(!device.is_empty())) {
+                            device.push(point(checked_projection(view.project(vertex))?));
+                            depths.push(depth(vertex.z) as f32);
+                        }
+                        if !in_b {
+                            finish(
+                                std::mem::take(&mut device),
+                                std::mem::take(&mut depths),
+                                None,
+                            );
                         }
                     }
+                    finish(device, depths, None);
                 }
-                finish(&mut run);
                 continue;
             }
+            let projected: Vec<_> = points
+                .iter()
+                .map(|&vertex| within(vertex).then(|| projection(vertex)))
+                .collect();
             let smooth = series.lit && !series.normals.is_empty();
             let normals: Vec<_> = if smooth {
                 series

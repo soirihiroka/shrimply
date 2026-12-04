@@ -27,4 +27,4 @@ the reference model.
 | `Histogram`, `DensityPlot`, `NormalCurve`, `ECDFPlot` | Bins, a smoothed estimate, a normal model, or cumulative observations. |
 | `Axis`, `Grid`, `Legend` | Ticks, grid lines, and labels. |
 
-`LinearScale` maps a data `domain` to a coordinate `range`. Use `DataRange(values)` to get a domain from the data. Pass lists directly, use a [typed SQL query](../data-and-charts.md#sql-queries), or convert a [DataFrame](../dataframes.md) with `df.select(["x", "y"]).to_list()`.
+`LinearScale` maps a data `domain` to a coordinate `range`. Use `DataRange(values)` to get a domain from the data. Pass lists directly, use a [typed SQL query](../queries.md), or convert a [DataFrame](../dataframes.md) with `df.select(["x", "y"]).to_list()`.

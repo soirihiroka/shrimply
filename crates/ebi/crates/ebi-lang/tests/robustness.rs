@@ -347,7 +347,9 @@ fn registered_types_functions_and_constants_are_automatically_protected() {
         )
     {
         assert!(ebi_lang::prelude::protected(name), "{name}");
-        let binding = name.split_once('.').map_or(name, |(namespace, _)| namespace);
+        let binding = name
+            .split_once('.')
+            .map_or(name, |(namespace, _)| namespace);
         let mut files = MemorySources::default();
         files.insert("main.ebi", format!("let {binding}=1\nAnimation()"));
         assert_eq!(

@@ -66,6 +66,14 @@ dictionaries, data objects and arrays, DataFrames, and series. Collection
 lookups also use receiver syntax, such as `items.get(0)` and `data.keys()`.
 Use `option.unwrap(default)` to get a value or its fallback.
 
+Use `get` for dictionary keys that may be missing and `decode<T>` to convert
+an unstructured value to its expected type.
+
+```ebi
+let settings = {"presentation": {"title": "Daily readings"}}
+let title = decode<String>(settings["presentation"]["title"])
+```
+
 List edits such as `items.append(value)`, `items.pop()`, and
 `items.replace_at(index, value)` return the updated list. For example,
 `[1, 2].append(3).len()` returns `3`.

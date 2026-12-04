@@ -3,6 +3,7 @@
 - [Layout](layout.md) arranges and sizes elements with `Box`.
 - [Shapes](shapes.md) draws rectangles, circles, lines, and polygons.
 - [3D scenes](scene-3d.md) composes meshes, solids, and a camera in one layer.
+- [Charts](charts.md) draws animated plots from typed lists.
 - [Text wrapping](text-wrapping.md) styles and wraps text.
 - [Images and textures](images-and-textures.md) displays files and generates images.
 - [Animation](layout-and-animation.md) sequences or combines motion.
@@ -11,4 +12,3 @@
 - [Scrolling](scrolling.md) moves through a clipped viewport.
 - [Code](code.md) highlights, edits, and folds source code.
 - [Tex](tex.md) typesets and animates math in a Box.
-- [Charts](charts.md) draws animated plots from typed lists.

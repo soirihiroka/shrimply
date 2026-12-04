@@ -614,6 +614,7 @@ pub(crate) fn make_element_with_geometry(
         spatial_normal: None,
         spatial_face: None,
         spatial_path: None,
+        spatial_stroke: None,
         latex: None,
         text: ebi_core::text::Layout {
             cursors: args

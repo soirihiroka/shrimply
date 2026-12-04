@@ -112,6 +112,19 @@ pub struct Geometry {
     pub bounds: Rect,
 }
 
+impl Geometry {
+    pub fn supports_retained_stroke(&self) -> bool {
+        self.depth.is_some()
+            && self.normal.is_none()
+            && self.opacity == 1.
+            && matches!(self.brush.stops.as_slice(), [[_, _, _, 1., _]])
+            && self
+                .clips
+                .iter()
+                .all(|clip| clip.corners.fitted_radius(clip.bounds) == 0.)
+    }
+}
+
 /// Camera-space vertex positions matching the mesh vertex order.
 pub struct Projection<'a> {
     pub positions: &'a [[f32; 3]],
@@ -119,6 +132,18 @@ pub struct Projection<'a> {
     pub zoom: f32,
     pub weight_z: f32,
     pub clip_depth: [f32; 2],
+}
+
+/// A retained orthographic polyline with round joins and caps. Camera rows
+/// map positions relative to the first point to local x, y and normalized depth.
+pub struct Stroke<'a> {
+    pub points: &'a Arc<Vec<[f64; 3]>>,
+    pub camera: [[f32; 4]; 3],
+    pub width: f32,
+}
+
+impl Stroke<'_> {
+    pub const VERTICES_PER_POINT: u32 = 12;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -345,7 +370,7 @@ pub trait DrawCommand: Sized {
                 commands, effect, ..
             } => effect.is_normal() && commands.iter().any(Self::reads_backdrop),
             Command::Replay(commands) => commands.iter().any(Self::reads_backdrop),
-            Command::Draw { .. } | Command::Tile { .. } => false,
+            Command::Draw { .. } | Command::Stroke { .. } | Command::Tile { .. } => false,
         }
     }
 }
@@ -355,6 +380,11 @@ pub enum Command<'a, C> {
         geometry: &'a Geometry,
         projection: Option<Projection<'a>>,
         image: Option<Image<'a>>,
+    },
+    /// Draw a continuous stroke with a single opaque color within a depth layer.
+    Stroke {
+        geometry: &'a Geometry,
+        stroke: Stroke<'a>,
     },
     Tile {
         geometry: &'a Geometry,

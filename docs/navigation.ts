@@ -11,8 +11,8 @@ export const sections = [
   { title: "Compute", pages: ["compute/install", ...computeFeatures, "compute/development"] },
   { title: "Collaboration", pages: ["collaboration/install", "collaboration/index", "collaboration/development"] },
   { title: "Ebi", pages: [
-    "ebi/quickstart", "ebi/language", "ebi/expressions", "ebi/components",
-    "ebi/data-and-charts", "ebi/cli", "ebi/presenter", "ebi/editor-setup", "ebi/development",
+    "ebi/quickstart", "ebi/language-basics", "ebi/advanced-language",
+    "ebi/components", "ebi/expressions", "ebi/cli", "ebi/presenter", "ebi/editor-setup", "ebi/development",
   ] },
   { title: "Extra", pages: extraPages },
 ];
@@ -20,15 +20,15 @@ export const sections = [
 export const children: Record<string, string[]> = {
   "editor/install": platformPages,
   "editor/media": mediaGuides,
-  "ebi/language": ["ebi/functions", "ebi/signals"],
+  "ebi/language-basics": ["ebi/language", "ebi/functions", "ebi/signals"],
+  "ebi/advanced-language": ["ebi/dataframes", "ebi/queries", "ebi/shaders"],
   "ebi/expressions": ["ebi/from-after-effects", "ebi/lip-sync"],
   "ebi/editor-setup": ["ebi/editor-setup/vscode", "ebi/editor-setup/zed", "ebi/editor-setup/neovim", "ebi/editor-setup/language-server"],
   "ebi/components": [
-    "ebi/layout", "ebi/shapes", "ebi/scene-3d", "ebi/text-wrapping", "ebi/images-and-textures", "ebi/shaders",
+    "ebi/layout", "ebi/shapes", "ebi/scene-3d", "ebi/charts", "ebi/text-wrapping", "ebi/images-and-textures",
     "ebi/layout-and-animation", "ebi/curves", "ebi/colors",
     "ebi/scrolling", "ebi/code", "ebi/tex",
   ],
-  "ebi/data-and-charts": ["ebi/dataframes", "ebi/charts"],
   "ebi/charts": ["ebi/charts/functions-and-data", "ebi/charts/plot", "ebi/charts/flow-fields", "ebi/charts/vector-fields", "ebi/charts/distributions"],
 };
 
@@ -42,6 +42,7 @@ export const movedPages = new Map([
   ["ebi/index", "ebi/quickstart"],
   ["ebi/code-view", "ebi/code"],
   ["ebi/editor-and-presenter", "ebi/presenter"],
+  ["ebi/data-and-charts", "ebi/queries"],
   ["ebi/charts/3d-plots", "ebi/charts/plot"],
   ...[...platformPages, ...extraPages].map((page) => [page.split("/")[1], page]),
   ...[

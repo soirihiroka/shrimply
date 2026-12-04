@@ -35,4 +35,4 @@ Change the cutoff to include more rows in the plot. A DataFrame lets you filter,
 | `df["value"].isna()`, `.fillna(0)` | Find or replace missing values. |
 | `df.dropna(subset=["value"])` | Remove rows with missing values in selected columns. |
 
-Operations return a new frame. Use literal column names and build masks from the frame you want to filter. For custom queries, use [SQL](data-and-charts.md#sql-queries).
+Operations return a new frame. Use literal column names and build masks from the frame you want to filter. For custom queries, use [SQL](queries.md).

@@ -20,7 +20,7 @@ segmentation, camera tracking, and generation.
 
 ## Ebi
 
-Start with the [Quickstart](ebi/quickstart.md), learn the [language](ebi/language.md),
+Start with the [Quickstart](ebi/quickstart.md), learn the [language basics](ebi/language-basics.md),
 or build scenes with [components](ebi/components.md).
 
 ## Extra
