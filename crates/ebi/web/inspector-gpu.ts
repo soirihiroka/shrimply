@@ -19,6 +19,7 @@ export function inspectorTextLayer(
   loadFonts: () => Promise<void>,
   signal: AbortSignal,
 ) {
+  const panel = section.querySelector<HTMLDetailsElement>(".ebi-result-panel")!;
   const content = section.querySelector<HTMLElement>(".ebi-result-content")!;
   const canvas = section.querySelector<HTMLCanvasElement>(".ebi-inspector-canvas")!;
   const painted = new Set<HTMLElement>();
@@ -88,14 +89,15 @@ export function inspectorTextLayer(
   }
 
   async function paint() {
+    if (!panel.open || !content.clientHeight) return;
     let attemptedPlayer = player;
     try {
       if (!player) {
         await loadFonts();
-        if (signal.aborted || !active || !visible) return;
+        if (signal.aborted || !active || !visible || !panel.open) return;
         player = await createPlayer(canvas);
         attemptedPlayer = player;
-        if (signal.aborted || !active || !visible) {
+        if (signal.aborted || !active || !visible || !panel.open) {
           releasePlayer();
           return;
         }
@@ -153,7 +155,7 @@ export function inspectorTextLayer(
       const drawn = player.draw_inspector(JSON.stringify(runs));
       if (!ready) {
         await device?.queue.onSubmittedWorkDone();
-        if (signal.aborted || failed || player !== drawing || !active || !visible ||
+        if (signal.aborted || failed || player !== drawing || !active || !visible || !panel.open ||
             drawnRevision !== revision) return;
         if (!drawn.length) {
           restoreText();
@@ -179,11 +181,11 @@ export function inspectorTextLayer(
     if (!visible) releaseTimer = window.setTimeout(releasePlayer, 750);
     schedule();
   });
-  intersection.observe(section);
+  intersection.observe(content);
   const resize = new ResizeObserver(invalidate);
   resize.observe(content);
   const tree = new MutationObserver(invalidate);
-  tree.observe(content, { subtree: true, childList: true, attributeFilter: ["open"] });
+  tree.observe(panel, { subtree: true, childList: true, attributeFilter: ["open"] });
   content.addEventListener("scroll", invalidate, { passive: true, signal });
   addEventListener("resize", invalidate, { signal });
   document.addEventListener("selectionchange", schedule, { signal });

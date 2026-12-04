@@ -16,13 +16,17 @@ use web_sys::{
 };
 
 const EDITOR_FAMILY: &str = "JetBrains Mono";
-const SANS_FAMILY: &str = "Noto Sans";
+const FALLBACK_SANS_FAMILY: &str = "Noto Sans";
 pub(super) const RESOURCE_CACHE_ENTRIES: usize = 64;
 const DEFAULT_FACES: [&str; 4] = [
     "https://raw.githubusercontent.com/google/fonts/main/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf",
     "https://raw.githubusercontent.com/google/fonts/main/ofl/jetbrainsmono/JetBrainsMono-Italic%5Bwght%5D.ttf",
     "https://raw.githubusercontent.com/google/fonts/main/ofl/notosans/NotoSans%5Bwdth%2Cwght%5D.ttf",
     "https://raw.githubusercontent.com/google/fonts/main/ofl/notosans/NotoSans-Italic%5Bwdth%2Cwght%5D.ttf",
+];
+const URBANIST_FACES: [&str; 2] = [
+    "https://raw.githubusercontent.com/google/fonts/main/ofl/urbanist/Urbanist%5Bwght%5D.ttf",
+    "https://raw.githubusercontent.com/google/fonts/main/ofl/urbanist/Urbanist-Italic%5Bwght%5D.ttf",
 ];
 
 type ResourceSnapshot = (Arc<Vec<u8>>, String);
@@ -112,20 +116,20 @@ pub(super) async fn load_defaults() -> Result<(), JsError> {
     }
     let window = web_sys::window()
         .ok_or_else(|| JsError::new("Ebi resource downloads require a browser window"))?;
-    let requests = DEFAULT_FACES
-        .into_iter()
-        .map(|url| request(&window, url))
-        .collect::<Result<Array, _>>()?;
-    let replies = JsFuture::from(Promise::all(&requests))
-        .await
-        .map_err(|error| js_error("could not fetch the default Google Fonts", error))?;
-    let mut faces = Vec::with_capacity(DEFAULT_FACES.len());
+    let required = request_faces(&window, &DEFAULT_FACES)?;
+    let urbanist = request_faces(&window, &URBANIST_FACES);
     let mut budget = ebi_data::Limits::default().max_bytes;
-    for (url, reply) in DEFAULT_FACES.into_iter().zip(Array::from(&replies).iter()) {
-        let bytes = response(url, reply, budget).await?;
-        budget -= bytes.len();
-        faces.push(Arc::new(bytes));
+    let faces = read_faces(&DEFAULT_FACES, required, &mut budget).await?;
+    configure_defaults(&window, &faces).await?;
+    if let Ok(replies) = urbanist
+        && let Ok(faces) = read_faces(&URBANIST_FACES, replies, &mut budget).await
+    {
+        let _ = ebi_data::font::register_font_faces(&faces);
     }
+    Ok(())
+}
+
+async fn configure_defaults(window: &Window, faces: &[Arc<Vec<u8>>]) -> Result<(), JsError> {
     if DEFAULTS.with(|fonts| fonts.get().is_some()) {
         return Ok(());
     }
@@ -148,12 +152,37 @@ pub(super) async fn load_defaults() -> Result<(), JsError> {
         .fonts()
         .add(&editor)
         .map_err(|error| js_error("could not register the editor font", error))?;
-    ebi_data::font::configure_web_fonts(SANS_FAMILY, EDITOR_FAMILY, &faces)
+    ebi_data::font::configure_web_fonts(FALLBACK_SANS_FAMILY, EDITOR_FAMILY, faces)
         .map_err(|error| JsError::new(&error))?;
     DEFAULTS.with(|fonts| {
         let _ = fonts.set(());
     });
     Ok(())
+}
+
+fn request_faces(window: &Window, urls: &[&str]) -> Result<JsFuture, JsError> {
+    let requests = urls
+        .iter()
+        .map(|url| request(window, url))
+        .collect::<Result<Array, _>>()?;
+    Ok(JsFuture::from(Promise::all(&requests)))
+}
+
+async fn read_faces(
+    urls: &[&str],
+    replies: JsFuture,
+    budget: &mut usize,
+) -> Result<Vec<Arc<Vec<u8>>>, JsError> {
+    let replies = replies
+        .await
+        .map_err(|error| js_error("could not fetch the default Google Fonts", error))?;
+    let mut faces = Vec::with_capacity(urls.len());
+    for (url, reply) in urls.iter().zip(Array::from(&replies).iter()) {
+        let bytes = response(url, reply, *budget).await?;
+        *budget -= bytes.len();
+        faces.push(Arc::new(bytes));
+    }
+    Ok(faces)
 }
 
 fn request(window: &Window, url: &str) -> Result<Promise, JsError> {

@@ -11,7 +11,7 @@ pub use shrimply_timeline_value::{
     fraction_new, fraction_numerator, serialize_fraction,
 };
 
-pub const DEFAULT_TEXT_FONT_FAMILY: &str = "Geomini";
+pub const DEFAULT_TEXT_FONT_FAMILY: &str = ika_fonts::Font::DEFAULT_SANS_SERIF_FAMILY;
 
 pub use ika_fonts::FontFamily;
 

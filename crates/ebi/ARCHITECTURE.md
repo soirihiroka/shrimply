@@ -60,9 +60,9 @@ retained drawing commands to Ika's WebGPU renderer.
 
 [Ika](../ika/src/lib.rs) uses Taffy to lay out boxes on desktop and in
 WebAssembly. Parley uses HarfRust to shape text and Skrifa supplies the glyph
-outlines. Ika tessellates outlines with Lyon and draws them with WebGPU. The HTML player downloads Noto Sans for
-default text and JetBrains Mono for Code and the source editor. The bundle
-contains zero font files.
+outlines. Ika tessellates outlines with Lyon and draws them with WebGPU. The HTML
+player downloads Urbanist for default text, Noto Sans for fallback, and JetBrains
+Mono for Code and the source editor. The bundle contains zero font files.
 
 ```ebi
 let font = Font(["JetBrains Mono", "monospace"])

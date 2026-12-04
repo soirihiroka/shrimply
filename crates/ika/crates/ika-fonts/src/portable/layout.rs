@@ -151,7 +151,6 @@ impl Context {
         }
         if let Some((sans, monospace)) = DEFAULTS.get() {
             for (generic, family) in [
-                (GenericFamily::SansSerif, sans),
                 (GenericFamily::SystemUi, sans),
                 (GenericFamily::Serif, sans),
                 (GenericFamily::Monospace, monospace),
@@ -162,6 +161,16 @@ impl Context {
                         .set_generic_families(generic, [id].into_iter());
                 }
             }
+        }
+        let collection = &mut self.fonts.collection;
+        let sans = [
+            collection.family_id(Font::DEFAULT_SANS_SERIF_FAMILY),
+            DEFAULTS
+                .get()
+                .and_then(|(fallback, _)| collection.family_id(fallback)),
+        ];
+        if sans.iter().any(Option::is_some) {
+            collection.set_generic_families(GenericFamily::SansSerif, sans.into_iter().flatten());
         }
         self.epoch = Some(epoch);
         Ok(())

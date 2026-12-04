@@ -1100,46 +1100,86 @@ impl EditorBuffer {
     }
 
     fn toggle_comment(&mut self) {
+        const PREFIX: &str = "# ";
+        // The web editor displays each tab as four spaces.
+        const TAB_COLUMNS: usize = 4;
         let selection = self.text.selection();
-        let start = self.source()[..selection.start]
-            .rfind('\n')
-            .map_or(0, |start| start + 1);
-        let end = if !selection.is_empty() && self.source()[..selection.end].ends_with('\n') {
-            selection.end - 1
+        let source = self.source();
+        let start = line_at(source, selection.start).start;
+        let last = selection.end
+            - usize::from(!selection.is_empty() && source[..selection.end].ends_with('\n'));
+        let end = line_at(source, last).end;
+        let lines = source[start..end].split('\n').map(|line| {
+            let body = line.trim_start_matches([' ', '\t']);
+            (line, line.len() - body.len(), matches!(body, "" | "\r"))
+        });
+        let mut content = lines.clone().filter(|(_, _, blank)| !blank).peekable();
+        let only_blank = content.peek().is_none();
+        let uncomment =
+            !only_blank && content.all(|(line, indent, _)| line[indent..].starts_with('#'));
+
+        let indent_width = FormatOptions::EDITOR.indent_width;
+        let columns = |byte| if byte == b'\t' { TAB_COLUMNS } else { 1 };
+        let common_indent = if uncomment {
+            0
         } else {
-            self.source()[selection.end..]
-                .find('\n')
-                .map_or(self.source().len(), |end| selection.end + end)
+            lines
+                .clone()
+                .filter(|(_, _, blank)| only_blank || !blank)
+                .map(|(line, indent, _)| line[..indent].bytes().map(columns).sum::<usize>())
+                .min()
+                .unwrap_or(0)
         };
-        let lines = self.source()[start..end].split('\n');
-        let uncomment = lines
-            .clone()
-            .filter(|line| !line.trim().is_empty())
-            .all(|line| line.trim_start().starts_with('#'));
-        let code = lines
-            .map(|line| {
-                let body = line.trim_start();
-                let indent = &line[..line.len() - body.len()];
-                if body.is_empty() {
-                    line.to_owned()
-                } else if uncomment {
-                    format!(
-                        "{indent}{}",
-                        body.strip_prefix("# ")
-                            .or_else(|| body.strip_prefix('#'))
-                            .unwrap_or(body)
-                    )
+        let common_indent = common_indent - common_indent % indent_width;
+
+        let mut code = String::with_capacity(end - start);
+        let (mut first, mut last) = (selection.start, selection.end);
+        for (row, (line, indent, blank)) in lines.enumerate() {
+            if row != 0 {
+                code.push('\n');
+            }
+            if blank && !only_blank {
+                code.push_str(line);
+                continue;
+            }
+            let (offset, removed, inserted) = if uncomment {
+                (
+                    indent,
+                    1 + usize::from(line[indent..].starts_with(PREFIX)),
+                    "",
+                )
+            } else {
+                let offset = line[..indent]
+                    .bytes()
+                    .scan(0, |column, byte| {
+                        *column += columns(byte);
+                        Some(*column)
+                    })
+                    .take_while(|&column| column <= common_indent)
+                    .count();
+                (offset, 0, PREFIX)
+            };
+            let at = start + code.len() + offset;
+            let track = |offset: usize, after: bool| {
+                if offset > at || offset == at && after {
+                    offset - (offset - at).min(removed) + inserted.len()
                 } else {
-                    format!("{indent}# {body}")
+                    offset
                 }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+            };
+            first = track(first, true);
+            last = track(last, selection.is_empty());
+            code.push_str(&line[..offset]);
+            code.push_str(inserted);
+            code.push_str(&line[offset + removed..]);
+        }
         let before = self.text.clone();
         self.replace(start..end, &code);
-        if !selection.is_empty() {
-            self.text.anchor = start;
-        }
+        (self.text.anchor, self.text.caret) = if before.anchor <= before.caret {
+            (first, last)
+        } else {
+            (last, first)
+        };
         self.record(before);
         self.completion = None;
     }

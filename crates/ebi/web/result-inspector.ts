@@ -40,7 +40,6 @@ function valueRow(
   }
 
   const tree = document.createElement("details");
-  const { entries, omitted } = value;
   tree.className = "ebi-result-tree";
   tree.dataset.resultPath = path;
   const summary = document.createElement("summary");
@@ -51,21 +50,7 @@ function valueRow(
   summary.append(type);
   tree.append(summary);
 
-  function populate() {
-    const branch = document.createElement("div");
-    branch.className = "ebi-result-branch";
-    for (const [key, item] of entries) {
-      branch.append(valueRow(item, expanded, key, path + "/" + JSON.stringify(key)));
-    }
-    if (omitted) {
-      const more = document.createElement("div");
-      more.className = "ebi-result-note";
-      more.setAttribute("data-inspector-text", "");
-      more.textContent = `${omitted} more`;
-      branch.append(more);
-    }
-    tree.append(branch);
-  }
+  const populate = () => tree.append(valueBranch(value, expanded, path));
   if (expanded.has(path)) {
     tree.open = true;
     populate();
@@ -73,6 +58,22 @@ function valueRow(
     tree.addEventListener("toggle", populate, { once: true });
   }
   return tree;
+}
+
+function valueBranch(value: Extract<ResultValue, { kind: "tree" }>, expanded: Set<string>, path: string) {
+  const branch = document.createElement("div");
+  branch.className = "ebi-result-branch";
+  for (const [key, item] of value.entries) {
+    branch.append(valueRow(item, expanded, key, path + "/" + JSON.stringify(key)));
+  }
+  if (value.omitted) {
+    const more = document.createElement("div");
+    more.className = "ebi-result-note";
+    more.setAttribute("data-inspector-text", "");
+    more.textContent = `${value.omitted} more`;
+    branch.append(more);
+  }
+  return branch;
 }
 
 function resultTable(value: Extract<ResultValue, { kind: "table" }>) {
@@ -113,9 +114,13 @@ function resultTable(value: Extract<ResultValue, { kind: "table" }>) {
 export function showResult(section: HTMLElement, value: ResultValue | null) {
   const content = section.querySelector(".ebi-result-content")!;
   const open = content.querySelectorAll<HTMLDetailsElement>("details[open][data-result-path]");
-  const expanded = new Set(content.querySelector("details")
-    ? [...open].map((tree) => tree.dataset.resultPath!)
-    : [""]);
-  content.replaceChildren(...(value ? [valueRow(value, expanded)] : []));
+  const expanded = new Set([...open].map((tree) => tree.dataset.resultPath!));
+  const heading = section.querySelector(".ebi-result-type")!;
+  heading.textContent = value?.kind === "tree" ? value.label : "";
+  if (value) {
+    content.replaceChildren(value.kind === "tree" ? valueBranch(value, expanded, "") : valueRow(value, expanded));
+  } else {
+    content.replaceChildren();
+  }
   section.hidden = value === null;
 }

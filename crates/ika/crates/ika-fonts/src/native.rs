@@ -126,16 +126,18 @@ pub fn set_families<'a>(
     description: &mut pango::FontDescription,
     families: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), String> {
-    let families = families.into_iter().collect::<Vec<_>>();
-    for family in &families {
+    let mut names = Vec::new();
+    for family in families {
         validate_family(family)?;
+        if family.eq_ignore_ascii_case(Font::DEFAULT_FAMILY) {
+            names.push(Font::DEFAULT_SANS_SERIF_FAMILY);
+        }
+        names.push(family);
     }
-    let names = families.join(",");
-    description.set_family(if families.is_empty() {
-        Font::DEFAULT_FAMILY
-    } else {
-        &names
-    });
+    if names.is_empty() {
+        names.extend([Font::DEFAULT_SANS_SERIF_FAMILY, Font::DEFAULT_FAMILY]);
+    }
+    description.set_family(&names.join(","));
     Ok(())
 }
 

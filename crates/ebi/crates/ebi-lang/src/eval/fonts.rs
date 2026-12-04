@@ -3,6 +3,18 @@ use super::*;
 use std::collections::BTreeSet;
 
 impl Runtime<'_, '_> {
+    #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
+    pub(super) fn prepare_default_sans(&mut self, span: Span) {
+        if std::mem::replace(&mut self.default_sans_checked, true) {
+            return;
+        }
+        let family = ebi_core::Font::DEFAULT_SANS_SERIF_FAMILY;
+        if matches!(ebi_data::font::family_available(family), Ok(false)) {
+            // Keep the system sans-serif available when an offline host cannot fetch Urbanist.
+            let _ = self.load_google_family(family, span);
+        }
+    }
+
     pub(super) fn load_google_family(
         &mut self,
         family: &str,

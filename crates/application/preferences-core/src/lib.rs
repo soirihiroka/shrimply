@@ -25,7 +25,7 @@ const KEY_TIMELINE_SNAP_RADIUS_PX: &str = "timeline_snap_radius_px";
 const KEY_TIMELINE_CURSOR: &str = "timeline_cursor";
 const KEY_TIMELINE_DRAG_COLLISION_MODE: &str = "timeline_drag_collision_mode";
 const KEY_DEFAULT_VISUAL_DURATION_SECONDS: &str = "default_visual_duration_seconds";
-const KEY_DEFAULT_TEXT_FONT_FAMILY: &str = "default_text_font_family";
+const KEY_DEFAULT_TEXT_FONT_FAMILY: &str = "text_font_family";
 const KEY_COMPUTE_SERVER_URL: &str = "compute_server_url";
 const KEY_COMPUTE_SERVER_URLS: &str = "compute_server_urls";
 const KEY_PROJECT_SERVER_URLS: &str = "project_server_urls";
@@ -488,6 +488,18 @@ pub fn open() -> SharedPreferences {
     ) {
         tracing::warn!("Could not initialize preferences DB: {error}");
         return Rc::new(RefCell::new(PreferencesStore::new_with_conn(None)));
+    }
+    // The old key stored Geomini even when no font had been chosen.
+    if let Err(error) = conn.execute(
+        "INSERT OR IGNORE INTO key_values (key, value)
+         SELECT ?1, value FROM key_values WHERE key = ?2 AND value != ?3",
+        params![
+            KEY_DEFAULT_TEXT_FONT_FAMILY,
+            "default_text_font_family",
+            "google_fonts\tGeomini",
+        ],
+    ) {
+        tracing::warn!("Could not migrate the default text font preference: {error}");
     }
     Rc::new(RefCell::new(PreferencesStore::new_with_conn(Some(conn))))
 }

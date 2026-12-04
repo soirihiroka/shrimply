@@ -398,6 +398,8 @@ pub(crate) struct Runtime<'a, 's> {
     completed_statements: u64,
     total_statements: u64,
     font_keys: crate::cache::FontCache,
+    #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
+    default_sans_checked: bool,
     expression_plans: ebi_core::cache::Cache<u64, plans::Plan>,
     cache_expressions: bool,
     globals: imbl::OrdMap<String, Env>,
@@ -700,6 +702,8 @@ impl<'a, 's> Runtime<'a, 's> {
                 limits.max_cache_bytes,
                 limits.max_cache_entries,
             ),
+            #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
+            default_sans_checked: false,
             expression_plans: ebi_core::cache::Cache::new(
                 limits.max_cache_bytes,
                 limits.max_cache_entries,

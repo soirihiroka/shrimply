@@ -57,11 +57,13 @@ export function playgroundMarkup(source: string, mode: PlaygroundMode, highlight
   </section>
   <output class="ebi-evaluation-status" role="status"></output>
   ${preview ? "" : `<section class="ebi-result" aria-label="Result" hidden>
-    <h3>Result</h3>
-    <div class="ebi-result-view">
-      <div class="ebi-result-content"></div>
-      <canvas class="ebi-inspector-canvas" aria-hidden="true" hidden></canvas>
-    </div>
+    <details class="ebi-result-panel" open>
+      <summary><h3>Result <span class="ebi-result-type"></span></h3></summary>
+      <div class="ebi-result-view">
+        <div class="ebi-result-content"></div>
+        <canvas class="ebi-inspector-canvas" aria-hidden="true" hidden></canvas>
+      </div>
+    </details>
   </section>`}`;
 }
 import { copyCodeMarkup } from "./code-copy";

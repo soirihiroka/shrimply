@@ -126,8 +126,11 @@ impl Runtime<'_, '_> {
                 && parameter.ty == Type::Font
                 && !parameter.required
         }) {
-            args.entry(parameter.name.to_owned())
-                .or_insert_with(|| Value::Font(ebi_core::Font::default()));
+            args.entry(parameter.name.to_owned()).or_insert_with(|| {
+                #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
+                self.prepare_default_sans(span);
+                Value::Font(ebi_core::Font::default())
+            });
         }
         if let Some(request) = crate::dataframe::materialization(name, &args)
             .map_err(|message| self.error("S309", message, span))?

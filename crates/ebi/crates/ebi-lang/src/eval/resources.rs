@@ -42,10 +42,14 @@ impl Runtime<'_, '_> {
             .map_err(|error| self.error("S305", error, span))?;
         #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
         if let ebi_core::Font::Family(names) = &font {
-            for name in names
-                .iter()
-                .filter(|name| !crate::source::generic_font(name))
-            {
+            for name in names.iter() {
+                if crate::source::generic_font(name) {
+                    #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
+                    if name.eq_ignore_ascii_case(ebi_core::Font::DEFAULT_FAMILY) {
+                        self.prepare_default_sans(span);
+                    }
+                    continue;
+                }
                 if !ebi_data::font::family_available(name)
                     .map_err(|error| self.error("S305", error, span))?
                 {
