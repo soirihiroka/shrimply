@@ -1,7 +1,7 @@
 use crate::{server, store};
 use adw::prelude::*;
 use shrimply_components_gtk::tr;
-use shrimply_components_gtk::ui::ColorPicker;
+use shrimply_components_gtk::ui::{ColorPicker, copilot};
 use store::{PreferenceId, PreferencePage, PreferenceValue, SharedPreferences};
 
 pub fn show_settings(
@@ -60,6 +60,21 @@ pub fn show_settings(
                             }
                         }
                     }
+                    page.add(&section);
+                }
+                if id == PreferencePage::Integrations {
+                    let button = copilot::button();
+                    button.set_label(tr!("Manage…").as_ref());
+                    button.remove_css_class("flat");
+                    button.set_valign(gtk::Align::Center);
+                    let row = adw::ActionRow::builder()
+                        .title("GitHub Copilot")
+                        .subtitle(tr!("Inline suggestions for Ebi expressions").as_ref())
+                        .build();
+                    row.add_suffix(&button);
+                    row.set_activatable_widget(Some(&button));
+                    let section = adw::PreferencesGroup::new();
+                    section.add(&row);
                     page.add(&section);
                 }
                 page

@@ -12,9 +12,11 @@ value + sin(t)
 
 The native GTK editor can show GitHub Copilot suggestions for property expressions.
 Install the [GitHub Copilot language server](https://github.com/github/copilot-language-server-release#readme)
-as `copilot-language-server` on Shrimply's PATH, then choose **Copilot** in the
-expression editor and connect your GitHub account. Enabling it for the session
-shares the active expression and relevant Ebi reference text with GitHub Copilot.
+as `copilot-language-server` on Shrimply's PATH. Open **Settings → Integrations**
+and choose **Manage…** beside **GitHub Copilot** to connect your GitHub account.
+You can also choose **Copilot** in the expression editor. Enabling it for the
+session shares the active expression and relevant Ebi reference text with GitHub
+Copilot.
 
 Suggestions appear at the end of a line. Press **Tab** to accept, **Esc** to
 dismiss, or **Ctrl+Shift+Space** to request a suggestion.
