@@ -19,6 +19,7 @@ on:
       - "crates/resource-pipeline/**"
       - "docs/**"
       - "external/adwaita-icon-theme"
+      - "external/icon-development-kit"
   workflow_dispatch:
 
 permissions:
@@ -46,7 +47,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out documentation icons
-        run: git submodule update --init --depth 1 external/adwaita-icon-theme
+        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit
 
       - uses: oven-sh/setup-bun@v2
         with:

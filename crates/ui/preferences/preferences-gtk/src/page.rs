@@ -63,13 +63,11 @@ pub fn show_settings(
                     page.add(&section);
                 }
                 if id == PreferencePage::Integrations {
-                    let button = copilot::button();
-                    button.set_label(tr!("Manage…").as_ref());
-                    button.remove_css_class("flat");
+                    let button = copilot::account_button();
                     button.set_valign(gtk::Align::Center);
                     let row = adw::ActionRow::builder()
                         .title("GitHub Copilot")
-                        .subtitle(tr!("Inline suggestions for Ebi expressions").as_ref())
+                        .subtitle(tr!("Inline suggestions share the active expression and relevant Ebi reference text with GitHub Copilot.").as_ref())
                         .build();
                     row.add_suffix(&button);
                     row.set_activatable_widget(Some(&button));

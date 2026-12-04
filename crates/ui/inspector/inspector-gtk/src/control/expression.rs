@@ -100,7 +100,6 @@ pub(super) fn section(
             move |source| expression.accepts(source),
         )
     });
-    let has_copilot = copilot.is_some();
     let editor_view = move || {
         code_editor_surface(
             model.clone(),
@@ -122,9 +121,6 @@ pub(super) fn section(
     row.append(&expand);
     root.append(&row);
     root.append(&diagnostic);
-    if has_copilot {
-        output_row.append(&copilot::button());
-    }
     root.append(&output_row);
 
     expand.connect_clicked(glib::clone!(
@@ -138,9 +134,6 @@ pub(super) fn section(
                 .build();
             let toolbar = adw::ToolbarView::new();
             let header = adw::HeaderBar::new();
-            if has_copilot {
-                header.pack_start(&copilot::button());
-            }
             toolbar.add_top_bar(&header);
             let expanded = editor_view();
             toolbar.set_content(Some(&expanded));

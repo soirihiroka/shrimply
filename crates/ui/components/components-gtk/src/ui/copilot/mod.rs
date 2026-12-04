@@ -1,7 +1,7 @@
 mod session;
 
 use session::Session;
-pub use session::button;
+pub use session::{account_button, completion_toggle};
 
 use adw::prelude::*;
 use gtk::glib;
@@ -153,7 +153,7 @@ impl Inline {
                 ) else {
                     return;
                 };
-                let Some(document) = session.sync(inline.view, &area, &expression) else {
+                let Some(document) = session.sync(&inline, &area, &expression) else {
                     return;
                 };
                 let area = area.downgrade();
@@ -176,7 +176,7 @@ impl Inline {
                         else {
                             return;
                         };
-                        if !session.connected()
+                        if !session.suggestions_enabled()
                             || !area.has_focus()
                             || Snapshot::capture(&model.borrow()) != Some(snapshot)
                         {
@@ -216,7 +216,7 @@ impl Inline {
         let session = preview
             .session
             .upgrade()
-            .filter(|session| session.connected())?;
+            .filter(|session| session.suggestions_enabled())?;
         if !area.has_focus()
             || editor.completion().is_some()
             || Snapshot::capture(editor) != Some(preview.snapshot)
@@ -244,7 +244,7 @@ impl Inline {
         let Some(session) = preview
             .session
             .upgrade()
-            .filter(|session| session.connected())
+            .filter(|session| session.suggestions_enabled())
         else {
             return false;
         };
@@ -284,9 +284,8 @@ impl Inline {
     }
 
     pub(super) fn close(&self) {
-        self.dismiss();
-        if let Some(session) = Session::active() {
-            session.close_document(Some(self.view));
+        if !Session::active().is_some_and(|session| session.close_document(Some(self.view))) {
+            self.dismiss();
         }
     }
 }

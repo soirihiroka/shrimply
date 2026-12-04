@@ -13,7 +13,7 @@ needed on Linux and macOS.
 From the repository root, check out the icons used by the docs.
 
 ```console
-$ git submodule update --init external/adwaita-icon-theme
+$ git submodule update --init external/adwaita-icon-theme external/icon-development-kit
 ```
 
 From `docs/`, run `bun install --frozen-lockfile` and `bun run dev` for

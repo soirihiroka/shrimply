@@ -24,18 +24,23 @@ fn collect_icons(dir: &Path, extension: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn catalog(generated: &mut String, repo_root: &Path, extension: &str, dirs: &[(PathBuf, bool)]) {
+fn catalog(
+    generated: &mut String,
+    repo_root: &Path,
+    extension: &str,
+    dirs: &[(PathBuf, bool, &str)],
+) {
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
-    for (dir, strict) in dirs {
+    for (dir, strict, suffix) in dirs {
         let mut paths = Vec::new();
         collect_icons(dir, extension, &mut paths);
         for path in paths {
-            let name = path
+            let stem = path
                 .file_stem()
                 .and_then(|name| name.to_str())
-                .expect("icon filename must be UTF-8")
-                .to_owned();
+                .expect("icon filename must be UTF-8");
+            let name = format!("{stem}{suffix}");
             if !seen.insert(name.clone()) {
                 assert!(!strict, "duplicate custom icon {name}");
                 continue;
@@ -90,10 +95,16 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let repo_root = manifest_dir.join("../../../..");
     let adwaita_dir = repo_root.join("external/adwaita-icon-theme/Adwaita");
+    let devkit_dir = repo_root.join("external/icon-development-kit/icons");
     assert!(
         adwaita_dir.is_dir(),
         "Missing Adwaita icons at {}. Run git submodule update --init external/adwaita-icon-theme.",
         adwaita_dir.display()
+    );
+    assert!(
+        devkit_dir.is_dir(),
+        "Missing Icon Development Kit icons at {}. Run git submodule update --init external/icon-development-kit.",
+        devkit_dir.display()
     );
 
     let mut generated = String::new();
@@ -102,16 +113,17 @@ fn main() {
         &repo_root,
         "svg",
         &[
-            (repo_root.join("assets/icons"), true),
-            (adwaita_dir.join("symbolic"), false),
-            (adwaita_dir.join("scalable"), false),
+            (repo_root.join("assets/icons"), true, ""),
+            (adwaita_dir.join("symbolic"), false, ""),
+            (adwaita_dir.join("scalable"), false, ""),
+            (devkit_dir, false, "-symbolic"),
         ],
     );
     catalog(
         &mut generated,
         &repo_root,
         "png",
-        &[(adwaita_dir.join("16x16"), false)],
+        &[(adwaita_dir.join("16x16"), false, "")],
     );
 
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("build output directory"));

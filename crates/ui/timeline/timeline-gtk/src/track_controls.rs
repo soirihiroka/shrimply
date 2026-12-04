@@ -1,6 +1,6 @@
 use super::*;
 use renderer::{Rect, Vec2};
-use shrimply_components_gtk::ui::I18nWidgetExt;
+use shrimply_components_gtk::ui::{I18nWidgetExt, copilot};
 
 const TRACK_ADD_MENU_ICON_SIZE: i32 = 16;
 const TRACK_ADD_MENU_ITEM_GAP: i32 = 12;
@@ -152,6 +152,8 @@ pub(super) fn timeline_sidebar(
     toolbar.append(&overwrite);
     toolbar.append(&block);
     toolbar.append(&new_track);
+    toolbar.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    toolbar.append(&copilot::completion_toggle());
 
     toolbar
 }

@@ -16,3 +16,7 @@
 	path = external/adwaita-icon-theme
 	url = https://github.com/GNOME/adwaita-icon-theme.git
 	shallow = true
+[submodule "external/icon-development-kit"]
+	path = external/icon-development-kit
+	url = https://gitlab.gnome.org/Teams/Design/icon-development-kit.git
+	shallow = true

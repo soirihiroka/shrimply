@@ -41,6 +41,7 @@
         if
           builtins.pathExists (self + "/external/ffmpeg/RELEASE")
           && builtins.pathExists (self + "/external/adwaita-icon-theme/index.theme")
+          && builtins.pathExists (self + "/external/icon-development-kit/icons")
         then
           self
         else if self.sourceInfo ? submodules || !(self ? rev) then
