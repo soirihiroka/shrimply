@@ -118,6 +118,9 @@ runs:
       run: |
         flatpak remote-add --user --if-not-exists flathub \
           https://dl.flathub.org/repo/flathub.flatpakrepo
+        # Flathub has reset HTTP/2 streams while serving SDK objects to runners.
+        ostree --repo="${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/repo" \
+          config set 'remote "flathub".http2' false
         flatpak install --user --assumeyes --noninteractive flathub \
           "org.gnome.Sdk//${GNOME_RUNTIME_VERSION}" \
           org.freedesktop.Sdk.Extension.llvm22//26.08
