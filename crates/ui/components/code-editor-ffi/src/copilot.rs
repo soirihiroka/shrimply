@@ -114,6 +114,7 @@ impl Inline {
     }
 
     pub fn request(&mut self, editor: &Editor) -> bool {
+        self.tick(editor);
         if !self.can_request(editor) {
             return false;
         }

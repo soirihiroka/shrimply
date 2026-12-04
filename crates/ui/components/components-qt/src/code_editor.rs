@@ -70,6 +70,8 @@ impl QtCodeEditor {
         if input.key.eq_ignore_ascii_case("space")
             && input.modifiers.control
             && input.modifiers.shift
+            && !input.modifiers.alt
+            && !input.modifiers.meta
             && let Some(inline) = &mut self.1
         {
             return if probe {

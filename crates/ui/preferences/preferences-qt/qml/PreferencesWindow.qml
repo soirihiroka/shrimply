@@ -134,7 +134,11 @@ ApplicationWindow {
             }
         }
     }
-    Shortcut { sequence: StandardKey.Cancel; enabled: !editor.visible && !notice.visible; onActivated: root.close() }
+    Shortcut {
+        sequence: StandardKey.Cancel
+        enabled: !editor.visible && !notice.visible && !copilotLogin.visible
+        onActivated: root.close()
+    }
     Timer { interval: 400; repeat: true; running: root.visible || root.finishWhenIdle; onTriggered: root.refresh() }
 
     RowLayout {

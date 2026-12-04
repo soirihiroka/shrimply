@@ -392,7 +392,11 @@ impl CodeEditorView {
             .is_some_and(|inline| {
                 let mut editor = self.ivars().editor.borrow_mut();
                 match input.key.as_str() {
-                    " " if input.modifiers.control && input.modifiers.shift => {
+                    " " if input.modifiers.control
+                        && input.modifiers.shift
+                        && !input.modifiers.alt
+                        && !input.modifiers.meta =>
+                    {
                         inline.request(&editor)
                     }
                     "\t" if !input.modifiers.shift => inline.accept(&mut editor),
