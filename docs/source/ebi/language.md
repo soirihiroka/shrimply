@@ -57,8 +57,7 @@ support `trim()`, `split(separator)`, and `replace(from, to)`. Split keeps empty
 pieces and requires a nonempty separator. Use `pad_start(width, fill?)`,
 `pad_end(width, fill?)`, or `pad_center(width, fill?)` for a minimum width
 measured in Unicode scalar values. Fill is one character and defaults to a
-space. Use `"home" / "user"` to join filesystem paths with the host's native
-path rules.
+space.
 
 ## Receiver methods for values
 

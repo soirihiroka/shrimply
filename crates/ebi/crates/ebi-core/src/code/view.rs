@@ -373,7 +373,7 @@ fn selection_radius() -> Fraction {
 
 impl Default for Theme {
     fn default() -> Self {
-        // GtkSourceView's Adwaita-dark semantic colors. See docs/source/ebi/code-view.md.
+        // GtkSourceView's Adwaita-dark semantic colors. See docs/source/ebi/code.md.
         let style = |hex: &str, bold| Style {
             fill: Some(Color::parse(hex).expect("Adwaita source color")),
             bold: Some(bold),

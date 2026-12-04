@@ -21,6 +21,9 @@ System requirements:
 - CPU: X86-64 (Linux/Windows) | Apple Silicon (macOS)
 - Display environment: Wayland is required for Linux
 
+For Android requirements and platform-specific installation steps, see
+[Editor Installation](docs/source/editor/install.md).
+
 Platform support status:
 
 <img width="300" height="396" alt="platformsupport-" src="https://github.com/user-attachments/assets/2631184e-ad24-4cb5-80ff-d2af377933ca" />
@@ -60,7 +63,7 @@ SDK](https://developer.nvidia.com/designworks/optix/download), [Optical Flow
 SDK](https://developer.nvidia.com/optical-flow-sdk), and [Video Codec
 SDK](https://developer.nvidia.com/video-codec-sdk), as well as separately
 licensed model weights. Those components retain their own license terms; see
-the [license documentation](docs/source/licenses.md) and
+the [license documentation](docs/source/extra/licenses.md) and
 [third-party notices](THIRDPARTY.md) for details.
 
 ## Star History

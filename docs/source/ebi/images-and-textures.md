@@ -75,10 +75,11 @@ texture.cutout(threshold: Number = 0.5): Texture
 texture.draw(content: Element): Texture
 ```
 
-Factors are nonnegative; 1 preserves the original. `blend` requires equal
-sizes and uses the same spaces as `Color.mix`. `composite` places an overlay
-at a signed pixel offset. `mask` multiplies alpha; `with_alpha` replaces it;
-`cutout` makes alpha binary. `draw` bakes a 2D snapshot
-using Skia; SVG inputs are rejected.
+Factors are nonnegative. A factor of 1 preserves the original. `blend` requires
+equal sizes and uses the same spaces as `Color.mix`. `composite` places an
+overlay at a signed pixel offset. `mask` multiplies alpha, `with_alpha`
+replaces it, and `cutout` makes alpha binary. `draw` bakes a 2D snapshot
+with Ebi's WebGPU renderer. Use bitmap images or Ebi shapes in place of SVGs
+in a bake, and give shader textures an explicit size.
 
 All operations return immutable values and accept signals. Export through the CLI or editor.

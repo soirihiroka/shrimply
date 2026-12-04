@@ -22,7 +22,7 @@ original is the default; cancelling or failing the import never deletes it.
 | Timeline video containers | MP4 and MOV |
 | Video inputs that require remuxing | MKV and WebM. Shrimply copies the compressed streams into an MP4 and inserts that file. Import fails for incompatible codecs, attachments, or supplemental packet data such as VP9 WebM transparency. |
 | Video codecs | H.264/AVC, H.265/HEVC, AV1, VP8, VP9, and other codecs supported by the active GPU backend's FFmpeg hardware decoder |
-| Images and documents | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, GIF, SVG, and PDF |
+| Images and documents | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG, and PDF |
 | Audio | AAC, AIFF, ALAC, FLAC, M4A, MP3, Ogg, Opus, and WAV |
 | Captions | WebVTT |
 | Layered images | PSD and Krita |
@@ -35,12 +35,13 @@ Saving an imported OpenTimelineIO or Kdenlive project puts its MKV and WebM
 derivatives beside the new project. Clips that share a source share one MP4.
 Relink missing MKV or WebM files before importing.
 
-Video playback and decoding require a supported GPU; see [Linux](linux.md),
-[macOS](macos.md), or [Windows](windows.md) for system requirements.
+Video playback and decoding require a supported GPU. See the
+[platform requirements](install.md).
 
 ## Ebi clips
 
-Drag a `.ebi` file onto a video track. Saving the script, an imported module,
+Drag a `.ebi` file onto a video track. Shrimply also accepts the older
+`.sanim` extension. Saving the script, an imported module,
 or a data file refreshes the clip. Extend the clip if the animation gets longer.
 Values exposed with [`reflect(...)`](../ebi/language.md#reflected-inputs) appear
 in the inspector.

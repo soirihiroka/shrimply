@@ -5,8 +5,8 @@ remote Linux machine.
 
 ## Run with Docker Compose
 
-On x86-64 Linux, install Docker with Compose and the NVIDIA Container Toolkit
-for GPU access. Save the published
+On x86-64 Linux, install Docker with Compose. For GPU access, also install
+the NVIDIA Container Toolkit. Save the published
 [`compose.yaml`](https://raw.githubusercontent.com/soirihiroka/shrimply/main/compute-server/compose.yaml)
 in a directory of its own and run this there:
 

@@ -26,7 +26,7 @@ export const children: Record<string, string[]> = {
   "ebi/components": [
     "ebi/layout", "ebi/shapes", "ebi/text-wrapping", "ebi/images-and-textures", "ebi/shaders",
     "ebi/layout-and-animation", "ebi/curves", "ebi/colors",
-    "ebi/scrolling", "ebi/code-view",
+    "ebi/scrolling", "ebi/code",
   ],
   "ebi/data-and-charts": ["ebi/dataframes", "ebi/charts"],
 };
@@ -39,6 +39,7 @@ export const movedPages = new Map([
   ["server/index", "compute/install"],
   ["compute/index", "compute/install"],
   ["ebi/index", "ebi/quickstart"],
+  ["ebi/code-view", "ebi/code"],
   ["ebi/editor-and-presenter", "ebi/presenter"],
   ...[...platformPages, ...extraPages].map((page) => [page.split("/")[1], page]),
   ...[

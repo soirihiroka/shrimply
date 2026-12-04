@@ -15,7 +15,10 @@ to Zed's `settings.json`:
   },
   "lsp": {
     "ebi-lsp": {
-      "binary": { "path": "/absolute/path/to/shrimply" }
+      "binary": {
+        "path": "/absolute/path/to/shrimply",
+        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimp"]
+      }
     }
   }
 }

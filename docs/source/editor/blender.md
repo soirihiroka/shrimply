@@ -1,7 +1,7 @@
 # Blender
 
-Shrimply uses a locally installed copy of Blender to read and render `.blend`
-files. On macOS, the default executable is
+On desktop, Shrimply uses a locally installed copy of Blender to read and
+render `.blend` files. On macOS, the default executable is
 `/Applications/Blender.app/Contents/MacOS/Blender`. To use another installation,
 or configure Blender on other platforms, open the application menu and choose
 Settings → Integrations. Under <span class="guilabel">Blender</span>, click

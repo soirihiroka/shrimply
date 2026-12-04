@@ -9,6 +9,7 @@ and benchmark commands for Ebi contributors.
 | --- | --- |
 | `ebi-core` | Shared type/value model, checked rational arithmetic, scene tracks, relative layout, geometric verification |
 | `ebi-data` | Bounded data decoding, Turso SQL, Tree-sitter grammars, and Rust text shaping |
+| `ebi-editor` | Shared expression editor buffer, undo, completion, and editing commands |
 | `ebi-lang` | Direct-source handwritten AST parser (no lexer/token stream), type checking, preparation, reflection, caching and hot-reload sessions |
 | `ebi-render` | Tessellated scene recordings, bounded caches, and WebGPU passes for paths, clips, layers, and images |
 | `ebi-web` | WebAssembly interpreter and direct WebGPU canvas presentation |
@@ -35,9 +36,10 @@ make -C crates/ebi edit-latency-bench
 make -C crates/ebi runtime-hot-bench
 ```
 
-From the repository root, additional Ebi performance checks include
-`make performance-check`, `make perf-reload-bench`, `make demand-bench`,
-`make hot-reload-memory-bench`, `make plot-bench`, and `make markup-bench`.
+From the repository root, run additional Ebi performance checks with
+`make -C crates/ebi performance-check`. The same Makefile provides
+`perf-reload-bench`, `demand-bench`, `hot-reload-memory-bench`, `plot-bench`,
+and `markup-bench`.
 
 ## Browser build
 

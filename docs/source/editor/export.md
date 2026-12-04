@@ -28,7 +28,9 @@
 | Animated PNG | APNG | CPU only | Yes |
 | GIF | GIF | CPU only | Background Alpha below 128 |
 
-Hardware encoder availability depends on your device and drivers.
+Encoder availability depends on your build and device. H.264, H.265, and
+AV1 also have software encoders. Android can use software MediaCodec
+encoders for H.264 and H.265 when the device provides them.
 
 ## Audio
 

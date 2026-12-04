@@ -58,7 +58,7 @@ Triple quotes keep line breaks and spaces. Call `.trim()` to remove whitespace f
 | `whitespace-nowrap` | Collapse | Collapse | No |
 | `whitespace-pre` | Keep | Keep | No |
 
-Use `wrap-anywhere` or `wrap-break-word` to break a long word that would overflow a fixed width. To clip the overflow, use `overflow-x-hidden`. [Code](code-view.md) defaults to `whitespace-pre` and keeps source line numbers when a line wraps.
+Use `wrap-anywhere` or `wrap-break-word` to break a long word that would overflow a fixed width. To clip the overflow, use `overflow-x-hidden`. [Code](code.md) defaults to `whitespace-pre` and keeps source line numbers when a line wraps.
 
 ## Choose a font
 

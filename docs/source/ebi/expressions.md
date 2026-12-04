@@ -35,7 +35,7 @@ are available when writing [Ebi scenes](components.md).
 * 2D and 3D vectors expose `value` as a fixed-size numeric list and provide
   `x`, `y`, and, for 3D, `z`. Return a list of the same size.
 * Colors expose a `Color` and the channels `r`, `g`, `b`, and `a` in
-  the range 0 to 1. Return a Ebi color, such as
+  the range 0 to 1. Return an Ebi color, such as
   `Rgb(r, g, b, alpha=0.5)` or `Hsv(120deg, 0.8, 1)`.
 * Booleans and text return `Bool` and `String`. For a discrete choice,
   return its option key as a string.

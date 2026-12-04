@@ -119,19 +119,20 @@ and driver/device compatibility validation.
 
 Video export uses `shrimply-export-core` for audio mixing/effects, audio encoding,
 frame iteration, muxing, cancellation, asset validation, and output publication.
-The Android backend renders accurate frames through the shared Vulkan compositor,
-then uses the same Skia/Vulkan surface host as preview to queue completed textures
-directly on a MediaCodec encoder input surface. H.264/H.265 export does not read
-video pixels back to the CPU. Hardware codec enumeration is shared with decoding;
-there is no software-video fallback. Timestamped surfaces require
-`VK_GOOGLE_display_timing`. GIF retains the desktop's explicit GPU readback and
-shared CPU palette encoder.
+The Android backend renders frames through the shared Vulkan compositor. When
+the device supports a hardware H.264 or H.265 encoder input surface and
+`VK_GOOGLE_display_timing`, it can queue textures directly on that surface.
+Buffered MediaCodec input reads pixels back to the CPU. The export settings
+offer supported software MediaCodec encoders and the software encoders
+available in the bundled FFmpeg. GIF uses GPU readback and the shared CPU
+palette encoder.
 
 GTK and Android share the bounded export worker, cancellation state, progress
-labels, percentages, and exact-time ETA. Android stages the complete file in its
-private cache before streaming it to the user's document-provider destination.
-The staged file is removed after a successful save; a failed copy retains it for
-retry. Native dialogs account for keyboard insets and keep their actions visible.
+labels, percentages, and exact-time ETA. Android streams to the selected document
+provider. AVI and APNG need seekable output. When the provider supplies a
+nonseekable stream for either format, Android stages the file in a temporary
+cache file and copies it to the destination after encoding. Native dialogs
+account for keyboard insets and keep their actions visible.
 
 ## Benchmarks and device checks
 

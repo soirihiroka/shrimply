@@ -1,6 +1,7 @@
 # Video Generation
 
-Generate video clips from text prompts and optional reference images or audio.
+Generate video clips from text prompts and, depending on the model and
+workflow, reference images, video, or audio.
 
 ## Create a generated video
 
@@ -12,9 +13,11 @@ need the result.
 
 ## Available models
 
-* `MiniMax H3 Base` — Text-to-video, first and last frame to video, and reference images in order.
+* `MiniMax H3 Base` — Text-to-video, first and last frame to video, and
+  generation from ordered image, video, or audio references.
 
-* `Looping Sketch Anime` — Text-to-video, and first and last frame to video.
+* `MiniMax H3 Looping Sketch Anime` — Text-to-video and first and last frame
+  to video.
 
 * `Wan 2.1 T2V 1.3B` — Text-to-video, landscape or portrait.
 
@@ -26,11 +29,9 @@ need the result.
   compute server and is hidden when the server runs on CPU.
 * **Memory**: These models are large. `Low VRAM` moves work into system
   memory and is slower. Quantized models use less memory and can look worse.
-* **Reference images**: accepts raster formats (JPEG, PNG, WebP, TIFF, BMP,
-  GIF, AVIF, JPEG 2000, QOI, ICO, PPM, TGA). SVG, PDF, and layered formats
-  (PSD) are not accepted. Images are oriented using EXIF metadata, transparent
-  pixels are composited onto white, and animated or multi-page images use their
-  first frame.
+* **Reference images** in the editor accept JPEG, PNG, WebP, BMP, and TIFF.
+  The server applies EXIF orientation, composites transparent pixels onto
+  white, and uses the first frame or page.
 * **Upload size limits**: up to **256 MiB** per media item and **512 MiB**
   combined media per request.
 

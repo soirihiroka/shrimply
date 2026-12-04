@@ -34,7 +34,9 @@ wait(500ms)
 <Animation>{estimate.uncreate(duration=1s)}{model.uncreate(duration=1s)}</Animation>
 ```
 
-Try fewer bins or a different bandwidth. The bars count observations by range, the orange curve estimates the distribution, and the light curve shows the reference model.
+Try fewer bins or a different bandwidth. The bars show the estimated density
+in each bin, the orange curve smooths the estimate, and the light curve shows
+the reference model.
 
 ## Choose a plot
 

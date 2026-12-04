@@ -35,7 +35,7 @@ view.scroll_to(
 ): Animation
 ```
 
-Use `to` for both axes, `x` or `y` for a single axis, or `line` or `range` with [Code](code-view.md). Line numbers start at 1.
+Use `to` for both axes, `x` or `y` for a single axis, or `line` or `range` with [Code](code.md). Line numbers start at 1.
 
 Use `overflow` for both axes or `overflow_x` and `overflow_y` to control scrolling separately. Set an axis to `"auto"` for a scrollbar when needed, `"scroll"` for a permanent scrollbar, or `"hidden"` to scroll with code alone. The viewport clips its children to its shape, even when only one axis scrolls. Set both axes to `"visible"` to let children extend beyond the box.
 

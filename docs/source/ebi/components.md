@@ -8,5 +8,5 @@
 - [Curves](curves.md) sets keyframes and follows paths.
 - [Colors](colors.md) builds palettes and blends colors.
 - [Scrolling](scrolling.md) moves through a clipped viewport.
-- [Code](code-view.md) highlights, edits, and folds source code.
+- [Code](code.md) highlights, edits, and folds source code.
 - [Charts](charts.md) draws animated plots from typed lists.

@@ -19,7 +19,7 @@ fn prepare(source: &str) -> Prepared {
 
 #[test]
 fn vim_documentation_demo_renders_regex_edits_and_reopens_the_fold() {
-    let source = include_str!("../../../../../docs/source/ebi/code-view.md")
+    let source = include_str!("../../../../../docs/source/ebi/code.md")
         .split_once("```ebi-demo-open\n")
         .unwrap()
         .1

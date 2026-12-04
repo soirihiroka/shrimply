@@ -3,7 +3,8 @@
 ## Requirements
 
 * **OS**: Android 13 or later.
-* **Hardware**: 64-bit ARM (`arm64-v8a`) device with Vulkan 1.1 support.
+* **Hardware**: 64-bit ARM (`arm64-v8a`) device with Vulkan 1.1 and
+  Android Vulkan hardware feature level 1.
 * **Updater**: [Obtainium](https://obtainium.imranr.dev) (recommended for
   Dev build updates).
 

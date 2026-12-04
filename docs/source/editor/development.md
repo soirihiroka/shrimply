@@ -11,8 +11,8 @@ $ make deps-fedora
 $ make build
 ```
 
-`make dev` builds and launches GTK. Use `make dev-qt` for Qt. The dev
-log is at `target/shrimply-dev.log`.
+`make dev` builds and launches GTK and logs to `target/shrimply-dev.log`.
+Use `make dev-qt` for Qt, which logs to `target/qt/shrimply-dev.log`.
 
 ## Nix
 
@@ -34,7 +34,7 @@ development shell, run `nix develop --accept-flake-config`.
   `SLANG_LIBRARY_DIR` and `SLANG_INCLUDE_DIR`.
 - Vulkan OBJ shaders need `spirv-opt` and `spirv-val`. Set `SPIRV_OPT`
   and `SPIRV_VAL` for tools outside `PATH`.
-- `make linux-ffmpeg` builds the pinned FFmpeg under `external/ffmpeg`.
+- `make linux-ffmpeg` builds the pinned FFmpeg from `external/ffmpeg`.
 
 ## Checks
 

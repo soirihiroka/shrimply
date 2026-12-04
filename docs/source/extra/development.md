@@ -5,8 +5,16 @@ before submitting a change.
 
 ## Documentation
 
-The docs use the Bun version pinned in `docs/package.json`. Building the
-Ebi playground requires Clang and the Rust WebAssembly target.
+The docs use the Bun version pinned in `docs/package.json`. Install Rust
+through rustup and install Clang for the Ebi playground. The build installs
+the Rust WebAssembly target and downloads the pinned wasm-bindgen CLI when
+needed on Linux and macOS.
+
+From the repository root, check out the icons used by the docs.
+
+```console
+$ git submodule update --init external/adwaita-icon-theme
+```
 
 From `docs/`, run `bun install --frozen-lockfile` and `bun run dev` for
 the live preview. From the repository root, `make docs-check` validates

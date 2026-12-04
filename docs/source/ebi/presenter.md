@@ -9,9 +9,10 @@ Open a finite 2D slide deck directly with `ebi-presenter deck.ebi`.
 * <kbd>F11</kbd> toggles fullscreen; <kbd>Escape</kbd> exits fullscreen.
 
 Place `page()` in the outer animation sequence wherever playback should
-pause. Ordinary Ebi rendering treats `page()` as zero duration; use
+pause. The presenter also stops at the end of any animation after the last
+`page()`. Ordinary Ebi rendering treats `page()` as zero duration. Use
 `wait(duration)` for timed holds. Layers persist across pages, so hide or
-animate out earlier elements when advancing:
+animate out earlier elements when advancing.
 
 ```ebi
 let first = <Text font_size={64pt}>First page</Text>

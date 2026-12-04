@@ -62,7 +62,9 @@ The preview follows a Vim editing sequence. `v` starts a characterwise selection
 `l` extends it, `:%s` replaces the regex match, and `zc` and `zo` close and open the
 `summarize` fold. Change `replacement` or try `effect = "morph"` in the source.
 
-Give inline source a `lang` and pass it as `code={source}` or as a literal XML body. Fixed dimensions let you [scroll](scrolling.md) or [wrap long lines](text-wrapping.md).
+Give inline source a `lang` and pass it as `code={source}` or as a literal XML
+body. Use `src="file.py"` to load a file relative to the scene source.
+Fixed dimensions let you [scroll](scrolling.md) or [wrap long lines](text-wrapping.md).
 
 A `Code` defaults to monospace. `Text` defaults to sans-serif.
 
@@ -87,8 +89,10 @@ timed edit. It defaults to `"spring"`.
 
 ```ebi-signature
 view.edit(text?: String, font?: Font, animation: EditAnimation = "morph"): Animation
-code.patch(patch: String, animation: EditAnimation = "morph", file?: String, range?: CodeRange): Animation
-selection.edit(code: String, animation: EditAnimation = "morph"): Animation
+code.patch(patch?: String, src?: String, animation: EditAnimation = "morph",
+           file?: String, range?: CodeRange): Animation
+selection.edit(code?: String, src?: String, animation: EditAnimation = "morph",
+               file?: String): Animation
 ```
 
 Use `edit(text, font=...)` on a `Text` or `Code` to replace its
@@ -96,8 +100,9 @@ content on the timeline. Use `edit(font=...)` to change the font and keep the
 current text. For text driven by a signal, bind the font to a signal to change
 it over time. A `Code` highlights the replacement in its current
 language. Use `selection.edit(code=...)` to replace a source range, or pass a
-unified diff string to `code.patch(patch=...)`. Specify `file` when the diff
-contains changes for multiple files.
+unified diff string to `code.patch(patch=...)`. Either method accepts a
+replacement or patch file through `src=...` in place of inline content.
+Specify `file` when the diff contains changes for multiple files.
 
 * `type` keeps the shared prefix of a changed run, backspaces to the first difference, then types the replacement.
 * `morph` moves surviving text and fades the characters that enter or leave.
