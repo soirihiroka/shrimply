@@ -56,8 +56,14 @@ fn inspect(root: &Element) -> Result<Summary, String> {
             .checked_add(1)
             .ok_or("Texture.draw model work overflow")?;
         match element.geometry.as_ref() {
-            Geometry::Text { font, outline, .. } => {
-                family |= matches!(font, Font::Family(_));
+            Geometry::Text { outline, .. } | Geometry::Outline { outline, .. } => {
+                family |= matches!(
+                    element.geometry.as_ref(),
+                    Geometry::Text {
+                        font: Font::Family(_),
+                        ..
+                    }
+                );
                 points = points
                     .checked_add(outline.len())
                     .ok_or("Texture.draw path work overflow")?;

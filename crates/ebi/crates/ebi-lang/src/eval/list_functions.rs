@@ -38,24 +38,14 @@ impl Runtime<'_, '_> {
         if visit.ordinal >= self.limits.max_iterations {
             return Err(self.error("S303",format!("List callback exceeded the {}-visit iteration limit at item index {}; reduce the input or increase the host limit",self.limits.max_iterations,visit.index),span));
         }
-        let first = self.reactive.next;
-        self.identity
-            .push(format!("list{}:{}", self.instance_site(span), visit.index));
-        let evaluated = values
-            .iter()
-            .cloned()
-            .map(|value| (None, value))
-            .collect::<Vec<_>>();
-        let result = self.invoke(key, &evaluated, span);
-        self.identity.pop();
-        self.reactive.remove_since(first);
-        result.map_err(|mut error| {
-            error.message = format!(
-                "List callback at item index {}: {}",
-                visit.index, error.message
-            );
-            error
-        })
+        self.invoke_sample(key, values, span, "list", visit.index)
+            .map_err(|mut error| {
+                error.message = format!(
+                    "List callback at item index {}: {}",
+                    visit.index, error.message
+                );
+                error
+            })
     }
 
     pub(super) fn list_function(

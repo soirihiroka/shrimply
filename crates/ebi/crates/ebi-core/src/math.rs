@@ -9,6 +9,7 @@ pub mod cycle;
 pub mod domain;
 pub mod format;
 pub mod functions;
+pub mod latex;
 pub mod linear;
 pub mod media;
 pub mod operations;

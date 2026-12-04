@@ -17,3 +17,8 @@ shrimply-math-color.workspace = true
 shrimply-math-core.workspace = true
 glam.workspace = true
 image.workspace = true
+usvg.workspace = true
+ratex-layout = "0.1"
+ratex-parser = "0.1"
+ratex-svg = { version = "0.1", features = ["embed-fonts"] }
+ratex-types = "0.1"

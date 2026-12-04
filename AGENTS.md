@@ -34,6 +34,7 @@
 
 - Reusing dependencies already declared or locked in this repository is allowed without asking, including adding an existing workspace crate or third-party crate as a direct dependency.
 - Ask the user before introducing a dependency that is new to the repository.
+- Specify stable dependency versions by major version alone (such as `"1"` or `"2"`). Use `"0.x"` for pre-1.0 dependencies.
 
 ## Build, Verification & Tooling
 

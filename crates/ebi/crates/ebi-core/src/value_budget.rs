@@ -378,6 +378,13 @@ pub fn charge_with_budget(
         }
         fonts.observe_depth(depth);
         take(bytes, items, std::mem::size_of_val(value) + value.id.len())?;
+        if let Some(plot) = &value.layout.plot {
+            take(bytes, items, plot.source_bytes())?;
+        }
+        if let Some(formula) = &value.layout.latex {
+            take(bytes, items, std::mem::size_of_val(formula.as_ref()))?;
+            shared_text(&formula.source, bytes, items, fonts)?;
+        }
         if !value.layout.text.cursors.is_empty() {
             take(
                 bytes,
@@ -490,6 +497,9 @@ pub fn charge_with_budget(
                 for child in children {
                     element(child, bytes, items, depth - 1, fonts)?;
                 }
+            }
+            Geometry::Outline { outline, .. } => {
+                take(bytes, items, std::mem::size_of_val(outline.as_slice()))?;
             }
             Geometry::Text {
                 text,

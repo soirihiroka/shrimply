@@ -40,6 +40,10 @@ pub enum Geometry {
         points: Arc<Vec<Vec2>>,
         width: Fraction,
     },
+    Outline {
+        outline: Arc<Vec<TextSegment>>,
+        bounds: crate::verify::Bounds,
+    },
     Text {
         text: Arc<str>,
         font: crate::Font,
@@ -194,6 +198,10 @@ pub enum RevealKind {
 pub struct Layout {
     #[serde(default)]
     pub text: crate::text::Layout,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latex: Option<Arc<math::latex::Formula>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot: Option<Arc<math::chart::projection::Plot>>,
     pub x_align: Align,
     pub y_align: Align,
     /// Absolute children keep their parent-local coordinates instead of entering flow.
@@ -395,6 +403,12 @@ pub enum Direction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Property {
     Texture,
+    PlotCamera,
+    PlotSeries,
+    PlotPoints,
+    PlotPaint,
+    PlotRadius,
+    PlotStrokeWidth,
     Position,
     PositionMode,
     Overflow,
@@ -407,6 +421,7 @@ pub enum Property {
     Opacity,
     Fill,
     Reveal,
+    Latex,
     Radius,
     Width,
     Height,
@@ -704,6 +719,15 @@ impl Element {
             return Ok(Value::Number(number));
         }
         Ok(match property {
+            Property::PlotCamera
+            | Property::PlotSeries
+            | Property::PlotPoints
+            | Property::PlotPaint
+            | Property::PlotRadius
+            | Property::PlotStrokeWidth => {
+                return math::chart::projection::Plot::property(self, property);
+            }
+            Property::Latex => Value::Element(Arc::new(math::latex::content(self)?.clone())),
             Property::TextCursors => Value::List(crate::List::typed(
                 crate::text::Cursor::ty(),
                 self.layout
@@ -864,6 +888,27 @@ impl Element {
             return crate::code::view::set(Arc::make_mut(&mut self.geometry), property, value);
         }
         match property {
+            Property::PlotCamera
+            | Property::PlotSeries
+            | Property::PlotPoints
+            | Property::PlotPaint
+            | Property::PlotRadius
+            | Property::PlotStrokeWidth => {
+                math::chart::projection::Plot::set(self, property, value)?;
+            }
+            Property::Latex => {
+                math::latex::content(self)?;
+                let Value::Element(content) = value else {
+                    return Err("LaTeX animation requires typeset formula content".into());
+                };
+                if content.layout.latex.is_none() {
+                    return Err("LaTeX animation requires typeset formula content".into());
+                }
+                let children = Arc::make_mut(&mut self.geometry)
+                    .children_mut()
+                    .expect("LaTeX Box");
+                children.set(0, content.as_ref().clone());
+            }
             Property::TextCursors => {
                 self.layout.text.cursors = crate::text::Cursor::list(&value)?;
                 self.layout.text.resolved = None;
@@ -1802,6 +1847,7 @@ impl Animation {
                         | Property::Height
                         | Property::FontSize
                         | Property::FontWeight
+                        | Property::Latex
                         | Property::Fill
                 ),
                 reveal: motion.reveal,
@@ -2000,6 +2046,11 @@ impl Track {
             }
         };
         match (&self.from, &self.to) {
+            (Value::Element(from), Value::Element(to))
+                if from.layout.latex.is_some() && to.layout.latex.is_some() =>
+            {
+                math::latex::transition(from, to, bounded_progress).map(Value::Element)
+            }
             (Value::Number(a), Value::Number(b)) if a.unit == b.unit => {
                 Ok(Value::Number(crate::Number {
                     value: scalar_lerp(a.value, b.value)?,

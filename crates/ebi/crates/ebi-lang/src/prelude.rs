@@ -38,6 +38,8 @@ pub(crate) enum Execution {
     Access(Evaluator),
     /// Higher-order list operations call declared functions through the runtime.
     List,
+    /// Sample a pure plotting callback using the checked Ebi evaluator.
+    Plot,
     Shader {
         bake: bool,
     },
@@ -695,6 +697,7 @@ fn build_builtins() -> Vec<Builtin> {
     }
     out.extend(crate::charts::builtins(common()));
     crate::code_view::register(&mut out, common());
+    crate::latex::register(&mut out, common());
     crate::media::register(&mut out);
     crate::colors::register(&mut out);
     out.extend(crate::utilities::builtins());
@@ -752,6 +755,7 @@ pub fn all_builtins() -> impl Iterator<Item = &'static Builtin> {
         .chain(crate::scrolling::methods().iter())
         .chain(crate::math::random::methods())
         .chain(crate::curves::methods().iter())
+        .chain(crate::charts::methods())
         .chain(crate::colors::methods().iter())
         .chain(crate::textures::methods().iter())
         .chain(string_methods())
@@ -805,6 +809,7 @@ pub fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
                 .filter(move |_| Type::Random.accepts(receiver)),
         )
         .chain(crate::curves::methods_for(receiver))
+        .chain(crate::charts::methods_for(receiver))
         .chain(crate::colors::methods_for(receiver))
         .chain(crate::textures::methods_for(receiver))
         .chain(value_methods_for(receiver))

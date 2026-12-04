@@ -411,7 +411,11 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   line-height: 1.06;
   letter-spacing: -.035em;
 }
-.landing-hero h1 em { color: light-dark(#c64600, #ffa348); font-style: normal; }
+.landing-hero h1 span {
+  display: block;
+  color: light-dark(#c64600, #ffa348);
+  font-weight: 400;
+}
 .landing-hero p { max-width: 37ch; margin: .85rem 0 1.2rem; }
 .hero-actions { display: flex; flex-wrap: wrap; gap: .65rem; }
 .hero-icon {

@@ -1547,6 +1547,7 @@ impl<'a, 's> Runtime<'a, 's> {
                     }) {
                         return self.cell_animation(builtin, args, env, expr.span);
                     }
+                    let has_receiver = receiver.is_some();
                     let mut evaluated = vec![];
                     if let Some(receiver) = receiver {
                         evaluated.push((None, receiver));
@@ -1579,7 +1580,12 @@ impl<'a, 's> Runtime<'a, 's> {
                         self.retain_background_signal(&args[0].1, &observed[0], env)?;
                     } else if retaining {
                         self.retain_constructor_signals(
-                            &name, &value, args, &observed, env, expr.span,
+                            &name,
+                            &value,
+                            args,
+                            &observed,
+                            env,
+                            has_receiver,
                         )?;
                     }
                     return Ok(value);
@@ -1711,6 +1717,28 @@ impl<'a, 's> Runtime<'a, 's> {
             }
         }
     }
+    fn invoke_sample(
+        &mut self,
+        key: &str,
+        values: &[Value],
+        span: Span,
+        operation: &str,
+        index: usize,
+    ) -> Result<Value, Diagnostic> {
+        let first = self.reactive.next;
+        self.identity
+            .push(format!("{operation}{}:{index}", self.instance_site(span)));
+        let evaluated = values
+            .iter()
+            .cloned()
+            .map(|value| (None, value))
+            .collect::<Vec<_>>();
+        let result = self.invoke(key, &evaluated, span);
+        self.identity.pop();
+        self.reactive.remove_since(first);
+        result
+    }
+
     fn invoke(
         &mut self,
         key: &str,

@@ -1590,6 +1590,14 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
         };
     }
     let valid = match property {
+        Property::PlotCamera
+        | Property::PlotSeries
+        | Property::PlotPoints
+        | Property::PlotPaint
+        | Property::PlotRadius
+        | Property::PlotStrokeWidth => {
+            math::chart::projection::Plot::property_type(property).accepts(ty)
+        }
         Property::Position | Property::Scroll => Type::coordinates().accepts(ty),
         Property::Rotation => math::operations::scalar_unit(ty) == Some(Unit::Angle),
         Property::Scale
@@ -1603,6 +1611,7 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
             Some(Unit::Length | Unit::Percent)
         ),
         Property::Fill => crate::Paint::ty().accepts(ty),
+        Property::Latex => *ty == Type::Element,
         Property::Texture => Type::union([Type::Texture, Type::Shader])
             .expect("Image texture sources")
             .accepts(ty),

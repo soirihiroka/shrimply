@@ -1,23 +1,74 @@
 # Charts
 
+Start with `Axes()` for a graph or `NumberPlane()` for a grid. The same
+coordinates place curves, markers, guides, and labels. Each call returns an
+element you can place and animate.
+
 ```ebi-demo-open
-let xs = LinearScale(domain=[0, 4], range=[-163pt, 163pt])
-let ys = LinearScale(domain=[0, 8], range=[76pt, -76pt])
-let ticks = [0, 1, 2, 3, 4]
-let data = [{x=0,y=2}, {x=1,y=4}, {x=2,y=3}, {x=3,y=7}, {x=4,y=6}]
-let grid = <Grid scale={xs} ticks={ticks} spans={[[-76pt,76pt]]}/>
-let axis = <Axis scale={xs} ticks={ticks} position={[0pt,76pt]}/>
-let line = <LinePlot data={data} x_scale={xs} y_scale={ys} interpolation="monotone" fill="blue2"/>
-let points = <Scatter data={data} x_scale={xs} y_scale={ys} radius={4pt} fill="orange3"/>
-grid
-axis
-points
-line.create(duration=1.2s)
-wait(500ms)
-line.uncreate(duration=1.2s)
+let ax = NumberPlane(x_range=[-6, 6, 2], y_range=[-2, 2, 1])
+fn wave(x: Number, phase: Number): Number {
+    return sin(x + phase)
+}
+mut phase = 0
+ax.frame()
+ax.plot(wave, parameter=phase, fill=Color("blue2")).create(duration=800ms)
+animate(phase, to=TAU, duration=3s, ease="linear")
 ```
 
-Change a point's `y` value. The scatter plot and line use the same scales, so the points stay on the curve. Swap `"monotone"` for `"linear"` to see straight connections.
+The curve samples the live `phase` as it animates. A plot uses the x-axis
+range unless you give it a separate `x_range`. For axes, a third range
+value is the tick step. In a plot's sampling range it controls the sampling
+step. Ebi lengths such as `320pt` set `x_length` and `y_length`.
+
+## Plot in three dimensions
+
+```ebi-demo
+let ax = ThreeDAxes(x_range=[-3, 3, 1], y_range=[-3, 3, 1], z_range=[-2, 2, 1])
+fn ripple(x: Number, y: Number): Number {
+    return 1.5 * cos(sqrt(x*x + y*y) * 2)
+}
+let surface = ax.plot_surface(ripple, samples=24)
+mut heading = -55deg
+sig camera = Camera3D(azimuth=heading, elevation=28deg)
+<Plot3D series={[ax.frame(), surface]} camera={camera}/>
+animate(heading, to=305deg, duration=6s, ease="linear")
+```
+
+`plot_surface` takes a height function. `plot_parametric_surface` takes a
+function returning `[x, y, z]`, and `plot_parametric_curve` takes three
+coordinates from one parameter. Put the series in one `Plot3D` so the camera
+projects them together. Set `perspective=true` for perspective, or animate
+`zoom`, `roll`, or `elevation`. For a label that moves with a world point
+while staying upright, use `project3d(point, camera)` for its position.
+A regular `Text` outside the plot stays fixed in the frame.
+
+## Plot functions, data, and annotations
+
+| Use | To draw |
+| --- | --- |
+| `Axes`, `NumberPlane`, `PolarPlane`, `ComplexPlane` | Cartesian axes, a rectangular grid, polar guides, or a complex plane. Call `frame()` to show it. |
+| `NumberLine`, `UnitInterval` | A single labeled horizontal axis. |
+| `ax.plot(f)`, `ax.plot_parametric_curve(f)`, `ax.plot_polar_graph(f)` | A function, a function returning `[x, y]`, or a radius as a function of angle in radians. |
+| `ax.plot_implicit_curve(f)` | A level set such as `x*x + y*y - 1 = 0`, with `level=0` by default. |
+| `ax.plot_line_graph(points)`, `ax.scatter(points)`, `ax.bar(points)`, `BarChart(values)` | A line, markers, or bars. Each coordinate pair is `[x, y]`. |
+| `ax.get_area(f)`, `ax.get_riemann_rectangles(f)` | Area to the axis or to `bounded_function`. |
+| `ax.plot_derivative_graph(f)`, `ax.plot_antiderivative_graph(f)`, `ax.get_secant_slope_group(f, x=1)` | A derivative, an integral from the lower range endpoint, or a secant with rise and run. |
+| `ax.get_lines_to_point(point)`, `ax.get_graph_label(f, text="f", x=1)`, `ax.get_axis_labels()` | Guides and annotations. |
+| `ax.get_vector(point)`, `ax.vector_field(f)` | An arrow from the origin or arrows sampled from a vector field. |
+| `Surface`, `Wireframe`, `Sphere`, `Torus`, `Path3D`, `Scatter3D` | Standalone series for `Plot3D`. Explicit world coordinates use lengths such as `[20pt, 30pt, 0pt]`. |
+
+Use `ax.c2p([x, y])` to position an Ebi element from data. Use
+`ax.p2c([x, y])` for the inverse. For a logarithmic axis, set
+`x_log_base` or `y_log_base` and use positive range endpoints. On a complex
+plane, pass `[real, imaginary]`.
+
+`points` can be a signal on `ax.plot_line_graph` and `ax.scatter`. For 3D,
+both the camera and the series list can be signals. Mathematical plots
+sample pure Ebi functions. To continuously change a scalar function plot,
+pass a second `Number` into the callback with `parameter=` as in the first
+example. Other sampled curves, contours, and surfaces retain their samples
+when the plot is constructed. You can still animate the camera and the
+position, rotation, scale, or opacity of the resulting element.
 
 ## Show a distribution
 

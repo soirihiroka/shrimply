@@ -129,7 +129,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
         let mut methods = Vec::new();
         for (name, documentation, arguments, result, schedule) in [
             (
-                "Element.edit", "Animate a change to the text or font of a Text or Code.",
+                "Element.edit", "Animate a change to Text, Code, or Latex. Use part= and occurrence= to replace a particular Latex fragment.",
                 vec![
                     p("text", Type::String, false),
                     p("font", Type::Font, false),
@@ -150,7 +150,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 true,
             ),
             (
-                "Code.select", "Set the highlighted ranges. Omit ranges to clear the selection.",
+                "Code.select", "Highlight Code ranges or a Latex part. Omit the selection to clear it.",
                 vec![p(
                     "ranges",
                     Type::List(Box::new(range_type()), ebi_core::ListLength::Unknown),
@@ -246,6 +246,12 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 parameters.push(p("animation", PatchAnimation::fold_ty(unfolding), false));
             } else if name == "Code.patch" {
                 parameters.push(p("patch", Type::String, false));
+            }
+            if matches!(name, "Element.edit" | "Code.select") {
+                parameters.extend(crate::latex::part_parameters());
+            }
+            if name == "Code.select" {
+                parameters.push(p("color", Type::Color, false));
             }
             let mut builtin = Builtin {
                 name,
@@ -405,6 +411,19 @@ pub(crate) fn execute_effect(
     args: &imbl::OrdMap<String, Value>,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
+    if matches!(name, "Code.patch" | "Code.select") {
+        if let Some(Value::Element(view)) = args.get("view")
+            && ebi_core::math::latex::content(view).is_ok()
+        {
+            return crate::latex::execute_effect(name, view, args, context);
+        }
+        if ["part", "occurrence", "color"]
+            .iter()
+            .any(|key| args.contains_key(*key))
+        {
+            return Err("part=, occurrence=, and selection color= require a Latex Box".into());
+        }
+    }
     syntax::install();
     if name.starts_with("CodeRange.") {
         return selectors::action(name, args, context);

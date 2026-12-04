@@ -217,14 +217,14 @@ pub(super) fn builtins(common: &[Parameter]) -> Vec<Builtin> {
         .collect()
 }
 
-fn numbers(args: &OrdMap<String, Value>, name: &str) -> Result<Vec<f64>, String> {
+pub(super) fn numbers(args: &OrdMap<String, Value>, name: &str) -> Result<Vec<f64>, String> {
     required(args, name)?
         .list()?
         .iter()
         .map(|value| math::to_f64(value.number()?.value))
         .collect()
 }
-fn integer(
+pub(super) fn integer(
     args: &OrdMap<String, Value>,
     name: &str,
     default: usize,
@@ -236,13 +236,17 @@ fn integer(
     }
     Ok(value as usize)
 }
-fn boolean(args: &OrdMap<String, Value>, name: &str, default: bool) -> Result<bool, String> {
+pub(super) fn boolean(
+    args: &OrdMap<String, Value>,
+    name: &str,
+    default: bool,
+) -> Result<bool, String> {
     args.get(name)
         .map(Value::boolean)
         .transpose()
         .map(|value| value.unwrap_or(default))
 }
-fn text<'a>(
+pub(super) fn text<'a>(
     args: &'a OrdMap<String, Value>,
     name: &str,
     default: &'a str,
@@ -252,7 +256,11 @@ fn text<'a>(
         .transpose()
         .map(|value| value.unwrap_or(default))
 }
-fn fraction(args: &OrdMap<String, Value>, name: &str, default: f64) -> Result<f64, String> {
+pub(super) fn fraction(
+    args: &OrdMap<String, Value>,
+    name: &str,
+    default: f64,
+) -> Result<f64, String> {
     let value = num(args, name, default)?;
     if !value.is_finite() || !(0.0..=1.0).contains(&value) {
         return Err(format!("{name} must be finite and between 0 and 1"));
@@ -296,7 +304,7 @@ fn map_points(
 impl Chart<'_> {
     /// Native geometry is centered once so each point keeps the same parent-local
     /// scale coordinates as Scatter, regardless of asymmetric bounds.
-    fn path(
+    pub(super) fn path(
         &mut self,
         key: &str,
         points: &[[f64; 2]],
@@ -437,7 +445,7 @@ fn evaluate(
         return Value::from_vector(bounds.to_vec(), Unit::Number);
     }
     let max_values = context.limits.data.max_values;
-    let mut chart = Chart::new(name, args, context)?;
+    let mut chart = Chart::new(name, args, &context)?;
     if matches!(kind, Kind::Legend) {
         legend(&mut chart, args)?;
         return chart.finish();

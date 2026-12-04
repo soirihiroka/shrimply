@@ -608,6 +608,8 @@ pub(crate) fn make_element_with_geometry(
         _ => return Err("align requires an Align enum case".into()),
     };
     let mut layout = Layout {
+        plot: None,
+        latex: None,
         text: ebi_core::text::Layout {
             cursors: args
                 .get("cursors")

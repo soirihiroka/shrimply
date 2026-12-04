@@ -248,7 +248,7 @@ impl Runtime<'_, '_> {
         args: &[(Option<String>, Expr)],
         observed: &[ObservedSignals],
         env: &Env,
-        span: Span,
+        has_receiver: bool,
     ) -> Result<(), Diagnostic> {
         let Value::Element(element) = value else {
             return Ok(());
@@ -262,7 +262,7 @@ impl Runtime<'_, '_> {
                 .or_else(|| {
                     builtin
                         .parameters
-                        .get(index)
+                        .get(index + usize::from(has_receiver))
                         .map(|parameter| parameter.name)
                 })
                 .unwrap_or("");
@@ -287,10 +287,39 @@ impl Runtime<'_, '_> {
             if !self.signal_in(expr, env) && observed.is_empty() {
                 continue;
             }
+            if name == "Latex"
+                && matches!(
+                    label,
+                    "text" | "font" | "font_size" | "font_weight" | "color" | "display"
+                )
+            {
+                return Err(self.error(
+                    "S140",
+                    format!("Latex {label} needs a fixed value; snapshot the input with let and use .edit() to animate formula changes"),
+                    expr.span,
+                ));
+            }
+            if matches!(name, "Axes.plot" | "FunctionGraph") && label == "parameter" {
+                let function = args
+                    .iter()
+                    .enumerate()
+                    .find(|(index, (name, _))| {
+                        name.as_deref()
+                            .unwrap_or(if *index == 0 { "function" } else { "" })
+                            == "function"
+                    })
+                    .map(|(_, (_, value))| value)
+                    .expect("checked plot function");
+                let parameter = self.lower_retained_argument(expr, observed, env)?;
+                self.retain_plot_parameter(element, function, parameter, env)?;
+                continue;
+            }
             // Constructor shorthand supplies only axes without an explicit
             // override. Both axis bindings share the same expression node.
             let properties = if name == "Image" && label == "src" {
                 vec![Property::Texture]
+            } else if let Some(property) = crate::charts::retained_property(name, label) {
+                vec![property]
             } else if label == "overflow" {
                 [
                     ("overflow_x", Property::OverflowX),
@@ -302,7 +331,7 @@ impl Runtime<'_, '_> {
                         name.as_deref().or_else(|| {
                             builtin
                                 .parameters
-                                .get(index)
+                                .get(index + usize::from(has_receiver))
                                 .map(|parameter| parameter.name)
                         }) == Some(*axis)
                     })
@@ -320,7 +349,7 @@ impl Runtime<'_, '_> {
                 self.animation
                     .reactive
                     .bind(element.id.clone(), property, node)
-                    .map_err(|error| self.error("S140", error, span))?;
+                    .map_err(|error| self.error("S140", error, expr.span))?;
             }
         }
         Ok(())
@@ -589,46 +618,143 @@ impl Runtime<'_, '_> {
                         .collect::<Result<_, _>>()?;
                     return self.graph_node(Node::Math { name: name.to_owned(), args }, expr.span);
                 }
-                let args = args.iter();
-                let Value::Function { key, .. }=self.expression(callee,env)? else{return Err(self.error("S140","retained signals require direct pure helper calls",expr.span));};
-                let group=self.function_group(&key).cloned().ok_or_else(||self.error("S140","retained constructor/data calls must be snapshotted with let first",expr.span))?;
-                if group.clauses.len()!=1 {return Err(self.error("S140","retained animated helpers require one straight-line clause; snapshot a guarded helper call with let before retaining it",expr.span));}
-                // Lowering observes code even when the initial value sample short-circuits it.
-                self.record_function(&key,&group);
-                let function=group.clauses[0].clone();
-                let mut inputs = BTreeMap::new();
-                for (name, value) in &group.bound {
-                    inputs.insert(name.clone(), self.lower_binding(&Binding::Value(value.clone()), expr.span, depth + 1)?);
+                let Value::Function { key, .. } = self.expression(callee, env)? else {
+                    return Err(self.error("S140", "retained signals require direct pure helper calls", expr.span));
+                };
+                let arguments = args.iter().map(|(name, value)| Ok((
+                    name.clone(), self.lower_expression(value, env, locals, depth + 1)?,
+                ))).collect::<Result<Vec<_>, Diagnostic>>()?;
+                self.lower_function(&key, arguments, expr.span, depth)
+            }
+            ExprKind::Number(_)|ExprKind::String(_)|ExprKind::Bool(_)=>{let value=self.expression(expr,env)?;self.graph_node(Node::Constant(value),expr.span)},
+            _=>Err(self.error("S140","this signal operation cannot be retained for native playback; use scalar math, numeric Lists, colors, and straight-line pure helpers, or snapshot it with let",expr.span)),
+        }
+    }
+    fn lower_function(
+        &mut self,
+        key: &str,
+        arguments: Vec<(Option<String>, NodeId)>,
+        span: Span,
+        depth: usize,
+    ) -> Result<NodeId, Diagnostic> {
+        let group = self.function_group(key).cloned().ok_or_else(|| {
+            self.error(
+                "S140",
+                "retained constructor/data calls must be snapshotted with let first",
+                span,
+            )
+        })?;
+        if group.clauses.len() != 1 {
+            return Err(self.error("S140","retained animated helpers require one straight-line clause; snapshot a guarded helper call with let before retaining it",span));
+        }
+        // Lowering observes code even when the initial value sample short-circuits it.
+        self.record_function(key, &group);
+        let function = group.clauses[0].clone();
+        let mut inputs = BTreeMap::new();
+        for (name, value) in &group.bound {
+            inputs.insert(
+                name.clone(),
+                self.lower_binding(&Binding::Value(value.clone()), span, depth + 1)?,
+            );
+        }
+        let parameters = group.unbound_parameters().collect::<Vec<_>>();
+        for (index, (label, node)) in arguments.into_iter().enumerate() {
+            let name = label
+                .or_else(|| {
+                    parameters
+                        .get(index)
+                        .map(|parameter| parameter.name.clone())
+                })
+                .ok_or_else(|| self.error("S140", "invalid retained helper argument", span))?;
+            inputs.insert(name, node);
+        }
+        let scope = group.captures.clone().unwrap_or_else(|| {
+            self.globals
+                .get(&function.module)
+                .cloned()
+                .unwrap_or_default()
+        });
+        let bindings = self.call_type_bindings(span, &group.types);
+        let previous_types = std::mem::replace(&mut self.type_bindings, bindings);
+        let previous = std::mem::replace(&mut self.module, function.module.clone());
+        let result = (|| {
+            for parameter in &function.parameters {
+                let name = &parameter.name;
+                let default = &parameter.default;
+                if !inputs.contains_key(name) {
+                    let default = default.as_ref().ok_or_else(|| {
+                        self.error(
+                            "S140",
+                            format!("retained helper is missing argument '{name}'"),
+                            span,
+                        )
+                    })?;
+                    inputs.insert(
+                        name.clone(),
+                        self.lower_expression(default, &scope, &inputs, depth + 1)?,
+                    );
                 }
-                let parameters = group.unbound_parameters().collect::<Vec<_>>();
-                for (index, (label, value)) in args.enumerate() {
-                    let name = label.as_ref().or_else(|| parameters.get(index).map(|parameter| &parameter.name))
-                        .ok_or_else(|| self.error("S140","invalid retained helper argument",value.span))?;
-                    inputs.insert(name.clone(), self.lower_expression(value, env, locals, depth + 1)?);
-                }
-                let scope=group.captures.clone().unwrap_or_else(||self.globals.get(&function.module).cloned().unwrap_or_default());
-                let bindings=self.call_type_bindings(expr.span,&group.types);
-                let previous_types=std::mem::replace(&mut self.type_bindings,bindings);
-                let previous=std::mem::replace(&mut self.module,function.module.clone());
-                let result=(||{
-                    for parameter in &function.parameters {let name=&parameter.name; let default=&parameter.default;if !inputs.contains_key(name){let default=default.as_ref().ok_or_else(||self.error("S140",format!("retained helper is missing argument '{name}'"),expr.span))?;inputs.insert(name.clone(),self.lower_expression(default,&scope,&inputs,depth+1)?);}}
-                    for statement in &function.body {
-                        match &statement.kind {
+            }
+            for statement in &function.body {
+                match &statement.kind {
                             StatementKind::Bind{kind:BindingKind::Let|BindingKind::Mut,name,value,..}=>{let node=self.lower_expression(value,&scope,&inputs,depth+1)?;inputs.insert(name.clone(),node);},
                             StatementKind::Assign{name,value} if inputs.contains_key(name)=>{let node=self.lower_expression(value,&scope,&inputs,depth+1)?;inputs.insert(name.clone(),node);},
                             StatementKind::Return(Some(value))=>return self.lower_expression(value,&scope,&inputs,depth+1),
                             _=>return Err(self.error("S140","retained animated helpers require straight-line pure arithmetic and return; snapshot branching/data work with let or express it as signal arithmetic",statement.span)),
                         }
-                    }
-                    Err(self.error("S140","retained helper must return a supported scalar, numeric List, or Color value",expr.span))
-                })();
-                self.module=previous;
-                self.type_bindings=previous_types;
-                result
             }
-            ExprKind::Number(_)|ExprKind::String(_)|ExprKind::Bool(_)=>{let value=self.expression(expr,env)?;self.graph_node(Node::Constant(value),expr.span)},
-            _=>Err(self.error("S140","this signal operation cannot be retained for native playback; use scalar math, numeric Lists, colors, and straight-line pure helpers, or snapshot it with let",expr.span)),
+            Err(self.error(
+                "S140",
+                "retained helper must return a supported scalar, numeric List, or Color value",
+                span,
+            ))
+        })();
+        self.module = previous;
+        self.type_bindings = previous_types;
+        result
+    }
+
+    fn retain_plot_parameter(
+        &mut self,
+        element: &Element,
+        function: &Expr,
+        parameter: NodeId,
+        env: &Env,
+    ) -> Result<(), Diagnostic> {
+        use ebi_core::math::chart::projection::Plot;
+        let Some(Plot::Plane(plane)) = element.layout.plot.as_deref() else {
+            return Err(self.error(
+                "S140",
+                "retained function plot requires Cartesian coordinates",
+                function.span,
+            ));
+        };
+        let Value::Function { key, .. } = self.expression(function, env)? else {
+            return Err(self.error("S140", "expected a plotting function", function.span));
+        };
+        let mut values = Vec::with_capacity(plane.points.len());
+        for &[x, _] in plane.points.iter() {
+            let value =
+                math::from_f64(x).map_err(|error| self.error("S140", error, function.span))?;
+            let x = self.graph_node(
+                Node::Constant(Value::Number(Number {
+                    value,
+                    unit: Unit::Number,
+                })),
+                function.span,
+            )?;
+            let y =
+                self.lower_function(&key, vec![(None, x), (None, parameter)], function.span, 0)?;
+            values.push(self.graph_node(Node::List { values: vec![x, y] }, function.span)?);
         }
+        if values.is_empty() {
+            return Ok(());
+        }
+        let node = self.graph_node(Node::List { values }, function.span)?;
+        self.animation
+            .reactive
+            .bind(element.id.clone(), Property::PlotPoints, node)
+            .map_err(|error| self.error("S140", error, function.span))
     }
 }
 

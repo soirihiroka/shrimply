@@ -539,6 +539,7 @@ pub(crate) fn bounds_at(
                 },
             )
         }
+        Geometry::Outline { bounds, .. } => (bounds.min, bounds.max),
         Geometry::Text {
             bounds, pending, ..
         } => {

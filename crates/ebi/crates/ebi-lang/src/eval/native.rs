@@ -277,6 +277,34 @@ impl Runtime<'_, '_> {
             prelude::Execution::Native(evaluate)
             | prelude::Execution::Source(evaluate)
             | prelude::Execution::Access(evaluate) => evaluate,
+            prelude::Execution::Plot => {
+                let mut count = 0;
+                let sampled = crate::charts::sample(name, &args, |function, input| {
+                    let Value::Function { key, .. } = function else {
+                        return Err("expected a declared plotting function".into());
+                    };
+                    if count >= self.limits.max_iterations {
+                        return Err("plot sampling exceeds the iteration budget".into());
+                    }
+                    count += 1;
+                    self.charge_native_work(1, span)
+                        .map_err(|error| error.message)?;
+                    let values = input
+                        .iter()
+                        .map(|&value| {
+                            Ok(Value::Number(Number {
+                                value: math::chart::coordinates::sample_fraction(value)?,
+                                unit: Unit::Number,
+                            }))
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
+                    self.invoke_sample(key, &values, span, "plot", count)
+                        .map_err(|error| format!("at {input:?}: {}", error.message))
+                })
+                .map_err(|error| self.error("S305", format!("{name}: {error}"), span))?;
+                args.insert("sampled".into(), sampled);
+                crate::charts::evaluate_graph
+            }
             prelude::Execution::Shader { bake } => {
                 let callback = args.remove("shader").expect("checked shader callback");
                 let program = self.shader_program(&callback, span)?;

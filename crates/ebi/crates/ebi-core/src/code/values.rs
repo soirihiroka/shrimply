@@ -1,4 +1,5 @@
 //! Canonical pure configuration constructors, shared by preparation and retained DAGs.
+use crate::math::chart::projection::native as plot;
 use crate::{
     code::{
         Document,
@@ -27,6 +28,7 @@ pub enum Native {
     Curve(crate::curve::native::Op),
     Perceptual(crate::math::color::Op),
     Texture(crate::math::texture::Op),
+    Plot(plot::Op),
     String(crate::math::string::Op),
     Len,
     TextCursor,
@@ -54,9 +56,13 @@ impl Native {
         if let Some(operation) = crate::curve::native::Op::from_name(name) {
             return Some(Self::Curve(operation));
         }
+        if let Some(operation) = plot::Op::from_method(name) {
+            return Some(Self::Plot(operation));
+        }
         [Self::Color, Self::Len]
             .into_iter()
             .chain(Self::CODE_VALUES.iter().copied())
+            .chain(plot::Op::ALL.into_iter().map(Self::Plot))
             .find(|operation| operation.name() == name)
     }
     pub fn name(self) -> &'static str {
@@ -68,6 +74,7 @@ impl Native {
     pub fn declaration(self) -> (&'static str, &'static str) {
         match self {
             Self::Texture(operation) => operation.declaration(),
+            Self::Plot(operation) => operation.declaration(),
             Self::String(operation) => operation.declaration(),
             Self::Perceptual(operation) => operation.declaration(),
             Self::Curve(operation) => operation.declaration(),
@@ -112,6 +119,7 @@ impl Native {
         let num = Type::Numeric(Unit::Number);
         match self {
             Self::Texture(operation) => operation.signature(),
+            Self::Plot(operation) => operation.signature(),
             Self::String(operation) => operation.signature(),
             Self::Perceptual(operation) => operation.signature(),
             Self::Curve(operation) => crate::curve::native::signature(operation),
@@ -217,6 +225,7 @@ impl Native {
     ) -> Result<Value, String> {
         match self {
             Self::Texture(operation) => return operation.evaluate(args, reserve),
+            Self::Plot(operation) => return operation.evaluate(args, reserve),
             Self::String(operation) => return operation.evaluate(args, reserve),
             _ => {}
         }
@@ -230,6 +239,7 @@ impl Native {
     pub fn execute(self, args: &imbl::OrdMap<String, Value>) -> Result<Value, String> {
         match self {
             Self::Texture(operation) => return operation.execute(args),
+            Self::Plot(operation) => return operation.evaluate(args, |_| Ok(())),
             Self::String(operation) => return operation.evaluate(args, |_| Ok(())),
             _ => {}
         }

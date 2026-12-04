@@ -127,7 +127,7 @@ pub(crate) fn prepared_path(
             Geometry::Polygon { points: vertices } => {
                 points(vertices.iter().map(|p| p.values), true)
             }
-            Geometry::Text { outline, .. } => {
+            Geometry::Text { outline, .. } | Geometry::Outline { outline, .. } => {
                 let mut path = Path::builder().with_svg();
                 let position = |p: [f64; 2]| point(p[0] as f32, p[1] as f32);
                 for segment in outline.iter() {

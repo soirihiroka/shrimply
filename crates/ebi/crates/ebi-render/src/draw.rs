@@ -164,9 +164,7 @@ impl Command {
                         + draw.clips.capacity() * std::mem::size_of::<Clip>()
                         + draw.image.as_ref().map_or(0, |image| match image {
                             Image::Bitmap(image) => image.pixels().len(),
-                            Image::Shader(image) => {
-                                image.kernel.bytes()
-                            }
+                            Image::Shader(image) => image.kernel.bytes(),
                         })
                         + draw.hit.as_ref().map_or(0, |hit| {
                             hit.id.len() + hit.ancestors.iter().map(String::len).sum::<usize>()
@@ -257,6 +255,7 @@ impl Context {
             Geometry::Polyline { .. } => "Polyline",
             Geometry::Polygon { .. } => "Polygon",
             Geometry::Text { .. } => "Text",
+            Geometry::Outline { .. } => "Outline",
             Geometry::Box { .. } => "Box",
             Geometry::Media { asset, .. } => match asset.kind {
                 ebi_core::media::Kind::Bitmap => "Image",
@@ -611,7 +610,8 @@ impl Drawing<'_> {
             let size = [
                 bounds.width() * transform.x_axis.length(),
                 bounds.height() * transform.y_axis.length(),
-            ].map(|length| length.round().max(1.) as u32);
+            ]
+            .map(|length| length.round().max(1.) as u32);
             let image = kernel.image(size)?;
             self.charge(image.work())?;
             Arc::new(Prepared::Shader(Arc::new(image)))

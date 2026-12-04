@@ -1,4 +1,5 @@
 //! Typed chart constructors lower to the same elements used by every other Ebi shape.
+mod graph;
 mod plots;
 use crate::{
     native::{self, Context},
@@ -8,6 +9,9 @@ use crate::{
 use ebi_core::{
     math::{self, chart::LinearScale},
     *,
+};
+pub(crate) use graph::{
+    evaluate as evaluate_graph, methods, methods_for, retained_property, sample,
 };
 use imbl::OrdMap;
 use std::{collections::BTreeSet, sync::Arc};
@@ -176,10 +180,11 @@ pub(crate) fn builtins(common: Vec<Parameter>) -> Vec<Builtin> {
         add(name, documentation, params, Type::Element);
     }
     out.extend(plots::builtins(&common));
+    out.extend(graph::builtins());
     out
 }
 pub(crate) fn expensive(name: &str) -> Option<&'static str> {
-    plots::expensive(name)
+    plots::expensive(name).or_else(|| graph::expensive(name))
 }
 
 fn field<'a>(value: &'a Value, name: &str) -> Result<&'a Value, String> {
@@ -215,7 +220,20 @@ fn scalar(value: f64, unit: Unit) -> Result<Value, String> {
     }))
 }
 fn vec2(x: f64, y: f64) -> Result<Value, String> {
-    Value::from_vector(vec![x, y], Unit::Length)
+    Value::from_vector(vec![x, y], Unit::Length).or_else(|_| {
+        Ok(Value::List(
+            [x, y]
+                .into_iter()
+                .map(|value| {
+                    Ok(Value::Number(Number {
+                        value: math::functions::approximate(value)?,
+                        unit: Unit::Length,
+                    }))
+                })
+                .collect::<Result<Vec<_>, String>>()?
+                .into(),
+        ))
+    })
 }
 fn positive(value: f64, name: &str) -> Result<f64, String> {
     if !value.is_finite() || value <= 0. {
@@ -239,7 +257,7 @@ impl<'a> Chart<'a> {
     fn new(
         name: &str,
         args: &'a OrdMap<String, Value>,
-        context: Context<'a>,
+        context: &Context<'a>,
     ) -> Result<Self, String> {
         let id = args
             .get("id")
@@ -436,7 +454,7 @@ pub(crate) fn evaluate(
         }
         _ => {}
     }
-    let mut chart = Chart::new(name, args, context)?;
+    let mut chart = Chart::new(name, args, &context)?;
     let ink = color(
         args,
         "fill",

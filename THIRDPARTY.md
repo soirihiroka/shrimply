@@ -105,3 +105,17 @@ SOURCE: https://github.com/DanielSWolf/rhubarb-lip-sync
 VERSION: 9b9573cd21b253c9ba58739bbd1aa0b50b991bff
 LICENSE: MIT License
 AUTHOR: Daniel Wolf
+
+---
+
+COMPONENT: RaTeX math typesetting engine
+SOURCE: https://github.com/erweixin/RaTeX
+LICENSE: MIT License
+AUTHOR: RaTeX contributors
+
+---
+
+COLLECTION: KaTeX math fonts bundled by RaTeX
+SOURCE: https://github.com/KaTeX/KaTeX/tree/main/fonts
+LICENSE: SIL Open Font License 1.1, see the notices in ratex-katex-fonts
+AUTHORS: KaTeX contributors and the original font authors listed in the font notices

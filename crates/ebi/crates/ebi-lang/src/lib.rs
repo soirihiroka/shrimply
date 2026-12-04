@@ -18,6 +18,7 @@ pub mod expression;
 #[cfg(all(test, feature = "native-text"))]
 mod font_tests;
 pub mod formatter;
+mod latex;
 mod lint;
 mod list_functions;
 mod lists;
