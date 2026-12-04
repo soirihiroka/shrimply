@@ -185,8 +185,8 @@ let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
 {title=title, colors=[accent, style.fill], max_lines=max_lines, style=style}
 ```
 
-Use the reflected inputs to try new values. Enter JSON, for example `"red3"`,
-`"16pt"`, or `4`. Clear a field to restore its default.
+Change the title, choose an accent color, or edit the corner radius to see
+the record update. **Reset** restores the original values.
 
 * Default keys are `relative/file.ebi::variable_name` (plus nested field
   paths such as `style.fill`). Explicit `key="..."` stays stable across

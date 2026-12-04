@@ -81,8 +81,11 @@ function setupExample(
   example.model = model;
   const fallback = root.querySelector<HTMLElement>(".ebi-editor-fallback");
   const hadFocus = fallback === document.activeElement;
+  const scroll = root.querySelector<HTMLElement>(".ebi-editor-scroll")!;
+  const scrollTop = fallback?.scrollTop ?? 0;
+  const scrollLeft = fallback?.scrollLeft ?? 0;
   if (fallback) fallback.hidden = true;
-  root.querySelector<HTMLElement>(".ebi-editor-scroll")!.hidden = false;
+  scroll.hidden = false;
   const reflection = reflectionFields(root.querySelector(".ebi-reflection")!, signal, schedule);
   let evaluator: Evaluator | undefined;
   let previousSource = model.source;
@@ -93,6 +96,7 @@ function setupExample(
   let shown: Evaluation | undefined;
 
   const showSourceError = connectEditor(editor, menu, model, signal, schedule);
+  scroll.scrollTo(scrollLeft, scrollTop);
   editor.inert = false;
   if (hadFocus) editor.focus({ preventScroll: true });
 

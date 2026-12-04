@@ -124,7 +124,7 @@ export function mountPreview(
         now = performance.now();
         indefinite = renderer.indefinite;
         playback.hidden = !indefinite && duration <= 0;
-        playbar.hidden = playback.hidden;
+        playbar.setAttribute("aria-hidden", String(playback.hidden));
         timeline.hidden = indefinite || playback.hidden;
         position = indefinite ? position : Math.min(position, duration);
         seekTime = position;
@@ -154,7 +154,8 @@ export function mountPreview(
     } catch (error) {
       if (signal.aborted || requested !== evaluation) return;
       failed = true;
-      playbar.hidden = true;
+      playback.hidden = timeline.hidden = true;
+      playbar.setAttribute("aria-hidden", "true");
       stopLoading();
       status.textContent = describe(error);
     }

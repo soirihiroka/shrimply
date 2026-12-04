@@ -71,7 +71,7 @@ export function reflectionFields(section: HTMLElement, signal: AbortSignal, chan
       picker.type = "color";
       field.picker = picker;
       picker.addEventListener("input", () => {
-        const current = /^#[\da-f]{8}$/i.test(input.value) ? input.value : field.schema.color;
+        const current = /^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(input.value) ? input.value : field.schema.color;
         field.edited = input.value = picker.value + (current?.slice(7) ?? "");
         reset.disabled = false;
         changed();

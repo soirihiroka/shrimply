@@ -8,8 +8,6 @@ pub struct CodeEditor(EditorBuffer);
 impl CodeEditor {
     #[wasm_bindgen(constructor)]
     pub fn new(source: String) -> Self {
-        let source = ebi_lang::formatter::format_editor_source(&source, [0, 0], false)
-            .map_or(source, |(formatted, _)| formatted);
         Self(EditorBuffer::script(source))
     }
 
