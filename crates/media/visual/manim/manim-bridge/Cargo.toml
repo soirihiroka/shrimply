@@ -7,6 +7,7 @@ edition = "2024"
 shrimply-trust-core.workspace = true
 shrimply-local-ipc.workspace = true
 cached = { workspace = true, features = ["proc_macro"] }
+flo_curves = "0.8"
 hashbrown.workspace = true
 libc.workspace = true
 rmp-serde.workspace = true

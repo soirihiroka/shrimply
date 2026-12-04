@@ -6,7 +6,15 @@ requires-python = ">=3.14"
 dependencies = ["av>=19.0.2", "cyclopts>=5.3", "manimgl", "msgpack", "pywavefront", "trimesh>=5.1.1"]
 
 [tool.uv]
-package = false
+exclude-dependencies = ["skia-pathops"]
+
+[build-system]
+requires = ["setuptools", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["shrimply_manim"]
+py-modules = ["pathops"]
 
 [tool.uv.sources]
 manimgl = { path = "../../../../../../external/manim", editable = true }

@@ -19,6 +19,7 @@ pub use shrimply_manim_ir::{CompiledAnimation, PacketBody, Progress, ProgressSta
 use shrimply_project_document::project::{ManimParameter, ManimParameterValue};
 
 mod cache;
+mod math;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
 const COMPILE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -170,18 +171,24 @@ fn read_packet(
         .map_err(|error| format!("decode Manim compiler packet: {error}"))
 }
 
-fn send_parameters(
+fn send<T: serde::Serialize>(
     socket: &mut WorkerStream,
-    parameters: &HashMap<String, ManimParameterValue>,
+    value: &T,
     cancelled: &AtomicBool,
     started: Instant,
 ) -> Result<(), String> {
-    let parameters = rmp_serde::to_vec_named(parameters)
-        .map_err(|error| format!("encode Manim parameter overrides: {error}"))?;
-    let parameter_bytes = u32::try_from(parameters.len())
-        .map_err(|_| "Manim parameter overrides exceed the maximum size".to_string())?;
-    write_all_cancelled(socket, &parameter_bytes.to_be_bytes(), cancelled, started)?;
-    write_all_cancelled(socket, &parameters, cancelled, started)
+    let encoded = rmp_serde::to_vec_named(value)
+        .map_err(|error| format!("encode Manim worker response: {error}"))?;
+    if encoded.len() > MAX_IR_PACKET_BYTES {
+        return Err("Manim worker response exceeds the maximum size".to_string());
+    }
+    write_all_cancelled(
+        socket,
+        &(encoded.len() as u32).to_be_bytes(),
+        cancelled,
+        started,
+    )?;
+    write_all_cancelled(socket, &encoded, cancelled, started)
 }
 
 #[cached::proc_macro::cached]
@@ -550,7 +557,7 @@ pub fn compile(
     }
     let mut socket = accept_worker(&listener, &mut child, cancelled, started)?;
     drop(listener);
-    send_parameters(&mut socket, &settings.parameters, cancelled, started)?;
+    send(&mut socket, &settings.parameters, cancelled, started)?;
     let mut builder = shrimply_manim_ir::CompiledAnimationBuilder::new();
     let mut progress_stage = None;
     let mut last_progress_log = Instant::now();
@@ -560,6 +567,11 @@ pub fn compile(
     loop {
         check_compile_state(cancelled, started)?;
         let packet = read_packet(&mut socket, cancelled, started)?;
+        if let PacketBody::PathBoolean(request) = packet.body {
+            let result = math::path_boolean(request);
+            send(&mut socket, &result, cancelled, started)?;
+            continue;
+        }
         let finished = matches!(&packet.body, PacketBody::Finished);
         if let PacketBody::Progress(progress) = &packet.body {
             if progress_stage != Some(progress.stage) {

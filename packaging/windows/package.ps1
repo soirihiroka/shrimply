@@ -114,6 +114,7 @@ $manimSource = Join-Path $root "crates/media/visual/manim/manim-bridge/python"
 $manim = Join-Path $stage "resources/manim-worker"
 New-Item -ItemType Directory -Force $manim | Out-Null
 Copy-Item (Join-Path $manimSource "shrimply_manim") $manim -Recurse
+Copy-Item (Join-Path $manimSource "pathops.py") $manim
 Copy-Item (Join-Path $manimSource ".python-version") $manim
 $revision = (& git -C (Join-Path $root "external/manim") rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw "Could not resolve bundled Manim revision" }

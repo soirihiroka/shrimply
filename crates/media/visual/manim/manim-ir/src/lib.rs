@@ -207,6 +207,25 @@ pub struct Progress {
     pub total: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathBoolean {
+    Union,
+    Difference,
+    Intersection,
+    Xor,
+}
+
+pub type CubicContour = ([f64; 2], Vec<[[f64; 2]; 3]>);
+pub type BooleanPath = Vec<CubicContour>;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PathBooleanRequest {
+    pub operation: PathBoolean,
+    pub paths: Vec<BooleanPath>,
+    pub left_operands: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum PacketBody {
@@ -214,6 +233,7 @@ pub enum PacketBody {
     Resources(ResourceBatch),
     Frames(FrameBatch),
     Progress(Progress),
+    PathBoolean(PathBooleanRequest),
     Finished,
     Error(String),
 }
@@ -500,6 +520,11 @@ impl CompiledAnimationBuilder {
                 }
             }
             PacketBody::Progress(_) => {}
+            PacketBody::PathBoolean(_) => {
+                return Err(Error::message(
+                    "path Boolean request in Manim animation stream",
+                ));
+            }
             PacketBody::Finished => self.finished = true,
             PacketBody::Error(error) => return Err(Error::message(error)),
         }

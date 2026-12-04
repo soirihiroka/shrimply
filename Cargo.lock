@@ -8444,6 +8444,7 @@ name = "shrimply-manim-bridge"
 version = "0.1.0"
 dependencies = [
  "cached",
+ "flo_curves 0.8.1",
  "hashbrown 0.17.1",
  "libc",
  "objc2",
