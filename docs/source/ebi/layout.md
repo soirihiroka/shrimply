@@ -224,9 +224,9 @@ across the base direction. An alpha channel in `color` softens the ink.
 
 ```ebi-demo
 let graphite = Color("dark4").alpha(72%)
-let pencil = Material.hatches()
+let pencil = Material.hatches(color = graphite, density = 108, width = 0.34pt)
 let fine = Material.hatches(
-    color = graphite, density = 82, angle = 42deg, width = 0.46pt,
+    color = graphite, density = 136, angle = 42deg, width = 0.27pt,
     length = 30pt, roughness = 0.9,
 )
 

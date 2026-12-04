@@ -25,7 +25,7 @@ let green_start = launch_position(green_rng)
 let glass = Material.glass(blur = 4pt, refraction = 14pt, tint = Color("blue1").alpha(32%))
 let paper = Material.paper(color = Color("light2"), grain = 0.7)
 let hatches = Material.hatches(
-    color = Color("dark4").alpha(58%), density = 68, width = 0.52pt, length = 28pt, roughness = 0.86,
+    color = Color("dark4").alpha(58%), density = 128, width = 0.28pt, length = 28pt, roughness = 0.86,
 )
 let rest_radius = 40pt
 mut tonal_radius = rest_radius
