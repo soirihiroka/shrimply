@@ -8,13 +8,11 @@ use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ash::vk::Handle;
 use ash::{Entry, Instance, vk};
 use shrimply_gpu_cuda::{CudaContext, sys};
 use shrimply_visual_frame::cuda::{VisualFormat, VisualFrame, VisualPlane};
 
 use super::{bind_context, cuda_check};
-use crate::layer::VectorOperation;
 
 mod background;
 mod mesh_flow;
@@ -30,7 +28,6 @@ static IMPORTED_VULKAN_BYTES: AtomicU64 = AtomicU64::new(0);
 
 pub struct GeneratedGpuRenderer {
     physical_device: vk::PhysicalDevice,
-    queue_family_index: u32,
     queue: vk::Queue,
     #[cfg(target_os = "linux")]
     external_memory: ash::khr::external_memory_fd::Device,
@@ -172,7 +169,6 @@ impl GeneratedGpuRenderer {
         Ok(Self {
             vulkan,
             physical_device,
-            queue_family_index,
             queue,
             command_pool,
             image_copy: None,

@@ -153,6 +153,7 @@ impl VisualData for DeferredSvgFrame {
                 height: self.root_height,
             },
             self.canvas_size,
+            &self.evaluation,
         )
     }
 
