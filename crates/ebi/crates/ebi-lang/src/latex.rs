@@ -91,6 +91,7 @@ fn construct(
     };
     let frame = typeset(&root, formula, None, &mut context)?;
     let element = Arc::make_mut(&mut root);
+    element.layout.flex = true;
     Arc::make_mut(&mut element.geometry)
         .children_mut()
         .expect("Latex Box")

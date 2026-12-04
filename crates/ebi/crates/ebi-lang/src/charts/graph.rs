@@ -343,6 +343,24 @@ impl Op {
 }
 
 pub(super) fn builtins() -> impl Iterator<Item = Builtin> {
+    let mut plot_parameters = vec![
+        parameter("axes", axis_type(), true),
+        parameter("children", list(Type::Element, ListLength::Unknown), false),
+        parameter("hide_axes", Type::Bool, false),
+        parameter("axis_fill", Paint::ty(), false),
+    ];
+    plot_parameters.extend(
+        frame_parameters()
+            .into_iter()
+            .filter(|parameter| parameter.ty != Type::Bool),
+    );
+    let plot = visual(
+        "Plot",
+        "Lay out axes, series, and overlays in one shared coordinate space.",
+        plot_parameters,
+        Type::Element,
+        false,
+    );
     [
         ("Axes", "Define Cartesian plot coordinates."),
         (
@@ -393,6 +411,7 @@ pub(super) fn builtins() -> impl Iterator<Item = Builtin> {
             .filter(|(name, _, _)| !name.contains('.'))
             .map(operation),
     )
+    .chain([plot])
     .chain(spatial::builtins())
 }
 
@@ -676,6 +695,9 @@ pub(crate) fn evaluate(name: &str, args: &Values, context: Context<'_>) -> Resul
     if let Some(operation) = math::chart::projection::native::Op::from_method(name) {
         return operation.evaluate(args, |_| Ok(()));
     }
+    if name == "Plot" {
+        return draw::layout(args, context);
+    }
     if spatial::owns(name) {
         return spatial::evaluate(name, args, context);
     }
@@ -698,8 +720,9 @@ pub(crate) fn retained_property(name: &str, field: &str) -> Option<Property> {
         }
     }
     match (name, field) {
-        ("Plot3D", "camera") => Some(Property::PlotCamera),
-        ("Plot3D", "series") => Some(Property::PlotSeries),
+        ("Scene3D" | "Plot3D", "camera") => Some(Property::PlotCamera),
+        ("Scene3D" | "Plot3D", "depth") => Some(Property::PlotDepth),
+        ("Scene3D" | "Plot3D", "series" | "children") => Some(Property::PlotSeries),
         ("Axes.plot_line_graph" | "Axes.scatter", "points") => Some(Property::PlotPoints),
         _ => None,
     }

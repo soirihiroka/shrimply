@@ -54,16 +54,20 @@ pub(super) fn builtins() -> impl Iterator<Item = Builtin> {
         axis_type(),
         super::evaluate,
     );
-    let scene = visual(
-        "Plot3D",
-        "Render 3D plot series through a shared live camera.",
-        vec![
-            parameter("series", list_type(Series::ty()), true),
-            parameter("camera", Camera::ty(), false),
-        ],
-        Type::Element,
-        false,
-    );
+    let scenes = ["Scene3D", "Plot3D"].into_iter().map(|name| {
+        visual(
+            name,
+            "Compose 3D objects through a shared live camera.",
+            vec![
+                parameter("series", list_type(Series::ty()), false),
+                parameter("children", list_type(Series::ty()), false),
+                parameter("depth", NUMBER, false),
+                parameter("camera", Camera::ty(), false),
+            ],
+            Type::Element,
+            false,
+        )
+    });
     let constructors = [
         (
             "Surface",
@@ -73,20 +77,21 @@ pub(super) fn builtins() -> impl Iterator<Item = Builtin> {
             "ParametricCurve3D",
             "Sample a three-dimensional curve in plot coordinates.",
         ),
-        ("Sphere", "Draw a spherical surface in world coordinates."),
-        ("Torus", "Draw a toroidal surface in world coordinates."),
         (
             "Wireframe",
             "Draw the edges of a previously sampled surface.",
         ),
     ];
-    [axes, scene]
-        .into_iter()
+    std::iter::once(axes)
+        .chain(scenes)
         .chain(
             projection::native::Op::ALL
                 .into_iter()
                 .map(|op| crate::native::configuration_builtin(Native::Plot(op))),
         )
+        .chain(math::spatial::Op::ALL.into_iter().map(|op| {
+            crate::native::configuration_builtin(Native::Plot(projection::native::Op::Spatial(op)))
+        }))
         .chain(constructors.into_iter().map(operation))
 }
 
@@ -151,25 +156,15 @@ fn operation((name, doc): (&'static str, &'static str)) -> Builtin {
             p("z_range", range()),
             p("vector_scale", NUMBER),
         ]),
-        "Sphere" | "Torus" => {
-            params.push(p("radius", LENGTH));
-            if name == "Torus" {
-                params.push(p("tube_radius", LENGTH));
-            }
-        }
         "Wireframe" => params.push(req("surface", Series::ty())),
         _ => unreachable!("registered 3D plot"),
     }
-    if callback(name).is_some() || matches!(name, "Sphere" | "Torus") {
+    if callback(name).is_some() {
         params.push(p("samples", NUMBER));
     }
     if matches!(
         name,
-        "ThreeDAxes.plot_surface"
-            | "ThreeDAxes.plot_parametric_surface"
-            | "Surface"
-            | "Sphere"
-            | "Torus"
+        "ThreeDAxes.plot_surface" | "ThreeDAxes.plot_parametric_surface" | "Surface"
     ) {
         params.extend([p("v_samples", NUMBER), p("alternate_fill", Paint::ty())]);
     }
@@ -195,13 +190,7 @@ pub(super) fn owns(name: &str) -> bool {
     name.starts_with("ThreeDAxes.")
         || matches!(
             name,
-            "ThreeDAxes"
-                | "Plot3D"
-                | "Surface"
-                | "ParametricCurve3D"
-                | "Sphere"
-                | "Torus"
-                | "Wireframe"
+            "ThreeDAxes" | "Scene3D" | "Plot3D" | "Surface" | "ParametricCurve3D" | "Wireframe"
         )
 }
 
@@ -345,55 +334,26 @@ pub(super) fn evaluate(
     if let Some(sampled) = args.get("sampled") {
         return Ok(sampled.clone());
     }
-    if name == "Plot3D" {
+    if matches!(name, "Scene3D" | "Plot3D") {
+        if args.contains_key("children") && args.contains_key("series") {
+            return Err("Scene3D accepts objects as children or through series=".into());
+        }
+        let series = args.get("series").or_else(|| args.get("children"));
         let scene = Scene {
             camera: projection::native::camera(args.get("camera"))?,
-            series: Scene::read_series(required(args, "series")?, context.limits.max_elements)?,
+            depth: Scene::depth(num(args, "depth", Scene::full_depth())?)?,
+            series: series
+                .map(|series| Scene::read_series(series, context.limits.max_elements))
+                .transpose()?
+                .unwrap_or_default(),
             limit: context.limits.max_elements,
         };
         return projected_group(name, args, &context, Plot::Scene(scene), [360., 290.]);
     }
-    if matches!(name, "Sphere" | "Torus") {
-        let radius = positive(num(args, "radius", 64.)?, "radius")?;
-        let angle = Domain::new(&[0., std::f64::consts::TAU])?;
-        if name == "Sphere" {
-            return surface(
-                args,
-                [angle, Domain::new(&[0., std::f64::consts::PI])?],
-                |u, v| {
-                    Ok([
-                        radius * u.cos() * v.sin(),
-                        radius * u.sin() * v.sin(),
-                        radius * v.cos(),
-                    ])
-                },
-            );
-        }
-        let tube = positive(num(args, "tube_radius", 24.)?, "tube_radius")?;
-        return surface(args, [angle, angle], |u, v| {
-            let r = radius + tube * v.cos();
-            Ok([r * u.cos(), r * u.sin(), tube * v.sin()])
-        });
-    }
     if name == "Wireframe" {
-        let value = required(args, "surface")?;
-        if field(value, "kind")?.string()? != "surface" {
-            return Err("Wireframe expects a surface series".into());
-        }
-        let points = read_points::<3>(field(value, "points")?, Unit::Length)?;
-        let columns = field(value, "columns")?.number()?.usize()?;
-        if columns < 2 || points.len() < columns.saturating_mul(2) || points.len() % columns != 0 {
-            return Err("Wireframe requires a valid surface grid".into());
-        }
-        let mut edges = Vec::new();
-        for (i, &point) in points.iter().enumerate() {
-            if i % columns != columns - 1 {
-                edges.extend([point, points[i + 1]]);
-            }
-            if let Some(&next) = points.get(i + columns) {
-                edges.extend([point, next]);
-            }
-        }
+        let object = Series::read(required(args, "surface")?)?;
+        let edges = object.wireframe()?;
+        context.charge_work(edges.len())?;
         return projection::native::series_value(
             "vectors",
             vector_list(&edges, Unit::Length)?,
@@ -483,20 +443,19 @@ pub(super) fn projected_group(
 ) -> Result<Value, String> {
     let mut args = args.clone();
     for (key, size) in ["width", "height"].into_iter().zip(size) {
-        let value = args
-            .entry(key.into())
+        args.entry(key.into())
             .or_insert(scalar(size, Unit::Length)?);
-        let number = value.number()?;
-        if number.unit != Unit::Length || number.value <= Fraction::from(0) {
-            return Err(format!(
-                "a projected plot requires a positive {key} in Length units"
-            ));
-        }
     }
     args.remove("children");
     let Value::Element(mut element) = Chart::new(name, &args, context)?.finish()? else {
         unreachable!()
     };
-    Plot::update(Arc::make_mut(&mut element), plot)?;
+    let root = Arc::make_mut(&mut element);
+    if matches!(name, "Scene3D" | "Plot3D")
+        && let Some(fill) = args.get("fill")
+    {
+        root.fill = Paint::from_value(fill)?;
+    }
+    Plot::update(root, plot)?;
     Ok(Value::Element(element))
 }

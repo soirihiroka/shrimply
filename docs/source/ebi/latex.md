@@ -11,14 +11,15 @@ let equation = <Latex font_size={24pt} x_align={Align.Center} y_align={Align.Cen
     \mathbf{A} = \begin{pmatrix} x^2 & \alpha \\ \beta & \frac{1}{2} \end{pmatrix}
 </Latex>
 equation.write(duration=750ms)
-equation.select(part=r"\alpha", color=Color("blue2"), duration=350ms)
+equation.select(part=r"\\alpha", color=Color("blue2"), duration=350ms)
 wait(350ms)
-equation.edit(r"\sqrt{y_1}", part=r"\alpha", duration=900ms, ease="smooth")
+equation.edit(r"\\sqrt{y_1}", part=r"\\alpha", duration=900ms, ease="smooth")
 wait(650ms)
 ```
 
-Use a literal markup body for multiline math or a raw string with the
-constructor, such as `Latex(r"\sum_{i=1}^n i")`. Ebi uses display style by default.
+Use a literal markup body for multiline math. In Ebi strings, prefix the string
+with `r` to preserve braces and write two backslashes for each LaTeX backslash,
+as in `Latex(r"\\sum_{i=1}^n i")`. Ebi uses display style by default.
 Single dollar signs or `\(…\)` select inline style. Use `display=false` to set
 inline style explicitly. `font_size` sets the math size, `color` sets the formula's
 ink, and `fill` sets the Box background. Box options such as padding and alignment

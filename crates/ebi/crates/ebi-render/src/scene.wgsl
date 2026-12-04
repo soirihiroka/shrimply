@@ -1,12 +1,15 @@
 struct Vertex {
     @builtin(position) position: vec4<f32>,
-    @location(0) local: vec2<f32>,
+    @location(0) @interpolate(linear) local: vec2<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) @interpolate(flat) draw: u32,
 }
 
 struct Paint {
     axis_opacity: vec4<f32>,
+    depth: vec4<f32>,
+    normal: vec4<f32>,
+    projection: array<vec4<f32>, 4>,
     stops: vec2<u32>,
     clips: vec2<u32>,
     image: vec4<u32>,
@@ -32,16 +35,24 @@ struct Clip {
 
 @vertex
 fn vertex(
-    @location(0) position: vec2<f32>,
+    @location(0) position: vec3<f32>,
     @location(1) local: vec2<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) draw: u32,
 ) -> Vertex {
-    return Vertex(vec4<f32>(position, 0.0, 1.0), local, uv, draw);
+    let paint = draws[draw];
+    let depth = clamp(dot(paint.depth.xyz, vec3<f32>(local, 1.0)), 0.0, 1.0);
+    var clip_position = vec4<f32>(position.xy, depth, 1.0);
+    if paint.projection[3].w != 0.0 {
+        let pos = vec4<f32>(position, 1.0);
+        let w = dot(paint.projection[3], pos);
+        let z = clamp(dot(paint.projection[2], pos), 0.0, w);
+        clip_position = vec4<f32>(dot(paint.projection[0], pos), dot(paint.projection[1], pos), z, w);
+    }
+    return Vertex(clip_position, local, uv, draw);
 }
 
-@fragment
-fn fragment(in: Vertex) -> @location(0) vec4<f32> {
+fn shade(in: Vertex) -> vec4<f32> {
     let draw = draws[in.draw];
     var opacity = draw.axis_opacity.w;
     for (var i = draw.clips.x; i < draw.clips.y; i++) {
@@ -89,6 +100,27 @@ fn fragment(in: Vertex) -> @location(0) vec4<f32> {
     if a.offset < b.offset {
         color = mix(a.color, b.color, clamp((t - a.offset) / (b.offset - a.offset), 0.0, 1.0));
     }
-    color.a *= opacity;
+    let light = normalize(vec3f(-0.5, 0.65, 1.0));
+    let diffuse = abs(dot(draw.normal.xyz, light));
+    let illumination = mix(1.0, 0.45 + 0.55 * diffuse, draw.normal.w);
+    color = vec4f(color.rgb * illumination, color.a * opacity);
     return vec4<f32>(color.rgb * color.a, color.a);
+}
+
+@fragment
+fn fragment(in: Vertex) -> @location(0) vec4<f32> {
+    return shade(in);
+}
+
+struct Transparency {
+    @location(0) accumulated: vec4<f32>,
+    @location(1) revealage: vec4<f32>,
+}
+
+@fragment
+fn translucent(in: Vertex) -> Transparency {
+    let color = shade(in);
+    let distance = 1.0 - in.position.z;
+    let weight = 0.03 + 3.0 * distance * distance * distance;
+    return Transparency(color * weight, vec4<f32>(color.a));
 }

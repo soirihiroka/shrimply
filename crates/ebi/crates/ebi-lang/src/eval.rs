@@ -1525,6 +1525,9 @@ impl<'a, 's> Runtime<'a, 's> {
                             .expect("checked method")
                             .name
                             .clone();
+                        if crate::charts::fixed_axes(&name) && self.signal_in(base, env) {
+                            return Err(self.error("S140", "plot geometry uses fixed axes; bind the axes with let and animate the data, viewport, or camera", base.span));
+                        }
                         receiver = Some(self.expression(base, env)?);
                         Some(name)
                     }

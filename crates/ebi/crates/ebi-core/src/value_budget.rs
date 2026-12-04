@@ -378,6 +378,13 @@ pub fn charge_with_budget(
         }
         fonts.observe_depth(depth);
         take(bytes, items, std::mem::size_of_val(value) + value.id.len())?;
+        if let Some(face) = &value.layout.spatial_face {
+            take(
+                bytes,
+                items,
+                std::mem::size_of_val(face.positions.as_slice()),
+            )?;
+        }
         if let Some(plot) = &value.layout.plot {
             take(bytes, items, plot.source_bytes())?;
         }

@@ -187,6 +187,11 @@ pub(crate) fn expensive(name: &str) -> Option<&'static str> {
     plots::expensive(name).or_else(|| graph::expensive(name))
 }
 
+pub(crate) fn fixed_axes(name: &str) -> bool {
+    (name.starts_with("Axes.") || name.starts_with("ThreeDAxes."))
+        && math::chart::projection::native::Op::from_method(name).is_none()
+}
+
 fn field<'a>(value: &'a Value, name: &str) -> Result<&'a Value, String> {
     let Value::Record(fields) = value else {
         return Err("chart configuration must be a typed record".into());

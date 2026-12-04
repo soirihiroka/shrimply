@@ -56,6 +56,12 @@ impl Native {
         if let Some(operation) = crate::curve::native::Op::from_name(name) {
             return Some(Self::Curve(operation));
         }
+        if let Some(operation) = crate::math::spatial::Op::ALL
+            .into_iter()
+            .find(|op| op.declaration().0 == name)
+        {
+            return Some(Self::Plot(plot::Op::Spatial(operation)));
+        }
         if let Some(operation) = plot::Op::from_method(name) {
             return Some(Self::Plot(operation));
         }

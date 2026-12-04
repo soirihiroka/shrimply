@@ -20,7 +20,15 @@ fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Result<Option<&Hit>
     for command in commands.iter().rev() {
         let candidate = match command {
             Command::Replay(recording) => hit(&recording.commands, point, tolerance)?,
-            Command::Layer { commands, .. } => hit(commands, point, tolerance)?,
+            Command::Layer {
+                commands, depth, ..
+            } => {
+                if *depth {
+                    hit_depth(commands, point, tolerance)
+                } else {
+                    hit(commands, point, tolerance)?
+                }
+            }
             Command::Draw(draw) => {
                 let Some(candidate) = pick_primitive(draw, point, tolerance) else {
                     continue;
@@ -56,6 +64,27 @@ fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Result<Option<&Hit>
         }
     }
     Ok(None)
+}
+
+fn hit_depth(commands: &[Command], point: Vec2, tolerance: f32) -> Option<&Hit> {
+    let mut nearest = None;
+    let mut depth = f32::INFINITY;
+    for command in commands.iter().rev() {
+        let Command::Draw(draw) = command else {
+            continue;
+        };
+        let Some(candidate) = pick_primitive(draw, point, tolerance) else {
+            continue;
+        };
+        let [x, y, offset] = draw.depth.unwrap_or_default();
+        let local = draw.transform.inverse().transform_point2(point);
+        let z = (x * local.x + y * local.y + offset).clamp(0., 1.);
+        if z < depth {
+            depth = z;
+            nearest = Some(candidate);
+        }
+    }
+    nearest
 }
 
 fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<&Hit> {

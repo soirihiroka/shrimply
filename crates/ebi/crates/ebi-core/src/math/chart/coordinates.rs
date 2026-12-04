@@ -32,15 +32,20 @@ impl Domain {
             ));
         }
         let count = count as usize;
-        Ok((0..count)
+        let samples: Vec<_> = (0..count)
             .map(|i| {
                 self.ends[0]
                     + self
                         .step
                         .map_or(span * (i as f64 / count as f64), |step| step * i as f64)
             })
+            .take_while(|&sample| sample < self.ends[1])
             .chain([self.ends[1]])
-            .collect())
+            .collect();
+        if samples.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err("range sampling step is too small for its endpoints".into());
+        }
+        Ok(samples)
     }
 }
 

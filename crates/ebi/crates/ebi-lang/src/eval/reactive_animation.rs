@@ -169,7 +169,7 @@ impl Runtime<'_, '_> {
         });
         Arc::new(animation)
     }
-    fn signal_in(&self, expr: &Expr, env: &Env) -> bool {
+    pub(super) fn signal_in(&self, expr: &Expr, env: &Env) -> bool {
         fn binding<'b>(
             runtime: &'b Runtime<'_, '_>,
             expr: &Expr,
@@ -266,13 +266,24 @@ impl Runtime<'_, '_> {
                         .map(|parameter| parameter.name)
                 })
                 .unwrap_or("");
-            if label == "children" {
-                if self.bind_list_children(element, expr, env)? {
+            if label == "children" && crate::charts::retained_property(name, label).is_none() {
+                if name == "Plot"
+                    && !matches!(expr.kind, ExprKind::List(_))
+                    && (self.signal_in(expr, env) || !observed.is_empty())
+                {
+                    return Err(self.error("S140", "Plot requires fixed children; animate the signals that position or draw the children", expr.span));
+                }
+                if name != "Plot" && self.bind_list_children(element, expr, env)? {
                     continue;
                 }
                 if let ExprKind::List(children) = &expr.kind {
                     for child in children {
-                        let native = matches!(&child.kind,ExprKind::Call {callee,..} if matches!(&callee.kind,ExprKind::Name(name) if prelude::builtin(name).is_some_and(|builtin|builtin.result==Type::Element)));
+                        let native = matches!(&child.kind, ExprKind::Call { callee, .. }
+                            if match &callee.kind {
+                                ExprKind::Name(name) => prelude::builtin(name),
+                                _ => self.checked_native_method(callee.span)
+                                    .and_then(|method| prelude::builtin(&method.name)),
+                            }.is_some_and(|builtin| builtin.result == Type::Element));
                         if !native && self.signal_in(child, env) {
                             return Err(self.error("S140","reactive child topology is unsupported; construct fixed native shapes with reactive scalar properties, or snapshot the child/factory result with let before placing it in children",child.span));
                         }

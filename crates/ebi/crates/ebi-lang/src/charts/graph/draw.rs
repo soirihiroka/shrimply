@@ -658,3 +658,46 @@ fn arrow_tip(
         1.,
     )
 }
+
+pub(super) fn layout(args: &Values, context: Context<'_>) -> Result<Value, String> {
+    let axes = Coordinates::read(args)?;
+    let chart = Chart::new("Plot", args, &context)?;
+    let mut children = Vec::new();
+    if !boolean(args, "hide_axes", false)? {
+        let mut frame = Values::new();
+        for key in ["axes", "font", "font_size", "stroke_width"] {
+            if let Some(value) = args.get(key) {
+                frame.insert(key.into(), value.clone());
+            }
+        }
+        frame.insert(
+            "id".into(),
+            Value::String(format!("{}/axes", chart.id).into()),
+        );
+        children.push(evaluate(
+            "Axes.frame",
+            &frame,
+            Context {
+                native_work: &mut *context.native_work,
+                ..context
+            },
+        )?);
+    }
+    if let Some(values) = args.get("children") {
+        children.extend(values.list()?.iter().cloned());
+    }
+    let mut layout = args.clone();
+    layout.insert("id".into(), Value::String(chart.id.clone().into()));
+    layout.insert("children".into(), Value::List(children.into()));
+    for (key, [start, end]) in [("width", axes.x.span()), ("height", axes.y.span())] {
+        layout
+            .entry(key.into())
+            .or_insert(scalar((end - start).abs(), Unit::Length)?);
+    }
+    Ok(Value::Element(native::overlay(
+        &layout,
+        chart.module,
+        chart.identity,
+        chart.span,
+    )?))
+}

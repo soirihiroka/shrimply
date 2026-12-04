@@ -202,6 +202,12 @@ pub struct Layout {
     pub latex: Option<Arc<math::latex::Formula>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plot: Option<Arc<math::chart::projection::Plot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial_depth: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial_normal: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial_face: Option<Arc<math::spatial::Face>>,
     pub x_align: Align,
     pub y_align: Align,
     /// Absolute children keep their parent-local coordinates instead of entering flow.
@@ -404,6 +410,7 @@ pub enum Direction {
 pub enum Property {
     Texture,
     PlotCamera,
+    PlotDepth,
     PlotSeries,
     PlotPoints,
     PlotPaint,
@@ -720,6 +727,7 @@ impl Element {
         }
         Ok(match property {
             Property::PlotCamera
+            | Property::PlotDepth
             | Property::PlotSeries
             | Property::PlotPoints
             | Property::PlotPaint
@@ -889,6 +897,7 @@ impl Element {
         }
         match property {
             Property::PlotCamera
+            | Property::PlotDepth
             | Property::PlotSeries
             | Property::PlotPoints
             | Property::PlotPaint
@@ -1395,7 +1404,9 @@ impl Animation {
                 *presentation = Some(value);
             }
         }
+        use math::chart::projection::Plot;
         if let Some(properties) = self.reactive.properties(&out.id) {
+            let mut pending_plot = None;
             for (property, node) in properties {
                 if *property == Property::Position && self.flow_controlled.contains(&out.id) {
                     return Err(flow_position_error(&out.id, &self.reactive));
@@ -1410,7 +1421,16 @@ impl Animation {
                         out.id
                     ));
                 }
-                if *property == Property::Texture
+                if Plot::property_type(*property).is_some() {
+                    let plot = out
+                        .layout
+                        .plot
+                        .as_deref()
+                        .ok_or("plot property requires projected geometry")?;
+                    pending_plot
+                        .get_or_insert_with(|| plot.clone())
+                        .apply(*property, sampler.value(*node)?)?;
+                } else if *property == Property::Texture
                     && let Some(image) = sampler.shader_image(*node)?
                 {
                     out.set_image_asset(image)?;
@@ -1418,6 +1438,17 @@ impl Animation {
                     out.set(*property, sampler.value(*node)?)?;
                 }
             }
+            if let Some(plot) = pending_plot {
+                Plot::update(out, plot)?;
+            }
+        }
+        if let Some(plot) = out
+            .layout
+            .plot
+            .as_ref()
+            .filter(|plot| plot.needs_depth(out))
+        {
+            Plot::update(out, plot.as_ref().clone())?;
         }
         if let Some(properties) = self.tracks.get(&out.id) {
             for (property, tracks) in properties {

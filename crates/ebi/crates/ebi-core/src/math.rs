@@ -15,6 +15,7 @@ pub mod media;
 pub mod operations;
 pub mod paint;
 pub mod scroll;
+pub mod spatial;
 pub mod string;
 pub mod temporal;
 pub mod texture;

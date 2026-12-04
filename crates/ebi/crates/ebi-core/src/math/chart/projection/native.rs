@@ -7,6 +7,8 @@ pub enum Op {
     Project,
     Path,
     Scatter,
+    SurfaceGrid,
+    Spatial(crate::math::spatial::Op),
     ToPlane,
     FromPlane,
     FromPolar,
@@ -16,7 +18,13 @@ pub enum Op {
 }
 
 impl Op {
-    pub const ALL: [Self; 4] = [Self::Camera, Self::Project, Self::Path, Self::Scatter];
+    pub const ALL: [Self; 5] = [
+        Self::Camera,
+        Self::Project,
+        Self::Path,
+        Self::Scatter,
+        Self::SurfaceGrid,
+    ];
 
     pub fn from_method(name: &str) -> Option<Self> {
         Some(match name {
@@ -32,6 +40,7 @@ impl Op {
 
     pub fn declaration(self) -> (&'static str, &'static str) {
         match self {
+            Self::Spatial(op) => op.declaration(),
             Self::Camera => (
                 "Camera3D",
                 "Set a plot camera's orbit angles, target, zoom and projection.",
@@ -42,6 +51,10 @@ impl Op {
             ),
             Self::Path => ("Path3D", "Connect world points as a 3D line series."),
             Self::Scatter => ("Scatter3D", "Draw markers at world points."),
+            Self::SurfaceGrid => (
+                "SurfaceGrid",
+                "Draw a surface from a rectangular grid of world points.",
+            ),
             Self::ToPlane => ("Axes.c2p", "Convert data coordinates to plot positions."),
             Self::FromPlane => ("Axes.p2c", "Convert plot positions to data coordinates."),
             Self::FromPolar => (
@@ -65,11 +78,13 @@ impl Op {
 
     pub fn signature(self) -> (Vec<(&'static str, Type, bool)>, Type) {
         match self {
+            Self::Spatial(op) => op.signature(),
             Self::Camera => (Camera::parameters(), Camera::ty()),
             Self::Project => (
                 vec![
                     ("point", vector_type(LEN, 3), true),
                     ("camera", Camera::ty(), false),
+                    ("depth", NUM, false),
                 ],
                 vector_type(LEN, 2),
             ),
@@ -106,6 +121,15 @@ impl Op {
                     Series::ty(),
                 )
             }
+            Self::SurfaceGrid => (
+                vec![
+                    ("points", points_type(3, Unit::Length), true),
+                    ("columns", NUM, true),
+                    ("fill", Paint::ty(), false),
+                    ("alternate_fill", Paint::ty(), false),
+                ],
+                Series::ty(),
+            ),
         }
     }
 
@@ -116,13 +140,18 @@ impl Op {
     ) -> Result<Value, String> {
         let required = |name| args.get(name).ok_or_else(|| format!("missing {name}"));
         match self {
+            Self::Spatial(op) => op.evaluate(args, reserve),
             Self::Camera => Camera::read(args)?.value(),
             Self::Project => {
                 let camera = camera(args.get("camera"))?;
-                output_vector(
-                    camera
-                        .project(read_vector(required("point")?, Unit::Length)?)?
-                        .into(),
+                let [x, y, z] = read_vector(required("point")?, Unit::Length)?;
+                let depth = args
+                    .get("depth")
+                    .map(|value| crate::math::to_f64(value.number()?.value))
+                    .transpose()?
+                    .unwrap_or_else(Scene::full_depth);
+                super::output_vector(
+                    camera.project([x, y, z * Scene::depth(depth)?])?.into(),
                     Unit::Length,
                 )
             }
@@ -156,7 +185,7 @@ impl Op {
                         transform(coordinates::axis(settings, "y", [-3., 3.], 220., 1.)?, y)?,
                         transform(coordinates::axis(settings, "z", [-3., 3.], 180., 1.)?, z)?,
                     ];
-                    return output_vector(result, output);
+                    return super::output_vector(result, output);
                 }
                 let point = read_vector(point, input)?;
                 let [x, y] = if self == Self::FromPolar {
@@ -173,9 +202,9 @@ impl Op {
                 } else {
                     result
                 };
-                output_vector(result.into(), output)
+                super::output_vector(result.into(), output)
             }
-            Self::Path | Self::Scatter => {
+            Self::Path | Self::Scatter | Self::SurfaceGrid => {
                 let points = required("points")?;
                 let count = points.list()?.len();
                 if count > MAX_POINTS {
@@ -186,12 +215,22 @@ impl Op {
                     bytes: 0,
                     output_bytes: count.saturating_mul(std::mem::size_of::<Value>() * 4),
                 })?;
-                series_value(
-                    if self == Self::Path { "path" } else { "points" },
-                    points.clone(),
-                    0,
-                    args,
-                )
+                let (kind, columns) = match self {
+                    Self::Path => ("path", 0),
+                    Self::Scatter => ("points", 0),
+                    Self::SurfaceGrid => {
+                        let columns = required("columns")?.number()?.usize()?;
+                        if columns < 2
+                            || count < columns.saturating_mul(2)
+                            || !count.is_multiple_of(columns)
+                        {
+                            return Err("SurfaceGrid requires a rectangular grid with at least two rows and two columns".into());
+                        }
+                        ("surface", columns)
+                    }
+                    _ => unreachable!(),
+                };
+                series_value(kind, points.clone(), columns, args)
             }
         }
     }
@@ -230,6 +269,16 @@ pub fn series_value(
         ("kind".to_owned(), Value::String(kind.into())),
         ("points".to_owned(), points),
         (
+            "lit".to_owned(),
+            args.get("lit").cloned().unwrap_or(Value::Bool(false)),
+        ),
+        (
+            "triangles".to_owned(),
+            args.get("triangles")
+                .cloned()
+                .unwrap_or_else(|| Value::List(Vec::new().into())),
+        ),
+        (
             "columns".to_owned(),
             Value::Number(Number {
                 value: Fraction::from(columns as u64),
@@ -251,17 +300,4 @@ pub fn series_value(
                 .map_or(Value::None, |paint| Value::Some(Arc::new(paint))),
         ),
     ])))
-}
-
-fn output_vector(values: Vec<f64>, unit: Unit) -> Result<Value, String> {
-    let values = values
-        .into_iter()
-        .map(|value| {
-            Ok(Value::Number(Number {
-                value: crate::math::functions::approximate(value)?,
-                unit,
-            }))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok(Value::List(values.into()))
 }

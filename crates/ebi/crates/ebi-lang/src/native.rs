@@ -609,6 +609,9 @@ pub(crate) fn make_element_with_geometry(
     };
     let mut layout = Layout {
         plot: None,
+        spatial_depth: None,
+        spatial_normal: None,
+        spatial_face: None,
         latex: None,
         text: ebi_core::text::Layout {
             cursors: args
@@ -757,6 +760,27 @@ pub(crate) fn make_element_with_geometry(
     Ok(Value::Element(Arc::new(element)))
 }
 
+pub(crate) fn overlay(
+    args: &imbl::OrdMap<String, Value>,
+    module: &str,
+    identity: &[String],
+    span: Span,
+) -> Result<Arc<Element>, String> {
+    let Value::Element(mut root) = make_element("Box", args, module, identity, span)? else {
+        unreachable!()
+    };
+    let element = Arc::make_mut(&mut root);
+    element.layout.direction = None;
+    element.layout.flex = false;
+    if !args.contains_key("x_align") {
+        element.layout.x_align = Align::Center;
+    }
+    if !args.contains_key("y_align") {
+        element.layout.y_align = Align::Center;
+    }
+    Ok(root)
+}
+
 /// Native composites share the same Box representation as authored containers.
 /// Generated chart coordinates are normalized once into an intrinsic, non-flow box.
 pub(crate) fn composition(
@@ -765,19 +789,9 @@ pub(crate) fn composition(
     identity: &[String],
     span: Span,
 ) -> Result<Value, String> {
-    let Value::Element(mut root) = make_element("Box", args, module, identity, span)? else {
-        unreachable!()
-    };
+    let mut root = overlay(args, module, identity, span)?;
     let element = Arc::make_mut(&mut root);
-    element.layout.direction = None;
-    element.layout.flex = false;
     element.fill = Color::parse("transparent")?.into();
-    if !args.contains_key("x_align") {
-        element.layout.x_align = Align::Center;
-    }
-    if !args.contains_key("y_align") {
-        element.layout.y_align = Align::Center;
-    }
     let Geometry::Box { children, .. } = Arc::make_mut(&mut element.geometry) else {
         unreachable!()
     };

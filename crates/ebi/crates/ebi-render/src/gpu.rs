@@ -10,6 +10,7 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 use wgpu::util::DeviceExt;
 
 const SAMPLES: u32 = 4;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 pub use wgpu;
@@ -17,7 +18,7 @@ pub use wgpu;
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 struct Vertex {
-    position: [f32; 2],
+    position: [f32; 3],
     local: [f32; 2],
     uv: [f32; 2],
     draw: u32,
@@ -27,6 +28,9 @@ struct Vertex {
 #[repr(C)]
 struct Paint {
     axis_opacity: [f32; 4],
+    depth: [f32; 4],
+    normal: [f32; 4],
+    projection: [[f32; 4]; 4],
     stops: [u32; 2],
     clips: [u32; 2],
     image: [u32; 4],
@@ -51,9 +55,11 @@ struct Clip {
 struct Draw {
     indices: Range<u32>,
     texture: Arc<wgpu::BindGroup>,
+    translucent: bool,
 }
 
 struct Pass {
+    depth: bool,
     size: [u32; 2],
     draws: Vec<Draw>,
     target: wgpu::TextureView,
@@ -75,6 +81,9 @@ pub struct GpuRenderer {
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
+    spatial_pipeline: wgpu::RenderPipeline,
+    translucent_pipeline: wgpu::RenderPipeline,
+    transparency: transparency::Composite,
     scene_layout: wgpu::BindGroupLayout,
     image_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -92,7 +101,11 @@ impl GpuRenderer {
             label: Some("Ebi scene layout"),
             entries: &[0, 1, 2].map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: if binding == 0 {
+                    wgpu::ShaderStages::VERTEX_FRAGMENT
+                } else {
+                    wgpu::ShaderStages::FRAGMENT
+                },
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
                     has_dynamic_offset: false,
@@ -128,35 +141,62 @@ impl GpuRenderer {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Ebi WebGPU 2D"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Uint32],
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
-            multiview_mask: None,
-            cache: None,
-        });
+        let color_target = [Some(wgpu::ColorTargetState {
+            format,
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let scene_pipeline =
+            |label, depth, entry_point, targets: &[Option<wgpu::ColorTargetState>]| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vertex"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Uint32],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets,
+                }),
+                primitive: Default::default(),
+                depth_stencil: depth,
+                multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+                multiview_mask: None,
+                cache: None,
+            })
+            };
+        let depth_state = |write| {
+            Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(write),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            })
+        };
+        let pipeline = scene_pipeline("Ebi WebGPU 2D", None, "fragment", &color_target);
+        let spatial_pipeline = scene_pipeline(
+            "Ebi WebGPU 3D",
+            depth_state(true),
+            "fragment",
+            &color_target,
+        );
+        let translucent_pipeline = scene_pipeline(
+            "Ebi WebGPU 3D translucent",
+            depth_state(false),
+            "translucent",
+            &transparency::targets(),
+        );
+        let transparency = transparency::Composite::new(&device, format);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let white = image_view(&device, &queue, [1, 1], &[255; 4]);
         let white = Arc::new(bind_image(&device, &image_layout, &sampler, &white));
@@ -165,6 +205,9 @@ impl GpuRenderer {
             queue,
             format,
             pipeline,
+            spatial_pipeline,
+            translucent_pipeline,
+            transparency,
             scene_layout,
             image_layout,
             sampler,
@@ -220,6 +263,7 @@ impl GpuRenderer {
             &mut encoder,
         )?;
         frame.passes.push(Pass {
+            depth: false,
             size,
             draws: root,
             target: target.clone(),
@@ -262,6 +306,12 @@ impl GpuRenderer {
         }
         let root_msaa = &self.multisample.as_ref().expect("multisample attachment").1;
         let mut attachments = std::collections::HashMap::new();
+        let mut depth_attachments = HashMap::new();
+        let buffers = FrameBuffers {
+            vertex: &vertex,
+            index: &index,
+            bindings: &bindings,
+        };
         let pass_count = frame.passes.len();
         for (index_pass, pass) in frame.passes.iter().enumerate() {
             let msaa = if pass.size == size {
@@ -278,32 +328,93 @@ impl GpuRenderer {
                     .create_view(&Default::default())
                 })
             };
-            let mut gpu_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Ebi layer"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: msaa,
-                    depth_slice: None,
-                    resolve_target: Some(&pass.target),
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(if index_pass + 1 == pass_count {
-                            clear
-                        } else {
-                            wgpu::Color::TRANSPARENT
-                        }),
-                        store: wgpu::StoreOp::Discard,
-                    },
-                })],
-                ..Default::default()
+            let clear = if index_pass + 1 == pass_count {
+                clear
+            } else {
+                wgpu::Color::TRANSPARENT
+            };
+            let depth = pass.depth.then(|| {
+                depth_attachments.entry(pass.size).or_insert_with(|| {
+                    texture(
+                        &self.device,
+                        pass.size,
+                        DEPTH,
+                        SAMPLES,
+                        wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    )
+                    .create_view(&Default::default())
+                })
             });
-            if !pass.draws.is_empty() {
-                gpu_pass.set_pipeline(&self.pipeline);
-                gpu_pass.set_bind_group(0, &bindings, &[]);
-                gpu_pass.set_vertex_buffer(0, vertex.slice(..));
-                gpu_pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
-                for draw in &pass.draws {
-                    gpu_pass.set_bind_group(1, &*draw.texture, &[]);
-                    gpu_pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+            let translucent = pass.depth && pass.draws.iter().any(|draw| draw.translucent);
+            {
+                let mut gpu_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Ebi layer"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: msaa,
+                        depth_slice: None,
+                        resolve_target: (!translucent).then_some(&pass.target),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(clear),
+                            store: if translucent {
+                                wgpu::StoreOp::Store
+                            } else {
+                                wgpu::StoreOp::Discard
+                            },
+                        },
+                    })],
+                    depth_stencil_attachment: depth.as_deref().map(|view| {
+                        wgpu::RenderPassDepthStencilAttachment {
+                            view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(1.),
+                                store: if translucent {
+                                    wgpu::StoreOp::Store
+                                } else {
+                                    wgpu::StoreOp::Discard
+                                },
+                            }),
+                            stencil_ops: None,
+                        }
+                    }),
+                    ..Default::default()
+                });
+                let pipeline = if pass.depth {
+                    &self.spatial_pipeline
+                } else {
+                    &self.pipeline
+                };
+                buffers.draw(
+                    &mut gpu_pass,
+                    pipeline,
+                    pass.draws
+                        .iter()
+                        .filter(|draw| !draw.translucent || !pass.depth),
+                );
+            }
+            if translucent {
+                let layer = transparency::Layer::new(&self.device, pass.size);
+                {
+                    let mut gpu_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Ebi translucent geometry"),
+                        color_attachments: &layer.attachments(),
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: depth.expect("spatial depth attachment"),
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Discard,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        ..Default::default()
+                    });
+                    buffers.draw(
+                        &mut gpu_pass,
+                        &self.translucent_pipeline,
+                        pass.draws.iter().filter(|draw| draw.translucent),
+                    );
                 }
+                self.transparency
+                    .draw(&self.device, &mut encoder, &layer, msaa, &pass.target);
             }
         }
         Ok(self.queue.submit([encoder.finish()]))
@@ -371,9 +482,13 @@ impl GpuRenderer {
                         }
                     };
                     let indices = frame.push(primitive, region, mode)?;
-                    append_draw(draws, indices, image);
+                    let translucent = primitive.depth.is_some()
+                        && (primitive.opacity < 1.
+                            || primitive.brush.stops.iter().any(|stop| stop[3] < 1.));
+                    append_draw(draws, indices, image, translucent);
                 }
                 Command::Layer {
+                    depth,
                     commands,
                     opacity,
                     region: child_region,
@@ -396,6 +511,7 @@ impl GpuRenderer {
                         &view,
                     ));
                     frame.passes.push(Pass {
+                        depth: *depth,
                         size: child_region.size,
                         draws: child,
                         target: view,
@@ -404,6 +520,7 @@ impl GpuRenderer {
                         draws,
                         frame.composite(*opacity, region, *child_region)?,
                         image,
+                        false,
                     );
                 }
             }
@@ -436,14 +553,48 @@ impl GpuRenderer {
     }
 }
 
-fn append_draw(draws: &mut Vec<Draw>, indices: Range<u32>, texture: Arc<wgpu::BindGroup>) {
+struct FrameBuffers<'a> {
+    vertex: &'a wgpu::Buffer,
+    index: &'a wgpu::Buffer,
+    bindings: &'a wgpu::BindGroup,
+}
+
+impl FrameBuffers<'_> {
+    fn draw<'a>(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        draws: impl Iterator<Item = &'a Draw>,
+    ) {
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, self.bindings, &[]);
+        pass.set_vertex_buffer(0, self.vertex.slice(..));
+        pass.set_index_buffer(self.index.slice(..), wgpu::IndexFormat::Uint32);
+        for draw in draws {
+            pass.set_bind_group(1, &*draw.texture, &[]);
+            pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+        }
+    }
+}
+
+fn append_draw(
+    draws: &mut Vec<Draw>,
+    indices: Range<u32>,
+    texture: Arc<wgpu::BindGroup>,
+    translucent: bool,
+) {
     if let Some(last) = draws.last_mut()
         && Arc::ptr_eq(&last.texture, &texture)
         && last.indices.end == indices.start
+        && last.translucent == translucent
     {
         last.indices.end = indices.end;
     } else {
-        draws.push(Draw { indices, texture });
+        draws.push(Draw {
+            indices,
+            texture,
+            translucent,
+        });
     }
 }
 
@@ -493,34 +644,60 @@ impl FrameData {
             }
         }));
         let [x, y, offset] = primitive.brush.axis;
+        let projection = primitive.face.as_ref().map_or([[0.; 4]; 4], |face| {
+            let scale = Vec2::new(2. / viewport.x, -2. / viewport.y);
+            let transform = primitive.transform;
+            let x = transform.matrix2.x_axis * scale * face.zoom;
+            let y = transform.matrix2.y_axis * scale * -face.zoom;
+            let offset = (transform.translation - origin) * scale + Vec2::new(-1., 1.);
+            [
+                [x.x, y.x, offset.x * face.weight_z, offset.x],
+                [x.y, y.y, offset.y * face.weight_z, offset.y],
+                [0., 0., face.clip_depth[0], face.clip_depth[1]],
+                [0., 0., face.weight_z, 1.],
+            ]
+        });
         let draw = self.paints.len() as u32;
         self.paints.push(Paint {
             axis_opacity: [x, y, offset, primitive.opacity],
+            projection,
+            normal: primitive.normal.map_or([0.; 4], |[x, y, z]| [x, y, z, 1.]),
+            depth: primitive.depth.map_or([0.; 4], |[x, y, z]| [x, y, z, 0.]),
             stops: [stops, self.stops.len() as u32],
             clips: [clips, self.clips.len() as u32],
             image: [mode, 0, 0, 0],
         });
         let bounds = primitive.bounds;
-        let vertices = primitive.mesh.vertices.iter().map(|&local| {
-            let point = (primitive
-                .transform
-                .transform_point2(Vec2::from_array(local))
-                - origin)
-                / viewport;
-            Vertex {
-                position: [point.x * 2. - 1., 1. - point.y * 2.],
-                local,
-                uv: if mode == 0 {
-                    [0.; 2]
-                } else {
-                    [
-                        (local[0] - bounds.min.x) / bounds.width(),
-                        (local[1] - bounds.min.y) / bounds.height(),
-                    ]
-                },
-                draw,
-            }
-        });
+        let vertices = primitive
+            .mesh
+            .vertices
+            .iter()
+            .enumerate()
+            .map(|(index, &local)| {
+                let point = (primitive
+                    .transform
+                    .transform_point2(Vec2::from_array(local))
+                    - origin)
+                    / viewport;
+                Vertex {
+                    position: primitive
+                        .face
+                        .as_ref()
+                        .map_or([point.x * 2. - 1., 1. - point.y * 2., 0.], |face| {
+                            face.positions[index]
+                        }),
+                    local,
+                    uv: if mode == 0 {
+                        [0.; 2]
+                    } else {
+                        [
+                            (local[0] - bounds.min.x) / bounds.width(),
+                            (local[1] - bounds.min.y) / bounds.height(),
+                        ]
+                    },
+                    draw,
+                }
+            });
         self.mesh(vertices, &primitive.mesh.indices)
     }
 
@@ -543,7 +720,7 @@ impl FrameData {
         let vertices = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]].map(|uv| {
             let point = (child_origin + Vec2::from_array(uv) * child_size - origin) / parent_size;
             Vertex {
-                position: [point.x * 2. - 1., 1. - point.y * 2.],
+                position: [point.x * 2. - 1., 1. - point.y * 2., 0.],
                 local: [0.; 2],
                 uv,
                 draw,
@@ -648,3 +825,5 @@ mod shader;
 pub(crate) use readback::read_frame;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use shader::bake_shader;
+
+mod transparency;

@@ -1,8 +1,8 @@
 # Charts
 
 Start with `Axes()` for a graph or `NumberPlane()` for a grid. The same
-coordinates place curves, markers, guides, and labels. Each call returns an
-element you can place and animate.
+coordinates place curves, markers, guides, and labels. Those visuals are
+Ebi elements you can place and animate.
 
 ```ebi-demo-open
 let ax = NumberPlane(x_range=[-6, 6, 2], y_range=[-2, 2, 1])
@@ -10,37 +10,76 @@ fn wave(x: Number, phase: Number): Number {
     return sin(x + phase)
 }
 mut phase = 0
-ax.frame()
-ax.plot(wave, parameter=phase, fill=Color("blue2")).create(duration=800ms)
-animate(phase, to=TAU, duration=3s, ease="linear")
+<Plot axes={ax}>
+    {ax.plot(wave, parameter=phase, fill=Color("blue2"))}
+    {ax.scatter([[0, wave(0, phase)]], radius=4pt, fill=Color("orange3"))}
+</Plot>
+<Animation flow="sequence" gap={250ms}>
+    {animate(phase, to=PI, duration=1.5s, ease="smooth")}
+    {animate(phase, to=TAU, duration=1.5s, ease="smooth")}
+</Animation>
 ```
 
-The curve samples the live `phase` as it animates. A plot uses the x-axis
-range unless you give it a separate `x_range`. For axes, a third range
+The curve and marker derive their coordinates from the same signal. Moving
+the `Plot` moves its axes and all of its children together. Each series can
+also be mounted and animated as an independent element. A plot uses the
+x-axis range unless you give it a separate `x_range`. For axes, a third range
 value is the tick step. In a plot's sampling range it controls the sampling
 step. Ebi lengths such as `320pt` set `x_length` and `y_length`.
 
-## Plot in three dimensions
+## Transition from a flat plot to 3D
+
+```ebi-demo
+let ax = ThreeDAxes(x_range=[-3, 3, 1], y_range=[-3, 3, 1], z_range=[-2, 2, 1])
+fn trajectory(t: Number): List<Number, 3> {
+    return [t, 2 * sin(t), 1.5 * cos(2 * t)]
+}
+let trace = ax.plot_parametric_curve(trajectory, t_range=[-3, 3])
+mut heading = -90deg
+mut elevation = 90deg
+mut depth = 0
+sig camera = Camera3D(azimuth=heading, elevation=elevation)
+<Plot3D camera={camera} depth={depth}>
+    {ax.frame()}
+    {trace}
+</Plot3D>
+<Animation flow="sequence">
+    {wait(400ms)}
+    <Animation flow="parallel">
+        {animate(elevation, to=28deg, duration=1.8s, ease="smootherstep")}
+        {animate(heading, to=-45deg, duration=1.8s, ease="smootherstep")}
+        {animate(depth, to=1, duration=1.8s, ease="smootherstep")}
+    </Animation>
+    {animate(heading, to=180deg, duration=3s, ease="linear")}
+</Animation>
+```
+
+The camera starts directly above the xy-plane and `depth=0` flattens the
+z coordinates. The same points gain depth as the camera tilts. Combine
+the two signal animations in parallel, then sequence the orbit after them.
+
+## Add a 3D surface
 
 ```ebi-demo
 let ax = ThreeDAxes(x_range=[-3, 3, 1], y_range=[-3, 3, 1], z_range=[-2, 2, 1])
 fn ripple(x: Number, y: Number): Number {
-    return 1.5 * cos(sqrt(x*x + y*y) * 2)
+    return 1.35 * cos(sqrt(x*x + y*y) * 2) + 0.16*x
 }
 let surface = ax.plot_surface(ripple, samples=24)
 mut heading = -55deg
 sig camera = Camera3D(azimuth=heading, elevation=28deg)
-<Plot3D series={[ax.frame(), surface]} camera={camera}/>
+<Plot3D camera={camera}>{ax.frame()}{surface}</Plot3D>
 animate(heading, to=305deg, duration=6s, ease="linear")
 ```
 
 `plot_surface` takes a height function. `plot_parametric_surface` takes a
 function returning `[x, y, z]`, and `plot_parametric_curve` takes three
-coordinates from one parameter. Put the series in one `Plot3D` so the camera
-projects them together. Set `perspective=true` for perspective, or animate
-`zoom`, `roll`, or `elevation`. For a label that moves with a world point
-while staying upright, use `project3d(point, camera)` for its position.
-A regular `Text` outside the plot stays fixed in the frame.
+coordinates from one parameter. Series in one `Plot3D` share its camera.
+Set `perspective=true` for perspective, or animate `zoom`, `roll`, or
+`elevation`. To keep an annotation upright as the camera moves, place it
+at `project3d(point, camera, depth=depth)`. A regular `Text` outside the
+plot stays fixed in the frame. The renderer sorts projected primitives
+by depth, so intersecting surfaces may need to be split into smaller faces.
 
 ## Plot functions, data, and annotations
 
@@ -54,8 +93,8 @@ A regular `Text` outside the plot stays fixed in the frame.
 | `ax.get_area(f)`, `ax.get_riemann_rectangles(f)` | Area to the axis or to `bounded_function`. |
 | `ax.plot_derivative_graph(f)`, `ax.plot_antiderivative_graph(f)`, `ax.get_secant_slope_group(f, x=1)` | A derivative, an integral from the lower range endpoint, or a secant with rise and run. |
 | `ax.get_lines_to_point(point)`, `ax.get_graph_label(f, text="f", x=1)`, `ax.get_axis_labels()` | Guides and annotations. |
-| `ax.get_vector(point)`, `ax.vector_field(f)` | An arrow from the origin or arrows sampled from a vector field. |
-| `Surface`, `Wireframe`, `Sphere`, `Torus`, `Path3D`, `Scatter3D` | Standalone series for `Plot3D`. Explicit world coordinates use lengths such as `[20pt, 30pt, 0pt]`. |
+| `ax.get_vector(point)`, `ax.vector_field(f)`, `ax.streamlines(f)` | An arrow from the origin, arrows sampled from a vector field, or trajectories through that field. |
+| `Surface`, `SurfaceGrid`, `Wireframe`, `Sphere`, `Torus`, `Path3D`, `Scatter3D` | Standalone series for `Plot3D`. Explicit world coordinates use lengths such as `[20pt, 30pt, 0pt]`. |
 
 Use `ax.c2p([x, y])` to position an Ebi element from data. Use
 `ax.p2c([x, y])` for the inverse. For a logarithmic axis, set
@@ -63,8 +102,8 @@ Use `ax.c2p([x, y])` to position an Ebi element from data. Use
 plane, pass `[real, imaginary]`.
 
 `points` can be a signal on `ax.plot_line_graph` and `ax.scatter`. For 3D,
-both the camera and the series list can be signals. Mathematical plots
-sample pure Ebi functions. To continuously change a scalar function plot,
+the camera, depth, and series list can be signals. Use `SurfaceGrid` to supply live vertices for a surface. Mathematical plots
+sample pure Ebi functions over the configured axes. To continuously change a scalar function plot,
 pass a second `Number` into the callback with `parameter=` as in the first
 example. Other sampled curves, contours, and surfaces retain their samples
 when the plot is constructed. You can still animate the camera and the

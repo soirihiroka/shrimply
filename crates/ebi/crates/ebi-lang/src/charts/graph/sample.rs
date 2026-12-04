@@ -125,7 +125,7 @@ pub(crate) fn sample(
             let seeds = ys
                 .into_iter()
                 .flat_map(|y| xs.iter().copied().map(move |x| [x, y]));
-            coordinates::streamlines(seeds, [x.ends, y.ends], step, |point| {
+            coordinates::streamlines(seeds, [x.ends, y.ends], step, steps, |point| {
                 Ok(evaluate(&point)?.vec2()?.values)
             })?
             .into_iter()
@@ -218,12 +218,15 @@ pub(crate) fn sample(
             };
             let breaks = if args.contains_key("discontinuities") {
                 numbers(args, "discontinuities")?
+                    .into_iter()
+                    .map(coordinates::sample_fraction)
+                    .collect::<Result<Vec<_>, _>>()?
             } else {
                 vec![]
             };
             let mut points = Vec::new();
             for t in domain.samples(integer(args, "samples", 128, 4096)?)? {
-                if breaks.contains(&t) {
+                if !breaks.is_empty() && breaks.contains(&coordinates::sample_fraction(t)?) {
                     continue;
                 }
                 let value = evaluate(&[t])?;

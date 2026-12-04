@@ -1591,13 +1591,13 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
     }
     let valid = match property {
         Property::PlotCamera
+        | Property::PlotDepth
         | Property::PlotSeries
         | Property::PlotPoints
         | Property::PlotPaint
         | Property::PlotRadius
-        | Property::PlotStrokeWidth => {
-            math::chart::projection::Plot::property_type(property).accepts(ty)
-        }
+        | Property::PlotStrokeWidth => math::chart::projection::Plot::property_type(property)
+            .is_some_and(|expected| expected.accepts(ty)),
         Property::Position | Property::Scroll => Type::coordinates().accepts(ty),
         Property::Rotation => math::operations::scalar_unit(ty) == Some(Unit::Angle),
         Property::Scale

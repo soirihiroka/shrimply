@@ -98,6 +98,9 @@ pub(crate) enum Image {
 
 pub(crate) struct Primitive {
     pub mesh: Mesh,
+    pub depth: Option<[f32; 3]>,
+    pub face: Option<Arc<math::spatial::Face>>,
+    pub normal: Option<[f32; 3]>,
     pub transform: Affine2,
     pub clips: Arc<Vec<Clip>>,
     pub brush: Brush,
@@ -117,6 +120,7 @@ pub(crate) struct Region {
 pub(crate) enum Command {
     Draw(Box<Primitive>),
     Layer {
+        depth: bool,
         commands: Vec<Command>,
         opacity: f32,
         region: Region,
@@ -160,6 +164,10 @@ impl Command {
                     std::mem::size_of::<Primitive>()
                         + draw.mesh.vertices.capacity() * std::mem::size_of::<[f32; 2]>()
                         + draw.mesh.indices.capacity() * std::mem::size_of::<u32>()
+                        + draw
+                            .face
+                            .as_ref()
+                            .map_or(0, |face| std::mem::size_of_val(face.positions.as_slice()))
                         + draw.brush.stops.capacity() * std::mem::size_of::<[f32; 5]>()
                         + draw.clips.capacity() * std::mem::size_of::<Clip>()
                         + draw.image.as_ref().map_or(0, |image| match image {
@@ -179,6 +187,8 @@ impl Command {
 #[derive(Clone)]
 pub(crate) struct Context {
     pub(crate) transform: Affine2,
+    depth: Option<[f32; 3]>,
+    normal: Option<[f32; 3]>,
     clips: Arc<Vec<Clip>>,
     ancestors: Vec<String>,
     viewport: Rect,
@@ -202,6 +212,8 @@ impl Context {
         }
         Ok(Self {
             transform,
+            depth: None,
+            normal: None,
             clips: Arc::default(),
             ancestors: Vec::new(),
             viewport: rect([0., 0., width as f32, height as f32]),
@@ -344,6 +356,9 @@ impl Drawing<'_> {
     ) -> Primitive {
         Primitive {
             mesh: Mesh::new(),
+            depth: context.depth,
+            face: None,
+            normal: context.normal,
             transform: context.transform,
             clips: context.clips.clone(),
             brush,
@@ -399,7 +414,17 @@ impl Drawing<'_> {
         opacity: f32,
         draw: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
-        if opacity == 1. {
+        self.group(context, opacity, false, draw)
+    }
+
+    fn group(
+        &mut self,
+        context: &Context,
+        opacity: f32,
+        depth: bool,
+        draw: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if opacity == 1. && !depth {
             return draw(self);
         }
         let start = self.commands.len();
@@ -416,9 +441,14 @@ impl Drawing<'_> {
             let origin = bounds.min.to_array().map(|value| value.floor() as u32);
             let end = bounds.max.to_array().map(|value| value.ceil() as u32);
             let size = std::array::from_fn(|axis| end[axis] - origin[axis]);
-            self.charge(size[0] as usize * size[1] as usize)?;
+            self.charge(
+                (size[0] as usize)
+                    .saturating_mul(size[1] as usize)
+                    .saturating_mul(if depth { 3 } else { 1 }),
+            )?;
             let commands = self.commands.split_off(start);
             self.commands.push(Command::Layer {
+                depth,
                 commands,
                 opacity,
                 region: Region { origin, size },
@@ -434,6 +464,38 @@ impl Drawing<'_> {
         reveal: Reveal,
         opacity: f32,
     ) -> Result<(), String> {
+        if reveal.progress == 1.into()
+            && element.stroke.is_none()
+            && let Some(face) = &element.layout.spatial_face
+            && let Geometry::Polygon { points } = element.geometry.as_ref()
+        {
+            let bounds = Rect::from_points(points.iter().map(|point| {
+                lyon_path::math::point(point.values[0] as f32, point.values[1] as f32)
+            }));
+            if context.visible(bounds) {
+                let brush = Brush::new(&element.fill, bounds)?;
+                if brush.stops.iter().any(|stop| stop[3] > 0.) {
+                    let mut draw = self.path_primitive(
+                        context,
+                        bounds,
+                        brush,
+                        opacity,
+                        Some(context.hit(element, bounds)),
+                    );
+                    draw.mesh.vertices = points
+                        .iter()
+                        .map(|point| point.values.map(|p| p as f32))
+                        .collect();
+                    draw.mesh.indices = (1..points.len() as u32 - 1)
+                        .flat_map(|i| [0, i, i + 1])
+                        .collect();
+                    self.charge(draw.mesh.indices.len())?;
+                    draw.face = Some(face.clone());
+                    self.commands.push(Command::Draw(Box::new(draw)));
+                }
+            }
+            return Ok(());
+        }
         let prepared = geometry::prepared_path(element, self.renderer)?;
         let bounds = prepared.bounds;
         let hit = context.hit(element, bounds);
@@ -482,7 +544,7 @@ impl Drawing<'_> {
                     opacity
                 };
                 if layer_opacity > 0. {
-                    self.layer(&clipped, layer_opacity, |drawing| {
+                    let draw = |drawing: &mut Self, alpha| {
                         let (fill_path, trace_path, fill_opacity) = match reveal.kind {
                             RevealKind::Create => (path, None, 1.),
                             RevealKind::Write => (
@@ -495,7 +557,7 @@ impl Drawing<'_> {
                         };
                         drawing.path(
                             &clipped,
-                            Shape::new(bounds, fill_path, &fill, None, fill_opacity),
+                            Shape::new(bounds, fill_path, &fill, None, alpha * fill_opacity),
                             Some(hit.clone()),
                         )?;
                         let trace = trace_path.as_ref().unwrap_or(match reveal.kind {
@@ -509,10 +571,15 @@ impl Drawing<'_> {
                         };
                         drawing.path(
                             &clipped,
-                            Shape::new(bounds, trace, &fill, Some(1.), opacity),
+                            Shape::new(bounds, trace, &fill, Some(1.), alpha * opacity),
                             Some(hit.clone()),
                         )
-                    })?;
+                    };
+                    if context.depth.is_some() {
+                        draw(self, layer_opacity)?;
+                    } else {
+                        self.layer(&clipped, layer_opacity, |drawing| draw(drawing, 1.))?;
+                    }
                 }
             }
         }
@@ -677,6 +744,9 @@ impl Drawing<'_> {
                 vertices: corners(bounds).map(|p| p.to_array()).to_vec(),
                 indices: vec![0, 1, 2, 2, 3, 0],
             },
+            depth: None,
+            face: None,
+            normal: None,
             transform: context.transform,
             clips: context.clips.clone(),
             brush: Brush::new(&Color::parse("white")?.into(), bounds)?,
@@ -710,6 +780,8 @@ impl Drawing<'_> {
         }
         let mut local = context.clone();
         local.transform *= math::transform::element(element)?.as_affine2();
+        local.depth = element.layout.spatial_depth;
+        local.normal = element.layout.spatial_normal;
         if !local.transform.is_finite() || !local.transform.inverse().is_finite() {
             return Err("composed transform exceeds rendering range".into());
         }
@@ -786,9 +858,16 @@ impl Drawing<'_> {
                         ));
                     }
                     content.ancestors.push(element.id.clone());
-                    for child in children {
-                        drawing.element(&content, child, reveal)?;
-                    }
+                    let spatial = matches!(
+                        element.layout.plot.as_deref(),
+                        Some(math::chart::projection::Plot::Scene(_))
+                    );
+                    drawing.group(&content, 1., spatial, |drawing| {
+                        for child in children {
+                            drawing.element(&content, child, reveal)?;
+                        }
+                        Ok(())
+                    })?;
                     if let Some(viewport) = viewport {
                         drawing.scrollbars(&chrome, element, viewport)?;
                     }
