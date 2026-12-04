@@ -114,8 +114,8 @@ jobs:
             export UV_PROJECT_ENVIRONMENT="$scratch/environment" UV_CACHE_DIR="$scratch/downloads"
             verify_worker() {
               uv run "$@" --project "$worker" --python /usr/bin/python3.14 --no-python-downloads \
-                --frozen --no-dev --no-editable --no-build-package manimpango \
-                python -c "import av, manimlib, manimpango, msgpack, pathops; assert pathops.__file__.endswith(\"/pathops.py\")"
+                --frozen --no-dev --no-editable --no-build-package manimpango --no-build-package skia-pathops \
+                python -c "import av, manimlib, manimpango, msgpack, pathops; assert callable(pathops.op)"
             }
             verify_worker
             UV_CACHE_DIR="$scratch/empty-cache" verify_worker --offline

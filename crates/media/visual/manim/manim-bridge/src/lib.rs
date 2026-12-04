@@ -14,9 +14,7 @@ use std::time::{Duration, Instant};
 mod macos_source_access;
 
 use panko_core::Fraction;
-use panko_geometry::{DVec2, math};
 use shrimply_asset::{Asset, AssetSnapshot};
-use shrimply_manim_ir::{BooleanPath, PathBoolean, PathBooleanRequest};
 pub use shrimply_manim_ir::{CompiledAnimation, PacketBody, Progress, ProgressStage};
 use shrimply_project_document::project::{ManimParameter, ManimParameterValue};
 
@@ -172,16 +170,16 @@ fn read_packet(
         .map_err(|error| format!("decode Manim compiler packet: {error}"))
 }
 
-fn send<T: serde::Serialize>(
+fn send_parameters(
     socket: &mut WorkerStream,
-    value: &T,
+    parameters: &HashMap<String, ManimParameterValue>,
     cancelled: &AtomicBool,
     started: Instant,
 ) -> Result<(), String> {
-    let encoded = rmp_serde::to_vec_named(value)
-        .map_err(|error| format!("encode Manim worker response: {error}"))?;
+    let encoded = rmp_serde::to_vec_named(parameters)
+        .map_err(|error| format!("encode Manim parameter overrides: {error}"))?;
     if encoded.len() > MAX_IR_PACKET_BYTES {
-        return Err("Manim worker response exceeds the maximum size".to_string());
+        return Err("Manim parameter overrides exceed the maximum size".to_string());
     }
     write_all_cancelled(
         socket,
@@ -190,46 +188,6 @@ fn send<T: serde::Serialize>(
         started,
     )?;
     write_all_cancelled(socket, &encoded, cancelled, started)
-}
-
-fn path_boolean(request: PathBooleanRequest) -> Result<BooleanPath, String> {
-    let operation = match request.operation {
-        PathBoolean::Union => math::PathBoolean::Union,
-        PathBoolean::Difference => math::PathBoolean::Difference,
-        PathBoolean::Intersection => math::PathBoolean::Intersection,
-        PathBoolean::Xor => math::PathBoolean::Xor,
-    };
-    let paths = request
-        .paths
-        .into_iter()
-        .map(|path| {
-            path.into_iter()
-                .map(|(start, curves)| {
-                    (
-                        DVec2::from_array(start),
-                        curves
-                            .into_iter()
-                            .map(|curve| curve.map(DVec2::from_array))
-                            .collect(),
-                    )
-                })
-                .collect()
-        })
-        .collect();
-    let result = math::path_boolean(paths, request.left_operands, operation)
-        .map_err(|error| format!("Manim {error}"))?;
-    Ok(result
-        .into_iter()
-        .map(|(start, curves)| {
-            (
-                start.to_array(),
-                curves
-                    .into_iter()
-                    .map(|curve| curve.map(DVec2::to_array))
-                    .collect(),
-            )
-        })
-        .collect())
 }
 
 #[cached::proc_macro::cached]
@@ -304,7 +262,13 @@ fn python_command(module: &str) -> Result<(Command, bool), String> {
         .arg(&project);
     #[cfg(target_os = "linux")]
     if flatpak {
-        command.args(["--no-python-downloads", "--no-build-package", "manimpango"]);
+        command.args([
+            "--no-python-downloads",
+            "--no-build-package",
+            "manimpango",
+            "--no-build-package",
+            "skia-pathops",
+        ]);
     }
     let environment = std::env::var_os("UV_PROJECT_ENVIRONMENT").map(PathBuf::from);
     #[cfg(target_os = "linux")]
@@ -598,7 +562,7 @@ pub fn compile(
     }
     let mut socket = accept_worker(&listener, &mut child, cancelled, started)?;
     drop(listener);
-    send(&mut socket, &settings.parameters, cancelled, started)?;
+    send_parameters(&mut socket, &settings.parameters, cancelled, started)?;
     let mut builder = shrimply_manim_ir::CompiledAnimationBuilder::new();
     let mut progress_stage = None;
     let mut last_progress_log = Instant::now();
@@ -608,11 +572,6 @@ pub fn compile(
     loop {
         check_compile_state(cancelled, started)?;
         let packet = read_packet(&mut socket, cancelled, started)?;
-        if let PacketBody::PathBoolean(request) = packet.body {
-            let result = path_boolean(request);
-            send(&mut socket, &result, cancelled, started)?;
-            continue;
-        }
         let finished = matches!(&packet.body, PacketBody::Finished);
         if let PacketBody::Progress(progress) = &packet.body {
             if progress_stage != Some(progress.stage) {

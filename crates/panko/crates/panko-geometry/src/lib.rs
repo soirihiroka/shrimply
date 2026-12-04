@@ -5,8 +5,6 @@ pub use shapes::*;
 
 mod camera_reconstruction;
 mod ellipse;
-#[cfg(feature = "bezier-boolean")]
-pub mod math;
 mod morph;
 pub mod optical_flow;
 mod projective;

@@ -6,16 +6,13 @@ import socket
 import struct
 import sys
 import traceback
-from collections.abc import Sequence
 from fractions import Fraction
 from pathlib import Path
-from threading import Lock
 from typing import cast
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import msgpack
-import pathops
 from cyclopts import App
 
 _worker_arguments = tuple(sys.argv[1:])
@@ -24,27 +21,18 @@ sys.argv = [sys.argv[0]]
 from shrimply_manim import worker
 from shrimply_manim.ir_encoder import Encoder, packet, rational
 from shrimply_manim.render_pool import PreparedFrame
-from shrimply_manim.worker_types import (
-    Message,
-    MessageValue,
-    ParameterOverrides,
-    WorkerArguments,
-)
+from shrimply_manim.worker_types import Message, ParameterOverrides, WorkerArguments
 
 
 app = App(name="shrimply-manim-worker")
 
 
 def receive_parameters(sock: socket.socket) -> ParameterOverrides:
-    value = msgpack.unpackb(receive(sock), raw=False)
+    length = struct.unpack(">I", receive_exact(sock, 4))[0]
+    value = msgpack.unpackb(receive_exact(sock, length), raw=False)
     if not isinstance(value, dict):
         raise TypeError("Manim parameter overrides must be a map")
     return cast(ParameterOverrides, value)
-
-
-def receive(sock: socket.socket) -> bytes:
-    length = struct.unpack(">I", receive_exact(sock, 4))[0]
-    return receive_exact(sock, length)
 
 
 def receive_exact(sock: socket.socket, size: int) -> bytes:
@@ -96,39 +84,10 @@ def connect_local(path: str) -> socket.socket:
 def run(args: WorkerArguments) -> None:
     fps = Fraction(args.fps)
     sock = connect_local(args.socket)
-    socket_lock = Lock()
-
-    def emit(value: Message) -> None:
-        with socket_lock:
-            send(sock, value)
-
     try:
         parameters = receive_parameters(sock)
-
-        def evaluate_paths(
-            operation: pathops.Operation,
-            paths: Sequence[Sequence[pathops.Contour]],
-            left_operands: int,
-        ) -> Sequence[pathops.Contour]:
-            with socket_lock:
-                send(
-                    sock,
-                    packet(
-                        "path_boolean",
-                        {
-                            "operation": operation,
-                            "paths": cast(MessageValue, paths),
-                            "left_operands": left_operands,
-                        },
-                    ),
-                )
-                response = msgpack.unpackb(receive(sock), raw=False, use_list=False)
-            if "Err" in response:
-                raise ValueError(response["Err"])
-            return cast(tuple[pathops.Contour, ...], response["Ok"])
-
-        pathops.set_evaluator(evaluate_paths)
-        emit(
+        send(
+            sock,
             packet(
                 "progress",
                 {"stage": "loading_scene", "completed": 0, "total": 0},
@@ -147,9 +106,10 @@ def run(args: WorkerArguments) -> None:
             frame_count += 1
             resources = encoder.resources()
             if resources is not None:
-                emit(packet("resources", resources))
-            emit(packet("frames", {"frames": [frame]}))
-            emit(
+                send(sock, packet("resources", resources))
+            send(sock, packet("frames", {"frames": [frame]}))
+            send(
+                sock,
                 packet(
                     "progress",
                     {
@@ -170,7 +130,8 @@ def run(args: WorkerArguments) -> None:
             parameter_overrides=parameters,
         )
         duration = Fraction(frame_count) / fps
-        emit(
+        send(
+            sock,
             packet(
                 "scene",
                 {
@@ -188,7 +149,7 @@ def run(args: WorkerArguments) -> None:
                 },
             ),
         )
-        emit(packet("finished"))
+        send(sock, packet("finished"))
     except Exception as exception:
         if (
             isinstance(exception, OSError)
@@ -206,7 +167,7 @@ def run(args: WorkerArguments) -> None:
                 "sufficient because the APIs differ."
             )
         try:
-            emit(packet("error", traceback.format_exc()))
+            send(sock, packet("error", traceback.format_exc()))
         except OSError:
             pass
         raise

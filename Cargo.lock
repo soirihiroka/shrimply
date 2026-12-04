@@ -5274,8 +5274,6 @@ dependencies = [
 name = "panko-geometry"
 version = "0.1.0"
 dependencies = [
- "flo_curves 0.8.1",
- "kurbo",
  "lyon_path",
  "panko",
  "rayon",
@@ -8453,9 +8451,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "panko-core",
- "panko-geometry",
  "rmp-serde",
- "serde",
  "shrimply-asset",
  "shrimply-local-ipc",
  "shrimply-manim-ir",

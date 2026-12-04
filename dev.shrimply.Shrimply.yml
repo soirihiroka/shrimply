@@ -208,7 +208,6 @@ modules:
         test -f "$1"
         sed -i \
           -e 's/^dependencies = \[/dependencies = ["manimpango", /' \
-          -e '/^\[tool\.uv\]$/a package = false' \
           -e "s|^manimgl = .*|manimgl = { url = \"https://github.com/3b1b/manim/archive/$SHRIMPLY_MANIM_REVISION.tar.gz\" }|" \
           -e "/^manimgl = /a manimpango = { path = \"wheels/${1##*/}\" }" \
           "$worker/pyproject.toml"
