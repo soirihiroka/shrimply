@@ -3,7 +3,9 @@ use crate::tr;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{Value, json};
-use shrimply_components_core::copilot::{Expression, Process};
+use shrimply_components_core::copilot::{
+    Expression, Process, complete_login, device_login, settings,
+};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -13,7 +15,6 @@ use std::{
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-const DEVICE_FLOW: &str = "github.copilot.finishDeviceFlow";
 
 thread_local! {
     static SESSION: RefCell<Option<Rc<Session>>> = const { RefCell::new(None) };
@@ -184,11 +185,7 @@ impl Session {
             session.set_phase(Phase::Connected);
             return;
         }
-        let command = &result["command"];
-        let (Some(code), true) = (
-            result["userCode"].as_str(),
-            command["command"] == DEVICE_FLOW,
-        ) else {
+        let Some((code, command)) = device_login(&result) else {
             session.fail(tr!("GitHub did not return a device code.").as_ref());
             return;
         };
@@ -199,13 +196,7 @@ impl Session {
                 command.clone(),
                 SIGN_IN_TIMEOUT,
                 |session, result| match result {
-                    Ok(result)
-                        if !result["user"].is_null()
-                            || matches!(
-                                result["status"].as_str(),
-                                Some("OK" | "SignedIn" | "AlreadySignedIn")
-                            ) =>
-                    {
+                    Ok(result) if complete_login(&result) => {
                         session.set_phase(Phase::Connected);
                         session.close_sign_in_dialog();
                     }
@@ -505,10 +496,6 @@ impl Drop for Session {
             timer.remove();
         }
     }
-}
-
-fn settings() -> Value {
-    json!({"telemetry":{"telemetryLevel":"off"}})
 }
 
 fn alert(parent: Option<&gtk::Window>, detail: &str) {

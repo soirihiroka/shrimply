@@ -173,6 +173,18 @@ pub fn build(
             .setActive(true);
         tools.addArrangedSubview(glass);
     }
+    let copilot = button(
+        "magic-wand-symbolic",
+        shrimply_i18n::text("GitHub Copilot Inline Suggestions").as_ref(),
+        mtm,
+    );
+    copilot.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
+    unsafe {
+        copilot.setTarget(Some(&*tracks));
+        copilot.setAction(Some(sel!(toggleCopilot:)));
+    }
+    tracks.register_copilot(copilot.clone());
+    tools.addArrangedSubview(&copilot);
 
     let meter = super::canvas::new(
         super::canvas::Content::Meter(Default::default()),

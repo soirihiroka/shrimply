@@ -17,6 +17,7 @@ ApplicationWindow {
     property var document: ({})
     property int selected: 0
     property bool finishWhenIdle: false
+    property var copilot: ({})
     readonly property var pages: document.controls || []
     readonly property var page: pages[selected]
     readonly property bool wide: width >= (document.wide_width || 780)
@@ -95,10 +96,43 @@ ApplicationWindow {
     }
 
     onClosing: {
+        if (copilot.loggingIn)
+            backend.cancelCopilotLogin()
         if (document.pending)
             finishWhenIdle = true
         else
             settingsClosed()
+    }
+    onCopilotChanged: {
+        if (copilot.code && visible && !copilotLogin.opened)
+            copilotLogin.open()
+        else if (!copilot.code && copilotLogin.opened)
+            copilotLogin.close()
+    }
+    Dialog {
+        id: copilotLogin
+        title: backend.translate("Sign in to GitHub Copilot")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        standardButtons: Dialog.Cancel
+        onRejected: backend.cancelCopilotLogin()
+        contentItem: ColumnLayout {
+            Label {
+                text: backend.translate("Enter this one-time code in the browser.")
+            }
+            TextField {
+                text: root.copilot.code || ""
+                readOnly: true
+                selectByMouse: true
+                horizontalAlignment: TextInput.AlignHCenter
+                Layout.fillWidth: true
+            }
+            Button {
+                visible: !!root.copilot.browserLink
+                text: backend.translate("Open GitHub")
+                onClicked: Qt.openUrlExternally(root.copilot.browserLink)
+            }
+        }
     }
     Shortcut { sequence: StandardKey.Cancel; enabled: !editor.visible && !notice.visible; onActivated: root.close() }
     Timer { interval: 400; repeat: true; running: root.visible || root.finishWhenIdle; onTriggered: root.refresh() }

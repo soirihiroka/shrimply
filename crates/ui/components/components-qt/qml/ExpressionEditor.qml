@@ -10,6 +10,7 @@ ColumnLayout {
     property string error: ""
     property var diagnosticProvider: null
     property var names: []
+    property string copilotKind: ""
     property int diagnosticDebounce: 250
     signal edited(string value)
     signal committed(string value)
@@ -36,6 +37,7 @@ ColumnLayout {
             Layout.fillHeight: true
             source: root.value
             names: root.names
+            copilotKind: root.copilotKind
             dark: message.palette.base.hslLightness < 0.5
             Accessible.role: Accessible.EditableText
             Accessible.name: ComponentTranslations.text("Expression")
@@ -82,6 +84,7 @@ ColumnLayout {
         contentItem: ExpressionSurface {
             id: expandedEditor
             names: root.names
+            copilotKind: root.copilotKind
             dark: editor.dark
             Accessible.role: Accessible.EditableText
             Accessible.name: ComponentTranslations.text("Expression")

@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-shrimply-code-editor-ffi.workspace = true
+shrimply-code-editor-ffi = { workspace = true, features = ["copilot"] }
+shrimply-inspector-core = { workspace = true, default-features = false }
 shrimply-surface-gl = { workspace = true }
 cxx.workspace = true
 cxx-qt.workspace = true

@@ -610,6 +610,8 @@ Item {
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
                             expressionNames: backend.expressionNames(controlLoader.categoryIndex,
                                 controlLoader.itemIndex, controlLoader.index)
+                            expressionCopilotKind: backend.expressionCopilotKind(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphModelRevision: backend.graphRevision
                             readonly property int graphPlayheadRevision:
@@ -901,6 +903,8 @@ Item {
                             }
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
                             expressionNames: backend.expressionNames(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
+                            expressionCopilotKind: backend.expressionCopilotKind(controlLoader.categoryIndex,
                                 controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphModelRevision: backend.graphRevision
@@ -1218,6 +1222,8 @@ Item {
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
                             expressionNames: backend.expressionNames(controlLoader.categoryIndex,
                                 controlLoader.itemIndex, controlLoader.index)
+                            expressionCopilotKind: backend.expressionCopilotKind(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphModelRevision: backend.graphRevision
                             readonly property int graphPlayheadRevision:
@@ -1414,6 +1420,8 @@ Item {
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
                             expressionNames: backend.expressionNames(controlLoader.categoryIndex,
                                 controlLoader.itemIndex, controlLoader.index)
+                            expressionCopilotKind: backend.expressionCopilotKind(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphModelRevision: backend.graphRevision
                             readonly property int graphPlayheadRevision: backend.playheadRevision
@@ -1549,6 +1557,8 @@ Item {
                             }
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
                             expressionNames: backend.expressionNames(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
+                            expressionCopilotKind: backend.expressionCopilotKind(controlLoader.categoryIndex,
                                 controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphPlayheadRevision:
@@ -1700,6 +1710,8 @@ Item {
                             }
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
                             expressionNames: backend.expressionNames(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
+                            expressionCopilotKind: backend.expressionCopilotKind(controlLoader.categoryIndex,
                                 controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphModelRevision: backend.graphRevision
@@ -1869,6 +1881,8 @@ Item {
                             }
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
                             expressionNames: backend.expressionNames(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
+                            expressionCopilotKind: backend.expressionCopilotKind(controlLoader.categoryIndex,
                                 controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphModelRevision: backend.graphRevision
@@ -2329,6 +2343,8 @@ Item {
                             }
                             expressionDiagnosticDebounce: root.expressionDiagnosticDebounce
                             expressionNames: backend.expressionNames(controlLoader.categoryIndex,
+                                controlLoader.itemIndex, controlLoader.index)
+                            expressionCopilotKind: backend.expressionCopilotKind(controlLoader.categoryIndex,
                                 controlLoader.itemIndex, controlLoader.index)
                             readonly property int graphDocumentRevision: backend.documentRevision
                             readonly property int graphModelRevision: backend.graphRevision

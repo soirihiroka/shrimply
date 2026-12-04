@@ -14,6 +14,7 @@
 #include <QPainter>
 #include <QQuickWindow>
 #include <QTouchEvent>
+#include <QTimer>
 #include <QWheelEvent>
 #include <cmath>
 #include <optional>
@@ -25,6 +26,7 @@ struct CodeEditorState {
     rust::Box<QtCodeEditor> editor = new_code_editor();
     std::optional<int> touch;
     std::optional<QPointF> hover;
+    QTimer copilot;
 };
 
 static rust::Str utf8(const QByteArray &text) {
@@ -95,12 +97,25 @@ CodeEditorItem::CodeEditorItem(QQuickItem *parent)
     setFlag(ItemAcceptsInputMethod, true);
     setActiveFocusOnTab(true);
     connect(this, &QQuickItem::windowChanged, this, [this] { refresh(); });
+    state_->copilot.setInterval(60);
+    connect(&state_->copilot, &QTimer::timeout, this, [this] {
+        if (state_->editor->tick_copilot()) refresh();
+    });
 }
 
 CodeEditorItem::~CodeEditorItem() = default;
 QString CodeEditorItem::source() const { return qstring(state_->editor->source()); }
 QStringList CodeEditorItem::names() const { return names_; }
 bool CodeEditorItem::dark() const { return dark_; }
+
+void CodeEditorItem::setCopilotKind(const QString &kind) {
+    if (copilotKind_ == kind) return;
+    copilotKind_ = kind;
+    state_->editor->set_copilot_kind(utf8(kind.toUtf8()));
+    if (hasActiveFocus() && !kind.isEmpty()) state_->copilot.start();
+    else state_->copilot.stop();
+    emit copilotKindChanged();
+}
 
 QString CodeEditorItem::hoverText() {
     if (!state_->hover) return {};
@@ -177,12 +192,14 @@ void CodeEditorItem::refresh() {
 void CodeEditorItem::focusInEvent(QFocusEvent *event) {
     QQuickPaintedItem::focusInEvent(event);
     state_->editor->focus(true);
+    if (!copilotKind_.isEmpty()) state_->copilot.start();
     refresh();
 }
 
 void CodeEditorItem::focusOutEvent(QFocusEvent *event) {
     QQuickPaintedItem::focusOutEvent(event);
     const auto previous = source();
+    state_->copilot.stop();
     state_->editor->focus(false);
     refresh();
     if (source() != previous) emit sourceChanged();

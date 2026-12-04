@@ -13,3 +13,7 @@ shrimply-preferences-core.workspace = true
 shrimply-project-service.workspace = true
 shrimply-trust-core.workspace = true
 uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+shrimply-components-core = { workspace = true, features = ["copilot"] }
+shrimply-path-core.workspace = true

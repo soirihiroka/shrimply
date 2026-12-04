@@ -1427,4 +1427,16 @@ impl qobject::InspectorBackend {
                     .collect()
             })
     }
+
+    pub fn expression_copilot_kind(&self, category: i32, item: i32, control: i32) -> QString {
+        self.control(category, item, control)
+            .map(|value| {
+                QString::from(
+                    serde_json::to_string(&value.kind)
+                        .expect("control kind")
+                        .as_str(),
+                )
+            })
+            .unwrap_or_default()
+    }
 }

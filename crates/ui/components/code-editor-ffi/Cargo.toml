@@ -3,7 +3,13 @@ name = "shrimply-code-editor-ffi"
 version.workspace = true
 edition = "2024"
 
+[features]
+copilot = ["dep:serde_json", "dep:shrimply-components-core", "dep:shrimply-project-evaluation"]
+
 [dependencies]
+serde_json = { workspace = true, optional = true }
+shrimply-components-core = { workspace = true, features = ["copilot"], optional = true }
+shrimply-project-evaluation = { workspace = true, optional = true }
 nori = { workspace = true, features = ["widgets"] }
 ebi-core.workspace = true
 ebi-editor.workspace = true
