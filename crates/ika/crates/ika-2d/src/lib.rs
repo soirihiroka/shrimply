@@ -100,7 +100,27 @@ pub fn tessellate_path(
     tolerance: f32,
     work: &mut usize,
 ) -> Result<Mesh, String> {
-    let mut mesh = Mesh::new();
+    tessellate_vertices(
+        path,
+        stroke,
+        fill,
+        tolerance,
+        work,
+        |vertex| vertex.position().to_array(),
+        |vertex| vertex.position().to_array(),
+    )
+}
+
+fn tessellate_vertices<T>(
+    path: &Path,
+    stroke: Option<StrokeOptions>,
+    fill: FillRule,
+    tolerance: f32,
+    work: &mut usize,
+    fill_vertex: impl Fn(FillVertex) -> T,
+    stroke_vertex: impl Fn(StrokeVertex) -> T,
+) -> Result<VertexBuffers<T, u32>, String> {
+    let mut mesh = VertexBuffers::new();
     // Refuse unbounded subdivision before admitting a tessellated path to the frame.
     let mut path_cost = 0;
     for _ in path.iter().flattened(tolerance) {
@@ -114,9 +134,7 @@ pub fn tessellate_path(
         StrokeTessellator::new().tessellate_path(
             path,
             &stroke.with_tolerance(tolerance),
-            &mut BuffersBuilder::new(&mut mesh, |vertex: StrokeVertex| {
-                vertex.position().to_array()
-            }),
+            &mut BuffersBuilder::new(&mut mesh, stroke_vertex),
         )
     } else {
         FillTessellator::new().tessellate_path(
@@ -124,7 +142,7 @@ pub fn tessellate_path(
             &FillOptions::default()
                 .with_fill_rule(fill)
                 .with_tolerance(tolerance),
-            &mut BuffersBuilder::new(&mut mesh, |vertex: FillVertex| vertex.position().to_array()),
+            &mut BuffersBuilder::new(&mut mesh, fill_vertex),
         )
     }
     .map_err(|error| format!("path tessellation: {error:?}"))?;
@@ -132,6 +150,64 @@ pub fn tessellate_path(
         .checked_sub(mesh.indices.len())
         .ok_or("path triangles exceed render work budget")?;
     Ok(mesh)
+}
+
+/// Tessellate a joined screen-space stroke, interpolating normalized depth
+/// with the path so separate parts can cross in the same WebGPU depth pass.
+pub fn depth_stroke(
+    points: &[[f32; 3]],
+    width: f32,
+    progress: f32,
+    tolerance: f32,
+    work: &mut usize,
+) -> Result<VertexBuffers<[f32; 3], u32>, String> {
+    let Some((&first, rest)) = points.split_first() else {
+        return Ok(VertexBuffers::new());
+    };
+    let measure = |a: [f32; 3], b: [f32; 3]| (b[0] - a[0]).hypot(b[1] - a[1]);
+    let mut remaining = if progress < 1. {
+        progress
+            * points
+                .windows(2)
+                .map(|pair| measure(pair[0], pair[1]))
+                .sum::<f32>()
+    } else {
+        f32::INFINITY
+    };
+    let mut path = Path::builder_with_attributes(1);
+    path.begin(point(first[0], first[1]), &[first[2]]);
+    let mut previous = first;
+    for &next in rest {
+        let length = measure(previous, next);
+        if remaining < length {
+            let amount = remaining / length;
+            let [x, y, depth] =
+                std::array::from_fn(|i| previous[i] + (next[i] - previous[i]) * amount);
+            path.line_to(point(x, y), &[depth]);
+            break;
+        }
+        path.line_to(point(next[0], next[1]), &[next[2]]);
+        remaining -= length;
+        previous = next;
+    }
+    path.end(false);
+    tessellate_vertices(
+        &path.build(),
+        Some(
+            StrokeOptions::default()
+                .with_line_width(width)
+                .with_line_join(LineJoin::Round)
+                .with_line_cap(LineCap::Round),
+        ),
+        FillRule::NonZero,
+        tolerance,
+        work,
+        |_| unreachable!("depth strokes only tessellate a stroke"),
+        |mut vertex| {
+            let position = vertex.position();
+            [position.x, position.y, vertex.interpolated_attributes()[0]]
+        },
+    )
 }
 
 #[cfg(feature = "svg")]

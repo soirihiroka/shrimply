@@ -25,13 +25,14 @@ struct Vertex {
     local: [f32; 2],
     uv: [f32; 2],
     draw: u32,
+    normal: [i16; 4],
 }
 
 impl Vertex {
     const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Self>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Uint32],
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Uint32, 4 => Snorm16x4],
     };
 }
 
@@ -1170,6 +1171,12 @@ impl FrameData {
                         ]
                     },
                     draw,
+                    normal: face
+                        .as_ref()
+                        .and_then(|face| face.normals.get(index))
+                        .map_or([0; 4], |&[x, y, z]| {
+                            [x, y, z, 0.].map(|n| (n * f32::from(i16::MAX)).round() as i16)
+                        }),
                 }
             });
         self.mesh(vertices, &primitive.mesh.indices)
@@ -1205,6 +1212,7 @@ impl FrameData {
                 local: [0.; 2],
                 uv: uv.to_array(),
                 draw,
+                normal: [0; 4],
             }
         });
         self.mesh(vertices, &[0, 1, 2, 2, 3, 0])

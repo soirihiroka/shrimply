@@ -3,6 +3,7 @@ struct Vertex {
     @location(0) @interpolate(linear) local: vec2<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) @interpolate(flat) draw: u32,
+    @location(3) normal: vec3<f32>,
 }
 
 struct Paint {
@@ -40,6 +41,7 @@ fn vertex(
     @location(1) local: vec2<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) draw: u32,
+    @location(4) normal: vec4<f32>,
 ) -> Vertex {
     let paint = draws[draw];
     let depth = clamp(dot(paint.depth.xyz, vec3<f32>(local, 1.0)), 0.0, 1.0);
@@ -50,7 +52,7 @@ fn vertex(
         let z = clamp(dot(paint.projection[2], pos), 0.0, w);
         clip_position = vec4<f32>(dot(paint.projection[0], pos), dot(paint.projection[1], pos), z, w);
     }
-    return Vertex(clip_position, local, uv, draw);
+    return Vertex(clip_position, local, uv, draw, normal.xyz);
 }
 
 fn box_edge(local: vec2f, bounds: vec4f, radius: f32, continuous: bool) -> f32 {
@@ -178,7 +180,11 @@ fn shade(in: Vertex) -> vec4<f32> {
         color = mix(a.color, b.color, clamp((t - a.offset) / (b.offset - a.offset), 0.0, 1.0));
     }
     let light = normalize(vec3f(-0.5, 0.65, 1.0));
-    let diffuse = abs(dot(draw.normal.xyz, light));
+    var normal = draw.normal.xyz;
+    if dot(in.normal, in.normal) > 0.000001 {
+        normal = normalize(in.normal);
+    }
+    let diffuse = abs(dot(normal, light));
     let illumination = mix(1.0, 0.45 + 0.55 * diffuse, draw.normal.w);
     color = vec4f(color.rgb * illumination, color.a * opacity);
     if draw.image.x == 3u {

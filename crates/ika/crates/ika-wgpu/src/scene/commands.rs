@@ -115,6 +115,7 @@ pub struct Geometry {
 /// Camera-space vertex positions matching the mesh vertex order.
 pub struct Projection<'a> {
     pub positions: &'a [[f32; 3]],
+    pub normals: &'a [[f32; 3]],
     pub zoom: f32,
     pub weight_z: f32,
     pub clip_depth: [f32; 2],

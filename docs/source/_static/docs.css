@@ -702,13 +702,13 @@ td img:not(.action-icon) { max-width: none; }
   }
   #nav-toggle { display: none; }
   .sidebar {
-    contain: size;
-  }
-  .sidebar-content {
     position: sticky;
     top: var(--header-visible);
-    max-height: min(100%, calc(100dvh - var(--header-visible)));
+    contain: size;
+    max-height: calc(100dvh - var(--header-visible));
     overflow: auto;
+  }
+  .sidebar-content {
     width: var(--sidebar-width);
     max-width: 100%;
     margin-inline-start: auto;

@@ -294,7 +294,10 @@ struct View {
 
 impl View {
     fn transform(&self, point: [f64; 3]) -> DVec3 {
-        let point = DVec3::from_array(point) - DVec3::from_array(self.camera.target);
+        self.rotate(DVec3::from_array(point) - DVec3::from_array(self.camera.target))
+    }
+
+    fn rotate(&self, point: DVec3) -> DVec3 {
         DVec3::new(
             point.dot(self.right),
             point.dot(self.up),
@@ -325,31 +328,39 @@ impl View {
         [point.x * scale, -point.y * scale]
     }
 
-    fn clip(&self, points: &mut Vec<DVec3>, closed: bool) {
+    fn clip<T: Copy>(
+        &self,
+        points: &mut Vec<T>,
+        closed: bool,
+        depth: impl Fn(T) -> f64,
+        mix: impl Fn(T, T, f64) -> T,
+    ) {
         if !self.camera.perspective {
             return;
         }
         let near = self.near();
+        let inside = |point| depth(point) <= near;
+        let cross = |a, b| mix(a, b, (near - depth(a)) / (depth(b) - depth(a)));
         let original = std::mem::take(points);
         if closed {
             let mut a = *original.last().expect("face has at least three vertices");
             for b in original {
-                if (a.z <= near) != (b.z <= near) {
-                    points.push(a.lerp(b, (near - a.z) / (b.z - a.z)));
+                if inside(a) != inside(b) {
+                    points.push(cross(a, b));
                 }
-                if b.z <= near {
+                if inside(b) {
                     points.push(b);
                 }
                 a = b;
             }
         } else if let [a, b] = original.as_slice() {
-            match (a.z <= near, b.z <= near) {
+            match (inside(*a), inside(*b)) {
                 (true, true) => points.extend([*a, *b]),
-                (true, false) => points.extend([*a, a.lerp(*b, (near - a.z) / (b.z - a.z))]),
-                (false, true) => points.extend([a.lerp(*b, (near - a.z) / (b.z - a.z)), *b]),
+                (true, false) => points.extend([*a, cross(*a, *b)]),
+                (false, true) => points.extend([cross(*a, *b), *b]),
                 (false, false) => {}
             }
-        } else if original[0].z <= near {
+        } else if inside(original[0]) {
             points.extend(original);
         }
     }
@@ -373,6 +384,8 @@ pub struct Series {
     columns: usize,
     #[serde(default)]
     triangles: Vec<[usize; 3]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    normals: Vec<[f64; 3]>,
     #[serde(default)]
     lit: bool,
     width: Fraction,
@@ -387,11 +400,20 @@ impl Series {
             [
                 (
                     "kind",
-                    Type::string_choices(["path", "points", "surface", "vectors", "mesh"]),
+                    Type::string_choices([
+                        "path",
+                        "points",
+                        "surface",
+                        "vectors",
+                        "mesh",
+                        "arrows",
+                        "streamline",
+                    ]),
                 ),
                 ("points", points_type(3, Unit::Length)),
                 ("columns", NUM),
                 ("triangles", list_type(vector_type(NUM, 3))),
+                ("normals", points_type(3, Unit::Number)),
                 ("lit", Type::Bool),
                 ("width", LEN),
                 ("radius", LEN),
@@ -402,6 +424,15 @@ impl Series {
             .map(|(key, ty)| (key.to_owned(), ty))
             .collect(),
         )
+    }
+
+    pub fn input_type() -> Type {
+        let current = Self::ty();
+        let Type::Record(mut legacy) = current.clone() else {
+            unreachable!("3D series record")
+        };
+        legacy.remove("normals");
+        Type::Union(vec![current, Type::Record(legacy)])
     }
 
     pub fn read(value: &Value) -> Result<Self, String> {
@@ -421,10 +452,18 @@ impl Series {
             .map(|value| mesh_triangles(value, points.len()))
             .transpose()?
             .unwrap_or_default();
+        let normals = fields
+            .get("normals")
+            .map(|value| read_points(value, Unit::Number))
+            .transpose()?
+            .unwrap_or_default();
+        if !normals.is_empty() && (kind != "mesh" || normals.len() != points.len()) {
+            return Err("mesh normals must match its vertices".into());
+        }
         match kind {
-            "path" | "points" => {}
+            "path" | "streamline" | "points" => {}
             "mesh" if !triangles.is_empty() => {}
-            "vectors" if points.len() % 2 == 0 => {}
+            "vectors" | "arrows" if points.len() % 2 == 0 => {}
             "surface"
                 if columns >= 2
                     && points.len() >= columns.saturating_mul(2)
@@ -441,6 +480,7 @@ impl Series {
             points,
             columns,
             triangles,
+            normals,
             lit: fields
                 .get("lit")
                 .map(Value::boolean)
@@ -479,9 +519,9 @@ impl Series {
 
     fn primitive_count(&self) -> usize {
         match self.kind.as_str() {
-            "path" => self.points.len().saturating_sub(1),
+            "path" | "streamline" => self.points.len().saturating_sub(1),
             "points" => self.points.len(),
-            "vectors" => self.points.len() / 2,
+            "vectors" | "arrows" => self.points.len() / 2,
             "mesh" => self.triangles.len(),
             "surface" => (self.points.len() / self.columns - 1) * (self.columns - 1),
             _ => 0,
@@ -489,14 +529,19 @@ impl Series {
     }
 
     fn projected_count(&self) -> usize {
-        self.primitive_count() * if self.kind == "surface" { 2 } else { 1 }
+        self.primitive_count()
+            * if matches!(self.kind.as_str(), "surface" | "arrows") {
+                2
+            } else {
+                1
+            }
     }
 
     fn primitives(&self) -> impl Iterator<Item = ([usize; 4], usize, bool)> + '_ {
         (0..self.primitive_count()).map(|index| match self.kind.as_str() {
-            "path" => ([index, index + 1, 0, 0], 2, false),
+            "path" | "streamline" => ([index, index + 1, 0, 0], 2, false),
             "points" => ([index, 0, 0, 0], 1, false),
-            "vectors" => ([index * 2, index * 2 + 1, 0, 0], 2, false),
+            "vectors" | "arrows" => ([index * 2, index * 2 + 1, 0, 0], 2, false),
             "mesh" => {
                 let [a, b, c] = self.triangles[index];
                 ([a, b, c, 0], 3, index % 2 != 0)
@@ -614,11 +659,79 @@ impl Scene {
                 .iter()
                 .map(|&vertex| within(vertex).then(|| projection(vertex)))
                 .collect();
+            if series.kind == "streamline" {
+                let mut run = Vec::new();
+                let mut part = 0;
+                let mut finish = |run: &mut Vec<ProjectedPoint>| {
+                    if run.len() >= 2 {
+                        let points = Arc::new(run.iter().map(|p| point(p.device)).collect());
+                        let geometry = Arc::new(Geometry::Polyline {
+                            points,
+                            width: series.width,
+                        });
+                        let mut path = child(
+                            root,
+                            format!("series/{label}/{part}"),
+                            geometry,
+                            [0.; 2],
+                            series.paint.clone(),
+                        );
+                        path.layout.spatial_path =
+                            Some(Arc::new(run.iter().map(|p| p.depth as f32).collect()));
+                        path.layout.spatial_depth = Some([0.; 3]);
+                        children.push_back(path);
+                        part += 1;
+                    }
+                    run.clear();
+                };
+                for (i, pair) in projected.windows(2).enumerate() {
+                    match pair {
+                        [Some(a), Some(b)] => {
+                            if run.is_empty() {
+                                run.push((*a)?);
+                            }
+                            run.push((*b)?);
+                        }
+                        [None, None] => {}
+                        _ => {
+                            let mut edge = points[i..=i + 1].to_vec();
+                            view.clip(&mut edge, false, |point| point.z, DVec3::lerp);
+                            if run.is_empty() {
+                                run.push(projection(edge[0])?);
+                            }
+                            run.push(projection(edge[1])?);
+                            if pair[1].is_none() {
+                                finish(&mut run);
+                            }
+                        }
+                    }
+                }
+                finish(&mut run);
+                continue;
+            }
+            let smooth = series.lit && !series.normals.is_empty();
+            let normals: Vec<_> = if smooth {
+                series
+                    .normals
+                    .iter()
+                    .map(|&[x, y, z]| {
+                        view.rotate(DVec3::new(x * self.depth, y * self.depth, z))
+                            .try_normalize()
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let normal = |i| normals.get(i).copied().unwrap_or_default();
             let marker = (series.kind == "points").then(|| {
                 Arc::new(Geometry::Circle {
                     radius: series.radius,
                 })
             });
+            let arrow_width = (series.kind == "arrows")
+                .then(|| crate::math::to_f64(series.width))
+                .transpose()?;
             for (index, (indices, count, alternate)) in series.primitives().enumerate() {
                 let fill = if alternate {
                     series.back.as_ref().unwrap_or(&series.paint)
@@ -636,31 +749,72 @@ impl Scene {
                 {
                     let patch = &patch[..count.min(3)];
                     let mut vertices = [ProjectedPoint::default(); 4];
+                    let mut shading = [DVec3::ZERO; 4];
                     let visible_count = patch.iter().filter(|&&i| projected[i].is_some()).count();
                     let visible = if visible_count == patch.len() {
-                        for (vertex, &i) in vertices.iter_mut().zip(patch) {
+                        for ((vertex, shade), &i) in
+                            vertices.iter_mut().zip(&mut shading).zip(patch)
+                        {
                             *vertex = projected[i].expect("visible vertex")?;
+                            *shade = normal(i);
                         }
                         patch.len()
                     } else if visible_count == 0 {
                         continue;
                     } else {
-                        let mut input: Vec<_> = patch.iter().map(|&i| points[i]).collect();
-                        view.clip(&mut input, count > 2);
+                        let mut input: Vec<_> =
+                            patch.iter().map(|&i| (points[i], normal(i))).collect();
+                        view.clip(
+                            &mut input,
+                            count > 2,
+                            |(point, _)| point.z,
+                            |(a, na), (b, nb), t| (a.lerp(b, t), na.lerp(nb, t)),
+                        );
                         if input.len() < patch.len() {
                             continue;
                         }
-                        for (vertex, &point) in vertices.iter_mut().zip(&input) {
+                        for ((vertex, shade), &(point, n)) in
+                            vertices.iter_mut().zip(&mut shading).zip(&input)
+                        {
                             *vertex = projection(point)?;
+                            *shade = n;
                         }
                         input.len()
                     };
-                    let positions = vertices.map(|vertex| vertex.device);
+                    let mut positions = vertices.map(|vertex| vertex.device);
                     let depths = vertices.map(|vertex| vertex.depth);
                     let Some(depth_plane) = depth_plane(&positions[..visible], &depths[..visible])
                     else {
                         continue;
                     };
+                    if let Some(width) = arrow_width
+                        && projected[indices[1]].is_some()
+                    {
+                        let tip = DVec2::from_array(positions[1]);
+                        let edge = tip - DVec2::from_array(positions[0]);
+                        let Some(direction) = edge.try_normalize() else {
+                            continue;
+                        };
+                        let length = (4. * width).min(0.4 * edge.length());
+                        let base = tip - direction * length;
+                        let wing = direction.perp() * (0.5 * length);
+                        let points = [tip, base + wing, base - wing]
+                            .into_iter()
+                            .map(|vertex| checked_projection(vertex.to_array()).map(point))
+                            .collect::<Result<_, _>>()?;
+                        let mut head = child(
+                            root,
+                            format!("series/{label}/{index}/tip"),
+                            Arc::new(Geometry::Polygon {
+                                points: Arc::new(points),
+                            }),
+                            [0.; 2],
+                            fill.clone(),
+                        );
+                        head.layout.spatial_depth = Some(depth_plane);
+                        children.push_back(head);
+                        positions[1] = base.to_array();
+                    }
                     let (geometry, at) = if let Some(marker) = &marker {
                         (marker.clone(), positions[0])
                     } else {
@@ -689,6 +843,14 @@ impl Scene {
                                 .iter()
                                 .map(|vertex| vertex.view)
                                 .collect(),
+                            normals: if smooth {
+                                shading[..visible]
+                                    .iter()
+                                    .map(|n| n.as_vec3().to_array())
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            },
                             zoom: self.camera.zoom as f32,
                             weight_z: weight_z as f32,
                             clip_depth: clip_depth.map(|value| value as f32),
@@ -800,7 +962,7 @@ impl Plot {
         Some(match property {
             PlotCamera => Camera::ty(),
             PlotDepth => NUM,
-            PlotSeries => list_type(Series::ty()),
+            PlotSeries => list_type(Series::input_type()),
             PlotPoints => points_type(2, Unit::Number),
             PlotPaint => Paint::ty(),
             PlotRadius | PlotStrokeWidth => LEN,
@@ -900,6 +1062,7 @@ impl Plot {
                         .map(|series| {
                             std::mem::size_of_val(series.points.as_slice())
                                 + std::mem::size_of_val(series.triangles.as_slice())
+                                + std::mem::size_of_val(series.normals.as_slice())
                         })
                         .sum::<usize>()
             }
@@ -921,6 +1084,10 @@ impl Series {
                 number(Fraction::from(self.columns as u64), Unit::Number),
             ),
             ("triangles".to_owned(), triangle_list(&self.triangles)),
+            (
+                "normals".to_owned(),
+                vector_list(&self.normals, Unit::Number)?,
+            ),
             ("lit".to_owned(), Value::Bool(self.lit)),
             ("width".to_owned(), number(self.width, Unit::Length)),
             ("radius".to_owned(), number(self.radius, Unit::Length)),

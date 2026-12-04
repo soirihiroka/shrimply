@@ -15,15 +15,21 @@ pub enum Op {
     ToPolar,
     ToWorld,
     FromWorld,
+    Arrow,
+    Flash,
+    PathPoint,
 }
 
 impl Op {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Camera,
         Self::Project,
         Self::Path,
         Self::Scatter,
         Self::SurfaceGrid,
+        Self::Arrow,
+        Self::Flash,
+        Self::PathPoint,
     ];
 
     pub fn from_method(name: &str) -> Option<Self> {
@@ -51,6 +57,15 @@ impl Op {
             ),
             Self::Path => ("Path3D", "Connect world points as a 3D line series."),
             Self::Scatter => ("Scatter3D", "Draw markers at world points."),
+            Self::Arrow => (
+                "Arrow3D",
+                "Draw a depth-tested arrow between two world points.",
+            ),
+            Self::Flash => (
+                "StreamlineFlash",
+                "Move a highlighted interval along a 3D path.",
+            ),
+            Self::PathPoint => ("point_on_path3d", "Sample a world point along a 3D path."),
             Self::SurfaceGrid => (
                 "SurfaceGrid",
                 "Draw a surface from a rectangular grid of world points.",
@@ -121,6 +136,32 @@ impl Op {
                     Series::ty(),
                 )
             }
+            Self::Arrow => (
+                vec![
+                    ("start", vector_type(LEN, 3), true),
+                    ("end", vector_type(LEN, 3), true),
+                    ("stroke_width", LEN, false),
+                    ("fill", Paint::ty(), false),
+                ],
+                Series::ty(),
+            ),
+            Self::Flash => (
+                vec![
+                    ("path", Series::input_type(), true),
+                    ("progress", NUM, true),
+                    ("span", NUM, false),
+                    ("stroke_width", LEN, false),
+                    ("fill", Paint::ty(), false),
+                ],
+                Series::ty(),
+            ),
+            Self::PathPoint => (
+                vec![
+                    ("path", Series::input_type(), true),
+                    ("progress", NUM, true),
+                ],
+                vector_type(LEN, 3),
+            ),
             Self::SurfaceGrid => (
                 vec![
                     ("points", points_type(3, Unit::Length), true),
@@ -141,6 +182,101 @@ impl Op {
         let required = |name| args.get(name).ok_or_else(|| format!("missing {name}"));
         match self {
             Self::Spatial(op) => op.evaluate(args, reserve),
+            Self::Arrow => {
+                let start = required("start")?;
+                let end = required("end")?;
+                if read_vector::<3>(start, Unit::Length)? == read_vector::<3>(end, Unit::Length)? {
+                    return Err("Arrow3D requires distinct endpoints".into());
+                }
+                series_value(
+                    "arrows",
+                    Value::List(vec![start.clone(), end.clone()].into()),
+                    0,
+                    args,
+                )
+            }
+            Self::Flash | Self::PathPoint => {
+                let input = required("path")?;
+                let Value::Record(fields) = input else {
+                    return Err("expected a 3D path".into());
+                };
+                if !matches!(
+                    fields.get("kind").map(Value::string).transpose()?,
+                    Some("path" | "streamline")
+                ) {
+                    return Err("expected a 3D path".into());
+                }
+                let points = fields
+                    .get("points")
+                    .ok_or("3D path is missing its points")?
+                    .list()?;
+                let progress = crate::math::to_f64(required("progress")?.number()?.value)?;
+                let last = points.len().saturating_sub(1) as f64;
+                let sample = |position: f64| {
+                    let i = position.floor() as usize;
+                    let a = points.get(i).ok_or("3D path has no points")?;
+                    if position.fract() == 0. {
+                        return Ok(a.clone());
+                    }
+                    let a = DVec3::from_array(read_vector(a, Unit::Length)?);
+                    let b = DVec3::from_array(read_vector(&points[i + 1], Unit::Length)?);
+                    super::output_vector(
+                        a.lerp(b, position.fract()).to_array().into(),
+                        Unit::Length,
+                    )
+                };
+                if self == Self::PathPoint {
+                    return sample(progress.clamp(0., 1.) * last);
+                }
+                let span = args
+                    .get("span")
+                    .map(|value| crate::math::to_f64(value.number()?.value))
+                    .transpose()?
+                    .unwrap_or(0.12);
+                if !(0. < span && span <= 1.) {
+                    return Err("StreamlineFlash span must be greater than 0 and at most 1".into());
+                }
+                let head = progress * (1. + span);
+                let start = (head - span).max(0.) * last;
+                let end = head.min(1.) * last;
+                let count = if start < end {
+                    end.ceil() as usize - start.floor() as usize + 1
+                } else {
+                    0
+                };
+                reserve(NativeCost {
+                    work: count,
+                    bytes: 0,
+                    output_bytes: count.saturating_mul(std::mem::size_of::<Value>() * 4),
+                })?;
+                let mut visible = Vec::with_capacity(count);
+                if count > 0 {
+                    visible.push(sample(start)?);
+                    visible.extend(
+                        points
+                            .iter()
+                            .skip(start.floor() as usize + 1)
+                            .take(end.ceil() as usize - start.floor() as usize - 1)
+                            .cloned(),
+                    );
+                    visible.push(sample(end)?);
+                }
+                let mut fields = fields.clone();
+                fields.insert("points".into(), Value::List(visible.into()));
+                fields
+                    .entry("normals".into())
+                    .or_insert_with(|| Value::List(Vec::new().into()));
+                if let Some(fill) = args.get("fill") {
+                    fields.insert("fill".into(), fill.clone());
+                }
+                if let Some(width) = args.get("stroke_width") {
+                    if width.number()?.value <= Fraction::from(0) {
+                        return Err("stroke_width must be positive".into());
+                    }
+                    fields.insert("width".into(), width.clone());
+                }
+                Ok(Value::Record(fields))
+            }
             Self::Camera => Camera::read(args)?.value(),
             Self::Project => {
                 let camera = camera(args.get("camera"))?;
@@ -268,6 +404,12 @@ pub fn series_value(
     Ok(Value::Record(OrdMap::from_iter([
         ("kind".to_owned(), Value::String(kind.into())),
         ("points".to_owned(), points),
+        (
+            "normals".to_owned(),
+            args.get("normals")
+                .cloned()
+                .unwrap_or_else(|| Value::List(Vec::new().into())),
+        ),
         (
             "lit".to_owned(),
             args.get("lit").cloned().unwrap_or(Value::Bool(false)),

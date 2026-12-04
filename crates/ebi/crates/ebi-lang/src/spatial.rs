@@ -18,8 +18,8 @@ pub(crate) fn builtins() -> impl Iterator<Item = Builtin> {
         .into_iter()
         .map(|name| {
             let mut parameters = vec![
-                parameter("series", list_type(Series::ty()), false),
-                parameter("children", list_type(Series::ty()), false),
+                parameter("series", list_type(Series::input_type()), false),
+                parameter("children", list_type(Series::input_type()), false),
                 parameter("depth", Type::Numeric(Unit::Number), false),
                 parameter("camera", Camera::ty(), false),
             ];

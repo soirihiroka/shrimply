@@ -10,25 +10,33 @@ fn tiles(): List<Element> {
     ]
 }
 
+let row_count = 4
+let label_height = 15pt
+let section_gap = 5pt
+
+fn caption(label: String): Element {
+    return <Text text-sm height={label_height} fill="light1">{label}</Text>
+}
+
 mut compression = 0
 sig row_width = 100% - 42% * compression
 sig row_height = 32pt - 6pt * compression
 sig column_width = 100% - 18% * compression
-sig column_height = 198pt - 82pt * compression
+sig column_height = row_count * row_height + (row_count - 1) * (label_height + 2 * section_gap)
 
 <Box w-94% h-244 p-10 gap-12 flex-row items-start rounded-xl bg-dark4
     x_align={Align.Center} y_align={Align.Center}>
-    <Box w-70% shrink-0 flex-col gap-5>
-        <Text text-sm fill="light1">Fixed gap</Text>
+    <Box w-70% shrink-0 flex-col gap={section_gap}>
+        {caption("Fixed gap")}
         <Box width={row_width} height={row_height} p-6 flex-row gap-10 items-center
             rounded-8 bg-dark3 children={tiles()}/>
-        <Text text-sm fill="light1">Space between</Text>
+        {caption("Space between")}
         <Box width={row_width} height={row_height} p-6 flex-row justify-between items-center
             rounded-8 bg-dark3 children={tiles()}/>
-        <Text text-sm fill="light1">Space around</Text>
+        {caption("Space around")}
         <Box width={row_width} height={row_height} p-6 flex-row justify-around items-center
             rounded-8 bg-dark3 children={tiles()}/>
-        <Text text-sm fill="light1">Row growth</Text>
+        {caption("Row growth")}
         <Box width={row_width} height={row_height} p-6 gap-10 flex-row rounded-8 bg-dark3>
             <Box w-26 h-full shrink-0 rounded-5 bg-blue3/>
             <Box basis-48 grow h-full rounded-5 bg-purple3/>
@@ -36,12 +44,12 @@ sig column_height = 198pt - 82pt * compression
             <Box w-26 h-full shrink-0 rounded-5 bg-green3/>
         </Box>
     </Box>
-    <Box grow flex-col gap-5>
-        <Text text-sm fill="light1">Column growth</Text>
+    <Box grow flex-col gap={section_gap}>
+        {caption("Column growth")}
         <Box width={column_width} height={column_height} p-6 gap-6 flex-col items-center rounded-8 bg-dark3>
             <Box w-26 h-18 shrink-0 rounded-5 bg-blue3/>
-            <Box w-26 basis-34 grow rounded-5 bg-purple3/>
-            <Box w-26 basis-34 flex_grow={2} rounded-5 bg-orange3/>
+            <Box w-26 basis-60 grow rounded-5 bg-purple3/>
+            <Box w-26 basis-60 flex_grow={2} rounded-5 bg-orange3/>
             <Box w-26 h-18 shrink-0 rounded-5 bg-green3/>
         </Box>
     </Box>

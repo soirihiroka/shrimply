@@ -38,7 +38,15 @@ const METHODS: &[(&str, &str)] = &[
     ("ThreeDAxes.scatter", "Mark three-dimensional data points."),
     (
         "ThreeDAxes.vector_field",
-        "Sample a three-dimensional vector field on a regular grid.",
+        "Draw directional arrows from a three-dimensional vector field.",
+    ),
+    (
+        "ThreeDAxes.streamlines",
+        "Trace a three-dimensional vector field from the given seed points.",
+    ),
+    (
+        "ThreeDAxes.streamline",
+        "Trace a three-dimensional vector field from one seed point.",
     ),
 ];
 
@@ -127,8 +135,31 @@ fn operation((name, doc): (&'static str, &'static str)) -> Builtin {
             p("y_range", range()),
             p("z_range", range()),
             p("vector_scale", NUMBER),
+            p("max_length", LENGTH),
         ]),
-        "Wireframe" => params.push(req("surface", Series::ty())),
+        "ThreeDAxes.streamline" | "ThreeDAxes.streamlines" => {
+            let single = name == "ThreeDAxes.streamline";
+            params.extend([
+                if single {
+                    req("seed", vector_type(NUMBER, 3))
+                } else {
+                    req("seeds", points_type(3, Unit::Number))
+                },
+                p("dt", NUMBER),
+                p("steps", NUMBER),
+                p("stride", NUMBER),
+                p("fill", Paint::ty()),
+                p("stroke_width", LENGTH),
+            ]);
+            let series = Series::ty();
+            let result = if single {
+                series
+            } else {
+                projection::list_type(series)
+            };
+            return visual(name, doc, params, result, true);
+        }
+        "Wireframe" => params.push(req("surface", Series::input_type())),
         _ => unreachable!("registered 3D plot"),
     }
     if callback(name).is_some() {
@@ -153,7 +184,9 @@ pub(super) fn callback(name: &str) -> Option<(usize, Type)> {
         "ThreeDAxes.plot_surface" => Some((2, NUMBER)),
         "ThreeDAxes.plot_parametric_surface" | "Surface" => Some((2, point)),
         "ThreeDAxes.plot_parametric_curve" | "ParametricCurve3D" => Some((1, point)),
-        "ThreeDAxes.vector_field" => Some((3, point)),
+        "ThreeDAxes.vector_field" | "ThreeDAxes.streamline" | "ThreeDAxes.streamlines" => {
+            Some((3, point))
+        }
         _ => None,
     }
 }
@@ -224,25 +257,71 @@ pub(super) fn sample(
             return Err("3D vector field exceeds 4096 vectors; increase grid spacing".into());
         }
         let scale = positive(num(args, "vector_scale", 0.3)?, "vector_scale")?;
+        let mut spacing = f64::INFINITY;
+        for (axis, values) in axes.0.iter().zip([&xs, &ys, &zs]) {
+            if let [a, b, ..] = values.as_slice() {
+                spacing = spacing.min((axis.coordinate(*b)? - axis.coordinate(*a)?).abs());
+            }
+        }
+        let limit = if args.contains_key("max_length") {
+            positive(num(args, "max_length", 0.)?, "max_length")?
+        } else {
+            0.8 * spacing
+        };
         let mut pairs = Vec::new();
         for z in zs {
             for &y in &ys {
                 for &x in &xs {
                     let at = [x, y, z];
                     let delta: [f64; 3] = read_vector(&call(function, &at)?, Unit::Number)?;
-                    pairs.extend([
-                        axes.transform(at)?,
-                        axes.transform(std::array::from_fn(|i| at[i] + scale * delta[i]))?,
-                    ]);
+                    let start = axes.transform(at)?;
+                    let end = axes.transform(std::array::from_fn(|i| at[i] + scale * delta[i]))?;
+                    pairs.extend([start, math::spatial::limit_vector(start, end, limit)]);
                 }
             }
         }
         return projection::native::series_value(
-            "vectors",
+            "arrows",
             vector_list(&pairs, Unit::Length)?,
             0,
             args,
         );
+    }
+    if matches!(name, "ThreeDAxes.streamline" | "ThreeDAxes.streamlines") {
+        let single = name == "ThreeDAxes.streamline";
+        let seeds = if single {
+            vec![read_vector(required(args, "seed")?, Unit::Number)?]
+        } else {
+            read_points(required(args, "seeds")?, Unit::Number)?
+        };
+        let steps = integer(args, "steps", 96, 4096)?;
+        let stride = integer(args, "stride", 1, steps)?;
+        if seeds.len().saturating_mul(steps) > 8192 {
+            return Err(
+                "3D streamlines exceed 8192 integration steps; use fewer seeds or steps".into(),
+            );
+        }
+        let dt = positive(num(args, "dt", 0.05)?, "dt")?;
+        let mut lines = Vec::with_capacity(seeds.len());
+        for seed in seeds {
+            let points = math::spatial::streamline(seed, dt, steps, stride, |point| {
+                read_vector(&call(function, &point)?, Unit::Number)
+            })?
+            .into_iter()
+            .map(|point| axes.transform(point))
+            .collect::<Result<Vec<_>, _>>()?;
+            lines.push(projection::native::series_value(
+                "streamline",
+                vector_list(&math::spatial::smooth_path(&points)?, Unit::Length)?,
+                0,
+                args,
+            )?);
+        }
+        return if single {
+            Ok(lines.pop().expect("one path for one seed"))
+        } else {
+            Ok(Value::List(lines.into()))
+        };
     }
     let height = name == "ThreeDAxes.plot_surface";
     let ranges = if height {

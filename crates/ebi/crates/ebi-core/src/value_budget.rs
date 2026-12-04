@@ -388,8 +388,12 @@ pub fn charge_with_budget(
             take(
                 bytes,
                 items,
-                std::mem::size_of_val(face.positions.as_slice()),
+                std::mem::size_of_val(face.positions.as_slice())
+                    + std::mem::size_of_val(face.normals.as_slice()),
             )?;
+        }
+        if let Some(path) = &value.layout.spatial_path {
+            take(bytes, items, std::mem::size_of_val(path.as_slice()))?;
         }
         if let Some(plot) = &value.layout.plot {
             take(bytes, items, plot.source_bytes())?;

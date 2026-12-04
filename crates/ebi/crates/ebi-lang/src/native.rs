@@ -613,6 +613,7 @@ pub(crate) fn make_element_with_geometry(
         projected_anchor: false,
         spatial_normal: None,
         spatial_face: None,
+        spatial_path: None,
         latex: None,
         text: ebi_core::text::Layout {
             cursors: args

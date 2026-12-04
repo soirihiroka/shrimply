@@ -181,6 +181,7 @@ impl render::DrawCommand for Command {
                 geometry: &draw.geometry,
                 projection: draw.face.as_ref().map(|face| render::Projection {
                     positions: &face.positions,
+                    normals: &face.normals,
                     zoom: face.zoom,
                     weight_z: face.weight_z,
                     clip_depth: face.clip_depth,
@@ -274,10 +275,10 @@ impl Command {
                     std::mem::size_of::<Primitive>()
                         + draw.geometry.mesh.vertices.capacity() * std::mem::size_of::<[f32; 2]>()
                         + draw.geometry.mesh.indices.capacity() * std::mem::size_of::<u32>()
-                        + draw
-                            .face
-                            .as_ref()
-                            .map_or(0, |face| std::mem::size_of_val(face.positions.as_slice()))
+                        + draw.face.as_ref().map_or(0, |face| {
+                            std::mem::size_of_val(face.positions.as_slice())
+                                + std::mem::size_of_val(face.normals.as_slice())
+                        })
                         + draw.geometry.brush.stops.capacity() * std::mem::size_of::<[f32; 5]>()
                         + draw.geometry.clips.capacity() * std::mem::size_of::<Clip>()
                         + draw.image.as_ref().map_or(0, |image| match image {
@@ -667,6 +668,57 @@ impl Drawing<'_> {
         reveal: Reveal,
         opacity: f32,
     ) -> Result<(), String> {
+        if let Some(depths) = &element.layout.spatial_path
+            && let Geometry::Polyline { points, width } = element.geometry.as_ref()
+        {
+            let width = to_f64(*width)? as f32;
+            let points: Vec<_> = points
+                .iter()
+                .zip(depths.iter())
+                .map(|(point, &z)| [point.values[0] as f32, point.values[1] as f32, z])
+                .collect();
+            let bounds =
+                Rect::from_points(points.iter().map(|&[x, y, _]| lyon_path::math::point(x, y)))
+                    .inflate(width / 2., width / 2.);
+            if context.visible(bounds) {
+                let brush = brush_for_paint(&element.fill, bounds)?;
+                if brush.stops.iter().any(|stop| stop[3] > 0.) {
+                    let mesh = ika::draw::depth_stroke(
+                        &points,
+                        width,
+                        to_f64(reveal.progress)? as f32,
+                        context.tolerance(),
+                        &mut self.work,
+                    )?;
+                    if !mesh.indices.is_empty() {
+                        let mut draw = self.path_primitive(
+                            context,
+                            bounds,
+                            brush,
+                            opacity,
+                            Some(context.hit(element, bounds)),
+                        );
+                        draw.geometry.mesh.vertices =
+                            mesh.vertices.iter().map(|&[x, y, _]| [x, y]).collect();
+                        draw.geometry.mesh.indices = mesh.indices;
+                        draw.stroke_hit = true;
+                        draw.face = Some(Arc::new(math::spatial::Face {
+                            positions: mesh
+                                .vertices
+                                .into_iter()
+                                .map(|[x, y, z]| [x, -y, z])
+                                .collect(),
+                            normals: Vec::new(),
+                            zoom: 1.,
+                            weight_z: 0.,
+                            clip_depth: [1., 0.],
+                        }));
+                        self.commands.push(Command::Draw(Box::new(draw)));
+                    }
+                }
+            }
+            return Ok(());
+        }
         if reveal.progress == 1.into()
             && element.stroke.is_none()
             && let Some(face) = &element.layout.spatial_face
