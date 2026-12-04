@@ -235,7 +235,7 @@ impl Session {
         if let Some(uri) = browser_link {
             content.append(&gtk::LinkButton::with_label(
                 uri,
-                Some(tr!("Open GitHub").as_ref()),
+                tr!("Open GitHub").as_ref(),
             ));
         }
         dialog.set_extra_child(Some(&content));
