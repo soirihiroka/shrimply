@@ -11,7 +11,11 @@ use std::sync::Arc;
 pub(crate) use ika::gpu::scene::Brush;
 use ika::gpu::scene::{self as render, Clip, Region};
 
-fn brush_for_paint(paint: &Paint, bounds: Rect) -> Result<Brush, String> {
+pub(crate) fn brush_for_paint(
+    paint: &Paint,
+    bounds: Rect,
+    to_paint: Affine2,
+) -> Result<Brush, String> {
     let mut axis = [0.; 3];
     let stops = match paint {
         Paint::Solid(color) => vec![paint_stop(0.into(), color)?],
@@ -26,7 +30,7 @@ fn brush_for_paint(paint: &Paint, bounds: Rect) -> Result<Brush, String> {
                 *angle,
             )?;
             let [start, end] = endpoints.map(|p| Point::new(p[0] as f32, p[1] as f32));
-            axis = Brush::linear_axis(start, end, Affine2::IDENTITY);
+            axis = Brush::linear_axis(start, end, to_paint);
             stops
                 .iter()
                 .map(|stop| paint_stop(stop.offset, &stop.color))
@@ -482,9 +486,10 @@ impl Context {
             Geometry::Text { .. } => "Text",
             Geometry::Outline { .. } => "Outline",
             Geometry::Box { .. } => "Box",
-            Geometry::Media { asset, .. } => match asset.kind {
-                ebi_core::media::Kind::Bitmap => "Image",
-                ebi_core::media::Kind::Svg => "SVG",
+            Geometry::Media { asset, .. } => match (asset.kind, asset.source()) {
+                (_, media::Source::Icon(_)) => "Icon",
+                (media::Kind::Bitmap, _) => "Image",
+                (media::Kind::Svg, _) => "SVG",
             },
             Geometry::Code { .. } => "Code",
         };
@@ -559,7 +564,7 @@ impl Drawing<'_> {
         shape: Shape<'_>,
         hit: Option<Arc<crate::Hit>>,
     ) -> Result<(), String> {
-        let brush = brush_for_paint(shape.paint, shape.bounds)?;
+        let brush = brush_for_paint(shape.paint, shape.bounds, Affine2::IDENTITY)?;
         let draw = self.path_primitive(context, shape.bounds, brush, shape.opacity, hit);
         self.paint_path(
             context,
@@ -776,7 +781,7 @@ impl Drawing<'_> {
             }))
             .inflate(width / 2., width / 2.);
             if context.visible(bounds) {
-                let brush = brush_for_paint(&element.fill, bounds)?;
+                let brush = brush_for_paint(&element.fill, bounds, Affine2::IDENTITY)?;
                 if brush.stops.iter().any(|stop| stop[3] > 0.) {
                     let mut draw = self.path_primitive(
                         context,
@@ -844,7 +849,7 @@ impl Drawing<'_> {
                 lyon_path::math::point(point.values[0] as f32, point.values[1] as f32)
             }));
             if context.visible(bounds) {
-                let brush = brush_for_paint(&element.fill, bounds)?;
+                let brush = brush_for_paint(&element.fill, bounds, Affine2::IDENTITY)?;
                 if brush.stops.iter().any(|stop| stop[3] > 0.) {
                     let mut draw = self.path_primitive(
                         context,
@@ -1050,7 +1055,7 @@ impl Drawing<'_> {
         let half_width = to_f64(*width)? as f32 / 2.;
         let half_height = to_f64(*height)? as f32 / 2.;
         let bounds = rect([-half_width, -half_height, half_width, half_height]);
-        if !context.visible(bounds) {
+        if half_width <= 0. || half_height <= 0. || !context.visible(bounds) {
             return Ok(());
         }
         let mut visible = bounds;
@@ -1079,13 +1084,13 @@ impl Drawing<'_> {
         } else {
             ebi_data::media::prepare(asset, ebi_data::Limits::default())?
         };
-        let fitted = if *fit == media::Fit::Cover && kernel.is_none() {
+        let fitted = if *fit != media::Fit::Fill && kernel.is_none() {
             let source = match image.as_ref() {
                 Prepared::Svg(tree) => [tree.size().width(), tree.size().height()],
                 _ => [asset.width as f32, asset.height as f32],
             };
             let [width, height] =
-                math::media::cover_size(source, [bounds.width(), bounds.height()]);
+                math::media::fit_size(*fit, source, [bounds.width(), bounds.height()]);
             rect([-width / 2., -height / 2., width / 2., height / 2.])
         } else {
             bounds
@@ -1103,7 +1108,15 @@ impl Drawing<'_> {
             Prepared::Shader(image) => {
                 drawing.image(&content, Image::Shader(image.clone()), fitted, opacity, hit)
             }
-            Prepared::Svg(svg) => crate::svg::draw(drawing, &content, svg, fitted, opacity, hit),
+            Prepared::Svg(svg) => crate::svg::draw(
+                drawing,
+                &content,
+                svg,
+                fitted,
+                opacity,
+                hit,
+                matches!(asset.source(), media::Source::Icon(_)).then_some(&element.fill),
+            ),
         };
         let Some(stroke) = &element.stroke else {
             return draw(self, opacity, hit);
@@ -1143,7 +1156,7 @@ impl Drawing<'_> {
                 normal: None,
                 transform: context.transform,
                 clips: context.clips.clone(),
-                brush: brush_for_paint(&Color::parse("white")?.into(), bounds)?,
+                brush: Brush::solid(panko::Color::WHITE),
                 opacity,
                 bounds,
             },

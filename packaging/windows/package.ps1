@@ -98,7 +98,9 @@ foreach ($license in @(
     @{ Source = "vendor/rubberband/COPYING"; Name = "Rubber-Band.txt" },
     @{ Source = "crates/panko/src/css/LICENSE"; Name = "GTK-Pango-Color.txt" },
     @{ Source = "crates/panko/src/css/NOTICE"; Name = "GTK-Pango-Color-NOTICE.txt" },
-    @{ Source = "crates/panko/crates/panko-media/LICENSE-FunDSP"; Name = "FunDSP.txt" }
+    @{ Source = "crates/panko/crates/panko-media/LICENSE-FunDSP"; Name = "FunDSP.txt" },
+    @{ Source = "crates/ika/crates/ika-icons/catalogs/Fluent-LICENSE"; Name = "Fluent-LICENSE" },
+    @{ Source = "crates/ika/crates/ika-icons/catalogs/Material-LICENSE"; Name = "Material-LICENSE" }
 )) {
     Copy-Item (Join-Path $root $license.Source) (Join-Path $licenses $license.Name)
 }

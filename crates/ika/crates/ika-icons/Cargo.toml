@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 base64.workspace = true
+flate2.workspace = true
 panko.workspace = true
 quick-xml.workspace = true
 serde = { workspace = true, features = ["derive"] }

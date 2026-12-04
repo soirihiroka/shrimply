@@ -57,6 +57,7 @@ fn inspect(root: &Element) -> Result<Summary, String> {
         nodes = nodes
             .checked_add(1)
             .ok_or("Texture.draw model work overflow")?;
+        let mut icon_layers = 0;
         match element.geometry.as_ref() {
             Geometry::Text { outline, .. } | Geometry::Outline { outline, .. } => {
                 family |= matches!(
@@ -81,6 +82,15 @@ fn inspect(root: &Element) -> Result<Summary, String> {
                     )
                     .ok_or("Texture.draw code work overflow")?;
             }
+            Geometry::Media { asset, .. }
+                if let crate::media::Source::Icon(icon) = asset.source() =>
+            {
+                let (path_points, layers) = icon.drawing_cost();
+                points = points
+                    .checked_add(path_points)
+                    .ok_or("Texture.draw path work overflow")?;
+                icon_layers = layers + 1;
+            }
             Geometry::Media { asset, .. } => {
                 if asset.kind == crate::media::Kind::Svg {
                     return Err("Texture.draw cannot bound SVG decoding memory; use a bitmap Image or native vector elements instead".into());
@@ -100,6 +110,7 @@ fn inspect(root: &Element) -> Result<Summary, String> {
                             "Texture.draw requires shader textures with an explicit size".into(),
                         );
                     }
+                    crate::media::Source::Icon(_) => unreachable!("bounded icon source"),
                 };
                 media_bytes = media_bytes
                     .checked_add(bytes)
@@ -128,6 +139,7 @@ fn inspect(root: &Element) -> Result<Summary, String> {
             Some(crate::math::projection::Plot::Scene(_))
         )) * 16;
         let extra = spatial
+            + icon_layers
             + usize::from(
                 element.opacity != crate::Fraction::from(1)
                     && element.geometry.children().is_some(),

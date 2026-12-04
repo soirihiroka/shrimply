@@ -631,6 +631,9 @@ impl Element {
         else {
             return Err(format!("{} is not an Image", self.id));
         };
+        if matches!(current.source(), crate::media::Source::Icon(_)) {
+            return Err("Icon artwork is set by its name when constructed".into());
+        }
         *current = asset;
         *current_width = width;
         *current_height = height;
@@ -808,6 +811,9 @@ impl Element {
             Property::Texture => match self.geometry.as_ref() {
                 Geometry::Media { asset, .. } => match asset.source() {
                     crate::media::Source::Texture(texture) => Value::Texture(texture.clone()),
+                    crate::media::Source::Icon(_) => {
+                        return Err("Icon uses bundled vector artwork".into());
+                    }
                     _ => return Err(
                         "this Image has an encoded source; read<Texture> to access editable pixels"
                             .into(),
