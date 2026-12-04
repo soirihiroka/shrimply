@@ -93,9 +93,9 @@ jobs:
             exit 1
           fi
           flatpak remote-add --user --no-gpg-verify shrimply-ci "$GITHUB_WORKSPACE/$FLATPAK_REPO_DIR"
-          flatpak install --user --assumeyes --noninteractive shrimply-ci "$app"
+          flatpak install --user --assumeyes --noninteractive --no-deps --no-related shrimply-ci "$app"
           grep -Eq '^Exec=.*flatpak run .*--command=shrimply .*dev[.]shrimply[.]Shrimply' \
-            "${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/$desktop"
+            "$FLATPAK_USER_DIR/exports/$desktop"
           flatpak run --user --command=shrimply "$app" --version |
             grep -Ex "shrimply dev-.+-\\(${GITHUB_SHA:0:7}\\)"
           flatpak run --user --command=/app/bin/ffmpeg "$app" -hide_banner -encoders |

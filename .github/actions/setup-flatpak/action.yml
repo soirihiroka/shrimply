@@ -17,13 +17,20 @@ runs:
     - name: Configure Flatpak build paths
       shell: bash
       run: |
+        manifest=dev.shrimply.Shrimply.yml
+        branch="$(sed -n 's/^runtime-version: "\([^"]*\)"$/\1/p' "$manifest")"
+        platform="$(awk '/^runtime: / { print $2 }' "$manifest")"
+        sdk="$(awk '/^sdk: / { print $2 }' "$manifest")"
         {
           echo "CARGO_HOME=/usr/local/cargo"
           echo "RUSTUP_HOME=/usr/local/rustup"
           echo "CUDA_VERSION=12.9"
-          echo "GNOME_RUNTIME_VERSION=51"
+          echo "FLATPAK_PLATFORM=${platform:?}//${branch:?}"
+          echo "FLATPAK_SDK=${sdk:?}//${branch:?}"
+          echo "FLATPAK_LLVM_SDK=org.freedesktop.Sdk.Extension.llvm22//26.08"
+          echo "FLATPAK_USER_DIR=${RUNNER_TEMP}/shrimply-flatpak-user"
           echo "FLATPAK_BUILD_DIR=target/flatpak-gtk/build"
-          echo "FLATPAK_BUILDER_OPTIONS=--user --ccache --disable-rofiles-fuse --force-clean --install-deps-from=flathub"
+          echo "FLATPAK_BUILDER_OPTIONS=--user --ccache --disable-rofiles-fuse --force-clean"
           echo "FLATPAK_STATE_DIR=target/flatpak-gtk/state"
         } >> "${GITHUB_ENV}"
 
@@ -113,14 +120,88 @@ runs:
         echo "${CARGO_HOME}/bin" >> "${GITHUB_PATH}"
         "${CARGO_HOME}/bin/rustup" toolchain install --no-self-update
 
-    - name: Install GNOME SDK
+    - name: Resolve Flatpak runtime cache key
+      id: runtime-key
       shell: bash
       run: |
-        flatpak remote-add --user --if-not-exists flathub \
-          https://dl.flathub.org/repo/flathub.flatpakrepo
-        flatpak install --user --assumeyes --noninteractive flathub \
-          "org.gnome.Sdk//${GNOME_RUNTIME_VERSION}" \
-          org.freedesktop.Sdk.Extension.llvm22//26.08
+        refs="$(printf '%s\n' "$FLATPAK_PLATFORM" "$FLATPAK_SDK" "$FLATPAK_LLVM_SDK" |
+          sha256sum | cut -d ' ' -f 1)"
+        prefix="ubuntu-24.04-$RUNNER_ARCH-v1-$refs-"
+        {
+          echo "prefix=$prefix"
+          echo "key=$prefix$(date -u +%Y-%m)"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore the Flatpak runtime installation
+      id: runtime-cache
+      uses: ./.github/actions/release-cache
+      with:
+        mode: restore
+        scope: flatpak-runtime
+        root: ${{ env.FLATPAK_USER_DIR }}
+        key: ${{ steps.runtime-key.outputs.key }}
+        restore-prefix: ${{ steps.runtime-key.outputs.prefix }}
+
+    - name: Verify or install Flatpak runtimes
+      id: runtimes
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.runtime-cache.outputs.cache-hit }}
+        REQUIRE_CACHE: ${{ inputs.require-cache }}
+      run: |
+        refs=("$FLATPAK_PLATFORM" "$FLATPAK_SDK" "$FLATPAK_LLVM_SDK")
+        have_runtimes() {
+          local ref
+          for ref in "${refs[@]}"; do
+            flatpak info --user --show-commit "$ref" >/dev/null 2>&1 || return 1
+          done
+        }
+
+        restored=false
+        if have_runtimes; then
+          restored=true
+          if [[ "$CACHE_HIT" == true ]]; then
+            echo "Using cached GNOME Platform, SDK and LLVM extension."
+            exit 0
+          fi
+        fi
+        if [[ "$REQUIRE_CACHE" == true ]]; then
+          echo "::error::The current Flatpak runtime cache was not restored."
+          exit 1
+        fi
+
+        for delay in 5 15 0; do
+          if flatpak remote-add --user --if-not-exists flathub \
+            https://dl.flathub.org/repo/flathub.flatpakrepo &&
+            flatpak install --user --assumeyes --noninteractive --or-update \
+              flathub "${refs[@]}" &&
+            have_runtimes; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if (( delay > 0 )); then
+            sleep "$delay"
+          fi
+        done
+
+        if [[ "$restored" == true ]] && have_runtimes; then
+          echo "::warning::Flathub runtime refresh failed. Using the last cached installation."
+          exit 0
+        fi
+        echo "::error::Could not install the Flatpak runtimes from Flathub."
+        exit 1
+
+    - name: Save the Flatpak runtime installation
+      if: steps.runtimes.outputs.save == 'true'
+      uses: ./.github/actions/release-cache
+      with:
+        mode: save
+        scope: flatpak-runtime
+        root: ${{ env.FLATPAK_USER_DIR }}
+        paths: |
+          repo
+          runtime
+        key: ${{ steps.runtime-key.outputs.key }}
 
     - name: Resolve Flatpak cache keys
       id: cache-keys
@@ -130,8 +211,8 @@ runs:
         RUST_INPUTS: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}
         CARGO_SOURCES: ${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}
       run: |
-        sdk="$(flatpak info --user --show-commit "org.gnome.Sdk//${GNOME_RUNTIME_VERSION}")"
-        sdk_llvm="$(flatpak info --user --show-commit org.freedesktop.Sdk.Extension.llvm22//26.08)"
+        sdk="$(flatpak info --user --show-commit "$FLATPAK_SDK")"
+        sdk_llvm="$(flatpak info --user --show-commit "$FLATPAK_LLVM_SDK")"
         host_cxx="$(/usr/bin/g++ --version)"
         host_packages="$(dpkg-query -W "cuda-*-${CUDA_VERSION//./-}" 'libclang*18*' \
           clang-18 libllvm18 libc6-dev linux-libc-dev | LC_ALL=C sort)"
