@@ -29,7 +29,7 @@ export const children: Record<string, string[]> = {
     "ebi/scrolling", "ebi/code", "ebi/tex",
   ],
   "ebi/data-and-charts": ["ebi/dataframes", "ebi/charts"],
-  "ebi/charts": ["ebi/charts/functions-and-data", "ebi/charts/3d-plots", "ebi/charts/flow-fields", "ebi/charts/vector-fields", "ebi/charts/distributions"],
+  "ebi/charts": ["ebi/charts/functions-and-data", "ebi/charts/plot", "ebi/charts/flow-fields", "ebi/charts/vector-fields", "ebi/charts/distributions"],
 };
 
 export const movedPages = new Map([
@@ -42,6 +42,7 @@ export const movedPages = new Map([
   ["ebi/index", "ebi/quickstart"],
   ["ebi/code-view", "ebi/code"],
   ["ebi/editor-and-presenter", "ebi/presenter"],
+  ["ebi/charts/3d-plots", "ebi/charts/plot"],
   ...[...platformPages, ...extraPages].map((page) => [page.split("/")[1], page]),
   ...[
     "editor/media", "editor/modifiers", "editor/export", ...mediaGuides,

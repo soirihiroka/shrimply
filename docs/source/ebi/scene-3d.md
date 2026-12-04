@@ -42,6 +42,6 @@ Solids and indexed meshes are shaded by default. Use `smooth=true` on `Sphere`, 
 
 ## Place plots and annotations in a scene
 
-`ThreeDAxes.frame()`, `ax.plot_surface(f)`, and `ax.plot_parametric_curve(f)` produce objects for the same `Scene3D`. Use `ax.c2p([x, y, z])` to place solids at data coordinates. [3D plots](charts/3d-plots.md) shows a face-on view that tilts and gains depth. [Flow fields](charts/flow-fields.md) uses streamlines and moving highlights to show the Lorenz attractor.
+`ThreeDAxes.frame()`, `ax.plot_surface(f)`, and `ax.plot_parametric_curve(f)` produce objects for the same `Scene3D`. Use `ax.c2p([x, y, z])` to place solids at data coordinates. [Plot](charts/plot.md) shows a face-on view that tilts and gains depth. [Flow fields](charts/flow-fields.md) shows the Lorenz attractor.
 
 To make an upright label follow a point in the scene, use `project3d(point, camera, depth=depth)` for its 2D position. Place a label directly in the canvas to keep its position independent of the camera.

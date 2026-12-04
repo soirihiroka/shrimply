@@ -1,6 +1,4 @@
-# 3D plots
-
-## Transition from a flat plot to 3D
+# Plot
 
 ```ebi-demo-open
 let ax = ThreeDAxes(x_range=[-3, 3, 1], y_range=[-3, 3, 1], z_range=[-2, 2, 1])
@@ -26,14 +24,11 @@ sig camera = Camera3D(azimuth=heading, elevation=elevation)
     {animate(heading, to=180deg, duration=3s, ease="linear")}
     <Animation flow="parallel">
         {animate(elevation, to=90deg, duration=2s, ease="smootherstep")}
-        {animate(heading, to=-90deg, duration=2s, ease="smootherstep")}
+        {animate(heading, to=270deg, duration=2s, ease="smootherstep")}
         {animate(depth, to=0, duration=2s, ease="smootherstep")}
     </Animation>
 </Animation>
 ```
-
-The camera starts directly above the xy-plane and `depth=0` flattens the
-z coordinates. The same points gain depth as the camera tilts. Animate the depth and camera angles together, then orbit and return to the face-on view before the loop restarts.
 
 ## Surfaces and series
 

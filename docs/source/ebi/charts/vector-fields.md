@@ -4,7 +4,8 @@
 
 ```ebi-demo-open
 fn twist(x: Number, y: Number, z: Number): List<Number, 3> {
-    return [-y, x, 1]
+    let radius_squared = x * x + y * y
+    return [-y, x, radius_squared / (1 + radius_squared)]
 }
 
 let ax = ThreeDAxes(x_range=[-2, 2, 2], y_range=[-2, 2, 2], z_range=[-2, 2, 2],
@@ -17,4 +18,4 @@ sig camera = Camera3D(azimuth=heading, elevation=28deg)
 animate(heading, to=295deg, duration=8s, ease="linear")
 ```
 
-Arrows shorten smoothly as their length approaches the grid spacing. Set `max_length` for a specific size limit or use `vector_scale` to change their lengths together. See [3D plots](3d-plots.md) for surfaces and camera transitions.
+Arrows shorten smoothly as their length approaches the grid spacing. Set `max_length` for a specific size limit or use `vector_scale` to change their lengths together. See [Plot](plot.md) for surfaces and camera transitions.
