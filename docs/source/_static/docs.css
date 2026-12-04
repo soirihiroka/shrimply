@@ -2,7 +2,7 @@
 
 :root {
   color-scheme: light dark;
-  --page: light-dark(#fafafb, #222226);
+  --page: light-dark(#fff, #222226);
   --surface: light-dark(#fff, #2e2e32);
   --text: light-dark(rgb(0 0 6 / 80%), #fff);
   --muted: light-dark(#5e5c64, #c0bfbc);
@@ -270,7 +270,8 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   padding-inline: clamp(1rem, 4vw, 3rem);
 }
 .landing {
-  --card-surface: light-dark(#ebebed, var(--surface));
+  --card-surface: light-dark(#f3f3f5, var(--surface));
+  --card-accent-weight: 32%;
   display: grid;
   gap: clamp(1.5rem, 3vw, 2.5rem);
   padding-block: clamp(1.25rem, 3vw, 2.5rem) 4rem;
@@ -386,7 +387,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   min-height: 6rem;
   padding: clamp(.9rem, 2vw, 1.4rem);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--card-surface), var(--card-color) 32%);
+  background: color-mix(in srgb, var(--card-surface), var(--card-color) var(--card-accent-weight));
   color: var(--text);
   font-size: clamp(1.05rem, 1.75vw, 1.25rem);
   font-weight: 700;
@@ -394,7 +395,9 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   text-decoration: none;
 }
 .landing-card + .landing-card { --card-color: light-dark(#99c1f1, #1a5fb4); }
-.landing-card:hover { background: color-mix(in srgb, var(--card-surface), var(--card-color) 45%); }
+.landing-card:hover {
+  background: color-mix(in srgb, var(--card-surface), var(--card-color) calc(var(--card-accent-weight) + 13%));
+}
 .landing-card .icon {
   flex: none;
   width: 1.75rem;
@@ -417,6 +420,9 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 .landing-footer ul { display: grid; gap: .35rem; margin: 0; padding: 0; list-style: none; }
 .landing-footer a { color: var(--muted); text-decoration: none; }
 .landing-footer a:hover { text-decoration: underline; }
+@media (prefers-color-scheme: light) {
+  .landing { --card-accent-weight: 20%; }
+}
 @media (width < 56rem) {
   .landing-hero { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .hero-preview { aspect-ratio: 12 / 5; margin: 0 var(--hero-inset); }
