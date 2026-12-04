@@ -8,6 +8,7 @@ pub fn show_settings(
     window: &adw::ApplicationWindow,
     preferences: SharedPreferences,
 ) -> adw::Dialog {
+    copilot::restore_account(window.upcast_ref());
     let settings = adw::Dialog::builder()
         .title(tr!(store::SETTINGS_TITLE).as_ref())
         .content_width(880)
@@ -65,14 +66,12 @@ pub fn show_settings(
                 if id == PreferencePage::Integrations {
                     let button = copilot::account_button();
                     button.set_valign(gtk::Align::Center);
-                    let row = adw::ActionRow::builder()
-                        .title("GitHub Copilot")
-                        .subtitle(tr!("Inline suggestions share the active expression and relevant Ebi reference text with GitHub Copilot.").as_ref())
-                        .build();
+                    let row = adw::ActionRow::builder().title("GitHub Copilot").build();
                     row.add_suffix(&button);
                     row.set_activatable_widget(Some(&button));
                     let section = adw::PreferencesGroup::new();
                     section.add(&row);
+                    section.add(&copilot::completion_switch());
                     page.add(&section);
                 }
                 page

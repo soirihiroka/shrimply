@@ -13,13 +13,15 @@ value + sin(t)
 The GTK, Windows Qt, and macOS AppKit editors can show GitHub Copilot
 suggestions for property expressions.
 Install the [GitHub Copilot language server](https://github.com/github/copilot-language-server-release#readme)
-as `copilot-language-server` on Shrimply's PATH. Open **Settings → Integrations**
-and choose **Log In** beside **GitHub Copilot**. Enter the code shown in Shrimply
-on the GitHub page that opens. The code dialog closes when sign-in completes.
+as `copilot-language-server` on Shrimply's PATH. Shrimply restores a saved login
+automatically. To sign in for the first time, open **Settings → Integrations →
+GitHub Copilot** and choose **Log In**. Enter the code shown in Shrimply on the
+GitHub page that opens.
 
-Use the wand icon on the left side of the timeline to turn inline suggestions
-on or off while staying logged in. Inline suggestions share the active
-expression and relevant Ebi reference text with GitHub Copilot.
+Once signed in, use **Inline Suggestions** under **GitHub Copilot** to turn
+suggestions on or off while staying logged in. Shrimply remembers this setting.
+When suggestions are on, Shrimply shares the active expression and relevant Ebi
+reference text with GitHub Copilot.
 
 Suggestions appear at the end of a line. Press **Tab** to accept, **Esc** to
 dismiss, or **Ctrl+Shift+Space** to request a suggestion.

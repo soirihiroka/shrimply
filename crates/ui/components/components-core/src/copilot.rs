@@ -4,7 +4,7 @@ use ebi_lsp::{TextDocument, file_uri, transport};
 use serde_json::{Value, json};
 use std::{
     io::BufReader,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
 };
@@ -13,6 +13,14 @@ const QUEUE_CAPACITY: usize = 32;
 
 pub fn settings() -> Value {
     json!({"telemetry":{"telemetryLevel":"off"}})
+}
+
+pub fn saved_login_request() -> (&'static str, Value) {
+    ("checkStatus", json!({"options":{"localChecksOnly":true}}))
+}
+
+pub fn saved_login(result: &Value) -> bool {
+    matches!(result["status"].as_str(), Some("OK" | "MaybeOK"))
 }
 
 pub fn device_login(result: &Value) -> Option<(&str, &Value)> {
@@ -34,6 +42,7 @@ pub struct Process {
     workspace: tempfile::TempDir,
     outgoing: async_channel::Sender<Value>,
     incoming: async_channel::Receiver<Result<Value, String>>,
+    inline_disabled: PathBuf,
 }
 
 impl Process {
@@ -92,7 +101,23 @@ impl Process {
             workspace,
             outgoing,
             incoming,
+            inline_disabled: config.join("shrimply-inline-suggestions-disabled"),
         })
+    }
+
+    pub fn inline_enabled(&self) -> bool {
+        !self.inline_disabled.is_file()
+    }
+
+    pub fn set_inline_enabled(&self, enabled: bool) -> std::io::Result<()> {
+        if enabled {
+            match std::fs::remove_file(&self.inline_disabled) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            }
+        } else {
+            std::fs::File::create(&self.inline_disabled).map(drop)
+        }
     }
 
     pub fn initialize(&self, version: &str) -> Result<Value, String> {

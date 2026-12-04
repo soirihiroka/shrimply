@@ -762,22 +762,6 @@ ApplicationWindow {
                             onClicked: if (checked && timelineLoader.item)
                                 timelineLoader.item.selectNewTrackMode()
                         }
-                        ToolSeparator {
-                            orientation: Qt.platform.os === "windows" ? Qt.Horizontal : Qt.Vertical
-                            Layout.fillWidth: Qt.platform.os === "windows"
-                        }
-                        ToolButton {
-                            icon.source: "qrc:/shrimply/icons/magic-wand-symbolic.svg"
-                            text: backend.translate("GitHub Copilot Inline Suggestions")
-                            display: AbstractButton.IconOnly
-                            checkable: true
-                            enabled: copilotPoll.state.connected === true
-                            Binding on checked { value: copilotPoll.state.enabled === true }
-                            onClicked: {
-                                backend.toggleCopilot()
-                                copilotPoll.refresh()
-                            }
-                        }
                     }
                 }
 

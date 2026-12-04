@@ -103,6 +103,11 @@ impl Settings {
     ) -> Result<(), String> {
         match request["action"].as_str() {
             Some("desktop_copilot_account") => super::copilot::account_action()?,
+            Some("desktop_copilot_set_inline") => super::copilot::set_inline_enabled(
+                request["value"]
+                    .as_bool()
+                    .ok_or("An inline suggestions setting is required")?,
+            )?,
             Some("desktop_cli_install") if self.cli.is_none() => self.check_cli(true),
             Some("desktop_blender_pick") if self.blender.is_none() => self.blender_picker = true,
             Some("desktop_blender_cancel") => self.blender_picker = false,

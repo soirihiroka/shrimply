@@ -243,6 +243,7 @@ define_class!(
                 self.poll_project_load();
                 return;
             };
+            shrimply_settings_ffi::copilot::poll();
             if !self.ivars().trust_dialog_open.get() && let Ok(request) = self.ivars().trust_requests.try_recv() {
                 self.ivars().trust_dialog_open.set(true);
                 let result = trust::confirm(&request.review, self.mtm()).ok_or_else(|| "Trust approval was canceled".to_string())

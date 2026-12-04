@@ -14,7 +14,7 @@ use shrimply_preview_provider_nori::{KeyState, PointerEvent};
 use shrimply_surface_metal::CanvasRenderer;
 use shrimply_timeline_nori::TimelineTool;
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, RefCell},
     rc::Rc,
 };
 
@@ -56,7 +56,6 @@ pub struct CanvasState {
     video_recording: RefCell<Option<shrimply_video_recording::VideoRecording>>,
     drop_source: RefCell<Option<(std::path::PathBuf, super::media::ScopedUrl)>>,
     tools: RefCell<Vec<(TimelineTool, Retained<NSButton>)>>,
-    copilot_tool: OnceCell<Retained<NSButton>>,
     timeline_chrome: RefCell<Option<super::timeline::Chrome>>,
     paint_tools: RefCell<Vec<(PaintTool, Retained<objc2_app_kit::NSButton>)>>,
 }
@@ -198,12 +197,6 @@ define_class!(
             self.sync_tools();
             self.update_tracking();
             self.window().expect("canvas attached").makeFirstResponder(Some(self));
-        }
-
-        #[unsafe(method(toggleCopilot:))]
-        fn toggle_copilot(&self, _sender: &NSButton) {
-            shrimply_settings_ffi::copilot::toggle();
-            self.sync_tools();
         }
 
         #[unsafe(method(togglePreviewGuides:))]
@@ -629,24 +622,7 @@ impl CanvasView {
         self.sync_tools();
     }
 
-    pub(super) fn register_copilot(&self, button: Retained<NSButton>) {
-        self.ivars()
-            .copilot_tool
-            .set(button)
-            .expect("Copilot tool already installed");
-        self.sync_tools();
-    }
-
     fn sync_tools(&self) {
-        if let Some(button) = self.ivars().copilot_tool.get() {
-            let (connected, enabled) = shrimply_settings_ffi::copilot::completion_state();
-            button.setEnabled(connected);
-            super::layout::set_toggle_selected(
-                button,
-                enabled,
-                super::layout::ToggleStyle::Grouped,
-            );
-        }
         let tools = self.ivars().tools.borrow();
         if tools.is_empty() {
             return;
@@ -1332,7 +1308,6 @@ pub fn new(
     let view = CanvasView::alloc(mtm).set_ivars(CanvasState {
         surface_dirty: Rc::new(Cell::new(true)),
         tools: RefCell::new(Vec::new()),
-        copilot_tool: OnceCell::new(),
         timeline_chrome: RefCell::new(None),
         paint_tools: RefCell::new(Vec::new()),
         tracking_area: RefCell::new(None),

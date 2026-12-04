@@ -1,7 +1,7 @@
 mod session;
 
 use session::Session;
-pub use session::{account_button, completion_toggle};
+pub use session::{account_button, completion_switch, restore_account};
 
 use adw::prelude::*;
 use gtk::glib;

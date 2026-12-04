@@ -152,6 +152,7 @@ fn build_ui(
     project: project::Project,
     forced: &[VersionMismatch],
 ) {
+    shrimply_components_gtk::ui::copilot::restore_account(window.upcast_ref());
     // Finish GDK's lazy Vulkan initialization before the video worker can initialize Vulkan too.
     drop(gtk::prelude::WidgetExt::display(window).dmabuf_formats());
     let session = Rc::new(

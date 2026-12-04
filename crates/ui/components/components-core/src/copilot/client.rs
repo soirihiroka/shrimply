@@ -1,11 +1,13 @@
 //! The native Copilot session. Hosts poll it on their UI thread and perform browser launch.
-use super::{Expression, Process, complete_login, device_login, settings};
+use super::{
+    Expression, Process, complete_login, device_login, saved_login, saved_login_request, settings,
+};
 use async_channel::TryRecvError;
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -29,6 +31,7 @@ pub fn close_editor(view: u64) {
 pub enum Account {
     #[default]
     LoggedOut,
+    Restoring,
     LoggingIn,
     LoggedIn,
     LoggingOut,
@@ -37,7 +40,7 @@ pub enum Account {
 impl Account {
     pub fn label(self) -> &'static str {
         match self {
-            Self::LoggedOut => "Log In",
+            Self::LoggedOut | Self::Restoring => "Log In",
             Self::LoggingIn => "Cancel Login",
             Self::LoggedIn => "Log Out",
             Self::LoggingOut => "Logging Out…",
@@ -63,6 +66,7 @@ struct Document {
 
 enum Reply {
     Initialize,
+    Restore,
     Login,
     Authorize,
     Logout,
@@ -126,6 +130,7 @@ pub struct Client {
     error: Option<String>,
     completion: Option<(u64, Expression, Value)>,
     generation: u64,
+    restore_attempted: bool,
 }
 
 impl Client {
@@ -154,21 +159,12 @@ impl Client {
     }
 
     pub fn account_action(&mut self, config: &Path) -> Result<(), String> {
+        self.restore_attempted = true;
         self.error = None;
         match self.account {
-            Account::LoggedOut => {
-                let process = Process::start(config)?;
-                let initialize = process.initialize(env!("CARGO_PKG_VERSION"))?;
-                let mut connection = Connection {
-                    process,
-                    workspace_folders: initialize["workspaceFolders"].clone(),
-                    next_id: 0,
-                    pending: HashMap::new(),
-                    document: None,
-                };
-                connection.request("initialize", initialize, Reply::Initialize)?;
-                self.connection = Some(connection);
-                self.account = Account::LoggingIn;
+            Account::LoggedOut | Account::Restoring => {
+                self.reset();
+                self.start(config, Account::LoggingIn)?;
             }
             Account::LoggingIn => self.reset(),
             Account::LoggedIn => {
@@ -179,6 +175,31 @@ impl Client {
             }
             Account::LoggingOut => {}
         }
+        Ok(())
+    }
+
+    pub fn restore_once(&mut self, config: impl FnOnce() -> PathBuf) {
+        if !std::mem::replace(&mut self.restore_attempted, true)
+            && self.account == Account::LoggedOut
+        {
+            let _ = self.start(&config(), Account::Restoring);
+        }
+    }
+
+    fn start(&mut self, config: &Path, account: Account) -> Result<(), String> {
+        let process = Process::start(config)?;
+        let initialize = process.initialize(env!("CARGO_PKG_VERSION"))?;
+        let mut connection = Connection {
+            process,
+            workspace_folders: initialize["workspaceFolders"].clone(),
+            next_id: 0,
+            pending: HashMap::new(),
+            document: None,
+        };
+        connection.request("initialize", initialize, Reply::Initialize)?;
+        self.enabled = connection.process.inline_enabled();
+        self.connection = Some(connection);
+        self.account = account;
         Ok(())
     }
 
@@ -205,28 +226,36 @@ impl Client {
         }
     }
 
-    pub fn toggle(&mut self) {
-        if self.account == Account::LoggedIn {
-            self.generation = self.generation.wrapping_add(1);
-            self.enabled = !self.enabled;
-            if !self.enabled
-                && let Err(error) = self.clear_suggestions()
-            {
-                self.failed(error);
-            }
+    pub fn set_inline_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        if self.account != Account::LoggedIn || enabled == self.enabled {
+            return Ok(());
         }
+        self.connection_mut()
+            .process
+            .set_inline_enabled(enabled)
+            .map_err(|error| error.to_string())?;
+        self.generation = self.generation.wrapping_add(1);
+        self.enabled = enabled;
+        if !enabled && let Err(error) = self.clear_suggestions() {
+            self.failed(error);
+        }
+        Ok(())
     }
 
     fn reset(&mut self) {
         *self = Self {
             generation: self.generation.wrapping_add(1),
+            restore_attempted: self.restore_attempted,
             ..Self::default()
         };
     }
 
     fn failed(&mut self, error: String) {
+        let restoring = self.account == Account::Restoring;
         self.reset();
-        self.error = Some(error);
+        if !restoring {
+            self.error = Some(error);
+        }
     }
 
     fn connection_mut(&mut self) -> &mut Connection {
@@ -303,9 +332,10 @@ impl Client {
                 connection.respond(id.clone(), connection.workspace_folders.clone())?;
             }
             Some("window/showDocument") => {
-                if let Some(url) = params["uri"]
-                    .as_str()
-                    .filter(|url| params["external"] == true && url.starts_with("https://"))
+                if self.account != Account::Restoring
+                    && let Some(url) = params["uri"]
+                        .as_str()
+                        .filter(|url| params["external"] == true && url.starts_with("https://"))
                     && self.browser.is_none()
                 {
                     self.browser = Some(Browser {
@@ -349,13 +379,26 @@ impl Client {
         match reply {
             Reply::Initialize => {
                 result?;
+                let restoring = self.account == Account::Restoring;
                 let connection = self.connection_mut();
                 connection.notify("initialized", json!({}))?;
                 connection.notify(
                     "workspace/didChangeConfiguration",
                     json!({"settings":settings()}),
                 )?;
-                connection.request("signIn", json!({}), Reply::Login)?;
+                if restoring {
+                    let (method, params) = saved_login_request();
+                    connection.request(method, params, Reply::Restore)?;
+                } else {
+                    connection.request("signIn", json!({}), Reply::Login)?;
+                }
+            }
+            Reply::Restore => {
+                if result.as_ref().is_ok_and(saved_login) {
+                    self.signed_in();
+                } else {
+                    self.reset();
+                }
             }
             Reply::Login => {
                 let result = result?;
@@ -399,7 +442,6 @@ impl Client {
 
     fn signed_in(&mut self) {
         self.account = Account::LoggedIn;
-        self.enabled = true;
         self.login_code = None;
         self.prompt = None;
     }

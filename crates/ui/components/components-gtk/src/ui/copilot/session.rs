@@ -4,7 +4,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{Value, json};
 use shrimply_components_core::copilot::{
-    Expression, Process, complete_login, device_login, settings,
+    Expression, Process, complete_login, device_login, saved_login, saved_login_request, settings,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -18,12 +18,14 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 thread_local! {
     static SESSION: RefCell<Option<Rc<Session>>> = const { RefCell::new(None) };
+    static RESTORE_ATTEMPTED: Cell<bool> = const { Cell::new(false) };
     static ACCOUNT_BUTTONS: RefCell<Vec<glib::WeakRef<gtk::Button>>> = const { RefCell::new(Vec::new()) };
-    static COMPLETION_TOGGLES: RefCell<Vec<glib::WeakRef<gtk::ToggleButton>>> = const { RefCell::new(Vec::new()) };
+    static COMPLETION_SWITCHES: RefCell<Vec<glib::WeakRef<adw::SwitchRow>>> = const { RefCell::new(Vec::new()) };
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
+    Restoring,
     SigningIn,
     Connected,
     SigningOut,
@@ -64,21 +66,18 @@ pub(super) struct Session {
 }
 
 impl Session {
-    fn start(parent: &gtk::Button) -> Result<(), String> {
+    fn start(window: Option<&gtk::Window>, phase: Phase) -> Result<(), String> {
         let process = Process::start(&glib::user_config_dir().join("shrimply/copilot"))?;
         let initialize = process.initialize(env!("CARGO_PKG_VERSION"))?;
         let incoming = process.incoming();
-        let window = parent.root().and_downcast::<gtk::Window>();
         let session = Rc::new(Self {
+            inline_enabled: Cell::new(process.inline_enabled()),
             process,
             workspace_folders: initialize["workspaceFolders"].clone(),
-            phase: Cell::new(Phase::SigningIn),
-            inline_enabled: Cell::new(true),
+            phase: Cell::new(phase),
             sign_in_code: Cell::new(None),
             sign_in_dialog: glib::WeakRef::new(),
-            parent: window
-                .as_ref()
-                .map_or_else(glib::WeakRef::new, ObjectExt::downgrade),
+            parent: window.map_or_else(glib::WeakRef::new, ObjectExt::downgrade),
             next: Cell::new(0),
             pending: RefCell::new(HashMap::new()),
             document: RefCell::new(None),
@@ -102,7 +101,7 @@ impl Session {
                 "initialize",
                 initialize,
                 REQUEST_TIMEOUT,
-                |session, result| {
+                move |session, result| {
                     if let Err(error) = result {
                         session.fail(&error);
                         return;
@@ -112,9 +111,27 @@ impl Session {
                             "workspace/didChangeConfiguration",
                             json!({"settings": settings()}),
                         )
-                        || session
-                            .request("signIn", json!({}), REQUEST_TIMEOUT, Self::sign_in_result)
+                    {
+                        session.fail(tr!("Could not start GitHub sign-in.").as_ref());
+                        return;
+                    }
+                    if phase == Phase::Restoring {
+                        let (method, params) = saved_login_request();
+                        if session
+                            .request(method, params, REQUEST_TIMEOUT, |session, result| {
+                                if result.as_ref().is_ok_and(saved_login) {
+                                    session.set_phase(Phase::Connected);
+                                } else {
+                                    session.stop();
+                                }
+                            })
                             .is_none()
+                        {
+                            session.stop();
+                        }
+                    } else if session
+                        .request("signIn", json!({}), REQUEST_TIMEOUT, Self::sign_in_result)
+                        .is_none()
                     {
                         session.fail(tr!("Could not start GitHub sign-in.").as_ref());
                     }
@@ -169,7 +186,9 @@ impl Session {
     fn fail(&self, message: &str) {
         if self.current() {
             self.stop();
-            alert(self.parent.upgrade().as_ref(), message);
+            if self.phase.get() != Phase::Restoring {
+                alert(self.parent.upgrade().as_ref(), message);
+            }
         }
     }
 
@@ -351,6 +370,9 @@ impl Session {
                 "workspace/workspaceFolders" => {
                     self.respond(id, self.workspace_folders.clone());
                 }
+                "window/showDocument" if self.phase.get() == Phase::Restoring => {
+                    self.respond(id, json!({"success":false}));
+                }
                 "window/showDocument" => {
                     let uri = params["uri"]
                         .as_str()
@@ -363,6 +385,9 @@ impl Session {
                     if let Some(code) = self.sign_in_code.take() {
                         self.show_sign_in_dialog(code, uri.filter(|_| !success));
                     }
+                }
+                "window/showMessageRequest" if self.phase.get() == Phase::Restoring => {
+                    self.respond(id, Value::Null);
                 }
                 "window/showMessageRequest" => {
                     let dialog =
@@ -516,7 +541,7 @@ fn update_controls() {
                 return false;
             };
             let label = match phase {
-                None => tr!("Log In"),
+                None | Some(Phase::Restoring) => tr!("Log In"),
                 Some(Phase::SigningIn) => tr!("Cancel Login"),
                 Some(Phase::Connected) => tr!("Log Out"),
                 Some(Phase::SigningOut) => tr!("Logging Out…"),
@@ -526,36 +551,49 @@ fn update_controls() {
             true
         });
     });
-    COMPLETION_TOGGLES.with_borrow_mut(|buttons| {
-        buttons.retain(|button| {
-            let Some(button) = button.upgrade() else {
+    COMPLETION_SWITCHES.with_borrow_mut(|rows| {
+        rows.retain(|row| {
+            let Some(row) = row.upgrade() else {
                 return false;
             };
             let connected = phase == Some(Phase::Connected);
-            button.set_sensitive(connected);
-            button.set_active(connected && inline_enabled);
+            row.set_visible(connected);
+            row.set_active(connected && inline_enabled);
             true
         });
     });
+}
+
+pub fn restore_account(window: &gtk::Window) {
+    if !RESTORE_ATTEMPTED.with(|attempted| attempted.replace(true))
+        && SESSION.with_borrow(Option::is_none)
+    {
+        let _ = Session::start(Some(window), Phase::Restoring);
+    }
 }
 
 pub fn account_button() -> gtk::Button {
     let button = gtk::Button::new();
     button.connect_clicked(|button| {
         let session = SESSION.with_borrow(Clone::clone);
+        let window = button.root().and_downcast::<gtk::Window>();
         if let Some(session) = session {
             match session.phase.get() {
-                Phase::SigningIn => session.stop(),
-                Phase::Connected => {
-                    session
-                        .parent
-                        .set(button.root().and_downcast::<gtk::Window>().as_ref());
-                    session.sign_out();
+                Phase::Restoring => session.stop(),
+                Phase::SigningIn => {
+                    session.stop();
+                    return;
                 }
-                Phase::SigningOut => {}
+                Phase::Connected => {
+                    session.parent.set(window.as_ref());
+                    session.sign_out();
+                    return;
+                }
+                Phase::SigningOut => return,
             }
-        } else if let Err(error) = Session::start(button) {
-            alert(button.root().and_downcast::<gtk::Window>().as_ref(), &error);
+        }
+        if let Err(error) = Session::start(window.as_ref(), Phase::SigningIn) {
+            alert(window.as_ref(), &error);
         }
     });
     ACCOUNT_BUTTONS.with_borrow_mut(|buttons| buttons.push(button.downgrade()));
@@ -563,30 +601,35 @@ pub fn account_button() -> gtk::Button {
     button
 }
 
-pub fn completion_toggle() -> gtk::ToggleButton {
-    let label = tr!("GitHub Copilot Inline Suggestions");
-    let button = gtk::ToggleButton::builder()
-        .icon_name("magic-wand-symbolic")
-        .tooltip_text(label.as_ref())
-        .has_frame(false)
+pub fn completion_switch() -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder()
+        .title(tr!("Inline Suggestions").as_ref())
         .build();
-    button.update_property(&[gtk::accessible::Property::Label(label.as_ref())]);
-    button.connect_toggled(|button| {
+    row.connect_active_notify(|row| {
         let session = SESSION.with_borrow(Clone::clone);
         let Some(session) = session.filter(|session| session.phase.get() == Phase::Connected)
         else {
             return;
         };
-        let enabled = button.is_active();
-        if session.inline_enabled.replace(enabled) == enabled {
+        let enabled = row.is_active();
+        if session.inline_enabled.get() == enabled {
             return;
         }
-        if !enabled {
-            session.close_document(None);
+        match session.process.set_inline_enabled(enabled) {
+            Ok(()) => {
+                session.inline_enabled.set(enabled);
+                if !enabled {
+                    session.close_document(None);
+                }
+            }
+            Err(error) => alert(
+                row.root().and_downcast::<gtk::Window>().as_ref(),
+                &error.to_string(),
+            ),
         }
         update_controls();
     });
-    COMPLETION_TOGGLES.with_borrow_mut(|buttons| buttons.push(button.downgrade()));
+    COMPLETION_SWITCHES.with_borrow_mut(|rows| rows.push(row.downgrade()));
     update_controls();
-    button
+    row
 }

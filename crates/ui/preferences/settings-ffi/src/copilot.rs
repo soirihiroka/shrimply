@@ -5,24 +5,28 @@ use shrimply_components_core::{
 };
 use shrimply_i18n::text;
 
+fn config_directory() -> std::path::PathBuf {
+    shrimply_path_core::config_directory().join("copilot")
+}
+
+fn poll_client(client: &mut Client) {
+    client.restore_once(config_directory);
+    client.poll();
+}
+
+pub fn poll() {
+    with_client(poll_client);
+}
+
 pub fn state() -> Value {
     with_client(|client| {
-        client.poll();
+        poll_client(client);
         json!({
-            "connected":client.account() == Account::LoggedIn,
             "loggingIn":client.account() == Account::LoggingIn,
-            "enabled":client.enabled(),
             "browser":client.browser_url(),
             "code":client.device_code().map(|code| &code.code),
             "browserLink":client.device_code().and_then(|code| code.browser_link.as_deref())
         })
-    })
-}
-
-pub fn completion_state() -> (bool, bool) {
-    with_client(|client| {
-        client.poll();
-        (client.account() == Account::LoggedIn, client.enabled())
     })
 }
 
@@ -34,29 +38,30 @@ pub fn cancel_login() {
     with_client(Client::cancel_login);
 }
 
-pub fn toggle() {
-    with_client(Client::toggle);
+pub(super) fn set_inline_enabled(value: bool) -> Result<(), String> {
+    with_client(|client| client.set_inline_enabled(value))
 }
 
 pub(super) fn account_action() -> Result<(), String> {
-    with_client(|client| {
-        client.account_action(&shrimply_path_core::config_directory().join("copilot"))
-    })
+    with_client(|client| client.account_action(&config_directory()))
 }
 
 pub(super) fn settings_group() -> Value {
     with_client(|client| {
-        client.poll();
+        poll_client(client);
         let account = client.account();
         let label = text(account.label());
-        let mut controls = vec![
-            json!({
-                "widget":"text","label":text("Inline suggestions"),
-                "display":text("Shares the active expression and relevant Ebi reference text with GitHub Copilot.")
-            }),
-            json!({"widget":"button","label":label,"enabled":account != Account::LoggingOut,
-                "command":{"action":"desktop_copilot_account"}}),
-        ];
+        let mut controls = vec![json!({
+            "widget":"button","label":label,"enabled":account != Account::LoggingOut,
+            "command":{"action":"desktop_copilot_account"}
+        })];
+        if account == Account::LoggedIn {
+            let enabled = client.enabled();
+            controls.push(
+                json!({"widget":"toggle","label":text("Inline Suggestions"),"selected":enabled,
+                "command":{"action":"desktop_copilot_set_inline","value":!enabled}}),
+            );
+        }
         if let Some(error) = client.error() {
             controls.push(json!({"widget":"text","label":text("GitHub Copilot"),"display":error}));
         }

@@ -215,9 +215,6 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "cancelCopilotLogin"]
         fn cancel_copilot_login(self: &EditorBackend);
-        #[qinvokable]
-        #[cxx_name = "toggleCopilot"]
-        fn toggle_copilot(self: &EditorBackend);
 
         #[qsignal]
         #[cxx_name = "projectPreferencesRequested"]
@@ -810,10 +807,6 @@ impl qobject::EditorBackend {
 
     pub fn cancel_copilot_login(&self) {
         shrimply_settings_ffi::copilot::cancel_login();
-    }
-
-    pub fn toggle_copilot(&self) {
-        shrimply_settings_ffi::copilot::toggle();
     }
 
     pub fn reveal_settings_path(&self, path: &QString) -> QUrl {
