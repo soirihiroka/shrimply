@@ -2,7 +2,7 @@
 
 use crate::Recording;
 use ebi_core::math::texture::shader::workgroups;
-use ika::gpu::scene;
+use ika::gpu::{canvas::Canvas, scene};
 
 pub use ika::gpu::wgpu;
 
@@ -24,6 +24,19 @@ impl GpuRenderer {
             target,
             wgpu::Color::TRANSPARENT,
         )
+    }
+
+    /// Present an inspector's text layer using the shared portable font and Ika paths.
+    pub fn render_inspector(
+        &mut self,
+        size: [u32; 2],
+        runs: &[crate::inspector::TextRun],
+        target: &wgpu::TextureView,
+    ) -> Result<Vec<u32>, String> {
+        let canvas = Canvas::new(size);
+        let painted = crate::inspector::draw_text(&canvas, runs)?;
+        canvas.render(&mut self.0, target, panko::Color::TRANSPARENT)?;
+        Ok(painted)
     }
 
     #[cfg(target_arch = "wasm32")]

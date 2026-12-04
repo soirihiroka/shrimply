@@ -4,6 +4,7 @@ import { bindCodeCopy } from "./code-copy";
 import { defaultFrameRate, describe, displayFrameRate, mountPreview, type Evaluation, type Player } from "./preview";
 import { showResult, type ResultValue } from "./result-inspector";
 import { reflectionFields, type ReflectedInput } from "./reflection";
+import { inspectorTextLayer } from "./inspector-gpu";
 
 type Evaluator = {
   evaluate(source: string, overrides: string): Promise<Evaluation>;
@@ -70,6 +71,7 @@ function setupExample(
   frameRate: Promise<number>,
   getFonts: () => Promise<void>,
   preview: ReturnType<typeof mountPreview> | undefined,
+  createInspector: ((canvas: HTMLCanvasElement) => Promise<Player>) | undefined,
   signal: AbortSignal,
 ) {
   const { root, source } = example;
@@ -77,6 +79,9 @@ function setupExample(
   const menu = root.querySelector<HTMLElement>(".ebi-completions")!;
   const status = root.querySelector<HTMLOutputElement>(".ebi-evaluation-status")!;
   const result = root.querySelector<HTMLElement>(".ebi-result");
+  const paintInspector = result && createInspector
+    ? inspectorTextLayer(result, createInspector, getFonts, signal)
+    : undefined;
   const model = new ebi.CodeEditor(source);
   example.model = model;
   const fallback = root.querySelector<HTMLElement>(".ebi-editor-fallback");
@@ -142,6 +147,7 @@ function setupExample(
       previousSource = source;
       reflection.update(metadata.inputs, edits);
       if (result) showResult(result, metadata.result);
+      paintInspector?.(metadata.result?.kind === "tree");
       showSourceError();
       status.textContent = "";
       if (preview) {
@@ -154,6 +160,7 @@ function setupExample(
       if (signal.aborted || revision !== request) return;
       preview?.stopLoading();
       if (result) showResult(result, null);
+      paintInspector?.(false);
       const range = error instanceof Error && "range" in error ? error.range : undefined;
       if (Array.isArray(range) && range.length === 2) {
         showSourceError({ range: [range[0], range[1]], message: describe(error) });
@@ -200,12 +207,18 @@ async function mountAll(
   signal: AbortSignal,
 ) {
   if (examples.length === 0) return;
+  const slots = examples.map((example) => ({
+    example,
+    preview: example.root.querySelector<HTMLElement>(".ebi-preview-slot"),
+  }));
   const hasGpu = "gpu" in navigator && !!navigator.gpu;
-  const player = examples.find(({ root }) => root.querySelector(".ebi-preview-slot"));
-  const frameRate = hasGpu && player ? displayFrameRate(signal) : Promise.resolve(defaultFrameRate);
+  const frameRate = hasGpu && slots.some(({ preview }) => preview)
+    ? displayFrameRate(signal)
+    : Promise.resolve(defaultFrameRate);
   const ebi = await runtime(base);
   if (signal.aborted) return;
   const getFonts = () => fonts ??= ebi.load_default_fonts().catch(() => { fonts = undefined; });
+  const createPlayer = (canvas: HTMLCanvasElement) => ebi.Player.create(canvas, false);
   const starts = new Map<Element, () => void>();
   const observer = new IntersectionObserver((entries) => {
     for (const entry of entries) {
@@ -216,13 +229,15 @@ async function mountAll(
     }
   }, { rootMargin: "160px 0px" });
   signal.addEventListener("abort", () => observer.disconnect(), { once: true });
-  for (const example of examples) {
-    const slot = example.root.querySelector<HTMLElement>(".ebi-preview-slot");
-    const preview = slot ? mountPreview(slot, async (canvas) => {
-      if (!hasGpu) throw new Error("WebGPU is required to render this preview.");
-      return ebi.Player.create(canvas, false);
-    }, frameRate, signal) : undefined;
-    starts.set(example.root, setupExample(example, ebi, frameRate, getFonts, preview, signal));
+  for (const { example, preview: slot } of slots) {
+    starts.set(example.root, () => {
+      const preview = slot ? mountPreview(slot, async (canvas) => {
+        if (!hasGpu) throw new Error("WebGPU is required to render this preview.");
+        return createPlayer(canvas);
+      }, frameRate, signal) : undefined;
+      setupExample(example, ebi, frameRate, getFonts, preview,
+        hasGpu ? createPlayer : undefined, signal)();
+    });
     observer.observe(example.root);
   }
 }

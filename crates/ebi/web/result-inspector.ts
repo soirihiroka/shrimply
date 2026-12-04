@@ -7,6 +7,7 @@ function valueRow(value: ResultValue, key?: string, expanded = false): HTMLEleme
   const label = document.createElement("span");
   label.className = "ebi-result-key";
   label.textContent = key ?? "";
+  label.setAttribute("data-inspector-text", "");
   if (value.kind === "table") {
     const view = resultTable(value);
     if (key !== undefined) view.prepend(label);
@@ -17,7 +18,10 @@ function valueRow(value: ResultValue, key?: string, expanded = false): HTMLEleme
     row.className = "ebi-result-row";
     const text = document.createElement("span");
     text.dataset.tone = value.tone;
-    text.textContent = value.tone === "string" ? JSON.stringify(value.text) : value.text;
+    const labelText = document.createElement("span");
+    labelText.setAttribute("data-inspector-text", "");
+    labelText.textContent = value.tone === "string" ? JSON.stringify(value.text) : value.text;
+    text.append(labelText);
     if (value.tone === "color" && /^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(value.text)) {
       const swatch = document.createElement("span");
       swatch.className = "ebi-result-swatch";
@@ -35,6 +39,7 @@ function valueRow(value: ResultValue, key?: string, expanded = false): HTMLEleme
   tree.className = "ebi-result-tree";
   const summary = document.createElement("summary");
   const type = document.createElement("span");
+  type.setAttribute("data-inspector-text", "");
   type.textContent = value.label;
   if (key !== undefined) summary.append(label);
   summary.append(type);
@@ -47,6 +52,7 @@ function valueRow(value: ResultValue, key?: string, expanded = false): HTMLEleme
     if (omitted) {
       const more = document.createElement("div");
       more.className = "ebi-result-note";
+      more.setAttribute("data-inspector-text", "");
       more.textContent = `${omitted} more`;
       branch.append(more);
     }

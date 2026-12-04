@@ -10,7 +10,6 @@ use wasm_bindgen::prelude::*;
 mod editor;
 mod evaluation;
 mod fonts;
-mod result;
 
 use evaluation::{Evaluation, Evaluator};
 
@@ -174,6 +173,37 @@ impl Player {
     /// Preview an already evaluated scene on this player's canvas.
     pub fn show(&mut self, evaluation: &Evaluation) -> Result<f64, JsError> {
         self.show_animation(evaluation.animation.clone())
+    }
+
+    /// Paint the visible text runs of a read-only inspector onto this canvas.
+    pub fn draw_inspector(&mut self, json: &str) -> Result<Vec<u32>, JsError> {
+        use ebi_render::inspector::TextRun;
+
+        let runs: Vec<(String, [f32; 2], f32, [u8; 4])> =
+            serde_json::from_str(json).map_err(|error| JsError::new(&error.to_string()))?;
+        let runs: Vec<_> = runs
+            .into_iter()
+            .map(|(text, position, size, color)| TextRun {
+                text,
+                position,
+                size,
+                color,
+            })
+            .collect();
+        let Some(texture) =
+            acquire_frame(&self.surface, &self.graphics.device, &self.configuration)?
+        else {
+            return Ok(Vec::new());
+        };
+        let view = texture.texture.create_view(&Default::default());
+        let size = [self.configuration.width, self.configuration.height];
+        let painted = self
+            .graphics
+            .gpu
+            .render_inspector(size, &runs, &view)
+            .map_err(|error| JsError::new(&error))?;
+        self.graphics.queue.present(texture);
+        Ok(painted)
     }
 
     /// Draw a sample, waiting for any newly evaluated Texture.draw operations.

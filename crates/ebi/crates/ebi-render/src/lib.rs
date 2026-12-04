@@ -7,6 +7,7 @@ mod draw;
 mod geometry;
 mod gpu;
 mod history;
+pub mod inspector;
 pub use gpu::{GpuRenderer, wgpu};
 mod pick;
 mod svg;

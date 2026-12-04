@@ -1,9 +1,9 @@
+use crate::Limits;
 use ebi_core::{
     Color, Value,
     dataframe::{Expression, Frame},
     math,
 };
-use ebi_data::Limits;
 use serde::Serialize;
 use serde_json::Value as Json;
 
@@ -13,7 +13,7 @@ const MAX_TEXT_CHARS: usize = 2_000;
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-pub(super) enum Node {
+pub enum Node {
     Scalar {
         text: String,
         tone: &'static str,
@@ -30,7 +30,8 @@ pub(super) enum Node {
     },
 }
 
-pub(super) fn inspect(value: &Value, limits: Limits) -> Node {
+/// Project a runtime value into a bounded tree or typed table for host inspectors.
+pub fn inspect(value: &Value, limits: Limits) -> Node {
     Inspector {
         remaining: MAX_INSPECTED_VALUES,
         limits,
@@ -38,7 +39,7 @@ pub(super) fn inspect(value: &Value, limits: Limits) -> Node {
     .value(value)
 }
 
-pub(super) fn color_hex(color: &Color) -> Result<String, String> {
+pub fn color_hex(color: &Color) -> Result<String, String> {
     let [r, g, b, a] = color.rgba8()?;
     Ok(if a == u8::MAX {
         format!("#{r:02x}{g:02x}{b:02x}")
@@ -215,7 +216,7 @@ impl Inspector {
         let max_rows = MAX_TABLE_ROWS.min(self.remaining / columns.len());
         let result = frame
             .limit(max_rows + 1, false)
-            .and_then(|frame| ebi_data::dataframe::collect(&frame, None, self.limits));
+            .and_then(|frame| crate::dataframe::collect(&frame, None, self.limits));
         let values = match result {
             Ok(Value::List(list)) => list.values,
             Ok(_) => unreachable!("a DataFrame query returns a list of records"),

@@ -1,5 +1,6 @@
-use crate::{Graphics, fonts, result};
+use crate::{Graphics, fonts};
 use ebi_core::{Animation, Diagnostic, Fraction, Type, Value, Viewport};
+use ebi_data::inspect;
 use ebi_lang::Prepared;
 use ebi_render::TextureBake;
 use ebi_runtime::SourceRuntime;
@@ -57,7 +58,7 @@ impl Evaluator {
         let prepared = self.prepare_async(ENTRY, &overrides, None).await?;
         let animation = prepared.animation;
         let result = (!matches!(prepared.result, Value::Unit | Value::Animation(_)))
-            .then(|| result::inspect(&prepared.result, self.engine.limits.data));
+            .then(|| inspect::inspect(&prepared.result, self.engine.limits.data));
         let inputs: Vec<_> = prepared
             .reflected
             .iter()
@@ -76,7 +77,7 @@ impl Evaluator {
                     "editor": editor,
                     "default": ebi_data::to_json(&input.default).ok().map(|value| value.to_string()),
                     "color": match &input.value {
-                        Value::Color(color) => result::color_hex(color).ok(),
+                        Value::Color(color) => inspect::color_hex(color).ok(),
                         _ => None,
                     },
                 })

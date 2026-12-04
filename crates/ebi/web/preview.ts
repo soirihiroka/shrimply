@@ -5,6 +5,7 @@ export type Player = {
   resize(width: number, height: number): void;
   show(evaluation: Evaluation): number;
   draw_async(milliseconds: number): Promise<void>;
+  draw_inspector(runs: string): Uint32Array;
   readonly indefinite: boolean;
   free(): void;
 };

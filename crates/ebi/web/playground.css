@@ -437,6 +437,20 @@
   overflow: auto;
   font: .85rem/1.5 ui-monospace, monospace;
 }
+.ebi-result-view { position: relative; }
+.ebi-inspector-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+  visibility: hidden;
+  pointer-events: none;
+}
+.ebi-result-content:has(.ebi-result-tree) {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+}
+.ebi-result [data-gpu-text] { -webkit-text-fill-color: transparent; }
 .ebi-result-row, .ebi-result-tree > summary {
   padding: .4rem .75rem;
   overflow-wrap: anywhere;

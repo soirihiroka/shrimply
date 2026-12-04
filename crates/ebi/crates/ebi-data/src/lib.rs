@@ -5,6 +5,7 @@ pub mod code;
 mod csv;
 pub mod dataframe;
 pub mod font;
+pub mod inspect;
 pub mod media;
 mod numpy;
 pub mod sqlite;
