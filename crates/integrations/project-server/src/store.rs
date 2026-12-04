@@ -469,7 +469,7 @@ fn decode_document(bytes: &[u8]) -> Result<Document, Failure> {
             serde_json::from_slice(bytes).map_err(|error| Failure::Storage(error.to_string()))?;
         return legacy
             .into_iter()
-            .map(|(key, value)| Ok((key, legacy_value(value)?)))
+            .map(|(key, value)| legacy_value(value).map(|value| (key, value)))
             .collect();
     }
     decode(bytes).map_err(|error| Failure::Storage(error.to_string()))
@@ -503,7 +503,7 @@ fn legacy_value(value: serde_json::Value) -> Result<Value, Failure> {
         Legacy::Object(fields) => Value::Map(
             fields
                 .into_iter()
-                .map(|(key, value)| Ok((Value::String(key), legacy_value(value)?)))
+                .map(|(key, value)| legacy_value(value).map(|value| (Value::String(key), value)))
                 .collect::<Result<_, _>>()?,
         ),
         Legacy::String(text) => Value::String(text),
