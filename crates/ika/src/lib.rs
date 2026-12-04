@@ -18,6 +18,9 @@ pub use ika_animation as animation;
 #[cfg(feature = "icons")]
 pub mod icons;
 
+#[cfg(feature = "overlay")]
+pub mod overlay;
+
 #[cfg(all(feature = "media", not(target_arch = "wasm32")))]
 pub mod media;
 

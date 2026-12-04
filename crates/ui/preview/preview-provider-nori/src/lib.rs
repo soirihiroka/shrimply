@@ -3,8 +3,8 @@ pub mod accuracy;
 pub mod performance;
 pub mod playback;
 
-pub use drawing::{Paint, Stroke};
 pub use ika::gpu::canvas::Canvas as PreviewCanvas;
+pub use ika::overlay::drawing::{self, Paint, Stroke};
 pub use panko::{Color, LayerBlendMode};
 use panko::{Mat3, Vec2};
 use panko_geometry::snap::{AxisFeature, AxisTarget};
@@ -16,8 +16,6 @@ use uuid::Uuid;
 const GUIDE_SNAP_PRIORITY: u8 = 0;
 const CANVAS_SNAP_PRIORITY: u8 = 1;
 const RECT_SNAP_PRIORITY: u8 = 2;
-
-pub mod drawing;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PointerTool {
@@ -890,5 +888,5 @@ pub use controls::{
     ROTATION_HANDLE_OFFSET, bounds_handle_cursor, bounds_handle_position, draw_anchor,
     draw_bounds_handles, draw_control_line, draw_control_polyline, draw_control_rect,
     draw_keypoint, draw_keypoints, draw_rotation_handle, hit_bounds_handle, hit_keypoint,
-    rotation_handle_segment, selection_color, selection_foreground, with_control_outline,
+    rotation_handle_segment, selection_color, with_control_outline,
 };

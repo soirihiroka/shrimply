@@ -3295,6 +3295,7 @@ dependencies = [
  "ika-image",
  "ika-layout",
  "ika-wgpu",
+ "lyon_path",
  "pango",
  "panko",
  "panko-geometry",
@@ -8862,8 +8863,6 @@ name = "shrimply-preview-provider-nori"
 version = "0.1.0"
 dependencies = [
  "ika",
- "ika-fonts",
- "lyon_path",
  "panko",
  "panko-core",
  "panko-geometry",
