@@ -755,7 +755,7 @@ impl Canvas {
         renderer: &mut GpuRenderer,
         target: &wgpu::TextureView,
         clear: Color,
-    ) -> Result<wgpu::SubmissionIndex, String> {
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
         renderer.render(self.size, &self.recorded()?.items, target, gpu_color(clear))
     }
 

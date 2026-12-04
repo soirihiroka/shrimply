@@ -210,13 +210,10 @@ def transcribe_qwen(
         raise ValueError("Qwen transcription chunks must be at most five minutes")
     inputs = processor.apply_transcription_request(samples)
     inputs.to(model.device, dtype=model.dtype)
-    generate = getattr(model, "generate", None)
-    if not callable(generate):
-        raise TypeError("Qwen ASR model does not support generation")
     with torch.inference_mode():
-        output_ids = generate(**inputs, max_new_tokens=QWEN_MAX_NEW_TOKENS)
-    if not isinstance(output_ids, torch.Tensor):
-        raise TypeError("Qwen ASR returned invalid token IDs")
+        output_ids = gpu.generate_token_ids(
+            model, **inputs, max_new_tokens=QWEN_MAX_NEW_TOKENS
+        )
     generated_ids = output_ids[:, inputs["input_ids"].shape[1] :]
     decoded_output = processor.decode(generated_ids, return_format="parsed")
     if not isinstance(decoded_output, list) or not decoded_output:

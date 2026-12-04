@@ -50,9 +50,7 @@ impl Source {
         left: f64,
         space: f64,
     ) -> Result<Flow, String> {
-        use parley::{
-            FontStyle, FontWeight, InlineBox, InlineBoxKind, StyleProperty, VerticalAlign,
-        };
+        use parley::{FontStyle, FontWeight, StyleProperty};
         let width = recipe
             .width
             .map(ebi_core::math::to_f64)
@@ -89,15 +87,7 @@ impl Source {
                 // Each token is painted by its own Text element. Break shaping at
                 // their paint boundaries without adding width or authored characters.
                 for &index in &self.boundaries {
-                    builder.push_inline_box(InlineBox {
-                        id: index as u64,
-                        kind: InlineBoxKind::OutOfFlow,
-                        index,
-                        width: 0.,
-                        height: 0.,
-                        baseline: None,
-                        vertical_align: VerticalAlign::BASELINE,
-                    });
+                    builder.push_shaping_split(index);
                 }
                 for span in &self.spans {
                     if span.bold {

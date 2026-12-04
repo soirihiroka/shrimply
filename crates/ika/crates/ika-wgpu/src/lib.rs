@@ -29,6 +29,7 @@ pub fn texture_2d(
         dimension: wgpu::TextureDimension::D2,
         format,
         usage,
+        texture_binding_view_dimension: None,
         view_formats: &[],
     })
 }
@@ -97,8 +98,9 @@ impl RgbaReadback {
     pub fn wait(
         &self,
         device: &wgpu::Device,
-        submission: wgpu::SubmissionIndex,
+        submission: Option<wgpu::SubmissionIndex>,
     ) -> Result<(), String> {
+        let submission = submission.ok_or("WebGPU readback submission failed")?;
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         self.buffer
             .slice(..)

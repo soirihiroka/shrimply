@@ -387,9 +387,22 @@ impl GpuRenderer {
         commands: &[impl DrawCommand],
         target: &wgpu::TextureView,
         clear: wgpu::Color,
-    ) -> Result<wgpu::SubmissionIndex, String> {
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
         let encoder = self.encode(size, commands, target, clear, None)?;
-        Ok(self.queue.submit([encoder.finish()]))
+        self.submit(encoder)
+    }
+
+    fn submit(
+        &mut self,
+        encoder: wgpu::CommandEncoder,
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
+        let submission = self.queue.submit([encoder.finish()]);
+        #[cfg(not(target_arch = "wasm32"))]
+        if submission.is_none() {
+            self.shader_targets.clear();
+            return Err("WebGPU scene submission failed".into());
+        }
+        Ok(submission)
     }
 
     fn encode(
@@ -688,7 +701,7 @@ impl GpuRenderer {
         size: [u32; 2],
         commands: &[impl DrawCommand],
         clear: wgpu::Color,
-    ) -> Result<(RgbaReadback, wgpu::SubmissionIndex), String> {
+    ) -> Result<(RgbaReadback, Option<wgpu::SubmissionIndex>), String> {
         self.copy_frame_with_background(size, commands, clear, None)
     }
 
@@ -698,7 +711,7 @@ impl GpuRenderer {
         commands: &[impl DrawCommand],
         clear: wgpu::Color,
         background: Option<&[u8]>,
-    ) -> Result<(RgbaReadback, wgpu::SubmissionIndex), String> {
+    ) -> Result<(RgbaReadback, Option<wgpu::SubmissionIndex>), String> {
         if self.format != RGBA {
             return Err("RGBA readback requires an RGBA8 WebGPU renderer".into());
         }
@@ -726,7 +739,7 @@ impl GpuRenderer {
                 return Err(error);
             }
         };
-        let submission = self.queue.submit([encoder.finish()]);
+        let submission = self.submit(encoder)?;
         Ok((readback, submission))
     }
 

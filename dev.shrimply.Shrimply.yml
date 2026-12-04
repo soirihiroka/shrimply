@@ -202,7 +202,7 @@ modules:
         worker=/app/share/shrimply/crates/media/visual/manim/manim-bridge/python
         uv=build-tools/uv/uv
         SOURCE_DATE_EPOCH=315532800 "$uv" build --wheel --python /usr/bin/python3.14 --no-python-downloads --no-create-gitignore \
-          --out-dir "$worker/wheels" build-tools/manimpango/manimpango-0.7.0.tar.gz
+          --out-dir "$worker/wheels" build-tools/manimpango/manimpango-0.7.1.tar.gz
         set -- "$worker"/wheels/manimpango-*.whl
         test "$#" -eq 1
         test -f "$1"
@@ -226,6 +226,6 @@ modules:
         sha256: a4742988791c9aeae68c78150d6cba762062ad2a47e53738c2779d2b596bfcdb
         dest: build-tools/uv
       - type: file
-        url: https://files.pythonhosted.org/packages/88/35/30bfde8a5fbb82392755d078e41d3f43b686fa2feb4f8c25c12435e23892/manimpango-0.7.0.tar.gz
-        sha256: 64330c360f5040ed356b9eb289d52e8ae8cbc3d9c39297c5e77522e1b417f1c7
+        url: https://files.pythonhosted.org/packages/13/a7/6e48da060ddf8b78765fb5ceb17deaee35a992f2805754e595340c6caccf/manimpango-0.7.1.tar.gz
+        sha256: 4b2ef45b37a091ebc6775bcc660a91221f4cbd2c5361c5e872ddeb213a5c88bb
         dest: build-tools/manimpango

@@ -16,4 +16,4 @@ moxcms = { workspace = true, features = ["extended_range"] }
 panko.workspace = true
 panko-core = { workspace = true, optional = true }
 png.workspace = true
-weezl = { version = "0.1", optional = true }
+weezl = { version = "0.2", optional = true }

@@ -207,7 +207,7 @@ fn read_frame_inner(
     }
     unsafe { readback.context.Unmap(&staging, 0) };
     let timestamp = frame.SystemRelativeTime().ok().map(|time| {
-        time.Duration
+        time.duration
             .saturating_mul(HUNDRED_NANOSECONDS_TO_NANOSECONDS)
     });
     Ok(CapturedFrame {

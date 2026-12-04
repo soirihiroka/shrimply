@@ -205,18 +205,11 @@ impl Plan {
                     Kind::Merge(merge) => Operation::Merge(
                         merge.inputs().iter().map(input).collect::<Result<_, _>>()?,
                     ),
-                    Kind::Blend(blend) => {
-                        let mode = super::blend(blend.mode());
-                        Operation::Pair {
-                            source: input(blend.input1())?,
-                            backdrop: input(blend.input2())?,
-                            effect: if linear {
-                                LayerEffect::BlendLinear(mode)
-                            } else {
-                                LayerEffect::Blend(mode)
-                            },
-                        }
-                    }
+                    Kind::Blend(blend) => Operation::Pair {
+                        source: input(blend.input1())?,
+                        backdrop: input(blend.input2())?,
+                        effect: super::blend_effect(blend.mode(), linear),
+                    },
                     Kind::Composite(composite) => Operation::Pair {
                         source: input(composite.input1())?,
                         backdrop: input(composite.input2())?,
@@ -227,6 +220,7 @@ impl Plan {
                                 CompositeOperator::Out => Composite::Out,
                                 CompositeOperator::Atop => Composite::Atop,
                                 CompositeOperator::Xor => Composite::Xor,
+                                CompositeOperator::Lighter => super::LIGHTER,
                                 CompositeOperator::Arithmetic { k1, k2, k3, k4 } => {
                                     Composite::Arithmetic([k1, k2, k3, k4])
                                 }

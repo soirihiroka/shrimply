@@ -17,7 +17,7 @@ impl GpuRenderer {
         &mut self,
         recording: &Recording,
         target: &wgpu::TextureView,
-    ) -> Result<wgpu::SubmissionIndex, String> {
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
         self.0.render(
             [recording.width, recording.height],
             &recording.commands,
