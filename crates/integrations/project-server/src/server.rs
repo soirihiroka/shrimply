@@ -16,7 +16,6 @@ use futures_util::{Stream, StreamExt};
 use http_body_util::Full;
 use ring::hmac;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
 use shrimply_audio_engine::waveform;
 use shrimply_project_document::project::{Project, decode_shrimp};
 use shrimply_project_protocol::{
@@ -24,10 +23,10 @@ use shrimply_project_protocol::{
     MeshHostDevices, PublishRequest, ServerVersion, SyncRequest, UPLOAD_CHUNK_BYTES, blob_digest,
     grpc::{
         CONNECTION_WINDOW_BYTES, MAX_DOCUMENT_BYTES, MAX_RPC_BYTES, REVISION_METADATA,
-        STREAM_WINDOW_BYTES, TRANSFER_CHUNK_BYTES, encode_json, validate_live_frame,
+        STREAM_WINDOW_BYTES, TRANSFER_CHUNK_BYTES, validate_live_frame,
     },
 };
-use shrimply_rpc::{decode, project as rpc};
+use shrimply_rpc::{decode, encode, project as rpc};
 use tokio::{
     net::TcpListener,
     sync::{RwLock, Semaphore},
@@ -43,7 +42,7 @@ use uuid::Uuid;
 use crate::{
     live::LiveHub,
     media::BlobStore,
-    store::{Failure, Presence, Store},
+    store::{Document, Failure, Presence, Store},
 };
 
 type Outgoing<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
@@ -728,18 +727,20 @@ fn uuid(value: &str) -> Result<Uuid, Status> {
         .map_err(|_| Status::invalid_argument("invalid project, item, or operation ID"))
 }
 
-fn waveform_project(value: &Value) -> Result<Project, Failure> {
+fn waveform_project(value: &Document) -> Result<Project, Failure> {
     let project: Project = if let Some(legacy) = value.get(LEGACY_CHECKPOINT_FIELD) {
+        let serde_value::Value::String(legacy) = legacy else {
+            return Err(Failure::BadRequest("invalid legacy checkpoint".into()));
+        };
         let bytes = STANDARD
-            .decode(
-                legacy
-                    .as_str()
-                    .ok_or_else(|| Failure::BadRequest("invalid legacy checkpoint".into()))?,
-            )
+            .decode(legacy)
             .map_err(|error| Failure::BadRequest(error.to_string()))?;
         decode_shrimp(&bytes).map_err(Failure::BadRequest)?
     } else {
-        Project::deserialize(value).map_err(|error| Failure::BadRequest(error.to_string()))?
+        let fields = serde::de::value::MapDeserializer::<_, serde_value::DeserializerError>::new(
+            value.clone().into_iter(),
+        );
+        Project::deserialize(fields).map_err(|error| Failure::BadRequest(error.to_string()))?
     };
     Ok(project.upgrade_recorded_controls())
 }
@@ -754,7 +755,7 @@ fn decode_value<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Status> {
 }
 
 fn encode_value(value: &impl Serialize) -> Result<Vec<u8>, Status> {
-    encode_json(value).map_err(|error| status(Failure::Storage(error)))
+    encode(value).map_err(|error| status(Failure::Storage(error.to_string())))
 }
 
 fn value_reply(value: &impl Serialize) -> Reply<rpc::Value> {
@@ -763,7 +764,9 @@ fn value_reply(value: &impl Serialize) -> Reply<rpc::Value> {
     }))
 }
 
-fn document_reply(value: shrimply_project_protocol::ProjectVersion<Value>) -> Reply<rpc::Document> {
+fn document_reply(
+    value: shrimply_project_protocol::ProjectVersion<Document>,
+) -> Reply<rpc::Document> {
     Ok(Response::new(rpc::Document {
         revision: value.revision,
         document: encode_value(value.project.as_ref())?,

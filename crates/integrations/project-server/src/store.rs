@@ -8,16 +8,18 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_value::Value;
 use shrimply_project_protocol::{
     LEGACY_CHECKPOINT_FIELD, LivePlaybackClaim, LivePlaybackOwner, ProjectSummary, ProjectVersion,
     PublishRequest, SyncResponse, valid_digest,
 };
+use shrimply_rpc::{decode, encode};
 use uuid::Uuid;
 
 use crate::media::BlobStore;
 
 const LEGACY_HEADER: &[u8] = b"SHRIMP\0\x01\x07\0\0\0";
+pub(super) type Document = BTreeMap<String, Value>;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Presence {
@@ -26,7 +28,7 @@ pub(super) struct Presence {
     #[serde(default, skip_serializing)]
     playing_live: Vec<PlayingLiveClip>,
     #[serde(flatten)]
-    state: serde_json::Map<String, Value>,
+    state: Document,
 }
 
 #[derive(Clone, Deserialize)]
@@ -55,12 +57,12 @@ impl From<rusqlite::Error> for Failure {
 
 struct Session {
     revision: u64,
-    document: Arc<Value>,
+    document: Arc<Document>,
     participants: BTreeMap<Uuid, (Instant, Presence)>,
 }
 
 impl Session {
-    fn new(revision: u64, project: Value) -> Self {
+    fn new(revision: u64, project: Document) -> Self {
         Self {
             revision,
             document: Arc::new(project),
@@ -68,7 +70,7 @@ impl Session {
         }
     }
 
-    fn version(&self) -> ProjectVersion<Value> {
+    fn version(&self) -> ProjectVersion<Document> {
         ProjectVersion {
             revision: self.revision,
             project: self.document.clone(),
@@ -92,7 +94,7 @@ impl Session {
             let id = presence.id;
             if !["playing", "scrubbing"]
                 .into_iter()
-                .any(|activity| presence.state.get(activity).and_then(Value::as_bool) == Some(true))
+                .any(|activity| presence.state.get(activity) == Some(&Value::Bool(true)))
             {
                 presence.playing_live.clear();
             }
@@ -199,8 +201,10 @@ impl Store {
                         let document: Vec<u8> = row.get(1)?;
                         let name = if let Some(payload) = document.strip_prefix(LEGACY_HEADER) {
                             rmp_serde::from_slice::<Name>(payload).ok()
-                        } else {
+                        } else if document.starts_with(b"{") {
                             serde_json::from_slice::<Name>(&document).ok()
+                        } else {
+                            decode::<Name>(&document).ok()
                         };
                         Ok((
                             row.get::<_, String>(0)?,
@@ -268,9 +272,9 @@ impl Store {
     pub(super) fn create(
         &mut self,
         id: Uuid,
-        project: Value,
-    ) -> Result<ProjectVersion<Value>, Failure> {
-        let bytes = encode(&project)?;
+        project: Document,
+    ) -> Result<ProjectVersion<Document>, Failure> {
+        let bytes = encode_document(&project)?;
         let created = self.connection.execute(
             "INSERT INTO projects (id, revision, document, name, opened_at) VALUES (?1, 0, ?2, ?3, unixepoch()) ON CONFLICT(id) DO NOTHING",
             params![id.to_string(), bytes, project_name(&project)],
@@ -288,13 +292,13 @@ impl Store {
         self.session(id).map(|_| ())
     }
 
-    pub(super) fn get(&mut self, id: Uuid) -> Result<ProjectVersion<Value>, Failure> {
+    pub(super) fn get(&mut self, id: Uuid) -> Result<ProjectVersion<Document>, Failure> {
         let version = self.document(id)?;
         self.record_access(id)?;
         Ok(version)
     }
 
-    pub(super) fn document(&mut self, id: Uuid) -> Result<ProjectVersion<Value>, Failure> {
+    pub(super) fn document(&mut self, id: Uuid) -> Result<ProjectVersion<Document>, Failure> {
         Ok(self.session(id)?.version())
     }
 
@@ -321,7 +325,7 @@ impl Store {
         id: Uuid,
         revision: u64,
         presence: impl IntoIterator<Item = Presence>,
-    ) -> Result<SyncResponse<Value, Presence>, Failure> {
+    ) -> Result<SyncResponse<Document, Presence>, Failure> {
         let session = self.session(id)?;
         let joined = session.update_presence(presence)?;
         let response = SyncResponse {
@@ -360,7 +364,7 @@ impl Store {
     pub(super) fn publish(
         &mut self,
         id: Uuid,
-        request: PublishRequest<Value>,
+        request: PublishRequest<Document>,
     ) -> Result<u64, Failure> {
         if !valid_digest(&request.operation_digest) {
             return Err(Failure::BadRequest("invalid operation digest".into()));
@@ -387,7 +391,7 @@ impl Store {
                 )));
             }
         }
-        let bytes = encode(&request.project)?;
+        let bytes = encode_document(&request.project)?;
         let key = id.to_string();
         let operation = request.operation_id.to_string();
         let previous_revision = i64::try_from(current_revision)
@@ -435,32 +439,82 @@ impl Store {
                     )
                     .optional()?
                     .ok_or(Failure::Missing)?;
-                let project = if bytes.starts_with(LEGACY_HEADER) {
-                    serde_json::json!({ (LEGACY_CHECKPOINT_FIELD): STANDARD.encode(bytes) })
-                } else {
-                    serde_json::from_slice(&bytes)
-                        .map_err(|error| Failure::Storage(error.to_string()))?
-                };
+                let project = decode_document(&bytes)?;
                 Ok(entry.insert(Session::new(from_disk_revision(revision)?, project)))
             }
         }
     }
 }
 
-fn encode(project: &Value) -> Result<Vec<u8>, Failure> {
-    if !project.is_object() || project.get(LEGACY_CHECKPOINT_FIELD).is_some() {
+fn encode_document(project: &Document) -> Result<Vec<u8>, Failure> {
+    if project.contains_key(LEGACY_CHECKPOINT_FIELD) {
         return Err(Failure::BadRequest(
-            "project document must be a JSON object".into(),
+            "project document contains a reserved checkpoint field".into(),
         ));
     }
-    serde_json::to_vec(project).map_err(|error| Failure::BadRequest(error.to_string()))
+    encode(project).map_err(|error| Failure::BadRequest(error.to_string()))
 }
 
-fn project_name(project: &Value) -> &str {
-    project
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
+fn decode_document(bytes: &[u8]) -> Result<Document, Failure> {
+    if bytes.starts_with(LEGACY_HEADER) {
+        return Ok(BTreeMap::from([(
+            LEGACY_CHECKPOINT_FIELD.to_owned(),
+            Value::String(STANDARD.encode(bytes)),
+        )]));
+    }
+    if bytes.starts_with(b"{") {
+        let legacy: BTreeMap<String, serde_json::Value> =
+            serde_json::from_slice(bytes).map_err(|error| Failure::Storage(error.to_string()))?;
+        return legacy
+            .into_iter()
+            .map(|(key, value)| Ok((key, legacy_value(value)?)))
+            .collect();
+    }
+    decode(bytes).map_err(|error| Failure::Storage(error.to_string()))
+}
+
+fn legacy_value(value: serde_json::Value) -> Result<Value, Failure> {
+    use serde_json::Value as Legacy;
+
+    Ok(match value {
+        Legacy::Number(number) => {
+            if let Some(value) = number.as_i64() {
+                Value::I64(value)
+            } else if let Some(value) = number.as_u64() {
+                Value::U64(value)
+            } else if let Some(value) = number
+                .as_f64()
+                .filter(|value| serde_json::Number::from_f64(*value).as_ref() == Some(&number))
+            {
+                Value::F64(value)
+            } else {
+                serde_value::to_value(number)
+                    .map_err(|error| Failure::Storage(error.to_string()))?
+            }
+        }
+        Legacy::Array(items) => Value::Seq(
+            items
+                .into_iter()
+                .map(legacy_value)
+                .collect::<Result<_, _>>()?,
+        ),
+        Legacy::Object(fields) => Value::Map(
+            fields
+                .into_iter()
+                .map(|(key, value)| Ok((Value::String(key), legacy_value(value)?)))
+                .collect::<Result<_, _>>()?,
+        ),
+        Legacy::String(text) => Value::String(text),
+        Legacy::Bool(value) => Value::Bool(value),
+        Legacy::Null => Value::Unit,
+    })
+}
+
+fn project_name(project: &Document) -> &str {
+    match project.get("name") {
+        Some(Value::String(name)) => name,
+        _ => "",
+    }
 }
 
 fn from_disk_revision(value: i64) -> Result<u64, Failure> {

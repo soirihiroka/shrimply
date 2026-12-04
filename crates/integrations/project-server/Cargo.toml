@@ -14,6 +14,7 @@ ring = "0.17"
 rmp-serde.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }
+serde-value.workspace = true
 serde_json.workspace = true
 shrimply-audio-engine = { path = "../../media/audio/audio-engine", default-features = false }
 shrimply-project-document.workspace = true

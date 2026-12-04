@@ -4,14 +4,14 @@ use std::{env, path::PathBuf, time::Duration};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 use shrimply_audio_engine::waveform;
 use shrimply_project_document::project::{AudioItem, AudioTrack, Project, Time};
 use shrimply_project_protocol::{
     LiveRecordingClip, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
     MeshHostDevices, ProjectVersion, ServerVersion, SyncResponse, UPLOAD_CHUNK_BYTES,
-    grpc::{MAX_RPC_BYTES, REVISION_METADATA, TRANSFER_CHUNK_BYTES, encode_json},
+    grpc::{MAX_RPC_BYTES, REVISION_METADATA, TRANSFER_CHUNK_BYTES},
 };
 use shrimply_resource_pipeline::fingerprint;
 use shrimply_rpc::{decode, encode, project as rpc};
@@ -22,6 +22,34 @@ use tonic::{
 use uuid::Uuid;
 
 type Client = rpc::project_service_client::ProjectServiceClient<Channel>;
+
+// Match the typed client on the wire even when Ebi enables arbitrary-precision JSON.
+fn encode_json(value: &Value) -> Vec<u8> {
+    struct Json<'a>(&'a Value);
+
+    impl Serialize for Json<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            match self.0 {
+                Value::Number(number) => {
+                    if let Some(value) = number.as_i64() {
+                        serializer.serialize_i64(value)
+                    } else if let Some(value) = number.as_u64() {
+                        serializer.serialize_u64(value)
+                    } else {
+                        serializer.serialize_f64(number.as_f64().expect("fixture number"))
+                    }
+                }
+                Value::Array(items) => serializer.collect_seq(items.iter().map(Self)),
+                Value::Object(fields) => {
+                    serializer.collect_map(fields.iter().map(|(key, value)| (key, Self(value))))
+                }
+                scalar => scalar.serialize(serializer),
+            }
+        }
+    }
+
+    encode(&Json(value)).unwrap()
+}
 
 fn authorized<T>(token: &str, message: T) -> Request<T> {
     let mut request = Request::new(message);
@@ -124,7 +152,7 @@ async fn exercise() {
             &a,
             rpc::CreateRequest {
                 project: project.clone(),
-                document: encode_json(&source).unwrap(),
+                document: encode_json(&source),
             },
         ))
         .await
@@ -144,7 +172,7 @@ async fn exercise() {
     });
     let sync = |revision, presence: &Value| rpc::ProjectValue {
         project: project.clone(),
-        msgpack: encode_json(&json!({"revision": revision, "participants": [presence]})).unwrap(),
+        msgpack: encode_json(&json!({"revision": revision, "participants": [presence]})),
     };
     alice
         .sync(authorized(&a, sync(0, &presence[0])))
@@ -360,7 +388,7 @@ async fn exercise() {
     let operation = Uuid::new_v4().to_string();
     let first = json!({"name": "Smoke", "caption": "Hello"});
     let publish = |operation, revision, document, media| {
-        let document = encode_json(&document).unwrap();
+        let document = encode_json(&document);
         rpc::PublishRequest {
             project: project.clone(),
             operation,
