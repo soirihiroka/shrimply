@@ -82,7 +82,7 @@ impl Fixture {
             .visual;
         assert_eq!(
             cards[0].key, "ebi-parameters",
-            "Ebi controls must precede generic Skia/compositing cards, including during preparation or failure"
+            "Ebi controls must precede generic visual and compositing cards, including during preparation or failure"
         );
         cards.remove(0)
     }

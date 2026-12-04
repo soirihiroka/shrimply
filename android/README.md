@@ -1,6 +1,6 @@
 # Adaptive Android layout
 
-Android 13+ application using the shared project backend and a Vulkan / Skia
+Android 13+ application using the shared project backend and an Ika/Vulkan
 timeline. Normal launches show the project launcher, then open the selected real
 `.shrimp` project in the editor. Project storage, history, timeline actions, and
 exact playback state are shared with the desktop. Android uses the existing FFmpeg,
@@ -83,12 +83,14 @@ the existing translation catalog supply controls and text.
 
 Compose owns the native controls and resizable panes. AndroidExternalSurface
 hosts the full shared timeline Scene. The project worker owns its canonical
-`Rc<RefCell<Project>>`, history and input state, and records immutable Skia
-Pictures. The Vulkan worker replays these commands directly on the GPU, without
-CPU pixel presentation or per-frame project copies. Surface replacement, resize, pause, and destruction acknowledge
-completion before the native window is released. Pending UI snapshots and watch
-notifications are coalesced. Unchanged state blocks on its mailbox; waveform,
-beat and performance completion wake the worker. Animation and active jobs use
+`Rc<RefCell<Project>>`, history and input state, and records immutable Ika
+drawing commands. The presentation worker renders new recordings with Ika's
+WebGPU renderer, reads back the pixels, and uploads them to Vulkan. Unchanged
+recordings reuse the uploaded texture. Surface replacement, resize, pause, and
+destruction acknowledge completion before the native window is released.
+Pending UI snapshots and watch notifications are coalesced. The worker waits
+on its mailbox when state is unchanged. Waveform, beat and performance
+completion wake the worker. Animation and active jobs use
 bounded timers. Touchscreen contacts on Android, GTK, AppKit and Qt enter the
 same input recognizer. A direct drag moves an item; two contacts pan and pinch
 the timeline. Native mouse and keyboard events enter the existing Scene input
@@ -105,13 +107,13 @@ selection and property clipboard state. Specialized controls are still being
 integrated; the generic controls do not imply complete inspector parity.
 
 The preview uses the same playback scheduling, cancellation, frame planning, and
-Vulkan compositor worker as the desktop. Android's surface adapter borrows completed
-Vulkan textures directly into Skia and retains each allocation through its draw
-fence. It restores the texture layout before another surface can borrow it. The
-timeline and preview share the Vulkan device and queue; their window lifecycle
-acknowledgments remain independent of project I/O. Runtime validation of video
+Vulkan compositor worker as the desktop. Android's surface adapter samples
+completed Vulkan video textures directly and retains each allocation through
+its draw fence. It restores the texture layout before another surface can
+borrow it. The timeline and preview share the Vulkan device and queue.
+Window lifecycle acknowledgments remain independent of project I/O. Runtime validation of video
 decoding and presentation is tracked separately from successful cross-compilation.
-Caption overlays use the same Skia drawing entry point as GTK. Android supplies
+Caption overlays use the same Ika drawing entry point as GTK. Android supplies
 system font directories and an application cache directory to the shared native
 Fontconfig initializer on the project worker. The shared Vulkan device also owns
 a pipeline cache, with optional private disk persistence, bounded input, checksum,
@@ -170,9 +172,9 @@ data, SQLite, and hot-reload regressions pass without native text/media features
 requesting an unavailable shaping or decoding operation produces a capability error.
 
 Debug APK checks and the full Linux `make check` have passed. Wireless-device
-smoke checks have exercised real project storage, SAF video import, MediaCodec
-hardware decoding, Vulkan/Skia preview presentation, scrubbing, and the shared
-audio transport. Decoder images are acquired after shared frame selection;
+smoke checks before the Ika migration exercised real project storage, SAF video
+import, MediaCodec hardware decoding, GPU preview presentation, scrubbing, and
+the shared audio transport. Decoder images are acquired after shared frame selection;
 skipped frames never wait for ImageReader delivery. Native image descriptor
 pools grow to the format's actual requirements rather than reserving the GPU's
 entire sampler limit for each frame.
@@ -180,8 +182,7 @@ The generic inspector has also been exercised on the wireless debug device:
 project dimensions and video opacity were edited through the shared controllers,
 the GPU preview reflected opacity changes, and undo restored them. A vignette
 was inserted and edited, then its value edit and insertion were undone separately.
-Multilingual captions have rendered through the shared Skia overlay. These are
-specific smoke checks, rather than validation of every inspector control.
+The device test also rendered multilingual caption overlays.
 
 H.264 hardware export with AAC has produced decodable MP4 files with verified frame
 counts, timestamps, source-image timecode, generated audio, and a silent tail.
