@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 serde = { workspace = true, features = ["derive", "rc"] }
+serde_json.workspace = true
 shrimply-rpc.workspace = true
 shrimply-project-types.workspace = true
 shrimply-resource-pipeline.workspace = true

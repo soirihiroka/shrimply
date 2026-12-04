@@ -24,7 +24,7 @@ use shrimply_project_protocol::{
     MeshHostDevices, PublishRequest, ServerVersion, SyncRequest, UPLOAD_CHUNK_BYTES, blob_digest,
     grpc::{
         CONNECTION_WINDOW_BYTES, MAX_DOCUMENT_BYTES, MAX_RPC_BYTES, REVISION_METADATA,
-        STREAM_WINDOW_BYTES, TRANSFER_CHUNK_BYTES, validate_live_frame,
+        STREAM_WINDOW_BYTES, TRANSFER_CHUNK_BYTES, encode_json, validate_live_frame,
     },
 };
 use shrimply_rpc::{decode, encode, project as rpc};
@@ -449,7 +449,9 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         sync.active_live_sessions = sessions;
         sync.live_recordings = recordings;
         sync.server_version = Some(self.0.version.clone());
-        value_reply(&sync)
+        Ok(Response::new(rpc::Value {
+            msgpack: encode_json(&sync).map_err(|error| status(Failure::Storage(error)))?,
+        }))
     }
 
     async fn register_node(&self, request: Request<rpc::ProjectValue>) -> Reply<rpc::Empty> {
@@ -766,7 +768,8 @@ fn value_reply(value: &impl Serialize) -> Reply<rpc::Value> {
 fn document_reply(value: shrimply_project_protocol::ProjectVersion<Value>) -> Reply<rpc::Document> {
     Ok(Response::new(rpc::Document {
         revision: value.revision,
-        document: encode_value(&value.project)?,
+        document: encode_json(value.project.as_ref())
+            .map_err(|error| status(Failure::Storage(error)))?,
     }))
 }
 

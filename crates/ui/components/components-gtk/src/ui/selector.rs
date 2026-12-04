@@ -166,7 +166,6 @@ fn choice_dropdown(labels: &[&str], selected: usize) -> gtk::DropDown {
     let dropdown = gtk::DropDown::builder()
         .model(&gtk::StringList::new(labels))
         .selected(selected as u32)
-        .expression(gtk::StringObject::this_expression("string"))
         .halign(gtk::Align::Fill)
         .hexpand(true)
         .css_classes(["inspector-selector"])
@@ -182,6 +181,15 @@ pub fn adaptive_choice(widget: &impl IsA<gtk::Widget>) {
         widget.is::<gtk::DropDown>() || widget.is::<adw::ComboRow>(),
         "adaptive choice requires a native selector"
     );
+    if widget
+        .property::<Option<gtk::Expression>>("expression")
+        .is_none()
+    {
+        widget.set_property(
+            "expression",
+            gtk::StringObject::this_expression("string").upcast(),
+        );
+    }
     let update_search = |widget: &gtk::Widget| {
         let model = widget.property::<Option<gtk::gio::ListModel>>("model");
         widget.set_property(

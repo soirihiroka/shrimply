@@ -9116,6 +9116,7 @@ name = "shrimply-project-protocol"
 version = "0.2.0"
 dependencies = [
  "serde",
+ "serde_json",
  "shrimply-project-types",
  "shrimply-resource-pipeline",
  "shrimply-rpc",

@@ -117,6 +117,7 @@ modules:
       - --enable-libmp3lame
       - --enable-libopus
       - --enable-libvorbis
+      - --enable-libvpx
       - --enable-gpl
       - --enable-libx264
       - --enable-libx265

@@ -4,14 +4,14 @@ use std::{env, path::PathBuf, time::Duration};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
-use serde::{Serialize, Serializer};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use shrimply_audio_engine::waveform;
 use shrimply_project_document::project::{AudioItem, AudioTrack, Project, Time};
 use shrimply_project_protocol::{
     LiveRecordingClip, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
     MeshHostDevices, ProjectVersion, ServerVersion, SyncResponse, UPLOAD_CHUNK_BYTES,
-    grpc::{MAX_RPC_BYTES, REVISION_METADATA, TRANSFER_CHUNK_BYTES},
+    grpc::{MAX_RPC_BYTES, REVISION_METADATA, TRANSFER_CHUNK_BYTES, encode_json},
 };
 use shrimply_resource_pipeline::fingerprint;
 use shrimply_rpc::{decode, encode, project as rpc};
@@ -22,34 +22,6 @@ use tonic::{
 use uuid::Uuid;
 
 type Client = rpc::project_service_client::ProjectServiceClient<Channel>;
-
-// Match the typed client on the wire even when Ebi enables arbitrary-precision JSON.
-fn encode_json(value: &Value) -> Vec<u8> {
-    struct Json<'a>(&'a Value);
-
-    impl Serialize for Json<'_> {
-        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            match self.0 {
-                Value::Number(number) => {
-                    if let Some(value) = number.as_i64() {
-                        serializer.serialize_i64(value)
-                    } else if let Some(value) = number.as_u64() {
-                        serializer.serialize_u64(value)
-                    } else {
-                        serializer.serialize_f64(number.as_f64().expect("fixture number"))
-                    }
-                }
-                Value::Array(items) => serializer.collect_seq(items.iter().map(Self)),
-                Value::Object(fields) => {
-                    serializer.collect_map(fields.iter().map(|(key, value)| (key, Self(value))))
-                }
-                scalar => scalar.serialize(serializer),
-            }
-        }
-    }
-
-    encode(&Json(value)).unwrap()
-}
 
 fn authorized<T>(token: &str, message: T) -> Request<T> {
     let mut request = Request::new(message);
@@ -152,7 +124,7 @@ async fn exercise() {
             &a,
             rpc::CreateRequest {
                 project: project.clone(),
-                document: encode_json(&source),
+                document: encode_json(&source).unwrap(),
             },
         ))
         .await
@@ -160,15 +132,16 @@ async fn exercise() {
         .into_inner();
     assert_eq!(initial.revision, 0);
 
-    let presence = [("Alice", "1/2"), ("Bob", "3/4")].map(|(name, position)| {
+    let presence = [("Alice", Time::from_fraction(1, 2)), ("Bob", Time::from_fraction(3, 4))]
+        .map(|(name, position)| {
         json!({
             "id": Uuid::new_v4(), "name": name, "position": position, "playing": true,
             "scope": {"sequence_path": []}, "clips": [], "tracks": [],
         })
-    });
+        });
     let sync = |revision, presence: &Value| rpc::ProjectValue {
         project: project.clone(),
-        msgpack: encode_json(&json!({"revision": revision, "participants": [presence]})),
+        msgpack: encode_json(&json!({"revision": revision, "participants": [presence]})).unwrap(),
     };
     alice
         .sync(authorized(&a, sync(0, &presence[0])))
@@ -179,6 +152,15 @@ async fn exercise() {
         .await
         .unwrap()
         .into_inner();
+    #[derive(Deserialize)]
+    struct Participant {
+        name: String,
+        position: Time,
+    }
+    let typed: SyncResponse<Value, Participant> = decode(&seen.msgpack).unwrap();
+    assert!(typed.participants.iter().any(|participant| {
+        participant.name == "Alice" && participant.position == Time::from_fraction(1, 2)
+    }));
     let seen: SyncResponse<Value, Value> = decode(&seen.msgpack).unwrap();
     assert!(seen.participants.contains(&presence[0]));
     assert!(seen.version.is_none());
@@ -375,7 +357,7 @@ async fn exercise() {
     let operation = Uuid::new_v4().to_string();
     let first = json!({"name": "Smoke", "caption": "Hello"});
     let publish = |operation, revision, document, media| {
-        let document = encode_json(&document);
+        let document = encode_json(&document).unwrap();
         rpc::PublishRequest {
             project: project.clone(),
             operation,
