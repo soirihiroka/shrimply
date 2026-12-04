@@ -219,7 +219,13 @@ impl Canvas {
         self.path(path, color, rule, None);
     }
 
-    pub fn fill_brush(&self, path: &Path, brush: Brush, rule: FillRule, pattern: Option<AlphaPattern>) {
+    pub fn fill_brush(
+        &self,
+        path: &Path,
+        brush: Brush,
+        rule: FillRule,
+        pattern: Option<AlphaPattern>,
+    ) {
         self.draw(path, rule, None, brush, |geometry| match pattern {
             Some(pattern) => Item::AlphaPattern(geometry, pattern),
             None => Item::Geometry(geometry),
@@ -244,9 +250,14 @@ impl Canvas {
         }
         let [width, height] = self.size.map(|value| value as f32);
         let mut viewport = Path::builder();
-        let mut corners = [Vec2::ZERO, Vec2::new(width, 0.), Vec2::new(width, height), Vec2::new(0., height)]
-            .map(|point| inverse.transform_point2(point).to_array().into())
-            .into_iter();
+        let mut corners = [
+            Vec2::ZERO,
+            Vec2::new(width, 0.),
+            Vec2::new(width, height),
+            Vec2::new(0., height),
+        ]
+        .map(|point| inverse.transform_point2(point).to_array().into())
+        .into_iter();
         viewport.begin(corners.next().expect("viewport has four corners"));
         for corner in corners {
             viewport.line_to(corner);

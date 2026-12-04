@@ -7,5 +7,5 @@ edition = "2024"
 objc2.workspace = true
 objc2-metal.workspace = true
 objc2-quartz-core.workspace = true
-skia-safe = { workspace = true, features = ["metal"] }
+skia-safe = { workspace = true, features = ["metal", "ganesh"] }
 tracing.workspace = true

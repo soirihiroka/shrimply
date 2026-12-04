@@ -43,10 +43,7 @@ impl Output {
                 let (src_factor, dst_factor) = if self == Self::Add {
                     (wgpu::BlendFactor::One, wgpu::BlendFactor::One)
                 } else {
-                    (
-                        wgpu::BlendFactor::Zero,
-                        wgpu::BlendFactor::OneMinusSrcAlpha,
-                    )
+                    (wgpu::BlendFactor::Zero, wgpu::BlendFactor::OneMinusSrcAlpha)
                 };
                 let component = wgpu::BlendComponent {
                     src_factor,

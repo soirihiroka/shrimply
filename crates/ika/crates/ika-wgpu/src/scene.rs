@@ -310,7 +310,7 @@ impl GpuRenderer {
             white,
             images: Cache::new(128 * 1024 * 1024, 256),
             shaders: Cache::new(4 * 1024 * 1024, 32),
-            shader_targets: Cache::new(64 * 1024 * 1024, 32),
+            shader_targets: Cache::new(64 * 1024 * 1024, 256),
             multisample: None,
             scratch: scratch::Scratch::default(),
         }
@@ -468,15 +468,14 @@ impl GpuRenderer {
             .as_ref()
             .is_none_or(|(previous, _)| *previous != size)
         {
-            let msaa = texture_2d(
+            let msaa = self.scratch.target(
                 &self.device,
-                "Ika frame multisample color",
-                size,
                 self.format,
-                SAMPLES,
-                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                scratch::Kind::Multisample,
+                size,
+                0,
             );
-            self.multisample = Some((size, msaa.create_view(&Default::default())));
+            self.multisample = Some((size, msaa.view.clone()));
         }
         let root_msaa = &self.multisample.as_ref().expect("multisample attachment").1;
         let buffers = FrameBuffers {

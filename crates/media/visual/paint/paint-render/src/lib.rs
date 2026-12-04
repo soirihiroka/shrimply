@@ -215,9 +215,7 @@ pub fn prepare_texture(
             cache
                 .textures
                 .retain(|(key, _)| key.asset() != fingerprint.asset());
-            cache
-                .textures
-                .push((fingerprint, Arc::clone(&mask)));
+            cache.textures.push((fingerprint, Arc::clone(&mask)));
             if cache.textures.len() > MAX_CACHED_TEXTURES {
                 cache.textures.remove(0);
             }
