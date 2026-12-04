@@ -229,7 +229,7 @@ function Layout({ id, title, html, headings, pages, searchIndex, previous, next 
         <p id="search-status" role="status"></p>
         <ol id="search-results"></ol>
         <script type="application/json" id="search-index">${searchIndex}</script>` : ssr(html!)}
-      ${!home && (previous || next) ? template`<nav class="related" aria-label="Adjacent pages">
+      ${previous || next ? template`<nav class="related" aria-label="Adjacent pages">
         ${previous ? pager("prev", previous, "Previous") : ""}
         ${next ? pager("next", next, "Next") : ""}
       </nav>` : ""}
