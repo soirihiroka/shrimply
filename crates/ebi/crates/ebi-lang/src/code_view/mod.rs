@@ -129,7 +129,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
         let mut methods = Vec::new();
         for (name, documentation, arguments, result, schedule) in [
             (
-                "Element.edit", "Animate a change to Text, Code, or Latex. Use part= and occurrence= to replace a particular Latex fragment.",
+                "Element.edit", "Animate a change to Text, Code, or Tex. Use part= and occurrence= to replace a particular Tex fragment.",
                 vec![
                     p("text", Type::String, false),
                     p("font", Type::Font, false),
@@ -150,7 +150,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 true,
             ),
             (
-                "Code.select", "Highlight Code ranges or a Latex part. Omit the selection to clear it.",
+                "Code.select", "Highlight Code ranges or a Tex part. Omit the selection to clear it.",
                 vec![p(
                     "ranges",
                     Type::List(Box::new(range_type()), ebi_core::ListLength::Unknown),
@@ -377,7 +377,14 @@ fn execute(
 ) -> Result<Value, String> {
     let builtin = crate::prelude::builtin(name).expect("registered code operation");
     if builtin.result == Type::Animation {
-        let easing = crate::timing::easing(args.get("ease"))?;
+        let easing = if args.get("ease").is_none()
+            && matches!(name, "Element.edit" | "Code.select")
+            && matches!(args.get("view"), Some(Value::Element(view)) if ebi_core::math::latex::content(view).is_ok())
+        {
+            Easing::Smootherstep
+        } else {
+            crate::timing::easing(args.get("ease"))?
+        };
         let mut arguments = args.clone();
         if name == "Code.patch"
             && let Some(Value::String(patch)) = arguments.remove("patch")
@@ -421,7 +428,7 @@ pub(crate) fn execute_effect(
             .iter()
             .any(|key| args.contains_key(*key))
         {
-            return Err("part=, occurrence=, and selection color= require a Latex Box".into());
+            return Err("part=, occurrence=, and selection color= require a Tex Box".into());
         }
     }
     syntax::install();

@@ -300,7 +300,7 @@ impl Runtime<'_, '_> {
             if !self.signal_in(expr, env) && observed.is_empty() {
                 continue;
             }
-            if name == "Latex"
+            if name == "Tex"
                 && matches!(
                     label,
                     "text" | "font" | "font_size" | "font_weight" | "color" | "display"
@@ -308,7 +308,7 @@ impl Runtime<'_, '_> {
             {
                 return Err(self.error(
                     "S140",
-                    format!("Latex {label} needs a fixed value; snapshot the input with let and use .edit() to animate formula changes"),
+                    format!("Tex {label} needs a fixed value; snapshot the input with let and use .edit() to animate formula changes"),
                     expr.span,
                 ));
             }

@@ -28,7 +28,7 @@ pub(crate) fn register(output: &mut Vec<Builtin>, common: Vec<Parameter>) {
     parameters.extend(common);
     parameters.push(prelude::corner_radius_parameter());
     let mut builtin = Builtin::pure(
-        "Latex",
+        "Tex",
         "Typeset LaTeX math in a Box. Pass math as a literal markup body or a raw string.",
         parameters,
         Type::Element,
@@ -94,7 +94,7 @@ fn construct(
     element.layout.flex = true;
     Arc::make_mut(&mut element.geometry)
         .children_mut()
-        .expect("Latex Box")
+        .expect("Tex Box")
         .push_back(frame);
     Ok(Value::Element(root))
 }
@@ -103,7 +103,7 @@ fn color(args: &OrdMap<String, Value>, default: &str) -> Result<Color, String> {
     match args.get("color") {
         Some(Value::Color(color)) => Ok(color.clone()),
         None => Color::parse(default),
-        _ => Err("Latex color requires a Color".into()),
+        _ => Err("Tex color requires a Color".into()),
     }
 }
 
@@ -177,7 +177,7 @@ fn typeset(
         .collect();
     *Arc::make_mut(&mut frame.geometry)
         .children_mut()
-        .expect("Latex content Box") = children;
+        .expect("Tex content Box") = children;
     Ok(frame)
 }
 
@@ -194,7 +194,7 @@ pub(crate) fn execute_effect(
                 .iter()
                 .any(|key| args.contains_key(*key)))
     {
-        return Err("Latex selection and edits use part= and optional occurrence= instead of Code ranges or files".into());
+        return Err("Tex selection and edits use part= and optional occurrence= instead of Code ranges or files".into());
     }
     if !select
         && args
@@ -203,7 +203,7 @@ pub(crate) fn execute_effect(
             .transpose()?
             .is_some_and(|value| value != "morph")
     {
-        return Err("Latex edits use animation=\"morph\"".into());
+        return Err("Tex edits use animation=\"morph\"".into());
     }
     let start = *context.cursor;
     let window = math::temporal::Window {
@@ -223,23 +223,23 @@ pub(crate) fn execute_effect(
             track.end <= start && track.interpolation.is_some_and(|(_, end)| end > track.end)
         })
     {
-        return Err("the previous Latex edit was clipped before completion".into());
+        return Err("the previous Tex edit was clipped before completion".into());
     }
     let Value::Element(current) =
         context
             .animation
             .sample_property(view, Property::Latex, start)?
     else {
-        unreachable!("Latex formula property");
+        unreachable!("Tex formula property");
     };
-    let formula = current.layout.latex.as_ref().expect("Latex formula source");
+    let formula = current.layout.latex.as_ref().expect("Tex formula source");
     let part = args.get("part").map(Value::string).transpose()?;
     let occurrence = args
         .get("occurrence")
         .map(|value| value.number()?.usize())
         .transpose()?;
     if occurrence.is_some() && part.is_none() {
-        return Err("Latex occurrence requires part=".into());
+        return Err("Tex occurrence requires part=".into());
     }
     let range = part
         .map(|part| latex::part(&formula.source, part, occurrence.unwrap_or(1)))

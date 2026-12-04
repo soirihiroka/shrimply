@@ -1,6 +1,5 @@
 //! Portable formula typesetting and interpolation of matching outlines.
-use crate::{Color, Element, Fraction, Geometry, Number, TextSegment, Unit, Vec2, verify::Bounds};
-use imbl::Vector;
+use crate::{Color, Element, Fraction, Geometry, TextSegment, Unit, Vec2, verify::Bounds};
 use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
 use ratex_parser::{Mode, ParseNode};
 use ratex_svg::{SvgColorSyntax, SvgOptions, render_to_svg_with_color_syntax};
@@ -12,6 +11,9 @@ use ratex_types::{
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 use usvg::tiny_skia_path::{Path, PathSegment};
+
+mod transition;
+pub(crate) use transition::sample as transition;
 
 pub const MAX_SOURCE_BYTES: usize = 32 * 1024;
 pub const MAX_DRAW_ITEMS: usize = 4096;
@@ -40,7 +42,7 @@ impl MathFont {
             .iter()
             .find(|(option, _)| *option == name)
             .map(|(_, font)| *font)
-            .ok_or_else(|| format!("unknown Latex math font {name:?}"))
+            .ok_or_else(|| format!("unknown Tex math font {name:?}"))
     }
 
     fn command(self, bold: bool) -> Option<&'static str> {
@@ -73,7 +75,7 @@ pub fn content(element: &Element) -> Result<&Element, String> {
         .children()
         .and_then(|children| children.front())
         .filter(|child| child.layout.latex.is_some())
-        .ok_or_else(|| format!("'{}' is not a Latex Box", element.id))
+        .ok_or_else(|| format!("'{}' is not a Tex Box", element.id))
 }
 
 pub fn expression(source: &str) -> (&str, bool) {
@@ -96,7 +98,7 @@ pub fn expression(source: &str) -> (&str, bool) {
 
 pub fn part(source: &str, text: &str, occurrence: usize) -> Result<Range<usize>, String> {
     if text.is_empty() || occurrence == 0 {
-        return Err("Latex part requires nonempty source and a one-based occurrence".into());
+        return Err("Tex part requires nonempty source and a one-based occurrence".into());
     }
     let mut matches = source.match_indices(text).filter(|(start, matched)| {
         // A plain letter inside a command name is not a formula term. Likewise,
@@ -112,7 +114,7 @@ pub fn part(source: &str, text: &str, occurrence: usize) -> Result<Range<usize>,
     matches
         .nth(occurrence - 1)
         .map(|(start, text)| start..start + text.len())
-        .ok_or_else(|| format!("Latex could not find occurrence {occurrence} of {text:?}"))
+        .ok_or_else(|| format!("Tex could not find occurrence {occurrence} of {text:?}"))
 }
 
 pub struct Typeset {
@@ -135,7 +137,7 @@ fn display(
 ) -> Result<DisplayList, String> {
     if source.is_empty() || source.len() > MAX_SOURCE_BYTES {
         return Err(format!(
-            "Latex requires between 1 and {MAX_SOURCE_BYTES} source bytes"
+            "Tex requires between 1 and {MAX_SOURCE_BYTES} source bytes"
         ));
     }
     let mut ast = ratex_parser::parse(source).map_err(|error| error.to_string())?;
@@ -152,7 +154,7 @@ fn display(
     validate_layout(&boxes)?;
     let display = to_display_list(&boxes);
     if display.items.len() > max_items {
-        return Err(format!("Latex exceeds its {max_items}-item drawing budget"));
+        return Err(format!("Tex exceeds its {max_items}-item drawing budget"));
     }
     Ok(display)
 }
@@ -320,7 +322,7 @@ fn highlight(
                 .all(|item| *ink(item) != candidate)
                 .then_some((index, candidate))
         })
-        .ok_or("Latex selection color table exhausted")?;
+        .ok_or("Tex selection color table exhausted")?;
     let source = &formula.source;
     let marked = format!(
         "{}\\textcolor{{#{marker:06x}}}{{{}}}{}",
@@ -329,10 +331,10 @@ fn highlight(
         &source[range.end..],
     );
     let mut marked = display(&marked, formula, options, max_items)
-        .map_err(|error| format!("Latex selection must form a complete math fragment: {error}"))?;
+        .map_err(|error| format!("Tex selection must form a complete math fragment: {error}"))?;
     if list.items.len() != marked.items.len() {
         return Err(
-            "Latex selection changed the formula structure; select a complete math fragment".into(),
+            "Tex selection changed the formula structure; select a complete math fragment".into(),
         );
     }
     let [r, g, b, a] = color.srgba()?;
@@ -347,7 +349,7 @@ fn highlight(
         };
         if !matching {
             return Err(
-                "Latex selection changed the formula structure; select a complete math fragment"
+                "Tex selection changed the formula structure; select a complete math fragment"
                     .into(),
             );
         }
@@ -357,7 +359,7 @@ fn highlight(
         }
     }
     if !selected {
-        return Err("Latex part does not contain visible math".into());
+        return Err("Tex part does not contain visible math".into());
     }
     Ok(())
 }
@@ -371,7 +373,7 @@ pub fn typeset(
     let max_items = max_items.min(MAX_DRAW_ITEMS);
     let font_size = super::to_f64(formula.size)?;
     if font_size <= 0. || !font_size.is_finite() {
-        return Err("Latex font_size must be a finite positive Length".into());
+        return Err("Tex font_size must be a finite positive Length".into());
     }
     let [r, g, b, a] = formula.color.srgba()?;
     let options = LayoutOptions {
@@ -425,14 +427,14 @@ pub fn typeset(
         SvgColorSyntax::Rgb,
     );
     if svg.len() > max_bytes {
-        return Err("Latex exceeds its outline byte budget".into());
+        return Err("Tex exceeds its outline byte budget".into());
     }
     let xml = usvg::roxmltree::Document::parse(&svg).map_err(|error| error.to_string())?;
     if xml
         .descendants()
         .any(|node| node.has_tag_name("text") || node.has_tag_name("image"))
     {
-        return Err("Latex contains a glyph with no available vector outline".into());
+        return Err("Tex contains a glyph with no available vector outline".into());
     }
     let options = usvg::Options {
         dpi: 72.,
@@ -449,7 +451,7 @@ pub fn typeset(
                 nodes.extend(group.children().iter().rev());
                 continue;
             }
-            _ => return Err("Latex produced an unsupported SVG primitive".into()),
+            _ => return Err("Tex produced an unsupported SVG primitive".into()),
         };
         let (paint, data) = if let Some(fill) = path.fill() {
             (fill.paint(), path.data().clone())
@@ -462,22 +464,22 @@ pub fn typeset(
             continue;
         };
         let usvg::Paint::Color(color) = paint else {
-            return Err("Latex produced a non-solid outline".into());
+            return Err("Tex produced a non-solid outline".into());
         };
         let index = usize::from(u16::from_be_bytes([color.green, color.blue]));
         let (key, color) = table
             .get(index)
-            .ok_or("Latex outline lost its drawing item")?;
+            .ok_or("Tex outline lost its drawing item")?;
         let subpath = subpaths.entry(index).or_default();
         let data = data
             .transform(path.abs_transform())
-            .ok_or("Invalid Latex outline")?;
+            .ok_or("Invalid Tex outline")?;
         shapes.push(shape(format!("{key}/{subpath}"), color.clone(), &data));
         *subpath += 1;
     }
     if shapes.len() > max_items {
         return Err(format!(
-            "Latex exceeds its {max_items}-outline drawing budget"
+            "Tex exceeds its {max_items}-outline drawing budget"
         ));
     }
     // Include overhanging glyphs so normal Box layout can contain the formula.
@@ -558,67 +560,4 @@ fn length(values: [f64; 2]) -> Vec2 {
         values,
         unit: Unit::Length,
     }
-}
-
-pub(crate) fn transition(
-    from: &Element,
-    to: &Element,
-    progress: Fraction,
-) -> Result<Arc<Element>, String> {
-    if progress == 0.into() {
-        return Ok(Arc::new(from.clone()));
-    }
-    if progress == 1.into() {
-        return Ok(Arc::new(to.clone()));
-    }
-    let old = from
-        .geometry
-        .children()
-        .ok_or("invalid Latex transition source")?;
-    let new = to
-        .geometry
-        .children()
-        .ok_or("invalid Latex transition destination")?;
-    let mut previous: BTreeMap<_, _> = old.iter().map(|shape| (&shape.id, shape)).collect();
-    let mut children = Vector::new();
-    let progress_f64 = super::to_f64(progress)?;
-    for next in new {
-        let mut shape = next.clone();
-        if let Some(before) = previous.remove(&next.id) {
-            for (axis, position) in shape.position.values.iter_mut().enumerate() {
-                let old = before.position.values[axis];
-                *position = old + (next.position.values[axis] - old) * progress_f64;
-            }
-            if let (crate::Paint::Solid(old), crate::Paint::Solid(new)) = (&before.fill, &next.fill)
-                && old != new
-            {
-                shape.fill = super::paint::color_lerp(old, new, progress)?.into();
-            }
-        } else {
-            shape.opacity = progress;
-        }
-        children.push_back(shape);
-    }
-    for shape in old.iter().filter(|shape| previous.contains_key(&shape.id)) {
-        let mut outgoing = shape.clone();
-        outgoing.opacity = Fraction::from(1) - progress;
-        children.push_back(outgoing);
-    }
-    let mut frame = to.clone();
-    for (dimension, old) in [
-        (&mut frame.layout.width, from.layout.width),
-        (&mut frame.layout.height, from.layout.height),
-    ] {
-        let (Some(old), Some(new)) = (old, *dimension) else {
-            return Err("Latex content has no intrinsic size".into());
-        };
-        *dimension = Some(Number {
-            value: super::visual_lerp(old.value, new.value, progress)?,
-            unit: Unit::Length,
-        });
-    }
-    *Arc::make_mut(&mut frame.geometry)
-        .children_mut()
-        .expect("Latex content Box") = children;
-    Ok(Arc::new(frame))
 }

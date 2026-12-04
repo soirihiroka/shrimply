@@ -10,5 +10,5 @@
 - [Colors](colors.md) builds palettes and blends colors.
 - [Scrolling](scrolling.md) moves through a clipped viewport.
 - [Code](code.md) highlights, edits, and folds source code.
-- [LaTeX](latex.md) typesets and animates math in a Box.
+- [Tex](tex.md) typesets and animates math in a Box.
 - [Charts](charts.md) draws animated plots from typed lists.
