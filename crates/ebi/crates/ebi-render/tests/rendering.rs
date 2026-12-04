@@ -112,7 +112,7 @@ animate(strength, to=35%, duration=1s, ease="linear")
     let clear = renderer.render(&scene, 0.into(), &options).unwrap();
     let tinted = renderer.render(&scene, 1.into(), &options).unwrap();
     let [clear, tinted] = [&clear, &tinted].map(|frame| frame.rgba.as_chunks::<4>().0);
-    let at = |x| 32 * 128 + x;
+    let at = |x: usize| 32 * 128 + x;
     assert_eq!(clear[at(20)], tinted[at(20)]);
     let weight = |offset: i32| (-0.5 * (offset as f32 / 3.).powi(2)).exp();
     let sum = (-9..=9).map(weight).sum::<f32>();
