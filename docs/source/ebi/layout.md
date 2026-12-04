@@ -1,21 +1,33 @@
 # Layout
 
 ```ebi-demo-open
-mut panel_width = 330pt
-let panel = <Box width={panel_width} p-16 gap-8 rounded-xl bg-card_bg_dark
-    flex flex-row flex-wrap justify-center items-center x_align={Align.Center} y_align={Align.Center}>
-    <Box w-84 h-50 rounded-lg bg-blue4 flex items-center justify-center><Text>One</Text></Box>
-    <Box w-84 h-50 rounded-lg bg-purple4 flex items-center justify-center><Text>Two</Text></Box>
-    <Box w-84 h-50 rounded-lg bg-green5 flex items-center justify-center><Text>Three</Text></Box>
+fn tiles(): List<Element> {
+    return [
+        <Box w-26 h-18 shrink-0 rounded-5 bg-blue3/>,
+        <Box w-26 h-18 shrink-0 rounded-5 bg-purple3/>,
+        <Box w-26 h-18 shrink-0 rounded-5 bg-orange3/>,
+        <Box w-26 h-18 shrink-0 rounded-5 bg-green3/>,
+    ]
+}
+
+<Box w-94% p-12 gap-12 flex-row items-start rounded-xl bg-card_bg_dark
+    x_align={Align.Center} y_align={Align.Center}>
+    <Box w-70% shrink-0 flex-col gap-6>
+        <Text text-sm fill="light1">Fixed gap</Text>
+        <Box w-full h-34 p-8 flex-row gap-10 items-center rounded-8 bg-dark3 children={tiles()}/>
+        <Text text-sm fill="light1">Space between</Text>
+        <Box w-full h-34 p-8 flex-row justify-between items-center rounded-8 bg-dark3 children={tiles()}/>
+        <Text text-sm fill="light1">Space around</Text>
+        <Box w-full h-34 p-8 flex-row justify-around items-center rounded-8 bg-dark3 children={tiles()}/>
+    </Box>
+    <Box grow flex-col gap-6>
+        <Text text-sm fill="light1">Column</Text>
+        <Box w-full h-138 p-8 flex-col justify-between items-center rounded-8 bg-dark3 children={tiles()}/>
+    </Box>
 </Box>
-panel
-wait(500ms)
-animate(panel_width, to=220pt, duration=900ms)
-wait(500ms)
-animate(panel_width, to=330pt, duration=900ms)
 ```
 
-As the `Box` narrows, `flex-wrap` moves the third card to the next row. Change the gap, padding, or minimum animated width to try another layout.
+A fixed `gap-10` keeps the tiles 10 points apart. `justify-between` puts spare space between tiles. With `justify-around`, the outside gaps are half as wide as the gaps between tiles. The column distributes the same four tiles vertically.
 
 Use [Animation](layout-and-animation.md) to lay out when actions play. Its gap and padding use durations.
 
@@ -32,6 +44,46 @@ A `Box` is transparent by default and stacks its children vertically. A plain `B
 | `flex-wrap` | Start a new row or column when the children run out of space. |
 
 ## Size and place elements
+
+```ebi-demo
+fn tile(width: Length, color: Color): Element {
+    return <Box width={width} h-26 shrink-0 rounded-5 fill={color}/>
+}
+
+mut wrap_width = 100%
+
+<Box w-94% p-12 gap-7 flex-col items-start rounded-xl bg-card_bg_dark
+    x_align={Align.Center} y_align={Align.Center}>
+    <Text text-sm fill="light1">Fixed, growing, and percentage widths</Text>
+    <Box w-full h-42 p-6 gap-6 flex-row rounded-8 bg-dark3>
+        <Box w-66 h-full shrink-0 rounded-5 bg-blue4 flex-row items-center justify-center>
+            <Text text-sm fill="light1">66pt</Text>
+        </Box>
+        <Box basis-48 grow h-full rounded-5 bg-purple4 flex-row items-center justify-center>
+            <Text text-sm fill="light1">Grow</Text>
+        </Box>
+        <Box w-28% h-full rounded-5 bg-green5 flex-row items-center justify-center>
+            <Text text-sm fill="light1">28%</Text>
+        </Box>
+    </Box>
+    <Text text-sm fill="light1">Wrapping fixed-width tiles</Text>
+    <Box width={wrap_width} p-6 gap-6 flex-row flex-wrap rounded-8 bg-dark3>
+        {tile(50pt, Color("blue3"))}
+        {tile(66pt, Color("purple3"))}
+        {tile(42pt, Color("orange3"))}
+        {tile(58pt, Color("green3"))}
+        {tile(46pt, Color("red3"))}
+        {tile(62pt, Color("yellow3"))}
+    </Box>
+</Box>
+
+wait(600ms)
+animate(wrap_width, to=55%, duration=900ms, ease="smootherstep")
+wait(600ms)
+animate(wrap_width, to=100%, duration=900ms, ease="smootherstep")
+```
+
+The first tile keeps its 66-point width. The second starts from a 48-point basis and grows into spare space. The third starts at 28% of the row's content width. In the second row, `flex-wrap` moves tiles to new lines as the container narrows.
 
 Use `w-240` or `h-100` to set a size in points. Like Tailwind, `w-full` is shorthand for `width={100%}`. It uses the parent's content width after padding, or the canvas width for a top-level element. In a flex row it can shrink to share space with siblings. Use `shrink-0` when the item must keep its full width.
 

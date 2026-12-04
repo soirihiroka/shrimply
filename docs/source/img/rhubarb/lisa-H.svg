@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 408 334"
-  fill="none" stroke="black" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+  style="color-scheme: light dark; color: light-dark(black, white)"
+  fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
   <defs>
     <path id="opening" d="M42 88 C79 108 107 120 145 119 C172 120 194 116 217 118
       C249 122 273 134 299 130 C283 152 276 178 281 199
@@ -17,7 +18,7 @@
     C292 178 295 154 307 129.5"/>
   <path d="M37 85 C63 94 91 107 112 116 C126 122 138 129 147 134
     C125 140 105 150 87 146 C75 145 66 141 58 136 L37 110 Z"
-    clip-path="url(#inside)" fill="black" stroke="none"/>
+    clip-path="url(#inside)" fill="currentColor" stroke="none"/>
   <use href="#opening"/>
   <path d="M117 122 C132 128 153 137 175 142 C195 148 217 151 241 153
     C254 154 266 154 274 154
@@ -28,7 +29,7 @@
   <path d="M103 174 C121 189 144 166 162 149 C154 166 137 181 121 182
     C113 182 107 179 103 174 Z
     M165 208 C176 204 187 199 193 193 C188 202 177 207 165 208 Z"
-    fill="black" stroke="none"/>
+    fill="currentColor" stroke="none"/>
   <path d="M18 102 C32 88 53 79 74 75 C78 75 78 77 74 78
-    C53 83 34 94 18 102 Z" fill="black" stroke="none"/>
+    C53 83 34 94 18 102 Z" fill="currentColor" stroke="none"/>
 </svg>

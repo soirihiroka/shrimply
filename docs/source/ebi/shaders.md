@@ -36,27 +36,18 @@ fn<sig> plasma(ctx: ShaderContext, sig phase: Number): Color {
 
 mut progress = 0
 sig phase = TAU * progress
-mut ripple_width = 44%
 let ripple_shader = rings(phase = phase, shadow = Color("dark4"), tint = Color("blue1"))
 let plasma_shader = plasma(phase = phase)
 
-let panels = <Box width={100%} height={100%} p-14 gap-10 flex flex-row fill="#11141D">
-    <Box width={ripple_width} height={100%} p-8 rounded-lg fill="#202638">
+<Box w-full h-full p-14 gap-10 flex-row fill="#11141D">
+    <Box flex-1 h-full p-8 rounded-lg fill="#202638">
         <Image width={100%} height={100%} rounded src={ShaderTexture(shader = ripple_shader)}/>
     </Box>
-    <Box width={96% - ripple_width} height={100%} p-8 rounded-lg fill="#302331">
+    <Box flex-1 h-full p-8 rounded-lg fill="#302331">
         <Image width={100%} height={100%} rounded src={ShaderTexture(shader = plasma_shader)}/>
     </Box>
 </Box>
-
-<Animation>
-    {panels}
-    {animate(progress, to = 1, duration = 6s, ease = "linear")}
-    <Animation flow="sequence">
-        {animate(ripple_width, to = 64%, duration = 3s, ease = "smootherstep")}
-        {animate(ripple_width, to = 44%, duration = 3s, ease = "smootherstep")}
-    </Animation>
-</Animation>
+animate(progress, to = 1, duration = 6s, ease = "linear")
 ```
 
 ## Shader inputs

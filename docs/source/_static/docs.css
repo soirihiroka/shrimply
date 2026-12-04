@@ -438,6 +438,18 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   object-fit: cover;
   object-position: left top;
 }
+@keyframes screenshot-parallax {
+  to { translate: 0 -1rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: scroll(root)) {
+    .landing-screenshot {
+      animation: screenshot-parallax 1ms linear both;
+      animation-timeline: scroll(root);
+      animation-range: 0px 24rem;
+    }
+  }
+}
 .landing-install { scroll-margin-top: 1rem; }
 .landing-install h2 { margin: 0; color: var(--text); font-size: 1.55rem; }
 .landing-install > p { margin: .35rem 0 1rem; color: var(--muted); }
