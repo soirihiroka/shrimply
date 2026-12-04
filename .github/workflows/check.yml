@@ -118,6 +118,15 @@ jobs:
         with:
           bun-version-file: docs/package.json
 
+      - name: Enable software Vulkan for Ebi tests
+        if: matrix.platform == 'linux'
+        run: |
+          mesa=$(nix build --inputs-from . --no-link --print-out-paths 'nixpkgs#mesa^out')
+          driver=$(find "$mesa/share/vulkan/icd.d" -name 'lvp_icd*.json' -print -quit)
+          test -f "$driver"
+          echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
+          echo "XDG_RUNTIME_DIR=$(mktemp -d "$RUNNER_TEMP/ebi-runtime.XXXXXX")" >> "$GITHUB_ENV"
+
       - name: Check
         run: ${{ matrix.command }}
 

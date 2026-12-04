@@ -28,6 +28,9 @@ fn children(state: &ebi_render::FrameState) -> impl Iterator<Item = &Element> {
 }
 fn controls(state: &ebi_render::FrameState) -> Vec<&Element> {
     children(state)
+        .flat_map(|element| {
+            std::iter::once(element).chain(element.geometry.children().into_iter().flatten())
+        })
         .filter(|element| element.id.contains("/@scope/"))
         .collect()
 }

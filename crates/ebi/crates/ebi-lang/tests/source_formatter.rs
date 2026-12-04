@@ -13,6 +13,7 @@ fn normalized(source: &str) -> serde_json::Value {
                 object.remove("span");
                 object.remove("comments");
                 object.remove("name_span");
+                object.remove("type_span");
                 if object
                     .get("name")
                     .and_then(serde_json::Value::as_str)

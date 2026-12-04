@@ -1354,7 +1354,7 @@ wait(1s)
             ("bonus = 2", "bonus: Number (optional)"),
             ("amount = 5", "amount: Number"),
             ("input = 5", "input: Number"),
-            ("1s)", "duration: Duration"),
+            ("1s)", "duration: Forever | Duration(m, s, ms)"),
             ("height={", "height: Length(pt) | Percent(%) (optional)"),
             ("size = size", "size: List<Number,2>"),
             ("message=\"Hello\"", "message: String (optional)"),
