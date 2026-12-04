@@ -214,11 +214,12 @@ pub struct GpuRenderer {
     pipeline: wgpu::RenderPipeline,
     backdrop_composite: wgpu::RenderPipeline,
     spatial_pipeline: wgpu::RenderPipeline,
-    stroke_pipeline: wgpu::RenderPipeline,
+    stroke_pipeline: Option<wgpu::RenderPipeline>,
     translucent_pipeline: wgpu::RenderPipeline,
     transparency: transparency::Composite,
     materials: materials::Renderer,
     scene_layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
     scene_bindings: Option<([wgpu::Buffer; 3], wgpu::BindGroup)>,
     image_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -281,11 +282,7 @@ impl GpuRenderer {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
-        let color_target = [Some(wgpu::ColorTargetState {
-            format,
-            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            write_mask: wgpu::ColorWrites::ALL,
-        })];
+        let color_target = [Some(color_target(format))];
         let scene_pipeline = |entry, depth, targets: &[Option<wgpu::ColorTargetState>]| {
             geometry_pipeline(
                 &device,
@@ -296,15 +293,6 @@ impl GpuRenderer {
                 depth,
                 targets,
             )
-        };
-        let depth_state = |write| {
-            Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(write),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            })
         };
         let pipeline = scene_pipeline("fragment", None, &color_target);
         let weighted = wgpu::BlendComponent {
@@ -324,18 +312,13 @@ impl GpuRenderer {
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         );
-        let spatial_pipeline = scene_pipeline("spatial_opaque", depth_state(true), &color_target);
-        let stroke_pipeline = geometry_pipeline(
-            &device,
-            &layout,
-            &shader,
-            ("stroke_vertex", "stroke_fragment"),
-            STROKE_LAYOUT,
-            depth_state(true),
-            &color_target,
+        let spatial_pipeline =
+            scene_pipeline("spatial_opaque", Some(depth_state(true)), &color_target);
+        let translucent_pipeline = scene_pipeline(
+            "translucent",
+            Some(depth_state(false)),
+            &transparency::targets(),
         );
-        let translucent_pipeline =
-            scene_pipeline("translucent", depth_state(false), &transparency::targets());
         let transparency = transparency::Composite::new(&device, format);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -371,11 +354,12 @@ impl GpuRenderer {
             pipeline,
             backdrop_composite,
             spatial_pipeline,
-            stroke_pipeline,
+            stroke_pipeline: None,
             translucent_pipeline,
             transparency,
             materials,
             scene_layout,
+            pipeline_layout: layout,
             scene_bindings: None,
             image_layout,
             sampler,
@@ -643,7 +627,9 @@ impl GpuRenderer {
                     pass.draws
                         .iter()
                         .filter(|draw| draw.coverage() != Coverage::Translucent),
-                    Some((&self.stroke_pipeline, &self.white)),
+                    self.stroke_pipeline
+                        .as_ref()
+                        .map(|pipeline| (pipeline, self.white.as_ref())),
                 );
             }
             if translucent {
@@ -818,6 +804,7 @@ impl GpuRenderer {
                     }
                     let points = u32::try_from(stroke.points.len())
                         .map_err(|_| "too many points in a retained stroke")?;
+                    self.prepare_strokes();
                     let path = self.stroke_buffer(stroke.points)?;
                     let paint = frame.stroke(geometry, stroke, region)?;
                     let start = paint * Stroke::VERTICES_PER_POINT;
@@ -1068,6 +1055,51 @@ impl GpuRenderer {
         });
         self.strokes.insert(key, path.clone(), bytes);
         Ok(path)
+    }
+
+    fn prepare_strokes(&mut self) {
+        self.stroke_pipeline.get_or_insert_with(|| {
+            let shader = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Ika retained strokes"),
+                    source: wgpu::ShaderSource::Wgsl(
+                        concat!(
+                            include_str!("scene.wgsl"),
+                            "\n",
+                            include_str!("scene/stroke.wgsl")
+                        )
+                        .into(),
+                    ),
+                });
+            geometry_pipeline(
+                &self.device,
+                &self.pipeline_layout,
+                &shader,
+                ("stroke_vertex", "stroke_fragment"),
+                STROKE_LAYOUT,
+                Some(depth_state(true)),
+                &[Some(color_target(self.format))],
+            )
+        });
+    }
+}
+
+fn color_target(format: wgpu::TextureFormat) -> wgpu::ColorTargetState {
+    wgpu::ColorTargetState {
+        format,
+        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        write_mask: wgpu::ColorWrites::ALL,
+    }
+}
+
+fn depth_state(write: bool) -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: DEPTH,
+        depth_write_enabled: Some(write),
+        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+        stencil: Default::default(),
+        bias: Default::default(),
     }
 }
 
