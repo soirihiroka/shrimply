@@ -1,5 +1,4 @@
 //! Shared rendering for Shrimply and Ebi.
-#![recursion_limit = "256"]
 
 #[cfg(feature = "draw")]
 pub use ika_2d as draw;

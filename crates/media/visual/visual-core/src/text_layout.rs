@@ -69,25 +69,22 @@ impl ColorGlyphLayout {
             return image;
         }
 
-        let (mut pixels, width, height) = self.rasterize(color);
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            *pixel = Color::from(*pixel).unpremultiply().to_array();
-        }
+        let raster = self.rasterize(color);
+        let bytes = raster.pixels.len();
         let image = Rc::new(
-            Bitmap::new([width as u32, height as u32], pixels)
+            Bitmap::from_premultiplied(raster.size, raster.pixels)
                 .expect("create native color glyph bitmap"),
         );
-        self.images.borrow_mut().insert(
-            key,
-            Rc::clone(&image),
-            width as usize * height as usize * 4,
-        );
+        self.images
+            .borrow_mut()
+            .insert(key, Rc::clone(&image), bytes);
         image
     }
 
     fn silhouette(&self) -> Path {
-        let (pixels, width, height) = self.rasterize(Color::<u8>::WHITE);
-        let (width, height) = (width as usize, height as usize);
+        let raster = self.rasterize(Color::<u8>::WHITE);
+        let pixels = raster.pixels;
+        let [width, height] = raster.size.map(|side| side as usize);
         let active = |[x, y]: [i32; 2]| {
             x >= 0
                 && y >= 0
@@ -158,57 +155,35 @@ impl ColorGlyphLayout {
         path.build()
     }
 
-    fn rasterize(&self, color: Color<u8>) -> (Vec<u8>, i32, i32) {
-        let width = self.size.x.ceil().max(1.0) as i32;
-        let height = self.size.y.ceil().max(1.0) as i32;
-        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height)
-            .expect("create native color glyph surface");
-        let cairo = cairo::Context::new(&surface).expect("create native color glyph context");
-        for clip in &self.clips {
-            cairo.rectangle(
-                f64::from(clip.min.x - self.offset.x),
-                f64::from(clip.min.y - self.offset.y),
-                f64::from(clip.width()),
-                f64::from(clip.height()),
-            );
-        }
-        cairo.clip();
-        cairo.translate(
-            -self.min_x - f64::from(self.offset.x),
-            -self.min_y - f64::from(self.offset.y),
-        );
-        if self.direction == TextDirection::Vertical {
-            cairo.rotate(std::f64::consts::FRAC_PI_2);
-        }
-        cairo.set_source_rgba(
-            f64::from(color.r) / 255.0,
-            f64::from(color.g) / 255.0,
-            f64::from(color.b) / 255.0,
-            f64::from(color.a) / 255.0,
-        );
-        cairo.move_to(0.0, 0.0);
-        pangocairo::functions::show_layout(&cairo, &self.layout);
-        drop(cairo);
-        surface.flush();
-
-        let stride = surface.stride() as usize;
-        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-        surface
-            .with_data(|data| {
-                for row in data.chunks_exact(stride).take(height as usize) {
-                    for pixel in row.as_chunks::<4>().0.iter().take(width as usize) {
-                        let argb = u32::from_ne_bytes(*pixel);
-                        pixels.extend_from_slice(&[
-                            (argb >> 16) as u8,
-                            (argb >> 8) as u8,
-                            argb as u8,
-                            (argb >> 24) as u8,
-                        ]);
-                    }
+    fn rasterize(&self, color: Color<u8>) -> fonts::RasterizedText {
+        let width = self.size.x.ceil().max(1.) as i32;
+        let height = self.size.y.ceil().max(1.) as i32;
+        let color: Color = color.into();
+        fonts::rasterize_region(
+            &self.layout,
+            [0, 0, width, height],
+            color.to_array(),
+            |cairo| {
+                for clip in &self.clips {
+                    cairo.rectangle(
+                        f64::from(clip.min.x - self.offset.x),
+                        f64::from(clip.min.y - self.offset.y),
+                        f64::from(clip.width()),
+                        f64::from(clip.height()),
+                    );
                 }
-            })
-            .expect("read native color glyph pixels");
-        (pixels, width, height)
+                cairo.clip();
+                cairo.translate(
+                    -self.min_x - f64::from(self.offset.x),
+                    -self.min_y - f64::from(self.offset.y),
+                );
+                if self.direction == TextDirection::Vertical {
+                    cairo.rotate(std::f64::consts::FRAC_PI_2);
+                }
+            },
+        )
+        .expect("render color glyph layout")
+        .expect("positive color glyph dimensions")
     }
 }
 

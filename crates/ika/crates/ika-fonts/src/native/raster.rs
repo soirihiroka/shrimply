@@ -11,9 +11,26 @@ pub fn rasterize(
     color: [f32; 4],
 ) -> Result<Option<RasterizedText>, String> {
     let (ink, _) = paragraph.pixel_extents();
-    draw_region([ink.x(), ink.y(), ink.width(), ink.height()], |cairo| {
+    rasterize_region(
+        paragraph,
+        [ink.x(), ink.y(), ink.width(), ink.height()],
+        color,
+        |_| {},
+    )
+}
+
+/// Rasterize a shaped paragraph into a trimmed target with caller-defined placement and clipping.
+pub fn rasterize_region(
+    paragraph: &pango::Layout,
+    region: [i32; 4],
+    color: [f32; 4],
+    place: impl FnOnce(&cairo::Context),
+) -> Result<Option<RasterizedText>, String> {
+    draw_region(region, |cairo| {
+        place(cairo);
         let [r, g, b, a] = color.map(f64::from);
         cairo.set_source_rgba(r, g, b, a);
+        cairo.move_to(0., 0.);
         pangocairo::functions::show_layout(cairo, paragraph);
         cairo.status().map_err(|error| error.to_string())
     })

@@ -8,6 +8,7 @@ use crate::scene::{
 use ika_2d::{self as draw, Corners, FillRule, Mesh, Path, Rect, StrokeOptions};
 use panko::{Affine2, Color, Mat3, Vec2};
 use std::{
+    borrow::Borrow,
     cell::RefCell,
     sync::{
         Arc,
@@ -72,20 +73,37 @@ pub struct AlphaPattern {
 #[derive(Clone)]
 pub struct VectorTile(Arc<TileRecording>);
 
+// Check native resources for thread safety at record time, keeping their
+// internal types out of callers' auto-trait checks.
+#[cfg(not(target_arch = "wasm32"))]
+type RecordedResource<T> = dyn Borrow<T> + Send + Sync;
+#[cfg(target_arch = "wasm32")]
+type RecordedResource<T> = dyn Borrow<T>;
+
 struct TileRecording {
     size: [u32; 2],
-    items: Vec<Item>,
+    items: Box<RecordedResource<[Item]>>,
     error: Option<String>,
+}
+
+impl TileRecording {
+    fn items(&self) -> &[Item] {
+        self.items.as_ref().borrow()
+    }
 }
 
 enum Item {
     Geometry(Geometry),
     Image(Geometry, Bitmap, ImageSampling),
-    Texture(Geometry, wgpu::TextureView, ImageSampling),
+    Texture(
+        Geometry,
+        Box<RecordedResource<wgpu::TextureView>>,
+        ImageSampling,
+    ),
     AlphaPattern(Geometry, AlphaPattern),
     Tile(Geometry, VectorTile, Affine2),
     Material(Geometry, Material<'static>),
-    Layer(Vec<Self>, f32, Region, LayerEffect),
+    Layer(Box<RecordedResource<[Item]>>, f32, Region, LayerEffect),
 }
 
 impl Item {
@@ -148,7 +166,7 @@ impl DrawCommand for Item {
                 geometry,
                 projection: None,
                 image: Some(Image::Texture {
-                    view,
+                    view: view.as_ref().borrow(),
                     sampling: *sampling,
                 }),
             },
@@ -164,7 +182,7 @@ impl DrawCommand for Item {
             },
             Self::Tile(geometry, tile, uv) => Command::Tile {
                 geometry,
-                commands: &tile.0.items,
+                commands: tile.0.items(),
                 size: tile.0.size,
                 identity: Arc::as_ptr(&tile.0) as usize,
                 uv: *uv,
@@ -175,7 +193,7 @@ impl DrawCommand for Item {
             },
             Self::Layer(commands, opacity, region, effect) => Command::Layer {
                 depth: false,
-                commands,
+                commands: commands.as_ref().borrow(),
                 opacity: *opacity,
                 region: *region,
                 effect: effect.clone(),
@@ -270,7 +288,7 @@ impl Canvas {
             if let Some(region) = region.filter(|region| !region.size.contains(&0)) {
                 recording
                     .items
-                    .push(Item::Layer(children, opacity, region, effect));
+                    .push(Item::Layer(Box::new(children), opacity, region, effect));
             }
         }
     }
@@ -503,7 +521,7 @@ impl Canvas {
         }
         VectorTile(Arc::new(TileRecording {
             size: self.size,
-            items: recording.items,
+            items: Box::new(recording.items),
             error: recording.error,
         }))
     }
@@ -525,7 +543,7 @@ impl Canvas {
                 .get_or_insert_with(|| error.clone());
             return;
         }
-        if tile.0.items.is_empty() {
+        if tile.0.items().is_empty() {
             return;
         }
         self.draw(
@@ -660,7 +678,7 @@ impl Canvas {
         sampling: ImageSampling,
     ) {
         self.image_quad(bounds, opacity, |geometry| {
-            Item::Texture(geometry, view.clone(), sampling)
+            Item::Texture(geometry, Box::new(view.clone()), sampling)
         });
     }
 

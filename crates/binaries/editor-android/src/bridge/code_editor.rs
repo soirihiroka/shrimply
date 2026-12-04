@@ -102,17 +102,17 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_draw<'a>(
             // before this synchronous draw returns.
             let pixels = unsafe { std::slice::from_raw_parts_mut(address, length) };
             EDITORS.with_borrow_mut(|(_, editors)| {
-                if let Some(editor) = editors.get_mut(&id) {
-                    if let Err(error) = editor.draw_bitmap(
+                if let Some(editor) = editors.get_mut(&id)
+                    && let Err(error) = editor.draw_bitmap(
                         pixels,
                         (width, height),
                         stride as usize,
                         scale,
                         dark,
                         PixelOrder::Rgba,
-                    ) {
-                        tracing::error!(%error, "Could not render expression editor");
-                    }
+                    )
+                {
+                    tracing::error!(%error, "Could not render expression editor");
                 }
             });
         }
