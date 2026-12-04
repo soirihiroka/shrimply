@@ -16,7 +16,7 @@ shrimply-cross-ui-theme = { workspace = true }
 shrimply-property-model = { workspace = true }
 shrimply-project-evaluation = { workspace = true }
 shrimply-gpu-cuda-memory = { workspace = true }
-panko = { workspace = true, features = ["skia"] }
+panko.workspace = true
 panko-core = { workspace = true }
 shrimply-playback-performance = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
@@ -25,7 +25,6 @@ shrimply-components-nori = { workspace = true }
 shrimply-editor-state = { workspace = true }
 shrimply-visual-cuda = { workspace = true }
 shrimply-visual-core = { workspace = true }
-skia-safe = { workspace = true, features = ["textlayout"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 

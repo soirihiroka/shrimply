@@ -11,7 +11,7 @@ pub use av::{remux_to_mp4, video_dimensions};
 pub use interchange::{image_kind, image_reference, interchange_path, save_interchange_project};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use panko::UVec2;
 use panko_core::Fraction;
@@ -365,7 +365,7 @@ pub fn inspect(
                     Some(animation.average_frame_rate()),
                 )
             } else {
-                let prepared = media::prepare(Arc::new(bytes))?;
+                let prepared = media::prepare(&bytes)?;
                 if !matches!(
                     (kind, prepared.kind()),
                     (VisualMediaKind::Image, media::Kind::Bitmap)

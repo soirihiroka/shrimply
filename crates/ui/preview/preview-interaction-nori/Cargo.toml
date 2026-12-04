@@ -6,7 +6,9 @@ edition = "2024"
 [dependencies]
 shrimply-paint-edit-nori.workspace = true
 shrimply-process-reporting.workspace = true
-skia-safe = { workspace = true, features = ["textlayout"] }
+ika = { workspace = true, features = ["draw", "fonts", "scene"] }
+ika-fonts = { workspace = true, features = ["system"] }
+parley = { version = "0.12", default-features = false, features = ["std"] }
 uuid.workspace = true
 shrimply-property-model = { workspace = true }
 shrimply-project-evaluation = { workspace = true }
@@ -14,7 +16,7 @@ shrimply-visual-core = { workspace = true }
 shrimply-3dgs-core = { workspace = true }
 shrimply-preview-provider-nori = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
-panko = { workspace = true, features = ["skia"] }
+panko.workspace = true
 shrimply-components-nori = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-video-recording = { workspace = true, default-features = false }

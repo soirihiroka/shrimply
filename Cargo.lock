@@ -3354,7 +3354,15 @@ dependencies = [
 name = "ika-image"
 version = "0.1.0"
 dependencies = [
+ "image",
+ "imgalifier-avif",
+ "imgalifier-heif",
+ "jxl-oxide",
+ "moxcms 0.9.1",
+ "panko",
+ "panko-core",
  "png",
+ "weezl",
 ]
 
 [[package]]
@@ -7608,17 +7616,10 @@ dependencies = [
 name = "shrimply-drawing"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "ika-fonts",
- "image",
- "imgalifier-avif",
- "imgalifier-heif",
- "jxl-oxide",
- "moxcms 0.9.1",
+ "ika-image",
  "panko",
- "panko-core",
  "panko-geometry",
- "png",
  "shrimply-resource-pipeline",
  "skia-safe",
 ]
@@ -8622,7 +8623,6 @@ dependencies = [
  "shrimply-paint-render",
  "shrimply-preview-provider-nori",
  "shrimply-timeline-value",
- "skia-safe",
  "uuid",
 ]
 
@@ -8668,13 +8668,15 @@ dependencies = [
 name = "shrimply-paint-render"
 version = "0.1.0"
 dependencies = [
+ "ika",
+ "ika-image",
+ "lyon_path",
  "panko",
+ "panko-core",
  "panko-geometry",
  "shrimply-asset",
- "shrimply-drawing",
  "shrimply-paint-geometry",
  "shrimply-paint-model",
- "skia-safe",
 ]
 
 [[package]]
@@ -8832,7 +8834,6 @@ dependencies = [
  "shrimply-timeline-edit",
  "shrimply-visual-cuda",
  "shrimply-visual-modifiers",
- "skia-safe",
  "tracing",
  "uuid",
 ]
@@ -8841,7 +8842,10 @@ dependencies = [
 name = "shrimply-preview-interaction-nori"
 version = "0.1.0"
 dependencies = [
+ "ika",
+ "ika-fonts",
  "panko",
+ "parley",
  "shrimply-3dgs-core",
  "shrimply-components-nori",
  "shrimply-cross-ui-theme",
@@ -8853,7 +8857,6 @@ dependencies = [
  "shrimply-property-model",
  "shrimply-video-recording",
  "shrimply-visual-core",
- "skia-safe",
  "uuid",
 ]
 
@@ -8861,15 +8864,16 @@ dependencies = [
 name = "shrimply-preview-provider-nori"
 version = "0.1.0"
 dependencies = [
+ "ika",
+ "ika-fonts",
+ "lyon_path",
  "panko",
  "panko-core",
  "panko-geometry",
- "shrimply-components-nori",
  "shrimply-cross-ui-theme",
  "shrimply-drawing",
  "shrimply-profiling",
  "shrimply-timeline-value",
- "skia-safe",
  "uuid",
 ]
 
@@ -8894,7 +8898,6 @@ dependencies = [
  "shrimply-timeline-edit",
  "shrimply-timeline-qt",
  "shrimply-visual-cuda",
- "skia-safe",
  "tracing",
  "uuid",
  "windows",
@@ -9021,7 +9024,6 @@ dependencies = [
  "shrimply-surface-gl",
  "shrimply-visual-core",
  "shrimply-visual-cuda",
- "skia-safe",
  "tracing",
  "uuid",
 ]
@@ -9442,7 +9444,9 @@ name = "shrimply-surface-gl"
 version = "0.1.0"
 dependencies = [
  "glow",
+ "ika",
  "libc",
+ "panko",
  "shrimply-components-nori",
  "shrimply-cross-ui-theme",
  "skia-safe",

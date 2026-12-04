@@ -1,5 +1,5 @@
 use ika::{
-    draw::{self, FillRule, LineCap, LineJoin, Path, StrokeOptions},
+    draw::{self, FillRule, Path, StrokeOptions},
     fonts::portable::system_outlines,
     gpu::scene::LayerEffect,
 };
@@ -73,7 +73,9 @@ fn draw_operations(
             for y in 0..(*copies_y).max(1) {
                 for x in 0..(*copies_x).max(1) {
                     canvas.save();
-                    canvas.translate(Vec2::new(x as f32 * step.x, y as f32 * step.y) + y as f32 * *row_offset);
+                    canvas.translate(
+                        Vec2::new(x as f32 * step.x, y as f32 * step.y) + y as f32 * *row_offset,
+                    );
                     draw_operations(canvas, preceding, draw);
                     canvas.restore();
                 }
@@ -114,7 +116,11 @@ pub(crate) fn polyline_path(points: &[Vec2], closed: bool) -> Path {
 }
 
 pub fn rect(canvas: &PreviewCanvas, bounds: Rect, corner_radius: f32, paint: Paint) {
-    paint_path(canvas, &draw::rounded_rect(path_rect(bounds), corner_radius), paint);
+    paint_path(
+        canvas,
+        &draw::rounded_rect(path_rect(bounds), corner_radius),
+        paint,
+    );
 }
 
 pub fn circle(canvas: &PreviewCanvas, center: Vec2, radius: f32, paint: Paint) {
@@ -125,7 +131,11 @@ pub fn circle(canvas: &PreviewCanvas, center: Vec2, radius: f32, paint: Paint) {
 
 pub(crate) fn circle_path(center: Vec2, radius: f32) -> Path {
     let mut path = Path::builder();
-    path.add_circle(point(center.x, center.y), radius, lyon_path::Winding::Positive);
+    path.add_circle(
+        point(center.x, center.y),
+        radius,
+        lyon_path::Winding::Positive,
+    );
     path.build()
 }
 
@@ -137,22 +147,39 @@ fn paint_path(canvas: &PreviewCanvas, path: &Path, paint: Paint) {
         canvas.stroke(
             path,
             stroke.color,
-            StrokeOptions::default()
-                .with_line_width(stroke.width)
-                .with_line_cap(LineCap::Butt)
-                .with_line_join(LineJoin::Miter),
+            StrokeOptions::default().with_line_width(stroke.width),
         );
     }
 }
 
 pub fn text(canvas: &PreviewCanvas, center: Vec2, text: &str, size: f32, color: Color) {
+    draw_text(canvas, center, text, size, color, true);
+}
+
+pub fn text_at(canvas: &PreviewCanvas, top_left: Vec2, text: &str, size: f32, color: Color) {
+    draw_text(canvas, top_left, text, size, color, false);
+}
+
+fn draw_text(
+    canvas: &PreviewCanvas,
+    position: Vec2,
+    text: &str,
+    size: f32,
+    color: Color,
+    centered: bool,
+) {
     if text.is_empty() || size <= 0.0 || color.is_transparent() {
         return;
     }
     let shaped = system_outlines(text, size, 1024 * 1024).expect("shape preview control label");
     let [_, top, _, bottom] = shaped.bounds;
+    let offset = if centered {
+        Vec2::new(shaped.advance as f32, (top + bottom) as f32) * 0.5
+    } else {
+        Vec2::Y * shaped.origin[1] as f32
+    };
     canvas.save();
-    canvas.translate(center - Vec2::new(shaped.advance as f32, (top + bottom) as f32) * 0.5);
+    canvas.translate(position - offset);
     canvas.fill(&draw::outline(&shaped.outline), color, FillRule::NonZero);
     canvas.restore();
 }

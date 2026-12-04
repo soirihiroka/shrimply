@@ -31,6 +31,5 @@ shrimply-components-gtk = { workspace = true }
 shrimply-visual-cuda = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, default-features = true }
 panko = { workspace = true, features = ["gdk"] }
-skia-safe = { workspace = true, features = ["textlayout"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }

@@ -1,6 +1,6 @@
 //! WebGPU scene rendering for native textures and browser canvases.
 use bytemuck::{Pod, Zeroable};
-use panko::Vec2;
+use panko::{Affine2, Vec2};
 use shrimply_resource_pipeline::cache::Cache;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
@@ -11,10 +11,10 @@ const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 mod commands;
 pub use commands::*;
 #[cfg(not(target_arch = "wasm32"))]
-mod headless;
+pub(crate) mod headless;
 pub mod materials;
 #[cfg(not(target_arch = "wasm32"))]
-pub use headless::headless_renderer;
+pub use headless::{bake_shader, copy_headless_frame};
 
 use crate::{RgbaReadback, texture_2d};
 
@@ -155,8 +155,21 @@ struct FrameData {
     passes: Vec<Pass>,
 }
 
+impl FrameData {
+    fn clear(&mut self) {
+        self.shader_images.clear();
+        self.vertices.clear();
+        self.indices.clear();
+        self.paints.clear();
+        self.stops.clear();
+        self.clips.clear();
+        self.passes.clear();
+    }
+}
+
 pub struct GpuRenderer {
     uploads: [upload::Upload; 5],
+    frame: FrameData,
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
@@ -167,6 +180,7 @@ pub struct GpuRenderer {
     transparency: transparency::Composite,
     materials: materials::Renderer,
     scene_layout: wgpu::BindGroupLayout,
+    scene_bindings: Option<([wgpu::Buffer; 3], wgpu::BindGroup)>,
     image_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     repeat_sampler: wgpu::Sampler,
@@ -175,6 +189,7 @@ pub struct GpuRenderer {
     shaders: Cache<String, wgpu::ComputePipeline>,
     shader_targets: Cache<shader::TargetKey, shader::Target>,
     multisample: Option<([u32; 2], wgpu::TextureView)>,
+    scratch: scratch::Scratch,
 }
 
 impl GpuRenderer {
@@ -277,6 +292,7 @@ impl GpuRenderer {
         let white = Arc::new(bind_image(&device, &image_layout, &sampler, &white));
         Self {
             uploads: Default::default(),
+            frame: FrameData::default(),
             device,
             queue,
             format,
@@ -287,6 +303,7 @@ impl GpuRenderer {
             transparency,
             materials,
             scene_layout,
+            scene_bindings: None,
             image_layout,
             sampler,
             repeat_sampler,
@@ -295,6 +312,7 @@ impl GpuRenderer {
             shaders: Cache::new(4 * 1024 * 1024, 32),
             shader_targets: Cache::new(64 * 1024 * 1024, 32),
             multisample: None,
+            scratch: scratch::Scratch::default(),
         }
     }
 
@@ -310,14 +328,67 @@ impl GpuRenderer {
         target: &wgpu::TextureView,
         clear: wgpu::Color,
     ) -> Result<wgpu::SubmissionIndex, String> {
+        let encoder = self.encode(size, commands, target, clear, None)?;
+        Ok(self.queue.submit([encoder.finish()]))
+    }
+
+    fn encode(
+        &mut self,
+        size: [u32; 2],
+        commands: &[impl DrawCommand],
+        target: &wgpu::TextureView,
+        clear: wgpu::Color,
+        background: Option<&wgpu::TextureView>,
+    ) -> Result<wgpu::CommandEncoder, String> {
+        let mut frame = std::mem::take(&mut self.frame);
+        let result = self.encode_frame(
+            size,
+            commands,
+            FrameTarget {
+                view: target,
+                clear,
+                background,
+            },
+            &mut frame,
+        );
+        frame.clear();
+        self.frame = frame;
+        if result.is_err() {
+            // Encoded dispatches never reach the queue on failure.
+            self.shader_targets.clear();
+        }
+        result
+    }
+
+    fn encode_frame(
+        &mut self,
+        size: [u32; 2],
+        commands: &[impl DrawCommand],
+        target: FrameTarget<'_>,
+        frame: &mut FrameData,
+    ) -> Result<wgpu::CommandEncoder, String> {
+        let FrameTarget {
+            view: target,
+            clear,
+            background,
+        } = target;
         self.check_dimensions(size)?;
+        self.materials.begin_frame();
         // Child render passes resolve before the parent draws their textures.
-        let mut frame = FrameData::default();
         let mut root = Vec::new();
         let region = Region {
             origin: [0; 2],
             size,
         };
+        if let Some(background) = background {
+            let image = bind_image(&self.device, &self.image_layout, &self.sampler, background);
+            append_draw(
+                &mut root,
+                frame.composite(1., region, region, region)?,
+                Arc::new(image),
+                Coverage::Opaque,
+            );
+        }
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -328,7 +399,7 @@ impl GpuRenderer {
             commands,
             region,
             uses_backdrop,
-            &mut frame,
+            frame,
             &mut root,
             &mut encoder,
         )?;
@@ -339,6 +410,7 @@ impl GpuRenderer {
             draws: root,
             target: target.clone(),
         });
+        self.materials.upload_inputs(&self.device, &self.queue)?;
         let [vertices, indices, paints, stops, clips] = &mut self.uploads;
         let vertex = vertices.write(
             &self.device,
@@ -375,19 +447,22 @@ impl GpuRenderer {
             &frame.clips,
             wgpu::BufferUsages::STORAGE,
         )?;
-        let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Ika frame buffers"),
-            layout: &self.scene_layout,
-            entries: [&paint, &stops, &clips]
-                .into_iter()
-                .enumerate()
-                .map(|(binding, buffer)| wgpu::BindGroupEntry {
+        let storage = [paint, stops, clips];
+        if self
+            .scene_bindings
+            .as_ref()
+            .is_none_or(|(previous, _)| *previous != storage)
+        {
+            let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Ika frame buffers"),
+                layout: &self.scene_layout,
+                entries: &std::array::from_fn::<_, 3, _>(|binding| wgpu::BindGroupEntry {
                     binding: binding as u32,
-                    resource: buffer.as_entire_binding(),
-                })
-                .collect::<Vec<_>>()
-                .as_slice(),
-        });
+                    resource: storage[binding].as_entire_binding(),
+                }),
+            });
+            self.scene_bindings = Some((storage, bindings));
+        }
         if self
             .multisample
             .as_ref()
@@ -404,12 +479,14 @@ impl GpuRenderer {
             self.multisample = Some((size, msaa.create_view(&Default::default())));
         }
         let root_msaa = &self.multisample.as_ref().expect("multisample attachment").1;
-        let mut attachments = std::collections::HashMap::new();
-        let mut depth_attachments = HashMap::new();
         let buffers = FrameBuffers {
             vertex: &vertex,
             index: &index,
-            bindings: &bindings,
+            bindings: &self
+                .scene_bindings
+                .as_ref()
+                .expect("Ika scene bind group")
+                .1,
         };
         let pass_count = frame.passes.len();
         let mut flat = materials::FlatFrame::new(self, &buffers, &frame.passes);
@@ -417,21 +494,18 @@ impl GpuRenderer {
             if pass.inherited {
                 continue;
             }
-            let msaa = if pass.size == size {
-                root_msaa
-            } else {
-                attachments.entry(pass.size).or_insert_with(|| {
-                    texture_2d(
-                        &self.device,
-                        "Ika layer multisample color",
-                        pass.size,
-                        self.format,
-                        SAMPLES,
-                        wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    )
-                    .create_view(&Default::default())
-                })
-            };
+            let attachment = (pass.size != size).then(|| {
+                self.scratch.target(
+                    &self.device,
+                    self.format,
+                    scratch::Kind::Multisample,
+                    pass.size,
+                    0,
+                )
+            });
+            let msaa = attachment
+                .as_ref()
+                .map_or(root_msaa, |texture| &texture.view);
             let clear = if index_pass + 1 == pass_count {
                 clear
             } else {
@@ -441,17 +515,13 @@ impl GpuRenderer {
                 flat.render(&mut encoder, index_pass, msaa, clear, None, 0);
                 continue;
             }
-            let depth = depth_attachments.entry(pass.size).or_insert_with(|| {
-                texture_2d(
-                    &self.device,
-                    "Ika layer depth",
-                    pass.size,
-                    DEPTH,
-                    SAMPLES,
-                    wgpu::TextureUsages::RENDER_ATTACHMENT,
-                )
-                .create_view(&Default::default())
-            });
+            let depth = self.scratch.target(
+                &self.device,
+                self.format,
+                scratch::Kind::Depth,
+                pass.size,
+                0,
+            );
             let translucent = pass
                 .draws
                 .iter()
@@ -473,7 +543,7 @@ impl GpuRenderer {
                         },
                     })],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: depth,
+                        view: &depth.view,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Clear(1.),
                             store: if translucent {
@@ -501,7 +571,7 @@ impl GpuRenderer {
                         label: Some("Ika translucent geometry"),
                         color_attachments: &layer.attachments(),
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: depth,
+                            view: &depth.view,
                             depth_ops: Some(wgpu::Operations {
                                 load: wgpu::LoadOp::Load,
                                 store: wgpu::StoreOp::Discard,
@@ -522,7 +592,7 @@ impl GpuRenderer {
                     .draw(&self.device, &mut encoder, &layer, msaa, &pass.target);
             }
         }
-        Ok(self.queue.submit([encoder.finish()]))
+        Ok(encoder)
     }
 
     fn check_dimensions(&self, size: [u32; 2]) -> Result<(), String> {
@@ -541,26 +611,43 @@ impl GpuRenderer {
         commands: &[impl DrawCommand],
         clear: wgpu::Color,
     ) -> Result<(RgbaReadback, wgpu::SubmissionIndex), String> {
+        self.copy_frame_with_background(size, commands, clear, None)
+    }
+
+    pub(crate) fn copy_frame_with_background(
+        &mut self,
+        size: [u32; 2],
+        commands: &[impl DrawCommand],
+        clear: wgpu::Color,
+        background: Option<&[u8]>,
+    ) -> Result<(RgbaReadback, wgpu::SubmissionIndex), String> {
         if self.format != RGBA {
             return Err("RGBA readback requires an RGBA8 WebGPU renderer".into());
         }
         self.check_dimensions(size)?;
-        let texture = texture_2d(
-            &self.device,
-            "Ika RGBA frame",
-            size,
-            RGBA,
-            1,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        );
-        self.render(
-            size,
-            commands,
-            &texture.create_view(&Default::default()),
-            clear,
-        )?;
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        let readback = RgbaReadback::copy(&self.device, &mut encoder, &texture)?;
+        let target =
+            self.scratch
+                .target(&self.device, self.format, scratch::Kind::Readback, size, 0);
+        let background = background
+            .map(|pixels| {
+                if Some(pixels.len())
+                    != (size[0] as usize)
+                        .checked_mul(size[1] as usize)
+                        .and_then(|area| area.checked_mul(4))
+                {
+                    return Err("Ika backdrop dimensions do not match its RGBA pixels");
+                }
+                Ok(image_view(&self.device, &self.queue, size, pixels, false))
+            })
+            .transpose()?;
+        let mut encoder = self.encode(size, commands, &target.view, clear, background.as_ref())?;
+        let readback = match RgbaReadback::copy(&self.device, &mut encoder, &target.texture) {
+            Ok(readback) => readback,
+            Err(error) => {
+                self.shader_targets.clear();
+                return Err(error);
+            }
+        };
         let submission = self.queue.submit([encoder.finish()]);
         Ok((readback, submission))
     }
@@ -658,17 +745,18 @@ impl GpuRenderer {
                     if depth && (inherited || child.iter().any(|draw| draw.material().is_some())) {
                         return Err("surface materials require a 2D layer".into());
                     }
-                    let view = texture_2d(
-                        &self.device,
-                        "Ika layer color",
-                        child_target.size,
-                        self.format,
-                        1,
-                        wgpu::TextureUsages::RENDER_ATTACHMENT
-                            | wgpu::TextureUsages::TEXTURE_BINDING,
-                    )
-                    .create_view(&Default::default());
                     let pass = frame.passes.len();
+                    let view = self
+                        .scratch
+                        .target(
+                            &self.device,
+                            self.format,
+                            scratch::Kind::ResolvedLayer,
+                            child_target.size,
+                            pass,
+                        )
+                        .view
+                        .clone();
                     frame.passes.push(Pass {
                         depth,
                         inherited,
@@ -753,6 +841,12 @@ impl GpuRenderer {
         self.images.insert(key, binding.clone(), pixels.len());
         Ok(binding)
     }
+}
+
+struct FrameTarget<'a> {
+    view: &'a wgpu::TextureView,
+    clear: wgpu::Color,
+    background: Option<&'a wgpu::TextureView>,
 }
 
 struct FrameBuffers<'a> {
@@ -1063,6 +1157,7 @@ fn bind_image(
     })
 }
 
+mod scratch;
 mod shader;
 mod transparency;
 

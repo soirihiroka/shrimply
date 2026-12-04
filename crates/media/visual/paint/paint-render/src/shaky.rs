@@ -31,11 +31,7 @@ pub(super) fn apply<'a>(
     Ok(result)
 }
 
-fn displace(
-    path: &Path,
-    effect: ResolvedShakyPath,
-    work: &mut usize,
-) -> Result<Path, String> {
+fn displace(path: &Path, effect: ResolvedShakyPath, work: &mut usize) -> Result<Path, String> {
     let mut output = Path::builder();
     let mut contour = Vec::new();
     let mut seed = effect.seed;
@@ -55,8 +51,12 @@ fn displace(
                     distances.push(length);
                 }
                 let pieces = (length / effect.step_size).round().max(1.) as usize;
-                let count = pieces.checked_add(usize::from(!close)).ok_or("shaky path subdivision overflow")?;
-                *work = work.checked_sub(count).ok_or("shaky path exceeds paint work budget")?;
+                let count = pieces
+                    .checked_add(usize::from(!close))
+                    .ok_or("shaky path subdivision overflow")?;
+                *work = work
+                    .checked_sub(count)
+                    .ok_or("shaky path exceeds paint work budget")?;
                 let mut segment = 0;
                 for index in 0..count {
                     let at = index as f32 / pieces as f32 * length;
@@ -66,10 +66,16 @@ fn displace(
                     let start = contour[segment];
                     let end = contour[(segment + 1).min(contour.len() - 1)];
                     let span = end - start;
-                    let parameter = if span == Vec2::ZERO { 0. } else { (at - distances[segment]) / span.length() };
+                    let parameter = if span == Vec2::ZERO {
+                        0.
+                    } else {
+                        (at - distances[segment]) / span.length()
+                    };
                     seed = panko_core::motion_noise::next_seed(seed);
                     let random = (f64::from(seed) / f64::from(1_u32 << 31) - 1.) as f32;
-                    let sample = start + span * parameter + span.perp().normalize_or_zero() * (effect.amplitude * random);
+                    let sample = start
+                        + span * parameter
+                        + span.perp().normalize_or_zero() * (effect.amplitude * random);
                     if index == 0 {
                         output.begin(point(sample.x, sample.y));
                     } else {

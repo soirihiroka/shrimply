@@ -32,6 +32,17 @@ pub trait GeneratedVisual {
         None
     }
 
+    /// Native vector sources provide straight-alpha RGBA directly. Legacy
+    /// sources still use the platform canvas while they are migrated.
+    fn rasterize_ika(
+        &self,
+        _render_size: CanvasSize,
+        _canvas_size: CanvasSize,
+        _operations: &[VectorOperation],
+    ) -> Option<Result<Vec<u8>, String>> {
+        None
+    }
+
     fn draw(
         &self,
         canvas: &Canvas,
@@ -50,6 +61,11 @@ pub struct GeneratedFrame {
 }
 
 impl GeneratedFrame {
+    pub fn rasterize_ika(&self) -> Option<Result<Vec<u8>, String>> {
+        self.visual
+            .rasterize_ika(self.render_size, self.canvas_size, &self.operations)
+    }
+
     pub fn draw(
         &self,
         canvas: &Canvas,
@@ -158,6 +174,113 @@ pub fn draw_visual(
         canvas.draw_picture(&picture, None, None);
     });
     canvas.restore();
+}
+
+pub(crate) fn size(size: CanvasSize) -> [u32; 2] {
+    [size.width.max(1), size.height.max(1)]
+}
+
+pub(crate) fn draw_ika_operations(
+    canvas: &ika::gpu::canvas::Canvas,
+    operations: &[VectorOperation],
+    draw: &mut impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let Some((operation, preceding)) = operations.split_last() else {
+        return draw();
+    };
+    let mut scoped = |set: &dyn Fn()| {
+        set();
+        let result = draw_ika_operations(canvas, preceding, draw);
+        canvas.restore();
+        result
+    };
+    match operation {
+        VectorOperation::Transform(transform) => scoped(&|| {
+            canvas.save();
+            canvas.concat(transform.matrix);
+        }),
+        VectorOperation::Opacity(opacity) => scoped(&|| canvas.save_layer(*opacity)),
+        VectorOperation::Hsv {
+            hue_turns,
+            saturation,
+            value,
+        } => scoped(&|| {
+            canvas.save_layer_with(
+                1.,
+                ika::gpu::scene::LayerEffect::Hsv {
+                    hue_turns: *hue_turns,
+                    saturation: *saturation,
+                    value: *value,
+                },
+            );
+        }),
+        VectorOperation::Repeat {
+            copies_x,
+            copies_y,
+            step,
+            row_offset,
+        } => {
+            for row in 0..(*copies_y).max(1) {
+                for column in 0..(*copies_x).max(1) {
+                    scoped(&|| {
+                        canvas.save();
+                        canvas.translate(
+                            *step * panko::Vec2::new(column as f32, row as f32)
+                                + *row_offset * row as f32,
+                        );
+                    })?;
+                }
+            }
+            Ok(())
+        }
+        VectorOperation::MotionBlur(transforms) => {
+            let weight = 1. / transforms.len().max(1) as f32;
+            for transform in transforms.iter() {
+                scoped(&|| {
+                    canvas.save_layer_with(weight, ika::gpu::scene::LayerEffect::Add);
+                    canvas.concat(transform.matrix);
+                })?;
+            }
+            Ok(())
+        }
+        VectorOperation::ShakyPath { .. } => draw_ika_operations(canvas, preceding, draw),
+        VectorOperation::TextMask(_) => Err("TextMask requires a text source".into()),
+    }
+}
+
+pub(crate) fn read_ika_canvas(canvas: &ika::gpu::canvas::Canvas) -> Result<Vec<u8>, String> {
+    let mut pixels = canvas.read_rgba(panko::Color::TRANSPARENT)?;
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        *pixel = panko::Color::from(*pixel).unpremultiply().to_array();
+    }
+    Ok(pixels)
+}
+
+/// Bridge already-rasterized pixels to the remaining native canvas clients.
+pub(crate) fn present_ika_pixels(
+    canvas: &Canvas,
+    canvas_size: CanvasSize,
+    pixels: &[u8],
+) -> Result<(), String> {
+    use skia_safe::{AlphaType, ColorType, Data, FilterMode, ImageInfo};
+    let [width, height] = size(canvas_size);
+    let info = ImageInfo::new(
+        (width as i32, height as i32),
+        ColorType::RGBA8888,
+        AlphaType::Unpremul,
+        None,
+    );
+    let image =
+        skia_safe::images::raster_from_data(&info, Data::new_copy(pixels), width as usize * 4)
+            .ok_or("could not present the Ika vector frame")?;
+    canvas.draw_image_rect_with_sampling_options(
+        &image,
+        None,
+        skia_safe::Rect::from_wh(width as f32, height as f32),
+        FilterMode::Linear,
+        &skia_safe::Paint::default(),
+    );
+    Ok(())
 }
 
 fn shaky_path_effect(operations: &[VectorOperation]) -> Option<skia_safe::PathEffect> {

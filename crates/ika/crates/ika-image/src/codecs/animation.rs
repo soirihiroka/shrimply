@@ -1,6 +1,6 @@
 //! Source-frame timing shared by animated raster formats and all renderers.
-use crate::Raster;
 use super::{gif::Gif, jxl};
+use crate::Raster;
 use panko_core::{Fraction, Time};
 
 pub(super) enum Decoder {

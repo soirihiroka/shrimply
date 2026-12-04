@@ -1,6 +1,9 @@
 use ika::{
     draw::{self, Corners, FillRule},
-    fonts::{Font, portable::{self, LayoutOptions}},
+    fonts::{
+        Font,
+        portable::{self, LayoutOptions},
+    },
 };
 use panko::{Color, Vec2, vec2};
 use parley::{
@@ -353,7 +356,11 @@ fn draw_caption(
     layout: CaptionLayout,
     split: Option<(CaptionSplit, Color)>,
 ) {
-    canvas.rect(path_rect(layout.background_rect), Corners::Round(0.0), item.background_color.into());
+    canvas.rect(
+        path_rect(layout.background_rect),
+        Corners::Round(0.0),
+        item.background_color.into(),
+    );
     let shaped = portable::outlines(&layout.paragraph, CAPTION_TEXT_BUDGET)
         .expect("outline preview caption");
     let path = draw::outline(&shaped.outline);
@@ -377,7 +384,10 @@ fn draw_caption(
                 let thickness = underline.size.unwrap_or(metrics.underline_size).max(1.0);
                 let position = origin + Vec2::new(run.offset(), run.baseline() + offset);
                 canvas.rect(
-                    path_rect(Rect::from_min_size(position, Vec2::new(run.advance(), thickness))),
+                    path_rect(Rect::from_min_size(
+                        position,
+                        Vec2::new(run.advance(), thickness),
+                    )),
                     Corners::Round(0.0),
                     color,
                 );

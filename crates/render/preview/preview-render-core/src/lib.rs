@@ -9,7 +9,6 @@ mod items;
 mod layers;
 pub mod math;
 mod media;
-pub use shrimply_drawing::media::rgba_pixels;
 pub mod playback;
 pub mod worker;
 pub use worker::ProjectInvalidation;
@@ -17,6 +16,7 @@ pub use worker::ProjectInvalidation;
 pub use shrimply_project_evaluation::FrameAudioAnalysis;
 pub use shrimply_video_recording::live_preview::{LivePreviewFrame, LivePreviewPixels};
 
+pub use ika::image::Raster;
 use panko_core::Time;
 pub use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
 use shrimply_project_document::project::{
@@ -26,7 +26,6 @@ use shrimply_project_evaluation::{
     TransformExpressionCache, VisualEvaluation, resolve_bool, resolve_scalar,
 };
 use shrimply_render_core::{LayerKind, Nv12LayerParams, TextureAddressMode};
-use skia_safe::Image;
 
 pub struct Layer {
     pub parameters: Nv12LayerParams,
@@ -63,7 +62,7 @@ pub struct VideoMask {
 pub enum Source {
     Generated(Box<shrimply_visual_core::generated::GeneratedFrame>),
     Group(Vec<Layer>),
-    Image(Image),
+    Image(Raster),
     LivePreview(std::sync::Arc<shrimply_video_recording::live_preview::LivePreviewFrame>),
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
     Video(std::sync::Arc<shrimply_visual_frame::VideoFrame>),
@@ -185,9 +184,9 @@ pub struct Scene {
     blender: std::collections::HashMap<uuid::Uuid, shrimply_visual_core::blender::Source>,
     blender_images: std::collections::HashMap<
         uuid::Uuid,
-        (std::sync::Arc<shrimply_visual_core::blender::Frame>, Image),
+        (std::sync::Arc<shrimply_visual_core::blender::Frame>, Raster),
     >,
-    blender_loading_image: Option<(shrimply_project_document::project::CanvasSize, Image)>,
+    blender_loading_image: Option<(shrimply_project_document::project::CanvasSize, Raster)>,
     blender_loading: bool,
     gaussians: std::collections::HashMap<uuid::Uuid, shrimply_visual_core::gaussian::Source>,
     objs: std::collections::HashMap<uuid::Uuid, shrimply_visual_core::obj::State>,

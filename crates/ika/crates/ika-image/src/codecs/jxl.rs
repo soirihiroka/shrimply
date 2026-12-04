@@ -112,14 +112,17 @@ impl JpegXl {
         let alpha = metadata.ec_info.iter().find(|ec| ec.is_alpha());
         let premultiplied = alpha.and_then(|ec| ec.alpha_associated()).unwrap_or(false);
         let mut depths = std::iter::once(metadata.bit_depth).chain(alpha.map(|ec| ec.bit_depth));
-        let pixels = if premultiplied || depths.clone().any(|depth| {
-            matches!(depth, BitDepth::FloatSample { .. }) || depth.bits_per_sample() > 16
-        }) {
+        let pixels = if premultiplied
+            || depths.clone().any(|depth| {
+                matches!(depth, BitDepth::FloatSample { .. }) || depth.bits_per_sample() > 16
+            }) {
             let mut pixels = read_pixels(&mut stream, 1.0f32)?;
             if premultiplied {
                 for pixel in pixels.as_chunks_mut::<4>().0 {
                     if pixel[3] > 0. {
-                        for channel in 0..3 { pixel[channel] /= pixel[3]; }
+                        for channel in 0..3 {
+                            pixel[channel] /= pixel[3];
+                        }
                     } else {
                         pixel[..3].fill(0.);
                     }

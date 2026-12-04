@@ -330,12 +330,32 @@ impl Canvas {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_rgba(&self, clear: Color) -> Result<Vec<u8>, String> {
-        let mut renderer = crate::scene::headless_renderer()?;
-        let (readback, submission) =
-            renderer.copy_frame(self.size, &self.recorded()?.items, gpu_color(clear))?;
-        readback.wait(renderer.device(), submission)?;
-        drop(renderer);
-        readback.into_pixels()
+        self.read_rgba_inner(clear, None)
+    }
+
+    /// Whether the recording will change its result when drawn over a native frame.
+    pub fn reads_backdrop(&self) -> bool {
+        self.recording.borrow().items.iter().any(|item| {
+            matches!(item, Item::Layer(_, _, _, effect @ LayerEffect::Blend(_)) if !effect.is_normal())
+                || item.reads_backdrop()
+        })
+    }
+
+    /// Composite over tightly packed premultiplied RGBA pixels in Ika color order.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_rgba_with_backdrop(&self, pixels: &[u8]) -> Result<Vec<u8>, String> {
+        self.read_rgba_inner(Color::TRANSPARENT, Some(pixels))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_rgba_inner(&self, clear: Color, background: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        crate::scene::headless::copy_with_background(
+            self.size,
+            &self.recorded()?.items,
+            gpu_color(clear),
+            background,
+        )?
+        .into_pixels()
     }
 
     fn recorded(&self) -> Result<std::cell::Ref<'_, Recording>, String> {
@@ -365,7 +385,7 @@ pub fn flat_geometry(
     clips: Arc<Vec<Clip>>,
 ) -> Geometry {
     Geometry {
-        bounds: Rect::from_points(mesh.vertices.iter().map(|point| (*point).into())),
+        bounds: Rect::from_points(mesh.vertices.iter().copied().map(ika_2d::Point::from)),
         mesh,
         depth: None,
         normal: None,

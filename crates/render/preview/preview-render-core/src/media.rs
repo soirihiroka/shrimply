@@ -1,11 +1,11 @@
 use crate::decode;
+use ika::image::Raster;
 use panko_core::Time;
-use shrimply_drawing::media::{MAX_SOURCE_BYTES, animation::Animation, rgba_pixels};
+use shrimply_drawing::media::{MAX_SOURCE_BYTES, animation::Animation};
 use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
 use shrimply_project_document::project::{
     Asset, AssetSnapshot, ItemAddress, VideoItem, VideoItemContent,
 };
-use skia_safe::{Data, Image};
 use std::{
     collections::HashMap,
     sync::{
@@ -532,7 +532,7 @@ fn load(
                     Some((presentation_time, image)) => (Some(presentation_time), image),
                     None if request.id.plane == Plane::Alpha => (
                         None,
-                        decode::DecodedImage::Raster(transparent_mask_image()?),
+                        decode::DecodedImage::Raster(Raster::from_rgba8([1, 1], [0; 4])?),
                     ),
                     None => return Err("video contains no decodable frame".into()),
                 };
@@ -559,17 +559,14 @@ fn load(
             }
             Kind::Image => {
                 let bytes = entry.snapshot.read_bounded(MAX_SOURCE_BYTES)?;
-                let prepared = shrimply_drawing::media::prepare(Arc::new(bytes))?;
+                let prepared = shrimply_drawing::media::prepare(&bytes)?;
                 let image = prepared
-                    .bitmap()
+                    .raster()
                     .ok_or("image source is SVG; use the SVG media path")?
                     .clone();
                 if let Some(modifier) = &source.vectorize {
-                    let width = u32::try_from(image.width())
-                        .map_err(|_| "Vectorize image width is negative")?;
-                    let height = u32::try_from(image.height())
-                        .map_err(|_| "Vectorize image height is negative")?;
-                    let pixels = rgba_pixels(&image)?;
+                    let [width, height] = image.size();
+                    let pixels = image.rgba8()?.to_vec();
                     let plan = shrimply_visual_core::vectorize::Plan::new(
                         modifier.clone(),
                         &entry.snapshot.cache_key(),
@@ -596,25 +593,11 @@ fn load(
                 // page work stay on this media worker; the completed page uses
                 // the existing snapshot-aware source cache.
                 let rendered = shrimply_pdf::render_page(entry.snapshot.read()?, page)?;
-                let width = i32::try_from(rendered.size.width)
-                    .map_err(|_| "PDF width exceeds Skia limits")?;
-                let height = i32::try_from(rendered.size.height)
-                    .map_err(|_| "PDF height exceeds Skia limits")?;
-                let info = skia_safe::ImageInfo::new(
-                    (width, height),
-                    skia_safe::ColorType::RGBA8888,
-                    skia_safe::AlphaType::Unpremul,
-                    None,
-                );
                 Frame::Image(ImageFrame {
-                    image: decode::DecodedImage::Raster(
-                        skia_safe::images::raster_from_data(
-                            &info,
-                            Data::new_copy(&rendered.rgba),
-                            rendered.size.width as usize * size_of::<u32>(),
-                        )
-                        .ok_or("Could not create PDF page image")?,
-                    ),
+                    image: decode::DecodedImage::Raster(Raster::from_rgba8(
+                        [rendered.size.width, rendered.size.height],
+                        rendered.rgba,
+                    )?),
                     presentation_time: None,
                 })
             }
@@ -648,19 +631,4 @@ fn load(
         entry.frame = Some((request.time, request.accuracy, result.clone()));
     }
     result
-}
-
-fn transparent_mask_image() -> Result<Image, String> {
-    let info = skia_safe::ImageInfo::new(
-        (1, 1),
-        skia_safe::ColorType::RGBA8888,
-        skia_safe::AlphaType::Unpremul,
-        None,
-    );
-    skia_safe::images::raster_from_data(
-        &info,
-        Data::new_copy(&[0; size_of::<u32>()]),
-        size_of::<u32>(),
-    )
-    .ok_or_else(|| "Could not create the empty alpha video frame".into())
 }

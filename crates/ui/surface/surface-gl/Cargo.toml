@@ -5,6 +5,8 @@ edition = "2024"
 
 [dependencies]
 glow.workspace = true
+ika = { workspace = true, features = ["scene"] }
+panko.workspace = true
 shrimply-components-nori = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
 skia-safe = { workspace = true, features = ["gl"] }

@@ -24,16 +24,10 @@ impl Artwork {
     }
 
     fn prepare(bytes: Vec<u8>) -> Result<Arc<Self>, String> {
-        let source = shrimply_drawing::media::prepare(Arc::new(bytes))?;
-        let mut surface = source.thumbnail(
-            super::ARTWORK_PREVIEW_HEIGHT,
-            skia_safe::ColorType::N32,
-            skia_safe::ColorSpace::new_srgb(),
-        )?;
-        let encoded = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, None)
-            .ok_or("Could not encode artwork thumbnail")?;
+        let source = shrimply_drawing::media::prepare(&bytes)?;
+        let thumbnail = source.thumbnail(super::ARTWORK_PREVIEW_HEIGHT)?;
+        let [width, height] = thumbnail.size();
+        let encoded = ika::image::encode_png(width, height, &thumbnail.rgba8()?)?;
         let directory = shrimply_path_core::cache_directory()?;
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         let mut file = tempfile::Builder::new()
@@ -41,7 +35,7 @@ impl Artwork {
             .suffix(".png")
             .tempfile_in(directory)
             .map_err(|error| error.to_string())?;
-        file.write_all(encoded.as_bytes())
+        file.write_all(&encoded)
             .map_err(|error| error.to_string())?;
         Ok(Arc::new(Self(file.into_temp_path())))
     }

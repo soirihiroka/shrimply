@@ -9,16 +9,13 @@ pub(crate) fn read_frame(
     opaque: bool,
 ) -> Result<Frame, String> {
     let started = Instant::now();
-    let mut gpu = scene::headless_renderer()?;
     let [width, height] = [recording.width, recording.height];
     let clear = if opaque {
         wgpu::Color::BLACK
     } else {
         wgpu::Color::TRANSPARENT
     };
-    let (readback, submission) = gpu.copy_frame([width, height], &recording.commands, clear)?;
-    readback.wait(gpu.device(), submission)?;
-    drop(gpu);
+    let readback = scene::copy_headless_frame([width, height], &recording.commands, clear)?;
 
     let rgba = if opaque {
         readback.into_pixels()?

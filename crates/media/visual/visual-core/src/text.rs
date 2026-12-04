@@ -196,38 +196,24 @@ impl PreparedText {
         let shadow_offset = draw.shadow_offset;
         let translate =
             skia_safe::Matrix::translate((self.content_offset.x, self.content_offset.y));
+        use crate::vector_morph::MorphPaintLayer;
         let appearance = || {
             let mut layers = Vec::new();
             if shadow_offset.length_squared() > f32::EPSILON
                 || shadow_width > 0.0
                 || shadow_blur > 0.0
             {
-                let mut paint = fill_paint(shadow);
-                if shadow_width > 0.0 {
-                    paint.set_style(PaintStyle::StrokeAndFill);
-                    paint.set_stroke_width(shadow_width);
-                }
-                if shadow_blur > 0.0 {
-                    paint.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, shadow_blur, true));
-                }
-                layers.push(crate::vector_morph::MorphPaintLayer {
-                    paint,
-                    offset: shadow_offset,
-                });
+                layers.push(MorphPaintLayer::shadow(
+                    shadow.into(),
+                    shadow_offset,
+                    shadow_width,
+                    shadow_blur,
+                ));
             }
             if outline_width > 0.0 {
-                let mut paint = fill_paint(outline);
-                paint.set_style(PaintStyle::Stroke);
-                paint.set_stroke_width(outline_width);
-                layers.push(crate::vector_morph::MorphPaintLayer {
-                    paint,
-                    offset: panko::Vec2::ZERO,
-                });
+                layers.push(MorphPaintLayer::stroke(outline.into(), outline_width));
             }
-            layers.push(crate::vector_morph::MorphPaintLayer {
-                paint: fill_paint(fill),
-                offset: panko::Vec2::ZERO,
-            });
+            layers.push(MorphPaintLayer::fill(fill.into()));
             layers
         };
         let mut objects = Vec::new();
@@ -251,10 +237,7 @@ impl PreparedText {
             .with_transform(&translate);
             objects.push(crate::vector_morph::MorphObject {
                 path: crate::vector_morph::skia_path_to_morph(&path),
-                appearance: vec![crate::vector_morph::MorphPaintLayer {
-                    paint: fill_paint(background),
-                    offset: panko::Vec2::ZERO,
-                }],
+                appearance: vec![MorphPaintLayer::fill(background.into())],
             });
         }
         objects.extend(layout.subpaths.iter().map(|path| {

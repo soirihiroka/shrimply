@@ -1086,8 +1086,13 @@ impl CanvasView {
                         let layout = preview.surface.layout(&project, configuration);
                         let content = layout.viewport.content_rect;
                         let clip_rect = layout.clip_rect;
+                        let pixels = [drawable_size.width as u32, drawable_size.height as u32];
+                        let gpu_canvas = shrimply_preview_interaction_nori::surface::overlay_canvas(
+                            pixels,
+                            scale as f32,
+                        );
                         shrimply_preview_interaction_nori::surface::draw_background(
-                            canvas,
+                            &gpu_canvas,
                             shrimply_preview_interaction_nori::surface::BackgroundAppearance {
                                 content_rect: content,
                                 clip_rect,
@@ -1100,6 +1105,12 @@ impl CanvasView {
                                 pixel_scale: scale as f32,
                             },
                         );
+                        if let Err(error) =
+                            present_preview_canvas(canvas, &gpu_canvas, scale as f32, false)
+                        {
+                            result = Err(error);
+                            return;
+                        }
                         canvas.save();
                         canvas.clip_rect(skia_safe::Rect::from(clip_rect), None, false);
                         canvas.translate((content.min.x, content.min.y));
@@ -1140,20 +1151,30 @@ impl CanvasView {
                         let _timing = shrimply_process_reporting::diagnostics::timing(
                             "Preview paint / interaction overlay",
                         );
-                        if let Err(error) = preview.surface.draw_overlay(
-                            canvas,
-                            &project,
-                            focused_video.as_ref(),
-                            clock,
-                            configuration,
-                            preview::captions::appearance(
-                                size,
-                                &prefs,
-                                preview.caption_bottom_inset,
-                            ),
-                            focused_caption.as_ref().zip(preview.caption_split_hover),
-                            |_| {},
-                        ) {
+                        let overlay = shrimply_preview_interaction_nori::surface::overlay_canvas(
+                            pixels,
+                            scale as f32,
+                        );
+                        if let Err(error) = preview
+                            .surface
+                            .draw_overlay(
+                                &overlay,
+                                &project,
+                                focused_video.as_ref(),
+                                clock,
+                                configuration,
+                                preview::captions::appearance(
+                                    size,
+                                    &prefs,
+                                    preview.caption_bottom_inset,
+                                ),
+                                focused_caption.as_ref().zip(preview.caption_split_hover),
+                                |_| {},
+                            )
+                            .and_then(|_| {
+                                present_preview_canvas(canvas, &overlay, scale as f32, true)
+                            })
+                        {
                             result = Err(error);
                         }
                     }
@@ -1335,4 +1356,42 @@ pub fn new(
         ]));
     }
     view
+}
+
+fn present_preview_canvas(
+    host: &skia_safe::Canvas,
+    canvas: &shrimply_preview_provider_nori::PreviewCanvas,
+    scale: f32,
+    overlay: bool,
+) -> Result<(), String> {
+    let [width, height] = canvas.size();
+    let info = skia_safe::ImageInfo::new(
+        (width as i32, height as i32),
+        skia_safe::ColorType::RGBA8888,
+        skia_safe::AlphaType::Premul,
+        None,
+    );
+    let row_bytes = width as usize * 4;
+    let backdrop = overlay && canvas.reads_backdrop();
+    let pixels = if backdrop {
+        let mut seed = vec![0; row_bytes * height as usize];
+        if !host.read_pixels(&info, &mut seed, row_bytes, (0, 0)) {
+            return Err("could not read the preview backdrop".into());
+        }
+        canvas.read_rgba_with_backdrop(&seed)?
+    } else {
+        canvas.read_rgba(panko::Color::TRANSPARENT)?
+    };
+    let image =
+        skia_safe::images::raster_from_data(&info, skia_safe::Data::new_copy(&pixels), row_bytes)
+            .ok_or("could not upload rendered preview pixels")?;
+    let mut paint = skia_safe::Paint::default();
+    if !overlay || backdrop {
+        paint.set_blend_mode(skia_safe::BlendMode::Src);
+    }
+    host.save();
+    host.scale((scale.recip(), scale.recip()));
+    host.draw_image(&image, (0.0, 0.0), Some(&paint));
+    host.restore();
+    Ok(())
 }

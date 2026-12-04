@@ -1,17 +1,18 @@
-//! Toolkit-independent preview lifecycle, controls, guides, navigation, and Skia overlay.
-use std::cell::RefCell;
-
-use panko::Vec2;
-use shrimply_components_nori::{
-    canvas::TimelinePainter,
-    input::{TouchAction, TouchChange, TouchInput},
+//! Toolkit-independent preview lifecycle, controls, guides, navigation, and GPU overlays.
+use std::{
+    cell::RefCell,
+    sync::{Arc, Mutex, OnceLock},
 };
+
+use ika::draw::Corners;
+use panko::{Affine2, Vec2};
+use shrimply_components_nori::input::{TouchAction, TouchChange, TouchInput};
 pub use shrimply_paint_edit_nori::toolbar as paint_toolbar;
 pub use shrimply_preview_provider_nori::math::{pen_tilt, preview_scroll_delta};
 pub use shrimply_preview_provider_nori::{
     Color, Cursor, CursorUpdate, Key, KeyState, KeyboardEvent, Modifiers, PointerButton,
-    PointerEvent, PointerInput, PointerSample, PointerTool, PreviewExtensionKey, PreviewRefresh,
-    PreviewResponse, PreviewTarget, PreviewViewport, Rect,
+    PointerEvent, PointerInput, PointerSample, PointerTool, PreviewCanvas, PreviewExtensionKey,
+    PreviewRefresh, PreviewResponse, PreviewTarget, PreviewViewport, Rect,
 };
 use shrimply_project_document::project::{ItemAddress, PreviewGuides, Project, Time};
 use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache};
@@ -40,7 +41,7 @@ pub struct BackgroundAppearance {
     pub pixel_scale: f32,
 }
 
-pub fn draw_background(target: &skia_safe::Canvas, appearance: BackgroundAppearance) {
+pub fn draw_background(target: &PreviewCanvas, appearance: BackgroundAppearance) {
     shrimply_preview_provider_nori::canvas::draw_background(
         target,
         shrimply_preview_provider_nori::canvas::Appearance {
@@ -103,17 +104,60 @@ pub struct Clock {
     pub moving: bool,
 }
 
+pub fn overlay_canvas(size: [u32; 2], scale: f32) -> PreviewCanvas {
+    let canvas = PreviewCanvas::new(size);
+    canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
+    canvas
+}
+
+struct Recording {
+    canvas: Mutex<PreviewCanvas>,
+    pixels: OnceLock<Result<Vec<u8>, String>>,
+}
+
 #[derive(Clone)]
 pub struct Overlay {
-    pub picture: skia_safe::Picture,
+    recording: Arc<Recording>,
     pub viewport: PreviewViewport,
     pub clip: Rect,
-    pub size: Vec2,
+    pub size: [u32; 2],
+}
+
+impl Overlay {
+    pub fn reads_backdrop(&self) -> bool {
+        self.recording
+            .canvas
+            .lock()
+            .expect("preview overlay recording poisoned")
+            .reads_backdrop()
+    }
+
+    pub fn pixels_with_backdrop(&self, pixels: &[u8]) -> Result<Vec<u8>, String> {
+        self.recording
+            .canvas
+            .lock()
+            .expect("preview overlay recording poisoned")
+            .read_rgba_with_backdrop(pixels)
+    }
+
+    pub fn pixels(&self) -> Result<&[u8], String> {
+        self.recording
+            .pixels
+            .get_or_init(|| {
+                self.recording
+                    .canvas
+                    .lock()
+                    .expect("preview overlay recording poisoned")
+                    .read_rgba(Color::TRANSPARENT)
+            })
+            .as_deref()
+            .map_err(Clone::clone)
+    }
 }
 
 impl PartialEq for Overlay {
     fn eq(&self, other: &Self) -> bool {
-        self.picture.unique_id() == other.picture.unique_id()
+        Arc::ptr_eq(&self.recording, &other.recording)
     }
 }
 
@@ -133,6 +177,7 @@ struct Stamp {
     clip: Rect,
     guides: PreviewGuides,
     theme_colors: [Color; 4],
+    pixel_scale: f32,
 }
 
 #[derive(Default)]
@@ -724,24 +769,24 @@ impl Surface {
         self.core.project_committed(revision);
     }
 
-    /// Live Skia overlay draw used directly by GTK, Qt, and AppKit.
+    /// Live overlay used by GTK, Qt, and AppKit.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_overlay(
         &mut self,
-        canvas: &skia_safe::Canvas,
+        canvas: &PreviewCanvas,
         project: &Project,
         selected: Option<&ItemAddress>,
         clock: Clock,
         configuration: Configuration,
         captions: CaptionAppearance,
         caption_split_hover: Option<(&ItemAddress, Vec2)>,
-        after_controls: impl FnOnce(&skia_safe::Canvas),
+        after_controls: impl FnOnce(&PreviewCanvas),
     ) -> Result<(), String> {
         self.ensure_readonly(project, selected, clock, configuration)?;
         let layout = self.layout(project, configuration);
         let accent = shrimply_preview_provider_nori::selection_color();
         captions::draw_captions(
-            &TimelinePainter::new(canvas),
+            canvas,
             project,
             self.displayed_position(clock),
             captions,
@@ -751,13 +796,14 @@ impl Surface {
         Ok(())
     }
 
-    /// Off-thread recorded Skia overlay used by Android's separate Vulkan render thread.
+    /// Record an immutable overlay for Android's separate render thread.
     pub fn prepare_overlay(
         &mut self,
         project: &mut Project,
         selected: Option<&ItemAddress>,
         clock: Clock,
         configuration: Configuration,
+        pixel_scale: f32,
     ) -> Result<PreviewResponse, String> {
         let response = self.ensure(project, selected, clock, configuration)?;
         let layout = self.layout(project, configuration);
@@ -785,6 +831,7 @@ impl Surface {
             viewport: layout.viewport,
             clip: layout.clip_rect,
             guides: project.preview_guides.as_ref().clone(),
+            pixel_scale,
             theme_colors: {
                 let theme = shrimply_cross_ui_theme::current();
                 [
@@ -799,20 +846,21 @@ impl Surface {
         {
             return Ok(response);
         }
-        let mut recorder = skia_safe::PictureRecorder::new();
-        let canvas = recorder.begin_recording(
-            skia_safe::Rect::from_wh(configuration.size.x, configuration.size.y),
-            false,
-        );
-        self.draw_interaction(canvas, project, configuration, layout, |_| {});
-        let picture = recorder
-            .finish_recording_as_picture(None)
-            .expect("record shared preview controls");
+        let size = (configuration.size * pixel_scale)
+            .round()
+            .max(Vec2::ONE)
+            .to_array()
+            .map(|value| value as u32);
+        let canvas = overlay_canvas(size, pixel_scale);
+        self.draw_interaction(&canvas, project, configuration, layout, |_| {});
         self.overlay = Some(Overlay {
-            picture,
+            recording: Arc::new(Recording {
+                canvas: Mutex::new(canvas),
+                pixels: OnceLock::new(),
+            }),
             viewport: layout.viewport,
             clip: layout.clip_rect,
-            size: configuration.size,
+            size,
         });
         self.stamp = Some(stamp);
         self.core.frame_pending = false;
@@ -821,22 +869,25 @@ impl Surface {
 
     fn draw_interaction(
         &mut self,
-        canvas: &skia_safe::Canvas,
+        canvas: &PreviewCanvas,
         project: &Project,
         configuration: Configuration,
         layout: Layout,
-        after_controls: impl FnOnce(&skia_safe::Canvas),
+        after_controls: impl FnOnce(&PreviewCanvas),
     ) {
         if configuration.guides_visible {
             guides::draw(
-                &TimelinePainter::new(canvas),
+                canvas,
                 &project.preview_guides,
                 layout.viewport,
                 layout.surface_rect,
             );
         }
         canvas.save();
-        canvas.clip_rect(skia_safe::Rect::from(layout.clip_rect), None, false);
+        canvas.clip_rect(
+            shrimply_preview_provider_nori::drawing::path_rect(layout.clip_rect),
+            Corners::Round(0.0),
+        );
         if let Some(retiring) = self.core.retiring_provider.as_mut() {
             retiring.context.viewport = layout.viewport;
         }

@@ -431,12 +431,16 @@ impl Compositor {
                 },
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
                 Source::Generated(frame) => {
-                    let (buffer, submission) =
-                        self.renderer.draw_vector(layer.render_size, |canvas| {
-                            frame.draw(canvas, &mut self.scene.expressions)
-                        })?;
-                    submissions.push(submission);
-                    buffer
+                    if let Some(pixels) = frame.rasterize_ika() {
+                        self.renderer.upload(&pixels?)?
+                    } else {
+                        let (buffer, submission) =
+                            self.renderer.draw_vector(layer.render_size, |canvas| {
+                                frame.draw(canvas, &mut self.scene.expressions)
+                            })?;
+                        submissions.push(submission);
+                        buffer
+                    }
                 }
                 Source::Background(uniforms) => {
                     let (buffer, submission) = self.renderer.background(uniforms)?;

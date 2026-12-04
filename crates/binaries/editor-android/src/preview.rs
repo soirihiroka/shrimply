@@ -81,6 +81,7 @@ pub(crate) fn draw(
         frame.texture.as_ref(),
         None,
         |target, image, width, height| {
+            let overlay = overlay.filter(|overlay| overlay.size == [width, height]);
             let rect = overlay.map_or_else(
                 || {
                     math::video_content_rect(
@@ -110,15 +111,31 @@ pub(crate) fn draw(
                     )
                 },
             );
+            let pixels = [width, height];
+            let background = surface::overlay_canvas(pixels, density);
+            let logical = |bounds: shrimply_preview_provider_nori::Rect| {
+                shrimply_preview_provider_nori::Rect::from_min_max(
+                    bounds.min / density,
+                    bounds.max / density,
+                )
+            };
             surface::draw_background(
-                target,
+                &background,
                 surface::BackgroundAppearance {
-                    content_rect: rect,
-                    clip_rect,
+                    content_rect: logical(rect),
+                    clip_rect: logical(clip_rect),
                     background: frame.background,
-                    shadow_size: (frame.shadow as f32 * density).round() as u32,
+                    shadow_size: frame.shadow,
                     pixel_scale: density,
                 },
+            );
+            present_rgba(
+                target,
+                pixels,
+                &background
+                    .read_rgba(Color::TRANSPARENT)
+                    .expect("render Android preview background"),
+                true,
             );
             target.save();
             if let Some(overlay) = overlay {
@@ -149,27 +166,77 @@ pub(crate) fn draw(
                 );
             }
             target.restore();
-            target.save();
-            target.scale((density, density));
-            captions::draw_active_captions(
-                &shrimply_components_nori::canvas::TimelinePainter::new(target),
-                &frame.captions,
-                frame.caption_position,
-                captions::CaptionAppearance {
-                    preview_rect: shrimply_components_nori::canvas::Rect::from_min_size(
-                        panko::Vec2::ZERO,
-                        panko::vec2(width as f32 / density, height as f32 / density),
-                    ),
-                    font_size: frame.caption_size,
-                    background_color: frame.caption_background,
-                    bottom_inset: 0.0,
-                },
-                None,
-            );
-            if let Some(overlay) = overlay {
-                target.draw_picture(&overlay.picture, None, None);
+            if !frame.captions.is_empty() {
+                let caption_canvas = surface::overlay_canvas(pixels, density);
+                captions::draw_active_captions(
+                    &caption_canvas,
+                    &frame.captions,
+                    frame.caption_position,
+                    captions::CaptionAppearance {
+                        preview_rect: shrimply_preview_provider_nori::Rect::from_min_size(
+                            panko::Vec2::ZERO,
+                            panko::vec2(width as f32 / density, height as f32 / density),
+                        ),
+                        font_size: frame.caption_size,
+                        background_color: frame.caption_background,
+                        bottom_inset: 0.0,
+                    },
+                    None,
+                );
+                present_rgba(
+                    target,
+                    pixels,
+                    &caption_canvas
+                        .read_rgba(Color::TRANSPARENT)
+                        .expect("render Android preview captions"),
+                    false,
+                );
             }
-            target.restore();
+            if let Some(overlay) = overlay {
+                if overlay.reads_backdrop() {
+                    let info = rgba_info(overlay.size);
+                    let row_bytes = overlay.size[0] as usize * 4;
+                    let mut seed = vec![0; row_bytes * overlay.size[1] as usize];
+                    assert!(
+                        target.read_pixels(&info, &mut seed, row_bytes, (0, 0)),
+                        "read Android preview backdrop",
+                    );
+                    let pixels = overlay
+                        .pixels_with_backdrop(&seed)
+                        .expect("render Android preview controls with backdrop");
+                    present_rgba(target, overlay.size, &pixels, true);
+                } else {
+                    present_rgba(
+                        target,
+                        overlay.size,
+                        overlay.pixels().expect("render Android preview controls"),
+                        false,
+                    );
+                }
+            }
         },
     )
+}
+
+fn rgba_info([width, height]: [u32; 2]) -> skia_safe::ImageInfo {
+    skia_safe::ImageInfo::new(
+        (width as i32, height as i32),
+        skia_safe::ColorType::RGBA8888,
+        skia_safe::AlphaType::Premul,
+        None,
+    )
+}
+
+fn present_rgba(target: &skia_safe::Canvas, size: [u32; 2], pixels: &[u8], replace: bool) {
+    let image = skia_safe::images::raster_from_data(
+        &rgba_info(size),
+        skia_safe::Data::new_copy(pixels),
+        size[0] as usize * 4,
+    )
+    .expect("upload rendered Android preview pixels");
+    let mut paint = skia_safe::Paint::default();
+    if replace {
+        paint.set_blend_mode(skia_safe::BlendMode::Src);
+    }
+    target.draw_image(&image, (0, 0), Some(&paint));
 }

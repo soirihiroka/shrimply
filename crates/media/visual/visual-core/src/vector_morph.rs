@@ -1,17 +1,57 @@
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
-use skia_safe::{
-    BlendMode, Canvas, Paint, Path, PathBuilder, PathFillType, PathVerb, Point,
-    canvas::SaveLayerRec,
+use ika::draw::{self, FillRule, Path, StrokeOptions};
+use ika::gpu::{
+    canvas::{AlphaPattern, Canvas as IkaCanvas},
+    scene::{Brush, LayerEffect},
 };
+use panko::{Affine2, Color, Vec2};
+use panko_geometry::MorphFillType;
+use skia_safe::{Canvas, PathFillType, PathVerb, Point};
 
-use crate::generated::GeneratedVisual;
-use crate::generated::VectorOperation;
+use crate::generated::{self, GeneratedVisual, VectorOperation};
+use shrimply_project_document::project::CanvasSize;
 
 #[derive(Clone)]
 pub struct MorphPaintLayer {
-    pub paint: Paint,
-    pub offset: panko::Vec2,
+    color: Color,
+    offset: Vec2,
+    fill: bool,
+    stroke: f32,
+    blur: f32,
+    effects: Vec<LayerEffect>,
+    pub pattern: Option<AlphaPattern>,
+}
+
+impl MorphPaintLayer {
+    pub fn fill(color: Color) -> Self {
+        Self {
+            color,
+            offset: Vec2::ZERO,
+            fill: true,
+            stroke: 0.,
+            blur: 0.,
+            effects: Vec::new(),
+            pattern: None,
+        }
+    }
+
+    pub fn stroke(color: Color, width: f32) -> Self {
+        Self {
+            fill: false,
+            stroke: width,
+            ..Self::fill(color)
+        }
+    }
+
+    pub fn shadow(color: Color, offset: Vec2, width: f32, blur: f32) -> Self {
+        Self {
+            offset,
+            stroke: width,
+            blur,
+            ..Self::fill(color)
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -44,6 +84,7 @@ pub struct MorphPresentation<'a> {
 pub struct MorphFrame {
     morph: Rc<PreparedVectorMorph>,
     progress: f32,
+    draw_error: RefCell<Option<String>>,
 }
 
 impl PreparedVectorMorph {
@@ -75,6 +116,7 @@ impl PreparedVectorMorph {
         MorphFrame {
             morph: Rc::clone(self),
             progress: progress.clamp(0.0, 1.0),
+            draw_error: RefCell::new(None),
         }
     }
 
@@ -100,6 +142,19 @@ impl PreparedVectorMorph {
 }
 
 impl GeneratedVisual for MorphFrame {
+    fn rasterize_ika(
+        &self,
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
+    ) -> Option<Result<Vec<u8>, String>> {
+        Some(self.rasterize(render_size, canvas_size, operations))
+    }
+
+    fn take_error(&self) -> Option<String> {
+        self.draw_error.borrow_mut().take()
+    }
+
     fn draw(
         &self,
         canvas: &Canvas,
@@ -107,54 +162,88 @@ impl GeneratedVisual for MorphFrame {
         _expressions: &mut shrimply_project_evaluation::TransformExpressionCache,
         _path_effect: Option<&skia_safe::PathEffect>,
     ) {
-        canvas.save_layer_alpha_f(None, 1.0 - self.progress);
-        self.draw_side(canvas, true);
-        canvas.restore();
-        let mut target_blend = Paint::default();
-        target_blend.set_alpha_f(self.progress);
-        target_blend.set_blend_mode(BlendMode::Plus);
-        canvas.save_layer(&SaveLayerRec::default().paint(&target_blend));
-        self.draw_side(canvas, false);
-        canvas.restore();
+        let size = self.morph.source.canvas_size;
+        let result = self
+            .rasterize(size, size, &[])
+            .and_then(|pixels| generated::present_ika_pixels(canvas, size, &pixels));
+        if let Err(error) = result {
+            *self.draw_error.borrow_mut() = Some(error);
+        }
     }
 }
 
 impl MorphFrame {
-    fn draw_side(&self, canvas: &Canvas, source: bool) {
+    pub fn rasterize(
+        &self,
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
+    ) -> Result<Vec<u8>, String> {
+        let size = generated::size(render_size);
+        let native = Vec2::from_array(generated::size(canvas_size).map(|value| value as f32));
+        let scale = Vec2::from_array(size.map(|value| value as f32)) / native;
+        let canvas = IkaCanvas::new(size);
+        canvas.transform(Affine2::from_scale(scale));
+        generated::draw_ika_operations(&canvas, operations, &mut || {
+            for (source, opacity, effect) in [
+                (true, 1. - self.progress, LayerEffect::Normal),
+                (false, self.progress, LayerEffect::Add),
+            ] {
+                if opacity > 0. {
+                    canvas.save_layer_with(opacity, effect);
+                    let result = self.draw_side(&canvas, source, native, scale);
+                    canvas.restore();
+                    result?;
+                }
+            }
+            Ok(())
+        })?;
+        generated::read_ika_canvas(&canvas)
+    }
+
+    fn draw_side(
+        &self,
+        canvas: &IkaCanvas,
+        source: bool,
+        native: Vec2,
+        scale: Vec2,
+    ) -> Result<(), String> {
+        let (scene, unmatched, toward, collapse) = if source {
+            (
+                &self.morph.source,
+                &self.morph.matching.unmatched_source,
+                self.morph.target_center,
+                self.progress,
+            )
+        } else {
+            (
+                &self.morph.target,
+                &self.morph.matching.unmatched_target,
+                self.morph.source_center,
+                1. - self.progress,
+            )
+        };
         for pair in &self.morph.matching.pairs {
             let path = panko_geometry::interpolate_morph_path(
                 &pair.source_path,
                 &pair.target_path,
                 self.progress,
             );
-            let object = if source {
-                &self.morph.source.objects[pair.source]
-            } else {
-                &self.morph.target.objects[pair.target]
-            };
-            draw_object(canvas, &path, &object.appearance);
+            let index = if source { pair.source } else { pair.target };
+            draw_object(
+                canvas,
+                &path,
+                &scene.objects[index].appearance,
+                native,
+                scale,
+            )?;
         }
-        if source {
-            for &index in &self.morph.matching.unmatched_source {
-                let object = &self.morph.source.objects[index];
-                let path = panko_geometry::collapse_morph_path(
-                    &object.path,
-                    self.morph.target_center,
-                    self.progress,
-                );
-                draw_object(canvas, &path, &object.appearance);
-            }
-        } else {
-            for &index in &self.morph.matching.unmatched_target {
-                let object = &self.morph.target.objects[index];
-                let path = panko_geometry::collapse_morph_path(
-                    &object.path,
-                    self.morph.source_center,
-                    1.0 - self.progress,
-                );
-                draw_object(canvas, &path, &object.appearance);
-            }
+        for &index in unmatched {
+            let object = &scene.objects[index];
+            let path = panko_geometry::collapse_morph_path(&object.path, toward, collapse);
+            draw_object(canvas, &path, &object.appearance, native, scale)?;
         }
+        Ok(())
     }
 }
 
@@ -165,7 +254,8 @@ pub fn apply_vector_operations(
     for operation in operations {
         match operation {
             VectorOperation::Transform(transform) => {
-                let matrix = panko_geometry::to_skia_matrix(transform.matrix);
+                let [a, b, _, c, d, _, tx, ty, _] = transform.matrix.to_cols_array();
+                let inverse = Affine2::from_cols_array(&[a, b, c, d, tx, ty]).inverse();
                 let scale = transform
                     .matrix
                     .x_axis
@@ -176,11 +266,9 @@ pub fn apply_vector_operations(
                     object.path = transform_morph_path(&object.path, transform.matrix);
                     for layer in &mut object.appearance {
                         layer.offset = transform.matrix.transform_vector2(layer.offset);
-                        layer
-                            .paint
-                            .set_stroke_width(layer.paint.stroke_width() * scale);
-                        if let Some(shader) = layer.paint.shader() {
-                            layer.paint.set_shader(shader.with_local_matrix(&matrix));
+                        layer.stroke *= scale;
+                        if let Some(pattern) = &mut layer.pattern {
+                            pattern.uv *= inverse;
                         }
                     }
                 }
@@ -188,7 +276,7 @@ pub fn apply_vector_operations(
             VectorOperation::Opacity(opacity) => {
                 for object in &mut scene.objects {
                     for layer in &mut object.appearance {
-                        layer.paint.set_alpha_f(layer.paint.alpha_f() * opacity);
+                        layer.color.a *= opacity;
                     }
                 }
             }
@@ -199,15 +287,11 @@ pub fn apply_vector_operations(
             } => {
                 for object in &mut scene.objects {
                     for layer in &mut object.appearance {
-                        let hsv =
-                            shrimply_drawing::hsv_color_filter(*hue_turns, *saturation, *value);
-                        let filter = if let Some(previous) = layer.paint.color_filter() {
-                            hsv.composed(previous)
-                                .expect("compose compatible vector color filters")
-                        } else {
-                            hsv
-                        };
-                        layer.paint.set_color_filter(filter);
+                        layer.effects.push(LayerEffect::Hsv {
+                            hue_turns: *hue_turns,
+                            saturation: *saturation,
+                            value: *value,
+                        });
                     }
                 }
             }
@@ -243,7 +327,7 @@ pub fn apply_vector_operations(
     Some(scene)
 }
 
-pub fn skia_path_to_morph(path: &Path) -> panko_geometry::MorphPath {
+pub fn skia_path_to_morph(path: &skia_safe::Path) -> panko_geometry::MorphPath {
     let mut contours = Vec::new();
     let mut curves = Vec::new();
     let mut current = panko::Vec2::ZERO;
@@ -323,41 +407,108 @@ pub fn skia_path_to_morph(path: &Path) -> panko_geometry::MorphPath {
     }
 }
 
-pub fn morph_to_skia_path(path: &panko_geometry::MorphPath) -> Path {
-    let mut builder = PathBuilder::new();
-    builder.set_fill_type(match path.fill_type {
-        panko_geometry::MorphFillType::Winding => PathFillType::Winding,
-        panko_geometry::MorphFillType::EvenOdd => PathFillType::EvenOdd,
-        panko_geometry::MorphFillType::InverseWinding => PathFillType::InverseWinding,
-        panko_geometry::MorphFillType::InverseEvenOdd => PathFillType::InverseEvenOdd,
-    });
+fn path_for_morph(path: &panko_geometry::MorphPath, inverse_bounds: Option<Vec2>) -> Path {
+    let mut builder = Path::builder();
+    if let Some(bounds) = inverse_bounds {
+        builder.begin([0., 0.].into());
+        builder.line_to([bounds.x, 0.].into());
+        builder.line_to(bounds.to_array().into());
+        builder.line_to([0., bounds.y].into());
+        builder.close();
+    }
     for contour in &path.contours {
         let Some(first) = contour.curves.first() else {
             continue;
         };
-        builder.move_to(Point::new(first[0].x, first[0].y));
+        builder.begin(first[0].to_array().into());
         for curve in &contour.curves {
-            builder.cubic_to(
-                Point::new(curve[1].x, curve[1].y),
-                Point::new(curve[2].x, curve[2].y),
-                Point::new(curve[3].x, curve[3].y),
+            builder.cubic_bezier_to(
+                curve[1].to_array().into(),
+                curve[2].to_array().into(),
+                curve[3].to_array().into(),
             );
         }
-        if contour.closed {
-            builder.close();
-        }
+        builder.end(contour.closed);
     }
-    builder.detach()
+    builder.build()
 }
 
-fn draw_object(canvas: &Canvas, path: &panko_geometry::MorphPath, appearance: &[MorphPaintLayer]) {
-    let path = morph_to_skia_path(path);
-    for layer in appearance {
+fn draw_object(
+    canvas: &IkaCanvas,
+    path: &panko_geometry::MorphPath,
+    appearance: &[MorphPaintLayer],
+    native: Vec2,
+    scale: Vec2,
+) -> Result<(), String> {
+    let inverse = matches!(
+        path.fill_type,
+        MorphFillType::InverseEvenOdd | MorphFillType::InverseWinding
+    );
+    let rule = match path.fill_type {
+        MorphFillType::Winding => FillRule::NonZero,
+        _ => FillRule::EvenOdd,
+    };
+    let outline = path_for_morph(path, None);
+    let inverted = inverse.then(|| path_for_morph(path, Some(native)));
+    let fill = inverted.as_ref().unwrap_or(&outline);
+    for layer in appearance.iter().filter(|layer| layer.color.a > 0.) {
         canvas.save();
-        canvas.translate((layer.offset.x, layer.offset.y));
-        canvas.draw_path(&path, &layer.paint);
+        canvas.translate(layer.offset);
+        for &effect in layer.effects.iter().rev() {
+            canvas.save_layer_with(1., effect);
+        }
+        if layer.blur > 0. {
+            canvas.save_layer_with(
+                1.,
+                LayerEffect::Blur {
+                    sigma: layer.blur * scale.y,
+                    horizontal: false,
+                },
+            );
+            canvas.save_layer_with(
+                1.,
+                LayerEffect::Blur {
+                    sigma: layer.blur * scale.x,
+                    horizontal: true,
+                },
+            );
+        }
+        let mut color = layer.color;
+        let translucent_outline = layer.fill && layer.stroke > 0. && color.a < 1.;
+        if translucent_outline {
+            canvas.save_layer(color.a);
+            color.a = 1.;
+        }
+        let result = if let Some(pattern) = &layer.pattern {
+            draw::tessellate(fill, None, rule, 0.2 / scale.max_element(), &mut 1_048_576)
+                .map(|mesh| canvas.mesh(mesh, Brush::solid(color), Some(pattern.clone())))
+        } else {
+            if layer.fill {
+                canvas.fill(fill, color, rule);
+            }
+            if layer.stroke > 0. {
+                canvas.stroke(
+                    &outline,
+                    color,
+                    StrokeOptions::default().with_line_width(layer.stroke),
+                );
+            }
+            Ok(())
+        };
+        if translucent_outline {
+            canvas.restore();
+        }
+        if layer.blur > 0. {
+            canvas.restore();
+            canvas.restore();
+        }
+        for _ in &layer.effects {
+            canvas.restore();
+        }
         canvas.restore();
+        result?;
     }
+    Ok(())
 }
 
 fn scene_center(scene: &MorphScene) -> panko::Vec2 {

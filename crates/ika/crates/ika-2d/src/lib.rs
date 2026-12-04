@@ -11,6 +11,7 @@ mod corners;
 mod loading_circle;
 pub use corners::{Corners, box_contains, box_path};
 pub use loading_circle::LoadingCircle;
+pub use lyon_path::math::Point;
 pub use lyon_path::{FillRule, LineCap, LineJoin, Path, path::Builder as PathBuilder};
 pub use lyon_tessellation::StrokeOptions;
 

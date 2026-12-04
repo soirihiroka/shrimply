@@ -504,9 +504,9 @@ fn attach_render(
                 surface_scale,
                 frame.as_ref(),
                 appearance,
-                |timeline_painter| {
+                |canvas| {
                     if let Err(error) = surface.draw_overlay(
-                        timeline_painter.canvas(),
+                        canvas,
                         &project,
                         focused_video.as_ref(),
                         clock,

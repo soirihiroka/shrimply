@@ -1,6 +1,10 @@
 use std::rc::Rc;
-use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
+use lyon_path::{Path, math::point};
 use panko::Color;
 use panko::Vec2;
 use panko_geometry::ResolvedTransform2D;
@@ -10,8 +14,6 @@ use shrimply_paint_geometry::{GeometryKey, OutlineKey, PreparedGeometry, Prepare
 use shrimply_paint_model::{
     PaintDrawing, ResolvedPaintFillOptions, ResolvedPaintStrokeOptions, ResolvedPaintTextureOptions,
 };
-use lyon_path::{Path, math::point};
-use image::ImageDecoder as _;
 
 mod gpu;
 mod morph;
@@ -188,10 +190,16 @@ pub fn prepare_texture(
     texture: &ResolvedPaintTexture,
 ) -> Result<PreparedTexture, String> {
     if !texture.options.repeat_scale.is_finite() || texture.options.repeat_scale <= 0.0 {
-        return Err(format!("paint texture repeat scale must be positive: {}", texture.options.repeat_scale));
+        return Err(format!(
+            "paint texture repeat scale must be positive: {}",
+            texture.options.repeat_scale
+        ));
     }
     if !texture.options.rotation_degrees.is_finite() {
-        return Err(format!("paint texture rotation must be finite: {}", texture.options.rotation_degrees));
+        return Err(format!(
+            "paint texture rotation must be finite: {}",
+            texture.options.rotation_degrees
+        ));
     }
 
     let fingerprint = texture_fingerprint(&texture.image_path)?;
@@ -325,34 +333,37 @@ pub fn outline_path(points: &[Vec2]) -> Path {
 
 fn decode_texture_mask(snapshot: &AssetSnapshot) -> Result<Mask, String> {
     let encoded = snapshot.read_bounded(MAX_TEXTURE_BYTES)?;
-    let decode = |error| format!("cannot decode paint texture {}: {error}", snapshot.path().display());
-    let mut source = image::ImageReader::new(std::io::Cursor::new(encoded))
-        .with_guessed_format()
-        .map_err(|error| decode(error.to_string()))?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_TEXTURE_EDGE);
-    limits.max_image_height = Some(MAX_TEXTURE_EDGE);
-    limits.max_alloc = Some(u64::from(MAX_TEXTURE_EDGE).pow(2) * 4);
-    source.limits(limits);
-    let mut decoder = source.into_decoder().map_err(|error| decode(error.to_string()))?;
-    let orientation = decoder.orientation().map_err(|error| decode(error.to_string()))?;
-    let mut decoded = image::DynamicImage::from_decoder(decoder)
-        .map_err(|error| decode(error.to_string()))?;
-    decoded.apply_orientation(orientation);
-    let rgba = decoded.into_rgba8();
-    let size = [rgba.width(), rgba.height()];
+    let raster = ika_image::codecs::decode(&encoded, (MAX_TEXTURE_EDGE as usize).pow(2))
+        .map_err(|error| {
+            format!(
+                "cannot decode paint texture {}: {error}",
+                snapshot.path().display()
+            )
+        })?
+        .ok_or_else(|| format!("unsupported paint texture {}", snapshot.path().display()))?;
+    let size = raster.size();
     if size.contains(&0) || size.into_iter().any(|side| side > MAX_TEXTURE_EDGE) {
-        return Err(format!("invalid paint texture dimensions for {}", snapshot.path().display()));
+        return Err(format!(
+            "invalid paint texture dimensions for {}",
+            snapshot.path().display()
+        ));
     }
-    let pixels = rgba
-        .pixels()
-        .map(|image::Rgba([r, g, b, alpha])| {
-            (Color::<f32>::from_rgba8(*r, *g, *b, *alpha).rec709_luma() * f32::from(*alpha))
-                .round() as u8
+    let pixels = raster
+        .rgba8()?
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, alpha]| {
+            (Color::<f32>::from_rgba8(r, g, b, alpha).rec709_luma() * f32::from(alpha)).round()
+                as u8
         })
         .collect::<Vec<_>>()
         .into();
     static REVISION: AtomicU64 = AtomicU64::new(1);
     let revision = REVISION.fetch_add(1, Ordering::Relaxed);
-    Ok(Mask { size, pixels, revision })
+    Ok(Mask {
+        size,
+        pixels,
+        revision,
+    })
 }

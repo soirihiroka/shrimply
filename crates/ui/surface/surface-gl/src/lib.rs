@@ -1,6 +1,8 @@
+mod canvas_presenter;
 pub mod gl_loader;
 mod renderer;
 
+pub use canvas_presenter::CanvasPresenter;
 pub use renderer::TimelineRenderer;
 
 use shrimply_components_nori::{audio_meter::AudioMeter, canvas::UVec2};

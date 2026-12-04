@@ -80,49 +80,118 @@ pub fn encode_tracking_frame(
     size: shrimply_project_document::project::CanvasSize,
     stride: usize,
 ) -> Result<Option<Vec<u8>>, String> {
-    let width = i32::try_from(size.width).map_err(|_| "tracking frame width is too large")?;
-    let height = i32::try_from(size.height).map_err(|_| "tracking frame height is too large")?;
-    let row_bytes = (size.width as usize)
+    use ffmpeg_next::{
+        self as ffmpeg,
+        codec::{self, Id},
+        color,
+        format::Pixel,
+        frame::Video,
+        software::scaling::{Context, Flags},
+    };
+
+    let [width, height] = [size.width, size.height];
+    let row_bytes = (width as usize)
         .checked_mul(4)
         .ok_or("tracking frame row is too large")?;
     let byte_count = stride
-        .checked_mul(size.height as usize)
+        .checked_mul(height as usize)
         .ok_or("tracking frame is too large")?;
-    if width == 0 || height == 0 || stride < row_bytes || rgba.len() < byte_count {
+    if width == 0
+        || height == 0
+        || width > i32::MAX as u32
+        || height > i32::MAX as u32
+        || stride < row_bytes
+        || rgba.len() < byte_count
+    {
         return Err("invalid tracking RGBA frame dimensions or stride".into());
     }
-    let mut visible = false;
-    let mut pixels = Vec::with_capacity(row_bytes * size.height as usize);
-    for row in rgba[..byte_count].chunks_exact(stride) {
-        for pixel in row[..row_bytes].as_chunks::<4>().0 {
-            let alpha = u16::from(pixel[3]);
-            visible |= alpha != 0;
-            pixels.extend_from_slice(&[
-                (u16::from(pixel[0]) * alpha / 255) as u8,
-                (u16::from(pixel[1]) * alpha / 255) as u8,
-                (u16::from(pixel[2]) * alpha / 255) as u8,
-                255,
-            ]);
-        }
-    }
-    if !visible {
+    let rows = rgba[..byte_count].chunks_exact(stride);
+    if !rows.clone().any(|row| {
+        row[..row_bytes]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] != 0)
+    }) {
         return Ok(None);
     }
-    let image = skia_safe::images::raster_from_data(
-        &skia_safe::ImageInfo::new(
-            (width, height),
-            skia_safe::ColorType::RGBA8888,
-            skia_safe::AlphaType::Opaque,
-            None,
-        ),
-        skia_safe::Data::new_copy(&pixels),
-        row_bytes,
+
+    let error = |error: ffmpeg::Error| format!("Encode 3D tracking JPEG: {error}");
+    let codec = ffmpeg::encoder::find(Id::MJPEG).ok_or("FFmpeg MJPEG encoder is unavailable")?;
+    let mut encoder = codec::Context::new_with_codec(codec)
+        .encoder()
+        .video()
+        .map_err(error)?;
+    encoder.set_width(width);
+    encoder.set_height(height);
+    encoder.set_format(Pixel::YUV420P);
+    encoder.set_colorspace(color::Space::BT470BG);
+    encoder.set_color_range(color::Range::JPEG);
+    encoder.set_time_base((1, 1));
+    encoder.set_flags(codec::Flags::QSCALE);
+    let jpeg_quality = 2 * ffmpeg::sys::FF_QP2LAMBDA;
+    encoder.set_quality(jpeg_quality as usize);
+    let mut encoder = encoder.open_as(codec).map_err(error)?;
+
+    let mut rgb = Video::new(Pixel::RGB24, width, height);
+    let mut yuv = Video::new(Pixel::YUV420P, width, height);
+    if rgb.planes() == 0 || yuv.planes() < 3 {
+        return Err("Could not allocate 3D tracking proxy pixels".into());
+    }
+    let rgb_stride = rgb.stride(0);
+    for (source, target) in rows.zip(rgb.data_mut(0).chunks_exact_mut(rgb_stride)) {
+        for (rgba, pixel) in source[..row_bytes]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(target.as_chunks_mut::<3>().0)
+        {
+            let alpha = u16::from(rgba[3]);
+            *pixel =
+                [rgba[0], rgba[1], rgba[2]].map(|channel| (u16::from(channel) * alpha / 255) as u8);
+        }
+    }
+    let mut scaler = Context::get(
+        Pixel::RGB24,
+        width,
+        height,
+        Pixel::YUV420P,
+        width,
+        height,
+        Flags::BILINEAR,
     )
-    .ok_or("could not create 3D tracking proxy image")?;
-    image
-        .encode(None, skia_safe::EncodedImageFormat::JPEG, Some(95))
-        .map(|data| Some(data.as_bytes().to_vec()))
-        .ok_or_else(|| "could not encode 3D tracking proxy JPEG".into())
+    .map_err(error)?;
+    const FIXED_POINT_ONE: i32 = 1 << 16;
+    // swscale owns the context; the matrix is immutable FFmpeg storage.
+    let status = unsafe {
+        let coefficients = ffmpeg::sys::sws_getCoefficients(ffmpeg::sys::SWS_CS_ITU601);
+        ffmpeg::sys::sws_setColorspaceDetails(
+            scaler.as_mut_ptr(),
+            coefficients,
+            1,
+            coefficients,
+            1,
+            0,
+            FIXED_POINT_ONE,
+            FIXED_POINT_ONE,
+        )
+    };
+    if status < 0 {
+        return Err(error(ffmpeg::Error::from(status)));
+    }
+    scaler.run(&rgb, &mut yuv).map_err(error)?;
+    yuv.set_color_range(color::Range::JPEG);
+    yuv.set_color_space(color::Space::BT470BG);
+    yuv.set_pts(Some(0));
+    // The codec reads frame-local quantization when fixed quality is enabled.
+    unsafe { (*yuv.as_mut_ptr()).quality = jpeg_quality };
+    encoder.send_frame(&yuv).map_err(error)?;
+    let mut packet = ffmpeg::Packet::empty();
+    encoder.receive_packet(&mut packet).map_err(error)?;
+    packet
+        .data()
+        .map(|bytes| Some(bytes.to_vec()))
+        .ok_or_else(|| "Encode 3D tracking JPEG: empty packet".into())
 }
 
 pub type AnalysisFrameRendererFactory = fn() -> Result<Box<dyn AnalysisFrameRenderer>, String>;

@@ -5,7 +5,6 @@ edition = "2024"
 build = "build.rs"
 
 [dependencies]
-skia-safe.workspace = true
 shrimply-drawing.workspace = true
 serde = { workspace = true, features = ["derive"] }
 shrimply-asset = { workspace = true }

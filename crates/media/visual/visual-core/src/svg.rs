@@ -8,7 +8,7 @@ pub struct PreparedSvg {
 
 impl PreparedSvg {
     pub fn new(source: String) -> Result<Self, String> {
-        let shared = shrimply_drawing::media::prepare(std::sync::Arc::new(source.into_bytes()))?;
+        let shared = shrimply_drawing::media::prepare(source.as_bytes())?;
         if shared.kind() != shrimply_drawing::media::Kind::Svg {
             return Err("SVG source decoded as a bitmap".into());
         }
@@ -105,28 +105,23 @@ impl PreparedSvg {
             )
             .into_iter()
             .map(|path| {
+                use crate::vector_morph::MorphPaintLayer;
+                let color = |color: skia_safe::Color, opacity| {
+                    panko::Color::<f32>::from_rgba8(color.r(), color.g(), color.b(), color.a())
+                        .alpha_multiply(opacity)
+                };
                 let mut appearance = Vec::new();
                 if path.fill {
-                    let mut paint = skia_safe::Paint::default();
-                    paint.set_anti_alias(true);
-                    paint.set_color(path.fill_color);
-                    paint.set_alpha_f(paint.alpha_f() * path.fill_opacity);
-                    appearance.push(crate::vector_morph::MorphPaintLayer {
-                        paint,
-                        offset: panko::Vec2::ZERO,
-                    });
+                    appearance.push(MorphPaintLayer::fill(color(
+                        path.fill_color,
+                        path.fill_opacity,
+                    )));
                 }
                 if path.stroke_width > 0.0 {
-                    let mut paint = skia_safe::Paint::default();
-                    paint.set_anti_alias(true);
-                    paint.set_style(skia_safe::PaintStyle::Stroke);
-                    paint.set_stroke_width(path.stroke_width);
-                    paint.set_color(path.stroke_color);
-                    paint.set_alpha_f(paint.alpha_f() * path.stroke_opacity);
-                    appearance.push(crate::vector_morph::MorphPaintLayer {
-                        paint,
-                        offset: panko::Vec2::ZERO,
-                    });
+                    appearance.push(MorphPaintLayer::stroke(
+                        color(path.stroke_color, path.stroke_opacity),
+                        path.stroke_width,
+                    ));
                 }
                 crate::vector_morph::MorphObject {
                     path: crate::vector_morph::skia_path_to_morph(&path.path),
