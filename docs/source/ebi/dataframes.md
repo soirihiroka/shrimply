@@ -1,23 +1,19 @@
 # DataFrames
 
-```ebi-demo-open
-type Reading = { label: String, value: Number }
-let readings: List<Reading> = [
-    {label="A", value=3}, {label="B", value=8}, {label="C", value=13}, {label="D", value=21}
+```ebi-demo
+type Shot = { name: String, frames: Number }
+let shots: List<Shot> = [
+    {name="Wide shot", frames=120},
+    {name="Cutaway", frames=36},
+    {name="Close-up", frames=72},
+    {name="End card", frames=48}
 ]
-let frame = DataFrame(readings)
-let kept = frame[frame["value"] >= 8]
-let chart = <Histogram values={kept["value"].to_list()} edges={[5, 10, 15, 20, 25]}
-    x_scale={LinearScale(domain=[5,25], range=[-150pt,150pt])}
-    y_scale={LinearScale(domain=[0,2], range=[74pt,-74pt])} fill="blue3"/>
-let caption = <Text position={[0pt, -91pt]}>{len(kept)} readings at or above the cutoff</Text>
-caption
-chart.create(duration=950ms)
-wait(450ms)
-chart.uncreate(duration=950ms)
+let frame = DataFrame(shots)
+let minimum_frames = reflect(48)
+frame[frame["frames"] >= minimum_frames].sort_values("frames", ascending=false)
 ```
 
-Change the cutoff to include more rows in the plot. A DataFrame lets you filter, sort, group, and join a list of records. Call `.to_list()` when you need the rows or a column for a [chart](charts.md).
+The result table lists the shots that meet **Minimum Frames**, longest first. Change the input to try a different cutoff. A DataFrame lets you filter, sort, group, and join a list of records. Call `.to_list()` when you need the rows or a column for a [chart](charts.md).
 
 ## Work with rows and columns
 

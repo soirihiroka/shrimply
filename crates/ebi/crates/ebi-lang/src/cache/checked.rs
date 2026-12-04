@@ -115,8 +115,13 @@ mod tests {
             let limits = crate::Limits::default();
             let module = crate::parser::parse(source, text, limits.max_parse_steps).unwrap();
             let budget = std::cell::Cell::new(limits.max_type_bytes);
+            let mode = if root {
+                crate::checker::ModuleMode::Scene
+            } else {
+                crate::checker::ModuleMode::Import
+            };
             let checked =
-                crate::checker::check(source, &module, imports, root, &budget, &limits).unwrap();
+                crate::checker::check(source, &module, imports, mode, &budget, &limits).unwrap();
             (Arc::new(checked), limits.max_type_bytes - budget.get())
         }
         let old = "fn value():Number{return 1}";

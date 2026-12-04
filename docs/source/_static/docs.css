@@ -61,7 +61,7 @@ button { border: 0; cursor: pointer; }
   --control-fill: color-mix(in srgb, currentColor 10%, transparent);
   --control-hover: color-mix(in srgb, currentColor 13%, transparent);
 }
-.ebi-start, .action-link, .install-panel > a {
+.action-link, .install-panel > a {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -72,7 +72,7 @@ button { border: 0; cursor: pointer; }
   font-weight: 700;
   text-decoration: none;
 }
-.ebi-start, .install-panel > a { font-size: .85rem; }
+.install-panel > a { font-size: .85rem; }
 
 .skip-link {
   position: fixed;
@@ -591,8 +591,7 @@ pre {
 .code-block > pre { margin: 0; padding-inline-end: .5rem; background: transparent; }
 .install-panel > .code-block, .code-comparison figure > .code-block { margin: 0; }
 .install-panel > .code-block { background: var(--page); }
-.ebi-load-failed .ebi-example,
-:root:not(.ebi-load-failed) :is(pre, .code-block):has(code[data-ebi-demo]:not([data-failed])) { display: none; }
+:is(pre, .code-block):has(code[data-ebi-mounted]) { display: none; }
 .copy-code {
   position: relative;
   z-index: 1;

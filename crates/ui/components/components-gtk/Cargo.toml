@@ -16,7 +16,7 @@ glow.workspace = true
 gtk.workspace = true
 num-traits.workspace = true
 shrimply-project-types = { workspace = true }
-shrimply-components-core = { workspace = true }
+shrimply-components-core = { workspace = true, features = ["copilot"] }
 shrimply-cross-ui-core = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-framegraph-nori = { workspace = true }
@@ -29,6 +29,7 @@ shrimply-i18n = { workspace = true }
 panko-interpolation = { workspace = true }
 shrimply-keyframe-graph-nori = { workspace = true }
 sourceview5.workspace = true
+serde_json.workspace = true
 strum.workspace = true
 tracing.workspace = true
 uuid.workspace = true

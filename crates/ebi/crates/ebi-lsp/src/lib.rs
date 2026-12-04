@@ -3,12 +3,14 @@ mod features;
 mod runtime;
 mod stdlib;
 mod text;
-mod transport;
+pub mod transport;
 mod type_display;
 mod workspace;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use workspace::Workspace;
+
+pub use text::{Document as TextDocument, uri as file_uri};
 
 pub type RuntimeQuery<'a> = &'a mut dyn FnMut(&std::path::Path) -> Result<Value, String>;
 

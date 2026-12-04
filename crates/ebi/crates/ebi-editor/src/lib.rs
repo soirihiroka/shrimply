@@ -279,7 +279,11 @@ impl EditorBuffer {
         utf16_at_byte(self.source(), self.text.anchor)
     }
     pub fn caret_utf16(&self) -> usize {
-        utf16_at_byte(self.source(), self.text.caret)
+        utf16_at_byte(self.source(), self.caret_byte())
+    }
+
+    pub fn caret_byte(&self) -> usize {
+        self.text.caret
     }
 
     pub fn clamp_utf16(&self, offset: usize) -> usize {

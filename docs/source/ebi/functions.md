@@ -2,21 +2,21 @@
 
 Give a function typed inputs and a return type, then call it by name.
 
-```ebi
+```ebi-demo
 fn double(value: Number): Number { return value * 2 }
-let result = double(21)
+double(21)
 ```
 
 ## Call functions with XML
 
 An XML tag calls a function with named arguments. The function can return any type.
 
-```ebi
+```ebi-demo
 fn badge(numeric: Number, mode: "short" | "long", label: String, active: Bool): String {
     return "{label} {numeric} {mode} {active}"
 }
 
-let caption = <badge numeric-1 mode-short label="Take" active />
+<badge numeric-1 mode-short label="Take" active />
 ```
 
 - A bare `active` supplies `true`. Omitting a `Bool` argument supplies `false` in XML. Use `active={expression}` for a computed value.
@@ -26,11 +26,11 @@ let caption = <badge numeric-1 mode-short label="Take" active />
 
 Put nested content between the tags to pass it as the `children` list. Plain text in an element list becomes a `Text` element. Use braces such as `{"hello"}` to pass a string value instead. Generic functions infer their type arguments from the arguments and children. A tag can also supply a type explicitly.
 
-```ebi
+```ebi-demo
 fn collect<T>(children: List<T>): List<T> { return children }
 fn identity<T>(value: T): T { return value }
 
-let values = <collect>
+<collect>
     <identity<Number> value-3 />
     {4}
 </collect>
@@ -69,12 +69,13 @@ seed defaults to 0. Seeds and sample indices are nonnegative 64-bit
 integers. Each method uses the index you give it, so you can sample in any
 order and still get the same results.
 
-```ebi
+```ebi-demo
 let rng = Random(seed = 42)
 let x = rng.number(0, min = -40%, max = 40%)
 let count = rng.integer(1, min = 1, max = 5)
 let visible = rng.chance(2, probability = 0.75)
 let direction = rng.choose(3, [-1, 1])
+{x=x, count=count, visible=visible, direction=direction}
 ```
 
 `number` and `integer` include `min` and exclude `max`. With no bounds,
@@ -106,11 +107,12 @@ functions, types, constants, and methods.
 Anonymous functions use the same typed parameter and return syntax and can
 capture lexical bindings:
 
-```ebi
+```ebi-demo
 let double = fn (value: Number): Number { return value * 2 }
 let answers = [1, 2, 3].map(fn (value: Number): Number {
     return double(value)
 })
+answers
 ```
 
 ## Partial application
@@ -121,7 +123,7 @@ Ebi checks the supplied arguments against their declared types. If all
 required arguments are present, Ebi calls the function and uses defaults
 for any omitted optional arguments.
 
-```ebi
+```ebi-demo
 fn shift(value: Number, offset: Number): Number {
     return value + offset
 }
@@ -129,6 +131,7 @@ fn shift(value: Number, offset: Number): Number {
 let plus_two = shift(offset = 2)
 let operations = { shift = plus_two }
 let values = [1, 2, 3].map(operations.shift)
+values
 ```
 
 A partial call samples ordinary arguments when it binds them. A `sig`
@@ -144,17 +147,14 @@ See [Signals](signals.md#signals-in-functions) for live parameters and return va
 A function can have multiple disjoint clauses selected by literal strings or
 numeric refinements:
 
-```ebi
-fn delay(time: "1s"): Animation { return wait(1s) }
-fn delay(time: "2s"): Animation { return wait(2s) }
+```ebi-demo
+fn delay(time: "1s"): Duration { return 1s }
+fn delay(time: "2s"): Duration { return 2s }
 
-fn repetitions(count: Int < 1): Animation { return wait(0s) }
-fn repetitions(count: Int >= 1): Animation { return wait(count * 1s) }
+fn repetitions(count: Int < 1): Duration { return 0s }
+fn repetitions(count: Int >= 1): Duration { return count * 1s }
 
-return <Animation flow="sequence">
-    {delay("1s")}
-    {repetitions(3)}
-</Animation>
+delay("1s") + repetitions(3)
 ```
 
 `Int` is an integer refinement of `Number`. Comparisons use matching units
@@ -184,7 +184,7 @@ lengths.
 List methods return new immutable lists and accept named, generic, guarded, or
 anonymous callbacks:
 
-```ebi
+```ebi-demo
 fn square(value: Number): Number { return value * value }
 fn positive(value: Number): Bool { return value > 0 }
 fn combine(total: Number, value: Number): Number { return total + value }
@@ -196,6 +196,8 @@ let total = values.fold(0, combine)
 let running = values.scan(0, combine)
 let distinct = values.sort().unique()
 let insertion = distinct.bisect_right(3)
+{squares=squares, positives=positives, total=total, running=running,
+ distinct=distinct, insertion=insertion}
 ```
 
 | Method | Behavior |

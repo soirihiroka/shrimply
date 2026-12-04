@@ -6,8 +6,9 @@ Ebi elements you can place and animate.
 
 ```ebi-demo-open
 let ax = NumberPlane(x_range=[-6, 6, 2], y_range=[-2, 2, 1])
+let amplitude = reflect(1)
 fn wave(x: Number, phase: Number): Number {
-    return sin(x + phase)
+    return amplitude * sin(x + phase)
 }
 mut phase = 0
 <Plot axes={ax}>
@@ -17,7 +18,8 @@ mut phase = 0
 animate(phase, to=TAU, duration=3s, ease="linear")
 ```
 
-The curve and marker derive their coordinates from the same signal. Moving
+Change **Amplitude** to see the curve and marker move together. They derive
+their coordinates from the same signal. Moving
 the `Plot` moves its axes and all of its children together. Each series can
 also be mounted and animated as an independent element. A plot uses the
 x-axis range unless you give it a separate `x_range`. For axes, a third range

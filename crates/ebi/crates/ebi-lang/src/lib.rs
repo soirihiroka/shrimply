@@ -188,6 +188,8 @@ pub struct Prepared {
     /// Immutable source bytes from this preparation, including imported modules.
     pub source_texts: BTreeMap<String, Arc<Vec<u8>>>,
     pub bindings: imbl::OrdMap<String, Value>,
+    /// Value of the final expression or explicit return in entry result mode.
+    pub result: Value,
     /// Values intentionally left unevaluated by demand preparation.
     pub deferred_bindings: Vec<DeferredBinding>,
     pub reflected: imbl::Vector<ReflectedInput>,
@@ -447,6 +449,7 @@ pub struct Engine {
     /// External temporal viewport; None measures the returned root intrinsically.
     pub available_duration: Option<ebi_core::Fraction>,
     pub viewport: ebi_core::Viewport,
+    capture_result: bool,
     parsed: ebi_core::cache::Cache<String, ast::Module>,
     checked: ebi_core::cache::Cache<String, cache::checked::Module>,
     values: cache::ValueCache,
@@ -473,6 +476,11 @@ impl Engine {
             viewport,
             ..Self::default()
         }
+    }
+    /// Allow the entry module to return an inspectable value.
+    pub fn with_result(mut self) -> Self {
+        self.capture_result = true;
+        self
     }
     pub fn set_progress_observer(&mut self, observer: Option<progress::Observer>) {
         self.progress_observer = observer;
@@ -613,9 +621,10 @@ impl Engine {
                 &mut vec![],
                 (&mut statistics, &type_budget, reporter),
             )?;
-            if loaded
-                .last()
-                .is_none_or(|module| module.checked.output_type.is_none())
+            if !self.capture_result
+                && loaded
+                    .last()
+                    .is_none_or(|module| module.checked.output_type.is_none())
             {
                 return Err(Diagnostic::new(
                     "S134",
@@ -882,14 +891,20 @@ impl Engine {
             None,
             Some(id),
         );
-        let root = active.len() == 1;
+        let mode = if active.len() != 1 {
+            checker::ModuleMode::Import
+        } else if self.capture_result {
+            checker::ModuleMode::Result
+        } else {
+            checker::ModuleMode::Scene
+        };
         let check_key = digest(
             &serde_json::to_vec(&(
                 ebi_core::SEMANTICS_VERSION,
                 id,
                 &hash,
                 &import_keys,
-                root,
+                mode,
                 &self.limits,
             ))
             .expect("serializable compiler inputs"),
@@ -909,7 +924,7 @@ impl Engine {
                 id,
                 &module,
                 &checks,
-                root,
+                mode,
                 type_budget,
                 &self.limits,
             )?);

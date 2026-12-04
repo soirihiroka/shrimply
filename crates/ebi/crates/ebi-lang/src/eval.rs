@@ -131,9 +131,14 @@ pub(crate) fn evaluate(
     runtime.preparation = preparation;
     runtime.measure_only = measure_only;
     runtime.total_statements = total_statements;
+    let root = loaded
+        .last()
+        .ok_or_else(|| runtime.error("S301", "no root module", Span::default()))?;
+    let capture_entry_result = root.checked.mode == crate::checker::ModuleMode::Result;
+    let mut result = Value::Unit;
     for module in loaded {
         runtime.module = module.id.clone();
-        runtime.root_active = loaded.last().is_some_and(|v| v.id == module.id);
+        runtime.root_active = root.id == module.id;
         runtime.report_evaluation(None);
         let mut env = Env::new();
         for (alias, id) in &module.imports {
@@ -177,41 +182,48 @@ pub(crate) fn evaluate(
             }
             runtime.root_statement = index;
             runtime.report_evaluation(Some(statement.span));
-            let output = runtime.block(std::slice::from_ref(statement), &mut env)?;
+            let tail = module.checked.is_result_expression(statement) && !measure_only;
+            let output = runtime.block(std::slice::from_ref(statement), &mut env, tail)?;
             if runtime.root_active
-                && let Some(Value::Animation(plan)) = output
+                && let Some(value) = output
             {
-                runtime.collect_plan(plan, statement.span)?;
-                runtime.entry_returned = true;
+                if !tail {
+                    runtime.collect_output(&value, statement.span)?;
+                    runtime.entry_returned = true;
+                }
+                if capture_entry_result && !measure_only {
+                    runtime.retain_binding_value(&value, statement.span)?;
+                    result = value;
+                }
             }
             runtime.completed_statements += 1;
             runtime.report_evaluation(Some(statement.span));
             runtime.globals.insert(module.id.clone(), env.clone());
-            if runtime.root_active {
+            if runtime.root_active && !tail && !(capture_entry_result && runtime.entry_returned) {
                 states.save(&runtime, &env, index + 1);
             }
         }
     }
-    for key in overrides.keys() {
-        if !measure_only && !runtime.used_overrides.contains(key) {
-            return Err(runtime.error(
-                "S302",
-                format!(
-                    "unknown reflected input '{key}'; available inputs: {}",
-                    runtime
-                        .reflected
-                        .iter()
-                        .map(|v| v.key.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-                Span::default(),
-            ));
-        }
+    if !measure_only
+        && !capture_entry_result
+        && let Some(key) = overrides
+            .keys()
+            .find(|key| !runtime.used_overrides.contains(*key))
+    {
+        return Err(runtime.error(
+            "S302",
+            format!(
+                "unknown reflected input '{key}'; available inputs: {}",
+                runtime
+                    .reflected
+                    .iter()
+                    .map(|v| v.key.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Span::default(),
+        ));
     }
-    let root = loaded
-        .last()
-        .ok_or_else(|| runtime.error("S301", "no root module", Span::default()))?;
     let scope = runtime.globals.get(&root.id).cloned().unwrap_or_default();
     let reactive_revision = runtime.reactive.revision;
     let bindings = if measure_only {
@@ -222,7 +234,11 @@ pub(crate) fn evaluate(
         runtime.materialize(&scope, Span::default())?
     };
     let deferred_bindings = runtime.deferred_bindings(&scope);
-    if !measure_only && runtime.reactive.revision != reactive_revision {
+    if !measure_only
+        && runtime.reactive.revision != reactive_revision
+        && !(capture_entry_result
+            && (runtime.entry_returned || root.checked.result_expression.is_some()))
+    {
         states.save(
             &runtime,
             &scope,
@@ -234,6 +250,9 @@ pub(crate) fn evaluate(
         );
     }
     let plan = match runtime.outputs.len() {
+        0 if capture_entry_result => Arc::new(ebi_core::plan::Animation::new(
+            ebi_core::plan::Node::Hold(Some(Fraction::from(0))),
+        )),
         0 => return Err(runtime.error("S134", crate::MISSING_ENTRY_OUTPUT, Span::default())),
         1 => runtime.outputs[0].clone(),
         _ => {
@@ -348,6 +367,7 @@ pub(crate) fn evaluate(
             })
             .collect(),
         bindings,
+        result,
         deferred_bindings,
         reflected: runtime.reflected,
         types,
@@ -603,7 +623,10 @@ pub(crate) fn evaluate_expression(
         .iter()
         .filter(|statement| state::executable(statement))
     {
-        if let Some(value) = runtime.block(std::slice::from_ref(statement), &mut env)? {
+        let capture_result = module.checked.is_result_expression(statement);
+        if let Some(value) =
+            runtime.block(std::slice::from_ref(statement), &mut env, capture_result)?
+        {
             runtime.retain_binding_value(&value, statement.span)?;
             return runtime.typed_value(&value, &expression.interface.result, statement.span);
         }
@@ -820,7 +843,23 @@ impl<'a, 's> Runtime<'a, 's> {
         self.outputs.push_back(plan);
         Ok(())
     }
-    fn block(&mut self, body: &[Statement], env: &mut Env) -> Result<Option<Value>, Diagnostic> {
+    fn collect_output(&mut self, value: &Value, span: Span) -> Result<(), Diagnostic> {
+        match value {
+            Value::Animation(plan) => self.collect_plan(plan.clone(), span),
+            Value::Element(element) => {
+                self.collect_plan(crate::animation_plan::element_plan(element.clone()), span)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn block(
+        &mut self,
+        body: &[Statement],
+        env: &mut Env,
+        capture_result: bool,
+    ) -> Result<Option<Value>, Diagnostic> {
+        let mut result = None;
         for statement in body {
             self.work(statement.span)?;
             let before = self.statistics.interpreted_operations;
@@ -881,14 +920,10 @@ impl<'a, 's> Runtime<'a, 's> {
                         self.expression(expr, env)?
                     };
                     if self.root_active && self.depth == 0 {
-                        match value {
-                            Value::Animation(plan) => self.collect_plan(plan, expr.span)?,
-                            Value::Element(element) => self.collect_plan(
-                                crate::animation_plan::element_plan(element),
-                                expr.span,
-                            )?,
-                            _ => {}
-                        }
+                        self.collect_output(&value, expr.span)?;
+                    }
+                    if capture_result {
+                        result = Some(value);
                     }
                 }
                 StatementKind::Return(expr) => {
@@ -1024,7 +1059,7 @@ impl<'a, 's> Runtime<'a, 's> {
                 ))
                 .or_default() += count;
         }
-        Ok(None)
+        Ok(result)
     }
     fn expression_raw(&mut self, expr: &Expr, env: &Env) -> Result<Value, Diagnostic> {
         self.work(expr.span)?;

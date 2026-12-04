@@ -2,7 +2,8 @@
 
 ```ebi-demo-open
 let sans = Font(["Noto Sans JP", "sans-serif"])
-let title = <Text font={sans} font_size={72pt} font_weight={650} fill="light1">Hello World</Text>
+let greeting = reflect("Hello World", label="Greeting")
+let title = <Text font={sans} font_size={72pt} font_weight={650} fill="light1">{greeting}</Text>
 
 let seed = 51
 
@@ -133,4 +134,4 @@ $ shrimply ebi check hello.ebi
 $ shrimply ebi video hello.ebi --output hello.mp4
 ```
 
-To set the opening greeting from Shrimply's inspector, replace `Hello World` in the `Text` with `{reflect("Hello World", label="Title")}`.
+Change **Greeting** in the playground or in Shrimply's inspector to set the opening title.

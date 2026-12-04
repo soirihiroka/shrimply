@@ -1,4 +1,8 @@
 use crate::ControlKind;
+use panko::{Color, Vec2, Vec3};
+use shrimply_project_document::project::PaintDrawing;
+use shrimply_project_evaluation::PropertyExpression;
+use shrimply_property_model::timeline_value::TimelineBool;
 
 pub const EDITOR_HEIGHT: i32 = 86;
 pub const DIAGNOSTIC_DEBOUNCE_MILLISECONDS: i32 = 250;
@@ -52,4 +56,26 @@ pub fn completion_words(kind: ControlKind) -> Vec<String> {
         .chain(fields.iter().copied())
         .map(str::to_owned)
         .collect()
+}
+
+pub fn property_expression(kind: ControlKind) -> Option<PropertyExpression> {
+    Some(match kind {
+        ControlKind::LayeredNumber => PropertyExpression::new::<f32>("value + sin(t * 4)"),
+        ControlKind::LayeredVector2 => {
+            PropertyExpression::new::<Vec2>("value + [0, sin(t * 4) * 20]")
+        }
+        ControlKind::LayeredVector3 => {
+            PropertyExpression::new::<Vec3>("value + [0, 0, sin(t * 4) * 20]")
+        }
+        ControlKind::LayeredColor => {
+            PropertyExpression::new::<Color<u8>>("Rgb(r, g, b, alpha=0.5)")
+        }
+        ControlKind::LayeredBoolean => PropertyExpression::new::<TimelineBool>("t > 1s and value"),
+        ControlKind::LayeredText => {
+            PropertyExpression::new::<String>("timecode(frame_index(t, fps), fps)")
+        }
+        ControlKind::LayeredSelector => PropertyExpression::new::<String>("value"),
+        ControlKind::LayeredDrawing => PropertyExpression::new::<PaintDrawing>("value"),
+        _ => return None,
+    })
 }

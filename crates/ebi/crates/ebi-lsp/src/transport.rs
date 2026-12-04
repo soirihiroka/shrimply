@@ -4,7 +4,7 @@ use std::io::{BufRead, Read, Write};
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 8192;
 
-pub(crate) fn read(input: &mut impl BufRead) -> Result<Option<Value>, String> {
+pub fn read(input: &mut impl BufRead) -> Result<Option<Value>, String> {
     let mut length = None;
     let mut header_bytes = 0;
     loop {
@@ -56,7 +56,7 @@ pub(crate) fn read(input: &mut impl BufRead) -> Result<Option<Value>, String> {
         .map_err(|error| format!("invalid LSP JSON: {error}"))
 }
 
-pub(crate) fn write(output: &mut impl Write, message: &Value) -> Result<(), String> {
+pub fn write(output: &mut impl Write, message: &Value) -> Result<(), String> {
     let bytes = serde_json::to_vec(message).map_err(|error| error.to_string())?;
     write!(output, "Content-Length: {}\r\n\r\n", bytes.len()).map_err(|error| error.to_string())?;
     output

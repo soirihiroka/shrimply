@@ -1,25 +1,30 @@
 import { connectEditor, type EditorModel } from "./editor";
-import { pauseIcon, playIcon, playgroundMarkup } from "./playground-markup";
+import { playgroundMarkup, previewHeight, previewWidth } from "./playground-markup";
 import { copyCode } from "./code-copy";
+import { defaultFrameRate, describe, displayFrameRate, sharedPreview, type Evaluation, type Player } from "./preview";
+import { showResult, type ResultValue } from "./result-inspector";
 
-type Preview = {
-  resize(width: number, height: number): void;
-  set_source(path: string, bytes: Uint8Array): void;
-  load_with_fonts(path: string): Promise<number>;
-  draw_async(milliseconds: number): Promise<void>;
-  readonly indefinite: boolean;
+type Evaluator = {
+  evaluate(source: string, overrides: string): Promise<Evaluation>;
   free(): void;
 };
-
 type EbiWeb = {
   default(options: { module_or_path: Response }): Promise<unknown>;
+  load_default_fonts(): Promise<void>;
   CodeEditor: new (source: string) => EditorModel;
-  Player: { create(canvas: HTMLCanvasElement, loadDefaultFonts?: boolean, frameRate?: number): Promise<Preview> };
+  Evaluator: new (width: number, height: number, frameRate: number) => Evaluator;
+  Player: { create(canvas: HTMLCanvasElement, loadDefaultFonts: boolean): Promise<Player> };
 };
-
-const modulePath = "main.ebi";
-const defaultFrameRate = 60;
-const encoder = new TextEncoder();
+type ReflectedInput = { key: string; label: string; type: string; default: string | null };
+type Metadata = { visible: boolean; result: ResultValue | null; inputs: ReflectedInput[] };
+type Example = {
+  root: HTMLElement;
+  source: string;
+  fallback?: HTMLElement;
+  slot: HTMLElement;
+  toggle: HTMLButtonElement;
+  evaluation?: Evaluation;
+};
 
 async function loadRuntime(base: URL): Promise<[EbiWeb, Response]> {
   if (base.protocol !== "file:") {
@@ -60,304 +65,255 @@ function runtime(base: URL) {
   return loading;
 }
 
-function describe(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
-}
+let fonts: Promise<void> | undefined;
 
-async function displayFrameRate(signal: AbortSignal) {
-  if (document.hidden || signal.aborted) return defaultFrameRate;
-  return new Promise<number>((resolve) => {
-    const sampleCount = 7;
-    const intervals: number[] = [];
-    let previous: number | undefined;
-    let frame = requestAnimationFrame(sample);
-    const timeout = setTimeout(useFallback, 400);
-    signal.addEventListener("abort", useFallback, { once: true });
+function reflectionFields(section: HTMLElement, signal: AbortSignal, onChange: () => void) {
+  const rows = section.querySelector("div")!;
+  const fields = new Map<string, { type: string; row: HTMLLabelElement; title: HTMLElement; input: HTMLInputElement }>();
 
-    function useFallback() {
-      finish(defaultFrameRate);
-    }
-
-    function finish(rate: number) {
-      cancelAnimationFrame(frame);
-      clearTimeout(timeout);
-      signal.removeEventListener("abort", useFallback);
-      resolve(rate);
-    }
-
-    function sample(now: number) {
-      if (previous !== undefined) intervals.push(now - previous);
-      previous = now;
-      if (intervals.length < sampleCount) {
-        frame = requestAnimationFrame(sample);
-        return;
+  function update(inputs: ReflectedInput[], edits: Map<string, string>) {
+    const keys = new Set(inputs.map(({ key }) => key));
+    for (const [key, field] of fields) {
+      if (!keys.has(key)) {
+        field.row.remove();
+        fields.delete(key);
       }
-      intervals.sort((a, b) => a - b);
-      const interval = intervals[Math.floor(sampleCount / 2)];
-      const rate = Math.round(1000 / interval);
-      const stable = intervals.slice(1, -1).every((sample) => Math.abs(sample - interval) <= interval * 0.2);
-      finish(stable && rate >= 24 && rate <= 1000 ? rate : defaultFrameRate);
     }
-  });
+    for (const [index, schema] of inputs.entries()) {
+      let field = fields.get(schema.key);
+      if (!field) {
+        const row = document.createElement("label");
+        const title = document.createElement("span");
+        const input = document.createElement("input");
+        input.type = "text";
+        input.spellcheck = false;
+        input.autocomplete = "off";
+        input.addEventListener("input", onChange, { signal });
+        row.append(title, input);
+        field = { type: schema.type, row, title, input };
+        fields.set(schema.key, field);
+      }
+      field.type = schema.type;
+      field.title.textContent = schema.label;
+      field.input.title = `${schema.type} · ${schema.key}`;
+      field.input.placeholder = schema.default ?? schema.type;
+      const value = edits.get(schema.key) ?? "";
+      if (field.input.value !== value) field.input.value = value;
+      if (rows.children[index] !== field.row) rows.insertBefore(field.row, rows.children[index] ?? null);
+    }
+    section.hidden = inputs.length === 0;
+  }
+
+  function read() {
+    const edits = new Map<string, string>();
+    for (const [key, { input }] of fields) {
+      if (input.value.trim()) edits.set(key, input.value);
+    }
+    return edits;
+  }
+
+  function compatible(inputs: ReflectedInput[], edits: Map<string, string>) {
+    return new Map(inputs.flatMap(({ key, type }) => {
+      const value = edits.get(key);
+      return value !== undefined && fields.get(key)?.type === type ? [[key, value] as const] : [];
+    }));
+  }
+
+  return { update, read, compatible };
 }
 
-async function mount({ root, source, base, signal, copySource = false }: {
-  root: HTMLElement;
-  source: string;
-  base: URL;
-  signal: AbortSignal;
-  copySource?: boolean;
-}) {
+function overridesJson(edits: Map<string, string>) {
+  return "{" + [...edits].map(([key, json]) => {
+    try {
+      JSON.parse(json);
+    } catch {
+      throw Object.assign(new Error(`${key} requires a JSON value`), { code: "InvalidOverride" });
+    }
+    // Keep the literal intact so values wider than a JS number arrive exactly.
+    return JSON.stringify(key) + ":" + json;
+  }).join(",") + "}";
+}
+
+function setupExample(
+  example: Example,
+  ebi: EbiWeb,
+  environment: Promise<number>,
+  updatePreview: () => void,
+  signal: AbortSignal,
+) {
+  const { root, source, fallback, toggle } = example;
   const editor = root.querySelector<HTMLCanvasElement>(".ebi-editor canvas")!;
   const menu = root.querySelector<HTMLElement>(".ebi-completions")!;
-  const canvas = root.querySelector<HTMLCanvasElement>("[data-preview]")!;
-  const playbar = root.querySelector<HTMLElement>(".ebi-playbar")!;
-  const playback = root.querySelector<HTMLButtonElement>("[data-playback]")!;
-  const icon = playback.querySelector("path")!;
-  const timeline = root.querySelector<HTMLInputElement>(".ebi-timeline")!;
-  const status = root.querySelector<HTMLOutputElement>("output")!;
-  const spinner = root.querySelector<SVGSVGElement>(".ebi-spinner")!;
-  const gpu = "gpu" in navigator && navigator.gpu;
-  const refreshRate = gpu ? displayFrameRate(signal) : defaultFrameRate;
-  const ebi = await runtime(base);
-  if (signal.aborted) return;
-
+  const controls = toggle.parentElement!;
+  const status = root.querySelector<HTMLOutputElement>(".ebi-evaluation-status")!;
+  const result = root.querySelector<HTMLElement>(".ebi-result")!;
   const model = new ebi.CodeEditor(source);
-  source = model.source;
-  if (copySource) root.querySelector(".ebi-editor")!.append(copyCode(() => model.source, signal));
-  let player: Preview | undefined;
-  let frameRate = defaultFrameRate;
-  let duration = 0;
-  let indefinite = false;
-  let loaded = false;
-  let paused = false;
-  let position = 0;
-  let startTime: number | undefined;
-  let seekTime: number | undefined;
-  let frame = 0;
-  let pendingSize: [number, number] | undefined;
-  let drawing: Promise<void> | undefined;
-  let reloading: Promise<void> | undefined;
-  let reloadTimer = 0;
-  let pendingSource: string | undefined = source;
+  const reflection = reflectionFields(root.querySelector(".ebi-reflection")!, signal, schedule);
+  let evaluator: Evaluator | undefined;
+  let previousSource = model.source;
+  let revision = 0;
+  let pending = true;
+  let timer = 0;
+  let evaluating: Promise<void> | undefined;
 
-  function setPosition(time: number) {
-    timeline.valueAsNumber = time / 1000;
-    timeline.style.setProperty("--played", (100 * time / duration) + "%");
+  const showSourceError = connectEditor(editor, menu, model, signal, schedule);
+  editor.inert = false;
+  if (fallback) {
+    editor.closest(".ebi-editor")!.append(copyCode(() => model.source, signal));
+    fallback.setAttribute("data-ebi-mounted", "");
   }
+  root.hidden = false;
 
-  function schedule() {
-    if (!signal.aborted && loaded && !frame && !drawing && !reloading &&
-        (pendingSize || seekTime !== undefined || !paused && !playback.hidden)) {
-      frame = requestAnimationFrame(draw);
-    }
-  }
-
-  async function draw(now: number) {
-    frame = 0;
-    const size = pendingSize;
-    const still = paused || playback.hidden;
-    const target = seekTime ?? (size && still ? position : undefined);
-    if (target === undefined && still) return;
+  async function evaluate(request: number, source: string, edits: Map<string, string>) {
+    const loaded: { evaluation?: Evaluation } = {};
     try {
-      if (size) player!.resize(...size);
-      pendingSize = undefined;
-      seekTime = undefined;
-      if (target !== undefined) startTime = now - target;
-      // Sample frame centers to avoid repeating frames near a boundary due to clock jitter.
-      const sample = now + 500 / frameRate;
-      startTime ??= sample - position;
-      const elapsed = sample - startTime;
-      const time = target ?? (indefinite ? elapsed : elapsed % duration);
-      drawing = player!.draw_async(time);
-      await drawing;
-      position = time;
-      spinner.toggleAttribute("hidden", true);
-      if (seekTime === undefined && !timeline.hidden) setPosition(time);
+      const frameRate = await environment;
+      if (signal.aborted || revision !== request) return;
+      evaluator ??= new ebi.Evaluator(previewWidth, previewHeight, frameRate);
+      const engine = evaluator;
+      async function load(values: Map<string, string>): Promise<Metadata> {
+        loaded.evaluation?.free();
+        loaded.evaluation = undefined;
+        loaded.evaluation = await engine.evaluate(source, overridesJson(values));
+        return JSON.parse(loaded.evaluation.metadata);
+      }
+      let metadata: Metadata;
+      try {
+        metadata = await load(edits);
+      } catch (error) {
+        if (source === previousSource || edits.size === 0 ||
+            !(error instanceof Error && "code" in error &&
+              (error.code === "S302" || error.code === "InvalidOverride"))) throw error;
+        if (signal.aborted || revision !== request) return;
+        // A source edit can remove an input or give its key a different type.
+        metadata = await load(new Map());
+        const retained = reflection.compatible(metadata.inputs, edits);
+        if (retained.size === edits.size) throw error;
+        edits = retained;
+        if (signal.aborted || revision !== request) return;
+        reflection.update(metadata.inputs, edits);
+        if (edits.size) metadata = await load(edits);
+      }
+      if (signal.aborted || revision !== request) return;
+      previousSource = source;
+      reflection.update(metadata.inputs, edits);
+      showResult(result, metadata.result);
+      showSourceError();
+      status.textContent = "";
+      toggle.hidden = controls.hidden = !metadata.visible;
+      const previous = example.evaluation;
+      example.evaluation = metadata.visible ? loaded.evaluation : undefined;
+      if (metadata.visible) loaded.evaluation = undefined;
+      updatePreview();
+      previous?.free();
     } catch (error) {
-      if (pendingSize === size) pendingSize = undefined;
-      seekTime = undefined;
-      playback.hidden = true;
-      timeline.hidden = true;
-      spinner.toggleAttribute("hidden", true);
+      if (signal.aborted || revision !== request) return;
+      showResult(result, null);
+      const range = error instanceof Error && "range" in error ? error.range : undefined;
+      if (Array.isArray(range) && range.length === 2) {
+        showSourceError({ range: [range[0], range[1]], message: describe(error) });
+      } else {
+        showSourceError();
+      }
       status.textContent = describe(error);
     } finally {
-      drawing = undefined;
-      schedule();
+      loaded.evaluation?.free();
     }
   }
 
-  async function loadSource(input: string) {
-    cancelAnimationFrame(frame);
-    frame = 0;
-    try {
-      if (drawing) await drawing.catch(() => {});
-      if (signal.aborted) return;
-      spinner.removeAttribute("hidden");
-      status.textContent = "";
-      if (!player) {
-        frameRate = await refreshRate;
-        if (signal.aborted) return;
-        player = await ebi.Player.create(canvas, undefined, frameRate);
-      }
-      if (signal.aborted) return;
-      showSourceError();
-      player.set_source(modulePath, encoder.encode(input));
-      duration = 1000 * await player.load_with_fonts(modulePath);
-      indefinite = player.indefinite;
-      if (signal.aborted) return;
-      loaded = true;
-      playback.hidden = !indefinite && duration <= 0;
-      timeline.hidden = indefinite || playback.hidden;
-      const current = seekTime ?? position;
-      seekTime = indefinite ? current : Math.min(current, duration);
-      if (!timeline.hidden) {
-        timeline.max = String(duration / 1000);
-        setPosition(seekTime);
-      }
-    } catch (error) {
-      if (!signal.aborted) {
-        spinner.toggleAttribute("hidden", true);
-        if (input === model.source) {
-          const range = error instanceof Error && "range" in error ? error.range : undefined;
-          if (Array.isArray(range) && range.length === 2) {
-            showSourceError({ range: [range[0], range[1]], message: error instanceof Error ? error.message : describe(error) });
-          } else {
-            status.textContent = describe(error);
-          }
-        }
-      }
-    } finally {
-      startTime = undefined;
-    }
-  }
-
-  function reloadPending() {
-    if (reloading || pendingSource === undefined || signal.aborted) return;
-    const input = pendingSource;
-    pendingSource = undefined;
-    reloading = loadSource(input).finally(() => {
-      reloading = undefined;
-      reloadPending();
-      schedule();
+  function runPending() {
+    if (evaluating || !pending || signal.aborted) return;
+    pending = false;
+    evaluating = evaluate(revision, model.source, reflection.read()).finally(() => {
+      evaluating = undefined;
+      runPending();
     });
   }
 
-  function sourceChanged(input: string) {
-    if (!gpu) return;
-    pendingSource = undefined;
-    clearTimeout(reloadTimer);
-    reloadTimer = window.setTimeout(() => {
-      pendingSource = input;
-      reloadPending();
+  function schedule() {
+    revision++;
+    pending = false;
+    clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      pending = true;
+      runPending();
     }, 200);
   }
 
   signal.addEventListener("abort", () => {
-    clearTimeout(reloadTimer);
-    cancelAnimationFrame(frame);
+    clearTimeout(timer);
     model.free();
-    void Promise.allSettled([reloading, drawing]).then(() => player?.free());
+    example.evaluation?.free();
+    void Promise.resolve(evaluating).finally(() => evaluator?.free());
   }, { once: true });
-  const showSourceError = connectEditor(editor, menu, model, signal, sourceChanged);
-  editor.inert = false;
-  if (document.activeElement === root) editor.focus({ preventScroll: true });
+  runPending();
+}
 
-  if (!gpu) {
-    spinner.toggleAttribute("hidden", true);
-    status.textContent = "WebGPU is required to run the preview.";
-    return;
-  }
-  function resizePreview() {
-    const rect = canvas.getBoundingClientRect();
-    const width = Math.round(rect.width * devicePixelRatio);
-    const height = Math.round(rect.height * devicePixelRatio);
-    if (width <= 0 || height <= 0) return;
-    pendingSize = width === canvas.width && height === canvas.height ? undefined : [width, height];
-    schedule();
-  }
-  function watchPixelDensity() {
-    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => {
-      resizePreview();
-      watchPixelDensity();
-    }, { once: true, signal });
-  }
-  const observer = new ResizeObserver(resizePreview);
-  observer.observe(canvas);
-  addEventListener("resize", resizePreview, { signal });
-  watchPixelDensity();
-  signal.addEventListener("abort", () => observer.disconnect(), { once: true });
-  playback.addEventListener("click", () => {
-    paused = !paused;
-    const action = paused ? "Play" : "Pause";
-    playback.setAttribute("aria-label", action);
-    playback.title = action;
-    icon.setAttribute("d", paused ? playIcon : pauseIcon);
-    if (!paused) {
-      startTime = undefined;
-      schedule();
+async function mountAll(
+  inputs: { root: HTMLElement; source: string; fallback?: HTMLElement }[],
+  base: URL,
+  signal: AbortSignal,
+) {
+  if (inputs.length === 0) return;
+  const ebi = await runtime(base);
+  if (signal.aborted) return;
+  const hasGpu = "gpu" in navigator && !!navigator.gpu;
+  const frameRate = hasGpu ? await displayFrameRate(signal) : defaultFrameRate;
+  if (signal.aborted) return;
+  fonts ??= ebi.load_default_fonts().catch(() => { fonts = undefined; });
+  const environment = fonts.then(() => frameRate);
+  const preview = sharedPreview(async (canvas) => {
+    if (!hasGpu) throw new Error("WebGPU is required to render this preview.");
+    return ebi.Player.create(canvas, false);
+  }, frameRate, signal);
+  const examples: Example[] = inputs.map((input) => ({
+    ...input,
+    slot: input.root.querySelector(".ebi-preview-slot")!,
+    toggle: input.root.querySelector(".ebi-preview-toggle")!,
+  }));
+  let selected = examples.find(({ root }) => root.hasAttribute("data-preview-open"));
+
+  function updatePreview() {
+    preview(selected?.evaluation ? selected.slot : undefined, selected?.evaluation);
+    for (const example of examples) {
+      example.toggle.setAttribute("aria-pressed", String(example === selected && !!example.evaluation));
     }
-  }, { signal });
-  playbar.addEventListener("keydown", (event) => {
-    if (event.key !== " " || event.target === playback || playback.hidden ||
-        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    event.preventDefault();
-    if (!event.repeat) playback.click();
-  }, { signal });
-  timeline.addEventListener("input", () => {
-    seekTime = timeline.valueAsNumber * 1000;
-    setPosition(seekTime);
-    schedule();
-  }, { signal });
-  reloadPending();
+  }
+
+  for (const example of examples) {
+    setupExample(example, ebi, environment, updatePreview, signal);
+    example.toggle.addEventListener("click", () => {
+      selected = selected === example ? undefined : example;
+      updatePreview();
+      if (selected?.evaluation) selected.slot.scrollIntoView({ block: "nearest" });
+    }, { signal });
+  }
 }
 
 export function mountPlaygrounds(page: HTMLElement, base: URL, signal: AbortSignal) {
-  for (const example of page.querySelectorAll(".ebi-example")) {
-    const code = example.previousElementSibling!.querySelector("code")!;
-    const source = code.textContent;
-    const button = example.querySelector<HTMLButtonElement>(".ebi-start")!;
-    const widget = example.querySelector<HTMLElement>(".ebi-widget")!;
-
-    function start() {
-      const focus = document.activeElement === button;
-      button.hidden = true;
-      widget.hidden = false;
-      if (code.hasAttribute("data-failed")) {
-        code.removeAttribute("data-failed");
-        widget.innerHTML = playgroundMarkup(source);
-      }
-      if (focus) {
-        widget.tabIndex = -1;
-        widget.focus({ preventScroll: true });
-      }
-      const controller = new AbortController();
-      void mount({ root: widget, source, base, copySource: true, signal: AbortSignal.any([signal, controller.signal]) }).catch((error) => {
-        if (signal.aborted) return;
-        controller.abort();
-        code.setAttribute("data-failed", "");
-        const status = widget.querySelector("output")!;
-        status.textContent = describe(error);
-        widget.replaceChildren(status);
-        button.textContent = "Retry";
-        button.hidden = false;
-        if (document.activeElement === widget) button.focus({ preventScroll: true });
-      });
-    }
-    button.addEventListener("click", start, { signal });
-    if (!widget.hidden) start();
-  }
+  const examples = [...page.querySelectorAll<HTMLElement>(".ebi-example")].map((example) => {
+    const fallback = example.previousElementSibling!.querySelector("code")!;
+    return { root: example.querySelector<HTMLElement>(".ebi-widget")!, source: fallback.textContent, fallback };
+  });
+  void mountAll(examples, base, signal).catch((error) => {
+    if (signal.aborted) return;
+    const status = document.createElement("p");
+    status.setAttribute("role", "status");
+    status.textContent = describe(error);
+    examples[0]?.root.parentElement?.append(status);
+  });
 }
 
-async function standalonePlayer(standalone: HTMLElement, base: URL) {
+async function standalonePlayer(root: HTMLElement, base: URL) {
   try {
     const example = await fetch("./hello.ebi");
     if (!example.ok) throw new Error("Could not load the Ebi example");
     const source = await example.text();
-    standalone.innerHTML = playgroundMarkup(source);
-    await mount({ root: standalone, source, base, signal: new AbortController().signal });
+    root.innerHTML = playgroundMarkup(source);
+    root.setAttribute("data-preview-open", "");
+    await mountAll([{ root, source }], base, new AbortController().signal);
   } catch (error) {
-    standalone.textContent = describe(error);
+    root.textContent = describe(error);
   }
 }
 const standalone = document.querySelector<HTMLElement>("#standalone");

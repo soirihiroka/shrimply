@@ -9,7 +9,6 @@ type Page = {
   id: string;
   title: string;
   html?: string;
-  demos?: boolean;
   searchIndex?: string;
   headings: Heading[];
   pages: ReadonlyMap<string, { title: string }>;
@@ -164,7 +163,7 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
   });
 }
 
-function Layout({ id, title, html, demos, headings, pages, searchIndex, previous, next }: Page) {
+function Layout({ id, title, html, headings, pages, searchIndex, previous, next }: Page) {
   const home = id === "index";
   const search = id === "search";
   const url = (path: string) => posix.relative(posix.dirname(id), path);
@@ -203,12 +202,7 @@ function Layout({ id, title, html, demos, headings, pages, searchIndex, previous
   <meta property="og:site_name" content="${brand}">
   <meta property="og:image" content="https://shrimply.pages.dev/docs/_static/shrimply.svg">
   <link rel="stylesheet" href="${attr(url("_ebi/playground.css"))}">
-  ${demos ? template`<noscript><style>
-    .ebi-example { display: none; }
-    pre:has(> code[data-ebi-demo]) { display: block !important; }
-  </style></noscript>` : ""}
-  <script defer src="${attr(url("_static/browser.js"))}"
-    onerror="document.documentElement.classList.add('ebi-load-failed')"></script>`,
+  <script defer src="${attr(url("_static/browser.js"))}"></script>`,
     children: template`<a class="skip-link" href="#main">Skip to content</a>
   <div class="site">
     ${createComponent(SiteHeader, { docsUrl: url })}

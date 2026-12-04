@@ -2,6 +2,7 @@ mod code_editor_surface;
 mod color_picker;
 mod color_swatch;
 mod control_row;
+pub mod copilot;
 mod frame_graph;
 mod i18n;
 mod inspector_card;

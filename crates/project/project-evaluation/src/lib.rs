@@ -7,7 +7,9 @@ use panko::Vec2;
 use panko::Vec3;
 use uuid::Uuid;
 
-pub use expressions::{ExpressionDiagnostic, TransformExpressionCache, expression_symbols};
+pub use expressions::{
+    ExpressionDiagnostic, PropertyExpression, TransformExpressionCache, expression_symbols,
+};
 pub use keyframes::{color_keyframes_value, scalar_keyframes_value, vec2_keyframes_value};
 use panko_core::Fraction;
 pub use panko_media::FrameVolumeMixer;

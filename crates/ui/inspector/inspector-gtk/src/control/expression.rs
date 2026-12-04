@@ -2,10 +2,13 @@ use crate::{InspectorContext, player_state};
 use adw::prelude::*;
 use gtk::{glib, pango};
 use shrimply_code_editor_ffi::Editor;
-use shrimply_components_gtk::{tr, ui::code_editor_surface};
+use shrimply_components_gtk::{
+    tr,
+    ui::{code_editor_surface, copilot},
+};
 use shrimply_inspector_core::{
     InspectorControl, InspectorTarget,
-    expression_editor::{EDITOR_HEIGHT, completion_words, syntax_diagnostic},
+    expression_editor::{EDITOR_HEIGHT, completion_words, property_expression, syntax_diagnostic},
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -16,6 +19,7 @@ pub(super) fn section(
 ) -> gtk::Widget {
     let target = target.clone();
     let control = control.clone();
+    let kind = control.kind;
     let controller = context.inspector_core.clone();
     let source = control.layered.expression_source.clone();
     let output = gtk::Label::builder()
@@ -68,7 +72,7 @@ pub(super) fn section(
 
     let model = Rc::new(RefCell::new(Editor::new(
         source.clone(),
-        completion_words(control.kind),
+        completion_words(kind),
     )));
     let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let changed: Rc<dyn Fn(String)> = Rc::new({
@@ -86,12 +90,27 @@ pub(super) fn section(
         }
     });
     let commit: Rc<dyn Fn()> = Rc::new(shrimply_project_document::project::finish_coalesced_edit);
-    let view = code_editor_surface(
-        model.clone(),
-        changed.clone(),
-        commit.clone(),
-        EDITOR_HEIGHT,
-    );
+    let copilot = property_expression(kind).map(|expression| {
+        let expression = Rc::new(expression);
+        copilot::Context::new(
+            {
+                let expression = expression.clone();
+                move |source| expression.reference(source)
+            },
+            move |source| expression.accepts(source),
+        )
+    });
+    let has_copilot = copilot.is_some();
+    let editor_view = move || {
+        code_editor_surface(
+            model.clone(),
+            changed.clone(),
+            commit.clone(),
+            EDITOR_HEIGHT,
+            copilot.clone(),
+        )
+    };
+    let view = editor_view();
     let expand = gtk::Button::builder()
         .icon_name("view-fullscreen-symbolic")
         .tooltip_text(tr!("Open larger editor").as_ref())
@@ -103,6 +122,9 @@ pub(super) fn section(
     row.append(&expand);
     root.append(&row);
     root.append(&diagnostic);
+    if has_copilot {
+        output_row.append(&copilot::button());
+    }
     root.append(&output_row);
 
     expand.connect_clicked(glib::clone!(
@@ -115,13 +137,12 @@ pub(super) fn section(
                 .content_height(460)
                 .build();
             let toolbar = adw::ToolbarView::new();
-            toolbar.add_top_bar(&adw::HeaderBar::new());
-            let expanded = code_editor_surface(
-                model.clone(),
-                changed.clone(),
-                commit.clone(),
-                EDITOR_HEIGHT,
-            );
+            let header = adw::HeaderBar::new();
+            if has_copilot {
+                header.pack_start(&copilot::button());
+            }
+            toolbar.add_top_bar(&header);
+            let expanded = editor_view();
             toolbar.set_content(Some(&expanded));
             dialog.set_child(Some(&toolbar));
             dialog.connect_closed(glib::clone!(

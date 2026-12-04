@@ -7362,6 +7362,8 @@ dependencies = [
 name = "shrimply-components-core"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "ebi-lsp",
  "panko",
  "panko-core",
  "serde",
@@ -7369,6 +7371,7 @@ dependencies = [
  "shrimply-i18n",
  "shrimply-profiling",
  "shrimply-project-types",
+ "tempfile",
  "typos",
  "typos-dict",
  "unicase",
@@ -7454,6 +7457,7 @@ dependencies = [
  "panko",
  "panko-core",
  "panko-interpolation",
+ "serde_json",
  "shrimply-code-editor-ffi",
  "shrimply-components-core",
  "shrimply-components-nori",

@@ -616,7 +616,7 @@ impl Runtime<'_, '_> {
         env: &mut Env,
     ) -> Result<Option<Value>, Diagnostic> {
         let first = self.reactive.next;
-        let result = self.block(body, env);
+        let result = self.block(body, env, false);
         self.reactive.remove_since(first);
         result
     }

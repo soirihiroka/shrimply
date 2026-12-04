@@ -70,11 +70,9 @@ export async function renderSite() {
             element.onEndTag((end) => {
               const block = codeBlocks[index];
               if (index === codeIndex || !demos.has(block.language)) return;
-              const open = block.language === "ebi-demo-open";
               end.after(
                 `<div class="ebi-example">
-                  <button class="ebi-start" type="button"${open ? " hidden" : ""}>Try example</button>
-                  <div class="ebi-widget"${open ? "" : " hidden"}>${playgroundMarkup(block.code)}</div>
+                  <div class="ebi-widget" hidden${block.language === "ebi-demo-open" ? " data-preview-open" : ""}>${playgroundMarkup(block.code)}</div>
                 </div>`,
                 { html: true },
               );
@@ -86,9 +84,6 @@ export async function renderSite() {
             const block = codeBlocks[codeIndex++];
             if (!block) throw new Error(file + " contains code outside a Markdown fence");
             const demo = demos.has(block.language);
-            if (demo) {
-              element.setAttribute("data-ebi-demo", "");
-            }
             const html = block.language === "ebi-signature"
               ? highlightSignature(block.code)
               : highlightCode(block.code, demo ? "ebi" : block.language);
@@ -150,7 +145,6 @@ export async function renderSite() {
       }
       return [id, {
         id, title: title.title, headings, searchText, ids, links, html: rendered, installCommands, obtainium,
-        demos: codeBlocks.some(({ language }) => demos.has(language)),
       }] as const;
     }),
   ));

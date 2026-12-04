@@ -92,7 +92,7 @@ impl Store {
         let context = digest(
             &serde_json::to_vec(&(
                 SEMANTICS_VERSION,
-                &root.id,
+                (&root.id, root.checked.mode),
                 &root.imports,
                 &root.checked.schemas,
                 runtime
@@ -203,7 +203,13 @@ impl Store {
             reads: BTreeMap::new(),
             hashes: Default::default(),
         };
-        let mut candidate = self.active.range(..=common).next_back().copied();
+        // A former non-tail statement can become the result after deleting later source.
+        let restorable = if root.checked.result_expression.is_some() {
+            common.min(self.prefixes.len().saturating_sub(1))
+        } else {
+            common
+        };
+        let mut candidate = self.active.range(..=restorable).next_back().copied();
         while let Some(index) = candidate {
             let saved = self.get(index).expect("active state checkpoint");
             let mut invalid_at = None;

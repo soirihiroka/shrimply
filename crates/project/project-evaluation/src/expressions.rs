@@ -1,6 +1,7 @@
 use std::{
     any::TypeId,
     cell::{Cell, RefCell},
+    fmt::Write,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -8,8 +9,9 @@ use std::{
 use ebi_lang::{
     Limits,
     core::{Diagnostic, ListLength, Number, Type, Unit, Value, cache::Cache, math},
+    editing::native_signature,
     expression::{Bindings, CheckedExpression, Interface},
-    prelude::Parameter,
+    prelude::{self, Parameter},
 };
 use panko_core::{Fraction, motion_noise};
 use shrimply_property_model::timeline_value::{TimelineExpressionValue, expression_number};
@@ -54,6 +56,75 @@ fn limits() -> Limits {
         max_native_work: 100_000,
         max_call_depth: 16,
         ..Limits::default()
+    }
+}
+
+fn check(source: &str, interface: Interface) -> Result<CheckedExpression, Diagnostic> {
+    CheckedExpression::check(SOURCE_NAME, source, interface, limits())
+}
+
+/// Static interface shared with property evaluation and its expression editor.
+pub struct PropertyExpression {
+    interface: Interface,
+    example: &'static str,
+}
+
+impl PropertyExpression {
+    pub fn new<T: TimelineExpressionValue>(example: &'static str) -> Self {
+        Self {
+            interface: interface(T::expression_type()),
+            example,
+        }
+    }
+
+    pub fn accepts(&self, source: &str) -> bool {
+        check(source, self.interface.clone()).is_ok()
+    }
+
+    /// A compact Ebi reference in comments for a synthetic completion document.
+    pub fn reference(&self, source: &str) -> String {
+        const MAX_REFERENCED_BUILTINS: usize = 4;
+        let mut reference = format!(
+            "# Shrimply Ebi property expression. The final expression or return must produce {}.\n\
+             # value is the normal or keyframed property value. t is the current clip time.\n\
+             # Ebi examples use let for local variables, named arguments such as alpha=0.5, and units such as 1s and 45deg.\n\
+             # Example: {}\n# Inputs:",
+            self.interface.result(),
+            self.example
+        );
+        for (name, ty) in self.interface.inputs() {
+            let _ = write!(reference, " {name}: {ty};");
+        }
+        reference.push('\n');
+
+        let mut names = Vec::new();
+        let builtins = source
+            .rsplit(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '.'))
+            .filter_map(|name| prelude::builtin(name.trim_matches('.')))
+            .filter(|builtin| builtin.capabilities().is_pure())
+            .filter(|builtin| {
+                if names.contains(&builtin.name) {
+                    return false;
+                }
+                names.push(builtin.name);
+                true
+            })
+            .take(MAX_REFERENCED_BUILTINS);
+        for builtin in self.interface.functions().chain(builtins) {
+            let (signature, _) = native_signature(builtin, false);
+            let _ = write!(reference, "# {signature}");
+            if let Some(summary) = builtin
+                .documentation
+                .lines()
+                .find(|line| !line.trim().is_empty())
+            {
+                let summary: String = summary.trim().chars().take(200).collect();
+                let _ = write!(reference, " — {summary}");
+            }
+            reference.push('\n');
+        }
+        reference.push('\n');
+        reference
     }
 }
 
@@ -124,12 +195,7 @@ impl TransformExpressionCache {
             shrimply_profiling::increment("Expression cache / Miss");
             let _measurement = shrimply_profiling::measure("Expression / Check");
             let started = Instant::now();
-            let checked = CheckedExpression::check(
-                SOURCE_NAME,
-                source,
-                interface(T::expression_type()),
-                limits(),
-            );
+            let checked = check(source, interface(T::expression_type()));
             if started.elapsed() >= SLOW_EXPRESSION_LOG_THRESHOLD {
                 tracing::debug!(%value_id, source_len = source.len(), elapsed_us = started.elapsed().as_micros(), "slow property expression check");
             }
@@ -199,11 +265,22 @@ fn interface(ty: Type) -> Interface {
         required: false,
     };
     interface
-        .function("vol", NUMBER, [tracks.clone()])
-        .function("mouth", Type::String, [tracks])
-        .function("random", NUMBER, [])
-        .function(
+        .documented_function(
+            "vol",
+            "Peak amplitude from 0 to 1. An optional list selects zero-based audio tracks.",
+            NUMBER,
+            [tracks.clone()],
+        )
+        .documented_function(
+            "mouth",
+            "Mouth shape at the current clip time. An optional list selects zero-based audio tracks.",
+            Type::String,
+            [tracks],
+        )
+        .documented_function("random", "Deterministic sample in [-1, 1).", NUMBER, [])
+        .documented_function(
             "shake",
+            "Smooth noise at clip time. A dimensionless phase controls timing and a seed selects an independent sample.",
             NUMBER,
             [
                 Parameter {

@@ -9,6 +9,8 @@ use std::{
     rc::Rc,
 };
 
+use super::copilot::{Context, Inline, Snapshot};
+
 fn modifiers(state: gdk::ModifierType) -> Modifiers {
     Modifiers {
         control: state.contains(gdk::ModifierType::CONTROL_MASK),
@@ -38,7 +40,9 @@ pub fn code_editor_surface(
     changed: Rc<dyn Fn(String)>,
     committed: Rc<dyn Fn()>,
     height: i32,
+    copilot: Option<Context>,
 ) -> gtk::GLArea {
+    let inline = copilot.map(Inline::new);
     let area = gtk::GLArea::builder()
         .auto_render(false)
         .focusable(true)
@@ -62,6 +66,7 @@ pub fn code_editor_surface(
     area.connect_render({
         let model = model.clone();
         let renderer = renderer.clone();
+        let inline = inline.clone();
         move |area, _| {
             let scale = area.scale_factor().max(1) as f32;
             let width = area.width().max(1) as f32;
@@ -71,20 +76,31 @@ pub fn code_editor_surface(
             canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
             let mut model = model.borrow_mut();
             model.viewport(width, height, dark);
-            let result = model.draw(&canvas).and_then(|()| {
-                renderer
-                    .borrow_mut()
-                    .present(&canvas, Color::TRANSPARENT, false)
-            });
+            let ghost = inline
+                .as_ref()
+                .and_then(|inline| inline.ghost(area, &mut model));
+            let result = model
+                .draw_with_inline(&canvas, ghost.as_deref())
+                .and_then(|()| {
+                    renderer
+                        .borrow_mut()
+                        .present(&canvas, Color::TRANSPARENT, false)
+                });
             if let Err(error) = result {
                 tracing::error!(%error, "Could not render expression editor");
             }
             glib::Propagation::Stop
         }
     });
-    area.connect_unrealize(move |area| {
-        area.make_current();
-        renderer.borrow_mut().destroy();
+    area.connect_unrealize({
+        let inline = inline.clone();
+        move |area| {
+            if let Some(inline) = &inline {
+                inline.close();
+            }
+            area.make_current();
+            renderer.borrow_mut().destroy();
+        }
     });
     let style = adw::StyleManager::for_display(&area.display());
     let style_signal = style.connect_dark_notify(glib::clone!(
@@ -102,15 +118,21 @@ pub fn code_editor_surface(
     input.set_client_widget(Some(&area));
     let caret_input = input.downgrade();
     let update_model = model.clone();
-    let update = Rc::new(
+    let update = Rc::new({
+        let inline = inline.clone();
         move |area: &gtk::GLArea, action: &mut dyn FnMut(&mut Editor)| {
             let mut model = update_model.borrow_mut();
             let dark = adw::StyleManager::for_display(&area.display()).is_dark();
             model.viewport(area.width() as f32, area.height() as f32, dark);
+            let before = inline.as_ref().and_then(|_| Snapshot::capture(&model));
             action(&mut model);
+            let after = inline.as_ref().and_then(|_| Snapshot::capture(&model));
             let caret = model.focused().then(|| model.caret_rect());
             let source = model.changed().then(|| model.source().to_owned());
             drop(model);
+            if let Some(inline) = &inline {
+                inline.model_updated(area, &update_model, before, after);
+            }
             if let (Some(input), Some(rect)) = (caret_input.upgrade(), caret) {
                 input.set_cursor_location(&gdk::Rectangle::new(
                     rect.left().round() as i32,
@@ -123,8 +145,8 @@ pub fn code_editor_surface(
                 changed(source);
             }
             area.queue_render();
-        },
-    );
+        }
+    });
     let actions = gtk::gio::SimpleActionGroup::new();
     let format = gtk::gio::SimpleAction::new("format", None);
     format.connect_activate(glib::clone!(
@@ -181,11 +203,29 @@ pub fn code_editor_surface(
         area,
         #[strong]
         update,
+        #[strong]
+        inline,
+        #[strong]
+        model,
         #[upgrade_or]
         glib::Propagation::Proceed,
         move |_, key, _, flags| {
             let extend = flags.contains(gdk::ModifierType::SHIFT_MASK);
             let control = flags.contains(gdk::ModifierType::CONTROL_MASK);
+            let key_modifiers = modifiers(flags);
+            if key == gdk::Key::space
+                && control
+                && extend
+                && !key_modifiers.alt
+                && !key_modifiers.meta
+                && let Some(inline) = &inline
+                && inline.schedule(&area, &model, true)
+            {
+                update(&area, &mut |editor| {
+                    editor.command(Command::Dismiss, false, false);
+                });
+                return glib::Propagation::Stop;
+            }
             if control && key == gdk::Key::v {
                 let clipboard = area.clipboard();
                 glib::spawn_future_local(glib::clone!(
@@ -257,7 +297,22 @@ pub fn code_editor_surface(
             };
             let mut handled = false;
             update(&area, &mut |editor| {
-                handled = editor.command(action, extend, control)
+                if let Some(inline) = &inline {
+                    if key == gdk::Key::Tab
+                        && !extend
+                        && !control
+                        && !key_modifiers.alt
+                        && !key_modifiers.meta
+                        && inline.accept(editor)
+                    {
+                        handled = true;
+                        return;
+                    }
+                    if key == gdk::Key::Escape {
+                        handled = inline.dismiss();
+                    }
+                }
+                handled |= editor.command(action, extend, control);
             });
             handled.into()
         }

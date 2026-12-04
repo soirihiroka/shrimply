@@ -36,7 +36,7 @@ without an `f` prefix. Raw `r"..."` strings keep braces literal while
 retaining standard escapes (`\n`, `\"`). Double braces write literal
 braces. Triple quotes (`"""..."""` / `'''...'''`) preserve multiline text.
 
-```ebi
+```ebi-demo
 let num = 42
 let binary = "bits={num:08b}"
 let fraction = "share={0.125:.1%}"
@@ -44,7 +44,7 @@ let literal = r"{this is literal text}"
 mut count = 1
 sig caption = "count={count}"
 count = 2
-assert(caption == "count=2")
+{binary=binary, fraction=fraction, literal=literal, caption=caption}
 ```
 
 `str(value, format="08b")` uses the same formatter (supporting `b`, `o`,
@@ -69,9 +69,9 @@ Use `option.unwrap(default)` to get a value or its fallback.
 Use `get` for dictionary keys that may be missing and `decode<T>` to convert
 an unstructured value to its expected type.
 
-```ebi
+```ebi-demo
 let settings = {"presentation": {"title": "Daily readings"}}
-let title = decode<String>(settings["presentation"]["title"])
+decode<String>(settings["presentation"]["title"])
 ```
 
 List edits such as `items.append(value)`, `items.pop()`, and
@@ -131,10 +131,10 @@ Generic functions and aliases support defaults (`<T = Data>`) and constraints
 
 String literal unions define closed choices. Use a type alias to reuse a set of choices across parameters and bindings:
 
-```ebi
+```ebi-demo
 type Variant = "before" | "after"
 fn select_variant(variant: Variant): Variant { return variant }
-let selected = select_variant("before")
+select_variant("before")
 ```
 
 The standard library provides `Easing` and `EditAnimation` for timing and
@@ -147,7 +147,7 @@ Use `match` to branch on a string or enum value. Each `case` has a block,
 and only the matching block runs. Use a final `case _` for any remaining
 values. For a string without a fixed set of values, a fallback is required.
 
-```ebi
+```ebi-demo
 fn priority(status: String): Number {
     match status {
         case "urgent" { return 0 }
@@ -155,6 +155,7 @@ fn priority(status: String): Number {
         case _ { return 2 }
     }
 }
+priority("urgent")
 ```
 
 ## Units, exact math, and matrices
@@ -176,12 +177,16 @@ fn priority(status: String): Number {
 `reflect(default, key=..., label=...)` exposes a typed runtime input at
 module scope:
 
-```ebi
-let color1 = reflect(Color(), label="Display Color")
+```ebi-demo
+let title = reflect("Opening titles")
 let accent = reflect(Color("blue3"), key="palette.accent", label="Accent Color")
-let optional_count: Option<Number> = reflect(None)
-let style = { fill=reflect(Color()), radius=reflect(12pt) }
+let max_lines: Option<Number> = reflect(None)
+let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
+{title=title, colors=[accent, style.fill], max_lines=max_lines, style=style}
 ```
+
+Use the reflected inputs to try new values. Enter JSON, for example `"red3"`,
+`"16pt"`, or `4`. Clear a field to restore its default.
 
 * Default keys are `relative/file.ebi::variable_name` (plus nested field
   paths such as `style.fill`). Explicit `key="..."` stays stable across

@@ -304,6 +304,30 @@ impl Editor {
     }
 
     pub fn draw(&mut self, canvas: &Canvas) -> Result<(), String> {
+        self.draw_with_inline(canvas, None)
+    }
+
+    pub fn inline_visible(&mut self, text: &str) -> bool {
+        let after = &self.buffer.source()[self.buffer.caret_byte()..];
+        if !after.is_empty() && (!after.starts_with(['\r', '\n']) || text.contains('\n')) {
+            return false;
+        }
+        let [width, height] = self.scroll_extents().0;
+        let caret = self.caret_rect();
+        let first = text.lines().next().unwrap_or_default();
+        let indent = first
+            .chars()
+            .take_while(|ch| ch.is_whitespace())
+            .map(|ch| if ch == '\t' { 4 } else { 1 })
+            .sum::<usize>();
+        !first.trim().is_empty()
+            && caret.left() >= 0.
+            && caret.left() + (indent + 1) as f32 * FONT_SIZE <= width
+            && caret.top() >= 0.
+            && caret.bottom() <= height
+    }
+
+    pub fn draw_with_inline(&mut self, canvas: &Canvas, ghost: Option<&str>) -> Result<(), String> {
         let theme = self.palette();
         fill(
             canvas,
@@ -374,11 +398,41 @@ impl Editor {
             }
         }
         canvas.restore();
+        let mut inline_drawn = Ok(());
         if let Some(caret) = caret {
+            if let Some(ghost) = ghost {
+                let (first, rest) = ghost.split_once('\n').unwrap_or((ghost, ""));
+                let theme = Theme {
+                    view_fg: theme.view_fg.alpha_multiply(0.45),
+                    ..theme
+                };
+                for (text, offset) in [
+                    (first, Vec2::new(caret.left(), caret.top())),
+                    (rest, Vec2::new(origin.x, caret.bottom())),
+                ] {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let label = code_layout(text, &[], None, theme, self.dark);
+                    canvas.save();
+                    canvas.translate(offset);
+                    inline_drawn = draw_layout(
+                        canvas,
+                        &label,
+                        Some([-offset.y, viewport[1] - offset.y]),
+                        &mut self.glyphs,
+                    );
+                    canvas.restore();
+                    if inline_drawn.is_err() {
+                        break;
+                    }
+                }
+            }
             fill(canvas, caret, theme.view_fg);
         }
         canvas.restore();
         drawn?;
+        inline_drawn?;
         for scrollbar in self.scrollbars().into_iter().flatten() {
             nori::scrollbar::draw(scrollbar, |shape| canvas.rounded_rect(shape));
         }

@@ -3,7 +3,13 @@ name = "shrimply-components-core"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+copilot = ["dep:async-channel", "dep:ebi-lsp", "dep:tempfile"]
+
 [dependencies]
+async-channel = { workspace = true, optional = true }
+ebi-lsp = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 panko = { workspace = true }

@@ -69,8 +69,8 @@ async function buildRuntime() {
   // Browsers block module imports and fetch() from file pages. Pack a classic script for those pages.
   const local = join(pkg, "local-runtime.entry.js");
   const gzip = Buffer.from(await Bun.file(join(pkg, "ebi_web_bg.wasm.gz")).bytes()).toString("base64");
-  await Bun.write(local, `import init, { CodeEditor, Player } from "./ebi_web.js";
-window.ebiLocal = { default: init, CodeEditor, Player, gzip: ${JSON.stringify(gzip)} };`);
+  await Bun.write(local, `import init, { CodeEditor, Evaluator, Player, load_default_fonts } from "./ebi_web.js";
+window.ebiLocal = { default: init, CodeEditor, Evaluator, Player, load_default_fonts, gzip: ${JSON.stringify(gzip)} };`);
   try {
     const localBuild = await Bun.build({
       entrypoints: [local],

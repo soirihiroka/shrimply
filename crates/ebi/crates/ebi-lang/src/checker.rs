@@ -33,6 +33,15 @@ pub(crate) enum ExpressionContext {
     RenderTemplate,
     Coerce(Type, CastContext),
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) enum ModuleMode {
+    #[default]
+    Import,
+    Scene,
+    Result,
+}
+
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct Checked {
     /// Statement start -> index in the named export's canonical signatures.
@@ -51,9 +60,15 @@ pub struct Checked {
     pub binding_types: BTreeMap<usize, Type>,
     /// Present when entry execution can collect or return an Animation value.
     pub output_type: Option<Type>,
+    pub(crate) mode: ModuleMode,
+    pub(crate) result_expression: Option<usize>,
 }
 
 impl Checked {
+    pub(crate) fn is_result_expression(&self, statement: &Statement) -> bool {
+        self.result_expression == Some(statement.span.start)
+    }
+
     pub(crate) fn call_arguments<'a>(
         &'a self,
         span: Span,
@@ -63,15 +78,15 @@ impl Checked {
     }
 }
 
-pub fn check(
+pub(crate) fn check(
     source: &str,
     module: &Module,
     imports: &BTreeMap<String, std::sync::Arc<Checked>>,
-    root: bool,
+    mode: ModuleMode,
     type_budget: &std::cell::Cell<usize>,
     limits: &crate::Limits,
 ) -> Result<Checked, Diagnostic> {
-    check_module(source, module, imports, root, type_budget, limits, None)
+    check_module(source, module, imports, mode, type_budget, limits, None)
 }
 
 pub(crate) fn check_expression(
@@ -85,7 +100,7 @@ pub(crate) fn check_expression(
         source,
         module,
         &BTreeMap::new(),
-        true,
+        ModuleMode::Result,
         type_budget,
         limits,
         Some(interface),
@@ -96,11 +111,18 @@ fn check_module(
     source: &str,
     module: &Module,
     imports: &BTreeMap<String, std::sync::Arc<Checked>>,
-    root: bool,
+    mode: ModuleMode,
     type_budget: &std::cell::Cell<usize>,
     limits: &crate::Limits,
     interface: Option<&crate::expression::Interface>,
 ) -> Result<Checked, Diagnostic> {
+    let result_expression = module
+        .statements
+        .last()
+        .filter(|statement| {
+            mode == ModuleMode::Result && matches!(statement.kind, StatementKind::Expr(_))
+        })
+        .map(|statement| statement.span.start);
     let mut checker = Checker {
         source,
         interface,
@@ -127,7 +149,8 @@ fn check_module(
         function_capabilities: None,
         external_reads: BTreeSet::new(),
         calls: BTreeMap::new(),
-        root,
+        mode,
+        result_expression,
         collects_output: false,
     };
     let mut env = Environment::new();
@@ -302,7 +325,7 @@ fn check_module(
                 )?;
             }
             _ => {
-                if interface.is_some() && entry_returns {
+                if mode == ModuleMode::Result && entry_returns {
                     return Err(checker.error(
                         "S112",
                         "unreachable statement after return",
@@ -419,7 +442,7 @@ fn check_module(
     for statement in &module.statements {
         check_signal_purity(&checker, statement, &env)?;
     }
-    if !root {
+    if mode == ModuleMode::Import {
         let mut invalid = None;
         for statement in &module.statements {
             statement.visit_expressions(&mut |expr| {
@@ -454,6 +477,8 @@ fn check_module(
         )
         .collect();
     Ok(Checked {
+        mode,
+        result_expression,
         output_type: interface
             .map(|interface| interface.result.clone())
             .or_else(|| (entry_returns || checker.collects_output).then_some(Type::Animation)),
@@ -508,7 +533,8 @@ struct Checker<'a> {
     function_capabilities: Option<ebi_core::FnCapabilities>,
     external_reads: BTreeSet<String>,
     calls: BTreeMap<String, BTreeSet<String>>,
-    root: bool,
+    mode: ModuleMode,
+    result_expression: Option<usize>,
     collects_output: bool,
 }
 impl Checker<'_> {
@@ -1053,6 +1079,45 @@ impl Checker<'_> {
         }
         Ok(())
     }
+    fn check_return(
+        &mut self,
+        expr: Option<&Expr>,
+        env: &Environment,
+        result: Option<&Type>,
+        variables: &BTreeMap<String, Type>,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if result.is_none() && self.mode == ModuleMode::Result && self.function.is_none() {
+            if let Some(expr) = expr {
+                self.expression(expr, env, None, variables)?;
+            }
+            return Ok(());
+        }
+        let expected = result
+            .or_else(|| {
+                (self.mode == ModuleMode::Scene && self.function.is_none())
+                    .then_some(&Type::Animation)
+            })
+            .ok_or_else(|| self.error("S110", "return is only valid inside fn", span))?;
+        let expected = if let Type::Signal(inner) = expected {
+            inner.as_ref()
+        } else {
+            expected
+        };
+        if let Some(expr) = expr {
+            let ty = self.expression(expr, env, Some(expected), variables)?;
+            let context = if self.interface.is_some() && self.function.is_none() {
+                CastContext::Argument
+            } else {
+                CastContext::Units
+            };
+            let ty = self.coerce_scalar(expected, ty, expr.span, context)?;
+            self.expect(expected, &ty, expr.span)
+        } else {
+            self.expect(expected, &Type::Unit, span)
+        }
+    }
+
     fn block(
         &mut self,
         body: &[Statement],
@@ -1174,18 +1239,26 @@ impl Checker<'_> {
                     let actual =
                         self.coerce_scalar(&expected, actual, value.span, CastContext::Units)?;
                     self.expect(&expected, &actual, value.span)?;
-                    if !self.root && self.function.is_none() {
+                    if self.mode == ModuleMode::Import && self.function.is_none() {
                         return Err(self.error("S115", "imported modules may initialize mutable cells but cannot reassign them while importing; perform the edit in a helper called from the root script", statement.span));
                     }
+                }
+                StatementKind::Expr(expr)
+                    if self.result_expression == Some(statement.span.start) && result.is_some() =>
+                {
+                    self.check_return(Some(expr), env, result, variables, statement.span)?;
+                    returned = true;
                 }
                 StatementKind::Expr(expr) => {
                     let ty = self.expression(expr, env, None, variables)?;
                     if matches!(ty, Type::Animation | Type::Element)
-                        && self.root
+                        && self.mode != ModuleMode::Import
                         && self.function.is_none()
                     {
                         self.collects_output = true;
-                    } else if !matches!(ty, Type::Animation | Type::Unit) {
+                    } else if !matches!(ty, Type::Animation | Type::Unit)
+                        && self.result_expression != Some(statement.span.start)
+                    {
                         return Err(self.error(
                             "S114",
                             format!(
@@ -1196,33 +1269,7 @@ impl Checker<'_> {
                     }
                 }
                 StatementKind::Return(expr) => {
-                    let entry_type = Type::Animation;
-                    let result = result
-                        .or_else(|| (self.root && self.function.is_none()).then_some(&entry_type));
-                    let Some(expected) = result else {
-                        return Err(self.error(
-                            "S110",
-                            "return is only valid inside fn",
-                            statement.span,
-                        ));
-                    };
-                    let expected = if let Type::Signal(inner) = expected {
-                        inner.as_ref()
-                    } else {
-                        expected
-                    };
-                    if let Some(expr) = expr {
-                        let ty = self.expression(expr, env, Some(expected), variables)?;
-                        let context = if self.interface.is_some() && self.function.is_none() {
-                            CastContext::Argument
-                        } else {
-                            CastContext::Units
-                        };
-                        let ty = self.coerce_scalar(expected, ty, expr.span, context)?;
-                        self.expect(expected, &ty, expr.span)?;
-                    } else {
-                        self.expect(expected, &Type::Unit, statement.span)?;
-                    }
+                    self.check_return(expr.as_ref(), env, result, variables, statement.span)?;
                     returned = true;
                 }
                 StatementKind::If { condition, yes, no } => {

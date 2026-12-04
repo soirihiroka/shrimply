@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
-pub(crate) struct Document {
+pub struct Document {
     pub text: String,
     pub version: i64,
     starts: Vec<(usize, usize)>,
@@ -197,7 +197,7 @@ pub(crate) fn path(uri: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(decoded))
 }
 
-pub(crate) fn uri(path: &Path) -> Result<String, String> {
+pub fn uri(path: &Path) -> Result<String, String> {
     let absolute = std::path::absolute(path).map_err(|error| error.to_string())?;
     let path = absolute
         .to_str()

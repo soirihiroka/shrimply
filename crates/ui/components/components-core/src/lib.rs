@@ -1,5 +1,7 @@
 pub mod about;
 pub mod color;
+#[cfg(feature = "copilot")]
+pub mod copilot;
 pub mod file_picker;
 pub mod layered;
 pub mod layout;

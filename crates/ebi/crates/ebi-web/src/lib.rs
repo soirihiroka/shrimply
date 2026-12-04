@@ -1,15 +1,18 @@
 #![cfg(target_arch = "wasm32")]
 
 use ebi_core::code::{Document, Highlight, Language, normalize_highlights};
-use ebi_core::{Fraction, Viewport, math::to_f64};
+use ebi_core::{Animation, math::to_f64};
 use ebi_lang::editing::parse_source;
 use ebi_render::{GpuRenderer, Options, Renderer, Scene, TextureBake, wgpu};
-use ebi_runtime::SourceRuntime;
 use panko_core::{Time, nonnegative_frame_index};
 use std::time::Duration;
 use wasm_bindgen::prelude::*;
 mod editor;
+mod evaluation;
 mod fonts;
+mod result;
+
+use evaluation::{Evaluation, Evaluator};
 
 /// Highlight with the native expression editor or Code parser, returning UTF-8-safe runs.
 #[wasm_bindgen]
@@ -84,13 +87,9 @@ fn acquire_frame(
 #[wasm_bindgen]
 pub struct Player {
     surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    graphics: Graphics,
     configuration: wgpu::SurfaceConfiguration,
-    gpu: GpuRenderer,
-    texture_gpu: Option<GpuRenderer>,
-    sources: fonts::WebSources,
-    engine: SourceRuntime,
+    evaluator: Evaluator,
     renderer: Renderer,
     scene: Option<Scene>,
     _instance: wgpu::Instance,
@@ -107,39 +106,14 @@ impl Player {
         if load_default_fonts.unwrap_or(true) {
             fonts::load_defaults().await?;
         }
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
-        let instance = wgpu::Instance::new(descriptor);
         let (width, height) = (canvas.width(), canvas.height());
-        if width == 0 || height == 0 {
-            return Err(JsError::new("Ebi canvas dimensions must be positive"));
-        }
-        let mut viewport = Viewport {
-            width,
-            height,
-            ..Default::default()
-        };
-        if let Some(rate) = frame_rate {
-            viewport.rate = Fraction::from(rate);
-        }
-        viewport.validate().map_err(|error| JsError::new(&error))?;
+        let instance = browser_instance();
         let surface = instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
             .map_err(|error| JsError::new(&format!("Create Ebi WebGPU canvas: {error}")))?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| JsError::new(&format!("Request Ebi WebGPU adapter: {error}")))?;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Ebi web device"),
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| JsError::new(&format!("Create Ebi WebGPU device: {error}")))?;
+        let adapter = request_adapter(&instance, Some(&surface)).await?;
+        let (device, queue) = request_device(&adapter).await?;
+        let evaluator = Evaluator::for_viewport(width, height, frame_rate, false)?;
         validate_surface_size(&device, width, height)?;
         let mut configuration = surface
             .get_default_config(&adapter, width, height)
@@ -147,22 +121,17 @@ impl Player {
         configuration.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         surface.configure(&device, &configuration);
-        let gpu = GpuRenderer::new(device.clone(), queue.clone(), configuration.format);
+        let graphics = Graphics::new(device.clone(), queue, configuration.format);
         if let Some(error) = validation.pop().await {
             return Err(JsError::new(&format!(
                 "Configure Ebi WebGPU renderer: {error}"
             )));
         }
-        ebi_render::install_texture_drawing();
         Ok(Self {
             surface,
-            device,
-            queue,
+            graphics,
             configuration,
-            gpu,
-            texture_gpu: None,
-            sources: fonts::WebSources::default(),
-            engine: SourceRuntime::new(viewport),
+            evaluator,
             renderer: Renderer::default(),
             scene: None,
             _instance: instance,
@@ -174,83 +143,37 @@ impl Player {
         if (width, height) == (self.configuration.width, self.configuration.height) {
             return Ok(());
         }
-        validate_surface_size(&self.device, width, height)?;
+        validate_surface_size(&self.graphics.device, width, height)?;
         self.configuration.width = width;
         self.configuration.height = height;
-        self.surface.configure(&self.device, &self.configuration);
+        self.surface
+            .configure(&self.graphics.device, &self.configuration);
         Ok(())
     }
 
     /// Supply files by the paths used within an Ebi project.
     pub fn set_source(&mut self, path: String, bytes: Vec<u8>) {
-        self.sources.local.files.insert(path, bytes);
+        self.evaluator.set_source(path, bytes);
     }
 
     /// Prepare the main module and return its duration in seconds.
     pub fn load(&mut self, path: &str) -> Result<f64, JsValue> {
-        self.sources.take_missing();
-        let prepared = self
-            .engine
-            .prepare(path, &self.sources, &Default::default())
-            .map_err(|diagnostic| {
-                let error: JsValue = JsError::new(&diagnostic.to_string()).into();
-                if diagnostic.source == path
-                    && let Some(bytes) = self.sources.local.files.get(path)
-                    && let Ok(source) = std::str::from_utf8(bytes)
-                    && let (Some(start), Some(end)) = (
-                        source.get(..diagnostic.span.start),
-                        source.get(..diagnostic.span.end),
-                    )
-                {
-                    let range = js_sys::Array::of2(
-                        &JsValue::from_f64(start.encode_utf16().count() as f64),
-                        &JsValue::from_f64(end.encode_utf16().count() as f64),
-                    );
-                    let _ = js_sys::Reflect::set(&error, &JsValue::from_str("range"), &range);
-                }
-                error
-            })?;
-        let duration = to_f64(prepared.animation.duration).map_err(|error| JsError::new(&error))?;
-        self.scene = Some(
-            self.renderer
-                .prepare(prepared.animation)
-                .map_err(|error| JsError::new(&error))?,
-        );
-        Ok(duration)
+        let prepared = self.evaluator.prepare(path, &Default::default())?;
+        self.show_animation(prepared.animation).map_err(Into::into)
     }
 
     /// Resolve remote assets, Google Fonts, and GPU texture bakes while preparing the module.
     pub async fn load_with_fonts(&mut self, path: &str) -> Result<f64, JsValue> {
-        let mut requested = std::collections::BTreeSet::new();
-        let mut budget = ebi_data::Limits::default().max_bytes;
-        for _ in 0..128 {
-            let (result, bake) = TextureBake::capture(|| self.load(path));
-            let missing = self.sources.take_missing();
-            if result.is_ok() || missing.is_empty() && bake.is_none() {
-                return result;
-            }
-            if let Some(bake) = bake {
-                bake.run(
-                    &self.device,
-                    &self.queue,
-                    &mut self.gpu,
-                    &mut self.texture_gpu,
-                )
-                .await
-                .map_err(|error| JsError::new(&error))?;
-            }
-            for url in missing {
-                if requested.len() >= fonts::RESOURCE_CACHE_ENTRIES
-                    || !requested.insert(url.clone())
-                {
-                    return Err(
-                        JsError::new("Ebi resources exceed the browser download budget").into(),
-                    );
-                }
-                budget = budget.saturating_sub(self.sources.fetch(url, budget).await?);
-            }
-        }
-        Err(JsError::new("Ebi preparation exceeded its asynchronous resource budget").into())
+        let prepared = self
+            .evaluator
+            .prepare_async(path, &Default::default(), Some(&mut self.graphics))
+            .await?;
+        self.show_animation(prepared.animation).map_err(Into::into)
+    }
+
+    /// Preview an already evaluated scene on this player's canvas.
+    pub fn show(&mut self, evaluation: &Evaluation) -> Result<f64, JsError> {
+        self.show_animation(evaluation.animation.clone())
     }
 
     /// Draw a sample, waiting for any newly evaluated Texture.draw operations.
@@ -260,14 +183,7 @@ impl Player {
             let Some(bake) = bake.filter(|_| result.is_err()) else {
                 return result;
             };
-            bake.run(
-                &self.device,
-                &self.queue,
-                &mut self.gpu,
-                &mut self.texture_gpu,
-            )
-            .await
-            .map_err(|error| JsError::new(&error))?;
+            self.graphics.bake(bake).await?;
         }
         Err(JsError::new("Ebi frame exceeded its texture bake budget"))
     }
@@ -310,14 +226,93 @@ impl Player {
             .renderer
             .record_gpu(scene, time, &options)
             .map_err(|error| JsError::new(&error))?;
-        let Some(texture) = acquire_frame(&self.surface, &self.device, &self.configuration)? else {
+        let Some(texture) =
+            acquire_frame(&self.surface, &self.graphics.device, &self.configuration)?
+        else {
             return Ok(());
         };
         let view = texture.texture.create_view(&Default::default());
-        self.gpu
+        self.graphics
+            .gpu
             .render(&recording, &view)
             .map_err(|error| JsError::new(&error))?;
-        self.queue.present(texture);
+        self.graphics.queue.present(texture);
         Ok(())
+    }
+}
+
+impl Player {
+    fn show_animation(&mut self, animation: Animation) -> Result<f64, JsError> {
+        let duration = to_f64(animation.duration).map_err(|error| JsError::new(&error))?;
+        self.scene = Some(
+            self.renderer
+                .prepare(animation)
+                .map_err(|error| JsError::new(&error))?,
+        );
+        Ok(duration)
+    }
+}
+
+fn browser_instance() -> wgpu::Instance {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
+    wgpu::Instance::new(descriptor)
+}
+
+async fn request_adapter(
+    instance: &wgpu::Instance,
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Result<wgpu::Adapter, JsError> {
+    instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            compatible_surface: surface,
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| JsError::new(&format!("Request Ebi WebGPU adapter: {error}")))
+}
+
+async fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), JsError> {
+    adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("Ebi web device"),
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| JsError::new(&format!("Create Ebi WebGPU device: {error}")))
+}
+
+struct Graphics {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    gpu: GpuRenderer,
+    texture_gpu: Option<GpuRenderer>,
+}
+
+impl Graphics {
+    fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        Self {
+            gpu: GpuRenderer::new(device.clone(), queue.clone(), format),
+            device,
+            queue,
+            texture_gpu: None,
+        }
+    }
+
+    async fn headless() -> Result<Self, JsError> {
+        let adapter = request_adapter(&browser_instance(), None).await?;
+        let (device, queue) = request_device(&adapter).await?;
+        Ok(Self::new(device, queue, wgpu::TextureFormat::Rgba8Unorm))
+    }
+
+    async fn bake(&mut self, bake: TextureBake) -> Result<(), JsError> {
+        bake.run(
+            &self.device,
+            &self.queue,
+            &mut self.gpu,
+            &mut self.texture_gpu,
+        )
+        .await
+        .map_err(|error| JsError::new(&error))
     }
 }

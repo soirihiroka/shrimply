@@ -186,7 +186,7 @@ mod tests {
             "helpers.ebi",
             &module,
             &BTreeMap::new(),
-            false,
+            super::super::ModuleMode::Import,
             &budget,
             &limits,
         )

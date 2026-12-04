@@ -169,6 +169,7 @@ fn property(
         }),
         Rc::new(|| {}),
         180,
+        None,
     ));
     expression.append(&output);
     let property = InspectorLayeredProperty::builder(config.label, editor, controller)

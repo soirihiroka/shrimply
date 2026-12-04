@@ -1,0 +1,219 @@
+import { pauseIcon, playIcon, previewMarkup } from "./playground-markup";
+
+export type Evaluation = { readonly metadata: string; free(): void };
+export type Player = {
+  resize(width: number, height: number): void;
+  show(evaluation: Evaluation): number;
+  draw_async(milliseconds: number): Promise<void>;
+  readonly indefinite: boolean;
+  free(): void;
+};
+
+export const defaultFrameRate = 60;
+
+export function describe(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export async function displayFrameRate(signal: AbortSignal) {
+  if (document.hidden || signal.aborted) return defaultFrameRate;
+  return new Promise<number>((resolve) => {
+    const sampleCount = 7;
+    const intervals: number[] = [];
+    let previous: number | undefined;
+    let frame = requestAnimationFrame(sample);
+    const timeout = setTimeout(useFallback, 400);
+    signal.addEventListener("abort", useFallback, { once: true });
+
+    function useFallback() {
+      finish(defaultFrameRate);
+    }
+
+    function finish(rate: number) {
+      cancelAnimationFrame(frame);
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", useFallback);
+      resolve(rate);
+    }
+
+    function sample(now: number) {
+      if (previous !== undefined) intervals.push(now - previous);
+      previous = now;
+      if (intervals.length < sampleCount) {
+        frame = requestAnimationFrame(sample);
+        return;
+      }
+      intervals.sort((a, b) => a - b);
+      const interval = intervals[Math.floor(sampleCount / 2)];
+      const rate = Math.round(1000 / interval);
+      const stable = intervals.slice(1, -1).every((sample) => Math.abs(sample - interval) <= interval * 0.2);
+      finish(stable && rate >= 24 && rate <= 1000 ? rate : defaultFrameRate);
+    }
+  });
+}
+
+export function sharedPreview(createPlayer: (canvas: HTMLCanvasElement) => Promise<Player>, frameRate: number, signal: AbortSignal) {
+  const panel = document.createElement("div");
+  panel.innerHTML = previewMarkup();
+  const canvas = panel.querySelector<HTMLCanvasElement>("[data-preview]")!;
+  const playbar = panel.querySelector<HTMLElement>(".ebi-playbar")!;
+  const playback = panel.querySelector<HTMLButtonElement>("[data-playback]")!;
+  const icon = playback.querySelector("path")!;
+  const timeline = panel.querySelector<HTMLInputElement>(".ebi-timeline")!;
+  const status = panel.querySelector<HTMLOutputElement>("output")!;
+  const spinner = panel.querySelector<SVGSVGElement>(".ebi-spinner")!;
+  let host: HTMLElement | undefined;
+  let requested: Evaluation | undefined;
+  let applied: Evaluation | undefined;
+  let player: Promise<Player> | undefined;
+  let duration = 0;
+  let indefinite = false;
+  let paused = false;
+  let position = 0;
+  let startTime: number | undefined;
+  let seekTime: number | undefined;
+  let frame = 0;
+  let drawing: Promise<void> | undefined;
+  let dirtySize = true;
+  let failed = false;
+
+  function setPosition(time: number) {
+    timeline.valueAsNumber = time / 1000;
+    timeline.style.setProperty("--played", (100 * time / duration) + "%");
+  }
+
+  function setPaused(next: boolean) {
+    paused = next;
+    const action = paused ? "Play" : "Pause";
+    playback.setAttribute("aria-label", action);
+    playback.title = action;
+    icon.setAttribute("d", paused ? playIcon : pauseIcon);
+    startTime = undefined;
+    schedule();
+  }
+
+  function schedule() {
+    if (!signal.aborted && requested && !failed && !frame && !drawing &&
+        (applied !== requested || dirtySize || seekTime !== undefined || !paused && !playback.hidden)) {
+      frame = requestAnimationFrame((now) => {
+        frame = 0;
+        drawing = draw(now).finally(() => {
+          drawing = undefined;
+          schedule();
+        });
+      });
+    }
+  }
+
+  async function draw(now: number) {
+    const evaluation = requested!;
+    try {
+      player ??= createPlayer(canvas).catch((error) => {
+        player = undefined;
+        throw error;
+      });
+      const renderer = await player;
+      if (signal.aborted || requested !== evaluation) return;
+      if (applied !== evaluation) {
+        duration = 1000 * renderer.show(evaluation);
+        now = performance.now();
+        indefinite = renderer.indefinite;
+        playback.hidden = !indefinite && duration <= 0;
+        playbar.hidden = playback.hidden;
+        timeline.hidden = indefinite || playback.hidden;
+        position = indefinite ? position : Math.min(position, duration);
+        seekTime = position;
+        startTime = undefined;
+        if (!timeline.hidden) timeline.max = String(duration / 1000);
+        applied = evaluation;
+      }
+      if (dirtySize) {
+        dirtySize = false;
+        const rect = canvas.getBoundingClientRect();
+        const width = Math.round(rect.width * devicePixelRatio);
+        const height = Math.round(rect.height * devicePixelRatio);
+        if (width > 0 && height > 0) renderer.resize(width, height);
+      }
+      // Sample frame centers to avoid repeating frames at display-clock boundaries.
+      const sample = now + 500 / frameRate;
+      const seek = seekTime;
+      seekTime = undefined;
+      if (seek !== undefined || startTime === undefined) startTime = sample - (seek ?? position);
+      const elapsed = Math.max(0, sample - startTime);
+      const time = seek ?? (paused || playback.hidden ? position : indefinite ? elapsed : elapsed % duration);
+      await renderer.draw_async(time);
+      if (signal.aborted || requested !== evaluation) return;
+      position = time;
+      spinner.toggleAttribute("hidden", true);
+      panel.removeAttribute("data-loading");
+      if (seekTime === undefined && !timeline.hidden) setPosition(time);
+    } catch (error) {
+      if (signal.aborted || requested !== evaluation) return;
+      failed = true;
+      playbar.hidden = true;
+      spinner.toggleAttribute("hidden", true);
+      status.textContent = describe(error);
+    }
+  }
+
+  function resize() {
+    dirtySize = true;
+    schedule();
+  }
+  function watchPixelDensity() {
+    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => {
+      resize();
+      watchPixelDensity();
+    }, { once: true, signal });
+  }
+  const observer = new ResizeObserver(resize);
+  observer.observe(canvas);
+  addEventListener("resize", resize, { signal });
+  watchPixelDensity();
+  playback.addEventListener("click", () => setPaused(!paused), { signal });
+  playbar.addEventListener("keydown", (event) => {
+    if (event.key !== " " || event.target === playback || playback.hidden ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    if (!event.repeat) playback.click();
+  }, { signal });
+  timeline.addEventListener("input", () => {
+    seekTime = timeline.valueAsNumber * 1000;
+    setPosition(seekTime);
+    schedule();
+  }, { signal });
+
+  signal.addEventListener("abort", () => {
+    observer.disconnect();
+    cancelAnimationFrame(frame);
+    void Promise.allSettled([drawing, player]).then(([, initialized]) => {
+      if (initialized.status === "fulfilled") initialized.value?.free();
+    });
+  }, { once: true });
+
+  return (slot?: HTMLElement, evaluation?: Evaluation) => {
+    if (host === slot && requested === evaluation) return;
+    requested = evaluation;
+    if (host !== slot) {
+      if (host) host.hidden = true;
+      host = slot;
+      position = 0;
+      seekTime = undefined;
+      applied = undefined;
+      if (host) {
+        host.append(panel);
+        host.hidden = false;
+      } else {
+        panel.remove();
+      }
+      setPaused(false);
+      dirtySize = true;
+    }
+    if (!requested) return;
+    failed = false;
+    status.textContent = "";
+    spinner.removeAttribute("hidden");
+    panel.setAttribute("data-loading", "");
+    schedule();
+  };
+}

@@ -1,0 +1,190 @@
+//! Copilot's stdio transport and the synthetic expression it edits.
+use ebi_lsp::{TextDocument, file_uri, transport};
+use serde_json::{Value, json};
+use std::{
+    io::BufReader,
+    path::Path,
+    process::{Child, Command, Stdio},
+    thread,
+};
+
+const QUEUE_CAPACITY: usize = 32;
+
+pub struct Process {
+    child: Child,
+    workspace: tempfile::TempDir,
+    outgoing: async_channel::Sender<Value>,
+    incoming: async_channel::Receiver<Result<Value, String>>,
+}
+
+impl Process {
+    pub fn start(config: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(config).map_err(|error| error.to_string())?;
+        let workspace = tempfile::Builder::new()
+            .prefix("shrimply-copilot-")
+            .tempdir()
+            .map_err(|error| error.to_string())?;
+        let mut child = Command::new("copilot-language-server")
+            .arg("--stdio")
+            .current_dir(workspace.path())
+            .env("XDG_CONFIG_HOME", config)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("copilot-language-server: {error}"))?;
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+        let (outgoing, writes) = async_channel::bounded(QUEUE_CAPACITY);
+        let (reads, incoming) = async_channel::bounded(QUEUE_CAPACITY);
+
+        thread::spawn(move || {
+            while let Ok(message) = writes.recv_blocking() {
+                if transport::write(&mut stdin, &message).is_err() {
+                    break;
+                }
+            }
+        });
+        thread::spawn(move || {
+            loop {
+                match transport::read(&mut stdout) {
+                    Ok(Some(message)) => {
+                        if reads.send_blocking(Ok(message)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        let _ = reads.send_blocking(Err(error));
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            workspace,
+            outgoing,
+            incoming,
+        })
+    }
+
+    pub fn initialize(&self, version: &str) -> Result<Value, String> {
+        let workspace = file_uri(self.workspace.path())?;
+        Ok(json!({
+            "processId": std::process::id(),
+            "workspaceFolders": [{"uri": workspace, "name": "Shrimply Expressions"}],
+            "capabilities": {
+                "workspace": {"workspaceFolders": true, "configuration": true},
+                "window": {"showDocument": {"support": true}},
+                "general": {"positionEncodings": ["utf-16"]}
+            },
+            "clientInfo": {"name": "Shrimply", "version": version},
+            "initializationOptions": {
+                "editorInfo": {"name": "Shrimply", "version": version},
+                "editorPluginInfo": {"name": "Shrimply", "version": version}
+            }
+        }))
+    }
+
+    pub fn expression_uri(&self, view: u64) -> Result<String, String> {
+        file_uri(&self.workspace.path().join(format!("expression-{view}.ebi")))
+    }
+
+    pub fn send(&self, message: Value) -> Result<(), String> {
+        self.outgoing
+            .try_send(message)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn incoming(&self) -> async_channel::Receiver<Result<Value, String>> {
+        self.incoming.clone()
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.outgoing.close();
+        self.incoming.close();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub struct Expression {
+    document: TextDocument,
+    prefix_bytes: usize,
+    caret: usize,
+}
+
+impl Expression {
+    pub fn new(prefix: String, source: &str, caret: usize, version: i64) -> Option<Self> {
+        let prefix_bytes = prefix.len();
+        if !source.is_char_boundary(caret) {
+            return None;
+        }
+        Some(Self {
+            document: TextDocument::new(prefix + source, version),
+            prefix_bytes,
+            caret: prefix_bytes + caret,
+        })
+    }
+
+    pub fn text(&self) -> &str {
+        &self.document.text
+    }
+
+    pub fn version(&self) -> i64 {
+        self.document.version
+    }
+
+    pub fn source(&self) -> &str {
+        &self.document.text[self.prefix_bytes..]
+    }
+
+    pub fn position(&self) -> Value {
+        self.document.position(self.caret)
+    }
+
+    pub fn end(&self) -> Value {
+        self.document.position(self.document.text.len())
+    }
+
+    /// Preview only insertions. A replacement may repeat existing text on either
+    /// side of the caret, but it must preserve all of that text.
+    pub fn insertion(&self, item: &Value) -> Option<Insertion> {
+        let range = &item["range"];
+        let (start, end) = if range.is_null() {
+            (self.caret, self.caret)
+        } else {
+            (
+                self.document.offset(&range["start"]).ok()?,
+                self.document.offset(&range["end"]).ok()?,
+            )
+        };
+        if !(self.prefix_bytes <= start && start <= self.caret && self.caret <= end) {
+            return None;
+        }
+        let text = item["insertText"]
+            .as_str()?
+            .replace("\r\n", "\n")
+            .replace('\r', "\n");
+        let text = text
+            .strip_prefix(&self.document.text[start..self.caret])?
+            .strip_suffix(&self.document.text[self.caret..end])?;
+        if text.trim().is_empty() || text.contains('\0') || text.len() > 4096 {
+            return None;
+        }
+        let mut source = String::from(self.source());
+        source.insert_str(self.caret - self.prefix_bytes, text);
+        Some(Insertion {
+            text: text.to_owned(),
+            source,
+        })
+    }
+}
+
+pub struct Insertion {
+    pub text: String,
+    pub source: String,
+}

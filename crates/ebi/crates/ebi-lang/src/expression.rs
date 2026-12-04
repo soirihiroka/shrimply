@@ -30,6 +30,18 @@ impl Interface {
         self
     }
 
+    pub fn inputs(&self) -> impl Iterator<Item = (&str, &Type)> {
+        self.inputs.iter().map(|(name, ty)| (name.as_str(), ty))
+    }
+
+    pub fn functions(&self) -> impl Iterator<Item = &prelude::Builtin> {
+        self.functions.values()
+    }
+
+    pub fn result(&self) -> &Type {
+        &self.result
+    }
+
     pub fn function(
         self,
         name: &'static str,
@@ -89,19 +101,15 @@ impl CheckedExpression {
         mut interface: Interface,
         mut limits: Limits,
     ) -> Result<Self, Diagnostic> {
-        let mut ast = parse(name, source, &limits)?;
-        let Some(last) = ast.statements.last_mut() else {
+        let ast = parse(name, source, &limits)?;
+        if ast.statements.is_empty() {
             return Err(Diagnostic::new(
                 "S110",
                 "expression must return a value",
                 name,
                 Span::default(),
             ));
-        };
-        last.kind = match std::mem::replace(&mut last.kind, StatementKind::Return(None)) {
-            StatementKind::Expr(value) => StatementKind::Return(Some(value)),
-            statement => statement,
-        };
+        }
         for name_in_scope in interface
             .inputs
             .keys()
