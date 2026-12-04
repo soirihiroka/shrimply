@@ -42,18 +42,26 @@ pub(super) fn set_inline_enabled(value: bool) -> Result<(), String> {
     with_client(|client| client.set_inline_enabled(value))
 }
 
-pub(super) fn account_action() -> Result<(), String> {
-    with_client(|client| client.account_action(&config_directory()))
+pub(super) fn log_in() -> Result<(), String> {
+    with_client(|client| client.log_in(&config_directory()))
+}
+
+pub(super) fn log_out() -> Result<(), String> {
+    with_client(Client::log_out)
 }
 
 pub(super) fn settings_group() -> Value {
     with_client(|client| {
         poll_client(client);
         let account = client.account();
-        let label = text(account.label());
+        let action = match account {
+            Account::LoggedOut | Account::Restoring => "desktop_copilot_login",
+            Account::LoggingIn => "desktop_copilot_cancel",
+            Account::LoggedIn | Account::LoggingOut => "desktop_copilot_logout",
+        };
         let mut controls = vec![json!({
-            "widget":"button","label":label,"enabled":account != Account::LoggingOut,
-            "command":{"action":"desktop_copilot_account"}
+            "widget":"button","label":text(account.label()),"enabled":account != Account::LoggingOut,
+            "command":{"action":action}
         })];
         if account == Account::LoggedIn {
             let enabled = client.enabled();

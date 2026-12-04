@@ -7,13 +7,14 @@ use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAutoresizingMaskOptions, NSBezelStyle, NSButton,
     NSCellImagePosition, NSColor, NSControl, NSControlSize, NSControlTextEditingDelegate, NSFont,
     NSImage, NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel,
-    NSPopUpButton, NSScrollView, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
-    NSSplitViewItemCollapseBehavior, NSStackView, NSStepper, NSTableColumn,
-    NSTableColumnResizingOptions, NSTableView, NSTableViewColumnAutoresizingStyle,
-    NSTableViewDataSource, NSTableViewDelegate, NSTableViewGridLineStyle, NSTableViewRowSizeStyle,
-    NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldBezelStyle, NSToolbar,
-    NSToolbarDelegate, NSToolbarItem, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView,
-    NSViewController, NSWindow, NSWindowDelegate, NSWindowTitleVisibility, NSWorkspace,
+    NSPasteboard, NSPasteboardTypeString, NSPopUpButton, NSScrollView, NSSplitViewController,
+    NSSplitViewDividerStyle, NSSplitViewItem, NSSplitViewItemCollapseBehavior, NSStackView,
+    NSStepper, NSTableColumn, NSTableColumnResizingOptions, NSTableView,
+    NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
+    NSTableViewGridLineStyle, NSTableViewRowSizeStyle, NSTableViewStyle, NSTextAlignment,
+    NSTextField, NSTextFieldBezelStyle, NSToolbar, NSToolbarDelegate, NSToolbarItem,
+    NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView, NSViewController, NSWindow,
+    NSWindowDelegate, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_core_graphics::CGPath;
 use objc2_foundation::{
@@ -534,9 +535,49 @@ impl SettingsWindow {
             ));
             alert.addButtonWithTitle(&NSString::from_str(text("Cancel").as_ref()));
             let content = column_stack(6.0, mtm);
-            let label = NSTextField::labelWithString(&NSString::from_str(code), mtm);
+            let code = NSString::from_str(code);
+            let label = NSTextField::labelWithString(&code, mtm);
             label.setSelectable(true);
             column_append(&content, &label);
+            let copied = NSTextField::labelWithString(
+                &NSString::from_str(text("Code copied").as_ref()),
+                mtm,
+            );
+            copied.setAlignment(NSTextAlignment::Center);
+            copied.setBackgroundColor(Some(&NSColor::selectedControlColor()));
+            copied.setDrawsBackground(true);
+            copied.setAlphaValue(0.0);
+            let copy = ActionButton::new(
+                text("Copy Code").as_ref(),
+                {
+                    let copied = Weak::new(&*copied);
+                    let timer = Cell::new(None::<Retained<NSTimer>>);
+                    move || {
+                        let pasteboard = NSPasteboard::generalPasteboard();
+                        pasteboard.clearContents();
+                        if unsafe { pasteboard.setString_forType(&code, NSPasteboardTypeString) }
+                            && let Some(label) = copied.load()
+                        {
+                            label.setAlphaValue(1.0);
+                            let copied = copied.clone();
+                            let hide = RcBlock::new(move |_| {
+                                if let Some(label) = copied.load() {
+                                    label.setAlphaValue(0.0);
+                                }
+                            });
+                            if let Some(previous) = timer.replace(Some(unsafe {
+                                NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                                    2.0, false, &hide,
+                                )
+                            })) {
+                                previous.invalidate();
+                            }
+                        }
+                    }
+                },
+                mtm,
+            );
+            column_append(&content, copy.view());
             if let Some(url) = state["browserLink"].as_str() {
                 let url = url.to_owned();
                 let open = ActionButton::new(
@@ -548,6 +589,7 @@ impl SettingsWindow {
                 );
                 column_append(&content, open.view());
             }
+            column_append(&content, &copied);
             content.setFrameSize(content.fittingSize());
             alert.setAccessoryView(Some(&content));
             let weak = Weak::new(self);

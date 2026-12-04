@@ -158,22 +158,22 @@ impl Client {
         self.error.as_deref()
     }
 
-    pub fn account_action(&mut self, config: &Path) -> Result<(), String> {
+    pub fn log_in(&mut self, config: &Path) -> Result<(), String> {
+        if !matches!(self.account, Account::LoggedOut | Account::Restoring) {
+            return Ok(());
+        }
         self.restore_attempted = true;
-        self.error = None;
-        match self.account {
-            Account::LoggedOut | Account::Restoring => {
-                self.reset();
-                self.start(config, Account::LoggingIn)?;
-            }
-            Account::LoggingIn => self.reset(),
-            Account::LoggedIn => {
-                self.clear_suggestions()?;
-                self.connection_mut()
-                    .request("signOut", json!({}), Reply::Logout)?;
-                self.account = Account::LoggingOut;
-            }
-            Account::LoggingOut => {}
+        self.reset();
+        self.start(config, Account::LoggingIn)
+    }
+
+    pub fn log_out(&mut self) -> Result<(), String> {
+        if self.account == Account::LoggedIn {
+            self.error = None;
+            self.clear_suggestions()?;
+            self.connection_mut()
+                .request("signOut", json!({}), Reply::Logout)?;
+            self.account = Account::LoggingOut;
         }
         Ok(())
     }

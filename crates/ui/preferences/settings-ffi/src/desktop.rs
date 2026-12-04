@@ -102,7 +102,9 @@ impl Settings {
         request: &Value,
     ) -> Result<(), String> {
         match request["action"].as_str() {
-            Some("desktop_copilot_account") => super::copilot::account_action()?,
+            Some("desktop_copilot_login") => super::copilot::log_in()?,
+            Some("desktop_copilot_cancel") => super::copilot::cancel_login(),
+            Some("desktop_copilot_logout") => super::copilot::log_out()?,
             Some("desktop_copilot_set_inline") => super::copilot::set_inline_enabled(
                 request["value"]
                     .as_bool()

@@ -19,8 +19,13 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 thread_local! {
     static SESSION: RefCell<Option<Rc<Session>>> = const { RefCell::new(None) };
     static RESTORE_ATTEMPTED: Cell<bool> = const { Cell::new(false) };
-    static ACCOUNT_BUTTONS: RefCell<Vec<glib::WeakRef<gtk::Button>>> = const { RefCell::new(Vec::new()) };
+    static ACCOUNT_BUTTONS: RefCell<Vec<AccountButtons>> = const { RefCell::new(Vec::new()) };
     static COMPLETION_SWITCHES: RefCell<Vec<glib::WeakRef<adw::SwitchRow>>> = const { RefCell::new(Vec::new()) };
+}
+
+struct AccountButtons {
+    login: glib::WeakRef<gtk::Button>,
+    logout: glib::WeakRef<gtk::Button>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -242,7 +247,10 @@ impl Session {
         code_label.add_css_class("monospace");
         let copy = gtk::Button::with_label(tr!("Copy Code").as_ref());
         copy.set_halign(gtk::Align::Center);
-        copy.connect_clicked(move |button| button.clipboard().set_text(&code));
+        copy.connect_clicked(move |button| {
+            button.clipboard().set_text(&code);
+            crate::toast::show_confirmation_for_widget(button, "Code copied");
+        });
         content.append(&code_label);
         content.append(&copy);
         if let Some(uri) = browser_link {
@@ -251,7 +259,9 @@ impl Session {
                 tr!("Open GitHub").as_ref(),
             ));
         }
-        dialog.set_extra_child(Some(&content));
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&content));
+        dialog.set_extra_child(Some(&toasts));
         dialog.add_response("cancel", tr!("Cancel").as_ref());
         dialog.set_close_response("cancel");
         let weak = Rc::downgrade(self);
@@ -539,18 +549,28 @@ fn update_controls() {
         })
     });
     ACCOUNT_BUTTONS.with_borrow_mut(|buttons| {
-        buttons.retain(|button| {
-            let Some(button) = button.upgrade() else {
+        buttons.retain(|buttons| {
+            let (Some(login), Some(logout)) = (buttons.login.upgrade(), buttons.logout.upgrade())
+            else {
                 return false;
             };
-            let label = match phase {
-                None | Some(Phase::Restoring) => tr!("Log In"),
-                Some(Phase::SigningIn) => tr!("Cancel Login"),
-                Some(Phase::Connected) => tr!("Log Out"),
-                Some(Phase::SigningOut) => tr!("Logging Out…"),
+            let show_logout = matches!(phase, Some(Phase::Connected | Phase::SigningOut));
+            let signing_out = phase == Some(Phase::SigningOut);
+            let login_label = if phase == Some(Phase::SigningIn) {
+                tr!("Cancel Login")
+            } else {
+                tr!("Log In")
             };
-            button.set_label(label.as_ref());
-            button.set_sensitive(phase != Some(Phase::SigningOut));
+            let logout_label = if signing_out {
+                tr!("Logging Out…")
+            } else {
+                tr!("Log Out")
+            };
+            login.set_visible(!show_logout);
+            login.set_label(login_label.as_ref());
+            logout.set_visible(show_logout);
+            logout.set_label(logout_label.as_ref());
+            logout.set_sensitive(!signing_out);
             true
         });
     });
@@ -575,9 +595,9 @@ pub fn restore_account(window: &gtk::Window) {
     }
 }
 
-pub fn account_button() -> gtk::Button {
-    let button = gtk::Button::new();
-    button.connect_clicked(|button| {
+pub fn account_controls() -> gtk::Box {
+    let login = gtk::Button::new();
+    login.connect_clicked(|button| {
         let session = SESSION.with_borrow(Clone::clone);
         let window = button.root().and_downcast::<gtk::Window>();
         if let Some(session) = session {
@@ -587,21 +607,34 @@ pub fn account_button() -> gtk::Button {
                     session.stop();
                     return;
                 }
-                Phase::Connected => {
-                    session.parent.set(window.as_ref());
-                    session.sign_out();
-                    return;
-                }
-                Phase::SigningOut => return,
+                Phase::Connected | Phase::SigningOut => return,
             }
         }
         if let Err(error) = Session::start(window.as_ref(), Phase::SigningIn) {
             alert(window.as_ref(), &error);
         }
     });
-    ACCOUNT_BUTTONS.with_borrow_mut(|buttons| buttons.push(button.downgrade()));
+    let logout = gtk::Button::new();
+    logout.connect_clicked(|button| {
+        let session = SESSION.with_borrow(Clone::clone);
+        if let Some(session) = session.filter(|session| session.phase.get() == Phase::Connected) {
+            session
+                .parent
+                .set(button.root().and_downcast::<gtk::Window>().as_ref());
+            session.sign_out();
+        }
+    });
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    controls.append(&login);
+    controls.append(&logout);
+    ACCOUNT_BUTTONS.with_borrow_mut(|buttons| {
+        buttons.push(AccountButtons {
+            login: login.downgrade(),
+            logout: logout.downgrade(),
+        });
+    });
     update_controls();
-    button
+    controls
 }
 
 pub fn completion_switch() -> adw::SwitchRow {

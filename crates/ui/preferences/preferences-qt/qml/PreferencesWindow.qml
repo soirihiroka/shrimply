@@ -116,22 +116,57 @@ ApplicationWindow {
         anchors.centerIn: Overlay.overlay
         standardButtons: Dialog.Cancel
         onRejected: backend.cancelCopilotLogin()
-        contentItem: ColumnLayout {
+        onClosed: codeCopied.stop()
+        contentItem: Item {
+            implicitWidth: loginContent.implicitWidth
+            implicitHeight: loginContent.implicitHeight
+
+            ColumnLayout {
+                id: loginContent
+                anchors.fill: parent
+
+                Label {
+                    text: backend.translate("Enter this one-time code in the browser.")
+                }
+                TextField {
+                    id: copilotCode
+                    text: root.copilot.code || ""
+                    readOnly: true
+                    selectByMouse: true
+                    horizontalAlignment: TextInput.AlignHCenter
+                    Layout.fillWidth: true
+                }
+                Button {
+                    text: backend.translate("Copy Code")
+                    Layout.alignment: Qt.AlignHCenter
+                    onClicked: {
+                        copilotCode.selectAll()
+                        copilotCode.copy()
+                        codeCopied.restart()
+                    }
+                }
+                Button {
+                    visible: !!root.copilot.browserLink
+                    text: backend.translate("Open GitHub")
+                    onClicked: Qt.openUrlExternally(root.copilot.browserLink)
+                }
+            }
             Label {
-                text: backend.translate("Enter this one-time code in the browser.")
+                visible: codeCopied.running
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                padding: 8
+                text: backend.translate("Code copied")
+                color: palette.highlightedText
+                background: Rectangle {
+                    color: palette.highlight
+                    radius: 6
+                }
             }
-            TextField {
-                text: root.copilot.code || ""
-                readOnly: true
-                selectByMouse: true
-                horizontalAlignment: TextInput.AlignHCenter
-                Layout.fillWidth: true
-            }
-            Button {
-                visible: !!root.copilot.browserLink
-                text: backend.translate("Open GitHub")
-                onClicked: Qt.openUrlExternally(root.copilot.browserLink)
-            }
+        }
+        Timer {
+            id: codeCopied
+            interval: 2000
         }
     }
     Shortcut {

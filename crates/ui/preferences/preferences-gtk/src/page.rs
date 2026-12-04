@@ -64,11 +64,10 @@ pub fn show_settings(
                     page.add(&section);
                 }
                 if id == PreferencePage::Integrations {
-                    let button = copilot::account_button();
-                    button.set_valign(gtk::Align::Center);
+                    let controls = copilot::account_controls();
+                    controls.set_valign(gtk::Align::Center);
                     let row = adw::ActionRow::builder().title("GitHub Copilot").build();
-                    row.add_suffix(&button);
-                    row.set_activatable_widget(Some(&button));
+                    row.add_suffix(&controls);
                     let section = adw::PreferencesGroup::new();
                     section.add(&row);
                     section.add(&copilot::completion_switch());
