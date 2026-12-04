@@ -32,6 +32,10 @@ pub(crate) fn methods() -> &'static [Builtin] {
         Op::all()
             .filter(|operation| operation.is_method())
             .map(declaration)
+            .chain([Builtin {
+                name: Op::ALPHA_ALIAS,
+                ..declaration(Op::Alpha)
+            }])
             .collect()
     })
 }

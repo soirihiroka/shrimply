@@ -1560,6 +1560,34 @@ wait(1s)
     }
 
     #[test]
+    fn typing_a_dot_completes_methods_on_calls_and_chains() {
+        for (source, input, expected) in [
+            (r#"Color("blue1")"#, ".", "with_alpha"),
+            (r#"Color("blue1")"#, ".", "alpha"),
+            (r#"Color("blue1").alpha(50%)"#, ".", "mix"),
+            (
+                "let blue = Color(\"blue1\").alpha(50%)\nblue",
+                ".wi",
+                "with_alpha",
+            ),
+            ("Random(51)", ".", "choose"),
+        ] {
+            let mut editor = EditorBuffer::script(source.into());
+            editor.move_utf16(source.encode_utf16().count(), false);
+            editor.type_text(input);
+            let (candidates, _) = editor
+                .completion()
+                .unwrap_or_else(|| panic!("no completions for {source}{input}"));
+            let index = candidates
+                .iter()
+                .position(|candidate| candidate.name == expected)
+                .unwrap_or_else(|| panic!("{source}{input}: missing {expected}"));
+            editor.accept_completion(index);
+            assert_eq!(editor.source(), format!("{source}.{expected}"));
+        }
+    }
+
+    #[test]
     fn typing_a_border_color_completes_the_utility_with_an_explicit_width() {
         let source = "<Text border_width={1pt} border-bl font_size={72pt}>Hello</Text>";
         let cursor = source.find(" font_size").unwrap();

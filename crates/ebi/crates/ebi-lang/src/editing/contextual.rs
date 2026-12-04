@@ -117,7 +117,13 @@ fn candidates(
     })
 }
 
-fn receiver_type(source: &str, recovery: &Recovery, name: &str, cursor: usize) -> Option<Type> {
+fn binding_type(
+    source: &str,
+    recovery: &Recovery,
+    name: &str,
+    cursor: usize,
+    depth: usize,
+) -> Option<Type> {
     let symbol = collect_symbols(&recovery.module, None, source.len())
         .into_iter()
         .filter(|symbol| symbol.name == name && visible(symbol, cursor))
@@ -138,16 +144,27 @@ fn receiver_type(source: &str, recovery: &Recovery, name: &str, cursor: usize) -
                         .and_then(|entry| entry.definition.instantiate(Vec::new()).ok()),
                     _ => None,
                 }
-                .or_else(|| match &value.kind {
-                    ExprKind::Call { callee, .. } => prelude::builtin(&callee.qualified_name()?)
-                        .map(|builtin| builtin.result.clone()),
-                    ExprKind::String(_) | ExprKind::Template(_) => Some(Type::String),
-                    _ => None,
-                });
+                .or_else(|| receiver_type(source, recovery, value, depth));
             }
         });
     }
     result
+}
+
+fn receiver_type(
+    source: &str,
+    recovery: &Recovery,
+    expression: &Expr,
+    depth: usize,
+) -> Option<Type> {
+    let depth = depth.checked_sub(1)?;
+    match &expression.kind {
+        ExprKind::Name(name) => binding_type(source, recovery, name, expression.span.start, depth),
+        ExprKind::Call { callee, .. } => resolve_native_callee(source, recovery, callee, depth)
+            .map(|(builtin, _)| builtin.result.clone()),
+        ExprKind::String(_) | ExprKind::Template(_) => Some(Type::String),
+        _ => None,
+    }
 }
 
 pub(super) fn native_callee(
@@ -155,22 +172,64 @@ pub(super) fn native_callee(
     recovery: &Recovery,
     callee: &Expr,
 ) -> Option<(&'static prelude::Builtin, bool)> {
+    resolve_native_callee(
+        source,
+        recovery,
+        callee,
+        crate::Limits::default().max_call_depth,
+    )
+}
+
+fn resolve_native_callee(
+    source: &str,
+    recovery: &Recovery,
+    callee: &Expr,
+    depth: usize,
+) -> Option<(&'static prelude::Builtin, bool)> {
     if let Some(builtin) = prelude::qualified_builtin(callee) {
         return Some((builtin, false));
     }
     match &callee.kind {
         ExprKind::Name(name) => prelude::builtin(name).map(|builtin| (builtin, false)),
         ExprKind::Member(base, method) => {
-            let ExprKind::Name(name) = &base.kind else {
-                return None;
-            };
-            let ty = receiver_type(source, recovery, name, base.span.start)?;
+            let ty = receiver_type(source, recovery, base, depth)?;
             prelude::methods_for(&ty)
                 .find(|entry| entry.name.rsplit('.').next() == Some(method))
                 .map(|builtin| (builtin, true))
         }
         _ => None,
     }
+}
+
+fn member_receiver<'a>(source: &str, recovery: &'a Recovery, start: usize) -> Option<&'a Expr> {
+    if let Some((offset, receiver)) = &recovery.pending_member
+        && *offset == start
+    {
+        return Some(receiver);
+    }
+    let mut receiver = None;
+    let mut visit = |expression: &'a Expr| {
+        if let ExprKind::Member(base, _) = &expression.kind
+            && expression.span.end > start
+            && source
+                .get(base.span.end..start)
+                .is_some_and(|gap| gap.trim() == ".")
+        {
+            receiver = Some(base.as_ref());
+        }
+    };
+    for statement in &recovery.module.statements {
+        if contains(statement.span, start) {
+            statement.visit_all_expressions(&mut visit);
+        }
+    }
+    for call in &recovery.pending_calls {
+        call.callee.visit(&mut visit);
+        for (_, argument) in &call.arguments {
+            argument.visit(&mut visit);
+        }
+    }
+    receiver
 }
 
 pub(super) struct CallArgument<'a> {
@@ -468,7 +527,12 @@ pub(super) fn completion(
             .len()..];
         let mut qualified = prelude::qualified_builtins(name).peekable();
         let ty = if qualified.peek().is_none() {
-            Some(receiver_type(source, recovery, name, cursor)?)
+            let depth = crate::Limits::default().max_call_depth;
+            let ty = match member_receiver(source, recovery, identifier.start) {
+                Some(receiver) => receiver_type(source, recovery, receiver, depth),
+                None => binding_type(source, recovery, name, cursor, depth),
+            }?;
+            Some(ty)
         } else {
             None
         };

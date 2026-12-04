@@ -85,6 +85,8 @@ pub(super) fn gamut_parameter() -> (&'static str, Type, bool) {
     ("gamut", literals(Gamut::ALL.map(Gamut::name)), false)
 }
 impl Op {
+    pub const ALPHA_ALIAS: &'static str = "Color.alpha";
+
     pub fn all() -> impl Iterator<Item = Self> {
         Space::ALL
             .into_iter()
@@ -92,6 +94,9 @@ impl Op {
             .chain(METHODS.map(|(operation, _, _)| operation))
     }
     pub fn from_name(name: &str) -> Option<Self> {
+        if name == Self::ALPHA_ALIAS {
+            return Some(Self::Alpha);
+        }
         Self::all().find(|operation| operation.name() == name)
     }
     pub fn name(self) -> &'static str {
@@ -140,7 +145,12 @@ impl Op {
                 ),
                 gamut_parameter(),
             ]),
-            Self::Alpha => parameters.push(("alpha", number(), true)),
+            Self::Alpha => parameters.push((
+                "alpha",
+                Type::union([number(), Type::Numeric(Unit::Percent)])
+                    .expect("color alpha accepts numbers and percentages"),
+                true,
+            )),
             Self::Lightness => {
                 parameters.extend([("lightness", number(), true), gamut_parameter()])
             }
@@ -219,9 +229,12 @@ impl Op {
                 Ok(Value::Color(mixed))
             }
             Self::Alpha => {
-                bounded(args, "alpha", None)?;
+                let alpha = required(args, "alpha")?.number()?;
+                if !matches!(alpha.unit, Unit::Number | Unit::Percent) {
+                    return Err("color argument 'alpha' requires a Number or Percent".into());
+                }
                 let mut color = color.clone();
-                color.0.a = required(args, "alpha")?.number()?.value;
+                color.0.a = bounded_fraction(alpha.value, "alpha")?;
                 Ok(Value::Color(color))
             }
             Self::Lightness | Self::Chroma | Self::Hue | Self::Rotate => {
@@ -314,16 +327,19 @@ pub(super) fn bounded(
     default: Option<f64>,
 ) -> Result<f32, String> {
     if let Some(value) = args.get(name) {
-        let value = value.number()?.value;
-        if !value.is_finite() || !(Fraction::from(0)..=Fraction::from(1)).contains(&value) {
-            return Err(format!(
-                "color argument '{name}' must be finite within 0..=1"
-            ));
-        }
+        bounded_fraction(value.number()?.value, name)?;
     }
     let value = scalar(args, name, default)?;
     if !(0.0..=1.0).contains(&value) {
         return Err(format!("color argument '{name}' must be within 0..=1"));
+    }
+    Ok(value)
+}
+fn bounded_fraction(value: Fraction, name: &str) -> Result<Fraction, String> {
+    if !value.is_finite() || !(Fraction::from(0)..=Fraction::from(1)).contains(&value) {
+        return Err(format!(
+            "color argument '{name}' must be finite within 0..=1"
+        ));
     }
     Ok(value)
 }

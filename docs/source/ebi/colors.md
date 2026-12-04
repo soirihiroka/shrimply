@@ -69,7 +69,7 @@ fails. The same option applies to OKLab/OKLCH constructors and adjustments.
 ## Adjust and measure
 
 ```ebi-signature
-color.with_alpha(alpha: Number): Color
+color.alpha(alpha: Number | Percent): Color
 color.with_lightness(lightness: Number, gamut: Gamut = "chroma"): Color
 color.with_chroma(chroma: Number, gamut: Gamut = "chroma"): Color
 color.with_hue(hue: Angle, gamut: Gamut = "chroma"): Color
@@ -80,7 +80,10 @@ color.contrast(other: Color): Number
 color.distance(other: Color): Number
 ```
 
-Adjustments use OKLCH. `over` composites in linear light. `luminance` is
+`Color("blue1").alpha(50%)` sets the opacity to one half. The argument takes
+a number from 0 to 1 or a percentage from 0% to 100%. `with_alpha` is an alias.
+
+Perceptual adjustments use OKLCH. `over` composites in linear light. `luminance` is
 relative linear-light brightness; `contrast` returns a contrast ratio and
 requires opaque colors.
 `distance` is Euclidean OKLab distance, excluding alpha.

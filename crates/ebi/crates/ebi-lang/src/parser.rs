@@ -118,6 +118,8 @@ pub struct Recovery {
     pub module: Module,
     pub diagnostic: Option<Diagnostic>,
     pub pending_calls: Vec<PendingCall>,
+    /// Receiver and member start when a dot is still missing its member.
+    pub(crate) pending_member: Option<(usize, Expr)>,
     /// Start offsets of unparenthesized name expressions in positional argument slots.
     pub bare_call_arguments: Vec<usize>,
     pub markup: Vec<MarkupOpening>,
@@ -246,6 +248,7 @@ fn parse_recovering_highlighted(
                 .failure
                 .or_else(|| error.into_iter().min_by_key(|error| error.span.start)),
             pending_calls,
+            pending_member: parser.pending_member,
             bare_call_arguments: parser.bare_call_arguments.take().unwrap_or_default(),
             markup,
             type_references: parser.type_references.take().unwrap_or_default(),
@@ -284,6 +287,7 @@ struct Parser<'a> {
     failure: Option<Diagnostic>,
     recovered: Option<Module>,
     pending_calls: Option<Vec<PendingCall>>,
+    pending_member: Option<(usize, Expr)>,
     bare_call_arguments: Option<Vec<usize>>,
     markup: Option<Vec<MarkupOpening>>,
     markup_stack: Vec<usize>,
@@ -308,6 +312,7 @@ impl<'a> Parser<'a> {
             failure: None,
             recovered: None,
             pending_calls: recovery.then(Vec::new),
+            pending_member: None,
             bare_call_arguments: recovery.then(Vec::new),
             markup: recovery.then(Vec::new),
             markup_stack: Vec::new(),
@@ -1709,7 +1714,15 @@ impl Parser<'_> {
                 self.expect(".")?;
                 self.skip_lines();
                 let start = self.offset;
-                let member = self.name()?;
+                let member = match self.name() {
+                    Ok(member) => member,
+                    Err(error) => {
+                        if self.member_references.is_some() {
+                            self.pending_member = Some((start, left));
+                        }
+                        return Err(error);
+                    }
+                };
                 if let Some(references) = &mut self.member_references
                     && let ExprKind::Name(qualifier) = &left.kind
                 {

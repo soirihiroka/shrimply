@@ -1,11 +1,42 @@
-fn paper_noise(point: vec2f, channel: u32) -> f32 {
-    // Fade a layer as its cells become smaller than a pixel.
-    let footprint = fwidth(point);
-    let detail = 1.0 - smoothstep(0.45, 1.15, max(footprint.x, footprint.y));
+fn paper_tooth(point: vec2f, pixel_size: f32, cell_size: f32, channel: u32) -> f32 {
+    let detail = 1.0 - smoothstep(0.38, 1.05, pixel_size / cell_size);
     if detail <= 0.0 {
         return 0.0;
     }
-    return ika_gradient_noise(point, channel, true) * detail;
+    return ika_gradient_noise(point / cell_size, channel, true) * detail;
+}
+
+fn paper_fibers(local: vec2f, pixel_size: f32) -> f32 {
+    const spacing = 2.2;
+    // Keep the filtered fiber inside the four sampled cells at every zoom.
+    let detail = 1.0 - smoothstep(1.15, 1.65, pixel_size);
+    if detail <= 0.0 {
+        return 0.0;
+    }
+
+    let position = local / spacing;
+    let first = vec2i(floor(position - 0.5));
+    let footprint = max(pixel_size * 0.5, 0.001);
+    var coverage = 0.0;
+    for (var y = 0; y < 2; y += 1) {
+        for (var x = 0; x < 2; x += 1) {
+            let cell = first + vec2i(x, y);
+            let hash = ika_noise_hash(cell, 11u);
+            let jitter = vec2f(hash, fract(hash * 251.0)) - 0.5;
+            let center = vec2f(cell) + 0.5 + 0.65 * jitter;
+            let delta = (position - center) * spacing;
+            let angle = fract(hash * 139.0) * 6.2831853;
+            let axis = vec2f(cos(angle), sin(angle));
+            let half_length = 0.11 + 0.33 * fract(hash * 47.0);
+            let closest = clamp(dot(delta, axis), -half_length, half_length) * axis;
+            let radius = 0.07 + 0.12 * fract(hash * 73.0);
+            let distance = length(delta - closest);
+            let edge = 1.0 - smoothstep(max(radius - footprint, 0.0), radius + footprint, distance);
+            let opacity = (0.20 + 0.80 * fract(hash * 199.0)) * min(1.0, radius / footprint);
+            coverage = max(coverage, opacity * edge);
+        }
+    }
+    return coverage * detail;
 }
 
 fn material(input: SurfaceInput) -> vec4f {
@@ -16,15 +47,13 @@ fn material(input: SurfaceInput) -> vec4f {
         return color;
     }
     let local = (input.local - input.bounds.xy) / clamp(settings.y, 0.01, 100.0);
+    let pixel_size = max(length(dpdx(local)), length(dpdy(local)));
 
-    // Broad changes in pulp density, small surface pits, and elongated fibers.
-    let mottle = paper_noise(local / 18.0, 1u);
-    let tooth = paper_noise(local / 3.0, 2u);
-    let along = vec2f(0.96, 0.28);
-    let across = vec2f(-along.y, along.x);
-    let fiber_point = vec2f(dot(local, along) / 6.0, dot(local, across) / 1.6);
-    let fiber = paper_noise(fiber_point, 3u);
-    let relief = grain * (0.20 * mottle + 0.15 * tooth + 0.19 * fiber);
+    // Short-range surface relief with individual fragments of pulp.
+    let tooth = paper_tooth(local, pixel_size, 2.1, 1u);
+    let fine = paper_tooth(local, pixel_size, 0.95, 2u);
+    let fibers = paper_fibers(local, pixel_size);
+    let relief = grain * (0.23 * tooth + 0.13 * fine - 0.27 * fibers);
     let range = select(color.rgb, vec3f(1.0) - color.rgb, relief > 0.0);
     return vec4f(color.rgb + relief * range, color.a);
 }

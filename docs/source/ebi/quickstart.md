@@ -1,16 +1,6 @@
 # Quickstart
 
 ```ebi-demo-open
-<Box w-full h-full flex-row items-center justify-center fill="#151C2D" overflow="hidden">
-    <Box width={120%} h-136 shrink-0 flex-col gap-8 rotation={-12deg}>
-        <Box w-full h-30 fill="#263954"/>
-        <Box w-full h-4 fill="#394C6D"/>
-        <Box w-full h-32 fill="#202F47"/>
-        <Box w-full h-4 fill="#2D4161"/>
-        <Box w-full h-26 fill="#22324B"/>
-    </Box>
-</Box>
-
 let sans = Font(["Noto Sans JP", "sans-serif"])
 let title = <Text font={sans} font_size={72pt} font_weight={650} fill="light1">Hello World</Text>
 
@@ -25,30 +15,30 @@ fn launch_position(rng: Random): List<Percent, 2> {
 
 let blue_rng = Random(seed)
 let orange_rng = Random(seed + 1)
-let violet_rng = Random(seed + 2)
+let paper_rng = Random(seed + 2)
 let green_rng = Random(seed + 3)
 let blue_start = launch_position(blue_rng)
 let orange_start = launch_position(orange_rng)
-let violet_start = launch_position(violet_rng)
+let paper_start = launch_position(paper_rng)
 let green_start = launch_position(green_rng)
 
-let glass = Material.glass(blur = 7pt, refraction = 16pt, tint = Color("#9BCEFF32"))
-let paper = Material.paper(color = Color("#CCACDE"), grain = 0.85, scale = 1.2)
+let glass = Material.glass(blur = 4pt, refraction = 14pt, tint = Color("blue1").alpha(32%))
+let paper = Material.paper(color = Color("light2"), grain = 0.7)
 let hatches = Material.hatches(
-    color = Color("#214E418C"), density = 38, angle = 38deg, width = 1pt, crosshatch = true,
+    color = Color("dark4").alpha(58%), density = 68, width = 0.52pt, length = 28pt, roughness = 0.86,
 )
 let rest_radius = 40pt
 mut tonal_radius = rest_radius
 let blue = <Box position={blue_start} w-126 h-126 rounded-32 corner_style="continuous" material={glass}
     x_align={Align.Center} y_align={Align.Center}/>
 let orange = <Box position={orange_start} w-150 h-84 radius={tonal_radius}
-    fill="#F5C3A8" rotation={-24deg} x_align={Align.Center} y_align={Align.Center}/>
-let violet = <Box position={violet_start} w-114 h-66 rounded-2 material={paper}
+    fill="orange1" rotation={-24deg} x_align={Align.Center} y_align={Align.Center}/>
+let sheet = <Box position={paper_start} w-114 h-66 rounded-2 material={paper}
     rotation={24deg} x_align={Align.Center} y_align={Align.Center}/>
-let green = <Box position={green_start} w-96 h-96 rounded-full fill="#78D5A5" material={hatches}
+let green = <Box position={green_start} w-96 h-96 rounded-full fill="green1" material={hatches}
     x_align={Align.Center} y_align={Align.Center}/>
-# Place the shapes behind the title and keep them hidden until they launch.
-let shapes = [blue, orange, violet, green]
+
+let shapes = [orange, sheet, green]
 shapes.fade_out(duration = 0s)
 
 title.write(duration = 800ms)
@@ -68,6 +58,8 @@ for font in fonts {
 }
 title.edit(font = sans)
 wait(80ms)
+# Add the lens after the title so it passes in front of the text and shapes.
+blue.fade_out(duration = 0s)
 
 let longest_flight = 880ms
 let stagger = 80ms
@@ -104,10 +96,10 @@ fn toss(shape: Element, start: List<Percent, 2>, rng: Random, delay: Duration): 
 }
 
 <Animation duration={longest_flight + 3 * stagger}>
-    {toss(blue, blue_start, blue_rng, 0ms)}
     {toss(orange, orange_start, orange_rng, stagger)}
-    {toss(violet, violet_start, violet_rng, 2 * stagger)}
+    {toss(sheet, paper_start, paper_rng, 2 * stagger)}
     {toss(green, green_start, green_rng, 3 * stagger)}
+    {toss(blue, blue_start, blue_rng, 2 * stagger)}
     <Animation offset={stagger} flow="sequence">
         {animate(tonal_radius, to = 12pt, duration = 230ms)}
         {animate(tonal_radius, to = rest_radius, duration = 430ms)}
@@ -122,11 +114,13 @@ Change the text in `title.edit("Hello Ebi!", ...)` to try a different greeting. 
 
 Change `seed` to try different tosses. The [random source](functions.md#random-values) gives each shape repeatable directions, heights, and spins.
 
-The blue shape uses `Material.glass` to blur and bend the stripes behind it.
-The peach shape animates its corner radius over a tonal fill, inspired by
-Material 3 Expressive. The violet shape uses `Material.paper` for fine
-fibers, and the green circle uses `Material.hatches` for overlapping ink
-strokes. [Surface controls and more examples](layout.md#surface-materials)
+The blue lens passes over the title and the other shapes, bending and
+softening what it overlaps. Change the alpha of its Adwaita blue tint to
+adjust how much of the artwork shows through. The orange shape animates
+its corner radius over a tonal fill, inspired by Material 3 Expressive.
+The light sheet uses `Material.paper` for fine grain, and the green circle
+uses `Material.hatches` for densely layered ink.
+[Surface controls and more examples](layout.md#surface-materials)
 
 ```console
 $ shrimply ebi check hello.ebi

@@ -68,6 +68,9 @@ let mapped_lch=mapped.to_oklch()
 assert(abs(mapped_lch.lightness-0.65)<0.0001)
 assert(abs(mapped_lch.hue-35deg)<0.01deg)
 let over=Rgb(1,0,0,alpha=0.5).over(Color("blue"))
+assert(Color("blue1").alpha(50%).to_rgb().alpha==0.5)
+assert(Color("blue1").alpha(50%).alpha(80%)==Color("blue1").with_alpha(0.8))
+assert(Color("blue1").with_alpha(25%)==Color("blue1").alpha(0.25))
 "#,
     )
     .unwrap();
@@ -79,6 +82,7 @@ let over=Rgb(1,0,0,alpha=0.5).over(Color("blue"))
     for (source, reason) in [
         ("let c=Rgb(1.000000001,0,0)", "0..=1"),
         ("let c=Color().with_alpha(-0.000000001)", "0..=1"),
+        ("let c=Color().alpha(101%)", "0..=1"),
         ("let c=Oklch(0.5,-0.1,0deg)", "nonnegative"),
         ("let c=Oklch(0.5,1,0deg,gamut=\"error\")", "outside"),
         ("let c=Rgb(0,0,0,alpha=0.5).contrast(Color())", "opaque"),
@@ -94,7 +98,7 @@ fn reactive_colors_and_nested_record_projections_use_the_native_graph() {
     let source = r#"
 mut hue=0deg
 mut amount=0
-sig tint=Oklch(0.65,0.12,hue).mix(Color("white"),amount).with_alpha(0.8)
+sig tint=Oklch(0.65,0.12,hue).mix(Color("white"),amount).alpha(80%)
 sig lightness=tint.to_oklch().lightness
 sig state={outer={value=lightness}}
 let box=<Box w-40 h-40 fill={tint} opacity={state.outer.value}/>

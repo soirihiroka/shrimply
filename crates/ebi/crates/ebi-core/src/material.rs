@@ -359,38 +359,42 @@ impl Op {
     pub fn execute(self, args: &imbl::OrdMap<String, Value>) -> Result<Value, String> {
         let raw = |name: &str, default| args.get(name).cloned().unwrap_or(default);
         let number = |value, unit| Value::Number(Number { value, unit });
-        let default_color = |name, default| {
-            args.get(name)
-                .cloned()
-                .map_or_else(|| Color::parse(default).map(Value::Color), Ok)
+        let default_color = |name, default, alpha| {
+            args.get(name).cloned().map_or_else(
+                || {
+                    Color::parse(default)
+                        .map(|color| Value::Color(Color(color.0.with_alpha(alpha))))
+                },
+                Ok,
+            )
         };
         let fields = match self {
             Self::Glass => vec![
                 raw("blur", number(12.into(), Unit::Length)),
                 raw("refraction", number(3.into(), Unit::Length)),
-                default_color("tint", "#ffffff30")?,
+                default_color("tint", "light1", Fraction::new(48u64, 255u64))?,
             ],
             Self::Ripple => vec![
-                default_color("tint", "#60aaffb0")?,
+                default_color("tint", "blue2", Fraction::new(176u64, 255u64))?,
                 raw("origin", Value::from_vector(vec![0.5, 0.5], Unit::Number)?),
                 raw("progress", number(Fraction::new(1u64, 2u64), Unit::Number)),
                 raw("grain", number(Fraction::new(1u64, 4u64), Unit::Number)),
             ],
             Self::Paper => vec![
-                default_color("color", "#f4eedf")?,
+                default_color("color", "light2", 1.into())?,
                 raw("grain", number(Fraction::new(1u64, 2u64), Unit::Number)),
                 raw("scale", number(1.into(), Unit::Number)),
             ],
             Self::Hatches => vec![
-                default_color("color", "#29354d55")?,
-                raw("density", number(12.into(), Unit::Number)),
+                default_color("color", "dark4", Fraction::new(18u64, 25u64))?,
+                raw("density", number(64.into(), Unit::Number)),
                 raw("angle", number(45.into(), Unit::Angle)),
-                raw("width", number(1.into(), Unit::Length)),
-                raw("crosshatch", Value::Bool(false)),
-                raw("length", number(22.into(), Unit::Length)),
+                raw("width", number(Fraction::new(27u64, 50u64), Unit::Length)),
+                raw("crosshatch", Value::Bool(true)),
+                raw("length", number(32.into(), Unit::Length)),
                 raw(
                     "roughness",
-                    number(Fraction::new(7u64, 10u64), Unit::Number),
+                    number(Fraction::new(22u64, 25u64), Unit::Number),
                 ),
             ],
             Self::Shader => {

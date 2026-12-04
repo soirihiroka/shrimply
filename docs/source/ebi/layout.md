@@ -139,36 +139,40 @@ A `Box` accepts a `material` along with its usual layout attributes.
 into the corner.
 
 ```ebi-demo
-fn<sig> sheen(ctx: ShaderContext, sig sweep: Number): Color {
+fn<sig> sheen(ctx: ShaderContext, sig sweep: Number, shade: Color, shine: Color): Color {
     let light = max(0, 1 - 4 * abs(ctx.u - 0.45 * ctx.v - sweep))
-    return Rgb(0.13 + 0.24 * light, 0.19 + 0.42 * light, 0.34 + 0.60 * light)
+    return Rgb(
+        lerp(shade.to_rgb().red, shine.to_rgb().red, light),
+        lerp(shade.to_rgb().green, shine.to_rgb().green, light),
+        lerp(shade.to_rgb().blue, shine.to_rgb().blue, light),
+    )
 }
 
 mut progress = 0.12
 sig sweep = -0.42 + 1.46 * progress
-let glass = Material.glass(blur = 5pt, refraction = 12pt, tint = Color("#B6DEFF32"))
+let glass = Material.glass(blur = 4pt, refraction = 14pt, tint = Color("yellow1").alpha(24%))
 sig ripple = Material.ripple(
-    tint = Color("#FFD1F4E6"), origin = [0.27, 0.58], progress = progress, grain = 0.65,
+    tint = Color("purple1").alpha(85%), origin = [0.27, 0.58], progress = progress, grain = 0.65,
 )
-let highlight = sheen(sweep = sweep)
+let highlight = sheen(sweep = sweep, shade = Color("dark4"), shine = Color("blue1"))
 
-<Box w-full h-full p-14 gap-10 flex-row items-center fill="#131522">
+<Box w-full h-full p-14 gap-10 flex-row items-center fill="dark4">
     <Box flex-1 h-130 gap-6 flex-col>
         <Text text-sm fill="light1">Glass</Text>
-        <Box w-full h-108 rounded-14 flex-row items-center justify-center fill="#202C46" overflow="hidden">
+        <Box w-full h-108 rounded-14 flex-row items-center justify-center fill="dark3" overflow="hidden">
             <Box absolute w-full h-full p-6 gap-5 flex-row>
-                <Box flex-1 h-full rounded-3 fill="#E89B74"/>
-                <Box flex-1 h-full rounded-3 fill="#547AD6"/>
-                <Box flex-1 h-full rounded-3 fill="#B6D99C"/>
-                <Box flex-1 h-full rounded-3 fill="#8D70B5"/>
-                <Box flex-1 h-full rounded-3 fill="#F2C275"/>
+                <Box flex-1 h-full rounded-3 fill="orange1"/>
+                <Box flex-1 h-full rounded-3 fill="blue2"/>
+                <Box flex-1 h-full rounded-3 fill="green1"/>
+                <Box flex-1 h-full rounded-3 fill="purple2"/>
+                <Box flex-1 h-full rounded-3 fill="yellow1"/>
             </Box>
             <Box w-76% h-66% rounded-18 corner_style="continuous" material={glass}/>
         </Box>
     </Box>
     <Box flex-1 h-130 gap-6 flex-col>
         <Text text-sm fill="light1">Press ripple</Text>
-        <Box w-full h-108 rounded-18 corner_style="continuous" fill="#4D2B63" material={ripple}/>
+        <Box w-full h-108 rounded-18 corner_style="continuous" fill="purple5" material={ripple}/>
     </Box>
     <Box flex-1 h-130 gap-6 flex-col>
         <Text text-sm fill="light1">Shader</Text>
@@ -180,9 +184,10 @@ animate(progress, to = 1, duration = 1.8s, ease = "linear")
 wait(350ms)
 ```
 
-- `Material.glass` samples earlier drawing in the same layer. The stripes
-  make the edge refraction and background blur visible. Both amounts use
-  points.
+- `Material.glass` samples earlier drawing in the same layer. It refracts
+  and blurs the backdrop. The lit rim and darker bevel respond to the
+  brightness of the tinted backdrop. Set `blur` and `refraction` in points
+  and change the tint's alpha to adjust its strength.
 - `Material.ripple` draws visual press feedback over a box's fill. The
   ripple spreads from `origin` and fades as `progress` approaches 1.
   The origin is relative to the box, from `[0, 0]` at the top left to
@@ -200,11 +205,11 @@ the texture twice as large. Paper and hatches both move and rotate with their
 box.
 
 ```ebi-demo
-let ivory = Material.paper()
-let blue = Material.paper(color = Color("#A6BDCB"), grain = 0.75, scale = 1.7)
+let white = Material.paper()
+let blue = Material.paper(color = Color("blue1"), grain = 0.72, scale = 0.92)
 
-<Box w-full h-full p-16 gap-12 flex-row items-center fill="#1C2430">
-    <Box flex-1 h-144 rounded-4 material={ivory}/>
+<Box w-full h-full p-16 gap-12 flex-row items-center fill="dark4">
+    <Box flex-1 h-144 rounded-4 material={white}/>
     <Box flex-1 h-144 rounded-4 material={blue}/>
 </Box>
 ```
@@ -218,15 +223,15 @@ from regular at 0 to hand-drawn at 1. Set `crosshatch = true` to layer strokes
 across the base direction. An alpha channel in `color` softens the ink.
 
 ```ebi-demo
-let graphite = Color("#2735429E")
-let pencil = Material.hatches(color = graphite, density = 24, angle = 30deg, width = 1.1pt)
-let crossed = Material.hatches(
-    color = graphite, density = 40, angle = 42deg, width = 0.9pt,
-    length = 18pt, roughness = 0.85, crosshatch = true,
+let graphite = Color("dark4").alpha(72%)
+let pencil = Material.hatches()
+let fine = Material.hatches(
+    color = graphite, density = 82, angle = 42deg, width = 0.46pt,
+    length = 30pt, roughness = 0.9,
 )
 
-<Box w-full h-full p-16 gap-12 flex-row items-center fill="#1C2430">
-    <Box flex-1 h-144 rounded-4 fill="#F0E8D8" material={pencil}/>
-    <Box flex-1 h-144 rounded-4 fill="#F0E8D8" material={crossed}/>
+<Box w-full h-full p-16 gap-12 flex-row items-center fill="dark4">
+    <Box flex-1 h-144 rounded-4 fill="light2" material={pencil}/>
+    <Box flex-1 h-144 rounded-4 fill="light2" material={fine}/>
 </Box>
 ```

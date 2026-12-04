@@ -92,17 +92,44 @@ Animation(children=[Box(width=32pt, height=32pt, radius=10pt, corner_style="cont
 }
 
 #[test]
+fn glass_blurs_underlying_art_and_applies_an_adwaita_tint() {
+    let scene = scene_in(
+        r#"
+mut strength = 0%
+sig glass = Material.glass(blur=3pt, refraction=8pt, tint=Color("blue1").alpha(strength))
+<Box w-full h-full flex-row>
+    <Box flex-1 h-full fill="dark4"/>
+    <Box flex-1 h-full fill="orange1"/>
+</Box>
+<Box w-64 h-40 rounded-12 x_align={Align.Center} y_align={Align.Center} material={glass}/>
+animate(strength, to=35%, duration=1s, ease="linear")
+"#,
+        128,
+        64,
+    );
+    let mut renderer = Renderer::default();
+    let options = Options::for_animation(scene.animation());
+    let clear = renderer.render(&scene, 0.into(), &options).unwrap();
+    let tinted = renderer.render(&scene, 1.into(), &options).unwrap();
+    let [clear, tinted] = [&clear, &tinted].map(|frame| frame.rgba.as_chunks::<4>().0);
+    let at = |x| 32 * 128 + x;
+    assert_eq!(clear[at(20)], tinted[at(20)]);
+    assert!(clear[at(63)][0] > clear[at(20)][0] + 5);
+    assert!(tinted[at(48)][2] > clear[at(48)][2] + 30);
+}
+
+#[test]
 fn paper_material_renders_tint_grain_and_scale() {
     let scene = scene_in(
-        r##"
+        r#"
 mut grain = 0
 mut scale = 1
-sig paper = Material.paper(color=Color("#a06030"), grain=grain, scale=scale)
+sig paper = Material.paper(color=Color("brown3"), grain=grain, scale=scale)
 Animation(children=[Box(width=48pt, height=48pt, radius=8pt, material=paper,
     x_align=Align.Center, y_align=Align.Center)])
 animate(grain, to=1, duration=1s, ease="linear")
 animate(scale, to=2, duration=1s, ease="linear")
-"##,
+"#,
         64,
         64,
     );
@@ -114,7 +141,7 @@ animate(scale, to=2, duration=1s, ease="linear")
     let [flat, textured, rescaled] =
         [&flat, &textured, &rescaled].map(|frame| frame.rgba.as_chunks::<4>().0);
     let inside = || (20..44).flat_map(|y| (20..44).map(move |x| y * 64 + x));
-    assert!(inside().all(|i| flat[i] == [160, 96, 48, 255]));
+    assert!(inside().all(|i| flat[i] == [152, 106, 68, 255]));
     assert!(inside().any(|i| textured[i][0].abs_diff(flat[i][0]) > 2));
     assert!(inside().any(|i| rescaled[i][0].abs_diff(textured[i][0]) > 2));
     assert_eq!(textured[0][3], 0);
@@ -125,7 +152,7 @@ fn hatches_material_renders_ink_with_gaps_and_rotates() {
     let scene = scene_in(
         r#"
 mut angle = 0deg
-sig ink = Material.hatches(color=Color("black"), density=20, angle=angle,
+sig ink = Material.hatches(color=Color("dark5"), density=20, angle=angle,
     width=1pt, crosshatch=true, length=20pt, roughness=0.7)
 Animation(children=[Box(width=48pt, height=48pt, material=ink,
     x_align=Align.Center, y_align=Align.Center)])

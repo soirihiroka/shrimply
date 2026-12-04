@@ -29,7 +29,16 @@ fn material(input: SurfaceInput) -> vec4f {
     let refracted = input.pixel - normal * (refraction * rim * rim);
     let background = lens_blur(refracted, blur);
     var result = vec4f(tint.rgb * tint.a, tint.a) + background * (1.0 - tint.a);
-    let light = 0.045 * min(refraction, 1.0) * rim * rim * max(0.0, dot(normal, vec2f(-0.5, -0.866)));
+
+    let optics = min(max(blur, refraction), 1.0);
+    let facing_light = dot(normal, vec2f(-0.5, -0.866));
+    let luminance = dot(result.rgb, vec3f(0.2126, 0.7152, 0.0722)) / max(result.a, 1e-5);
+    let bright = smoothstep(0.25, 0.8, luminance);
+    let bevel = 1.0 - smoothstep(0.35, 3.5, pixels_inside);
+    let shade = optics * bevel * max(0.0, -facing_light) * mix(0.06, 0.19, bright);
+    result = vec4f(result.rgb * (1.0 - shade), result.a);
+    let glint = 1.0 - smoothstep(0.15, 1.85, pixels_inside);
+    let light = optics * glint * (0.23 + 0.47 * max(0.0, facing_light)) * mix(1.0, 0.62, bright);
     result = vec4f(vec3f(light), light) + result * (1.0 - light);
     return vec4f(result.rgb / max(result.a, 1e-5), result.a);
 }

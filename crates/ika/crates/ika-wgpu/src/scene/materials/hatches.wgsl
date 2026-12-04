@@ -51,11 +51,16 @@ fn hatch_bundle(
     let taper = 1.0 - 0.72 * smoothstep(0.60 * end, end, position);
     let along_pixel = (abs(dot(point.dx, along)) + abs(dot(point.dy, along))) / pattern.length;
     let normal = across + along * (2.0 * t * curvature);
-    let across_pixel = (abs(dot(point.dx, normal)) + abs(dot(point.dy, normal))) * pattern.rate;
+    let across_pixel = length(vec2f(dot(point.dx, normal), dot(point.dy, normal))) * pattern.rate;
     let cap = clamp(0.5 + (end - position) / max(along_pixel, 1e-4), 0., 1.);
     let pressure = mix(1.0, 0.76 + 0.48 * variation, pattern.roughness);
     let width = clamp(pattern.width * taper * pressure * pattern.rate, 0.0, 1.0);
-    return hatch_coverage(phase, width, max(across_pixel, 1e-4)) * cap * envelope;
+    let coverage = hatch_coverage(phase, width, max(across_pixel, 1e-4));
+    // Keep some of the subpixel ink where densely pitched bundles taper out.
+    // Resolved strokes still fade to clear at their ends.
+    let unresolved = smoothstep(0.32, 0.72, across_pixel);
+    let average = clamp(pattern.width * pattern.rate, 0.0, 1.0);
+    return mix(0.83 * average * unresolved, coverage, cap * envelope);
 }
 
 fn material(input: SurfaceInput) -> vec4f {
