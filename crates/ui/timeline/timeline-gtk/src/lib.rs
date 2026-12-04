@@ -5,7 +5,7 @@ use std::rc::Rc;
 pub use panko::Color;
 pub use panko_core::Fraction;
 pub use shrimply_audio_engine as audio;
-pub use shrimply_components_gtk::{desktop_open, playback_shortcuts, skia_font, skia_system_font};
+pub use shrimply_components_gtk::{desktop_open, playback_shortcuts};
 pub use shrimply_editor_state::player_state;
 pub use shrimply_project_document::{caption, project, time_format, timeline_search};
 pub use shrimply_timeline_edit::selection_state;
@@ -191,40 +191,24 @@ pub fn new(
             width, height, pixels_per_point
         ));
         let mut runtime = render_runtime.borrow_mut();
-        shrimply_process_reporting::crash::set_context("timeline render begin_frame");
-        let painter = match runtime.renderer.begin_frame(
-            screen_size_px,
-            pixels_per_point,
-            crate::theme::current().view_bg,
-        ) {
-            Ok(painter) => painter,
-            Err(error) => {
-                tracing::error!("Could not initialize skia timeline renderer: {error}");
-                return glib::Propagation::Stop;
-            }
-        };
         let accent_color = adw::StyleManager::for_display(&area.display())
             .accent_color_rgba()
             .into();
         shrimply_process_reporting::crash::set_context(format!(
-            "timeline render ui begin drag_mode={:?} playing={}",
+            "timeline render drag_mode={:?} playing={}",
             runtime.scene.view().drag_mode,
             player_state::snapshot(&render_player_state).playing
         ));
-        timeline_gtk(
-            &mut runtime,
-            &painter,
-            width as f64,
-            height as f64,
-            accent_color,
-        );
-        shrimply_process_reporting::crash::set_context(format!(
-            "timeline render ui end drag_mode={:?}",
-            runtime.scene.view().drag_mode
-        ));
-        shrimply_process_reporting::crash::set_context("timeline render end_frame");
-        if let Err(error) = runtime.renderer.end_frame() {
-            tracing::error!("Could not finalize skia timeline renderer: {error}");
+        let TimelineRuntime {
+            renderer, scene, ..
+        } = &mut *runtime;
+        if let Err(error) = renderer.draw(
+            screen_size_px,
+            pixels_per_point,
+            crate::theme::current().view_bg,
+            |painter| timeline_gtk(scene, painter, width as f64, height as f64, accent_color),
+        ) {
+            tracing::error!("Could not render the timeline: {error}");
             return glib::Propagation::Stop;
         }
         if let Err(error) = recording::apply_video_recording_commands(&mut runtime) {

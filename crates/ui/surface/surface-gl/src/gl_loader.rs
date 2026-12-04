@@ -23,7 +23,6 @@ pub fn proc_address(symbol: &str) -> *const c_void {
     #[cfg(target_os = "linux")]
     unsafe {
         // GLX may return non-null dispatch stubs for names from another API.
-        // Skia also requests EGL entry points while assembling its GL interface.
         if symbol.to_bytes().starts_with(b"egl") {
             eglGetProcAddress(symbol.as_ptr())
         } else {

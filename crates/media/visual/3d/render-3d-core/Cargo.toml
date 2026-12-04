@@ -5,7 +5,7 @@ edition = "2024"
 build = "build.rs"
 
 [dependencies]
-shrimply-drawing.workspace = true
+ika = { workspace = true, features = ["media"] }
 serde = { workspace = true, features = ["derive"] }
 shrimply-asset = { workspace = true }
 panko = { workspace = true }

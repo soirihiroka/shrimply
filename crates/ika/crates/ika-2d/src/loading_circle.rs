@@ -52,8 +52,8 @@ impl LoadingCircle {
         rect([x - radius, y - radius, x + radius, y + radius])
     }
 
-    /// Tessellate the track first and the rounded sweep second.
-    pub fn meshes(&self, work: &mut usize) -> Result<[Mesh; 2], String> {
+    /// The track and sweep centerlines in painting order.
+    pub fn paths(&self) -> [Path; 2] {
         let [x, y] = self.center;
         let center = point(x, y);
         let mut track = Path::builder();
@@ -72,12 +72,18 @@ impl LoadingCircle {
         });
         sweep.end(false);
 
+        [track.build(), sweep.build()]
+    }
+
+    /// Tessellate the track first and the rounded sweep second.
+    pub fn meshes(&self, work: &mut usize) -> Result<[Mesh; 2], String> {
+        let [track, sweep] = self.paths();
         let stroke = StrokeOptions::default()
             .with_line_width(self.stroke_width)
             .with_line_cap(LineCap::Round);
         let mut mesh =
             |path: Path| tessellate_path(&path, Some(stroke), super::FillRule::NonZero, 0.25, work);
-        Ok([mesh(track.build())?, mesh(sweep.build())?])
+        Ok([mesh(track)?, mesh(sweep)?])
     }
 }
 

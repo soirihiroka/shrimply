@@ -42,3 +42,22 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Option<Raster>, String>
     }
     Ok(None)
 }
+
+/// Encode tightly packed RGBA as JPEG, preserving RGB channels regardless of alpha.
+pub fn encode_opaque_jpeg(
+    [width, height]: [u32; 2],
+    rgba: &[u8],
+    quality: u8,
+) -> Result<Vec<u8>, String> {
+    validate_size([width, height], MAX_PIXELS)?;
+    if rgba.len() != width as usize * height as usize * 4 {
+        return Err("invalid RGBA frame length".into());
+    }
+    let image = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, rgba)
+        .ok_or("invalid RGBA frame dimensions")?;
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
+        .encode_image(&image)
+        .map_err(|error| format!("Encode JPEG: {error}"))?;
+    Ok(bytes)
+}

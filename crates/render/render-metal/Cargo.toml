@@ -12,7 +12,6 @@ objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-metal.workspace = true
 shrimply-render-core = { workspace = true, features = ["shaders"] }
-skia-safe = { workspace = true, features = ["metal", "ganesh"] }
 tracing.workspace = true
 
 [target.'cfg(target_os = "macos")'.build-dependencies]

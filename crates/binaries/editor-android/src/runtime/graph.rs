@@ -1,4 +1,4 @@
-//! The native host forwards graph input and presents the shared Skia controller.
+//! The native host forwards graph input and presents the shared Nori graph.
 use serde_json::{Value, json};
 #[cfg(target_os = "android")]
 use shrimply_components_nori::canvas::TimelinePainter;
@@ -203,10 +203,7 @@ impl Runtime {
     }
 
     #[cfg(target_os = "android")]
-    pub fn graph_draw(&self, surface: usize, canvas: &skia_safe::Canvas, size: Vec2) {
-        canvas.clear(skia_safe::Color4f::from(
-            shrimply_cross_ui_theme::current().view_bg,
-        ));
+    pub fn graph_draw(&self, surface: usize, canvas: &ika::gpu::canvas::Canvas, size: Vec2) {
         if let Some(graph) = self.framegraphs.sessions.get(&surface) {
             graph.core.draw(
                 &TimelinePainter::new(canvas),

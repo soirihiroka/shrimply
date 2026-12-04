@@ -6,7 +6,7 @@ struct SurfaceInput {
 }
 
 struct SurfaceUniforms {
-    parameters: array<vec4f, 4>,
+    parameters: array<vec4f, 6>,
     bounds: vec4f,
     viewport: vec4f,
 }

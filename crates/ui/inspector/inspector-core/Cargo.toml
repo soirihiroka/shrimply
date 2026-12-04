@@ -8,10 +8,9 @@ default = ["cuda-backend"]
 cuda-backend = ["dep:shrimply-visual-cuda"]
 
 [dependencies]
-ika = { workspace = true, features = ["image"] }
-shrimply-drawing.workspace = true
+ika = { workspace = true, features = ["media"] }
 shrimply-components-core.workspace = true
-ika-fonts = { workspace = true, features = ["native"] }
+ika-fonts = { workspace = true, features = ["catalog"] }
 shrimply-trust-core.workspace = true
 async-channel.workspace = true
 hashbrown.workspace = true
@@ -51,7 +50,6 @@ shrimply-video-generation.workspace = true
 shrimply-visual-cuda = { workspace = true, optional = true }
 shrimply-visual-core = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, default-features = true }
-skia-safe = { workspace = true, features = ["textlayout"] }
 strum.workspace = true
 tempfile.workspace = true
 tracing.workspace = true

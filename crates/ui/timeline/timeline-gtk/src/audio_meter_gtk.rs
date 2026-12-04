@@ -27,7 +27,7 @@ pub fn new(peaks: impl Fn() -> [f32; 2] + 'static) -> gtk::GLArea {
         render_meter
             .borrow_mut()
             .render(peaks(), size, scale as f32)
-            .expect("render Skia audio meter");
+            .expect("render Ika audio meter");
         glib::Propagation::Stop
     });
     area.add_tick_callback(|area, _| {

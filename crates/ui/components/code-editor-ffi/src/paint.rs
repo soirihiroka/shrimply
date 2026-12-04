@@ -1,160 +1,189 @@
-use super::Editor;
+use super::{Editor, PixelOrder};
 use ebi_core::code::Highlight;
-use ebi_editor::{CaretHighlights, DisplayText, LintSeverity};
-use nori::scrollbar::{Axis, Scrollbar, ScrollbarState};
-use shrimply_components_nori::draw_scrollbar;
-use shrimply_cross_ui_theme::{DARK, LIGHT, Theme};
-use skia_safe::{
-    Canvas, Color, Contains, FontMgr, Paint, Point, RRect, Rect,
-    textlayout::{
-        FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, RectHeightStyle,
-        RectWidthStyle, TextStyle,
-    },
+use ebi_editor::{CaretHighlights, DisplayText, LintSeverity, byte_at_utf16, utf16_at_byte};
+use ika::{
+    draw::{self, Corners, FillRule, StrokeOptions},
+    gpu::canvas::Canvas,
 };
+use ika_fonts::{
+    Font,
+    portable::{self, LayoutOptions},
+};
+use nori::scrollbar::{Axis, Scrollbar, ScrollbarState};
+use panko::{Affine2, Color, Vec2};
+use panko_geometry::Rect;
+use parley::{
+    Affinity, BoundingBox, Cluster, Layout, LayoutContext, StyleProperty,
+    editing::{Cursor, Selection},
+    style::OverflowWrap,
+};
+use shrimply_cross_ui_theme::{DARK, LIGHT, Theme};
+use std::{cell::RefCell, ops::Range, sync::OnceLock};
 
 const INSET: f32 = 8.0;
 const SCROLLBAR_GUTTER: f32 = 16.0;
 const FONT_SIZE: f32 = 13.0;
+const CARET_WIDTH: f32 = 1.25;
 const SUGGESTION_HEIGHT: f32 = 23.0;
 const MAX_VISIBLE_SUGGESTIONS: usize = 5;
+const ROUNDING: f32 = 6.0;
+const OUTLINE_BUDGET: usize = 8 * 1024 * 1024;
 
-fn paint(color: panko::Color) -> Paint {
-    Paint::new(skia_safe::Color4f::from(color), None)
+fn box_rect(bounds: Rect) -> draw::Rect {
+    draw::rect([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()])
+}
+
+fn layout_rect(bounds: BoundingBox) -> Rect {
+    Rect::from_min_max(
+        Vec2::new(bounds.x0 as f32, bounds.y0 as f32),
+        Vec2::new(bounds.x1 as f32, bounds.y1 as f32),
+    )
+}
+
+fn fill(canvas: &Canvas, bounds: Rect, color: Color) {
+    canvas.rect(box_rect(bounds), Corners::Round(0.), color);
+}
+
+fn fill_outline(canvas: &Canvas, bounds: Rect, radius: f32, color: Color) {
+    canvas.stroke(
+        &draw::rounded_rect(box_rect(bounds.expand(-0.5)), radius),
+        color,
+        StrokeOptions::default().with_line_width(1.),
+    );
+}
+
+fn range_boxes(
+    layout: &Layout<Color>,
+    display: &DisplayText,
+    range: Range<usize>,
+) -> impl Iterator<Item = Rect> {
+    let range = display.range(range);
+    let a = Cursor::from_byte_index(
+        layout,
+        byte_at_utf16(&display.text, range.start),
+        Affinity::Downstream,
+    );
+    let b = Cursor::from_byte_index(
+        layout,
+        byte_at_utf16(&display.text, range.end),
+        Affinity::Upstream,
+    );
+    Selection::new(a, b)
+        .geometry(layout)
+        .into_iter()
+        .map(|(rect, _)| layout_rect(rect))
 }
 
 fn draw_context(
     canvas: &Canvas,
-    layout: &Paragraph,
+    layout: &Layout<Color>,
     display: &DisplayText,
     highlights: CaretHighlights<'_>,
-    origin: (f32, f32),
     theme: Theme,
 ) {
-    let line_at =
-        |offset| layout.get_line_metrics_at(layout.get_line_number_at_utf16_offset(offset)?);
+    let line_at = |source, after| {
+        let offset = byte_at_utf16(&display.text, display.offset(source, after));
+        layout
+            .lines()
+            .find(|line| line.text_range().contains(&offset))
+    };
     for (index, guide) in highlights.guides.iter().enumerate() {
         let (Some(first), Some(last)) = (
-            line_at(display.offset(guide.body.start, true)),
-            line_at(display.offset(guide.body.end - 1, true)),
+            line_at(guide.body.start, true),
+            line_at(guide.body.end - 1, true),
         ) else {
             continue;
         };
-        let x = layout
-            .get_rects_for_range(
-                display.range(guide.indent.clone()),
-                RectHeightStyle::Tight,
-                RectWidthStyle::Tight,
-            )
+        let x = range_boxes(layout, display, guide.indent.clone())
             .last()
-            .map_or(0.0, |item| item.rect.right)
-            + origin.0;
+            .map_or(0., Rect::right);
+        let top = first.metrics().block_min_coord;
+        let bottom = last.metrics().block_max_coord;
         let alpha = if highlights.active_guide == Some(index) {
             0.42
         } else {
             0.18
         };
-        canvas.draw_rect(
-            Rect::from_ltrb(
-                x,
-                (first.baseline - first.ascent) as f32 + origin.1,
-                x + 1.0,
-                (last.baseline + last.descent) as f32 + origin.1,
-            ),
-            &paint(theme.view_fg.alpha_multiply(alpha)),
+        fill(
+            canvas,
+            Rect::from_xywh(x, top, 1., bottom - top),
+            theme.view_fg.alpha_multiply(alpha),
         );
     }
-    let fill = paint(theme.accent_bg.alpha_multiply(0.24));
     for range in highlights.occurrences {
-        for item in layout.get_rects_for_range(
-            display.range(range.clone()),
-            RectHeightStyle::Max,
-            RectWidthStyle::Tight,
-        ) {
-            canvas.draw_rect(item.rect.with_offset(origin), &fill);
+        for rect in range_boxes(layout, display, range.clone()) {
+            fill(canvas, rect, theme.accent_bg.alpha_multiply(0.24));
         }
     }
     if let Some(pair) = highlights.brackets {
-        let mut outline = paint(theme.accent_bg.alpha_multiply(0.85));
-        outline.set_style(skia_safe::paint::Style::Stroke);
-        outline.set_stroke_width(1.0);
         for range in pair {
-            for item in layout.get_rects_for_range(
-                display.range(range.clone()),
-                RectHeightStyle::Max,
-                RectWidthStyle::Tight,
-            ) {
-                canvas.draw_rect(
-                    item.rect.with_offset(origin).with_inset((0.5, 0.5)),
-                    &outline,
-                );
+            for rect in range_boxes(layout, display, range.clone()) {
+                fill_outline(canvas, rect, 0., theme.accent_bg.alpha_multiply(0.85));
             }
         }
     }
 }
 
-thread_local! {
-    static FONTS: FontCollection = {
-        let mut fonts = FontCollection::new();
-        fonts.set_default_font_manager(FontMgr::new(), None);
-        fonts
-    };
-}
-
-fn paragraph_style(color: Color) -> ParagraphStyle {
-    let mut style = TextStyle::new();
-    style.set_font_families(&[
-        "Menlo",
-        "Consolas",
-        "DejaVu Sans Mono",
-        "Droid Sans Mono",
-        "monospace",
-    ]);
-    style.set_font_size(FONT_SIZE);
-    style.set_color(color);
-    let mut paragraph = ParagraphStyle::new();
-    paragraph.set_text_style(&style);
-    paragraph
-}
-
-fn code_paragraph(
+fn code_layout(
     source: &str,
     highlights: &[Highlight],
-    width: f32,
+    width: Option<f32>,
     palette: Theme,
     dark: bool,
-) -> Paragraph {
-    let style = paragraph_style(palette.view_fg.into());
-    let mut builder = FONTS.with(|fonts| ParagraphBuilder::new(&style, fonts.clone()));
-    let mut offset = 0;
-    for span in highlights {
-        let color = match span.kind.as_ref() {
-            "keyword" => palette.accent_purple_standalone,
-            "function" | "tag" => palette.accent_blue_standalone,
-            "variable" | "property" => palette.accent_teal_standalone,
-            "type" => palette.accent_pink_standalone,
-            "number" => palette.accent_orange_standalone,
-            "string" => palette.accent_green_standalone,
-            "comment" => palette.accent_slate_standalone,
-            "unused" => palette.view_fg.alpha_multiply(0.45),
-            "inlay" => {
-                let [r, g, b] = DisplayText::inlay_color(dark);
-                panko::Color::from_rgb8(r, g, b)
-            }
-            _ => continue,
-        };
-        builder.add_text(&source[offset..span.start]);
-        let mut syntax = style.text_style().clone();
-        syntax.set_color(skia_safe::Color::from(color));
-        builder.push_style(&syntax);
-        builder.add_text(&source[span.start..span.end]);
-        builder.pop();
-        offset = span.end;
+) -> Layout<Color> {
+    static FONT: OnceLock<Font> = OnceLock::new();
+    thread_local! {
+        static LAYOUT: RefCell<LayoutContext<Color>> = RefCell::default();
     }
-    builder.add_text(&source[offset..]);
-    builder.add_text("\u{200b}");
-    let mut paragraph = builder.build();
-    paragraph.layout(width.max(1.0));
-    paragraph
+    let font = FONT.get_or_init(|| {
+        Font::family(
+            "Menlo,Consolas,DejaVu Sans Mono,Droid Sans Mono",
+            "monospace",
+        )
+        .expect("valid editor font families")
+    });
+    let text = String::from(source) + "\u{200b}";
+    let options = LayoutOptions {
+        size: FONT_SIZE,
+        width,
+        overflow_wrap: width.map(|_| OverflowWrap::Anywhere),
+        max_bytes: text.len(),
+    };
+    LAYOUT
+        .with_borrow_mut(|scratch| {
+            portable::layout_with(scratch, font, &text, options, |style| {
+                style.push_default(StyleProperty::Brush(palette.view_fg));
+                for span in highlights {
+                    let color = match span.kind.as_ref() {
+                        "keyword" => palette.accent_purple_standalone,
+                        "function" | "tag" => palette.accent_blue_standalone,
+                        "variable" | "property" => palette.accent_teal_standalone,
+                        "type" => palette.accent_pink_standalone,
+                        "number" => palette.accent_orange_standalone,
+                        "string" => palette.accent_green_standalone,
+                        "comment" => palette.accent_slate_standalone,
+                        "unused" => palette.view_fg.alpha_multiply(0.45),
+                        "inlay" => {
+                            let [r, g, b] = DisplayText::inlay_color(dark);
+                            Color::from_rgb8(r, g, b)
+                        }
+                        _ => continue,
+                    };
+                    style.push(StyleProperty::Brush(color), span.start..span.end);
+                }
+            })
+        })
+        .expect("shape native editor text")
+}
+
+fn draw_layout(
+    canvas: &Canvas,
+    layout: &Layout<Color>,
+    visible_y: Option<[f32; 2]>,
+) -> Result<(), String> {
+    portable::visit_runs(layout, visible_y, OUTLINE_BUDGET, |color, outline| {
+        canvas.fill(&draw::outline(outline), *color, FillRule::NonZero);
+    })
 }
 
 impl Editor {
@@ -184,24 +213,45 @@ impl Editor {
         stride: usize,
         scale: f32,
         dark: bool,
-        color_type: skia_safe::ColorType,
-    ) {
-        let info = skia_safe::ImageInfo::new(size, color_type, skia_safe::AlphaType::Premul, None);
-        let mut surface = skia_safe::surfaces::wrap_pixels(&info, pixels, stride, None)
-            .expect("editor framebuffer must match its dimensions");
-        let canvas = surface.canvas();
-        canvas.scale((scale, scale));
+        order: PixelOrder,
+    ) -> Result<(), String> {
+        if size.0 <= 0 || size.1 <= 0 || !scale.is_finite() || scale <= 0. {
+            return Err("invalid editor framebuffer size or scale".into());
+        }
+        let row_size = size.0 as usize * 4;
+        if stride < row_size || pixels.len() / stride < size.1 as usize {
+            return Err("editor framebuffer exceeds its backing pixels".into());
+        }
+        let canvas = Canvas::new([size.0 as u32, size.1 as u32]);
+        canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
         self.viewport(size.0 as f32 / scale, size.1 as f32 / scale, dark);
-        self.draw(canvas);
+        self.draw(&canvas)?;
+        let rgba = canvas.read_rgba(Color::TRANSPARENT)?;
+        for (dst, src) in pixels
+            .chunks_exact_mut(stride)
+            .zip(rgba.chunks_exact(row_size))
+        {
+            dst[..row_size].copy_from_slice(src);
+            if matches!(order, PixelOrder::Bgra) {
+                for pixel in dst[..row_size].as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                }
+            }
+        }
+        Ok(())
     }
 
-    pub fn draw(&mut self, canvas: &Canvas) {
+    pub fn draw(&mut self, canvas: &Canvas) -> Result<(), String> {
         let theme = self.palette();
-        canvas.clear(theme.view_bg);
+        fill(
+            canvas,
+            Rect::from_xywh(0., 0., self.width, self.height),
+            theme.view_bg,
+        );
         let selection = self.selection_utf16();
         let composition = self.composition_utf16();
         let [scroll_x, scroll_y] = self.scroll;
-        let origin = (INSET - scroll_x, INSET - scroll_y);
+        let origin = Vec2::new(INSET - scroll_x, INSET - scroll_y);
         let (viewport, _) = self.scroll_extents();
         let caret = self.focused().then(|| self.caret_rect());
         let definition = self
@@ -210,7 +260,19 @@ impl Editor {
             .and_then(|pointer| self.display_glyph_offset_at_utf16(pointer.x, pointer.y))
             .and_then(|offset| self.buffer.definition_link(offset));
         canvas.save();
-        canvas.clip_rect(Rect::from_wh(viewport[0], viewport[1]), None, false);
+        canvas.clip_rect(
+            draw::rect([0., 0., viewport[0], viewport[1]]),
+            Corners::Round(0.),
+        );
+        if let Some(caret) = caret {
+            fill(
+                canvas,
+                Rect::from_xywh(0., caret.top(), viewport[0], caret.height()),
+                theme.view_fg.alpha_multiply(0.045),
+            );
+        }
+        canvas.save();
+        canvas.translate(origin);
         let marks = self
             .buffer
             .presentation()
@@ -225,152 +287,111 @@ impl Editor {
             })
             .collect::<Vec<_>>();
         let layout = self.layout.as_ref().expect("editor layout");
-        if let Some(caret) = caret {
-            canvas.draw_rect(
-                Rect::from_ltrb(0.0, caret.top, viewport[0], caret.bottom),
-                &paint(theme.view_fg.alpha_multiply(0.045)),
-            );
-        }
         let (display, highlights) = self.buffer.display_context();
-        draw_context(canvas, layout, display, highlights, origin, theme);
-        for item in layout.get_rects_for_range(
-            display.range(selection),
-            RectHeightStyle::Max,
-            RectWidthStyle::Tight,
-        ) {
-            canvas.draw_rect(
-                item.rect.with_offset(origin),
-                &paint(theme.accent_bg.alpha_multiply(0.32)),
-            );
+        draw_context(canvas, layout, display, highlights, theme);
+        for rect in range_boxes(layout, display, selection) {
+            fill(canvas, rect, theme.accent_bg.alpha_multiply(0.32));
         }
-        layout.paint(canvas, origin);
+        let drawn = draw_layout(canvas, layout, Some([-origin.y, viewport[1] - origin.y]));
         let underlines = marks
             .into_iter()
-            .map(|(range, color)| (display.range(range), color))
-            .chain(definition.map(|range| (range, theme.accent_blue_standalone)));
+            .chain(definition.map(|range| (range, theme.accent_blue_standalone)))
+            .chain(composition.map(|range| (range, theme.accent_blue_standalone)));
         for (range, color) in underlines {
-            for item in
-                layout.get_rects_for_range(range, RectHeightStyle::Tight, RectWidthStyle::Tight)
-            {
-                let rect = item.rect.with_offset(origin);
-                canvas.draw_line(
-                    (rect.left, rect.bottom),
-                    (rect.right.max(rect.left + 2.0), rect.bottom),
-                    &paint(color),
+            for rect in range_boxes(layout, display, range) {
+                fill(
+                    canvas,
+                    Rect::from_xywh(rect.left(), rect.bottom() - 1., rect.width().max(2.), 1.),
+                    color,
                 );
             }
-        }
-        if let Some(range) = composition {
-            for item in layout.get_rects_for_range(
-                display.range(range),
-                RectHeightStyle::Tight,
-                RectWidthStyle::Tight,
-            ) {
-                let rect = item.rect.with_offset(origin);
-                canvas.draw_line(
-                    (rect.left, rect.bottom),
-                    (rect.right, rect.bottom),
-                    &paint(theme.accent_blue_standalone),
-                );
-            }
-        }
-        if let Some(caret) = caret {
-            canvas.draw_rect(caret, &paint(theme.view_fg));
         }
         canvas.restore();
+        if let Some(caret) = caret {
+            fill(canvas, caret, theme.view_fg);
+        }
+        canvas.restore();
+        drawn?;
         for scrollbar in self.scrollbars().into_iter().flatten() {
-            draw_scrollbar(canvas, scrollbar);
+            nori::scrollbar::draw(scrollbar, |shape| canvas.rounded_rect(shape));
         }
         if self.focused()
             && let Some((popup, first, count)) = self.completion_layout()
             && let Some((candidates, selected)) = self.buffer.completion()
         {
-            let shape = RRect::new_rect_xy(popup, 6.0, 6.0);
-            canvas.draw_rrect(shape, &paint(theme.popover_bg));
-            let mut stroke = paint(theme.sidebar_border);
-            stroke.set_style(skia_safe::paint::Style::Stroke);
-            canvas.draw_rrect(shape, &stroke);
+            let corners = Corners::Round(ROUNDING);
+            let bounds = box_rect(popup);
+            canvas.rect(bounds, corners, theme.popover_bg);
+            fill_outline(canvas, popup, ROUNDING, theme.sidebar_border);
             canvas.save();
-            canvas.clip_rrect(shape, None, true);
+            canvas.clip_rect(bounds, corners);
             for (row, candidate) in candidates[first..first + count].iter().enumerate() {
-                let top = popup.top + row as f32 * SUGGESTION_HEIGHT;
+                let top = popup.top() + row as f32 * SUGGESTION_HEIGHT;
                 let foreground = if first + row == selected {
-                    canvas.draw_rect(
-                        Rect::from_xywh(popup.left, top, popup.width(), SUGGESTION_HEIGHT),
-                        &paint(theme.accent_bg),
+                    fill(
+                        canvas,
+                        Rect::from_xywh(popup.left(), top, popup.width(), SUGGESTION_HEIGHT),
+                        theme.accent_bg,
                     );
                     theme.accent_fg
                 } else {
                     theme.popover_fg
                 };
-                let style = paragraph_style(foreground.into());
-                let mut builder = FONTS.with(|fonts| ParagraphBuilder::new(&style, fonts.clone()));
-                builder.add_text(&candidate.name);
-                let mut label = builder.build();
-                label.layout(f32::INFINITY);
-                label.paint(
-                    canvas,
-                    (
-                        popup.left + INSET,
-                        top + (SUGGESTION_HEIGHT - label.height()) / 2.0,
-                    ),
+                let label = code_layout(
+                    &candidate.name,
+                    &[],
+                    None,
+                    Theme {
+                        view_fg: foreground,
+                        ..theme
+                    },
+                    self.dark,
                 );
+                canvas.save();
+                canvas.translate(Vec2::new(
+                    popup.left() + INSET,
+                    top + (SUGGESTION_HEIGHT - label.height()) / 2.,
+                ));
+                let result = draw_layout(canvas, &label, None);
+                canvas.restore();
+                if let Err(error) = result {
+                    canvas.restore();
+                    return Err(error);
+                }
             }
             canvas.restore();
         }
+        Ok(())
     }
 
     pub fn caret_rect(&mut self) -> Rect {
+        self.layout();
         let index = self.buffer.caret_utf16();
-        let index = self.buffer.display().offset(index, false);
-        let len = self.buffer.caret_grapheme_utf16_len();
-        let [scroll_x, scroll_y] = self.scroll;
-        let layout = self.layout();
-        let box_rect = layout
-            .get_rects_for_range(
-                index..index + len,
-                RectHeightStyle::Max,
-                RectWidthStyle::Tight,
-            )
-            .into_iter()
-            .next()
-            .map(|item| item.rect)
-            .unwrap_or_else(|| Rect::from_xywh(0.0, 0.0, 0.0, FONT_SIZE + 3.0));
-        Rect::from_xywh(
-            box_rect.left + INSET - scroll_x,
-            box_rect.top + INSET - scroll_y,
-            1.25,
-            box_rect.height().max(FONT_SIZE),
-        )
+        let display = self.buffer.display();
+        let byte = byte_at_utf16(&display.text, display.offset(index, false));
+        let layout = self.layout.as_ref().expect("editor layout");
+        let caret = Cursor::from_byte_index(layout, byte, Affinity::Downstream);
+        layout_rect(caret.geometry(layout, CARET_WIDTH))
+            .translated(Vec2::splat(INSET) - Vec2::from_array(self.scroll))
     }
 
     pub fn offset_at_utf16(&mut self, x: f32, y: f32) -> usize {
-        let point = Point::new(
-            (x + self.scroll[0] - INSET).max(0.0),
-            (y + self.scroll[1] - INSET).max(0.0),
-        );
-        let result = self.layout().get_glyph_position_at_coordinate(point);
-        let offset = self
-            .buffer
-            .display()
-            .source_offset(usize::try_from(result.position).unwrap_or_default());
+        let point = Vec2::new(x, y) + Vec2::from_array(self.scroll) - Vec2::splat(INSET);
+        let byte = Cursor::from_point(self.layout(), point.x.max(0.), point.y.max(0.)).index();
+        let display = self.buffer.display();
+        let offset = display.source_offset(utf16_at_byte(&display.text, byte));
         self.buffer.clamp_utf16(offset)
     }
 
     pub(super) fn display_glyph_offset_at_utf16(&mut self, x: f32, y: f32) -> Option<usize> {
         let (viewport, _) = self.scroll_extents();
-        if !Rect::from_wh(viewport[0], viewport[1]).contains(Point::new(x, y)) {
+        if !Rect::from_min_size(Vec2::ZERO, Vec2::from_array(viewport)).contains(Vec2::new(x, y)) {
             return None;
         }
-        let point = Point::new(x + self.scroll[0] - INSET, y + self.scroll[1] - INSET);
-        let glyph = self
-            .layout
-            .as_mut()?
-            .get_closest_utf16_glyph_info_at(point)?;
-        glyph
-            .grapheme_layout_bounds
-            .contains(point)
-            .then_some(glyph.grapheme_cluster_text_range.start)
+        let point = Vec2::new(x, y) + Vec2::from_array(self.scroll) - Vec2::splat(INSET);
+        let (cluster, _) = Cluster::from_point_exact(self.layout.as_ref()?, point.x, point.y)?;
+        let byte = cluster.text_range().start;
+        Some(utf16_at_byte(&self.buffer.display().text, byte))
     }
 
     pub fn hover_text(&mut self, x: f32, y: f32) -> Option<String> {
@@ -380,17 +401,15 @@ impl Editor {
             .map(|hover| hover.text())
     }
 
-    pub(super) fn layout(&mut self) -> &Paragraph {
+    pub(super) fn layout(&mut self) -> &Layout<Color> {
         let revision = self.buffer.revision();
         if self.layout.is_none() || self.layout_revision != revision {
             let palette = self.palette();
-            let width = if self.word_wrap() {
-                self.width - 2.0 * INSET - SCROLLBAR_GUTTER
-            } else {
-                f32::INFINITY
-            };
+            let width = self
+                .word_wrap()
+                .then(|| (self.width - 2. * INSET - SCROLLBAR_GUTTER).max(1.));
             let display = self.buffer.display();
-            self.layout = Some(code_paragraph(
+            self.layout = Some(code_layout(
                 &display.text,
                 &display.highlights,
                 width,
@@ -407,7 +426,7 @@ impl Editor {
         let height = self.height;
         let paragraph = self.layout();
         let content = [
-            paragraph.longest_line() + 2.0 * INSET,
+            paragraph.full_width() + 2.0 * INSET,
             paragraph.height() + 2.0 * INSET,
         ];
         let viewport_height = if content[0] > viewport_width {
@@ -428,7 +447,7 @@ impl Editor {
             };
             (content[index] > viewport[index]).then_some(Scrollbar {
                 axis,
-                bounds: shrimply_components_nori::Rect::from_xywh(0.0, 0.0, width, height),
+                bounds: Rect::from_xywh(0.0, 0.0, width, height),
                 content_length: f64::from(content[index]),
                 viewport_length: f64::from(viewport[index]),
                 value: f64::from(self.scroll[index]),
@@ -449,35 +468,35 @@ impl Editor {
         let caret = self.caret_rect();
         let (viewport, _) = self.scroll_extents();
         self.scroll(
-            (caret.right - viewport[0] + INSET).max(0.0) + (caret.left - INSET).min(0.0),
-            (caret.bottom - viewport[1] + INSET).max(0.0) + (caret.top - INSET).min(0.0),
+            (caret.right() - viewport[0] + INSET).max(0.0) + (caret.left() - INSET).min(0.0),
+            (caret.bottom() - viewport[1] + INSET).max(0.0) + (caret.top() - INSET).min(0.0),
         );
     }
 
     pub(super) fn completion_at(&mut self, x: f32, y: f32) -> Option<usize> {
         let (bounds, first, _) = self.completion_layout()?;
         bounds
-            .contains(Point::new(x, y))
-            .then(|| first + ((y - bounds.top) / SUGGESTION_HEIGHT) as usize)
+            .contains(Vec2::new(x, y))
+            .then(|| first + ((y - bounds.top()) / SUGGESTION_HEIGHT) as usize)
     }
 
     fn completion_layout(&mut self) -> Option<(Rect, usize, usize)> {
         let (items, selected) = self.buffer.completion()?;
         let len = items.len();
         let caret = self.caret_rect();
-        let above = caret.top.max(0.0);
-        let below = (self.height - caret.bottom).max(0.0);
+        let above = caret.top().max(0.0);
+        let below = (self.height - caret.bottom()).max(0.0);
         let rows = ((above.max(below) / SUGGESTION_HEIGHT) as usize)
             .clamp(1, MAX_VISIBLE_SUGGESTIONS)
             .min(len);
         let first = selected.saturating_sub(rows - 1).min(len - rows);
         let height = (rows as f32 * SUGGESTION_HEIGHT).min(self.height);
         let width = self.width.clamp(1.0, 240.0);
-        let left = caret.left.min((self.width - width).max(0.0));
+        let left = caret.left().min((self.width - width).max(0.0));
         let top = if below >= height || below >= above {
-            caret.bottom.min((self.height - height).max(0.0))
+            caret.bottom().min((self.height - height).max(0.0))
         } else {
-            (caret.top - height).max(0.0)
+            (caret.top() - height).max(0.0)
         };
         Some((Rect::from_xywh(left, top, width, height), first, rows))
     }

@@ -1971,6 +1971,8 @@ dependencies = [
  "ika-image",
  "ika-layout",
  "ika-wgpu",
+ "panko",
+ "usvg",
  "wgpu",
 ]
 
@@ -1982,6 +1984,7 @@ dependencies = [
  "lyon_path",
  "lyon_tessellation",
  "panko",
+ "panko-core",
  "panko-interpolation",
  "usvg",
 ]

@@ -41,26 +41,26 @@ pub(in crate::drawing) fn draw_item_transitions(
                     / view.seconds_per_pixel
             }
         };
-        let mut path = skia_safe::PathBuilder::new();
-        match side {
-            TransitionSide::Intro => {
-                path.move_to((start_x as f32, y as f32));
-                path.line_to((start_x as f32, (y + TRACK_HEIGHT) as f32));
-                path.line_to((boundary_x as f32, y as f32));
-            }
-            TransitionSide::Outro => {
-                path.move_to((boundary_x as f32, y as f32));
-                path.line_to((end_x as f32, y as f32));
-                path.line_to((end_x as f32, (y + TRACK_HEIGHT) as f32));
-            }
-        }
-        path.close();
-        let path = path.detach();
-        painter.path_filled(&path, color.alpha_multiply(0.24));
+        let top = y as f32;
+        let bottom = (y + TRACK_HEIGHT) as f32;
+        let boundary = vec2(boundary_x as f32, top);
+        let points = match side {
+            TransitionSide::Intro => [
+                vec2(start_x as f32, top),
+                vec2(start_x as f32, bottom),
+                boundary,
+            ],
+            TransitionSide::Outro => [
+                boundary,
+                vec2(end_x as f32, top),
+                vec2(end_x as f32, bottom),
+            ],
+        };
         let selected =
             focused.is_some_and(|(focused, focused_side)| focused == key && *focused_side == side);
-        painter.path_stroke(
-            &path,
+        painter.convex_polygon(
+            &points,
+            color.alpha_multiply(0.24),
             Stroke::new(if selected { 2.0 } else { 1.0 }, color.alpha_multiply(0.9)),
         );
         if selected {

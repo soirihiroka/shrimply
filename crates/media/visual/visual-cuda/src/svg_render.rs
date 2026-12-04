@@ -3,7 +3,6 @@ use std::rc::Rc;
 use shrimply_asset::{Asset, AssetSnapshot};
 use shrimply_gpu_cuda_memory::{ResidentResource, ResourceKey, global as gpu_memory};
 pub(crate) use shrimply_visual_core::svg::PreparedSvg;
-use skia_safe::Canvas;
 use uuid::Uuid;
 
 use crate::gpu::CudaVideoCompositor;
@@ -71,22 +70,22 @@ pub(crate) fn svg_vector_visual(
 }
 
 impl GeneratedVisual for DeferredSvgFrame {
-    fn draw(
+    fn rasterize(
         &self,
-        canvas: &Canvas,
-        _evaluation: &shrimply_project_evaluation::TransformEvaluation,
-        _expressions: &mut shrimply_project_evaluation::TransformExpressionCache,
-        path_effect: Option<&skia_safe::PathEffect>,
-    ) {
-        self.prepared_svg.draw(
-            canvas,
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[crate::layer::VectorOperation],
+    ) -> Result<Vec<u8>, String> {
+        self.prepared_svg.rasterize(
+            render_size,
+            canvas_size,
             CanvasSize {
                 width: self.root_width,
                 height: self.root_height,
             },
             self.transition,
-            path_effect,
-        );
+            operations,
+        )
     }
 }
 
@@ -154,7 +153,6 @@ impl VisualData for DeferredSvgFrame {
                 height: self.root_height,
             },
             self.canvas_size,
-            &self.evaluation,
         )
     }
 
@@ -170,7 +168,6 @@ impl VisualData for DeferredSvgFrame {
             },
             self.canvas_size,
             self,
-            &self.evaluation,
             operations,
         )?);
         Ok(frame)

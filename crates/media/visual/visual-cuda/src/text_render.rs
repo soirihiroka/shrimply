@@ -89,7 +89,6 @@ impl VisualData for DeferredTextFrame {
                     frame: &self.0,
                     masks: &masks,
                 },
-                &self.0.evaluation,
                 &operations,
             )
             .map(Rc::new)

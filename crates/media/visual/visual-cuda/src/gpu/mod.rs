@@ -119,9 +119,17 @@ enum RenderTarget {
     Export(u8),
 }
 
+#[derive(PartialEq)]
+struct GeneratedFrameKey {
+    source: (std::any::TypeId, u64),
+    sizes: (CanvasSize, CanvasSize),
+    operations: Vec<crate::layer::VectorOperation>,
+}
+
 pub struct CudaVideoCompositor {
     generated_renderer: Option<generated_gpu::GeneratedGpuRenderer>,
     generated_renderer_generation: u64,
+    generated_frame: Option<(GeneratedFrameKey, VisualFrame)>,
     module: kernels::PreviewModule,
     export_module: Option<kernels::ExportModule>,
     stream: Arc<CudaStream>,
@@ -162,6 +170,7 @@ impl CudaVideoCompositor {
             export_module: None,
             generated_renderer: None,
             generated_renderer_generation: 0,
+            generated_frame: None,
             next_serial: 1,
             render_control: None,
             observed_gpu_oom_generation: gpu_oom_generation(),
@@ -273,14 +282,8 @@ impl CudaVideoCompositor {
         frame: &crate::vector_morph::MorphFrame,
         scene: &crate::vector_morph::MorphScene,
     ) -> Result<Rc<VisualFrame>, String> {
-        self.render_generated_visual(
-            scene.canvas_size,
-            scene.canvas_size,
-            frame,
-            &scene.evaluation,
-            &[],
-        )
-        .map(Rc::new)
+        self.render_generated_visual(scene.canvas_size, scene.canvas_size, frame, &[])
+            .map(Rc::new)
     }
 
     pub(crate) fn solid_layer(
@@ -637,41 +640,31 @@ impl CudaVideoCompositor {
         render_size: CanvasSize,
         canvas_size: CanvasSize,
         visual: &dyn generated_gpu::GeneratedVisual,
-        evaluation: &shrimply_project_evaluation::VisualEvaluation,
         operations: &[crate::layer::VectorOperation],
     ) -> Result<VisualFrame, String> {
-        if let Some(pixels) = visual.rasterize_ika(render_size, canvas_size, operations) {
-            let frame = VisualFrame::from_rgba_bytes(
-                render_size.width.max(1),
-                render_size.height.max(1),
-                pixels?,
-            )?;
-            return self.upload_frame(&frame);
+        self.fail_if_superseded()?;
+        let key = visual.cache_key().map(|source| GeneratedFrameKey {
+            source,
+            sizes: (render_size, canvas_size),
+            operations: operations.to_vec(),
+        });
+        if let Some((previous, frame)) = &self.generated_frame
+            && key.as_ref() == Some(previous)
+        {
+            return Ok(frame.clone());
         }
-        let context = self.context.clone();
-        let stream = self.stream.clone();
-        visual.take_error();
-        let result = render_with_generated_gpu(
-            &mut self.generated_renderer,
-            &mut self.generated_renderer_generation,
-            &context,
-            &stream,
-            self.render_control.as_ref(),
-            "generated visual render",
-            |renderer| {
-                renderer.render_visual(
-                    context.clone(),
-                    (render_size, canvas_size),
-                    visual,
-                    evaluation,
-                    operations,
-                )
-            },
-        );
-        if let Some(error) = visual.take_error() {
-            return Err(error);
+        let pixels = visual.rasterize(render_size, canvas_size, operations)?;
+        self.fail_if_superseded()?;
+        let frame = VisualFrame::from_rgba_bytes(
+            render_size.width.max(1),
+            render_size.height.max(1),
+            pixels,
+        )?;
+        let frame = self.upload_frame(&frame)?;
+        if let Some(key) = key {
+            self.generated_frame = Some((key, frame.clone()));
         }
-        result
+        Ok(frame)
     }
 
     pub(crate) fn render_scene_3d(
@@ -908,6 +901,7 @@ impl CudaVideoCompositor {
         released |= !self.preview_outputs.is_empty();
         self.preview_outputs.clear();
         released |= self.solid_layer.take().is_some();
+        released |= self.generated_frame.take().is_some();
         released |= self.modifier_workspace.clear_cached_gpu_resources();
         if let Some(renderer) = self.generated_renderer.as_mut() {
             released |= renderer.release_render_surfaces(requested_bytes)?;

@@ -1,8 +1,8 @@
 //! Environment maps retain linear light, including HDR samples greater than one.
 use super::Render3dError;
+use ika::media;
 use panko::Color;
 use shrimply_asset::Asset;
-use shrimply_drawing::media;
 use std::path::Path;
 
 const MAX_ENVIRONMENT_EDGE: u32 = 2048;

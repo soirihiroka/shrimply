@@ -1,6 +1,6 @@
+use super::{MorphContour, MorphFillType, MorphPath};
 use lyon_path::{Event, Path};
 use panko::Vec2;
-use panko_geometry::{MorphContour, MorphFillType, MorphPath};
 
 pub fn morph_path(path: &Path, fill_type: MorphFillType) -> MorphPath {
     let to = |point: lyon_path::math::Point| Vec2::new(point.x, point.y);

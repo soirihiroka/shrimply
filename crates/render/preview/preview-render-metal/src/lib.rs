@@ -23,7 +23,6 @@ use shrimply_preview_render_core::{
     CompositeAccuracy, FrameAudioAnalysis, Scene, capture::RgbaFrame, worker::*,
 };
 use shrimply_project_document::project::Project;
-use skia_safe::{Canvas, Image};
 use std::{
     sync::{Arc, Mutex, atomic::AtomicBool, mpsc::Receiver},
     thread,
@@ -61,25 +60,22 @@ pub struct Frame {
 
 // SAFETY: Constructed only after the composite, effects, and presentation blit
 // (including mipmap generation) have completed. Resources are immutable from
-// publication on; no command encoder or Skia context crosses threads.
+// publication on; no command encoder or drawing context crosses threads.
 unsafe impl Send for Frame {}
 
 /// UI-thread presentation cache for the latest completed Metal preview frame.
 #[derive(Default)]
 pub struct Presenter {
     frame: Option<Frame>,
-    texture: Option<Image>,
 }
 
 impl Presenter {
     pub fn set_frame(&mut self, frame: Frame) {
         self.frame = Some(frame);
-        self.texture = None;
     }
 
     pub fn clear(&mut self) {
         self.frame = None;
-        self.texture = None;
     }
 
     pub fn has_frame(&self) -> bool {
@@ -94,51 +90,9 @@ impl Presenter {
             .transpose()
     }
 
-    /// Paint the latest completed frame without polling or requesting worker work.
-    pub fn draw(
-        &mut self,
-        canvas: &Canvas,
-        sampling: skia_safe::SamplingOptions,
-    ) -> Result<(), String> {
-        if let Some(frame) = &self.frame {
-            use skia_safe::gpu::{Mipmapped, SurfaceOrigin, backend_textures, images, mtl};
-            let mut context = canvas
-                .direct_context()
-                .ok_or("Metal preview requires a GPU canvas")?;
-            if self.texture.is_none() {
-                // The worker publishes only after compute, the texture copy and
-                // mipmap generation complete. Skia retains the native texture, so
-                // queued draws remain valid after the next frame replaces it.
-                let info = unsafe {
-                    mtl::TextureInfo::new(Retained::as_ptr(&frame.texture) as mtl::Handle)
-                };
-                let backend = unsafe {
-                    backend_textures::make_mtl(
-                        (frame.size.0 as i32, frame.size.1 as i32),
-                        if frame.texture.mipmapLevelCount() > 1 {
-                            Mipmapped::Yes
-                        } else {
-                            Mipmapped::No
-                        },
-                        &info,
-                        "preview composite",
-                    )
-                };
-                let texture = images::borrow_texture_from(
-                    &mut context,
-                    &backend,
-                    SurfaceOrigin::TopLeft,
-                    skia_safe::ColorType::RGBA8888,
-                    skia_safe::AlphaType::Unpremul,
-                    None,
-                )
-                .ok_or("Could not wrap the Metal preview texture")?;
-                self.texture = Some(texture);
-            }
-            let texture = self.texture.as_ref().expect("preview texture wrapped");
-            canvas.draw_image_with_sampling_options(texture, (0.0, 0.0), sampling, None);
-        }
-        Ok(())
+    /// The latest immutable playback texture, after all producer command buffers completed.
+    pub fn texture(&self) -> Option<&Retained<ProtocolObject<dyn MTLTexture>>> {
+        self.frame.as_ref().map(|frame| &frame.texture)
     }
 }
 

@@ -2,7 +2,9 @@ use crate::device::Device;
 use ash::{vk, vk::Handle};
 #[cfg(target_os = "linux")]
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::Mutex;
 
 #[derive(Clone)]
 pub struct Texture(Arc<Storage>);
@@ -15,7 +17,6 @@ impl PartialEq for Texture {
 impl Eq for Texture {}
 
 struct Storage {
-    sampling: Mutex<()>,
     device: Arc<Device>,
     image: vk::Image,
     memory: vk::DeviceMemory,
@@ -65,8 +66,8 @@ impl Texture {
                     | vk::ImageUsageFlags::TRANSFER_SRC
                     | vk::ImageUsageFlags::TRANSFER_DST
             } else {
-                // Skia requires both transfer capabilities for borrowed textures.
                 vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::COLOR_ATTACHMENT
                     | vk::ImageUsageFlags::TRANSFER_SRC
                     | vk::ImageUsageFlags::TRANSFER_DST
             })
@@ -124,7 +125,6 @@ impl Texture {
             return Err(format!("Bind Vulkan presentation texture: {e:?}"));
         }
         Ok(Self(Arc::new(Storage {
-            sampling: Mutex::new(()),
             device,
             image,
             memory,
@@ -177,14 +177,6 @@ impl Texture {
     }
     pub(crate) fn mipmapped(&self) -> bool {
         self.0.mipmapped
-    }
-    /// A Skia draw can split into several submissions. Serialize the entire
-    /// layout/read/restore transaction only against other readers of this image.
-    pub(crate) fn sampling_lock(&self) -> MutexGuard<'_, ()> {
-        self.0
-            .sampling
-            .lock()
-            .expect("Vulkan texture sampling poisoned")
     }
     #[cfg(target_os = "linux")]
     pub fn export(&self) -> Result<(OwnedFd, u64, OwnedFd), String> {

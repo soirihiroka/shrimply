@@ -4,14 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-ika = { workspace = true, features = ["draw", "icons"] }
+ika = { workspace = true, features = ["draw", "scene", "icon-draw", "fonts"] }
 nori = { workspace = true, features = ["widgets"] }
-ika-fonts.workspace = true
-shrimply-components-core.workspace = true
+ika-fonts = { workspace = true, features = ["catalog"] }
+lyon_path = "1"
+pango.workspace = true
 shrimply-cross-ui-theme = { workspace = true }
 hashbrown.workspace = true
 async-channel.workspace = true
 cached.workspace = true
-panko = { workspace = true, features = ["skia"] }
-panko-geometry = { workspace = true, features = ["skia"] }
-skia-safe = { workspace = true, features = ["textlayout", "svg"] }
+panko.workspace = true
+panko-geometry.workspace = true

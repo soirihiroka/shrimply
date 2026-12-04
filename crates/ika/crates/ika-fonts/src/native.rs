@@ -1,9 +1,11 @@
 //! One application registry and one synchronized Pango map per render thread.
 #[cfg(feature = "fontconfig")]
 pub mod fontconfig;
+pub(crate) mod raster;
 pub mod shaping;
 use crate::{Font, descriptor::validate_family};
 use pango::prelude::*;
+pub use raster::{RasterizedText, rasterize};
 use std::{cell::RefCell, path::Path, sync::atomic::Ordering};
 
 use crate::changes::{

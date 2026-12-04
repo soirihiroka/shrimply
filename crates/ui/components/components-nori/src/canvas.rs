@@ -1,12 +1,16 @@
+use std::{cell::RefCell, rc::Rc};
+
 use cached::{Cached, stores::LruCache};
-use std::{cell::RefCell, ptr::NonNull};
+use ika::{
+    draw::{self, Corners, FillRule, Path, StrokeOptions},
+    fonts::{Font, native::shaping},
+    gpu::canvas::{Bitmap, Canvas},
+};
+use lyon_path::{Winding, math::point};
 
-use skia_safe::{Paint, PathBuilder, Point, RRect, TextBlob, paint::Style as PaintStyle};
-
+use panko::Affine2;
 pub use panko::Color;
 pub use panko_geometry::{Rect, UVec2, Vec2, vec2};
-
-pub type TimelinePainter = TimelinePainterInner;
 
 #[derive(Clone, Copy)]
 pub struct Stroke {
@@ -16,10 +20,7 @@ pub struct Stroke {
 
 impl Stroke {
     pub fn none() -> Self {
-        Self {
-            width: 0.0,
-            color: Color::<f32>::TRANSPARENT,
-        }
+        Self::new(0.0, Color::TRANSPARENT)
     }
 
     pub fn new(width: f32, color: Color) -> Self {
@@ -43,16 +44,16 @@ impl Align2 {
     pub const LEFT_TOP: Self = Self::LeftTop;
     pub const CENTER_CENTER: Self = Self::CenterCenter;
 
-    fn baseline_origin(self, pos: Vec2, layout: &CachedText) -> Vec2 {
+    fn origin(self, position: Vec2, layout: &CachedText) -> Vec2 {
         match self {
-            Self::LeftTop => pos + vec2(0.0, layout.baseline),
-            Self::LeftCenter => pos - vec2(layout.ink_bounds.left, layout.ink_bounds.center_y()),
-            Self::CenterCenter => pos - layout.size * 0.5 + vec2(0.0, layout.baseline),
+            Self::LeftTop => position,
+            Self::LeftCenter => position - vec2(layout.ink.min.x, layout.ink.center().y),
+            Self::CenterCenter => position - layout.size * 0.5,
         }
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct FontId {
     size: f32,
 }
@@ -62,87 +63,112 @@ impl FontId {
         Self { size }
     }
 
-    pub fn skia_font(&self) -> skia_safe::Font {
-        crate::skia_font::font_with_families(&[], 400.0, self.size)
+    pub fn width(self, text: &str) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        text_layout(text, self, None).size.x
     }
 }
 
-const MAX_TEXT_CACHE_ENTRIES: usize = 256;
+enum Glyphs {
+    Outline(Path, f32),
+    Color {
+        paragraph: pango::Layout,
+        cache: RefCell<Option<(Color, Bitmap, Rect)>>,
+    },
+}
 
-#[derive(Clone)]
 struct CachedText {
-    blob: TextBlob,
+    glyphs: Glyphs,
     size: Vec2,
-    baseline: f32,
-    ink_bounds: skia_safe::Rect,
+    ink: Rect,
 }
 
-type TextCache = LruCache<(String, u32), CachedText>;
+type TextCache = LruCache<(String, u32, Option<u32>), Rc<CachedText>>;
 
-fn text_layout(text: &str, font_id: FontId) -> CachedText {
+fn text_layout(text: &str, font: FontId, width: Option<f32>) -> Rc<CachedText> {
     thread_local! {
-        static TEXT: RefCell<(u64,TextCache)> = RefCell::new((0,
-            LruCache::builder().max_size(MAX_TEXT_CACHE_ENTRIES).build().expect("valid text cache size")));
+        static TEXT: RefCell<(Option<ika::fonts::FontEpoch>, TextCache)> = RefCell::new((
+            None,
+            LruCache::builder().max_size(256).build().expect("valid Nori text cache"),
+        ));
     }
-    let generation = crate::skia_font::font_generation();
-    TEXT.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.0 != generation {
-            cache.1.cache_clear();
-            cache.0 = generation;
+    let epoch = ika::fonts::native::system_font_epoch();
+    TEXT.with_borrow_mut(|(cached_epoch, cache)| {
+        if *cached_epoch != epoch {
+            cache.cache_clear();
+            *cached_epoch = epoch;
         }
         cache
-            .1
-            .cache_get_or_set_with((text.to_owned(), font_id.size.to_bits()), || {
-                let font = font_id.skia_font();
-                let (width, bounds) = font.measure_str(text, None);
-                let (_, metrics) = font.metrics();
-                CachedText {
-                    blob: TextBlob::from_str(text, &font)
-                        .expect("nonempty text must produce a glyph blob"),
-                    size: vec2(width, bounds.height().max(font_id.size.max(1.0))),
-                    baseline: -metrics.ascent,
-                    ink_bounds: bounds,
-                }
-            })
+            .cache_get_or_set_with(
+                (
+                    text.to_owned(),
+                    font.size.to_bits(),
+                    width.map(f32::to_bits),
+                ),
+                || Rc::new(prepare_text(text, font, width)),
+            )
             .clone()
     })
 }
 
-pub struct TimelinePainterInner {
-    canvas: NonNull<skia_safe::Canvas>,
+fn prepare_text(text: &str, font: FontId, width: Option<f32>) -> CachedText {
+    let options = shaping::Options::new(f64::from(font.size.max(1.0)));
+    let native = shaping::layout(&Font::default(), text, &options).expect("shape Nori label");
+    let paragraph = native.layout().copy();
+    if let Some(width) = width {
+        paragraph.set_width((width.floor().max(1.0) * pango::SCALE as f32) as i32);
+        paragraph.set_height(-1);
+        paragraph.set_ellipsize(pango::EllipsizeMode::End);
+    }
+    let (ink, logical) = paragraph.extents();
+    let scale = pango::SCALE as f32;
+    let ink = Rect::from_xywh(
+        ink.x() as f32 / scale,
+        ink.y() as f32 / scale,
+        ink.width() as f32 / scale,
+        ink.height() as f32 / scale,
+    );
+    let size = vec2(logical.width() as f32, logical.height() as f32) / scale;
+    let glyphs = if native.metrics.color_glyphs {
+        Glyphs::Color {
+            paragraph,
+            cache: RefCell::default(),
+        }
+    } else if width.is_some() {
+        let outline =
+            shaping::paragraph_outline(&paragraph).expect("outline ellipsized Nori label");
+        Glyphs::Outline(draw::outline(&outline), 0.0)
+    } else {
+        let shaped = native.shaped().expect("outline Nori label");
+        Glyphs::Outline(draw::outline(&shaped.outline), -shaped.origin[1] as f32)
+    };
+    CachedText { glyphs, size, ink }
+}
+
+pub struct TimelinePainter<'a> {
+    canvas: &'a Canvas,
     restore_clip: bool,
 }
 
 pub trait CornerRadius {
-    fn into_f64(self) -> f64;
+    fn into_f32(self) -> f32;
 }
 
-impl CornerRadius for f64 {
-    fn into_f64(self) -> f64 {
-        self
-    }
+macro_rules! corner_radius {
+    ($($number:ty),+ $(,)?) => {$(
+        impl CornerRadius for $number {
+            fn into_f32(self) -> f32 {
+                self as f32
+            }
+        }
+    )+};
 }
 
-impl CornerRadius for f32 {
-    fn into_f64(self) -> f64 {
-        f64::from(self)
-    }
-}
+corner_radius!(f64, f32, i32, u8);
 
-impl CornerRadius for i32 {
-    fn into_f64(self) -> f64 {
-        f64::from(self)
-    }
-}
-
-impl CornerRadius for u8 {
-    fn into_f64(self) -> f64 {
-        f64::from(self)
-    }
-}
-
-impl Clone for TimelinePainterInner {
+impl Clone for TimelinePainter<'_> {
     fn clone(&self) -> Self {
         Self {
             canvas: self.canvas,
@@ -151,29 +177,24 @@ impl Clone for TimelinePainterInner {
     }
 }
 
-impl TimelinePainterInner {
-    pub fn new(canvas: &skia_safe::Canvas) -> Self {
+impl<'a> TimelinePainter<'a> {
+    pub fn new(canvas: &'a Canvas) -> Self {
         Self {
-            canvas: NonNull::from(canvas),
+            canvas,
             restore_clip: false,
         }
     }
 
-    pub fn canvas(&self) -> &skia_safe::Canvas {
-        unsafe { self.canvas.as_ref() }
+    pub fn canvas(&self) -> &'a Canvas {
+        self.canvas
     }
 
     pub fn rect_filled(&self, rect: Rect, corner_radius: impl CornerRadius, fill: Color) {
-        if rect.width() <= 0.0 || rect.height() <= 0.0 || fill.is_transparent() {
-            return;
-        }
-        let corner_radius = corner_radius.into_f64();
-
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_style(PaintStyle::Fill);
-        paint.set_color(fill);
-        self.draw_rect_shape(rect, corner_radius, &paint, false);
+        self.canvas.rect(
+            ika_rect(rect),
+            Corners::Round(corner_radius.into_f32()),
+            fill,
+        );
     }
 
     pub fn rect_stroke(
@@ -183,17 +204,13 @@ impl TimelinePainterInner {
         stroke: Stroke,
         _kind: StrokeKind,
     ) {
-        if rect.width() <= 0.0 || rect.height() <= 0.0 || stroke.width <= 0.0 {
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
-        let corner_radius = corner_radius.into_f64();
-
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_style(PaintStyle::Stroke);
-        paint.set_stroke_width(stroke.width);
-        paint.set_color(stroke.color);
-        self.draw_rect_shape(rect, corner_radius, &paint, true);
+        self.path_stroke(
+            &draw::rounded_rect(ika_rect(rect), corner_radius.into_f32()),
+            stroke,
+        );
     }
 
     pub fn text(
@@ -201,10 +218,10 @@ impl TimelinePainterInner {
         pos: Vec2,
         align: Align2,
         text: impl AsRef<str>,
-        font_id: FontId,
+        font: FontId,
         color: Color,
     ) {
-        self.text_rotated(pos, align, text, font_id, color, 0.0);
+        self.text_rotated(pos, align, text, font, color, 0.0);
     }
 
     pub fn text_rotated(
@@ -212,232 +229,167 @@ impl TimelinePainterInner {
         pos: Vec2,
         align: Align2,
         text: impl AsRef<str>,
-        font_id: FontId,
+        font: FontId,
         color: Color,
         rotation_degrees: f32,
     ) {
         let text = text.as_ref();
-        if text.is_empty() {
+        if text.is_empty() || color.is_transparent() {
             return;
         }
-
-        let layout = text_layout(text, font_id);
-        if layout.size.x <= 0.0 {
-            return;
-        }
-        let origin = align.baseline_origin(pos, &layout);
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_color(color);
-        self.canvas().save();
-        self.canvas()
-            .rotate(rotation_degrees, Some((pos.x, pos.y).into()));
-        self.canvas()
-            .draw_text_blob(&layout.blob, point(origin), &paint);
-        self.canvas().restore();
+        let layout = text_layout(text, font, None);
+        let offset = align.origin(pos, &layout) - pos;
+        self.canvas.save();
+        self.canvas.transform(Affine2::from_scale_angle_translation(
+            Vec2::ONE,
+            rotation_degrees.to_radians(),
+            pos,
+        ));
+        self.draw_text(offset, &layout, color);
+        self.canvas.restore();
     }
 
-    pub fn system_text(&self, pos: Vec2, text: impl AsRef<str>, font_id: FontId, color: Color) {
+    pub fn system_text(&self, pos: Vec2, text: impl AsRef<str>, font: FontId, color: Color) {
         let text = text.as_ref();
-        if text.is_empty() {
-            return;
+        if !text.is_empty() && !color.is_transparent() {
+            self.draw_text(pos, &text_layout(text, font, None), color);
         }
-
-        crate::skia_system_font::paragraph(text, font_id.size, color)
-            .paint(self.canvas(), point(pos));
     }
 
     pub fn system_text_ellipsized(
         &self,
         bounds: Rect,
         text: impl AsRef<str>,
-        font_id: FontId,
+        font: FontId,
         color: Color,
     ) {
         let text = text.as_ref();
-        let width = bounds.width();
-        if text.is_empty() || width <= 0.0 {
+        if text.is_empty() || bounds.width() <= 0.0 || color.is_transparent() {
             return;
         }
+        let layout = text_layout(text, font, Some(bounds.width()));
+        let origin = vec2(bounds.min.x, bounds.center().y - layout.size.y * 0.5);
+        self.draw_text(origin, &layout, color);
+    }
 
-        let paragraph =
-            crate::skia_system_font::ellipsized_paragraph(text, font_id.size, color, width);
-        paragraph.paint(
-            self.canvas(),
-            (bounds.min.x, bounds.center().y - paragraph.height() / 2.0),
-        );
+    fn draw_text(&self, origin: Vec2, layout: &CachedText, color: Color) {
+        self.canvas.save();
+        self.canvas.translate(origin);
+        match &layout.glyphs {
+            Glyphs::Outline(path, baseline) => {
+                self.canvas.translate(Vec2::Y * *baseline);
+                self.path_filled(path, color);
+            }
+            Glyphs::Color { paragraph, cache } => {
+                let mut cache = cache.borrow_mut();
+                let ink = color.with_alpha(1.0);
+                if cache.as_ref().is_none_or(|(cached, ..)| *cached != ink) {
+                    *cache = ika::fonts::native::rasterize(paragraph, ink.to_array())
+                        .expect("rasterize Nori color glyphs")
+                        .map(|raster| {
+                            let (bitmap, bounds) = glyph_bitmap(raster);
+                            (ink, bitmap, bounds)
+                        });
+                }
+                if let Some((_, bitmap, bounds)) = cache.as_ref() {
+                    self.canvas.image(ika_rect(*bounds), bitmap, color.a);
+                }
+            }
+        }
+        self.canvas.restore();
     }
 
     pub fn line_segment(&self, segment: [Vec2; 2], stroke: Stroke) {
-        if stroke.width <= 0.0 || stroke.color.is_transparent() {
-            return;
-        }
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_style(PaintStyle::Stroke);
-        paint.set_stroke_width(stroke.width);
-        paint.set_color(stroke.color);
-        self.canvas()
-            .draw_line(point(segment[0]), point(segment[1]), &paint);
+        self.line_segments(&segment, stroke);
     }
 
     pub fn line_segments(&self, segments: &[Vec2], stroke: Stroke) {
         if segments.len() < 2 || stroke.width <= 0.0 || stroke.color.is_transparent() {
             return;
         }
-        // Ganesh expands draw_points(Lines) into a separate path draw per segment
-        // with coverage antialiasing or a scaled canvas (including Retina displays).
-        let mut path = PathBuilder::new();
-        for segment in segments.as_chunks::<2>().0 {
-            path.move_to(point(segment[0]));
-            path.line_to(point(segment[1]));
+        let mut path = Path::builder();
+        for [start, end] in segments.as_chunks::<2>().0 {
+            path.begin(point(start.x, start.y));
+            path.line_to(point(end.x, end.y));
+            path.end(false);
         }
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_style(PaintStyle::Stroke);
-        paint.set_stroke_width(stroke.width);
-        paint.set_color(stroke.color);
-        self.canvas().draw_path(&path.snapshot(), &paint);
+        self.path_stroke(&path.build(), stroke);
     }
 
     pub fn circle_filled(&self, center: Vec2, radius: f32, fill: Color) {
-        if radius <= 0.0 || fill.is_transparent() {
-            return;
-        }
-
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_style(PaintStyle::Fill);
-        paint.set_color(fill);
-        self.canvas()
-            .draw_circle((center.x, center.y), radius, &paint);
+        self.canvas.circle(center, radius, fill);
     }
 
     pub fn circle_stroke(&self, center: Vec2, radius: f32, stroke: Stroke) {
-        if radius <= 0.0 || stroke.width <= 0.0 || stroke.color.is_transparent() {
+        if radius <= 0.0 {
             return;
         }
-
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_style(PaintStyle::Stroke);
-        paint.set_stroke_width(stroke.width);
-        paint.set_color(stroke.color);
-        self.canvas()
-            .draw_circle((center.x, center.y), radius, &paint);
+        let mut path = Path::builder();
+        path.add_circle(point(center.x, center.y), radius, Winding::Positive);
+        self.path_stroke(&path.build(), stroke);
     }
 
     pub fn convex_polygon(&self, points: &[Vec2], fill: Color, stroke: Stroke) {
-        if points.is_empty() {
+        let Some((first, rest)) = points.split_first() else {
             return;
+        };
+        let mut path = Path::builder();
+        path.begin(point(first.x, first.y));
+        for next in rest {
+            path.line_to(point(next.x, next.y));
         }
-
-        let mut path_builder = PathBuilder::new();
-        let first = points[0];
-        path_builder.move_to(point(first));
-        for next in points.iter().skip(1).copied() {
-            path_builder.line_to(point(next));
-        }
-        path_builder.close();
-        let path = path_builder.snapshot();
-
-        if !fill.is_transparent() {
-            let mut paint = Paint::default();
-            paint.set_anti_alias(true);
-            paint.set_style(PaintStyle::Fill);
-            paint.set_color(fill);
-            self.canvas().draw_path(&path, &paint);
-        }
-        if stroke.width > 0.0 && !stroke.color.is_transparent() {
-            let mut paint = Paint::default();
-            paint.set_anti_alias(true);
-            paint.set_style(PaintStyle::Stroke);
-            paint.set_stroke_width(stroke.width);
-            paint.set_color(stroke.color);
-            self.canvas().draw_path(&path, &paint);
-        }
+        path.end(true);
+        let path = path.build();
+        self.path_filled(&path, fill);
+        self.path_stroke(&path, stroke);
     }
 
-    pub fn layout_no_wrap(&self, text: &str, font_id: FontId, _color: Color) -> TimelineTextLayout {
-        if text.is_empty() {
-            return TimelineTextLayout::zero();
+    pub fn layout_no_wrap(&self, text: &str, font: FontId, _color: Color) -> TimelineTextLayout {
+        TimelineTextLayout {
+            size: if text.is_empty() {
+                Vec2::ZERO
+            } else {
+                text_layout(text, font, None).size
+            },
         }
-
-        let layout = text_layout(text, font_id);
-        TimelineTextLayout::new(layout.size.x, layout.size.y)
     }
 
     pub fn layout_system_text_no_wrap(
         &self,
         text: &str,
-        font_id: FontId,
+        font: FontId,
         color: Color,
     ) -> TimelineTextLayout {
-        if text.is_empty() {
-            return TimelineTextLayout::zero();
-        }
-
-        let paragraph = crate::skia_system_font::paragraph(text, font_id.size, color);
-        TimelineTextLayout::new(paragraph.longest_line(), paragraph.height())
+        self.layout_no_wrap(text, font, color)
     }
 
-    pub fn path_filled(&self, path: &skia_safe::Path, fill: Color) {
-        if fill.is_transparent() {
-            return;
-        }
-
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_style(PaintStyle::Fill);
-        paint.set_color(fill);
-        self.canvas().draw_path(path, &paint);
+    pub fn path_filled(&self, path: &Path, fill: Color) {
+        self.canvas.fill(path, fill, FillRule::NonZero);
     }
 
-    pub fn path_stroke(&self, path: &skia_safe::Path, stroke: Stroke) {
-        if stroke.width <= 0.0 || stroke.color.is_transparent() {
-            return;
-        }
-
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_style(PaintStyle::Stroke);
-        paint.set_stroke_width(stroke.width);
-        paint.set_color(stroke.color);
-        self.canvas().draw_path(path, &paint);
+    pub fn path_stroke(&self, path: &Path, stroke: Stroke) {
+        self.canvas.stroke(
+            path,
+            stroke.color,
+            StrokeOptions::default().with_line_width(stroke.width),
+        );
     }
 
     pub fn with_clip_rect(&self, rect: Rect) -> Self {
         let mut painter = self.clone();
-        if rect.width() <= 0.0 || rect.height() <= 0.0 {
-            return painter;
+        if rect.width() > 0.0 && rect.height() > 0.0 {
+            self.canvas.save();
+            self.canvas.clip_rect(ika_rect(rect), Corners::Round(0.0));
+            painter.restore_clip = true;
         }
-
-        painter.canvas().save();
-        painter.canvas().clip_rect(
-            skia_safe::Rect::from(rect),
-            skia_safe::ClipOp::Intersect,
-            true,
-        );
-        painter.restore_clip = true;
         painter
-    }
-
-    fn draw_rect_shape(&self, rect: Rect, corner_radius: f64, paint: &Paint, _stroke: bool) {
-        let sk_rect = skia_safe::Rect::from(rect);
-        if corner_radius > 0.0 {
-            let corner_radius = corner_radius.max(0.0) as f32;
-            let rounded = RRect::new_rect_xy(sk_rect, corner_radius, corner_radius);
-            self.canvas().draw_rrect(rounded, paint);
-            return;
-        }
-        self.canvas().draw_rect(sk_rect, paint);
     }
 }
 
-impl Drop for TimelinePainterInner {
+impl Drop for TimelinePainter<'_> {
     fn drop(&mut self) {
         if self.restore_clip {
-            self.canvas().restore();
+            self.canvas.restore();
         }
     }
 }
@@ -447,21 +399,24 @@ pub struct TimelineTextLayout {
 }
 
 impl TimelineTextLayout {
-    fn new(width: f32, height: f32) -> Self {
-        Self {
-            size: Vec2::new(width.max(0.0), height.max(0.0)),
-        }
-    }
-
-    fn zero() -> Self {
-        Self { size: Vec2::ZERO }
-    }
-
     pub fn size(&self) -> Vec2 {
         self.size
     }
 }
 
-fn point(pos: Vec2) -> Point {
-    Point::new(pos.x, pos.y)
+pub fn ika_rect(bounds: Rect) -> draw::Rect {
+    draw::rect([bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y])
+}
+
+pub(crate) fn glyph_bitmap(raster: ika_fonts::native::RasterizedText) -> (Bitmap, Rect) {
+    let mut pixels = raster.pixels;
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        *pixel = Color::from(*pixel).unpremultiply().to_array();
+    }
+    let bitmap = Bitmap::new(raster.size, pixels).expect("valid color glyph bitmap");
+    let bounds = Rect::from_min_size(
+        Vec2::from(raster.origin.map(|value| value as f32)),
+        Vec2::from(raster.size.map(|value| value as f32)),
+    );
+    (bitmap, bounds)
 }

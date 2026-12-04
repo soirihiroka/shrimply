@@ -87,13 +87,7 @@ impl VisualData for DeferredShapeFrame {
         operations: &[crate::layer::VectorOperation],
     ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
         compositor
-            .render_generated_visual(
-                self.0.surface_size,
-                self.0.canvas_size,
-                &self.0,
-                &self.0.evaluation,
-                operations,
-            )
+            .render_generated_visual(self.0.surface_size, self.0.canvas_size, &self.0, operations)
             .map(Rc::new)
     }
 }

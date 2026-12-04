@@ -243,7 +243,6 @@ mod codec_impl {
             rotation: i32,
             pts: i64,
         ) -> Result<Vec<LiveEncodedPacket>, String> {
-            use skia_safe::{Paint, Rect};
             if self.uploader.is_none() {
                 self.uploader = Some(shrimply_render_vulkan::Renderer::new()?);
             }
@@ -255,27 +254,17 @@ mod codec_impl {
                 let (texture, submitted) = uploader.presentation_texture(&buffer, width, height)?;
                 submitted.wait()?;
                 let timestamp = (pts as u64).saturating_mul(1_000_000_000) / self.fps;
-                let valid = surface.draw_texture(
-                    Some(&texture),
-                    Some(timestamp.max(1)),
-                    |canvas, image, width, height| {
-                        let (width, height) = (width as f32, height as f32);
-                        let (origin, source) = match rotation {
-                            90 => ((width, 0.0), (height, width)),
-                            180 => ((width, height), (width, height)),
-                            270 => ((0.0, height), (height, width)),
-                            _ => ((0.0, 0.0), (width, height)),
-                        };
-                        canvas.translate(origin);
-                        canvas.rotate(rotation as f32, None);
-                        canvas.draw_image_rect(
-                            image.expect("Android capture texture"),
-                            None,
-                            Rect::from_wh(source.0, source.1),
-                            &Paint::default(),
-                        );
-                    },
-                );
+                let mut layer =
+                    shrimply_render_vulkan::surface::Layer::full(&texture, surface.size());
+                layer.sampling = shrimply_render_vulkan::surface::Sampling::Nearest;
+                layer.turns = match rotation {
+                    90 => 1,
+                    180 => 2,
+                    270 => 3,
+                    _ => 0,
+                };
+                let valid =
+                    surface.present(panko::Color::TRANSPARENT, &[layer], Some(timestamp.max(1)))?;
                 if !valid {
                     return Err("Live encoder surface could not accept the frame".into());
                 }

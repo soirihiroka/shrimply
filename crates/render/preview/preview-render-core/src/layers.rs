@@ -1,5 +1,6 @@
 use super::*;
 use crate::items::PreparedItem;
+use ika::gpu::canvas::Operation;
 
 struct MorphEndpoint {
     address: shrimply_project_document::project::ItemAddress,
@@ -221,7 +222,10 @@ impl Scene {
                 && let Some(samples) = motion_blur.take()
             {
                 vector.frame.operations.push(
-                    shrimply_visual_core::generated::VectorOperation::MotionBlur(samples.into()),
+                    Operation::MotionBlur(
+                        samples.into_iter().map(|sample| sample.matrix).collect(),
+                    )
+                    .into(),
                 );
             }
             if let Some((_, transition, visible, _)) =
@@ -264,13 +268,10 @@ impl Scene {
                 opacity *= spatial.opacity;
                 let stage_transform =
                     if let Some(vector) = vector.as_mut().filter(|vector| vector.is_vector) {
-                        vector.frame.operations.push(
-                            shrimply_visual_core::generated::VectorOperation::Transform(
-                                panko_geometry::ComposedTransform2D {
-                                    matrix: spatial.transform,
-                                },
-                            ),
-                        );
+                        vector
+                            .frame
+                            .operations
+                            .push(Operation::Transform(spatial.transform).into());
                         shrimply_render_core::math::Mat3::IDENTITY
                     } else {
                         spatial.transform
@@ -289,13 +290,10 @@ impl Scene {
                     opacity *= spatial.opacity;
                     let stage_transform =
                         if let Some(vector) = vector.as_mut().filter(|vector| vector.is_vector) {
-                            vector.frame.operations.push(
-                                shrimply_visual_core::generated::VectorOperation::Transform(
-                                    panko_geometry::ComposedTransform2D {
-                                        matrix: spatial.transform,
-                                    },
-                                ),
-                            );
+                            vector
+                                .frame
+                                .operations
+                                .push(Operation::Transform(spatial.transform).into());
                             shrimply_render_core::math::Mat3::IDENTITY
                         } else {
                             spatial.transform
@@ -404,13 +402,10 @@ impl Scene {
                     let operations = if capture_host {
                         Vec::new()
                     } else {
-                        vec![shrimply_visual_core::generated::VectorOperation::Transform(
-                            transform.composed(),
-                        )]
+                        vec![Operation::Transform(transform.matrix()).into()]
                     };
                     let generated = shrimply_visual_core::generated::GeneratedFrame {
                         visual: Box::new(shrimply_visual_core::ebi::RecordedVisual::new(frame)),
-                        evaluation: evaluation.clone(),
                         operations,
                         render_size: render_canvas,
                         canvas_size: project.canvas_size,
@@ -991,7 +986,6 @@ impl Scene {
             transform: shrimply_render_core::math::Mat3::IDENTITY,
             source: Source::Generated(Box::new(shrimply_visual_core::generated::GeneratedFrame {
                 visual: Box::new(morph.frame(progress)),
-                evaluation: presentation.scene.evaluation.clone(),
                 operations: Vec::new(),
                 render_size: project.canvas_size,
                 canvas_size: project.canvas_size,

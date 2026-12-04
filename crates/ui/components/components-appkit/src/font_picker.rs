@@ -3,6 +3,7 @@ mod preview;
 
 use crate::ActionButton;
 use block2::RcBlock;
+use ika::fonts::catalog::FontFace;
 use objc2::{MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSFont,
@@ -13,7 +14,6 @@ use objc2_foundation::{
     MainThreadMarker, NSIndexPath, NSPoint, NSRect, NSSet, NSSize, NSString, NSTimer,
 };
 use shrimply_i18n::{text, text_args};
-use skia_safe::Typeface;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -70,7 +70,7 @@ struct State {
 
 impl FontPicker {
     pub fn builder(
-        load: impl Fn(&FontPickerItem) -> Result<Typeface, String> + Send + Sync + 'static,
+        load: impl Fn(&FontPickerItem) -> Result<FontFace, String> + Send + Sync + 'static,
     ) -> FontPickerBuilder {
         FontPickerBuilder {
             load: Arc::new(load),

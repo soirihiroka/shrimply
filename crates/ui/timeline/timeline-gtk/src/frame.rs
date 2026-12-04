@@ -1,13 +1,13 @@
 use super::*;
 #[allow(clippy::too_many_arguments)]
 pub(super) fn timeline_gtk(
-    runtime: &mut TimelineRuntime,
+    scene: &mut shrimply_timeline_nori::scene::Scene,
     painter: &TimelinePainter,
     width: f64,
     height: f64,
     accent_color: Color,
 ) {
-    runtime.scene.draw_frame(
+    scene.draw_frame(
         painter.canvas(),
         vec2(width as f32, height as f32),
         shrimply_timeline_nori::scene::Frame {

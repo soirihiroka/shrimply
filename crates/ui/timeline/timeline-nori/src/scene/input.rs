@@ -373,7 +373,7 @@ impl Scene {
         }
     }
 
-    pub fn draw(&mut self, canvas: &skia_safe::Canvas, size: Vec2) {
+    pub fn draw(&mut self, canvas: &ika::gpu::canvas::Canvas, size: Vec2) {
         self.draw_frame(
             canvas,
             size,
@@ -422,7 +422,12 @@ impl Scene {
         Ok(())
     }
 
-    pub fn draw_frame(&mut self, canvas: &skia_safe::Canvas, size: Vec2, mut frame: Frame<'_>) {
+    pub fn draw_frame(
+        &mut self,
+        canvas: &ika::gpu::canvas::Canvas,
+        size: Vec2,
+        mut frame: Frame<'_>,
+    ) {
         self.last_frame_at = Instant::now();
         self.media_refresh.redraw.set(false);
         self.suspended = false;

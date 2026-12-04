@@ -110,12 +110,14 @@ fn main() -> Result<(), String> {
         println!("Intel VA-API/Vulkan initialized in {:?}", started.elapsed());
         let frame = renderer.composite_buffers(&[], SIZE, SIZE, 0xff00_00ff)?;
         println!("Slang composite submitted after {:?}", started.elapsed());
-        let (vector, vector_ready) = renderer.draw_vector((SIZE, SIZE), |canvas| {
-            canvas.clear(skia_safe::Color::RED);
-            Ok(())
-        })?;
-        vector_ready.wait()?;
-        println!("Skia Vulkan render completed after {:?}", started.elapsed());
+        let canvas = ika::gpu::canvas::Canvas::new([SIZE; 2]);
+        canvas.rect(
+            panko::Rect::from_xywh(0., 0., SIZE as f32, SIZE as f32),
+            ika::draw::Corners::Round(0.),
+            panko::Color::from_rgb8(255, 0, 0),
+        );
+        let vector = renderer.upload(&canvas.read_rgba(panko::Color::TRANSPARENT)?)?;
+        println!("Ika WebGPU render completed after {:?}", started.elapsed());
         use shrimply_render_core::{
             LayerBlendMode, LayerKind, Nv12LayerParams, TextureAddressMode, VideoSampleMethod,
         };
@@ -261,7 +263,7 @@ fn main() -> Result<(), String> {
         }
         for (source, buffer) in [
             ("Slang", &frame.output),
-            ("Skia", &vector),
+            ("Ika", &vector),
             ("Background", &background),
         ] {
             let (texture, ready) = renderer.presentation_texture(buffer, SIZE, SIZE)?;

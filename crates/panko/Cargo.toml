@@ -7,7 +7,6 @@ edition = "2024"
 cuda = ["dep:shrimply-gpu-cuda"]
 gdk = ["dep:gdk"]
 gif = ["dep:rayon"]
-skia = ["dep:skia-safe"]
 
 [dependencies]
 shrimply-gpu-cuda = { workspace = true, optional = true }
@@ -16,4 +15,3 @@ num-traits.workspace = true
 oklab.workspace = true
 rayon = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
-skia-safe = { workspace = true, optional = true }

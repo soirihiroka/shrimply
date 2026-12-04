@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-ika = { workspace = true, features = ["layout"] }
+ika = { workspace = true, features = ["layout", "draw"] }
 nori = { workspace = true, features = ["widgets"] }
 shrimply-i18n.workspace = true
 shrimply-discrete-keyframe-graph-nori = { workspace = true }
@@ -13,6 +13,6 @@ panko-interpolation = { workspace = true }
 panko-core = { workspace = true }
 panko = { workspace = true }
 panko-geometry = { workspace = true }
-skia-safe = { workspace = true, features = ["textlayout"] }
+lyon_path = "1"
 shrimply-components-nori = { workspace = true }
 uuid = { workspace = true, features = ["v4", "serde"] }

@@ -33,7 +33,7 @@ fn brush_for_paint(paint: &Paint, bounds: Rect) -> Result<Brush, String> {
                 .collect::<Result<_, _>>()?
         }
     };
-    Ok(Brush { stops, axis })
+    Ok(Brush::linear(stops, axis, render::Spread::Pad))
 }
 
 fn paint_stop(offset: Fraction, color: &Color) -> Result<[f32; 5], String> {
@@ -190,6 +190,7 @@ impl render::DrawCommand for Command {
                         revision: image.revision(),
                         size: [image.width(), image.height()],
                         pixels: image.pixels(),
+                        sampling: render::ImageSampling::Nearest,
                     },
                     Image::Shader(image) => render::Image::Shader {
                         identity: Arc::as_ptr(image) as usize,
@@ -572,10 +573,7 @@ impl Drawing<'_> {
         surface: Surface,
         hit: Arc<crate::Hit>,
     ) -> Result<(), String> {
-        let brush = Brush {
-            stops: vec![[0., 0., 0., 1., 0.]],
-            axis: [0.; 3],
-        };
+        let brush = Brush::solid(panko::Color::BLACK);
         let mut draw = self.path_primitive(context, shape.bounds, brush, shape.opacity, Some(hit));
         draw.surface = Some(surface);
         self.paint_path(

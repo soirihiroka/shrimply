@@ -178,20 +178,17 @@ impl FrameGraph {
                 let height = area.height().max(1);
                 let scale = area.scale_factor().max(1) as f32;
                 let mut renderer = renderer.borrow_mut();
-                let painter = renderer
-                    .begin_frame(
+                renderer
+                    .draw(
                         UVec2::new(
                             (width as f32 * scale).round() as u32,
                             (height as f32 * scale).round() as u32,
                         ),
                         scale,
                         shrimply_cross_ui_theme::current().view_bg,
+                        |painter| state.draw(painter, f64::from(width), f64::from(height)),
                     )
                     .unwrap_or_else(|error| panic!("could not draw the frame graph: {error}"));
-                state.draw(&painter, f64::from(width), f64::from(height));
-                renderer
-                    .end_frame()
-                    .unwrap_or_else(|error| panic!("could not finish the frame graph: {error}"));
                 start_animation_if_needed(area, &state, &animation_active, &on_action, &sync);
                 glib::Propagation::Stop
             }

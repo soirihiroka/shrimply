@@ -32,7 +32,7 @@ pub fn background_color(window_color: Color, fullscreen: bool) -> Color {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct BackgroundAppearance {
     pub content_rect: Rect,
     pub clip_rect: Rect,

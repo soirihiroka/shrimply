@@ -3,13 +3,9 @@ name = "panko-geometry"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-skia = ["dep:skia-safe"]
-svg = ["skia", "skia-safe/svg"]
-
 [dependencies]
 panko.workspace = true
+lyon_path = "1"
 rayon.workspace = true
 serde = { workspace = true, features = ["derive"] }
-skia-safe = { workspace = true, optional = true }
 uuid = { workspace = true, features = ["v4", "serde"] }

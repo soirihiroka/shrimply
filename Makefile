@@ -383,9 +383,6 @@ manim-python-check:
 fmt fmt-check:
 	$(CARGO) fmt $(if $(filter fmt-check,$@),--check)
 
-ifdef EDITOR_SKIA_BINARIES_URL
-lint: private export SKIA_BINARIES_URL := $(EDITOR_SKIA_BINARIES_URL)
-endif
 lint: native-deps cuda-target-check
 	$(DEV_BUILD_ENV) $(CARGO) clippy -p $(EDITOR_PACKAGE) -p $(LAUNCHER_PACKAGE) --lib --bins -- -D warnings
 
@@ -476,12 +473,7 @@ ANDROID_ADB = adb -s "$(ANDROID_SERIAL)"
 ANDROID_PROFILE ?= debug
 ANDROID_DEV_SIGN ?= false
 ANDROID_GRADLE ?= $(CURDIR)/android/gradlew
-# rust-skia's unversioned target otherwise hides newer bionic declarations.
-ANDROID_SKIA_CFLAGS = "--target=$(ANDROID_TARGET)33","$(if $(filter release,$(ANDROID_PROFILE)),-O3,-O0)","-I$(ANDROID_MEDIA_PREFIX)/include"
-ifeq ($(ANDROID_ABI),arm64-v8a)
-ANDROID_SKIA_CFLAGS += ,"-mno-outline-atomics"
-endif
-ANDROID_ENV = HOST_CC="$(CC)" HOST_CXX="$(CXX)" SKIA_GN_ARGS='ndk_api=33 skia_use_ndk_images=false skia_use_system_libjpeg_turbo=true extra_cflags=[] extra_cflags=[$(ANDROID_SKIA_CFLAGS)]' ANDROID_HOME="$(ANDROID_SDK_ROOT)" ANDROID_NDK_HOME="$(ANDROID_NDK_HOME)" ANDROID_NDK_ROOT="$(ANDROID_NDK_HOME)" ANDROID_NDK="$(ANDROID_NDK_HOME)" PATH="$(ANDROID_TOOLCHAIN)/bin:$(PATH)" CC="$(ANDROID_TOOLCHAIN)/bin/$(ANDROID_CLANG)" CXX="$(ANDROID_TOOLCHAIN)/bin/$(ANDROID_CLANG)++" AR="$(ANDROID_TOOLCHAIN)/bin/llvm-ar" RUSTFLAGS="-C linker=$(ANDROID_TOOLCHAIN)/bin/$(ANDROID_CLANG) -C link-arg=-Wl,-z,max-page-size=16384"
+ANDROID_ENV = HOST_CC="$(CC)" HOST_CXX="$(CXX)" ANDROID_HOME="$(ANDROID_SDK_ROOT)" ANDROID_NDK_HOME="$(ANDROID_NDK_HOME)" ANDROID_NDK_ROOT="$(ANDROID_NDK_HOME)" ANDROID_NDK="$(ANDROID_NDK_HOME)" PATH="$(ANDROID_TOOLCHAIN)/bin:$(PATH)" CC="$(ANDROID_TOOLCHAIN)/bin/$(ANDROID_CLANG)" CXX="$(ANDROID_TOOLCHAIN)/bin/$(ANDROID_CLANG)++" AR="$(ANDROID_TOOLCHAIN)/bin/llvm-ar" RUSTFLAGS="-C linker=$(ANDROID_TOOLCHAIN)/bin/$(ANDROID_CLANG) -C link-arg=-Wl,-z,max-page-size=16384"
 android-deps:
 	@test "$(ANDROID_ABI)" = arm64-v8a -o "$(ANDROID_ABI)" = x86_64 || { echo "Unsupported Android ABI" >&2; exit 1; }
 	@test "$(ANDROID_PROFILE)" = debug -o "$(ANDROID_PROFILE)" = release || { echo "Use ANDROID_PROFILE=debug or release" >&2; exit 1; }

@@ -17,6 +17,7 @@ shrimply-i18n-qt = { workspace = true }
 panko-interpolation = { workspace = true }
 shrimply-keyframe-graph-nori = { workspace = true }
 panko = { workspace = true }
+tracing.workspace = true
 panko-core = { workspace = true }
 shrimply-project-types = { workspace = true }
 shrimply-application-qt = { workspace = true }

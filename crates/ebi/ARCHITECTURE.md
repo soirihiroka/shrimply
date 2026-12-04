@@ -55,11 +55,10 @@ bun -e 'Bun.serve({port:8080,fetch(req){const path=new URL(req.url).pathname;ret
 
 Open `http://localhost:8080` in a browser with WebGPU. For a deployment, serve
 the generated files over HTTPS. The player runs the Rust interpreter and sends
-frames directly to the canvas. Shrimply’s Skia component draws the
-`ebi-editor` buffer natively. The browser’s canvas editor uses the same
-buffer through WebAssembly.
+frames directly to the canvas. The native and browser editors both send their
+retained drawing commands to Ika's WebGPU renderer.
 
-[Ika](../ika/SKIA-MIGRATION.md) uses Taffy to lay out boxes on desktop and in
+[Ika](../ika/src/lib.rs) uses Taffy to lay out boxes on desktop and in
 WebAssembly. Parley uses HarfRust to shape text and Skrifa supplies the glyph
 outlines. Ika tessellates outlines with Lyon and draws them with WebGPU. The HTML player downloads Noto Sans for
 default text and JetBrains Mono for Code and the source editor. The bundle

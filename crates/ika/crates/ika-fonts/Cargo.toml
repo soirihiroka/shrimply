@@ -6,6 +6,7 @@ edition = "2024"
 [features]
 native = ["dep:pango", "dep:pangocairo", "dep:cairo", "dep:ttf-parser", "dep:tempfile"]
 fontconfig = ["native"]
+catalog = ["native", "system", "cairo/freetype"]
 portable = ["dep:parley", "dep:skrifa"]
 system = ["portable", "parley/system"]
 

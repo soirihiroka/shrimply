@@ -7,7 +7,7 @@ edition = "2024"
 cuda-stabilization = ["shrimply-affine-l1-stabilization/nvidia"]
 
 [dependencies]
-ika = { workspace = true, features = ["image", "loading"] }
+ika = { workspace = true, features = ["media", "loading"] }
 shrimply-i18n.workspace = true
 ika-fonts = { workspace = true, features = ["native"] }
 ebi-runtime.workspace = true
@@ -16,7 +16,6 @@ ebi-data = { workspace = true, features = ["native-text", "media"] }
 shrimply-paint-render = { workspace = true }
 panko-geometry = { workspace = true }
 panko-core = { workspace = true }
-shrimply-drawing = { workspace = true }
 shrimply-property-model = { workspace = true }
 shrimply-background = { workspace = true }
 uuid.workspace = true
@@ -45,7 +44,6 @@ shrimply-render-3d-core = { workspace = true }
 shrimply-scene-3d = { workspace = true }
 shrimply-transform-3d = { workspace = true }
 shrimply-3dgs-core = { workspace = true }
-skia-safe = { workspace = true, features = ["textlayout", "svg"] }
 serde_json.workspace = true
 serde = { workspace = true, features = ["derive"] }
 shrimply-resource-pipeline = { workspace = true }

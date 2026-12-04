@@ -17,7 +17,6 @@ panko-media.workspace = true
 shrimply-project-document.workspace = true
 shrimply-manim-state.workspace = true
 shrimply-manim-wgpu.workspace = true
-skia-safe.workspace = true
 uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

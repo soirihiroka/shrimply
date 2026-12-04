@@ -6,7 +6,7 @@ use jni::{
     sys::{jboolean, jfloat, jint, jlong},
 };
 use serde_json::json;
-use shrimply_code_editor_ffi::{ColorType, Command, Editor, KeyInput, Pointer};
+use shrimply_code_editor_ffi::{Command, Editor, KeyInput, PixelOrder, Pointer};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -103,14 +103,16 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_draw<'a>(
             let pixels = unsafe { std::slice::from_raw_parts_mut(address, length) };
             EDITORS.with_borrow_mut(|(_, editors)| {
                 if let Some(editor) = editors.get_mut(&id) {
-                    editor.draw_bitmap(
+                    if let Err(error) = editor.draw_bitmap(
                         pixels,
                         (width, height),
                         stride as usize,
                         scale,
                         dark,
-                        ColorType::RGBA8888,
-                    );
+                        PixelOrder::Rgba,
+                    ) {
+                        tracing::error!(%error, "Could not render expression editor");
+                    }
                 }
             });
         }
@@ -215,7 +217,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
             let caret = editor.caret_rect();
             json!({"text":editor.source(), "start":selection.start,"end":selection.end,
                 "anchor":editor.anchor_utf16(),"caret":editor.caret_utf16(),
-                "x":caret.left, "y":caret.top, "height":caret.height(),
+                "x":caret.left(), "y":caret.top(), "height":caret.height(),
                 "marked_start":marked.as_ref().map_or(-1, |range| range.start as i32),
                 "marked_end":marked.as_ref().map_or(-1, |range| range.end as i32),
                 "changed":editor.changed(), "handled":handled})

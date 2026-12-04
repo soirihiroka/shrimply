@@ -6,17 +6,25 @@ use std::thread;
 use std::time::Duration;
 
 use cached::{Cached, stores::LruCache};
-use skia_safe::{Canvas, Font, FontHinting, Paint, Typeface, font};
+use ika::{
+    draw::{self, FillRule, Path},
+    gpu::canvas::{Bitmap, Canvas, ImageSampling},
+};
+use ika_fonts::catalog::FontFace;
+use panko::Affine2;
 
-use crate::{Color, Rect, Vec2, draw_rounded_rect, spinner};
+use crate::{
+    Color, Rect, Vec2,
+    canvas::{Align2, FontId, TimelinePainter, glyph_bitmap, ika_rect},
+    spinner,
+};
 use nori::button;
 
 pub const CELL_HEIGHT: f32 = 224.0;
 const OUTER_PADDING: f32 = 16.0;
 const CELL_GAP: f32 = 8.0;
 const MIN_CELL_WIDTH: f32 = 240.0;
-const SPECIMEN: &str = "Aa";
-const SPECIMEN_SIZE: f32 = 128.0;
+pub const SPECIMEN_SIZE: f32 = 128.0;
 const LABEL_SIZE: f32 = 15.0;
 const SPINNER_SIZE: f32 = 38.0;
 
@@ -28,20 +36,17 @@ struct LoadJob<K> {
 struct LoadResult<K> {
     key: K,
     generation: u64,
-    typeface: Result<Typeface, String>,
+    specimen: Result<FontSpecimen, String>,
 }
 
 pub struct FontLoader<K> {
     jobs: async_channel::Sender<LoadJob<K>>,
     results: async_channel::Receiver<LoadResult<K>>,
-    label_result: async_channel::Receiver<Result<Typeface, String>>,
-    label_typeface: Option<Typeface>,
-    label_pending: bool,
     visible: Arc<Mutex<HashMap<K, u64>>>,
     current_visible: HashSet<K>,
     pending: HashMap<K, u64>,
     failed: HashSet<K>,
-    cache: LruCache<K, Typeface>,
+    cache: LruCache<K, Arc<FontSpecimen>>,
     generation: u64,
 }
 
@@ -52,17 +57,12 @@ where
     pub fn new(
         worker_count: usize,
         cache_entries: usize,
-        load: impl Fn(&K) -> Result<Typeface, String> + Send + Sync + 'static,
-        load_label: impl FnOnce() -> Result<Typeface, String> + Send + 'static,
+        load: impl Fn(&K) -> Result<FontSpecimen, String> + Send + Sync + 'static,
     ) -> Self {
         let worker_count = worker_count.max(1);
         let (jobs, job_receiver) = async_channel::bounded::<LoadJob<K>>(worker_count);
         let (result_sender, results) = async_channel::unbounded::<LoadResult<K>>();
         let visible = Arc::new(Mutex::new(HashMap::new()));
-        let (label_sender, label_result) = async_channel::bounded(1);
-        thread::spawn(move || {
-            let _ = label_sender.send_blocking(load_label());
-        });
         let load = Arc::new(load);
         for _ in 0..worker_count {
             let jobs = job_receiver.clone();
@@ -76,7 +76,7 @@ where
                         .unwrap_or_else(|_| panic!("visible font lock died"))
                         .get(&job.key)
                         .is_some_and(|generation| *generation == job.generation);
-                    let typeface = if wanted {
+                    let specimen = if wanted {
                         load(&job.key)
                     } else {
                         Err("font left the viewport".to_string())
@@ -84,7 +84,7 @@ where
                     let _ = results.send_blocking(LoadResult {
                         key: job.key,
                         generation: job.generation,
-                        typeface,
+                        specimen,
                     });
                 }
             });
@@ -92,9 +92,6 @@ where
         Self {
             jobs,
             results,
-            label_result,
-            label_typeface: None,
-            label_pending: true,
             visible,
             current_visible: HashSet::new(),
             pending: HashMap::new(),
@@ -138,10 +135,10 @@ where
         range
     }
 
-    pub fn typeface(&mut self, key: &K) -> Option<Typeface> {
+    pub fn specimen(&mut self, key: &K) -> Option<Arc<FontSpecimen>> {
         self.drain_results();
-        if let Some(typeface) = self.cache.cache_get(key).cloned() {
-            return Some(typeface);
+        if let Some(specimen) = self.cache.cache_get(key).cloned() {
+            return Some(specimen);
         }
         if self.current_visible.contains(key)
             && !self.pending.contains_key(key)
@@ -159,29 +156,18 @@ where
     }
 
     pub fn is_loading(&self) -> bool {
-        self.label_pending || !self.pending.is_empty()
-    }
-
-    pub fn label_typeface(&mut self) -> Option<Typeface> {
-        self.drain_results();
-        self.label_typeface.clone()
+        !self.pending.is_empty()
     }
 
     fn drain_results(&mut self) {
-        if self.label_pending
-            && let Ok(result) = self.label_result.try_recv()
-        {
-            self.label_pending = false;
-            self.label_typeface = result.ok();
-        }
         while let Ok(result) = self.results.try_recv() {
             if self.pending.get(&result.key) == Some(&result.generation) {
                 self.pending.remove(&result.key);
             }
             if self.generation == result.generation && self.current_visible.contains(&result.key) {
-                match result.typeface {
-                    Ok(typeface) => {
-                        self.cache.cache_set(result.key, typeface);
+                match result.specimen {
+                    Ok(specimen) => {
+                        self.cache.cache_set(result.key, Arc::new(specimen));
                     }
                     Err(_) => {
                         self.failed.insert(result.key);
@@ -194,8 +180,7 @@ where
 
 pub struct Specimen<'a> {
     pub label: &'a str,
-    pub label_typeface: Option<&'a Typeface>,
-    pub typeface: Option<&'a Typeface>,
+    pub glyphs: Option<&'a FontSpecimen>,
     pub selected: bool,
     pub google: bool,
     pub button: &'a mut button::Button,
@@ -257,13 +242,64 @@ pub fn hit_test(width: f32, scroll: f32, point: Vec2, item_count: usize) -> Opti
     (index < item_count && cell_bounds(width, scroll, index).contains(point)).then_some(index)
 }
 
+enum SpecimenGlyphs {
+    Vector(Path),
+    Raster(Bitmap),
+}
+
+pub struct FontSpecimen {
+    glyphs: SpecimenGlyphs,
+    ink: Rect,
+}
+
+impl FontSpecimen {
+    pub fn prepare(face: &FontFace, size: f32, color: Color) -> Result<Self, String> {
+        let text = face
+            .specimen_text()
+            .ok_or("This font has no displayable specimen")?;
+        if let Some(shaped) = face.specimen_outline(&text, size)? {
+            let [x, y, right, bottom] = shaped.bounds.map(|value| value as f32);
+            return Ok(Self {
+                glyphs: SpecimenGlyphs::Vector(draw::outline(&shaped.outline)),
+                ink: Rect::from_min_max(Vec2::new(x, y), Vec2::new(right, bottom)),
+            });
+        }
+        let raster = face
+            .rasterize_specimen(&text, size, color.with_alpha(1.0).to_array())?
+            .ok_or("This font has no visible specimen glyphs")?;
+        let (bitmap, ink) = glyph_bitmap(raster);
+        Ok(Self {
+            glyphs: SpecimenGlyphs::Raster(bitmap),
+            ink,
+        })
+    }
+
+    pub fn draw_centered(&self, canvas: &Canvas, area: Rect, color: Color) {
+        if area.width() <= 0.0 || area.height() <= 0.0 || color.is_transparent() {
+            return;
+        }
+        let scale = (area.size() / self.ink.size()).min_element().min(1.0);
+        canvas.save();
+        canvas.translate(area.center() - self.ink.center() * scale);
+        canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
+        match &self.glyphs {
+            SpecimenGlyphs::Vector(path) => canvas.fill(path, color, FillRule::NonZero),
+            SpecimenGlyphs::Raster(bitmap) => {
+                canvas.image_sampled(ika_rect(self.ink), bitmap, color.a, ImageSampling::Bicubic);
+            }
+        }
+        canvas.restore();
+    }
+}
+
 pub fn draw_specimen(
-    canvas: &Canvas,
+    painter: &TimelinePainter<'_>,
     bounds: Rect,
     specimen: Specimen<'_>,
     foreground: Color,
     elapsed: Duration,
 ) -> bool {
+    let canvas = painter.canvas();
     let draw = specimen.button.draw(
         button::Config::new(bounds, foreground)
             .style(button::Style::Flat)
@@ -271,86 +307,56 @@ pub fn draw_specimen(
             .padding(button::Padding::None)
             .checked(specimen.selected),
     );
-    draw_rounded_rect(canvas, draw.background);
+    canvas.rounded_rect(draw.background);
     let specimen_area = Rect::from_xywh(
-        bounds.left() + 8.0,
-        bounds.top() + 6.0,
+        bounds.min.x + 8.0,
+        bounds.min.y + 6.0,
         (bounds.width() - 16.0).max(0.0),
         (bounds.height() - 48.0).max(0.0),
     );
-    if let Some(typeface) = specimen.typeface {
-        draw_centered_text(
-            canvas,
-            SPECIMEN,
-            typeface,
-            SPECIMEN_SIZE.min(specimen_area.height() * 0.78),
-            specimen_area,
-            foreground,
-        );
+    if let Some(glyphs) = specimen.glyphs {
+        glyphs.draw_centered(canvas, specimen_area, foreground);
     } else {
+        let size = Vec2::splat(SPINNER_SIZE);
         spinner::draw(
             canvas,
-            spinner::Config::new(Rect::from_xywh(
-                specimen_area.left() + (specimen_area.width() - SPINNER_SIZE) / 2.0,
-                specimen_area.top() + (specimen_area.height() - SPINNER_SIZE) / 2.0,
-                SPINNER_SIZE,
-                SPINNER_SIZE,
-            ))
-            .color(foreground)
-            .elapsed(elapsed),
+            Rect::from_min_size(specimen_area.center() - size / 2.0, size),
+            foreground,
+            elapsed,
         );
     }
 
-    if let Some(typeface) = specimen.label_typeface {
-        draw_centered_text(
-            canvas,
+    let label = Rect::from_xywh(
+        bounds.min.x + 8.0,
+        bounds.max.y - 38.0,
+        (bounds.width() - if specimen.google { 34.0 } else { 16.0 }).max(0.0),
+        28.0,
+    );
+    let font = FontId::proportional(LABEL_SIZE);
+    if font.width(specimen.label) > label.width() {
+        painter.system_text_ellipsized(label, specimen.label, font, foreground);
+    } else {
+        painter.text(
+            label.center(),
+            Align2::CENTER_CENTER,
             specimen.label,
-            typeface,
-            LABEL_SIZE,
-            Rect::from_xywh(
-                bounds.left() + 8.0,
-                bounds.bottom() - 38.0,
-                (bounds.width() - if specimen.google { 34.0 } else { 16.0 }).max(0.0),
-                28.0,
-            ),
+            font,
             foreground,
         );
     }
     if specimen.google {
-        crate::icon::draw(
+        ika::icons::draw(
             canvas,
-            crate::icon::Icon("cloud-symbolic"),
-            Rect::from_xywh(bounds.right() - 22.0, bounds.bottom() - 31.0, 14.0, 14.0),
+            "cloud-symbolic",
+            draw::rect([
+                bounds.max.x - 22.0,
+                bounds.max.y - 31.0,
+                bounds.max.x - 8.0,
+                bounds.max.y - 17.0,
+            ]),
             foreground,
-        );
+        )
+        .expect("bundled Google Fonts cloud icon");
     }
     draw.animating
-}
-
-fn draw_centered_text(
-    canvas: &Canvas,
-    text: &str,
-    typeface: &Typeface,
-    size: f32,
-    bounds: Rect,
-    color: Color,
-) {
-    let mut font = Font::from_typeface(typeface.clone(), size.max(1.0));
-    font.set_subpixel(true);
-    font.set_linear_metrics(true);
-    font.set_embedded_bitmaps(false);
-    font.set_baseline_snap(false);
-    font.set_hinting(FontHinting::Slight);
-    font.set_edging(font::Edging::AntiAlias);
-    let (width, _) = font.measure_str(text, None);
-    if width > bounds.width() && width > 0.0 {
-        font.set_size((font.size() * bounds.width() / width).max(8.0));
-    }
-    let (_, measured) = font.measure_str(text, None);
-    let x = bounds.left() + (bounds.width() - measured.width()) / 2.0 - measured.left;
-    let y = bounds.top() + (bounds.height() - measured.height()) / 2.0 - measured.top;
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(color);
-    canvas.draw_str(text, (x, y), &font, &paint);
 }

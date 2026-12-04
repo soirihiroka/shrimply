@@ -87,7 +87,6 @@ members = [
     "crates/render/preview/preview-render-core",
     "crates/render/preview/preview-render-metal",
     "crates/render/preview/preview-render-vulkan",
-    "crates/render/drawing",
     "crates/application/playback-performance",
     "crates/ui/preview/preview-gtk",
     "crates/ui/preview/preview-qt",
@@ -247,7 +246,6 @@ shrimply-decoder-pool = { path = "crates/media/visual/video/decoder-pool" }
 shrimply-denoise-optix = { path = "crates/gpu/denoise/denoise-optix" }
 shrimply-denoise-oidn = { path = "crates/gpu/denoise/denoise-oidn" }
 shrimply-discrete-keyframe-graph-nori = { path = "crates/ui/keyframe-graph/discrete-keyframe-graph-nori" }
-shrimply-drawing = { path = "crates/render/drawing" }
 shrimply-editor-state = { path = "crates/application/editor-state" }
 shrimply-player-core = { path = "crates/application/player-core" }
 shrimply-export-appkit = { path = "crates/ui/export/export-appkit" }
@@ -448,7 +446,6 @@ serde_json = "1"
 serde-value = "0.7"
 schemars = "1"
 sha2 = "0.11"
-skia-safe = "0.153"
 sourceview5 = "0.11"
 tar = "0.4"
 tempfile = "3"

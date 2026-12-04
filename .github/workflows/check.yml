@@ -69,17 +69,6 @@ jobs:
           echo "CARGO_UNSTABLE_CHECKSUM_FRESHNESS=true" >> "${GITHUB_ENV}"
           echo "CARGO_TARGET_DIR=${GITHUB_WORKSPACE}/target" >> "${GITHUB_ENV}"
           echo "ffmpeg=$(git rev-parse :external/ffmpeg)" >> "${GITHUB_OUTPUT}"
-      - name: Restore Linux Skia binaries
-        if: matrix.platform == 'linux'
-        id: linux-skia
-        uses: ./.github/actions/release-cache
-        with:
-          scope: linux-skia-${{ runner.arch }}
-          paths: target/linux-skia.tar.gz
-          key: linux-skia-${{ runner.arch }}-${{ steps.linux.outputs.ffmpeg }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'flake.nix', 'flake.lock', 'pkgs/**/*.nix', '.cargo/config.toml', 'Makefile', 'rust-toolchain.toml', 'packaging/cache-skia.py') }}
-      - name: Use cached Linux Skia binaries
-        if: steps.linux-skia.outputs.cache-hit == 'true'
-        run: echo "EDITOR_SKIA_BINARIES_URL=file://${GITHUB_WORKSPACE}/target/linux-skia.tar.gz" >> "${GITHUB_ENV}"
       - if: matrix.platform == 'linux'
         uses: cachix/install-nix-action@v30
         with:
@@ -104,7 +93,7 @@ jobs:
         if: matrix.platform != 'macos'
         uses: ./.github/actions/release-cache
         env:
-          CHECK_ABI: ${{ steps.windows.outputs.native-cache-key && format('{0}-{1}', steps.windows.outputs.native-cache-key, steps.windows.outputs.skia-key) || steps.android.outputs.skia-key || format('{0}-{1}', steps.linux.outputs.ffmpeg, hashFiles('flake.nix', 'flake.lock', 'pkgs/**/*.nix')) }}
+          CHECK_ABI: ${{ steps.windows.outputs.native-cache-key || steps.android.outputs.native-cache-key || format('{0}-{1}', steps.linux.outputs.ffmpeg, hashFiles('flake.nix', 'flake.lock', 'pkgs/**/*.nix')) }}
           CHECK_TOOLCHAIN: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Makefile') }}
         with:
           scope: ${{ matrix.platform }}-check-target-${{ runner.arch }}
@@ -131,10 +120,6 @@ jobs:
 
       - name: Check
         run: ${{ matrix.command }}
-
-      - name: Archive Linux Skia binaries
-        if: matrix.platform == 'linux' && steps.linux-skia.outputs.cache-hit != 'true'
-        run: python3 packaging/cache-skia.py target/debug/build target/linux-skia.tar.gz
 
       - name: Upload build diagnostics
         if: always() && matrix.platform == 'windows'

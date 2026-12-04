@@ -1,5 +1,5 @@
 use ika_2d::{Corners, Mesh, Rect, box_contains};
-use panko::{Affine2, Color, LayerBlendMode, Vec2};
+use panko::{Affine2, Color, LayerBlendMode, Vec2, Vec3};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -16,12 +16,49 @@ impl Clip {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+#[repr(u32)]
+pub enum Spread {
+    #[default]
+    Pad,
+    Reflect,
+    Repeat,
+}
+
+pub(super) enum Gradient {
+    Linear([f32; 3]),
+    Radial { inverse: Affine2, focus: Vec2 },
+}
+
 pub struct Brush {
     pub stops: Vec<[f32; 5]>,
-    pub axis: [f32; 3],
+    pub(super) gradient: Gradient,
+    pub(super) spread: Spread,
 }
 
 impl Brush {
+    pub fn solid(color: Color) -> Self {
+        let [r, g, b, a] = color.to_array();
+        Self::linear(vec![[r, g, b, a, 0.]], [0.; 3], Spread::Pad)
+    }
+
+    pub fn linear(stops: Vec<[f32; 5]>, axis: [f32; 3], spread: Spread) -> Self {
+        Self {
+            stops,
+            gradient: Gradient::Linear(axis),
+            spread,
+        }
+    }
+
+    pub fn radial(stops: Vec<[f32; 5]>, inverse: Affine2, focus: Vec2, spread: Spread) -> Self {
+        let focus = panko::math::gradient::radial_focus(focus);
+        Self {
+            stops,
+            gradient: Gradient::Radial { inverse, focus },
+            spread,
+        }
+    }
+
     pub fn linear_axis(start: Vec2, end: Vec2, inverse: Affine2) -> [f32; 3] {
         let direction = end - start;
         let direction = direction
@@ -35,7 +72,17 @@ impl Brush {
     }
 
     pub fn alpha(&self, point: Vec2) -> f32 {
-        let t = point.x * self.axis[0] + point.y * self.axis[1] + self.axis[2];
+        let t = match self.gradient {
+            Gradient::Linear([x, y, offset]) => point.x * x + point.y * y + offset,
+            Gradient::Radial { inverse, focus } => {
+                panko::math::gradient::radial_offset(inverse.transform_point2(point), focus)
+            }
+        };
+        let t = match self.spread {
+            Spread::Pad => t,
+            Spread::Reflect => 1. - (2. * (0.5 * t - (0.5 * t).floor()) - 1.).abs(),
+            Spread::Repeat => t - t.floor(),
+        };
         let upper = self.stops.partition_point(|stop| stop[4] <= t);
         let a = self.stops[upper.saturating_sub(1)];
         let b = self.stops[upper.min(self.stops.len() - 1)];
@@ -73,12 +120,27 @@ pub struct Projection<'a> {
     pub clip_depth: [f32; 2],
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ImageSampling {
+    #[default]
+    Nearest,
+    Linear,
+    Trilinear,
+    Bicubic,
+}
+
 pub enum Image<'a> {
     Bitmap {
         /// Unique to these pixels and dimensions for the renderer’s lifetime.
         revision: u64,
         size: [u32; 2],
         pixels: &'a [u8],
+        sampling: ImageSampling,
+    },
+    /// Already initialized, straight-alpha RGBA on the renderer's own WebGPU device.
+    Texture {
+        view: &'a wgpu::TextureView,
+        sampling: ImageSampling,
     },
     /// Repeated single-byte alpha coverage tinted by the geometry's normal brush.
     AlphaPattern {
@@ -110,14 +172,127 @@ pub struct Material<'a> {
     pub backdrop: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Composite {
+    Over,
+    In,
+    Out,
+    Atop,
+    Xor,
+    Arithmetic([f32; 4]),
+}
+
+/// Immutable samples shared by prepared 2D layer effects.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerValues {
+    pub(crate) key: std::sync::Arc<str>,
+    pub(crate) samples: std::sync::Arc<[f32]>,
+}
+
+impl LayerValues {
+    pub fn new(samples: impl Into<std::sync::Arc<[f32]>>) -> Self {
+        let samples = samples.into();
+        let key = shrimply_resource_pipeline::fingerprint::digest(bytemuck::cast_slice(&samples));
+        Self {
+            key: key.into(),
+            samples,
+        }
+    }
+}
+
+/// Light position and direction in the layer's local coordinate space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LightSource {
+    Distant(Vec3),
+    Point(Vec3),
+    Spot {
+        position: Vec3,
+        direction: Vec3,
+        exponent: f32,
+        cone_cosine: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerLight {
+    pub source: LightSource,
+    pub color: Color,
+    pub surface_scale: f32,
+    pub strength: f32,
+    pub specular_exponent: Option<f32>,
+    pub linear: bool,
+}
+
 /// A filter or blend applied once to the resolved contents of a 2D layer.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum LayerEffect {
     #[default]
     Normal,
     Blend(LayerBlendMode),
+    BlendLinear(LayerBlendMode),
+    Composite {
+        operation: Composite,
+        linear: bool,
+    },
     Add,
     DestinationOut,
+    AlphaThreshold {
+        lower: f32,
+        upper: f32,
+    },
+    Displace {
+        amplitude: Vec2,
+        frequency: Vec2,
+    },
+    /// Displace this layer using channel values from the destination.
+    DisplacementMap {
+        axes: [Vec2; 2],
+        channels: [u8; 2],
+        linear: bool,
+    },
+    /// One pass of a separable channel-wise minimum or maximum.
+    Morphology {
+        step: Vec2,
+        radius: u32,
+        erode: bool,
+    },
+    /// Remap the four straight RGBA channels using functions and shared table samples.
+    ComponentTransfer {
+        channels: [[f32; 4]; 4],
+        values: LayerValues,
+        linear: bool,
+    },
+    /// Shade the resolved layer's alpha channel as a height field.
+    Lighting {
+        light: LayerLight,
+        to_local: Affine2,
+    },
+    /// Generate multichannel gradient noise in the layer's local space.
+    Turbulence {
+        to_local: Affine2,
+        frequency: Vec2,
+        tile: Option<Rect>,
+        octaves: u32,
+        fractal: bool,
+        linear: bool,
+        lattice: LayerValues,
+    },
+    /// Keep the destination through the resolved layer’s alpha or luminance.
+    Mask {
+        luminance: bool,
+    },
+    /// Apply a four-row RGBA transform to the resolved straight color.
+    ColorMatrix {
+        rows: [[f32; 5]; 4],
+        linear: bool,
+    },
+    /// Move the resolved layer by a device-space vector, clearing newly exposed pixels.
+    Offset(Vec2),
+    /// Gaussian sampling along the resolved layer's device-space direction.
+    DirectionalBlur {
+        sigma: Vec2,
+        linear: bool,
+    },
     Hsv {
         hue_turns: f32,
         saturation: f32,
@@ -136,7 +311,7 @@ pub enum LayerEffect {
 }
 
 impl LayerEffect {
-    pub(crate) fn is_normal(self) -> bool {
+    pub(crate) fn is_normal(&self) -> bool {
         matches!(
             self,
             Self::Normal
@@ -144,6 +319,16 @@ impl LayerEffect {
                     LayerBlendMode::PassThrough | LayerBlendMode::Normal | LayerBlendMode::Dissolve
                 )
         )
+    }
+
+    pub(crate) fn uses_parent(&self) -> bool {
+        matches!(
+            self,
+            Self::Blend(_)
+                | Self::BlendLinear(_)
+                | Self::Composite { .. }
+                | Self::DisplacementMap { .. }
+        ) && !self.is_normal()
     }
 }
 
@@ -159,7 +344,7 @@ pub trait DrawCommand: Sized {
                 commands, effect, ..
             } => effect.is_normal() && commands.iter().any(Self::reads_backdrop),
             Command::Replay(commands) => commands.iter().any(Self::reads_backdrop),
-            Command::Draw { .. } => false,
+            Command::Draw { .. } | Command::Tile { .. } => false,
         }
     }
 }
@@ -169,6 +354,13 @@ pub enum Command<'a, C> {
         geometry: &'a Geometry,
         projection: Option<Projection<'a>>,
         image: Option<Image<'a>>,
+    },
+    Tile {
+        geometry: &'a Geometry,
+        commands: &'a [C],
+        size: [u32; 2],
+        identity: usize,
+        uv: Affine2,
     },
     Material {
         geometry: &'a Geometry,

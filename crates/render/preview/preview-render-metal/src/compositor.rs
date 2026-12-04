@@ -456,14 +456,7 @@ impl Compositor {
             let (mut buffer, rgba_pitch) = match &layer.source {
                 Source::Generated(frame) => {
                     let compute = self.compute.as_mut().expect("initialized Metal compositor");
-                    let buffer = if let Some(pixels) = frame.rasterize_ika() {
-                        compute.upload(&pixels?)?
-                    } else {
-                        compute.draw_vector(layer.render_size, |canvas| {
-                            frame.draw(canvas, &mut self.scene.expressions)
-                        })?
-                    };
-                    (buffer, None)
+                    (compute.upload(&frame.rasterize()?)?, None)
                 }
                 Source::Group(children) => {
                     let Some(children) = self.render_layers(

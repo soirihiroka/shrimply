@@ -1,6 +1,5 @@
 #![cfg(target_os = "macos")]
 
-mod skia;
 mod video;
 pub use video::ImportedFrame;
 
@@ -193,7 +192,6 @@ impl Renderer {
 
 /// Metal resource management and dispatch for the shared Slang rendering modules.
 pub struct Renderer {
-    skia: Option<skia_safe::gpu::DirectContext>,
     video_cache: Option<Retained<objc2_core_video::CVMetalTextureCache>>,
     context: shrimply_gpu_metal::Context,
     libraries: HashMap<&'static str, Retained<ProtocolObject<dyn MTLLibrary>>>,
@@ -352,7 +350,6 @@ impl Renderer {
 
     pub fn new() -> Result<Self, String> {
         Ok(Self {
-            skia: None,
             video_cache: None,
             context: shrimply_gpu_metal::Context::new()?,
             libraries: HashMap::new(),

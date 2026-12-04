@@ -179,7 +179,7 @@ use hashbrown::HashMap;
 pub use panko::Color;
 pub use panko_core::Fraction;
 pub use shrimply_audio_engine as audio;
-pub use shrimply_components_nori::{canvas as renderer, cursor, skia_font, skia_system_font};
+pub use shrimply_components_nori::{canvas as renderer, cursor};
 pub use shrimply_project_document::{caption, project, time_format, timeline_search};
 pub use shrimply_timeline_edit::{edit, selection_state};
 use std::time::Instant;

@@ -6,11 +6,8 @@ const TARGET_TICK_PIXELS: f64 = 120.0;
 pub fn track_index_width(project: &super::Project) -> f64 {
     use super::TrackKind::{Audio, Caption, Comment, Video};
 
-    let font = super::FontId::proportional(super::LABEL_FONT_SIZE).skia_font();
-    let glyph_width = |character: char| {
-        let (advance, bounds) = font.measure_str(character.encode_utf8(&mut [0; 4]), None);
-        advance.max(bounds.right) - bounds.left.min(0.0)
-    };
+    let font = super::FontId::proportional(super::LABEL_FONT_SIZE);
+    let glyph_width = |character: char| font.width(character.encode_utf8(&mut [0; 4]));
     let digit_width = "0123456789"
         .chars()
         .map(glyph_width)

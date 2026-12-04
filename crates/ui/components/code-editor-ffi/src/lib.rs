@@ -1,14 +1,18 @@
 //! Native host adapter for the shared Ebi expression editor.
 use ebi_editor::{EditorBuffer, PointerMove};
 use nori::slider;
-use shrimply_components_nori::Vec2;
+use panko::Vec2;
 use std::{
     ops::{Deref, DerefMut, Range},
     time::Duration,
 };
 
 pub use ebi_editor::{Command, KeyInput, Modifiers, Pointer};
-pub use skia_safe::ColorType;
+#[derive(Clone, Copy)]
+pub enum PixelOrder {
+    Rgba,
+    Bgra,
+}
 
 mod paint;
 
@@ -17,7 +21,7 @@ pub struct Editor {
     scroll: [f32; 2],
     scroll_press: Option<(usize, f32, f64)>,
     hover_pointer: Option<Pointer>,
-    layout: Option<skia_safe::textlayout::Paragraph>,
+    layout: Option<parley::Layout<panko::Color>>,
     layout_revision: u64,
     width: f32,
     height: f32,
@@ -136,7 +140,7 @@ impl Editor {
                 1.0
             };
             let offset =
-                self.offset_at_utf16(rect.left, rect.center_y() + direction * rect.height());
+                self.offset_at_utf16(rect.left(), rect.center().y + direction * rect.height());
             (offset != self.buffer.caret_utf16()).then_some(offset)
         } else {
             None

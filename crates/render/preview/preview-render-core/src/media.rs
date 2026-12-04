@@ -1,7 +1,7 @@
 use crate::decode;
 use ika::image::Raster;
+use ika::media::{MAX_SOURCE_BYTES, animation::Animation};
 use panko_core::Time;
-use shrimply_drawing::media::{MAX_SOURCE_BYTES, animation::Animation};
 use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
 use shrimply_project_document::project::{
     Asset, AssetSnapshot, ItemAddress, VideoItem, VideoItemContent,
@@ -559,7 +559,7 @@ fn load(
             }
             Kind::Image => {
                 let bytes = entry.snapshot.read_bounded(MAX_SOURCE_BYTES)?;
-                let prepared = shrimply_drawing::media::prepare(&bytes)?;
+                let prepared = ika::media::prepare(&bytes)?;
                 let image = prepared
                     .raster()
                     .ok_or("image source is SVG; use the SVG media path")?

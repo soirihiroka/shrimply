@@ -380,7 +380,7 @@ pub fn active_run(
     }
 }
 
-const PROXY_JPEG_QUALITY: u32 = 95;
+const PROXY_JPEG_QUALITY: u8 = 95;
 
 pub enum ProxyFrameStatus {
     Pending,
@@ -597,39 +597,8 @@ fn update_progress(
 }
 
 fn encode_proxy(rgba: &[u8]) -> Result<Vec<u8>, String> {
-    let row_bytes = usize::try_from(super::MODEL_SIZE)
-        .ok()
-        .and_then(|width| width.checked_mul(4))
-        .ok_or("SAM2 proxy row size overflow")?;
-    let expected = row_bytes
-        .checked_mul(usize::try_from(super::MODEL_SIZE).map_err(|_| "SAM2 model size overflow")?)
-        .ok_or("SAM2 proxy size overflow")?;
-    if rgba.len() != expected {
-        return Err(format!(
-            "SAM2 proxy has {} RGBA bytes; expected {expected}",
-            rgba.len()
-        ));
-    }
-    let size = i32::try_from(super::MODEL_SIZE).map_err(|_| "SAM2 model size is too large")?;
-    let image = skia_safe::images::raster_from_data(
-        &skia_safe::ImageInfo::new(
-            (size, size),
-            skia_safe::ColorType::RGBA8888,
-            skia_safe::AlphaType::Opaque,
-            None,
-        ),
-        skia_safe::Data::new_copy(rgba),
-        row_bytes,
-    )
-    .ok_or_else(|| "create SAM2 proxy image".to_string())?;
-    image
-        .encode(
-            None,
-            skia_safe::EncodedImageFormat::JPEG,
-            Some(PROXY_JPEG_QUALITY),
-        )
-        .map(|encoded| encoded.as_bytes().to_vec())
-        .ok_or_else(|| "encode SAM2 proxy JPEG".to_string())
+    ika::image::codecs::encode_opaque_jpeg([super::MODEL_SIZE; 2], rgba, PROXY_JPEG_QUALITY)
+        .map_err(|error| format!("Encode SAM2 proxy: {error}"))
 }
 
 fn analyze_clip(

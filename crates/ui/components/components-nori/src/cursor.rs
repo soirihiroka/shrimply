@@ -1,21 +1,18 @@
-use skia_safe::{
-    AlphaType, Canvas, ColorType, CubicResampler, Data, Image, ImageInfo, Paint, Rect as SkiaRect,
-    images,
-};
+use ika::gpu::canvas::{Bitmap, Canvas, ImageSampling};
 
 use crate::{
     Vec2,
-    canvas::{Color, Rect, Stroke, TimelinePainter, vec2},
+    canvas::{Color, Rect, Stroke, TimelinePainter, ika_rect, vec2},
 };
 
 pub struct SoftwareCursor {
-    image: Image,
+    image: Bitmap,
     hot_spot: Vec2,
     size: Vec2,
 }
 
 impl SoftwareCursor {
-    pub fn from_image(image: Image, hot_spot: Vec2, size: Vec2) -> Self {
+    pub fn new(image: Bitmap, hot_spot: Vec2, size: Vec2) -> Self {
         Self {
             image,
             hot_spot,
@@ -30,27 +27,21 @@ impl SoftwareCursor {
         hot_spot: Vec2,
         size: Vec2,
     ) -> Option<Self> {
-        let width = i32::try_from(width).ok()?;
-        let height = i32::try_from(height).ok()?;
-        let row_bytes = usize::try_from(width).ok()?.checked_mul(4)?;
-        let info = ImageInfo::new(
-            (width, height),
-            ColorType::RGBA8888,
-            AlphaType::Premul,
-            None,
-        );
-        let image = images::raster_from_data(&info, Data::new_copy(pixels), row_bytes)?;
-        Some(Self::from_image(image, hot_spot, size))
+        let mut rgba = pixels.to_vec();
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            *pixel = Color::from(*pixel).unpremultiply().to_array();
+        }
+        let image = Bitmap::new([width, height], rgba).ok()?;
+        Some(Self::new(image, hot_spot, size))
     }
 
     pub fn draw(&self, canvas: &Canvas, position: Vec2) {
         let top_left = position.round() - self.hot_spot;
-        canvas.draw_image_rect_with_sampling_options(
+        canvas.image_sampled(
+            ika_rect(Rect::from_min_size(top_left, self.size)),
             &self.image,
-            None,
-            SkiaRect::from_xywh(top_left.x, top_left.y, self.size.x, self.size.y),
-            CubicResampler::mitchell(),
-            &Paint::default(),
+            1.0,
+            ImageSampling::Bicubic,
         );
     }
 }

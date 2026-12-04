@@ -1,5 +1,6 @@
+use ika::draw::Path;
+use lyon_path::math::point;
 use shrimply_components_nori::canvas::{Rect, Stroke, StrokeKind, Vec2, vec2};
-use skia_safe::PathBuilder;
 
 use ika::layout::graph::Axis;
 use panko::{Color, math::graph::tick_step};
@@ -99,7 +100,7 @@ impl KeyframeGraph {
 
 #[derive(Clone, Copy)]
 struct GraphFrame<'a> {
-    painter: &'a TimelinePainter,
+    painter: &'a TimelinePainter<'a>,
     width: f64,
     height: f64,
     domain: GraphDomain,
@@ -111,7 +112,7 @@ struct GraphFrame<'a> {
 }
 
 pub struct KeyframeGraphDraw<'a> {
-    pub painter: &'a TimelinePainter,
+    pub painter: &'a TimelinePainter<'a>,
     pub width: f64,
     pub height: f64,
     pub content_height: f64,
@@ -432,14 +433,11 @@ fn draw_raw_values(
     let width = frame.width;
     let height = frame.height;
     let domain = frame.domain;
-    let mut path = PathBuilder::new();
+    let mut path = Path::builder().with_svg();
     if let Some(first) = points.first() {
-        let (_, first_y) = raw_point(*first, width, height, domain, range);
-        path.move_to((GRAPH_PAD as f32, first_y as f32));
-        if let Some(first_point) = points.first() {
-            let (first_x, _) = raw_point(*first_point, width, height, domain, range);
-            path.line_to((first_x as f32, first_y as f32));
-        }
+        let (first_x, first_y) = raw_point(*first, width, height, domain, range);
+        path.move_to(point(GRAPH_PAD as f32, first_y as f32));
+        path.line_to(point(first_x as f32, first_y as f32));
         for segment in segments {
             for progress in curve_sample_progresses(segment.interpolation)
                 .into_iter()
@@ -451,7 +449,7 @@ fn draw_raw_values(
                 );
                 let eased = segment.interpolation.value(progress);
                 let value = segment.start_value + (segment.end_value - segment.start_value) * eased;
-                path.line_to((
+                path.line_to(point(
                     time_x(time, width, domain) as f32,
                     value_y(value, height, range) as f32,
                 ));
@@ -460,10 +458,10 @@ fn draw_raw_values(
     }
     if let Some(last) = points.last() {
         let (last_x, last_y) = raw_point(*last, width, height, domain, range);
-        path.move_to((last_x as f32, last_y as f32));
-        path.line_to(((width - GRAPH_PAD) as f32, last_y as f32));
+        path.move_to(point(last_x as f32, last_y as f32));
+        path.line_to(point((width - GRAPH_PAD) as f32, last_y as f32));
     }
-    painter.path_stroke(&path.snapshot(), Stroke::new(2.0, frame.accent_color));
+    painter.path_stroke(&path.build(), Stroke::new(2.0, frame.accent_color));
 }
 
 fn draw_speed_segments(
@@ -516,21 +514,21 @@ fn draw_speed_curve_section(
     let Some(last) = points.last() else {
         return;
     };
-    let mut fill = PathBuilder::new();
-    fill.move_to((first.x, baseline));
-    for point in points {
-        fill.line_to((point.x, point.y));
+    let mut fill = Path::builder().with_svg();
+    fill.move_to(point(first.x, baseline));
+    for sample in points {
+        fill.line_to(point(sample.x, sample.y));
     }
-    fill.line_to((last.x, baseline));
+    fill.line_to(point(last.x, baseline));
     fill.close();
-    painter.path_filled(&fill.snapshot(), color.alpha_multiply(SPEED_FILL_ALPHA));
+    painter.path_filled(&fill.build(), color.alpha_multiply(SPEED_FILL_ALPHA));
 
-    let mut line = PathBuilder::new();
-    line.move_to((first.x, first.y));
-    for point in &points[1..] {
-        line.line_to((point.x, point.y));
+    let mut line = Path::builder().with_svg();
+    line.move_to(point(first.x, first.y));
+    for sample in &points[1..] {
+        line.line_to(point(sample.x, sample.y));
     }
-    painter.path_stroke(&line.snapshot(), Stroke::new(2.0, color));
+    painter.path_stroke(&line.build(), Stroke::new(2.0, color));
 }
 
 fn draw_speed_holds(frame: GraphFrame<'_>, keys: &[Time], range: (f64, f64)) {

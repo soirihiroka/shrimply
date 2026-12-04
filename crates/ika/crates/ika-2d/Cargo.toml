@@ -9,6 +9,7 @@ svg = ["dep:usvg"]
 
 [dependencies]
 panko.workspace = true
+panko-core.workspace = true
 panko-interpolation.workspace = true
 usvg = { workspace = true, optional = true }
 lyon_path = "1"

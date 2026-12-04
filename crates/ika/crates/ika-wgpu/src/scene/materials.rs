@@ -9,6 +9,7 @@
 
 use super::*;
 use shrimply_resource_pipeline::fingerprint::digest;
+use wgpu::util::DeviceExt;
 
 mod glass;
 mod ripple;
@@ -21,7 +22,7 @@ const UNIFORM_BYTES: usize = std::mem::size_of::<Uniforms>();
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 struct Uniforms {
-    inputs: [[f32; 4]; 4],
+    inputs: [[f32; 4]; 6],
     bounds: [f32; 4],
     viewport: [f32; 4],
 }
@@ -32,6 +33,7 @@ enum Output {
     Replace,
     Add,
     DestinationOut,
+    DestinationIn,
 }
 
 impl Output {
@@ -39,11 +41,13 @@ impl Output {
         match self {
             Self::Over => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             Self::Replace => None,
-            Self::Add | Self::DestinationOut => {
-                let (src_factor, dst_factor) = if self == Self::Add {
-                    (wgpu::BlendFactor::One, wgpu::BlendFactor::One)
-                } else {
-                    (wgpu::BlendFactor::Zero, wgpu::BlendFactor::OneMinusSrcAlpha)
+            Self::Add | Self::DestinationOut | Self::DestinationIn => {
+                use wgpu::BlendFactor::{One, OneMinusSrcAlpha, SrcAlpha, Zero};
+                let (src_factor, dst_factor) = match self {
+                    Self::Add => (One, One),
+                    Self::DestinationOut => (Zero, OneMinusSrcAlpha),
+                    Self::DestinationIn => (Zero, SrcAlpha),
+                    _ => unreachable!(),
                 };
                 let component = wgpu::BlendComponent {
                     src_factor,
@@ -62,8 +66,9 @@ impl Output {
 struct Program<'a> {
     source: &'a str,
     output: Output,
-    inputs: [[f32; 4]; 4],
+    inputs: [[f32; 4]; 6],
     layer: Option<wgpu::TextureView>,
+    values: Option<wgpu::Buffer>,
 }
 
 pub(super) struct Prepared {
@@ -71,6 +76,7 @@ pub(super) struct Prepared {
     offset: u32,
     pub(super) backdrop: bool,
     layer: Option<wgpu::TextureView>,
+    values: Option<wgpu::Buffer>,
 }
 
 pub(super) struct Renderer {
@@ -78,6 +84,8 @@ pub(super) struct Renderer {
     pipeline_layout: wgpu::PipelineLayout,
     sampler: wgpu::Sampler,
     fallback: wgpu::TextureView,
+    empty_values: wgpu::Buffer,
+    values: Cache<Arc<str>, wgpu::Buffer>,
     pipelines: Cache<(String, Output), wgpu::RenderPipeline>,
     input_bytes: Vec<u8>,
     input_stride: usize,
@@ -111,6 +119,11 @@ impl Renderer {
                     view_dimension: wgpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(4),
+                },
             ]
             .into_iter()
             .enumerate()
@@ -138,6 +151,13 @@ impl Renderer {
             pipeline_layout,
             sampler,
             fallback,
+            empty_values: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Ika empty layer values"),
+                size: 4,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
+            values: Cache::new(2 * 1024 * 1024, 64),
             pipelines: Cache::new(1024 * 1024, 32),
             input_bytes: Vec::new(),
             input_stride: UNIFORM_BYTES
@@ -194,8 +214,11 @@ impl Renderer {
                 } else {
                     Output::Over
                 },
-                inputs: material.inputs,
+                inputs: std::array::from_fn(|row| {
+                    material.inputs.get(row).copied().unwrap_or_default()
+                }),
                 layer: None,
+                values: None,
             },
         )
     }
@@ -205,14 +228,37 @@ impl Renderer {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         size: [u32; 2],
-        effect: LayerEffect,
+        effect: &LayerEffect,
         opacity: f32,
-        layer: wgpu::TextureView,
+        layer: ([u32; 2], wgpu::TextureView),
     ) -> Result<Prepared, String> {
-        let mut inputs = [[0.; 4]; 4];
+        let (source_origin, layer) = layer;
+        let mut inputs = [[0.; 4]; 6];
+        let mut buffer = None;
         let output = match effect {
-            LayerEffect::Blend(mode) => {
-                inputs[0] = [1., opacity, f32::from(mode as u8), 0.];
+            LayerEffect::Blend(mode) | LayerEffect::BlendLinear(mode) => {
+                let linear = matches!(effect, LayerEffect::BlendLinear(_));
+                inputs[0] = [
+                    1.,
+                    opacity,
+                    f32::from(*mode as u8),
+                    f32::from(u8::from(linear)),
+                ];
+                Output::Replace
+            }
+            LayerEffect::Composite { operation, linear } => {
+                let mode = match operation {
+                    Composite::Over => 0.,
+                    Composite::In => 1.,
+                    Composite::Out => 2.,
+                    Composite::Atop => 3.,
+                    Composite::Xor => 4.,
+                    Composite::Arithmetic(coefficients) => {
+                        inputs[1] = *coefficients;
+                        5.
+                    }
+                };
+                inputs[0] = [12., opacity, mode, f32::from(u8::from(*linear))];
                 Output::Replace
             }
             LayerEffect::Hsv {
@@ -221,7 +267,7 @@ impl Renderer {
                 value,
             } => {
                 inputs[0] = [2., opacity, 0., 0.];
-                inputs[1] = [hue_turns, saturation, value, 0.];
+                inputs[1] = [*hue_turns, *saturation, *value, 0.];
                 Output::Over
             }
             LayerEffect::Outline {
@@ -230,10 +276,10 @@ impl Renderer {
                 color,
             } => {
                 const MAX_OUTLINE_SIGMA: f32 = 4.;
-                if sigma > MAX_OUTLINE_SIGMA {
+                if *sigma > MAX_OUTLINE_SIGMA {
                     return Err("Ika outline blur exceeds its maximum radius".into());
                 }
-                inputs[0] = [3., opacity, sigma, alpha_gain];
+                inputs[0] = [3., opacity, *sigma, *alpha_gain];
                 inputs[1] = color.to_array();
                 Output::Over
             }
@@ -243,7 +289,7 @@ impl Renderer {
                     4.,
                     opacity,
                     sigma.clamp(0., maximum),
-                    u8::from(horizontal).into(),
+                    u8::from(*horizontal).into(),
                 ];
                 Output::Over
             }
@@ -254,6 +300,152 @@ impl Renderer {
             LayerEffect::DestinationOut => {
                 inputs[0][1] = opacity;
                 Output::DestinationOut
+            }
+            LayerEffect::Mask { luminance } => {
+                inputs[0] = [8., opacity, f32::from(u8::from(*luminance)), 0.];
+                Output::DestinationIn
+            }
+            LayerEffect::AlphaThreshold { lower, upper } => {
+                inputs[0] = [5., opacity, *lower, *upper];
+                Output::Over
+            }
+            LayerEffect::Displace {
+                amplitude,
+                frequency,
+            } => {
+                inputs[0] = [7., opacity, amplitude.x, amplitude.y];
+                inputs[1] = [
+                    frequency.x,
+                    frequency.y,
+                    source_origin[0] as f32,
+                    source_origin[1] as f32,
+                ];
+                Output::Over
+            }
+            LayerEffect::ColorMatrix { rows, linear } => {
+                inputs[0] = [9., opacity, f32::from(u8::from(*linear)), 0.];
+                for (index, &[r, g, b, a, bias]) in rows.iter().enumerate() {
+                    inputs[index + 1] = [r, g, b, a];
+                    inputs[5][index] = bias;
+                }
+                Output::Over
+            }
+            LayerEffect::Offset(shift) => {
+                inputs[0] = [10., opacity, shift.x, shift.y];
+                Output::Over
+            }
+            LayerEffect::DirectionalBlur { sigma, linear } => {
+                let radius = sigma.length();
+                let direction = sigma.try_normalize().unwrap_or(panko::Vec2::X);
+                inputs[0] = [
+                    11.,
+                    opacity,
+                    radius.min(size[0].max(size[1]) as f32),
+                    f32::from(u8::from(*linear)),
+                ];
+                inputs[1] = [direction.x, direction.y, 0., 0.];
+                Output::Over
+            }
+            LayerEffect::DisplacementMap {
+                axes: [x, y],
+                channels,
+                linear,
+            } => {
+                inputs[0] = [13., opacity, f32::from(channels[0]), f32::from(channels[1])];
+                inputs[1] = [x.x, x.y, y.x, y.y];
+                inputs[2][0] = f32::from(u8::from(*linear));
+                Output::Replace
+            }
+            LayerEffect::ComponentTransfer {
+                channels,
+                values,
+                linear,
+            } => {
+                inputs[0] = [15., opacity, f32::from(u8::from(*linear)), 0.];
+                inputs[1..5].copy_from_slice(channels);
+                buffer = self.layer_values(device, values)?;
+                Output::Over
+            }
+            LayerEffect::Morphology {
+                step,
+                radius,
+                erode,
+            } => {
+                inputs[0] = [14., opacity, step.x, step.y];
+                inputs[1] = [*radius as f32, f32::from(u8::from(*erode)), 0., 0.];
+                Output::Over
+            }
+            LayerEffect::Lighting { light, to_local } => {
+                let [r, g, b, _] = light.color.to_array();
+                let (mode, position) = match light.source {
+                    LightSource::Distant(direction) => (0., direction),
+                    LightSource::Point(position) => (1., position),
+                    LightSource::Spot {
+                        position,
+                        direction,
+                        exponent,
+                        cone_cosine,
+                    } => {
+                        inputs[3][..3].copy_from_slice(&direction.to_array());
+                        inputs[5][2..].copy_from_slice(&[exponent, cone_cosine]);
+                        (2., position)
+                    }
+                };
+                let [x, y, z] = position.to_array();
+                let [a, b0, c, d] = to_local.matrix2.to_cols_array();
+                let origin = to_local.transform_point2(panko::Vec2::from_array(
+                    source_origin.map(|side| side as f32),
+                ));
+                inputs[0] = [16., opacity, mode, f32::from(u8::from(light.linear))];
+                inputs[1] = [r, g, b, light.surface_scale];
+                inputs[2] = [x, y, z, light.strength];
+                inputs[3][3] = light.specular_exponent.unwrap_or(0.);
+                inputs[4] = [a, b0, c, d];
+                inputs[5][..2].copy_from_slice(&origin.to_array());
+                Output::Over
+            }
+            LayerEffect::Turbulence {
+                to_local,
+                frequency,
+                tile,
+                octaves,
+                fractal,
+                linear,
+                lattice,
+            } => {
+                let mut base = *frequency;
+                if let Some(tile) = tile {
+                    let tile_size = panko::Vec2::new(tile.width(), tile.height());
+                    let align = |frequency: f32, size: f32| {
+                        let cycles = frequency * size;
+                        let [low, high] = [cycles.floor(), cycles.ceil()];
+                        if cycles == 0. {
+                            0.
+                        } else if cycles * cycles < low * high {
+                            low / size
+                        } else {
+                            high / size
+                        }
+                    };
+                    base = panko::Vec2::new(align(base.x, tile_size.x), align(base.y, tile_size.y));
+                    let cells = (tile_size * base).round();
+                    let end = (panko::Vec2::new(tile.min.x, tile.min.y) * base).floor() + cells;
+                    inputs[3] = [cells.x, cells.y, end.x, end.y];
+                }
+                let origin = to_local.transform_point2(panko::Vec2::from_array(
+                    source_origin.map(|side| side as f32),
+                ));
+                inputs[0] = [
+                    17.,
+                    opacity,
+                    f32::from(u8::from(*fractal)),
+                    f32::from(u8::from(*linear)),
+                ];
+                inputs[1] = [base.x, base.y, (*octaves).min(16) as f32, 0.];
+                inputs[4] = to_local.matrix2.to_cols_array();
+                inputs[5][..2].copy_from_slice(&origin.to_array());
+                buffer = self.layer_values(device, lattice)?;
+                Output::Over
             }
             LayerEffect::Normal => unreachable!("normal layers use the image pipeline"),
         };
@@ -278,8 +470,37 @@ impl Renderer {
                 output,
                 inputs,
                 layer: Some(layer),
+                values: buffer,
             },
         )
+    }
+
+    fn layer_values(
+        &mut self,
+        device: &wgpu::Device,
+        values: &LayerValues,
+    ) -> Result<Option<wgpu::Buffer>, String> {
+        if values.samples.is_empty() {
+            return Ok(None);
+        }
+        if let Some(buffer) = self.values.get(&values.key) {
+            return Ok(Some(buffer.as_ref().clone()));
+        }
+        let bytes = bytemuck::cast_slice(&values.samples);
+        if bytes.len() > device.limits().max_storage_buffer_binding_size as usize {
+            return Err("Ika layer data exceeds the WebGPU storage binding limit".into());
+        }
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Ika immutable layer values"),
+            contents: bytes,
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        self.values.insert(
+            Arc::clone(&values.key),
+            Arc::new(buffer.clone()),
+            bytes.len(),
+        );
+        Ok(Some(buffer))
     }
 
     fn prepare_program(
@@ -295,6 +516,7 @@ impl Renderer {
             output,
             inputs,
             layer,
+            values,
         } = program;
         if source.len() > SHADER_LIMIT || inputs.iter().flatten().any(|v| !v.is_finite()) {
             return Err("surface shader source or inputs exceed their limits".into());
@@ -310,7 +532,7 @@ impl Renderer {
                     include_str!("materials/surface.wgsl"),
                     source
                 );
-                validate(&source, 6 + usize::from(layer.is_some()))?;
+                validate(&source, 6 + 2 * usize::from(layer.is_some()))?;
                 let code_bytes = source.len();
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Ika surface shader"),
@@ -363,6 +585,7 @@ impl Renderer {
             offset,
             backdrop,
             layer,
+            values,
         })
     }
 
@@ -377,6 +600,7 @@ impl Renderer {
                 device,
                 backdrop.unwrap_or(&self.fallback),
                 material.layer.as_ref().unwrap_or(&self.fallback),
+                material.values.as_ref().unwrap_or(&self.empty_values),
             ))
         };
         if backdrop.is_none() && material.layer.is_none() {
@@ -390,6 +614,7 @@ impl Renderer {
         device: &wgpu::Device,
         backdrop: &wgpu::TextureView,
         layer: &wgpu::TextureView,
+        values: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Ika surface bind group"),
@@ -406,6 +631,7 @@ impl Renderer {
                     size: wgpu::BufferSize::new(UNIFORM_BYTES as u64),
                 }),
                 wgpu::BindingResource::TextureView(layer),
+                values.as_entire_binding(),
             ]
             .into_iter()
             .enumerate()

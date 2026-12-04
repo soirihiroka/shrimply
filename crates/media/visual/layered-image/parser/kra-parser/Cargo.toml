@@ -10,5 +10,5 @@ lzf.workspace = true
 moxcms.workspace = true
 quick-xml.workspace = true
 rayon.workspace = true
-skia-safe = { workspace = true, features = ["svg"] }
+ika = { workspace = true, features = ["svg-native-text"] }
 zip.workspace = true

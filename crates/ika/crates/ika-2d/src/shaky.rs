@@ -10,7 +10,7 @@ pub struct ResolvedShakyPath {
     pub seed: u32,
 }
 
-pub(super) fn apply<'a>(
+pub fn shake<'a>(
     path: &'a Path,
     effects: &[ResolvedShakyPath],
     work: &mut usize,
@@ -22,7 +22,7 @@ pub(super) fn apply<'a>(
             || effect.step_size <= 0.
             || effect.amplitude < 0.
         {
-            return Err("invalid shaky paint path effect".into());
+            return Err("invalid shaky path effect".into());
         }
         if effect.amplitude > 0. {
             result = Cow::Owned(displace(&result, *effect, work)?);
@@ -56,7 +56,7 @@ fn displace(path: &Path, effect: ResolvedShakyPath, work: &mut usize) -> Result<
                     .ok_or("shaky path subdivision overflow")?;
                 *work = work
                     .checked_sub(count)
-                    .ok_or("shaky path exceeds paint work budget")?;
+                    .ok_or("shaky path exceeds work budget")?;
                 let mut segment = 0;
                 for index in 0..count {
                     let at = index as f32 / pieces as f32 * length;
@@ -85,7 +85,7 @@ fn displace(path: &Path, effect: ResolvedShakyPath, work: &mut usize) -> Result<
                 output.end(close);
                 contour.clear();
             }
-            _ => unreachable!("flattened paint paths have only lines"),
+            _ => unreachable!("flattened paths have only lines"),
         }
     }
     Ok(output.build())

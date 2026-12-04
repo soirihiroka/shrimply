@@ -58,27 +58,31 @@ struct SvgSource {
 }
 
 impl GeneratedVisual for SvgSource {
-    fn draw(
+    fn rasterize(
         &self,
-        canvas: &skia_safe::Canvas,
-        _evaluation: &VisualEvaluation,
-        _expressions: &mut TransformExpressionCache,
-        path_effect: Option<&skia_safe::PathEffect>,
-    ) {
-        self.svg
-            .draw(canvas, self.root_size, self.transition, path_effect);
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
+    ) -> Result<Vec<u8>, String> {
+        self.svg.rasterize(
+            render_size,
+            canvas_size,
+            self.root_size,
+            self.transition,
+            operations,
+        )
     }
 }
 
 impl GeneratedVisual for TextSource {
-    fn draw(
+    fn rasterize(
         &self,
-        canvas: &skia_safe::Canvas,
-        _evaluation: &VisualEvaluation,
-        _expressions: &mut TransformExpressionCache,
-        path_effect: Option<&skia_safe::PathEffect>,
-    ) {
-        self.text.draw_with_masks(canvas, path_effect, &self.masks);
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
+    ) -> Result<Vec<u8>, String> {
+        self.text
+            .rasterize_with_masks(render_size, canvas_size, operations, &self.masks)
     }
 }
 
@@ -243,12 +247,11 @@ impl Scene {
             };
         operations.insert(
             0,
-            VectorOperation::Transform(transform.compose(source_offset)),
+            ika::gpu::canvas::Operation::Transform(transform.compose(source_offset).matrix).into(),
         );
         Ok(PreparedVector {
             frame: GeneratedFrame {
                 visual,
-                evaluation,
                 operations,
                 render_size,
                 canvas_size: native,

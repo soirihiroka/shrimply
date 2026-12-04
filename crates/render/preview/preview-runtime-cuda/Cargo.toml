@@ -32,5 +32,6 @@ uuid = { workspace = true, features = ["v4"] }
 shrimply-render-vulkan = { workspace = true, default-features = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+ika = { workspace = true, features = ["draw", "scene"] }
 libloading.workspace = true
 shrimply-render-core = { workspace = true, features = ["shaders"] }

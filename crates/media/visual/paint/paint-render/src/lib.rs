@@ -16,11 +16,8 @@ use shrimply_paint_model::{
 };
 
 mod gpu;
-mod morph;
-mod shaky;
 pub use gpu::draw;
-pub use morph::morph_path;
-pub use shaky::ResolvedShakyPath;
+pub use ika::draw::ResolvedShakyPath;
 
 const MAX_CACHED_TEXTURES: usize = 2;
 

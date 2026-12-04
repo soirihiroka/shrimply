@@ -3,7 +3,6 @@ use std::rc::Rc;
 
 use crate::generated::{self, GeneratedTransition, GeneratedVisual, VectorOperation};
 use ika::gpu::canvas::Canvas as IkaCanvas;
-use panko::{Affine2, Vec2};
 use panko_geometry::MorphFillType;
 use shrimply_paint_render::{ResolvedPaintAppearance, ResolvedShakyPath};
 use shrimply_project_document::project::{
@@ -14,7 +13,6 @@ use shrimply_project_evaluation::{
     TransformEvaluation, TransformExpressionCache, VisualEvaluation, resolve_paint_fill_options,
     resolve_paint_stroke_options, resolve_paint_texture_options,
 };
-use skia_safe::Canvas;
 
 const DRAWING_STROKE_PHASE: f32 = 0.8;
 
@@ -105,7 +103,6 @@ pub fn prepare(
         evaluation,
         palette,
         reveal,
-        draw_error: RefCell::new(None),
     })
 }
 
@@ -117,7 +114,6 @@ pub struct PreparedPaint {
     pub evaluation: VisualEvaluation,
     palette: Vec<shrimply_paint_render::ResolvedPaintPaletteEntry>,
     reveal: Option<PaintReveal>,
-    draw_error: RefCell<Option<String>>,
 }
 
 struct PaintReveal {
@@ -126,30 +122,13 @@ struct PaintReveal {
 }
 
 impl GeneratedVisual for PreparedPaint {
-    fn rasterize_ika(
+    fn rasterize(
         &self,
         render_size: CanvasSize,
         canvas_size: CanvasSize,
         operations: &[VectorOperation],
-    ) -> Option<Result<Vec<u8>, String>> {
-        Some(self.rasterize(render_size, canvas_size, operations))
-    }
-
-    fn take_error(&self) -> Option<String> {
-        self.draw_error.borrow_mut().take()
-    }
-    fn draw(
-        &self,
-        canvas: &Canvas,
-        _evaluation: &TransformEvaluation,
-        _expressions: &mut TransformExpressionCache,
-        _path_effect: Option<&skia_safe::PathEffect>,
-    ) {
-        // The transition host still exposes a Skia canvas. Present the
-        // prepared bitmap there while its caller migrates to rasterize_ika.
-        if let Err(error) = self.draw_legacy_canvas(canvas) {
-            *self.draw_error.borrow_mut() = Some(error.to_string());
-        }
+    ) -> Result<Vec<u8>, String> {
+        PreparedPaint::rasterize(self, render_size, canvas_size, operations)
     }
 }
 
@@ -160,30 +139,10 @@ impl PreparedPaint {
         canvas_size: CanvasSize,
         operations: &[VectorOperation],
     ) -> Result<Vec<u8>, String> {
-        let [width, height] = generated::size(render_size);
-        let [canvas_width, canvas_height] = generated::size(canvas_size);
-        let canvas = IkaCanvas::new([width, height]);
-        canvas.transform(Affine2::from_scale(Vec2::new(
-            width as f32 / canvas_width as f32,
-            height as f32 / canvas_height as f32,
-        )));
-        let shaky = operations
-            .iter()
-            .filter_map(|operation| match *operation {
-                VectorOperation::ShakyPath {
-                    amplitude,
-                    step_size,
-                    seed,
-                } => Some(ResolvedShakyPath {
-                    amplitude,
-                    step_size,
-                    seed,
-                }),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
+        let canvas = generated::ika_canvas(render_size, canvas_size);
+        let shaky = crate::vector_effects::shaky_paths(operations);
         generated::draw_ika_operations(&canvas, operations, &mut || self.draw_on(&canvas, &shaky))?;
-        generated::read_ika_canvas(&canvas)
+        canvas.read_straight_rgba(panko::Color::TRANSPARENT)
     }
 
     fn draw_on(&self, canvas: &IkaCanvas, effects: &[ResolvedShakyPath]) -> Result<(), String> {
@@ -205,11 +164,6 @@ impl PreparedPaint {
         )
     }
 
-    fn draw_legacy_canvas(&self, canvas: &Canvas) -> Result<(), String> {
-        let pixels = self.rasterize(self.canvas_size, self.canvas_size, &[])?;
-        generated::present_ika_pixels(canvas, self.canvas_size, &pixels)
-    }
-
     pub fn morph_scene(&self) -> Option<crate::vector_morph::MorphScene> {
         let mut cache = self.cache.borrow_mut();
         let fill_paths =
@@ -220,7 +174,7 @@ impl PreparedPaint {
         for (fill, path) in self.prepared.geometry.fills.iter().zip(fill_paths.iter()) {
             let paint = morph_paint(&mut cache, self.palette.get(fill.color_index)?).ok()?;
             objects.push(crate::vector_morph::MorphObject {
-                path: shrimply_paint_render::morph_path(path, MorphFillType::EvenOdd),
+                path: panko_geometry::morph_path(path, MorphFillType::EvenOdd),
                 appearance: vec![paint],
             });
         }
@@ -233,7 +187,7 @@ impl PreparedPaint {
         {
             let paint = morph_paint(&mut cache, self.palette.get(outline.color_index)?).ok()?;
             objects.push(crate::vector_morph::MorphObject {
-                path: shrimply_paint_render::morph_path(path, MorphFillType::Winding),
+                path: panko_geometry::morph_path(path, MorphFillType::Winding),
                 appearance: vec![paint],
             });
         }

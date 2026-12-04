@@ -12,7 +12,6 @@ on:
       - ".github/scripts/publish-prerelease.sh"
       - "android/**"
       - "packaging/android-*.py"
-      - "packaging/cache-skia.py"
       - "packaging/native_sources.py"
       - "packaging/*.patch"
       - ".cargo/**"
@@ -56,32 +55,20 @@ jobs:
 
       - name: Cache compiled Cargo artifacts
         uses: ./.github/actions/release-cache
+        env:
+          TARGET_ABI: ${{ steps.setup.outputs.native-cache-key }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'external/**/Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml') }}
         with:
           scope: android-target
           paths: |
             target/release
             target/aarch64-linux-android/release
-          key: ${{ steps.setup.outputs.skia-key }}-${{ github.sha }}
-          restore-prefix: ${{ steps.setup.outputs.skia-key }}-
+          key: ${{ env.TARGET_ABI }}-${{ github.sha }}
+          restore-prefix: ${{ env.TARGET_ABI }}-
 
       - name: Build the release APK
         env:
           SHRIMPLY_DEV_BUILD: "1"
         run: make android-build ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
-
-      - name: Archive compiled Skia binaries
-        id: skia-archive
-        if: steps.setup.outputs.skia-hit != 'true'
-        run: python3 packaging/cache-skia.py target/aarch64-linux-android/release/build "${SKIA_ARCHIVE}"
-
-      - name: Save Android Skia binaries
-        if: steps.skia-archive.outputs.ready == 'true'
-        uses: ./.github/actions/release-cache
-        with:
-          mode: save
-          scope: android-skia
-          paths: ${{ env.SKIA_ARCHIVE }}
-          key: ${{ steps.setup.outputs.skia-key }}
 
       - name: Sign, verify, and package the release APK
         env:

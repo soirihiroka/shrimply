@@ -16,6 +16,8 @@ pub enum TextSegment {
     Close,
 }
 
+#[cfg(feature = "catalog")]
+pub mod catalog;
 #[cfg(feature = "native")]
 pub mod native;
 #[cfg(feature = "portable")]

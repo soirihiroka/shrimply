@@ -1,10 +1,10 @@
+use ika_fonts::catalog::{FontFace, installed_families};
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{NSTextField, NSView};
 use objc2_foundation::{MainThreadMarker, NSString};
 use shrimply_components_appkit::{
     ActionButton, FontPicker, FontPickerItem, column_append_intrinsic,
 };
-use skia_safe::{FontMgr, FontStyle};
 use std::{cell::RefCell, rc::Rc, sync::mpsc};
 
 pub(super) fn page(log: Rc<dyn Fn(String)>, mtm: MainThreadMarker) -> Retained<NSView> {
@@ -23,10 +23,8 @@ pub(super) fn page(log: Rc<dyn Fn(String)>, mtm: MainThreadMarker) -> Retained<N
             };
             let (sender, receiver) = mpsc::channel();
             std::thread::spawn(move || {
-                let mut names = FontMgr::new().family_names().collect::<Vec<_>>();
-                names.sort_by_key(|name| name.to_lowercase());
                 let _ = sender.send(
-                    names
+                    installed_families()
                         .into_iter()
                         .map(|name| FontPickerItem {
                             id: format!("Local:0:{}", name.to_lowercase()),
@@ -38,56 +36,51 @@ pub(super) fn page(log: Rc<dyn Fn(String)>, mtm: MainThreadMarker) -> Retained<N
             });
             let items = Rc::new(RefCell::new(Vec::<FontPickerItem>::new()));
             let query = Rc::new(RefCell::new(String::new()));
-            FontPicker::builder(|item| {
-                thread_local! { static MANAGER: FontMgr = FontMgr::new(); }
-                MANAGER
-                    .with(|manager| manager.match_family_style(&item.name, FontStyle::default()))
-                    .ok_or_else(|| format!("Font {} is unavailable", item.name))
-            })
-            .on_search({
-                let items = items.clone();
-                let query = query.clone();
-                move |picker, value, _| {
-                    query.replace(value.to_lowercase());
-                    picker.set_items(
-                        items
-                            .borrow()
-                            .iter()
-                            .filter(|item| {
-                                item.name.to_lowercase().contains(query.borrow().as_str())
-                            })
-                            .cloned()
-                            .collect(),
-                    );
-                }
-            })
-            .on_choose({
-                let log = log.clone();
-                let label = label.clone();
-                move |picker, item| {
-                    log(format!("font selected {}", item.name));
-                    label.setStringValue(&NSString::from_str(&item.name));
-                    picker.close();
-                }
-            })
-            .on_poll(move |picker| {
-                if let Ok(loaded) = receiver.try_recv() {
-                    items.replace(loaded);
-                    picker.set_items(
-                        items
-                            .borrow()
-                            .iter()
-                            .filter(|item| {
-                                item.name.to_lowercase().contains(query.borrow().as_str())
-                            })
-                            .cloned()
-                            .collect(),
-                    );
-                    picker.set_status("");
-                }
-            })
-            .show(&window, mtm)
-            .set_status("Loading fonts…");
+            FontPicker::builder(|item| FontFace::installed(&item.name))
+                .on_search({
+                    let items = items.clone();
+                    let query = query.clone();
+                    move |picker, value, _| {
+                        query.replace(value.to_lowercase());
+                        picker.set_items(
+                            items
+                                .borrow()
+                                .iter()
+                                .filter(|item| {
+                                    item.name.to_lowercase().contains(query.borrow().as_str())
+                                })
+                                .cloned()
+                                .collect(),
+                        );
+                    }
+                })
+                .on_choose({
+                    let log = log.clone();
+                    let label = label.clone();
+                    move |picker, item| {
+                        log(format!("font selected {}", item.name));
+                        label.setStringValue(&NSString::from_str(&item.name));
+                        picker.close();
+                    }
+                })
+                .on_poll(move |picker| {
+                    if let Ok(loaded) = receiver.try_recv() {
+                        items.replace(loaded);
+                        picker.set_items(
+                            items
+                                .borrow()
+                                .iter()
+                                .filter(|item| {
+                                    item.name.to_lowercase().contains(query.borrow().as_str())
+                                })
+                                .cloned()
+                                .collect(),
+                        );
+                        picker.set_status("");
+                    }
+                })
+                .show(&window, mtm)
+                .set_status("Loading fonts…");
         },
         mtm,
     );

@@ -11,5 +11,4 @@ shrimply-asset = { workspace = true }
 shrimply-paint-geometry = { workspace = true }
 shrimply-paint-model = { workspace = true }
 panko.workspace = true
-panko-core.workspace = true
 panko-geometry = { workspace = true }

@@ -24,7 +24,7 @@ pub fn font_family_selector(
 use std::cell::{Cell, RefCell};
 
 pub use panko::Color;
-pub use shrimply_components_gtk::{desktop_open, skia_font, ui};
+pub use shrimply_components_gtk::{desktop_open, ui};
 pub use shrimply_editor_state::player_state;
 pub use shrimply_editor_state::preview_focus;
 pub use shrimply_project_document::time_format;

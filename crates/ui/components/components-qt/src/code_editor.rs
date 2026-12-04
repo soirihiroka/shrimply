@@ -1,4 +1,4 @@
-use shrimply_code_editor_ffi::{ColorType, Command, Editor, KeyInput, Pointer};
+use shrimply_code_editor_ffi::{Command, Editor, KeyInput, PixelOrder, Pointer};
 
 #[cxx::bridge(namespace = "shrimply")]
 mod ffi {
@@ -177,13 +177,15 @@ impl QtCodeEditor {
         scale: f32,
         dark: bool,
     ) {
-        self.0.draw_bitmap(
+        if let Err(error) = self.0.draw_bitmap(
             pixels,
             (width, height),
             stride,
             scale,
             dark,
-            ColorType::BGRA8888,
-        );
+            PixelOrder::Bgra,
+        ) {
+            tracing::error!(%error, "Could not render expression editor");
+        }
     }
 }

@@ -94,13 +94,19 @@ fn draw_track_label(painter: &TimelinePainter, label: TrackLabel<'_>) {
         );
     }
     let badge = rect(0.0, y, index_width, TRACK_HEIGHT - 1.0);
-    let square = skia_safe::Vector::default();
-    let rounded = skia_safe::Vector::new(TRACK_INDEX_PADDING as f32, TRACK_INDEX_PADDING as f32);
-    let shape = skia_safe::RRect::new_rect_radii(
-        skia_safe::Rect::from(badge),
-        &[square, rounded, rounded, square],
+    let radius = TRACK_INDEX_PADDING as f32;
+    let radii = lyon_path::builder::BorderRadii {
+        top_right: radius,
+        bottom_right: radius,
+        ..lyon_path::builder::BorderRadii::new(0.0)
+    };
+    let mut shape = ika::draw::Path::builder();
+    shape.add_rounded_rectangle(
+        &shrimply_components_nori::canvas::ika_rect(badge),
+        &radii,
+        lyon_path::Winding::Positive,
     );
-    painter.path_filled(&skia_safe::Path::rrect(shape, None), fill);
+    painter.path_filled(&shape.build(), fill);
     draw_track_divider(painter, 0.0, y, width, theme.sidebar_shade);
     painter.with_clip_rect(badge).text(
         vec2(TRACK_INDEX_PADDING as f32, (y + TRACK_HEIGHT / 2.0) as f32),

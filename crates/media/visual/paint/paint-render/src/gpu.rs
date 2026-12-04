@@ -50,7 +50,7 @@ pub fn draw(
         if opacity == 0. || color.a == 0 {
             return Ok(());
         }
-        let path = super::shaky::apply(path, effects, &mut work)?;
+        let path = ika::draw::shake(path, effects, &mut work)?;
         let mesh = ika::draw::tessellate(&path, None, rule, PATH_TOLERANCE, &mut work)?;
         if !mesh.indices.is_empty() {
             canvas.mesh(

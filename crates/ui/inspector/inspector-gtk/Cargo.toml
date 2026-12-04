@@ -24,7 +24,6 @@ shrimply-tts-gtk = { workspace = true }
 shrimply-timeline-edit = { workspace = true }
 shrimply-components-gtk = { workspace = true }
 panko = { workspace = true, features = ["gdk"] }
-skia-safe = { workspace = true, features = ["gl", "textlayout"] }
 shrimply-components-nori = { workspace = true }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }

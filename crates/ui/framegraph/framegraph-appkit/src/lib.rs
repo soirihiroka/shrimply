@@ -16,14 +16,14 @@ use shrimply_framegraph_nori::{
     FrameGraphPointerButton, FrameGraphPointerPosition, FrameGraphScrollInput,
     SharedFrameGraphState,
 };
-use shrimply_surface_metal::Renderer;
+use shrimply_surface_metal::CanvasRenderer;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 pub type FrameGraphActionHandler = Rc<dyn Fn(FrameGraphComponentAction)>;
 
 pub struct GraphViewIvars {
-    renderer: OnceCell<RefCell<Renderer>>,
+    renderer: OnceCell<RefCell<CanvasRenderer>>,
     rendered_size: Cell<Option<(NSSize, f64)>>,
     state: SharedFrameGraphState,
     on_action: FrameGraphActionHandler,
@@ -406,7 +406,7 @@ impl FrameGraphView {
             .ivars()
             .renderer
             .get_or_init(|| {
-                let renderer = Renderer::default();
+                let renderer = CanvasRenderer::new().expect("create Ika Metal frame graph");
                 self.setLayer(Some(renderer.layer()));
                 self.setWantsLayer(true);
                 self.setLayerContentsPlacement(
@@ -422,23 +422,42 @@ impl FrameGraphView {
         if renderer.layer().drawableSize() != drawable_size {
             renderer.layer().setDrawableSize(drawable_size);
         }
-        renderer.draw("Framegraph", |canvas| {
-            // Resolve this view's appearance even when used outside the editor.
-            let dark = unsafe {
-                self.effectiveAppearance()
-                    .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[
-                        NSAppearanceNameAqua,
-                        NSAppearanceNameDarkAqua,
-                    ]))
-                    .is_some_and(|name| *name == *NSAppearanceNameDarkAqua)
-            };
-            shrimply_cross_ui_theme::set_dark(dark);
-            canvas.clear(shrimply_cross_ui_theme::current().view_bg);
-            canvas.scale((scale as f32, scale as f32));
-            let painter = TimelinePainter::new(canvas);
-            self.ivars().state.draw(&painter, size.width, size.height);
+        // Resolve this view's appearance even when used outside the editor.
+        let dark = unsafe {
+            self.effectiveAppearance()
+                .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[
+                    NSAppearanceNameAqua,
+                    NSAppearanceNameDarkAqua,
+                ]))
+                .is_some_and(|name| *name == *NSAppearanceNameDarkAqua)
+        };
+        shrimply_cross_ui_theme::set_dark(dark);
+        let canvas = ika::gpu::canvas::Canvas::new([
+            drawable_size.width as u32,
+            drawable_size.height as u32,
+        ]);
+        canvas.transform(panko::Affine2::from_scale(panko::Vec2::splat(scale as f32)));
+        canvas.rect(
+            ika::draw::rect([
+                0.0,
+                0.0,
+                (drawable_size.width / scale) as f32,
+                (drawable_size.height / scale) as f32,
+            ]),
+            ika::draw::Corners::Round(0.0),
+            shrimply_cross_ui_theme::current().view_bg,
+        );
+        self.ivars()
+            .state
+            .draw(&TimelinePainter::new(&canvas), size.width, size.height);
+        if renderer
+            .present(&canvas)
+            .expect("present Ika Metal frame graph")
+        {
             self.ivars().rendered_size.set(Some((size, scale)));
-        });
+        } else {
+            self.ivars().rendered_size.set(None);
+        }
     }
 }
 

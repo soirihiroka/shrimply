@@ -1,12 +1,15 @@
-use std::rc::Rc;
+use std::{borrow::Cow, rc::Rc};
 
-use skia_safe::{
-    BlendMode, BlurStyle, Canvas, Color as SkiaColor, MaskFilter, Paint, PaintStyle, PathBuilder,
-    Point, RRect, Rect, canvas::SaveLayerRec,
+use crate::generated::{
+    self, GeneratedTransition, GeneratedVisual, TextMaskOperation, VectorOperation,
 };
-
-use crate::generated::{GeneratedTransition, GeneratedVisual, TextMaskOperation, VectorOperation};
-use shrimply_project_document::project::{CanvasSize, Color, TextItem, VideoItem};
+use crate::vector_effects as effects;
+use ika::draw::{self, Corners, FillRule, Path, Rect, ResolvedShakyPath, StrokeOptions};
+use ika::gpu::{canvas::Canvas, scene::LayerEffect};
+use panko::{Affine2, Vec2};
+use shrimply_project_document::project::{
+    CanvasSize, Color, TextItem, TransitionSide, VideoItem, VisualTransitionKind,
+};
 use shrimply_project_evaluation::{TransformEvaluation, TransformExpressionCache};
 use shrimply_property_model::timeline_value::*;
 use shrimply_visual_modifiers::text_mask::{
@@ -127,35 +130,42 @@ pub struct PreparedText {
 }
 
 impl GeneratedVisual for PreparedText {
-    fn draw(
+    fn rasterize(
         &self,
-        canvas: &Canvas,
-        _evaluation: &TransformEvaluation,
-        _expressions: &mut TransformExpressionCache,
-        path_effect: Option<&skia_safe::PathEffect>,
-    ) {
-        self.draw_with_masks(canvas, path_effect, &[]);
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
+    ) -> Result<Vec<u8>, String> {
+        self.rasterize_with_masks(render_size, canvas_size, operations, &[])
     }
 }
 
 impl PreparedText {
-    pub fn draw_with_masks(
+    pub fn rasterize_with_masks(
         &self,
-        canvas: &Canvas,
-        path_effect: Option<&skia_safe::PathEffect>,
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
         masks: &[TextMaskOperation],
-    ) {
-        canvas.save();
-        canvas.translate((self.content_offset.x, self.content_offset.y));
-        draw_text(
-            canvas,
-            &self.draw,
-            self.transition,
-            self.canvas_size.height.max(1) as f32 * (2.0 / 1080.0),
-            path_effect,
-            masks,
-        );
-        canvas.restore();
+    ) -> Result<Vec<u8>, String> {
+        let canvas = generated::ika_canvas(render_size, canvas_size);
+        let effects = effects::shaky_paths(operations);
+        let mut work = 1_048_576;
+        let trace = self.canvas_size.height.max(1) as f32 * (2. / 1080.);
+        generated::draw_ika_operations(&canvas, operations, &mut || {
+            canvas.save();
+            canvas.translate(self.content_offset);
+            let draw = TextRendering {
+                canvas: &canvas,
+                text: &self.draw,
+                transition: self.transition,
+                trace,
+            };
+            let result = draw.record(&effects, masks, &mut work);
+            canvas.restore();
+            result
+        })?;
+        canvas.read_straight_rgba(panko::Color::TRANSPARENT)
     }
 }
 
@@ -165,14 +175,14 @@ pub struct MaskedTextFrame<'a> {
 }
 
 impl GeneratedVisual for MaskedTextFrame<'_> {
-    fn draw(
+    fn rasterize(
         &self,
-        canvas: &Canvas,
-        _evaluation: &TransformEvaluation,
-        _expressions: &mut TransformExpressionCache,
-        path_effect: Option<&skia_safe::PathEffect>,
-    ) {
-        self.frame.draw_with_masks(canvas, path_effect, self.masks);
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
+    ) -> Result<Vec<u8>, String> {
+        self.frame
+            .rasterize_with_masks(render_size, canvas_size, operations, self.masks)
     }
 }
 
@@ -194,8 +204,13 @@ impl PreparedText {
         let shadow_width = draw.shadow_width;
         let shadow_blur = draw.shadow_blur;
         let shadow_offset = draw.shadow_offset;
-        let translate =
-            skia_safe::Matrix::translate((self.content_offset.x, self.content_offset.y));
+        let transform = Affine2::from_translation(self.content_offset);
+        let to_morph = |path| {
+            panko_geometry::morph_path(
+                &draw::transform_path(path, transform),
+                panko_geometry::MorphFillType::Winding,
+            )
+        };
         use crate::vector_morph::MorphPaintLayer;
         let appearance = || {
             let mut layers = Vec::new();
@@ -219,34 +234,23 @@ impl PreparedText {
         let mut objects = Vec::new();
         let background = draw.background_color;
         if background.a > 0 {
-            let padding = draw.padding;
-            let roundness = draw.background_roundness;
-            let path = skia_safe::Path::rrect(
-                RRect::new_rect_xy(
-                    Rect::from_xywh(
-                        -padding.x,
-                        -padding.y,
-                        layout.size.x + padding.x * 2.0,
-                        layout.size.y + padding.y * 2.0,
-                    ),
-                    roundness,
-                    roundness,
-                ),
-                None,
-            )
-            .with_transform(&translate);
             objects.push(crate::vector_morph::MorphObject {
-                path: crate::vector_morph::skia_path_to_morph(&path),
+                path: to_morph(draw::box_path(
+                    draw.background_bounds(),
+                    Corners::Round(draw.background_roundness),
+                )),
                 appearance: vec![MorphPaintLayer::fill(background.into())],
             });
         }
-        objects.extend(layout.subpaths.iter().map(|path| {
-            let path = path.with_transform(&translate);
-            crate::vector_morph::MorphObject {
-                path: crate::vector_morph::skia_path_to_morph(&path),
-                appearance: appearance(),
-            }
-        }));
+        objects.extend(
+            layout
+                .subpaths
+                .iter()
+                .map(|path| crate::vector_morph::MorphObject {
+                    path: to_morph(path.clone()),
+                    appearance: appearance(),
+                }),
+        );
         Some(crate::vector_morph::MorphScene {
             objects,
             evaluation: self.evaluation.clone(),
@@ -257,10 +261,8 @@ impl PreparedText {
 
 struct TextDraw {
     empty: bool,
-    font_size: f32,
     layout: Rc<crate::text_layout::TextLayout>,
     outline_width: f32,
-    shadow_distance: f32,
     shadow_width: f32,
     shadow_blur: f32,
     shadow_offset: panko::Vec2,
@@ -274,7 +276,7 @@ struct TextDraw {
 }
 
 // Resolve properties while the frame can still defer pending audio analysis.
-// The destination Skia canvas only consumes this immutable appearance/layout.
+// The destination canvas only consumes this immutable appearance/layout.
 fn resolve_text_draw(
     text: &TextItem,
     content: &str,
@@ -335,10 +337,8 @@ fn resolve_text_draw(
 
     TextDraw {
         empty: content.is_empty(),
-        font_size,
         layout,
         outline_width,
-        shadow_distance,
         shadow_width,
         shadow_blur,
         shadow_offset,
@@ -366,840 +366,6 @@ pub fn take_masks(operations: &mut Vec<VectorOperation>) -> Vec<TextMaskOperatio
     masks
 }
 
-fn draw_text(
-    canvas: &Canvas,
-    draw: &TextDraw,
-    transition: Option<GeneratedTransition>,
-    fallback_trace_width: f32,
-    path_effect: Option<&skia_safe::PathEffect>,
-    text_masks: &[TextMaskOperation],
-) {
-    if draw.empty {
-        return;
-    }
-    let font_size = draw.font_size;
-    let layout = &draw.layout;
-    let outline_width = draw.outline_width;
-    let shadow_distance = draw.shadow_distance;
-    let shadow_width = draw.shadow_width;
-    let shadow_blur = draw.shadow_blur;
-    let background_roundness = draw.background_roundness;
-    let padding = draw.padding;
-    let subpaths = if transition.is_some_and(|transition| {
-        transition.kind == shrimply_project_document::project::VisualTransitionKind::Morph
-            && transition.morph_unit == shrimply_project_document::project::MorphUnit::Word
-    }) {
-        &layout.word_subpaths
-    } else {
-        &layout.subpaths
-    };
-    let affected = path_effect.map(|effect| {
-        let cull = layout.path.bounds().with_outset((font_size, font_size));
-        subpaths
-            .iter()
-            .map(|path| crate::shaky_path::apply(path, effect, cull))
-            .collect::<Vec<_>>()
-    });
-    let paths = affected.as_deref().unwrap_or(subpaths);
-    let shadow_offset = draw.shadow_offset;
-    let origin = panko::Vec2::ZERO;
-    let fill_color = draw.fill_color;
-    let background_color = draw.background_color;
-    let outline_color = draw.outline_color;
-    let shadow_color = draw.shadow_color;
-    let color_glyphs = &draw.color_glyphs;
-
-    if background_color.a > 0 {
-        canvas.draw_rrect(
-            RRect::new_rect_xy(
-                Rect::from_xywh(
-                    -padding.x,
-                    -padding.y,
-                    layout.size.x + padding.x * 2.0,
-                    layout.size.y + padding.y * 2.0,
-                ),
-                background_roundness,
-                background_roundness,
-            ),
-            &fill_paint(background_color),
-        );
-    }
-
-    let masked = !text_masks.is_empty();
-    if masked {
-        canvas.save_layer(&SaveLayerRec::default());
-    }
-
-    if let Some(transition) = transition {
-        draw_text_transition(
-            canvas,
-            paths,
-            transition,
-            fill_color,
-            outline_color,
-            outline_width,
-            shadow_color,
-            shadow_offset,
-            shadow_width,
-            shadow_blur,
-            fallback_trace_width,
-            color_glyphs.as_ref(),
-        );
-    } else {
-        let affected_path = affected.as_ref().map(|paths| {
-            let mut combined = PathBuilder::new();
-            for path in paths {
-                combined.add_path(path, None);
-            }
-            combined.detach()
-        });
-        let draw = |canvas: &Canvas, origin: panko::Vec2, paint: &Paint| {
-            if let Some(path) = &affected_path {
-                canvas.save();
-                canvas.translate((origin.x, origin.y));
-                canvas.draw_path(path, paint);
-                canvas.restore();
-            } else {
-                draw_layout(canvas, layout, origin, paint);
-            }
-        };
-
-        if shadow_distance > 0.0 || shadow_width > 0.0 || shadow_blur > 0.0 {
-            let mut paint = fill_paint(shadow_color);
-            if shadow_width > 0.0 {
-                paint.set_style(PaintStyle::StrokeAndFill);
-                paint.set_stroke_width(shadow_width);
-            }
-            if shadow_blur > 0.0 {
-                paint.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, shadow_blur, true));
-            }
-            draw(canvas, origin + shadow_offset, &paint);
-        }
-        if outline_width > 0.0 {
-            let mut paint = fill_paint(outline_color);
-            paint.set_style(PaintStyle::Stroke);
-            paint.set_stroke_width(outline_width);
-            draw(canvas, origin, &paint);
-        }
-        draw_text_fill(
-            canvas,
-            affected_path.as_ref().unwrap_or(&layout.path),
-            origin,
-            fill_color,
-            color_glyphs.as_ref(),
-            1.0,
-        );
-    }
-
-    if masked {
-        draw_text_mask(
-            canvas,
-            layout,
-            text_masks,
-            path_effect,
-            font_size,
-            outline_width,
-            shadow_offset,
-            shadow_width,
-            shadow_blur,
-        );
-        canvas.restore();
-    }
-}
-
-fn draw_text_fill(
-    canvas: &Canvas,
-    path: &skia_safe::Path,
-    origin: panko::Vec2,
-    fill_color: Color<u8>,
-    color_glyphs: Option<&crate::text_layout::ColorGlyphImage>,
-    opacity: f32,
-) {
-    if opacity <= 0.0 {
-        return;
-    }
-    canvas.save();
-    canvas.translate((origin.x, origin.y));
-
-    let Some(color_glyphs) = color_glyphs else {
-        canvas.draw_path(path, &fill_paint(fill_color.alpha_multiply(opacity)));
-        canvas.restore();
-        return;
-    };
-
-    canvas.save_layer(&SaveLayerRec::default());
-    canvas.draw_path(path, &fill_paint(fill_color.alpha_multiply(opacity)));
-    canvas.clip_path(path, None, true);
-    let mut clear = Paint::default();
-    clear.set_blend_mode(BlendMode::Clear);
-    canvas.draw_path(&color_glyphs.silhouette, &clear);
-
-    let mut paint = Paint::default();
-    paint.set_alpha_f(f32::from(fill_color.a) / f32::from(u8::MAX) * opacity);
-    canvas.draw_image(
-        color_glyphs.image.as_ref(),
-        (color_glyphs.offset.x, color_glyphs.offset.y),
-        Some(&paint),
-    );
-    canvas.restore();
-    canvas.restore();
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_text_mask(
-    canvas: &Canvas,
-    layout: &crate::text_layout::TextLayout,
-    masks: &[TextMaskOperation],
-    path_effect: Option<&skia_safe::PathEffect>,
-    font_size: f32,
-    outline_width: f32,
-    shadow_offset: panko::Vec2,
-    shadow_width: f32,
-    shadow_blur: f32,
-) {
-    let mut destination_in = Paint::default();
-    destination_in.set_blend_mode(BlendMode::DstIn);
-    canvas.save_layer(&SaveLayerRec::default().paint(&destination_in));
-    let count = layout.mask_units.len();
-    let cull = layout.path.bounds().with_outset((font_size, font_size));
-    for (index, unit) in layout.mask_units.iter().enumerate() {
-        if unit.path.is_empty() {
-            continue;
-        }
-        let affected = path_effect.map(|effect| crate::shaky_path::apply(&unit.path, effect, cull));
-        let path = affected.as_ref().unwrap_or(&unit.path);
-        let bounds = path.compute_tight_bounds();
-        let [top, right, bottom, left] =
-            panko_media::decoration_outset(outline_width, shadow_offset, shadow_width, shadow_blur);
-        let bounds = Rect::from_ltrb(
-            bounds.left - left,
-            bounds.top - top,
-            bounds.right + right,
-            bounds.bottom + bottom,
-        );
-        let mut alpha = 1.0;
-        let mut clip: Option<Rect> = None;
-        let mut visible = true;
-        for mask in masks {
-            let ordered_index = if matches!(
-                mask.direction,
-                TextMaskDirection::RightToLeft | TextMaskDirection::BottomToTop
-            ) {
-                count.saturating_sub(index + 1)
-            } else {
-                index
-            };
-            let progress =
-                panko_media::lagged_transition_progress(mask.amount, ordered_index, count, 1.0)
-                    .clamp(0.0, 1.0);
-            match mask.partial_mode {
-                TextMaskPartialMode::Fade => alpha *= progress,
-                TextMaskPartialMode::Snap => visible &= progress >= SNAP_THRESHOLD,
-                TextMaskPartialMode::Clip if progress <= 0.0 => visible = false,
-                TextMaskPartialMode::Clip if progress < 1.0 => {
-                    let partial = match mask.direction {
-                        TextMaskDirection::LeftToRight => Rect::from_ltrb(
-                            bounds.left,
-                            bounds.top,
-                            panko_media::lerp(bounds.left, bounds.right, progress),
-                            bounds.bottom,
-                        ),
-                        TextMaskDirection::RightToLeft => Rect::from_ltrb(
-                            panko_media::lerp(bounds.right, bounds.left, progress),
-                            bounds.top,
-                            bounds.right,
-                            bounds.bottom,
-                        ),
-                        TextMaskDirection::TopToBottom => Rect::from_ltrb(
-                            bounds.left,
-                            bounds.top,
-                            bounds.right,
-                            panko_media::lerp(bounds.top, bounds.bottom, progress),
-                        ),
-                        TextMaskDirection::BottomToTop => Rect::from_ltrb(
-                            bounds.left,
-                            panko_media::lerp(bounds.bottom, bounds.top, progress),
-                            bounds.right,
-                            bounds.bottom,
-                        ),
-                    };
-                    clip = match clip {
-                        Some(current) => {
-                            let mut intersection = current;
-                            intersection.intersect(partial).then_some(intersection)
-                        }
-                        None => Some(partial),
-                    };
-                    visible &= clip.is_some();
-                }
-                TextMaskPartialMode::Clip => {}
-            }
-            if !visible || alpha <= 0.0 {
-                break;
-            }
-        }
-        if !visible || alpha <= 0.0 {
-            continue;
-        }
-        canvas.save();
-        if let Some(clip) = clip {
-            canvas.clip_rect(clip, skia_safe::ClipOp::Intersect, true);
-        }
-        draw_text_mask_path(
-            canvas,
-            path,
-            outline_width,
-            shadow_offset,
-            shadow_width,
-            shadow_blur,
-            alpha,
-        );
-        canvas.restore();
-    }
-    canvas.restore();
-}
-
-fn draw_text_mask_path(
-    canvas: &Canvas,
-    path: &skia_safe::Path,
-    outline_width: f32,
-    shadow_offset: panko::Vec2,
-    shadow_width: f32,
-    shadow_blur: f32,
-    alpha: f32,
-) {
-    canvas.save_layer_alpha_f(None, alpha);
-    let paint = || {
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_color(SkiaColor::WHITE);
-        paint
-    };
-    if shadow_offset.length_squared() > f32::EPSILON || shadow_width > 0.0 || shadow_blur > 0.0 {
-        let mut shadow = paint();
-        if shadow_width > 0.0 {
-            shadow.set_style(PaintStyle::StrokeAndFill);
-            shadow.set_stroke_width(shadow_width);
-        }
-        if shadow_blur > 0.0 {
-            shadow.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, shadow_blur, true));
-        }
-        canvas.save();
-        canvas.translate((shadow_offset.x, shadow_offset.y));
-        canvas.draw_path(path, &shadow);
-        canvas.restore();
-    }
-    if outline_width > 0.0 {
-        let mut outline = paint();
-        outline.set_style(PaintStyle::Stroke);
-        outline.set_stroke_width(outline_width);
-        canvas.draw_path(path, &outline);
-    }
-    canvas.draw_path(path, &paint());
-    canvas.restore();
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_text_transition(
-    canvas: &Canvas,
-    paths: &[skia_safe::Path],
-    transition: GeneratedTransition,
-    fill_color: Color<u8>,
-    outline_color: Color<u8>,
-    outline_width: f32,
-    shadow_color: Color<u8>,
-    shadow_offset: panko::Vec2,
-    shadow_width: f32,
-    shadow_blur: f32,
-    fallback_trace_width: f32,
-    color_glyphs: Option<&crate::text_layout::ColorGlyphImage>,
-) {
-    match transition.kind {
-        shrimply_project_document::project::VisualTransitionKind::Morph => {
-            const MORPH_GAP_PORTION: f32 = 0.15;
-
-            let Some(first) = paths.first() else { return };
-            let progress = match transition.side {
-                shrimply_project_document::project::TransitionSide::Intro => transition.progress,
-                shrimply_project_document::project::TransitionSide::Outro => {
-                    1.0 - transition.progress
-                }
-            }
-            .clamp(0.0, 1.0);
-            if progress >= 1.0 - f32::EPSILON {
-                for path in paths {
-                    draw_finished_text(
-                        canvas,
-                        path,
-                        fill_color,
-                        outline_color,
-                        outline_width,
-                        shadow_color,
-                        shadow_offset,
-                        shadow_width,
-                        shadow_blur,
-                        color_glyphs,
-                        1.0,
-                    );
-                }
-                return;
-            }
-
-            let stage_progress = progress * paths.len() as f32;
-            let stage = stage_progress.floor() as usize;
-            let local_progress = transition
-                .interpolation
-                .value(f64::from(stage_progress.fract())) as f32;
-            if stage == 0 {
-                draw_finished_text(
-                    canvas,
-                    first,
-                    fill_color,
-                    outline_color,
-                    outline_width,
-                    shadow_color,
-                    shadow_offset,
-                    shadow_width,
-                    shadow_blur,
-                    color_glyphs,
-                    local_progress,
-                );
-                return;
-            }
-
-            let target_index = stage;
-            for path in &paths[..target_index] {
-                draw_finished_text(
-                    canvas,
-                    path,
-                    fill_color,
-                    outline_color,
-                    outline_width,
-                    shadow_color,
-                    shadow_offset,
-                    shadow_width,
-                    shadow_blur,
-                    color_glyphs,
-                    1.0,
-                );
-            }
-            let source = &paths[target_index - 1];
-            let local_progress = transition.interpolation.value(f64::from(
-                ((stage_progress.fract() - MORPH_GAP_PORTION) / (1.0 - MORPH_GAP_PORTION))
-                    .clamp(0.0, 1.0),
-            )) as f32;
-            let head =
-                crate::path_transition::morphed_path(source, &paths[target_index], local_progress);
-            draw_finished_text(
-                canvas,
-                &head,
-                fill_color,
-                outline_color,
-                outline_width,
-                shadow_color,
-                shadow_offset,
-                shadow_width,
-                shadow_blur,
-                color_glyphs,
-                1.0,
-            );
-        }
-        shrimply_project_document::project::VisualTransitionKind::Write => {
-            let trace_color = if outline_width > 0.0 {
-                outline_color
-            } else {
-                fill_color
-            };
-            for (index, path) in paths.iter().enumerate() {
-                let progress =
-                    crate::path_transition::submobject_progress(transition, index, paths.len());
-                if progress < 0.5 {
-                    let partial = crate::path_transition::partial_path(
-                        path,
-                        progress * 2.0,
-                        transition.side
-                            == shrimply_project_document::project::TransitionSide::Outro,
-                    );
-                    let mut trace = fill_paint(trace_color);
-                    trace.set_style(PaintStyle::Stroke);
-                    trace.set_stroke_width(fallback_trace_width.max(1.0));
-                    canvas.draw_path(&partial, &trace);
-                    continue;
-                }
-
-                let style_progress = (progress * 2.0 - 1.0).clamp(0.0, 1.0);
-                if shadow_offset.length_squared() > f32::EPSILON
-                    || shadow_width > 0.0
-                    || shadow_blur > 0.0
-                {
-                    let mut shadow = fill_paint(shadow_color.alpha_multiply(style_progress));
-                    if shadow_width > 0.0 {
-                        shadow.set_style(PaintStyle::StrokeAndFill);
-                        shadow.set_stroke_width(shadow_width);
-                    }
-                    if shadow_blur > 0.0 {
-                        shadow.set_mask_filter(MaskFilter::blur(
-                            BlurStyle::Normal,
-                            shadow_blur,
-                            true,
-                        ));
-                    }
-                    canvas.save();
-                    canvas.translate((shadow_offset.x, shadow_offset.y));
-                    canvas.draw_path(path, &shadow);
-                    canvas.restore();
-                }
-                let final_stroke_color = if outline_width > 0.0 {
-                    outline_color
-                } else {
-                    trace_color
-                };
-                let mut stroke = fill_paint(
-                    trace_color.mix_oklaba(final_stroke_color, f64::from(style_progress)),
-                );
-                stroke.set_style(PaintStyle::Stroke);
-                stroke.set_stroke_width(panko_media::lerp(
-                    fallback_trace_width.max(1.0),
-                    outline_width,
-                    style_progress,
-                ));
-                if stroke.stroke_width() > 0.0 {
-                    canvas.draw_path(path, &stroke);
-                }
-                draw_text_fill(
-                    canvas,
-                    path,
-                    panko::Vec2::ZERO,
-                    fill_color,
-                    color_glyphs,
-                    style_progress,
-                );
-            }
-        }
-        shrimply_project_document::project::VisualTransitionKind::Create => {
-            let mut partial = PathBuilder::new();
-            for (index, path) in paths.iter().enumerate() {
-                let progress =
-                    crate::path_transition::submobject_progress(transition, index, paths.len());
-                partial.add_path(
-                    &crate::path_transition::partial_path(path, progress, false),
-                    None,
-                );
-            }
-            draw_finished_text(
-                canvas,
-                &partial.detach(),
-                fill_color,
-                outline_color,
-                outline_width,
-                shadow_color,
-                shadow_offset,
-                shadow_width,
-                shadow_blur,
-                color_glyphs,
-                1.0,
-            );
-        }
-        shrimply_project_document::project::VisualTransitionKind::FacetAssembly => {
-            const FACETS: usize = 7;
-            for (index, path) in paths.iter().enumerate() {
-                let progress =
-                    crate::path_transition::submobject_progress(transition, index, paths.len());
-                let bounds = path.bounds();
-                let extent = bounds.width().max(bounds.height());
-                let center = Point::new(bounds.center_x(), bounds.center_y());
-                for facet in 0..FACETS {
-                    let (offset, rotation, scale, facet_opacity) =
-                        panko_media::facet_transform(progress, facet, FACETS, extent);
-                    let clip = crate::path_transition::facet_clip(*bounds, facet, FACETS);
-                    canvas.save();
-                    canvas.translate((offset.x, offset.y));
-                    canvas.rotate(rotation, Some(center));
-                    canvas.translate((center.x, center.y));
-                    canvas.scale((scale, scale));
-                    canvas.translate((-center.x, -center.y));
-                    canvas.clip_path(&clip, None, true);
-                    draw_finished_text(
-                        canvas,
-                        path,
-                        fill_color,
-                        outline_color,
-                        outline_width,
-                        shadow_color,
-                        shadow_offset,
-                        shadow_width,
-                        shadow_blur,
-                        color_glyphs,
-                        facet_opacity,
-                    );
-                    canvas.restore();
-                }
-
-                let finished_opacity = ((progress - 0.82) / 0.18).clamp(0.0, 1.0);
-                draw_finished_text(
-                    canvas,
-                    path,
-                    fill_color,
-                    outline_color,
-                    outline_width,
-                    shadow_color,
-                    shadow_offset,
-                    shadow_width,
-                    shadow_blur,
-                    color_glyphs,
-                    finished_opacity,
-                );
-
-                if let Some(glint) = crate::path_transition::facet_glint_clip(*bounds, progress) {
-                    canvas.save();
-                    canvas.clip_path(&glint, None, true);
-                    let glint_progress = ((progress - 0.62) / 0.28).clamp(0.0, 1.0);
-                    let glint_opacity = (std::f32::consts::PI * glint_progress).sin() * 0.42;
-                    let highlight = fill_paint(Color::<u8>::WHITE.alpha_multiply(glint_opacity));
-                    canvas.draw_path(path, &highlight);
-                    canvas.restore();
-                }
-            }
-        }
-        shrimply_project_document::project::VisualTransitionKind::Coalesce => {
-            for (index, path) in paths.iter().enumerate() {
-                let progress =
-                    crate::path_transition::submobject_progress(transition, index, paths.len());
-                let pools = crate::path_transition::coalesce_mask(
-                    *path.bounds(),
-                    progress,
-                    transition.effect_detail.round() as usize,
-                );
-                let extent = path.bounds().width().max(path.bounds().height());
-                let Some(filter) =
-                    crate::path_transition::coalesce_filter(extent, transition.effect_amount)
-                else {
-                    continue;
-                };
-                canvas.save_layer(&SaveLayerRec::default());
-                let mut filtered = Paint::default();
-                filtered.set_image_filter(filter);
-                canvas.save_layer(&SaveLayerRec::default().paint(&filtered));
-                let mut mask = Paint::default();
-                mask.set_anti_alias(true);
-                mask.set_color(SkiaColor::WHITE);
-                canvas.draw_path(&pools, &mask);
-                canvas.restore();
-                let mut source_in = Paint::default();
-                source_in.set_blend_mode(BlendMode::SrcIn);
-                canvas.save_layer(&SaveLayerRec::default().paint(&source_in));
-                draw_finished_text(
-                    canvas,
-                    path,
-                    fill_color,
-                    outline_color,
-                    outline_width,
-                    shadow_color,
-                    shadow_offset,
-                    shadow_width,
-                    shadow_blur,
-                    color_glyphs,
-                    1.0,
-                );
-                canvas.restore();
-                canvas.restore();
-            }
-        }
-        shrimply_project_document::project::VisualTransitionKind::ContourCurrent => {
-            for (index, path) in paths.iter().enumerate() {
-                let progress =
-                    crate::path_transition::submobject_progress(transition, index, paths.len());
-                draw_finished_text(
-                    canvas,
-                    path,
-                    fill_color,
-                    outline_color,
-                    outline_width,
-                    shadow_color,
-                    shadow_offset,
-                    shadow_width,
-                    shadow_blur,
-                    color_glyphs,
-                    panko_media::vector_reveal_opacity(progress),
-                );
-                canvas.draw_path(
-                    path,
-                    &crate::path_transition::contour_current_paint(
-                        progress,
-                        fallback_trace_width * 1.6 * transition.effect_amount,
-                        transition.effect_detail,
-                    ),
-                );
-            }
-        }
-        shrimply_project_document::project::VisualTransitionKind::SoftRefraction
-        | shrimply_project_document::project::VisualTransitionKind::MorphologicalResolve => {
-            for (index, path) in paths.iter().enumerate() {
-                let progress =
-                    crate::path_transition::submobject_progress(transition, index, paths.len());
-                let extent = path.bounds().width().max(path.bounds().height());
-                let filter = match transition.kind {
-                    shrimply_project_document::project::VisualTransitionKind::SoftRefraction => {
-                        crate::path_transition::soft_refraction_filter(
-                            progress,
-                            extent,
-                            transition.effect_amount,
-                            transition.effect_detail,
-                        )
-                    }
-                    _ => crate::path_transition::morphological_filter(
-                        progress,
-                        extent,
-                        transition.effect_amount,
-                        transition.effect_detail,
-                    ),
-                };
-                let Some(filter) = filter else { continue };
-                let mut filtered = Paint::default();
-                filtered.set_alpha_f(panko_media::vector_reveal_opacity(progress));
-                filtered.set_image_filter(filter);
-                canvas.save_layer(&SaveLayerRec::default().paint(&filtered));
-                draw_finished_text(
-                    canvas,
-                    path,
-                    fill_color,
-                    outline_color,
-                    outline_width,
-                    shadow_color,
-                    shadow_offset,
-                    shadow_width,
-                    shadow_blur,
-                    color_glyphs,
-                    1.0,
-                );
-                canvas.restore();
-            }
-        }
-        shrimply_project_document::project::VisualTransitionKind::LivingFill => {
-            for (index, path) in paths.iter().enumerate() {
-                let progress =
-                    crate::path_transition::submobject_progress(transition, index, paths.len());
-                let Some(mask) = crate::path_transition::living_fill_paint(
-                    *path.bounds(),
-                    progress,
-                    transition.effect_amount,
-                    transition.effect_detail,
-                    transition.effect_angle_degrees,
-                ) else {
-                    continue;
-                };
-                canvas.save_layer(&SaveLayerRec::default());
-                canvas.draw_path(path, &mask);
-                let mut source_in = Paint::default();
-                source_in.set_blend_mode(BlendMode::SrcIn);
-                canvas.save_layer(&SaveLayerRec::default().paint(&source_in));
-                draw_finished_text(
-                    canvas,
-                    path,
-                    fill_color,
-                    outline_color,
-                    outline_width,
-                    shadow_color,
-                    shadow_offset,
-                    shadow_width,
-                    shadow_blur,
-                    color_glyphs,
-                    1.0,
-                );
-                canvas.restore();
-                canvas.restore();
-            }
-        }
-        shrimply_project_document::project::VisualTransitionKind::Diffusion
-        | shrimply_project_document::project::VisualTransitionKind::ReverseDiffusion => {
-            for (index, path) in paths.iter().enumerate() {
-                let progress =
-                    crate::path_transition::submobject_progress(transition, index, paths.len());
-                let bounds = path
-                    .bounds()
-                    .with_outset((path.bounds().width(), path.bounds().height()));
-                let diffused = crate::path_transition::diffused_path(
-                    path,
-                    bounds,
-                    progress,
-                    (transition.kind
-                        == shrimply_project_document::project::VisualTransitionKind::ReverseDiffusion)
-                        != (transition.side == shrimply_project_document::project::TransitionSide::Outro),
-                    transition.effect_amount,
-                    transition.effect_detail,
-                    transition.effect_seed,
-                );
-                let opacity = if transition.effect_fade {
-                    panko_media::vector_reveal_opacity(progress)
-                } else {
-                    1.0
-                };
-                draw_finished_text(
-                    canvas,
-                    &diffused,
-                    fill_color,
-                    outline_color,
-                    outline_width,
-                    shadow_color,
-                    shadow_offset,
-                    shadow_width,
-                    shadow_blur,
-                    color_glyphs,
-                    opacity,
-                );
-            }
-        }
-        _ => {}
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_finished_text(
-    canvas: &Canvas,
-    path: &skia_safe::Path,
-    fill_color: Color<u8>,
-    outline_color: Color<u8>,
-    outline_width: f32,
-    shadow_color: Color<u8>,
-    shadow_offset: panko::Vec2,
-    shadow_width: f32,
-    shadow_blur: f32,
-    color_glyphs: Option<&crate::text_layout::ColorGlyphImage>,
-    opacity: f32,
-) {
-    if opacity <= 0.0 {
-        return;
-    }
-    if shadow_offset.length_squared() > f32::EPSILON || shadow_width > 0.0 || shadow_blur > 0.0 {
-        let mut paint = fill_paint(shadow_color.alpha_multiply(opacity));
-        if shadow_width > 0.0 {
-            paint.set_style(PaintStyle::StrokeAndFill);
-            paint.set_stroke_width(shadow_width);
-        }
-        if shadow_blur > 0.0 {
-            paint.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, shadow_blur, true));
-        }
-        canvas.save();
-        canvas.translate((shadow_offset.x, shadow_offset.y));
-        canvas.draw_path(path, &paint);
-        canvas.restore();
-    }
-    if outline_width > 0.0 {
-        let mut paint = fill_paint(outline_color.alpha_multiply(opacity));
-        paint.set_style(PaintStyle::Stroke);
-        paint.set_stroke_width(outline_width);
-        canvas.draw_path(path, &paint);
-    }
-    draw_text_fill(
-        canvas,
-        path,
-        panko::Vec2::ZERO,
-        fill_color,
-        color_glyphs,
-        opacity,
-    );
-}
-
 fn number_value(
     number: &TimelineValue<f32>,
     evaluation: &TransformEvaluation,
@@ -1208,22 +374,336 @@ fn number_value(
     shrimply_project_evaluation::resolve_scalar(number, evaluation, expressions)
 }
 
-fn draw_layout(
-    canvas: &Canvas,
-    layout: &crate::text_layout::TextLayout,
-    origin: panko::Vec2,
-    paint: &Paint,
-) {
-    canvas.save();
-    canvas.translate((origin.x, origin.y));
-    canvas.draw_path(&layout.path, paint);
-    canvas.restore();
+impl TextDraw {
+    fn background_bounds(&self) -> Rect {
+        let min = -self.padding;
+        let max = self.layout.size + self.padding;
+        Rect::new(min.to_array().into(), max.to_array().into())
+    }
 }
 
-fn fill_paint(color: Color<u8>) -> Paint {
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_style(PaintStyle::Fill);
-    paint.set_color(color);
-    paint
+struct MaskDraw<'a> {
+    path: Cow<'a, Path>,
+    clip: Option<Rect>,
+    alpha: f32,
+}
+
+struct TextRendering<'a> {
+    canvas: &'a Canvas,
+    text: &'a TextDraw,
+    transition: Option<GeneratedTransition>,
+    trace: f32,
+}
+
+impl TextRendering<'_> {
+    fn record(
+        &self,
+        shaky: &[ResolvedShakyPath],
+        masks: &[TextMaskOperation],
+        work: &mut usize,
+    ) -> Result<(), String> {
+        let canvas = self.canvas;
+        let text = self.text;
+        if text.empty {
+            return Ok(());
+        }
+        canvas.rect(
+            text.background_bounds(),
+            Corners::Round(text.background_roundness),
+            text.background_color.into(),
+        );
+        let mask = self.mask(masks, shaky, work)?;
+        let content = || self.record_glyphs(shaky, work);
+        if masks.is_empty() {
+            return content();
+        }
+        canvas.mask(content, || {
+            for MaskDraw { path, clip, alpha } in mask {
+                let draw_mask = || {
+                    canvas.save_layer(alpha);
+                    self.shadow(&path, Color::WHITE);
+                    self.stroke(&path, Color::WHITE, text.outline_width);
+                    canvas.fill(&path, Color::WHITE, FillRule::NonZero);
+                    canvas.restore();
+                };
+                if let Some(clip) = clip {
+                    canvas.mask(draw_mask, || {
+                        canvas.rect(clip, Corners::Round(0.), Color::WHITE)
+                    });
+                } else {
+                    draw_mask();
+                }
+            }
+        })
+    }
+
+    fn record_glyphs(&self, shaky: &[ResolvedShakyPath], work: &mut usize) -> Result<(), String> {
+        let text = self.text;
+        let layout = &text.layout;
+        let Some(transition) = self.transition else {
+            let path = draw::shake(&layout.path, shaky, work)?;
+            self.paint(&path, 1.);
+            return Ok(());
+        };
+        let paths = if transition.kind == VisualTransitionKind::Morph
+            && transition.morph_unit == shrimply_project_document::project::MorphUnit::Word
+        {
+            &layout.word_subpaths
+        } else {
+            &layout.subpaths
+        };
+        let affected = paths
+            .iter()
+            .map(|path| draw::shake(path, shaky, work))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.transition(transition, &affected, work)
+    }
+
+    fn mask<'a>(
+        &'a self,
+        masks: &[TextMaskOperation],
+        shaky: &[ResolvedShakyPath],
+        work: &mut usize,
+    ) -> Result<Vec<MaskDraw<'a>>, String> {
+        let mut draws = Vec::new();
+        if masks.is_empty() {
+            return Ok(draws);
+        }
+        let text = self.text;
+        let count = text.layout.mask_units.len();
+        let [top, right, bottom, left] = panko_media::decoration_outset(
+            text.outline_width,
+            text.shadow_offset,
+            text.shadow_width,
+            text.shadow_blur,
+        );
+        for (index, unit) in text.layout.mask_units.iter().enumerate() {
+            if unit.path.is_empty() {
+                continue;
+            }
+            let path = draw::shake(&unit.path, shaky, work)?;
+            let geometry = draw::bounds(&path);
+            let bounds = draw::rect([
+                geometry.min.x - left,
+                geometry.min.y - top,
+                geometry.max.x + right,
+                geometry.max.y + bottom,
+            ]);
+            if let Some((clip, alpha)) = mask_coverage(masks, index, count, bounds) {
+                draws.push(MaskDraw { path, clip, alpha });
+            }
+        }
+        Ok(draws)
+    }
+
+    fn paint(&self, path: &Path, opacity: f32) {
+        if opacity <= 0. {
+            return;
+        }
+        let text = self.text;
+        self.shadow(path, text.shadow_color.alpha_multiply(opacity).into());
+        self.stroke(
+            path,
+            text.outline_color.alpha_multiply(opacity).into(),
+            text.outline_width,
+        );
+        self.fill(path, opacity);
+    }
+
+    fn shadow(&self, path: &Path, color: Color) {
+        let text = self.text;
+        if color.a <= 0.
+            || (text.shadow_offset.length_squared() <= f32::EPSILON
+                && text.shadow_width <= 0.
+                && text.shadow_blur <= 0.)
+        {
+            return;
+        }
+        self.canvas.save();
+        self.canvas.translate(text.shadow_offset);
+        self.canvas.blur(text.shadow_blur, || {
+            effects::silhouette(self.canvas, path, color, text.shadow_width)
+        });
+        self.canvas.restore();
+    }
+
+    fn stroke(&self, path: &Path, color: Color, width: f32) {
+        self.canvas
+            .stroke(path, color, StrokeOptions::default().with_line_width(width));
+    }
+
+    fn fill(&self, path: &Path, opacity: f32) {
+        let canvas = self.canvas;
+        let color = self.text.fill_color.alpha_multiply(opacity);
+        let Some(glyphs) = &self.text.color_glyphs else {
+            canvas.fill(path, color.into(), FillRule::NonZero);
+            return;
+        };
+        if color.a == 0 {
+            return;
+        }
+        canvas.save_layer(1.);
+        canvas.fill(path, color.into(), FillRule::NonZero);
+        canvas.save_layer_with(1., LayerEffect::DestinationOut);
+        canvas.fill(&glyphs.silhouette, Color::WHITE, FillRule::NonZero);
+        canvas.restore();
+        let [width, height] = glyphs.image.size().map(|side| side as f32);
+        let end = glyphs.offset + Vec2::new(width, height);
+        let bounds = Rect::new(glyphs.offset.to_array().into(), end.to_array().into());
+        canvas.mask(
+            || {
+                canvas.image(
+                    bounds,
+                    &glyphs.image,
+                    f32::from(self.text.fill_color.a) / 255. * opacity,
+                )
+            },
+            || canvas.fill(path, Color::WHITE, FillRule::NonZero),
+        );
+        canvas.restore();
+    }
+
+    fn transition(
+        &self,
+        transition: GeneratedTransition,
+        paths: &[Cow<'_, Path>],
+        work: &mut usize,
+    ) -> Result<(), String> {
+        use VisualTransitionKind::*;
+        if transition.kind == Morph {
+            return self.morph(transition, paths);
+        }
+        let progress = |index| effects::submobject_progress(transition, index, paths.len());
+        let tolerance = 0.2 / self.canvas.pixel_scale().max_element().max(1.);
+        if transition.kind == Create {
+            let mut partial = Path::builder();
+            for (index, path) in paths.iter().enumerate() {
+                partial.extend_from_paths(&[
+                    draw::trim(path, 0. ..progress(index), tolerance)?.as_slice()
+                ]);
+            }
+            self.paint(&partial.build(), 1.);
+            return Ok(());
+        }
+        for (index, path) in paths.iter().enumerate() {
+            let progress = progress(index);
+            if transition.kind == Write {
+                let text = self.text;
+                let color = if text.outline_width > 0. {
+                    text.outline_color
+                } else {
+                    text.fill_color
+                };
+                let width = self.trace.max(1.);
+                if progress < 0.5 {
+                    let visible = progress * 2.;
+                    let range = if transition.side == TransitionSide::Outro {
+                        (1. - visible)..1.
+                    } else {
+                        0. ..visible
+                    };
+                    self.stroke(&draw::trim(path, range, tolerance)?, color.into(), width);
+                } else {
+                    let style = (progress * 2. - 1.).clamp(0., 1.);
+                    self.shadow(path, text.shadow_color.alpha_multiply(style).into());
+                    self.stroke(
+                        path,
+                        color.into(),
+                        panko_media::lerp(width, text.outline_width, style),
+                    );
+                    self.fill(path, style);
+                }
+                continue;
+            }
+            effects::EffectPath {
+                path,
+                bounds: draw::bounds(path),
+                transition,
+                progress,
+                trace_width: self.trace,
+                draw_finished_facet: true,
+            }
+            .draw(self.canvas, |path, opacity| self.paint(path, opacity), work)?;
+        }
+        Ok(())
+    }
+
+    fn morph(
+        &self,
+        transition: GeneratedTransition,
+        paths: &[Cow<'_, Path>],
+    ) -> Result<(), String> {
+        const MORPH_GAP: f32 = 0.15;
+        let Some(first) = paths.first() else {
+            return Ok(());
+        };
+        let progress = match transition.side {
+            TransitionSide::Intro => transition.progress,
+            TransitionSide::Outro => 1. - transition.progress,
+        }
+        .clamp(0., 1.);
+        if progress >= 1. - f32::EPSILON {
+            for path in paths {
+                self.paint(path, 1.);
+            }
+            return Ok(());
+        }
+        let stage_progress = progress * paths.len() as f32;
+        let stage = (stage_progress.floor() as usize).min(paths.len() - 1);
+        let interpolate = |progress| transition.interpolation.value(f64::from(progress)) as f32;
+        if stage == 0 {
+            self.paint(first, interpolate(stage_progress.fract()));
+        } else {
+            for path in &paths[..stage] {
+                self.paint(path, 1.);
+            }
+            let progress = ((stage_progress.fract() - MORPH_GAP) / (1. - MORPH_GAP)).clamp(0., 1.);
+            let head =
+                effects::morph_path(&paths[stage - 1], &paths[stage], interpolate(progress))?;
+            self.paint(&head, 1.);
+        }
+        Ok(())
+    }
+}
+
+fn mask_coverage(
+    masks: &[TextMaskOperation],
+    index: usize,
+    count: usize,
+    bounds: Rect,
+) -> Option<(Option<Rect>, f32)> {
+    use TextMaskDirection::*;
+    let mut alpha = 1.;
+    let mut clip: Option<Rect> = None;
+    for mask in masks {
+        let reverse = matches!(mask.direction, RightToLeft | BottomToTop);
+        let index = if reverse {
+            count.saturating_sub(index + 1)
+        } else {
+            index
+        };
+        let progress =
+            panko_media::lagged_transition_progress(mask.amount, index, count, 1.).clamp(0., 1.);
+        match mask.partial_mode {
+            TextMaskPartialMode::Fade => alpha *= progress,
+            TextMaskPartialMode::Snap if progress < SNAP_THRESHOLD => return None,
+            TextMaskPartialMode::Clip if progress <= 0. => return None,
+            TextMaskPartialMode::Clip if progress < 1. => {
+                let mut partial = bounds;
+                let lerp = |a, b| panko_media::lerp(a, b, progress);
+                match mask.direction {
+                    LeftToRight => partial.max.x = lerp(bounds.min.x, bounds.max.x),
+                    RightToLeft => partial.min.x = lerp(bounds.max.x, bounds.min.x),
+                    TopToBottom => partial.max.y = lerp(bounds.min.y, bounds.max.y),
+                    BottomToTop => partial.min.y = lerp(bounds.max.y, bounds.min.y),
+                }
+                clip = Some(match clip {
+                    Some(previous) => previous.intersection(&partial)?,
+                    None => partial,
+                });
+            }
+            _ => {}
+        }
+    }
+    (alpha > 0.).then_some((clip, alpha))
 }

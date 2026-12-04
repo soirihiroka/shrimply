@@ -2,7 +2,8 @@
 
 use crate::{Font, FontEpoch};
 use parley::{
-    FontContext, FontFamily, FontFamilyName, Layout, LayoutContext, RangedBuilder, StyleProperty,
+    Brush, FontContext, FontFamily, FontFamilyName, Layout, LayoutContext, RangedBuilder,
+    StyleProperty,
     fontique::{Blob, Collection, CollectionOptions, GenericFamily},
     style::OverflowWrap,
 };
@@ -21,7 +22,6 @@ static REVISION: AtomicU64 = AtomicU64::new(0);
 
 struct Context {
     fonts: FontContext,
-    layout: LayoutContext<()>,
     faces: usize,
     #[cfg(not(target_arch = "wasm32"))]
     files: usize,
@@ -29,9 +29,9 @@ struct Context {
 }
 
 thread_local! {
+    static LAYOUT: RefCell<LayoutContext<()>> = RefCell::default();
     static CONTEXT: RefCell<Context> = RefCell::new(Context {
         fonts: FontContext::new(),
-        layout: LayoutContext::new(),
         faces: 0,
         #[cfg(not(target_arch = "wasm32"))]
         files: 0,
@@ -183,6 +183,17 @@ pub fn layout(
     options: LayoutOptions,
     style: impl FnOnce(&mut RangedBuilder<'_, ()>),
 ) -> Result<Layout<()>, String> {
+    LAYOUT.with_borrow_mut(|context| layout_with(context, font, text, options, style))
+}
+
+/// Shape styled text with caller-owned layout scratch and the shared font registry.
+pub fn layout_with<B: Brush>(
+    scratch: &mut LayoutContext<B>,
+    font: &Font,
+    text: &str,
+    options: LayoutOptions,
+    style: impl FnOnce(&mut RangedBuilder<'_, B>),
+) -> Result<Layout<B>, String> {
     font.validate()?;
     if !options.size.is_finite()
         || options.size <= 0.
@@ -219,14 +230,7 @@ pub fn layout(
                 (&mut context.fonts, FontFamily::List(names.into()))
             }
         };
-        let layout = build_layout(
-            fonts,
-            &mut context.layout,
-            text,
-            Some(family),
-            options,
-            style,
-        );
+        let layout = build_layout(fonts, scratch, text, Some(family), options, style);
         if unavailable(&layout, text) {
             return Err("no font is available to shape this text".into());
         }
@@ -234,14 +238,14 @@ pub fn layout(
     })
 }
 
-fn build_layout(
+fn build_layout<B: Brush>(
     fonts: &mut FontContext,
-    context: &mut LayoutContext<()>,
+    context: &mut LayoutContext<B>,
     text: &str,
     family: Option<FontFamily<'_>>,
     options: LayoutOptions,
-    style: impl FnOnce(&mut RangedBuilder<'_, ()>),
-) -> Layout<()> {
+    style: impl FnOnce(&mut RangedBuilder<'_, B>),
+) -> Layout<B> {
     let mut builder = context.ranged_builder(fonts, text, 1., true);
     if let Some(family) = family {
         builder.push_default(StyleProperty::FontFamily(family));
@@ -256,7 +260,7 @@ fn build_layout(
     layout
 }
 
-fn unavailable(layout: &Layout<()>, text: &str) -> bool {
+fn unavailable<B: Brush>(layout: &Layout<B>, text: &str) -> bool {
     !text.trim().is_empty() && !layout.lines().any(|line| line.runs().next().is_some())
 }
 

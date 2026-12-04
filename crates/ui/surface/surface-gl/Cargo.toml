@@ -9,7 +9,6 @@ ika = { workspace = true, features = ["scene"] }
 panko.workspace = true
 shrimply-components-nori = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
-skia-safe = { workspace = true, features = ["gl"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true

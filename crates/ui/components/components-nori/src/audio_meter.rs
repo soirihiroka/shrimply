@@ -47,7 +47,7 @@ impl Default for AudioMeter {
 }
 
 impl AudioMeter {
-    pub fn draw(&self, canvas: &skia_safe::Canvas, width: f32, height: f32) {
+    pub fn draw(&self, canvas: &ika::gpu::canvas::Canvas, width: f32, height: f32) {
         draw_meter(&TimelinePainter::new(canvas), width, height, self.channels);
     }
 
@@ -198,15 +198,13 @@ fn draw_ruler(painter: &TimelinePainter, bars_right: f32, width: f32, top: f32, 
         } else {
             format!("-{db}")
         };
-        let size = painter
-            .layout_no_wrap(&label, font.clone(), label_color)
-            .size();
+        let size = painter.layout_no_wrap(&label, font, label_color).size();
         if tick_end + label_gap + size.x <= width - PADDING_RIGHT {
             painter.text(
                 vec2(tick_end + label_gap, y - size.y / 2.0),
                 Align2::LEFT_TOP,
                 label,
-                font.clone(),
+                font,
                 label_color,
             );
         }

@@ -1217,7 +1217,8 @@ fn delimiter_contents(
         .map(|[start, end]| start + 1..end)
 }
 
-fn byte_at_utf16(text: &str, offset: usize) -> usize {
+/// Convert a UTF-16 insertion offset to its containing UTF-8 boundary.
+pub fn byte_at_utf16(text: &str, offset: usize) -> usize {
     let mut utf16 = 0;
     for (byte, character) in text.char_indices() {
         utf16 += character.len_utf16();
@@ -1241,8 +1242,11 @@ fn diagnostic_range(source: &str, range: Range<usize>) -> Range<usize> {
     start..end
 }
 
-fn utf16_at_byte(text: &str, offset: usize) -> usize {
-    text[..offset].encode_utf16().count()
+/// Measure the valid UTF-8 prefix up to a byte offset in UTF-16 units.
+pub fn utf16_at_byte(text: &str, offset: usize) -> usize {
+    text[..text.floor_char_boundary(offset)]
+        .encode_utf16()
+        .count()
 }
 
 #[cfg(test)]

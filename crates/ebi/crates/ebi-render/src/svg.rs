@@ -1,11 +1,14 @@
 //! Translate parsed SVG into the same WebGPU draws as Ebi paths.
 use crate::{
     Hit,
-    draw::{Brush, Context, Drawing},
+    draw::{Context, Drawing},
     geometry::{Rect, rect},
 };
 use ebi_data::media::svg;
-use ika::draw::svg::{paints, path as lyon, transform as affine};
+use ika::{
+    draw::svg::{paints, path as lyon, transform as affine},
+    svg_brush::brush,
+};
 use panko::{Affine2, Vec2};
 use std::sync::Arc;
 
@@ -123,45 +126,4 @@ fn draw_path(
         )?;
     }
     Ok(())
-}
-
-fn brush(paint: &svg::Paint) -> Result<Brush, String> {
-    let color = |color: svg::Color, a, offset| {
-        [
-            f32::from(color.red) / 255.,
-            f32::from(color.green) / 255.,
-            f32::from(color.blue) / 255.,
-            a,
-            offset,
-        ]
-    };
-    match paint {
-        svg::Paint::Color(solid) => Ok(Brush {
-            axis: [0.; 3],
-            stops: vec![color(*solid, 1., 0.)],
-        }),
-        svg::Paint::LinearGradient(gradient)
-            if gradient.spread_method() == svg::SpreadMethod::Pad =>
-        {
-            let inverse = affine(gradient.transform()).inverse();
-            if !inverse.is_finite() {
-                return Err("SVG gradient transform exceeds rendering range".into());
-            }
-            Ok(Brush {
-                axis: Brush::linear_axis(
-                    Vec2::new(gradient.x1(), gradient.y1()),
-                    Vec2::new(gradient.x2(), gradient.y2()),
-                    inverse,
-                ),
-                stops: gradient
-                    .stops()
-                    .iter()
-                    .map(|stop| color(stop.color(), stop.opacity().get(), stop.offset().get()))
-                    .collect(),
-            })
-        }
-        _ => {
-            Err("SVG paint requires a WebGPU gradient or pattern that Ebi does not support".into())
-        }
-    }
 }

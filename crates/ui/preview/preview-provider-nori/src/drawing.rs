@@ -6,80 +6,40 @@ use ika::{
 use lyon_path::math::point;
 use panko::{Color, LayerBlendMode, Vec2};
 
-use crate::{Paint, PreviewCanvas, Rect, Stroke};
+use crate::{PreviewCanvas, Rect};
 
-pub use shrimply_drawing::CanvasOperation;
+pub use ika::gpu::canvas::Operation as CanvasOperation;
 
-pub fn draw_with_operations(
-    canvas: &PreviewCanvas,
-    operations: &[CanvasOperation],
-    mut draw: impl FnMut(&PreviewCanvas),
-) {
-    draw_operations(canvas, operations, &mut draw);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stroke {
+    pub color: Color,
+    pub width: f32,
 }
 
-fn draw_operations(
-    canvas: &PreviewCanvas,
-    operations: &[CanvasOperation],
-    draw: &mut impl FnMut(&PreviewCanvas),
-) {
-    let Some((operation, preceding)) = operations.split_last() else {
-        draw(canvas);
-        return;
-    };
-    match operation {
-        CanvasOperation::Transform(transform) => {
-            canvas.save();
-            canvas.concat(transform.matrix);
-            draw_operations(canvas, preceding, draw);
-            canvas.restore();
+impl Stroke {
+    pub const fn new(color: Color, width: f32) -> Self {
+        Self { color, width }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Paint {
+    pub fill: Option<Color>,
+    pub stroke: Option<Stroke>,
+}
+
+impl Paint {
+    pub const fn fill(color: Color) -> Self {
+        Self {
+            fill: Some(color),
+            stroke: None,
         }
-        CanvasOperation::MotionBlur(transforms) => {
-            let weight = 1.0 / transforms.len().max(1) as f32;
-            for transform in transforms.iter() {
-                canvas.save_layer_with(weight, LayerEffect::Add);
-                canvas.concat(transform.matrix);
-                draw_operations(canvas, preceding, draw);
-                canvas.restore();
-            }
-        }
-        CanvasOperation::Opacity(opacity) => {
-            canvas.save_layer(*opacity);
-            draw_operations(canvas, preceding, draw);
-            canvas.restore();
-        }
-        CanvasOperation::Hsv {
-            hue_turns,
-            saturation,
-            value,
-        } => {
-            canvas.save_layer_with(
-                1.0,
-                LayerEffect::Hsv {
-                    hue_turns: *hue_turns,
-                    saturation: *saturation,
-                    value: *value,
-                },
-            );
-            draw_operations(canvas, preceding, draw);
-            canvas.restore();
-        }
-        CanvasOperation::Repeat {
-            copies_x,
-            copies_y,
-            step,
-            row_offset,
-        } => {
-            for y in 0..(*copies_y).max(1) {
-                for x in 0..(*copies_x).max(1) {
-                    canvas.save();
-                    canvas.translate(
-                        Vec2::new(x as f32 * step.x, y as f32 * step.y) + y as f32 * *row_offset,
-                    );
-                    draw_operations(canvas, preceding, draw);
-                    canvas.restore();
-                }
-            }
+    }
+
+    pub const fn stroke(stroke: Stroke) -> Self {
+        Self {
+            fill: None,
+            stroke: Some(stroke),
         }
     }
 }

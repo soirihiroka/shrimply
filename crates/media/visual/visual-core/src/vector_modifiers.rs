@@ -1,5 +1,6 @@
 //! Evaluation shared by vector renderers, before their rasterization boundary.
 use crate::generated::{TextMaskOperation, VectorOperation};
+use ika::gpu::canvas::Operation;
 use panko_geometry::ResolvedTransform2D;
 use shrimply_project_evaluation::{
     TransformExpressionCache, VisualEvaluation, resolve_scalar, resolve_vec2,
@@ -37,10 +38,10 @@ pub fn operation(
 ) -> Option<VectorOperation> {
     Some(match effect {
         VectorModifierEffect::Transform(effect) => {
-            VectorOperation::Transform(transform(effect, evaluation, expressions).composed())
+            Operation::Transform(transform(effect, evaluation, expressions).matrix()).into()
         }
         VectorModifierEffect::Opacity(effect) => {
-            VectorOperation::Opacity(opacity(effect, evaluation, expressions))
+            Operation::Opacity(opacity(effect, evaluation, expressions)).into()
         }
         VectorModifierEffect::Repeat(effect) => {
             use shrimply_visual_modifiers::repeat::RepeatOffsetAxis;
@@ -56,12 +57,13 @@ pub fn operation(
                 RepeatOffsetAxis::X => panko::Vec2::new(row_offset, 0.0),
                 RepeatOffsetAxis::Y => panko::Vec2::new(0.0, row_offset),
             };
-            VectorOperation::Repeat {
+            Operation::Repeat {
                 copies_x,
                 copies_y,
                 step,
                 row_offset,
             }
+            .into()
         }
         VectorModifierEffect::ShakyPath(effect) => {
             const MIN_STEP_SIZE: f32 = 0.1;
@@ -83,13 +85,14 @@ pub fn operation(
         }
         VectorModifierEffect::Hsv(effect) => {
             const DEGREES_PER_TURN: f32 = 360.0;
-            VectorOperation::Hsv {
+            Operation::Hsv {
                 hue_turns: resolve_scalar(&effect.hue_degrees, evaluation, expressions)
                     / DEGREES_PER_TURN,
                 saturation: resolve_scalar(&effect.saturation, evaluation, expressions)
                     .clamp(0.0, 2.0),
                 value: resolve_scalar(&effect.value, evaluation, expressions).clamp(0.0, 2.0),
             }
+            .into()
         }
         // PathOffset is a no-op in the existing vector pipeline.
         VectorModifierEffect::PathOffset(_) => return None,

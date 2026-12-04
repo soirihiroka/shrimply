@@ -4,11 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ika = { workspace = true, features = ["media"] }
 shrimply-video-decoder.workspace = true
 shrimply-media-info.workspace = true
 ebi-lang = { workspace = true, features = ["native-text", "media"] }
 shrimply-trust-core.workspace = true
-shrimply-drawing.workspace = true
 ffmpeg-next.workspace = true
 panko.workspace = true
 hashbrown.workspace = true

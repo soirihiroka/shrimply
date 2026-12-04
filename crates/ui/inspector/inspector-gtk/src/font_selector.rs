@@ -14,8 +14,8 @@ use nori::{
     scrollbar::{Axis, Scrollbar},
     slider,
 };
+use shrimply_components_nori::font_grid::{self, FontLoader, FontSpecimen};
 use shrimply_project_document::project::FontFamily as ProjectFontFamily;
-use skia_safe::{FontMgr, FontStyle, Typeface};
 
 use crate::Color;
 use crate::font_cache::{self, FontFamily, FontSource, GoogleFamily};
@@ -24,7 +24,7 @@ use crate::timeline::renderer::{TimelineRenderer, Vec2};
 const DIALOG_WIDTH: i32 = 1180;
 const DIALOG_HEIGHT: i32 = 760;
 const SEARCH_WIDTH: i32 = 400;
-const MAX_TYPEFACE_CACHE_ENTRIES: usize = 128;
+const MAX_SPECIMEN_CACHE_ENTRIES: usize = 128;
 const MAX_PREVIEW_WORKERS: usize = 2;
 use shrimply_inspector_core::font_selector::GOOGLE_LOOKUP_DELAY;
 
@@ -211,10 +211,11 @@ pub(crate) fn font_selector_list(
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct TypefaceKey {
+struct FontKey {
     name: String,
     source: FontSource,
     revision: i64,
+    dark: bool,
 }
 
 #[derive(Clone)]
@@ -234,7 +235,7 @@ struct FontBrowserState {
     hovered: Rc<Cell<Option<usize>>>,
     pressed: Rc<Cell<Option<usize>>>,
     buttons: Rc<RefCell<Vec<button::Button>>>,
-    font_loader: Rc<RefCell<shrimply_components_nori::font_grid::FontLoader<TypefaceKey>>>,
+    font_loader: Rc<RefCell<FontLoader<FontKey>>>,
     remote_families: Arc<Mutex<HashMap<String, GoogleFamily>>>,
     needs_animation: Rc<Cell<bool>>,
     started_at: Instant,
@@ -305,14 +306,11 @@ fn show_font_dialog(
         hovered: Rc::new(Cell::new(None)),
         pressed: Rc::new(Cell::new(None)),
         buttons: Rc::new(RefCell::new(Vec::new())),
-        font_loader: Rc::new(RefCell::new(
-            shrimply_components_nori::font_grid::FontLoader::new(
-                worker_count,
-                MAX_TYPEFACE_CACHE_ENTRIES,
-                move |key| load_typeface(key, &loader_remote_families),
-                load_label_typeface,
-            ),
-        )),
+        font_loader: Rc::new(RefCell::new(font_grid::FontLoader::new(
+            worker_count,
+            MAX_SPECIMEN_CACHE_ENTRIES,
+            move |key| load_specimen(key, &loader_remote_families),
+        ))),
         remote_families,
         needs_animation: Rc::new(Cell::new(false)),
         started_at: Instant::now(),
@@ -386,7 +384,7 @@ impl FontBrowserState {
     }
 
     fn update_hover(&self, x: f64, y: f64) {
-        let next = shrimply_components_nori::font_grid::hit_test(
+        let next = font_grid::hit_test(
             self.area.width().max(1) as f32,
             self.scroll.get(),
             panko::Vec2::new(x as f32, y as f32),
@@ -469,93 +467,76 @@ fn connect_canvas(state: &FontBrowserState) {
             } else {
                 Color::VIEW_FG_LIGHT
             };
-            let maximum_scroll = (shrimply_components_nori::font_grid::content_height(
-                width as f32,
-                state.visible_families.borrow().len(),
-            ) - height as f32)
-                .max(0.0);
+            let maximum_scroll =
+                (font_grid::content_height(width as f32, state.visible_families.borrow().len())
+                    - height as f32)
+                    .max(0.0);
             state.scroll.set(state.scroll.get().min(maximum_scroll));
-            let mut renderer = renderer.borrow_mut();
-            let painter = match renderer.begin_frame(
-                panko::UVec2::new(
-                    (width as f32 * scale).round() as u32,
-                    (height as f32 * scale).round() as u32,
-                ),
-                scale,
-                background,
-            ) {
-                Ok(painter) => painter,
-                Err(error) => {
-                    tracing::error!("Could not initialize Skia font selector: {error}");
-                    return glib::Propagation::Stop;
-                }
-            };
-            let families = state.visible_families.borrow();
-            let mut font_loader = state.font_loader.borrow_mut();
-            let visible = font_loader.prepare_visible(
-                width as f32,
-                state.scroll.get(),
-                height as f32,
-                families.len(),
-                |index| TypefaceKey {
-                    name: families[index].name.clone(),
-                    source: families[index].source,
-                    revision: families[index].revision,
-                },
+            let physical_size = panko::UVec2::new(
+                (width as f32 * scale).round() as u32,
+                (height as f32 * scale).round() as u32,
             );
-            let mut buttons = state.buttons.borrow_mut();
-            let label_typeface = font_loader.label_typeface();
-            let mut animating = false;
-            for index in visible {
-                let family = &families[index];
-                let key = TypefaceKey {
-                    name: family.name.clone(),
-                    source: family.source,
-                    revision: family.revision,
-                };
-                let typeface = font_loader.typeface(&key);
-                let selected = state.selected.as_ref().is_some_and(|(name, google)| {
-                    name.eq_ignore_ascii_case(&family.name)
-                        && *google == (family.source == FontSource::Google)
-                });
-                animating |= shrimply_components_nori::font_grid::draw_specimen(
-                    painter.canvas(),
-                    shrimply_components_nori::font_grid::cell_bounds(
+            let result = renderer
+                .borrow_mut()
+                .draw(physical_size, scale, background, |painter| {
+                    let families = state.visible_families.borrow();
+                    let mut font_loader = state.font_loader.borrow_mut();
+                    let key_at = |index: usize| FontKey {
+                        name: families[index].name.clone(),
+                        source: families[index].source,
+                        revision: families[index].revision,
+                        dark,
+                    };
+                    let visible = font_loader.prepare_visible(
                         width as f32,
                         state.scroll.get(),
-                        index,
-                    ),
-                    shrimply_components_nori::font_grid::Specimen {
-                        label: &family.name,
-                        label_typeface: label_typeface.as_ref(),
-                        typeface: typeface.as_ref(),
-                        selected,
-                        google: family.source == FontSource::Google,
-                        button: &mut buttons[index],
-                    },
-                    foreground,
-                    state.started_at.elapsed(),
-                );
-            }
-            let scrollbar = font_scrollbar(
-                width as f32,
-                height as f32,
-                families.len(),
-                state.scroll.get(),
-                foreground,
-                background,
-            );
-            let scrollbar = state
-                .scrollbar
-                .borrow_mut()
-                .frame(scrollbar, state.pointer.get());
-            if let Some(scrollbar) = scrollbar.scrollbar {
-                shrimply_components_nori::draw_scrollbar(painter.canvas(), scrollbar);
-            }
-            animating |= scrollbar.animating;
-            state.needs_animation.set(animating);
-            if let Err(error) = renderer.end_frame() {
-                tracing::error!("Could not finalize Skia font selector: {error}");
+                        height as f32,
+                        families.len(),
+                        key_at,
+                    );
+                    let mut buttons = state.buttons.borrow_mut();
+                    let elapsed = state.started_at.elapsed();
+                    let mut animating = false;
+                    for index in visible {
+                        let family = &families[index];
+                        let glyphs = font_loader.specimen(&key_at(index));
+                        let selected = state.selected.as_ref().is_some_and(|(name, google)| {
+                            name.eq_ignore_ascii_case(&family.name)
+                                && *google == (family.source == FontSource::Google)
+                        });
+                        animating |= font_grid::draw_specimen(
+                            painter,
+                            font_grid::cell_bounds(width as f32, state.scroll.get(), index),
+                            font_grid::Specimen {
+                                label: &family.name,
+                                glyphs: glyphs.as_deref(),
+                                selected,
+                                google: family.source == FontSource::Google,
+                                button: &mut buttons[index],
+                            },
+                            foreground,
+                            elapsed,
+                        );
+                    }
+                    let scrollbar = font_scrollbar(
+                        width as f32,
+                        height as f32,
+                        families.len(),
+                        state.scroll.get(),
+                        foreground,
+                        background,
+                    );
+                    let scrollbar = state
+                        .scrollbar
+                        .borrow_mut()
+                        .frame(scrollbar, state.pointer.get());
+                    state.needs_animation.set(animating || scrollbar.animating);
+                    if let Some(scrollbar) = scrollbar.scrollbar {
+                        shrimply_components_nori::draw_scrollbar(painter.canvas(), scrollbar);
+                    }
+                });
+            if let Err(error) = result {
+                tracing::error!("Could not render the font selector: {error}");
             }
             glib::Propagation::Stop
         }
@@ -732,41 +713,26 @@ fn connect_canvas(state: &FontBrowserState) {
     state.area.add_controller(scroll);
 }
 
-fn load_typeface(
-    key: &TypefaceKey,
+fn load_specimen(
+    key: &FontKey,
     remote_families: &Mutex<HashMap<String, GoogleFamily>>,
-) -> Result<Typeface, String> {
-    match key.source {
-        FontSource::Local => {
-            thread_local! {
-                static FONT_MANAGER: FontMgr = FontMgr::new();
-            }
-            FONT_MANAGER.with(|manager| {
-                manager
-                    .match_family_style(&key.name, FontStyle::default())
-                    .ok_or_else(|| format!("local font {} is unavailable", key.name))
-            })
-        }
-        FontSource::Google if key.revision < 0 => {
-            let family = remote_families
-                .lock()
-                .unwrap_or_else(|_| panic!("remote font registry lock died"))
-                .get(&key.name.to_lowercase())
-                .cloned()
-                .ok_or_else(|| format!("Google font {} is unavailable", key.name))?;
-            font_cache::preview_google_family(&family)
-        }
-        FontSource::Google => font_cache::preview_typeface(&key.name),
-    }
-}
-
-fn load_label_typeface() -> Result<Typeface, String> {
-    let manager = FontMgr::new();
-    ["Adwaita Sans", "Cantarell", "Noto Sans", "sans-serif"]
-        .into_iter()
-        .find_map(|family| manager.match_family_style(family, FontStyle::default()))
-        .or_else(|| manager.legacy_make_typeface(None, FontStyle::default()))
-        .ok_or_else(|| "no UI typeface is available".to_string())
+) -> Result<FontSpecimen, String> {
+    let remote = if key.source == FontSource::Google && key.revision < 0 {
+        remote_families
+            .lock()
+            .expect("remote font registry lock")
+            .get(&key.name.to_lowercase())
+            .cloned()
+    } else {
+        None
+    };
+    let face = font_cache::preview_face(&key.name, key.source, key.revision, remote.as_ref())?;
+    let foreground = if key.dark {
+        Color::VIEW_FG_DARK
+    } else {
+        Color::VIEW_FG_LIGHT
+    };
+    FontSpecimen::prepare(&face, font_grid::SPECIMEN_SIZE, foreground)
 }
 
 fn current_font_scrollbar(state: &FontBrowserState) -> Option<Scrollbar> {
@@ -794,7 +760,7 @@ fn font_scrollbar(
     color: Color,
     outline_color: Color,
 ) -> Option<Scrollbar> {
-    let content_length = shrimply_components_nori::font_grid::content_height(width, item_count);
+    let content_length = font_grid::content_height(width, item_count);
     (content_length > height).then_some(Scrollbar {
         axis: Axis::Vertical,
         bounds: shrimply_components_nori::Rect::from_xywh(0.0, 0.0, width, height),

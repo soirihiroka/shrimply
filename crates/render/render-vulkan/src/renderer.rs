@@ -17,16 +17,14 @@ mod buffer;
 mod texture;
 use crate::device;
 pub use texture::Texture;
+#[path = "effects.rs"]
+mod effects;
 #[cfg(target_os = "linux")]
 #[path = "external.rs"]
 mod external;
-#[path = "quads.rs"]
-mod quads;
 #[cfg(target_os = "linux")]
 #[path = "vaapi.rs"]
 mod vaapi;
-#[path = "vector.rs"]
-mod vector;
 #[cfg(target_os = "linux")]
 pub use external::ExternalImage;
 #[path = "denoise.rs"]
@@ -119,7 +117,6 @@ pub struct Submission {
     #[cfg(target_os = "linux")]
     _video: Option<vaapi::MappedVideo>,
     _prior: Vec<Submission>,
-    _images: Vec<skia_safe::Image>,
     _textures: Vec<Texture>,
     #[cfg(all(target_os = "android", feature = "android-media"))]
     _native_images: Vec<android_image::ImportedImage>,
@@ -166,7 +163,6 @@ impl Frame {
 }
 
 pub struct Renderer {
-    skia: Option<skia_safe::gpu::DirectContext>,
     #[cfg(all(target_os = "android", feature = "android-media"))]
     native_samplers: HashMap<android_image::SamplerKey, Rc<android_image::Sampler>>,
     #[cfg(all(target_os = "android", feature = "android-media"))]
@@ -216,7 +212,6 @@ impl Renderer {
         }
         .map_err(|e| format!("create Vulkan pipeline layout: {e:?}"))?;
         Ok(Self {
-            skia: None,
             #[cfg(all(target_os = "android", feature = "android-media"))]
             native_samplers: HashMap::new(),
             #[cfg(all(target_os = "android", feature = "android-media"))]
@@ -445,7 +440,6 @@ impl Renderer {
             #[cfg(target_os = "linux")]
             _video: None,
             _prior: Vec::new(),
-            _images: Vec::new(),
             _textures: Vec::new(),
             #[cfg(all(target_os = "android", feature = "android-media"))]
             _native_images: Vec::new(),
@@ -771,21 +765,6 @@ impl Renderer {
         let aligned = parameters
             .iter()
             .all(|p| shrimply_render_core::math::aligned_rgba_layer(p, width, height));
-        if !aligned
-            && parameters.iter().zip(layers).all(|(p, (_, buffer))| {
-                (p.source_width as usize).checked_mul(size_of::<u32>()) == Some(p.rgba_pitch)
-                    && p.rgba_pitch.checked_mul(p.source_height as usize) == Some(buffer.len())
-            })
-        {
-            let quads: Vec<_> = parameters
-                .iter()
-                .copied()
-                .zip(layers.iter().map(|(_, buffer)| buffer.clone()))
-                .collect();
-            if let Some(frame) = self.composite_quads(&quads, (width, height), background)? {
-                return Ok(frame);
-            }
-        }
         if aligned {
             shrimply_profiling::increment("Vulkan rendering / Aligned RGBA compositions");
         }
@@ -919,7 +898,7 @@ impl Renderer {
         self.upload_texture(source, (width, height), true)
     }
 
-    fn upload_texture(
+    pub(crate) fn upload_texture(
         &self,
         source: &Buffer,
         (width, height): (u32, u32),
@@ -1142,9 +1121,6 @@ impl Drop for Renderer {
             }
             // This borrowed renderer calls the raw queue APIs itself.
             self.gaussian.take();
-        }
-        if let Some(skia) = &mut self.skia {
-            skia.release_resources_and_abandon();
         }
         unsafe {
             for pipeline in self.kernels.values() {

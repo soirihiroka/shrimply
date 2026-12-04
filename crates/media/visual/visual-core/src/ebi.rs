@@ -284,52 +284,41 @@ impl Source {
 
 pub struct RecordedVisual {
     recording: Arc<Recording>,
-    error: std::cell::RefCell<Option<String>>,
 }
 
 impl RecordedVisual {
     pub fn new(recording: Arc<Recording>) -> Self {
-        Self {
-            recording,
-            error: Default::default(),
-        }
+        Self { recording }
     }
 }
 impl crate::generated::GeneratedVisual for RecordedVisual {
     fn cache_key(&self) -> Option<(std::any::TypeId, u64)> {
         Some((std::any::TypeId::of::<Self>(), self.recording.id()))
     }
-    fn take_error(&self) -> Option<String> {
-        self.error.take()
-    }
-
-    fn draw(
+    fn rasterize(
         &self,
-        canvas: &skia_safe::Canvas,
-        _evaluation: &shrimply_project_evaluation::TransformEvaluation,
-        _expressions: &mut shrimply_project_evaluation::TransformExpressionCache,
-        _path_effect: Option<&skia_safe::PathEffect>,
-    ) {
-        let draw = || -> Result<(), String> {
-            let frame = self.recording.rasterize(false)?;
-            let info = skia_safe::ImageInfo::new(
-                (frame.width as i32, frame.height as i32),
-                skia_safe::ColorType::RGBA8888,
-                skia_safe::AlphaType::Unpremul,
-                None,
-            );
-            let image = skia_safe::images::raster_from_data(
-                &info,
-                skia_safe::Data::new_copy(&frame.rgba),
-                frame.width as usize * 4,
-            )
-            .ok_or("cannot import the Ebi frame into the editor compositor")?;
-            canvas.draw_image(&image, (0., 0.), None);
-            Ok(())
-        };
-        if let Err(error) = draw() {
-            self.error.replace(Some(error));
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[crate::generated::VectorOperation],
+    ) -> Result<Vec<u8>, String> {
+        use crate::generated;
+        use ika::gpu::canvas::Bitmap;
+
+        let size = generated::size(render_size);
+        let frame = self.recording.rasterize(false)?;
+        let frame_size = [frame.width, frame.height];
+        if operations.is_empty() && frame_size == size && render_size == canvas_size {
+            return Ok(frame.rgba);
         }
+        let canvas = generated::ika_canvas(render_size, canvas_size);
+        let bitmap = Bitmap::new(frame_size, frame.rgba)?;
+        let [width, height] = frame_size.map(|side| side as f32);
+        let bounds = ika::draw::rect([0., 0., width, height]);
+        generated::draw_ika_operations(&canvas, operations, &mut || {
+            canvas.image(bounds, &bitmap, 1.);
+            Ok(())
+        })?;
+        canvas.read_straight_rgba(panko::Color::TRANSPARENT)
     }
 }
 

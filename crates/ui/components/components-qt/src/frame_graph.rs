@@ -1284,24 +1284,22 @@ extern "C" fn shrimply_qt_frame_graph_render(
     shrimply_cross_ui_theme::set_dark(dark);
     let renderer = unsafe { &mut *renderer.cast::<QtFrameGraphRenderer>() };
     let result = (|| {
-        let painter = renderer.renderer.begin_frame(
+        let mut animating = false;
+        let graph = &renderer.graph;
+        renderer.renderer.draw(
             UVec2::new(width, height),
             scale,
             Color::new(red, green, blue, alpha),
+            |painter| {
+                let mut graph = graph.lock().expect("Qt frame graph state lock poisoned");
+                graph.state.draw(
+                    painter,
+                    f64::from(width) / f64::from(scale),
+                    f64::from(height) / f64::from(scale),
+                );
+                animating = graph.state.is_animating();
+            },
         )?;
-        let animating = {
-            let mut graph = renderer
-                .graph
-                .lock()
-                .unwrap_or_else(|_| panic!("Qt frame graph state lock was poisoned"));
-            graph.state.draw(
-                &painter,
-                f64::from(width) / f64::from(scale),
-                f64::from(height) / f64::from(scale),
-            );
-            graph.state.is_animating()
-        };
-        renderer.renderer.end_frame()?;
         Ok::<bool, String>(animating)
     })();
     match result {

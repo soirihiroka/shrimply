@@ -1,15 +1,9 @@
 name: Set up Windows build
-description: Prepare the Windows toolchains, native libraries, and Skia cache.
+description: Prepare the Windows toolchains and native libraries.
 outputs:
   native-cache-key:
     description: Identity of the Windows native dependency build.
     value: ${{ steps.runtime-cache.outputs.cache-primary-key }}
-  skia-key:
-    description: Cache key for the compiled Skia archive.
-    value: ${{ steps.skia-cache.outputs.cache-primary-key }}
-  skia-hit:
-    description: Whether the compiled Skia archive was restored.
-    value: ${{ steps.skia-cache.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -22,7 +16,6 @@ runs:
         "LLVM_HOME=C:\Program Files\LLVM" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         "UV_CACHE_DIR=$env:GITHUB_WORKSPACE\.ci\uv-cache" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         "RUSTUP_HOME=C:\r" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-        "SKIA_ARCHIVE=target/windows-skia.tar.gz" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         "VCPKG_DEFAULT_TRIPLET=x64-windows" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         "VCPKG_INSTALLED_DIR=${{ github.workspace }}\.ci\vcpkg\installed" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         "VCPKGRS_DYNAMIC=1" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
@@ -67,8 +60,7 @@ runs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $clang = (Get-FileHash -Algorithm SHA256 "$env:LLVM_HOME\bin\clang.exe").Hash
         $libclang = (Get-FileHash -Algorithm SHA256 "$env:LLVM_HOME\bin\libclang.dll").Hash
-        "skia=msvc-$env:VCToolsVersion-sdk-$sdk-clang-$clang-bindgen-$libclang" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
-        "key=ffmpeg-$ffmpeg-$env:ImageOS-$env:ImageVersion-msvc-$env:VCToolsVersion-sdk-$sdk-x64-vcpkg-$vcpkg" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+        "key=ffmpeg-$ffmpeg-$env:ImageOS-$env:ImageVersion-msvc-$env:VCToolsVersion-sdk-$sdk-x64-vcpkg-$vcpkg-clang-$clang-bindgen-$libclang" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
 
     - name: Cache uv distributions
       uses: ./.github/actions/release-cache
@@ -232,19 +224,3 @@ runs:
         "CLANG_PATH=$env:LLVM_HOME\bin\clang.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         "QT_QMAKE=qmake.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         "$env:VCPKG_INSTALLED_DIR\x64-windows\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-
-    - name: Restore Windows Skia binaries
-      id: skia-cache
-      uses: ./.github/actions/release-cache
-      with:
-        mode: restore
-        scope: windows-skia
-        paths: ${{ env.SKIA_ARCHIVE }}
-        key: windows-skia-v1-${{ runner.arch }}-${{ steps.native-cache-abi.outputs.skia }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'external/**/Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml', 'Makefile', 'packaging/windows/windows-release.ps1') }}
-
-    - name: Use cached Skia binaries
-      if: steps.skia-cache.outputs.cache-hit == 'true'
-      shell: powershell
-      run: |
-        $archive = Join-Path $env:GITHUB_WORKSPACE $env:SKIA_ARCHIVE
-        "SKIA_BINARIES_URL=file://$archive" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV

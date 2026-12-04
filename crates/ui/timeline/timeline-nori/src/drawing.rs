@@ -20,7 +20,7 @@ use track_controls::{draw_track_label_pane, track_kind_label_color};
 use tracks::draw_tracks;
 
 pub struct TimelineInput<'a, 'b> {
-    pub painter: &'a TimelinePainter,
+    pub painter: &'a TimelinePainter<'a>,
     pub project: &'a Project,
     pub playback_performance: &'a playback_performance::Snapshot,
     pub current_time: Time,

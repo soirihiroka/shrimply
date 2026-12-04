@@ -1,12 +1,9 @@
 name: Set up Android build
-description: Prepare the Android SDK, native dependencies, and Skia cache.
+description: Prepare the Android SDK and native dependencies.
 outputs:
-  skia-key:
-    description: Cache key for the compiled Skia archive.
-    value: ${{ steps.skia-cache.outputs.cache-primary-key }}
-  skia-hit:
-    description: Whether the compiled Skia archive was restored.
-    value: ${{ steps.skia-cache.outputs.cache-hit }}
+  native-cache-key:
+    description: Identity of the Android native dependency build.
+    value: ${{ steps.android-native-cache.outputs.cache-primary-key }}
 runs:
   using: composite
   steps:
@@ -17,7 +14,6 @@ runs:
         echo "UV_CACHE_DIR=$GITHUB_WORKSPACE/.ci/uv-cache" >> "$GITHUB_ENV"
         echo "CARGO_BUILD_JOBS=3" >> "$GITHUB_ENV"
         echo "ANDROID_NDK_VERSION=28.2.13676358" >> "$GITHUB_ENV"
-        echo "SKIA_ARCHIVE=target/android-skia.tar.gz" >> "$GITHUB_ENV"
         echo "GRADLE_OPTS=-Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx2g" >> "$GITHUB_ENV"
 
     - name: Free space for the Android build
@@ -106,17 +102,3 @@ runs:
           target/android-native/arm64-v8a/release/install
           target/android-native/arm64-v8a/release/*.sha256
         key: ${{ steps.android-native-cache.outputs.cache-primary-key }}
-
-    - name: Restore Android Skia binaries
-      id: skia-cache
-      uses: ./.github/actions/release-cache
-      with:
-        mode: restore
-        scope: android-skia
-        paths: ${{ env.SKIA_ARCHIVE }}
-        key: ${{ steps.android-native-cache.outputs.cache-primary-key }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'external/**/Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml') }}
-
-    - name: Use cached Skia binaries
-      if: steps.skia-cache.outputs.cache-hit == 'true'
-      shell: bash
-      run: echo "SKIA_BINARIES_URL=file://${GITHUB_WORKSPACE}/${SKIA_ARCHIVE}" >> "${GITHUB_ENV}"

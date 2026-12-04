@@ -1,6 +1,7 @@
 use super::*;
 
-pub use shrimply_components_nori::icon::Icon;
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct Icon(pub &'static str);
 
 const ITEM_ICON_SIZE: f32 = 16.0;
 const ITEM_ICON_PADDING: f32 = 6.0;
@@ -27,7 +28,13 @@ pub fn draw_track_toggle_icon(
 pub fn draw_icon(painter: &TimelinePainter, rect: Rect, icon: Icon, color: Color) {
     let size = rect.width().min(rect.height()).min(16.0);
     let icon_rect = Rect::from_center_size(rect.center(), vec2(size, size));
-    shrimply_components_nori::icon::draw(painter.canvas(), icon, icon_rect, color);
+    ika::icons::draw(
+        painter.canvas(),
+        icon.0,
+        shrimply_components_nori::canvas::ika_rect(icon_rect),
+        color,
+    )
+    .expect("draw bundled timeline icon");
 }
 
 pub fn draw_item_icon(painter: &TimelinePainter, item_rect: Rect, icon: Icon, color: Color) {

@@ -48,10 +48,7 @@ pub fn render(
             normal: None,
             transform,
             clips: Arc::default(),
-            brush: Brush {
-                stops: vec![[r, g, b, a, 0.]],
-                axis: [0.; 3],
-            },
+            brush: Brush::solid(Color::new(r, g, b, a)),
             opacity,
             bounds,
         };

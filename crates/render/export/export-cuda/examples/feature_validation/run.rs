@@ -1032,21 +1032,8 @@ fn validate_optical_flow() -> Result<(), String> {
 }
 
 pub(super) fn save_png(path: &Path, pixels: &[u8]) -> Result<(), String> {
-    let info = skia_safe::ImageInfo::new(
-        (WIDTH as i32, HEIGHT as i32),
-        skia_safe::ColorType::RGBA8888,
-        skia_safe::AlphaType::Unpremul,
-        None,
-    );
-    let image = skia_safe::images::raster_from_data(
-        &info,
-        skia_safe::Data::new_copy(pixels),
-        WIDTH as usize * 4,
-    )
-    .ok_or("Create validation PNG")?;
-    let data = skia_safe::png_encoder::encode_image(None, &image, &Default::default())
-        .ok_or("Encode validation PNG")?;
-    std::fs::write(path, data.as_bytes()).map_err(|e| e.to_string())
+    let data = ika::image::encode_png(WIDTH, HEIGHT, pixels)?;
+    std::fs::write(path, data).map_err(|error| error.to_string())
 }
 
 fn create_assets(output: &Path) -> Result<(), String> {

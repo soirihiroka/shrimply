@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-ika = { workspace = true, features = ["draw-svg", "scene"] }
+ika = { workspace = true, features = ["svg-paint", "scene"] }
 ebi-core.workspace = true
 ebi-data = { workspace = true, features = ["media"] }
 serde_json.workspace = true

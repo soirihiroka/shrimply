@@ -68,21 +68,9 @@ pub fn prepare_native_preview(
     if native_preview_ready(family) {
         return Ok(());
     }
-    let typeface = match family.source {
-        FontSource::Local => skia_safe::FontMgr::new()
-            .match_family_style(&family.name, skia_safe::FontStyle::default())
-            .ok_or("The installed font family is unavailable")?,
-        FontSource::Google if family.revision < 0 => super::preview_google_family(
-            lookup
-                .filter(|lookup| lookup.name.eq_ignore_ascii_case(&family.name))
-                .ok_or("The Google font preview changed")?,
-        )?,
-        FontSource::Google => super::preview_typeface(&family.name)?,
-    };
-    let (data, index) = typeface
-        .to_font_bytes()
-        .ok_or("The font does not expose preview data")?;
-    let index = index as usize;
+    let face = super::preview_face(&family.name, family.source, family.revision, lookup)?;
+    let data = face.bytes();
+    let index = face.index() as usize;
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     data.hash(&mut hash);
     let digest = hash.finish();

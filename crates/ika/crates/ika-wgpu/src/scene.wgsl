@@ -7,6 +7,7 @@ struct Vertex {
 
 struct Paint {
     axis_opacity: vec4<f32>,
+    radial: array<vec4<f32>, 2>,
     depth: vec4<f32>,
     normal: vec4<f32>,
     projection: array<vec4<f32>, 4>,
@@ -94,10 +95,49 @@ fn geometry_opacity(in: Vertex) -> f32 {
     return opacity;
 }
 
+fn mitchell(distance: f32) -> f32 {
+    let x = abs(distance);
+    if x < 1.0 {
+        return ((7.0 * x - 12.0) * x * x + 16.0 / 3.0) / 6.0;
+    }
+    if x < 2.0 {
+        return (((-7.0 / 3.0 * x + 12.0) * x - 20.0) * x + 32.0 / 3.0) / 6.0;
+    }
+    return 0.0;
+}
+
+fn bicubic(uv: vec2f) -> vec4f {
+    let size = vec2i(textureDimensions(image, 0));
+    let position = uv * vec2f(size) - vec2f(0.5);
+    let first = vec2i(floor(position));
+    let offset = fract(position);
+    var result = vec4f(0.0);
+    for (var y = -1; y <= 2; y += 1) {
+        let weight_y = mitchell(f32(y) - offset.y);
+        for (var x = -1; x <= 2; x += 1) {
+            let point = clamp(first + vec2i(x, y), vec2i(0), size - vec2i(1));
+            let sample_color = textureLoad(image, point, 0);
+            let weight = weight_y * mitchell(f32(x) - offset.x);
+            result += vec4f(sample_color.rgb * sample_color.a, sample_color.a) * weight;
+        }
+    }
+    let alpha = clamp(result.a, 0.0, 1.0);
+    return vec4f(clamp(result.rgb, vec3f(0.0), vec3f(alpha)), alpha);
+}
+
 fn shade(in: Vertex) -> vec4<f32> {
+    let uv_dx = dpdx(in.uv);
+    let uv_dy = dpdy(in.uv);
     let draw = draws[in.draw];
     let opacity = geometry_opacity(in);
 
+    if draw.image.x == 5u {
+        return bicubic(in.uv) * opacity;
+    }
+    if draw.image.x == 4u {
+        let sample_color = textureSampleGrad(image, image_sampler, in.uv, uv_dx, uv_dy);
+        return vec4f(sample_color.rgb * sample_color.a, sample_color.a) * opacity;
+    }
     if draw.image.x == 1u || draw.image.x == 2u {
         let sample_color = textureSampleLevel(image, image_sampler, in.uv, 0.0);
         var premul = sample_color;
@@ -107,7 +147,20 @@ fn shade(in: Vertex) -> vec4<f32> {
         return premul * opacity;
     }
 
-    let t = dot(draw.axis_opacity.xyz, vec3<f32>(in.local, 1.0));
+    let local = vec3<f32>(in.local, 1.0);
+    var t = dot(draw.axis_opacity.xyz, local);
+    if draw.image.z == 1u {
+        let focus = vec2f(draw.radial[0].w, draw.radial[1].w);
+        let point = vec2f(dot(draw.radial[0].xyz, local), dot(draw.radial[1].xyz, local)) - focus;
+        let b = dot(point, focus);
+        let a = 1.0 - dot(focus, focus);
+        t = (b + sqrt(b * b + a * dot(point, point))) / a;
+    }
+    if draw.image.y == 1u {
+        t = 1.0 - abs(2.0 * fract(0.5 * t) - 1.0);
+    } else if draw.image.y == 2u {
+        t = fract(t);
+    }
     var lo = draw.stops.x;
     var hi = draw.stops.y;
     while lo < hi {

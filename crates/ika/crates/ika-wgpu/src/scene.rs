@@ -39,6 +39,7 @@ impl Vertex {
 #[repr(C)]
 struct Paint {
     axis_opacity: [f32; 4],
+    radial: [[f32; 4]; 2],
     depth: [f32; 4],
     normal: [f32; 4],
     projection: [[f32; 4]; 4],
@@ -147,6 +148,8 @@ struct Pass {
 #[derive(Default)]
 struct FrameData {
     shader_images: HashMap<usize, Arc<wgpu::BindGroup>>,
+    tiles: HashMap<usize, Arc<wgpu::BindGroup>>,
+    tile_pixels: usize,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     paints: Vec<Paint>,
@@ -158,12 +161,29 @@ struct FrameData {
 impl FrameData {
     fn clear(&mut self) {
         self.shader_images.clear();
+        self.tiles.clear();
+        self.tile_pixels = 0;
         self.vertices.clear();
         self.indices.clear();
         self.paints.clear();
         self.stops.clear();
         self.clips.clear();
         self.passes.clear();
+    }
+}
+
+struct CachedImage {
+    view: wgpu::TextureView,
+    bindings: [std::sync::OnceLock<Arc<wgpu::BindGroup>>; 4],
+}
+
+impl ImageSampling {
+    fn mode(self) -> u32 {
+        match self {
+            Self::Nearest | Self::Linear => 1,
+            Self::Trilinear => 4,
+            Self::Bicubic => 5,
+        }
     }
 }
 
@@ -183,9 +203,11 @@ pub struct GpuRenderer {
     scene_bindings: Option<([wgpu::Buffer; 3], wgpu::BindGroup)>,
     image_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    linear_sampler: wgpu::Sampler,
+    mip_sampler: wgpu::Sampler,
     repeat_sampler: wgpu::Sampler,
     white: Arc<wgpu::BindGroup>,
-    images: Cache<(u64, bool), wgpu::BindGroup>,
+    images: Cache<(u64, bool), CachedImage>,
     shaders: Cache<String, wgpu::ComputePipeline>,
     shader_targets: Cache<shader::TargetKey, shader::Target>,
     multisample: Option<([u32; 2], wgpu::TextureView)>,
@@ -279,8 +301,21 @@ impl GpuRenderer {
             scene_pipeline("translucent", depth_state(false), &transparency::targets());
         let transparency = transparency::Composite::new(&device, format);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Ika linear image"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let mip_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Ika trilinear image"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
         let repeat_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Ika repeating alpha pattern"),
+            label: Some("Ika repeating image"),
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
@@ -306,6 +341,8 @@ impl GpuRenderer {
             scene_bindings: None,
             image_layout,
             sampler,
+            linear_sampler,
+            mip_sampler,
             repeat_sampler,
             white,
             images: Cache::new(128 * 1024 * 1024, 256),
@@ -676,13 +713,32 @@ impl GpuRenderer {
                             revision,
                             size,
                             pixels,
-                        }) => (self.image(revision, size, pixels, false)?, 1, None),
+                            sampling,
+                        }) => (
+                            self.image(revision, size, pixels, false, sampling)?,
+                            sampling.mode(),
+                            None,
+                        ),
+                        Some(Image::Texture { view, sampling }) => (
+                            Arc::new(bind_image(
+                                &self.device,
+                                &self.image_layout,
+                                self.image_sampler(sampling),
+                                view,
+                            )),
+                            sampling.mode(),
+                            None,
+                        ),
                         Some(Image::AlphaPattern {
                             revision,
                             size,
                             pixels,
                             uv,
-                        }) => (self.image(revision, size, pixels, true)?, 3, Some(uv)),
+                        }) => (
+                            self.image(revision, size, pixels, true, ImageSampling::Nearest)?,
+                            3,
+                            Some(uv),
+                        ),
                         Some(Image::Shader { identity, shader }) => {
                             let slot = frame.shader_images.len();
                             let group = match frame.shader_images.entry(identity) {
@@ -703,6 +759,42 @@ impl GpuRenderer {
                         Coverage::from_primitive(geometry)
                     };
                     append_draw(draws, indices, image, coverage);
+                }
+                Command::Tile {
+                    geometry,
+                    commands,
+                    size,
+                    identity,
+                    uv,
+                } => {
+                    let image = if let Some(image) = frame.tiles.get(&identity) {
+                        image.clone()
+                    } else {
+                        const TILE_PIXEL_BUDGET: usize = 16_777_216;
+                        let area = (size[0] as usize).saturating_mul(size[1] as usize);
+                        frame.tile_pixels = frame.tile_pixels.saturating_add(area);
+                        if frame.tile_pixels > TILE_PIXEL_BUDGET {
+                            return Err(
+                                "Ika vector tiles exceed the 16-megapixel frame budget".into()
+                            );
+                        }
+                        let tile = Region {
+                            origin: [0; 2],
+                            size,
+                        };
+                        let (_, view) =
+                            self.collect_layer(commands, tile, false, false, frame, encoder)?;
+                        let image = Arc::new(bind_image(
+                            &self.device,
+                            &self.image_layout,
+                            &self.repeat_sampler,
+                            &view,
+                        ));
+                        frame.tiles.insert(identity, image.clone());
+                        image
+                    };
+                    let indices = frame.push(geometry, None, region, 2, Some(uv))?;
+                    append_draw(draws, indices, image, Coverage::Translucent);
                 }
                 Command::Material { geometry, material } => {
                     let indices = frame.push(geometry, None, region, 1, None)?;
@@ -725,52 +817,31 @@ impl GpuRenderer {
                     region: child_region,
                     effect,
                 } => {
-                    self.check_dimensions(child_region.size)?;
                     let inherited = effect.is_normal()
                         && uses_backdrop
                         && commands.iter().any(DrawCommand::reads_backdrop);
                     // Preserve the entire parent sampling domain, including
                     // the pixels outside the group's output rectangle.
                     let child_target = if inherited { region } else { child_region };
-                    let mut child = Vec::new();
-                    self.collect(
+                    if inherited {
+                        self.check_dimensions(child_region.size)?;
+                    }
+                    let (pass, view) = self.collect_layer(
                         commands,
                         child_target,
                         inherited,
+                        depth,
                         frame,
-                        &mut child,
                         encoder,
                     )?;
-                    if depth && (inherited || child.iter().any(|draw| draw.material().is_some())) {
-                        return Err("surface materials require a 2D layer".into());
-                    }
-                    let pass = frame.passes.len();
-                    let view = self
-                        .scratch
-                        .target(
-                            &self.device,
-                            self.format,
-                            scratch::Kind::ResolvedLayer,
-                            child_target.size,
-                            pass,
-                        )
-                        .view
-                        .clone();
-                    frame.passes.push(Pass {
-                        depth,
-                        inherited,
-                        size: child_target.size,
-                        draws: child,
-                        target: view.clone(),
-                    });
                     if !effect.is_normal() {
                         let prepared = self.materials.prepare_layer(
                             &self.device,
                             self.format,
                             region.size,
-                            effect,
+                            &effect,
                             opacity,
-                            view,
+                            (child_target.origin, view),
                         )?;
                         draws.push(Draw {
                             indices: frame.composite(1., region, child_region, child_target)?,
@@ -808,37 +879,90 @@ impl GpuRenderer {
         Ok(())
     }
 
+    fn collect_layer(
+        &mut self,
+        commands: &[impl DrawCommand],
+        target: Region,
+        inherited: bool,
+        depth: bool,
+        frame: &mut FrameData,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<(usize, wgpu::TextureView), String> {
+        self.check_dimensions(target.size)?;
+        let mut draws = Vec::new();
+        self.collect(commands, target, inherited, frame, &mut draws, encoder)?;
+        if depth && (inherited || draws.iter().any(|draw| draw.material().is_some())) {
+            return Err("surface materials require a 2D layer".into());
+        }
+        let pass = frame.passes.len();
+        let view = self
+            .scratch
+            .target(
+                &self.device,
+                self.format,
+                scratch::Kind::ResolvedLayer,
+                target.size,
+                pass,
+            )
+            .view
+            .clone();
+        frame.passes.push(Pass {
+            depth,
+            inherited,
+            size: target.size,
+            draws,
+            target: view.clone(),
+        });
+        Ok((pass, view))
+    }
+
+    fn image_sampler(&self, sampling: ImageSampling) -> &wgpu::Sampler {
+        match sampling {
+            ImageSampling::Nearest | ImageSampling::Bicubic => &self.sampler,
+            ImageSampling::Linear => &self.linear_sampler,
+            ImageSampling::Trilinear => &self.mip_sampler,
+        }
+    }
+
     fn image(
         &mut self,
         revision: u64,
         size: [u32; 2],
         pixels: &[u8],
         repeat: bool,
+        sampling: ImageSampling,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
         let key = (revision, repeat);
-        if let Some(binding) = self.images.get(&key) {
-            return Ok(binding);
-        }
-        self.check_dimensions(size)?;
-        let pixel_bytes = (size[0] as usize)
-            .checked_mul(size[1] as usize)
-            .and_then(|count| count.checked_mul(if repeat { 1 } else { 4 }));
-        if pixel_bytes != Some(pixels.len()) {
-            return Err("image pixels do not match its dimensions".into());
-        }
-        let view = image_view(&self.device, &self.queue, size, pixels, repeat);
-        let binding = Arc::new(bind_image(
-            &self.device,
-            &self.image_layout,
-            if repeat {
-                &self.repeat_sampler
-            } else {
-                &self.sampler
-            },
-            &view,
-        ));
-        self.images.insert(key, binding.clone(), pixels.len());
-        Ok(binding)
+        let image = if let Some(cached) = self.images.get(&key) {
+            cached
+        } else {
+            self.check_dimensions(size)?;
+            let pixel_bytes = (size[0] as usize)
+                .checked_mul(size[1] as usize)
+                .and_then(|count| count.checked_mul(if repeat { 1 } else { 4 }));
+            if pixel_bytes != Some(pixels.len()) {
+                return Err("image pixels do not match its dimensions".into());
+            }
+            let image = Arc::new(CachedImage {
+                view: image_view(&self.device, &self.queue, size, pixels, repeat),
+                bindings: std::array::from_fn(|_| std::sync::OnceLock::new()),
+            });
+            self.images.insert(key, image.clone(), pixels.len());
+            image
+        };
+        let binding = image.bindings[sampling as usize].get_or_init(|| {
+            Arc::new(bind_image(
+                &self.device,
+                &self.image_layout,
+                if repeat {
+                    &self.repeat_sampler
+                } else {
+                    self.image_sampler(sampling)
+                },
+                &image.view,
+            ))
+        });
+        Ok(binding.clone())
     }
 }
 
@@ -984,7 +1108,14 @@ impl FrameData {
                 ],
             }
         }));
-        let [x, y, offset] = primitive.brush.axis;
+        let (axis, radial, radial_mode) = match primitive.brush.gradient {
+            Gradient::Linear(axis) => (axis, [[0.; 4]; 2], 0),
+            Gradient::Radial { inverse, focus } => {
+                let [xx, xy, yx, yy, tx, ty] = inverse.to_cols_array();
+                ([0.; 3], [[xx, yx, tx, focus.x], [xy, yy, ty, focus.y]], 1)
+            }
+        };
+        let [x, y, offset] = axis;
         let projection = face.as_ref().map_or([[0.; 4]; 4], |face| {
             let scale = Vec2::new(2. / viewport.x, -2. / viewport.y);
             let transform = primitive.transform;
@@ -1001,12 +1132,13 @@ impl FrameData {
         let draw = self.paints.len() as u32;
         self.paints.push(Paint {
             axis_opacity: [x, y, offset, primitive.opacity],
+            radial,
             projection,
             normal: primitive.normal.map_or([0.; 4], |[x, y, z]| [x, y, z, 1.]),
             depth: primitive.depth.map_or([0.; 4], |[x, y, z]| [x, y, z, 0.]),
             stops: [stops, self.stops.len() as u32],
             clips: [clips, self.clips.len() as u32],
-            image: [mode, 0, 0, 0],
+            image: [mode, primitive.brush.spread as u32, radial_mode, 0],
         });
         let bounds = primitive.bounds;
         let vertices = primitive

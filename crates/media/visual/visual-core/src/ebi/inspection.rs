@@ -1,4 +1,4 @@
-//! Event-driven rendered-item inspection. The UI submits clicks; this worker owns Skia caches.
+//! Event-driven rendered-item inspection. The UI submits clicks; this worker owns the inspection cache.
 use ebi_core::Fraction;
 use ebi_runtime::{
     Observation,

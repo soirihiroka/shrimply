@@ -29,7 +29,7 @@ pub enum WaveformState<'a> {
 pub use crate::paint::{NaturalEndMarker, PreviewTimeMode, TimedItemBox};
 
 pub struct TimelineDraw<'a> {
-    pub painter: &'a TimelinePainter,
+    pub painter: &'a TimelinePainter<'a>,
     pub waveforms: &'a WaveformMap,
     pub timeline_x: f64,
     pub timeline_width: f64,

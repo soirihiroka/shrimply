@@ -11,12 +11,7 @@ use std::sync::{Arc, Mutex};
 use ash::vk::Handle;
 use ash::{Entry, Instance, vk};
 use shrimply_gpu_cuda::{CudaContext, sys};
-use shrimply_project_document::project::CanvasSize;
-use shrimply_project_evaluation::{TransformEvaluation, TransformExpressionCache};
-use shrimply_visual_core::generated::draw_visual;
 use shrimply_visual_frame::cuda::{VisualFormat, VisualFrame, VisualPlane};
-use skia_safe::ColorType;
-use skia_safe::gpu::{self, backend_render_targets, direct_contexts, surfaces, vk as skia_vk};
 
 use super::{bind_context, cuda_check};
 use crate::layer::VectorOperation;
@@ -30,8 +25,6 @@ pub(crate) use shrimply_visual_core::generated::GeneratedVisual;
 pub(super) use visual::visual_frame_from_canvas;
 
 const MAX_CACHED_INTEROP_FRAMES: usize = 3;
-const VECTOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
-const VECTOR_SKIA_FORMAT: skia_vk::Format = skia_vk::Format::R8G8B8A8_UNORM;
 static IMPORTED_VULKAN_FRAMES: AtomicU64 = AtomicU64::new(0);
 static IMPORTED_VULKAN_BYTES: AtomicU64 = AtomicU64::new(0);
 
@@ -47,12 +40,8 @@ pub struct GeneratedGpuRenderer {
     external_semaphore: ash::khr::external_semaphore_fd::Device,
     #[cfg(windows)]
     external_semaphore: ash::khr::external_semaphore_win32::Device,
-    skia: gpu::DirectContext,
-    expression_cache: TransformExpressionCache,
     gaussian_3d: Option<shrimply_3dgs_vulkan::Renderer>,
     interop_frames: Arc<Mutex<Vec<ImportedVulkanFrame>>>,
-    vector_image: Option<(u32, u32, VulkanImage)>,
-    vector_frame: Option<(VectorRenderKey, VisualFrame)>,
     background_frame: Option<(background::RenderKey, VisualFrame)>,
     background: Option<background::Renderer>,
     manim: Option<shrimply_manim_cuda::Renderer>,
@@ -63,7 +52,7 @@ pub struct GeneratedGpuRenderer {
     image_copy: Option<(VulkanCommandBuffer, VulkanFence)>,
     // Drop after every renderer that owns command buffers allocated from it.
     command_pool: VulkanCommandPool,
-    // Drop last so Skia and all renderer-owned Vulkan handles are gone before the device.
+    // Drop last so renderer-owned Vulkan handles are gone before the device.
     vulkan: Arc<VulkanDevice>,
 }
 
@@ -72,13 +61,6 @@ struct OidnDenoiser {
     // Filters and their OIDN device must be dropped before their CUDA stream.
     stream: Arc<shrimply_gpu_cuda::CudaStream>,
 }
-#[derive(PartialEq)]
-struct VectorRenderKey {
-    source: (std::any::TypeId, u64),
-    sizes: (CanvasSize, CanvasSize),
-    operations: Vec<VectorOperation>,
-}
-
 impl GeneratedGpuRenderer {
     pub fn new() -> Result<Self, String> {
         let entry = unsafe { Entry::load() }.map_err(|error| format!("load Vulkan: {error}"))?;
@@ -187,15 +169,6 @@ impl GeneratedGpuRenderer {
         let external_semaphore =
             ash::khr::external_semaphore_win32::Device::new(&vulkan.instance, &vulkan.device);
 
-        let skia = make_skia_context(
-            &vulkan._entry,
-            &vulkan.instance,
-            &vulkan.device,
-            physical_device,
-            queue,
-            queue_family_index,
-        )?;
-
         Ok(Self {
             vulkan,
             physical_device,
@@ -205,12 +178,8 @@ impl GeneratedGpuRenderer {
             image_copy: None,
             external_memory,
             external_semaphore,
-            skia,
-            expression_cache: TransformExpressionCache::default(),
             gaussian_3d: None,
             interop_frames: Arc::new(Mutex::new(Vec::new())),
-            vector_image: None,
-            vector_frame: None,
             background_frame: None,
             background: None,
             manim: None,
@@ -389,91 +358,6 @@ impl GeneratedGpuRenderer {
         self.import_buffer_to_cuda(context, source.width(), source.height(), output)
     }
 
-    pub(crate) fn render_visual(
-        &mut self,
-        context: Arc<CudaContext>,
-        canvas_sizes: (CanvasSize, CanvasSize),
-        visual: &dyn GeneratedVisual,
-        eval: &TransformEvaluation,
-        operations: &[VectorOperation],
-    ) -> Result<VisualFrame, String> {
-        let _measurement = shrimply_profiling::measure("Generated visual / Total");
-        let key = visual.cache_key().map(|source| VectorRenderKey {
-            source,
-            sizes: canvas_sizes,
-            operations: operations.to_vec(),
-        });
-        if let Some((previous, frame)) = &self.vector_frame
-            && key.as_ref() == Some(previous)
-        {
-            shrimply_profiling::increment("Generated vector GPU cache / Hit");
-            return Ok(frame.clone());
-        }
-        if key.is_some() {
-            shrimply_profiling::increment("Generated vector GPU cache / Miss");
-        }
-        self.vector_frame = None;
-        let render_size = canvas_sizes.0;
-        let width = render_size.width.max(1);
-        let height = render_size.height.max(1);
-        let (image, imported) = {
-            let _measurement = shrimply_profiling::measure("Generated visual / Allocate targets");
-            let image = match self.vector_image.take() {
-                Some((w, h, image)) if w == width && h == height => image,
-                _ => self.create_render_image(width, height)?,
-            };
-            let imported = self.acquire_interop_buffer(
-                context,
-                u64::from(width) * u64::from(height) * size_of::<u32>() as u64,
-            )?;
-            (image, imported)
-        };
-
-        {
-            let _measurement = shrimply_profiling::measure("Generated visual / Skia draw and sync");
-            let mut surface = self.surface_for_image(width, height, image.image)?;
-            draw_visual(
-                surface.canvas(),
-                canvas_sizes,
-                visual,
-                operations,
-                eval,
-                &mut self.expression_cache,
-            );
-            self.skia
-                .flush_and_submit_surface(&mut surface, skia_safe::gpu::SyncCpu::Yes);
-            if self.skia.oomed() {
-                return Err("Skia GPU ran out of memory".to_string());
-            }
-            shrimply_profiling::set_counter(
-                "Generated Skia GPU cache bytes",
-                self.skia.resource_cache_usage().resource_bytes as u64,
-            );
-        }
-
-        {
-            let _measurement =
-                shrimply_profiling::measure("Generated visual / Vulkan copy and wait");
-            self.copy_image_to_buffer(
-                width,
-                height,
-                image.image,
-                imported._buffer.buffer,
-                ImageCopySource::ColorAttachment,
-            )?;
-        }
-        let _measurement = shrimply_profiling::measure("Generated visual / CUDA import");
-        self.vector_image = Some((width, height, image));
-        let frame = self.visual_frame_from_imported(
-            width,
-            height,
-            imported,
-            Some(self.interop_frames.clone()),
-        )?;
-        self.vector_frame = key.map(|key| (key, frame.clone()));
-        Ok(frame)
-    }
-
     fn acquire_interop_buffer(
         &mut self,
         context: Arc<CudaContext>,
@@ -498,59 +382,6 @@ impl GeneratedGpuRenderer {
                 self.import_buffer_to_cuda_allocation(context, buffer, None)
             }
         }
-    }
-
-    fn create_render_image(&mut self, width: u32, height: u32) -> Result<VulkanImage, String> {
-        let image_info = vk::ImageCreateInfo::default()
-            .image_type(vk::ImageType::TYPE_2D)
-            .format(VECTOR_FORMAT)
-            .extent(vk::Extent3D {
-                width,
-                height,
-                depth: 1,
-            })
-            .mip_levels(1)
-            .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
-            .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .initial_layout(vk::ImageLayout::UNDEFINED);
-        let image = unsafe { self.vulkan.device.create_image(&image_info, None) }
-            .map_err(|error| format!("create Vulkan generated image: {error:?}"))?;
-        let requirements = unsafe { self.vulkan.device.get_image_memory_requirements(image) };
-        let memory_type = match self.memory_type(
-            requirements.memory_type_bits,
-            vk::MemoryPropertyFlags::DEVICE_LOCAL,
-        ) {
-            Ok(memory_type) => memory_type,
-            Err(error) => {
-                unsafe { self.vulkan.device.destroy_image(image, None) };
-                return Err(error);
-            }
-        };
-        let allocate_info = vk::MemoryAllocateInfo::default()
-            .allocation_size(requirements.size)
-            .memory_type_index(memory_type);
-        let memory = match unsafe { self.vulkan.device.allocate_memory(&allocate_info, None) } {
-            Ok(memory) => memory,
-            Err(error) => {
-                unsafe { self.vulkan.device.destroy_image(image, None) };
-                return Err(format!("allocate Vulkan generated image memory: {error:?}"));
-            }
-        };
-        if let Err(error) = unsafe { self.vulkan.device.bind_image_memory(image, memory, 0) } {
-            unsafe {
-                self.vulkan.device.destroy_image(image, None);
-                self.vulkan.device.free_memory(memory, None);
-            }
-            return Err(format!("bind Vulkan generated image memory: {error:?}"));
-        }
-        Ok(VulkanImage {
-            vulkan: self.vulkan.clone(),
-            image,
-            memory,
-        })
     }
 
     fn create_exported_buffer(&mut self, size: u64) -> Result<ExportedBuffer, String> {
@@ -624,8 +455,6 @@ impl GeneratedGpuRenderer {
     pub(super) fn release_render_surfaces(&mut self, requested_bytes: u64) -> Result<bool, String> {
         let background_frame = self.background_frame.take().map(|(_, frame)| frame.bytes());
         let mut released = background_frame.is_some();
-        released |= self.vector_frame.take().is_some();
-        released |= self.vector_image.take().is_some();
         released |= self.image_copy.take().is_some();
         let interop_frames = self
             .interop_frames
@@ -641,20 +470,16 @@ impl GeneratedGpuRenderer {
                 shrimply_gpu_cuda_memory::global().note_manim_render_surface_release();
             }
         }
-        let retained = self.skia.resource_cache_usage().resource_bytes;
-        shrimply_profiling::set_counter("Generated Skia GPU cache bytes", retained as u64);
         if released {
             tracing::warn!(
                 requested_bytes,
                 background_frame_bytes = background_frame.unwrap_or(0),
                 interop_frames,
-                retained,
                 "released cached generated-renderer GPU resources"
             );
         } else {
             tracing::debug!(
                 requested_bytes,
-                retained,
                 "generated renderer had no cached GPU resources to release"
             );
         }
@@ -679,48 +504,7 @@ impl GeneratedGpuRenderer {
         released |= self.mesh_flow.take().is_some();
         released |= self.optix_denoiser.take().is_some();
         released |= self.oidn_denoiser.take().is_some();
-        let skia_before = self.skia.resource_cache_usage().resource_bytes;
-        self.skia.free_gpu_resources();
-        let skia_retained = self.skia.resource_cache_usage().resource_bytes;
-        released |= skia_retained < skia_before;
-        shrimply_profiling::set_counter("Generated Skia GPU cache bytes", skia_retained as u64);
         released
-    }
-
-    fn surface_for_image(
-        &mut self,
-        width: u32,
-        height: u32,
-        image: vk::Image,
-    ) -> Result<skia_safe::Surface, String> {
-        let alloc = skia_vk::Alloc::default();
-        let image_info = unsafe {
-            skia_vk::ImageInfo::new(
-                image.as_raw() as _,
-                alloc,
-                skia_vk::ImageTiling::OPTIMAL,
-                skia_vk::ImageLayout::UNDEFINED,
-                VECTOR_SKIA_FORMAT,
-                1,
-                self.queue_family_index,
-                None,
-                None,
-                skia_vk::SharingMode::EXCLUSIVE,
-            )
-        };
-        let target = backend_render_targets::make_vk((width as i32, height as i32), &image_info);
-        let surface = surfaces::wrap_backend_render_target(
-            &mut self.skia,
-            &target,
-            gpu::SurfaceOrigin::TopLeft,
-            ColorType::RGBA8888,
-            None,
-            None,
-        );
-        if surface.is_none() && self.skia.oomed() {
-            return Err("Skia GPU ran out of memory while creating a surface".to_string());
-        }
-        surface.ok_or_else(|| "wrap Vulkan generated image in Skia surface".to_string())
     }
 
     fn copy_image_to_buffer(
@@ -798,11 +582,6 @@ impl GeneratedGpuRenderer {
         .map_err(|error| format!("begin Vulkan generated copy command buffer: {error:?}"))?;
 
         let (old_layout, source_stage, source_access) = match source {
-            ImageCopySource::ColorAttachment => (
-                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-            ),
             ImageCopySource::RayTracing => (
                 vk::ImageLayout::GENERAL,
                 vk::PipelineStageFlags::RAY_TRACING_SHADER_KHR,
@@ -1216,15 +995,8 @@ pub(super) fn wait_for_vulkan_idle_or_device_lost(device: &ash::Device) {
 
 #[derive(Clone, Copy)]
 pub(super) enum ImageCopySource {
-    ColorAttachment,
     RayTracing,
     TransferSource,
-}
-
-impl Drop for GeneratedGpuRenderer {
-    fn drop(&mut self) {
-        self.skia.release_resources_and_abandon();
-    }
 }
 
 struct VulkanDevice {
@@ -1372,21 +1144,6 @@ impl Drop for VulkanSemaphore {
 impl Drop for VulkanFence {
     fn drop(&mut self) {
         unsafe { self.vulkan.device.destroy_fence(self.handle, None) };
-    }
-}
-
-struct VulkanImage {
-    vulkan: Arc<VulkanDevice>,
-    image: vk::Image,
-    memory: vk::DeviceMemory,
-}
-
-impl Drop for VulkanImage {
-    fn drop(&mut self) {
-        unsafe {
-            self.vulkan.device.destroy_image(self.image, None);
-            self.vulkan.device.free_memory(self.memory, None);
-        }
     }
 }
 
@@ -1593,53 +1350,6 @@ fn pick_physical_device(instance: &Instance) -> Result<(vk::PhysicalDevice, u32)
     Err(format!(
         "No Vulkan graphics device matches selected CUDA device {ordinal}"
     ))
-}
-
-fn make_skia_context(
-    entry: &Entry,
-    instance: &Instance,
-    device: &ash::Device,
-    physical_device: vk::PhysicalDevice,
-    queue: vk::Queue,
-    queue_family_index: u32,
-) -> Result<gpu::DirectContext, String> {
-    let get_proc = |get: skia_vk::GetProcOf| {
-        let proc = match get {
-            skia_vk::GetProcOf::Instance(instance_handle, name) => {
-                let instance = vk::Instance::from_raw(instance_handle as u64);
-                unsafe { entry.get_instance_proc_addr(instance, name) }
-            }
-            skia_vk::GetProcOf::Device(device_handle, name) => {
-                let device = vk::Device::from_raw(device_handle as u64);
-                unsafe { instance.get_device_proc_addr(device, name) }
-            }
-        };
-        proc.map(|func| func as _).unwrap_or(ptr::null())
-    };
-    let backend = unsafe {
-        skia_vk::BackendContext::new_builder(
-            instance.handle().as_raw() as _,
-            physical_device.as_raw() as _,
-            device.handle().as_raw() as _,
-            (queue.as_raw() as _, queue_family_index as usize),
-            &get_proc,
-            Some(skia_vk::Version::new(1, 1, 0)),
-        )
-        .with_extensions(
-            &[],
-            &[
-                "VK_KHR_external_memory",
-                extension_name(external_memory_extension()),
-            ],
-        )
-        .build()
-    };
-    direct_contexts::make_vulkan(&backend, None)
-        .ok_or_else(|| "create Skia Vulkan direct context".to_string())
-}
-
-fn extension_name(name: &'static CStr) -> &'static str {
-    name.to_str().unwrap_or_default()
 }
 
 #[cfg(target_os = "linux")]

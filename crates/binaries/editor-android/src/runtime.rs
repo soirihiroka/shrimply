@@ -1058,13 +1058,9 @@ mod tests {
         );
         runtime.request(&json!({"op":"seek","frame":30})).unwrap();
         let project = runtime.backend.shared_project().unwrap();
-        let mut recorder = skia_safe::PictureRecorder::new();
+        let canvas = ika::gpu::canvas::Canvas::new([800, 320]);
         let scene = runtime.timeline.as_mut().unwrap();
-        scene.draw(
-            recorder.begin_recording(skia_safe::Rect::from_wh(800.0, 320.0), false),
-            panko::vec2(800.0, 320.0),
-        );
-        recorder.finish_recording_as_picture(None).unwrap();
+        scene.draw(&canvas, panko::vec2(800.0, 320.0));
         let view = scene.view();
         let x = view.timeline_x()
             + (player::current_time(&runtime.player).as_secs_f64() - view.scroll_seconds)

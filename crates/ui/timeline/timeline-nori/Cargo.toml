@@ -39,5 +39,6 @@ shrimply-cross-ui-theme = { workspace = true }
 shrimply-i18n = { workspace = true }
 tracing.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
-skia-safe.workspace = true
+ika = { workspace = true, features = ["draw", "scene", "icon-draw"] }
+lyon_path = "1"
 shrimply-timeline-snap = { workspace = true }

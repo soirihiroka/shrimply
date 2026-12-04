@@ -153,7 +153,7 @@ def build_pdf(args, sources, root):
         return
     # These existing PDF codecs used to be obtained incidentally from OpenCV.
     # Build their pinned upstream sources directly, preserving JPEG/JPEG2000 PDF support.
-    # OpenCV built the v7 ABI; preserve it for Skia and the existing PDF backend.
+    # OpenCV built the v7 ABI; preserve it for the PDF backend.
     jpeg = source(sources, f"libjpeg-turbo-{JPEG_VERSION}", f"https://codeload.github.com/libjpeg-turbo/libjpeg-turbo/tar.gz/refs/tags/{JPEG_VERSION}", JPEG_SHA256)
     cmake_build(args, root, "jpeg", jpeg, ["-DENABLE_SHARED=OFF", "-DENABLE_STATIC=ON", "-DWITH_JPEG7=ON", "-DWITH_TURBOJPEG=OFF", "-DWITH_TOOLS=OFF", "-DWITH_TESTS=OFF"])
     openjpeg = source(sources, f"openjpeg-{OPENJPEG_VERSION}", f"https://codeload.github.com/uclouvain/openjpeg/tar.gz/refs/tags/v{OPENJPEG_VERSION}", OPENJPEG_SHA256)

@@ -27,6 +27,7 @@ fn main() {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../render-core/shaders");
     println!("cargo:rerun-if-changed=../../../vendor/vision/shaders");
     let output = PathBuf::from(std::env::var_os("OUT_DIR").expect("Vulkan shader output"));
+    compile_present_shaders(&output);
     let compiler = shrimply_slang_build::Compiler::new(&directory, &output);
     let precise_compiler = shrimply_slang_build::Compiler::new(&directory, &output).precise_math();
     let mut generated = String::new();
@@ -588,4 +589,38 @@ fn prepare_portable_shader(output: &std::path::Path, source: &str) -> String {
     );
     std::fs::rename(&temporary, &destination).expect("install validated Vulkan shader");
     filename
+}
+
+#[cfg(target_os = "linux")]
+fn compile_present_shaders(output: &std::path::Path) {
+    println!("cargo:rerun-if-changed=src/surface/present.wgsl");
+    let source = include_str!("src/surface/present.wgsl");
+    let module = naga::front::wgsl::parse_str(source)
+        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::IMMEDIATES,
+    )
+    .validate(&module)
+    .expect("validate native presentation shader");
+    let mut options = naga::back::spv::Options::default();
+    // The vertex computes Vulkan's top-left framebuffer convention directly.
+    options
+        .flags
+        .remove(naga::back::spv::WriterFlags::ADJUST_COORDINATE_SPACE);
+    for entry in &module.entry_points {
+        let words = naga::back::spv::write_vec(
+            &module,
+            &info,
+            &options,
+            Some(&naga::back::spv::PipelineOptions {
+                shader_stage: entry.stage,
+                entry_point: entry.name.clone(),
+            }),
+        )
+        .expect("compile native presentation shader");
+        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        std::fs::write(output.join(format!("present_{}.spv", entry.name)), bytes)
+            .expect("write native presentation shader");
+    }
 }

@@ -11,7 +11,7 @@ const FRAME_LABEL_ALPHA: f32 = 0.7;
 const FRAME_SHADE_ALPHA: f32 = 0.22;
 
 pub struct Draw<'a> {
-    pub painter: &'a TimelinePainter,
+    pub painter: &'a TimelinePainter<'a>,
     pub width: f64,
     pub content_height: f64,
     pub ruler_height: f64,

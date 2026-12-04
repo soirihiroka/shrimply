@@ -5,10 +5,12 @@ mod layout;
 pub use layout::configure_web_fonts;
 #[cfg(all(feature = "system", not(target_arch = "wasm32")))]
 pub use layout::system_outlines;
-pub use layout::{LayoutOptions, epoch, family_available, layout, register_font_faces};
+pub use layout::{
+    LayoutOptions, epoch, family_available, layout, layout_with, register_font_faces,
+};
 
 use crate::{ShapedText, TextSegment};
-use parley::{Layout, PositionedLayoutItem};
+use parley::{Brush, GlyphRun, Layout, PositionedLayoutItem};
 use skrifa::{
     FontRef, MetadataProvider,
     instance::Size,
@@ -22,7 +24,7 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
         .map_err(|error| format!("invalid font: {error}"))
 }
 
-pub fn first_baseline(layout: &Layout<()>) -> f32 {
+pub fn first_baseline<B: Brush>(layout: &Layout<B>) -> f32 {
     layout
         .lines()
         .next()
@@ -49,43 +51,7 @@ pub fn outlines(layout: &Layout<()>, max_bytes: usize) -> Result<Arc<ShapedText>
             let PositionedLayoutItem::GlyphRun(glyphs) = item else {
                 continue;
             };
-            let run = glyphs.run();
-            let font = run.font();
-            let synthesis = run.synthesis();
-            pen.skew = synthesis
-                .skew()
-                .map_or(0., |angle| angle.to_radians().tan());
-            let face = FontRef::from_index(font.data.as_ref(), font.index)
-                .map_err(|error| format!("text font: {error}"))?;
-            let outlines = face.outline_glyphs();
-            let coords: Vec<_> = run
-                .normalized_coords()
-                .iter()
-                .map(|coord| skrifa::instance::NormalizedCoord::from_bits(coord.to_bits()))
-                .collect();
-            let settings = || DrawSettings::unhinted(Size::new(run.font_size()), coords.as_slice());
-            for glyph in glyphs.positioned_glyphs() {
-                if glyph.id == 0 {
-                    return Err("font has a missing glyph; choose an outline font with the necessary glyphs".into());
-                }
-                let outline = outlines
-                    .get(glyph.id.into())
-                    .ok_or("color and bitmap glyphs require an outline font")?;
-                pen.offset = [f64::from(glyph.x), f64::from(glyph.y - baseline)];
-                outline
-                    .draw(settings(), &mut pen)
-                    .map_err(|error| format!("glyph outline: {error}"))?;
-                if synthesis.embolden() {
-                    // Overlapping nonzero-filled contours give single-face fonts a bolder stroke.
-                    pen.offset[0] += f64::from(run.font_size()) / 24.;
-                    outline
-                        .draw(settings(), &mut pen)
-                        .map_err(|error| format!("bold glyph outline: {error}"))?;
-                }
-                if pen.outline.len() > max_bytes / std::mem::size_of::<TextSegment>() {
-                    return Err("text exceeds its glyph outline byte budget".into());
-                }
-            }
+            append_run(&mut pen, &glyphs, baseline, max_bytes)?;
         }
     }
     Ok(Arc::new(ShapedText::from_outlines(
@@ -93,6 +59,141 @@ pub fn outlines(layout: &Layout<()>, max_bytes: usize) -> Result<Arc<ShapedText>
         pen.outline,
         advance,
         [0., f64::from(-baseline)],
+    )))
+}
+
+/// Visit styled outlines in top-left layout coordinates.
+pub fn visit_runs<B: Brush>(
+    layout: &Layout<B>,
+    visible_y: Option<[f32; 2]>,
+    max_bytes: usize,
+    mut visit: impl FnMut(&B, &[TextSegment]),
+) -> Result<(), String> {
+    let mut pen = Pen {
+        outline: Vec::new(),
+        offset: [0.; 2],
+        skew: 0.,
+        current: [0.; 2],
+        bounds: [0.; 4],
+    };
+    let mut remaining = max_bytes;
+    for line in layout.lines() {
+        let metrics = line.metrics();
+        if visible_y.is_some_and(|[top, bottom]| {
+            metrics.block_max_coord < top || metrics.block_min_coord > bottom
+        }) {
+            continue;
+        }
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(glyphs) = item else {
+                continue;
+            };
+            pen.outline.clear();
+            append_run(&mut pen, &glyphs, 0., remaining)?;
+            remaining -= pen.outline.len() * std::mem::size_of::<TextSegment>();
+            visit(&glyphs.style().brush, &pen.outline);
+        }
+    }
+    Ok(())
+}
+
+fn append_run<B: Brush>(
+    pen: &mut Pen,
+    glyphs: &GlyphRun<'_, B>,
+    baseline: f32,
+    max_bytes: usize,
+) -> Result<(), String> {
+    let run = glyphs.run();
+    let font = run.font();
+    let synthesis = run.synthesis();
+    pen.skew = synthesis
+        .skew()
+        .map_or(0., |angle| angle.to_radians().tan());
+    let face = FontRef::from_index(font.data.as_ref(), font.index)
+        .map_err(|error| format!("text font: {error}"))?;
+    let outlines = face.outline_glyphs();
+    let coords: Vec<_> = run
+        .normalized_coords()
+        .iter()
+        .map(|coord| skrifa::instance::NormalizedCoord::from_bits(coord.to_bits()))
+        .collect();
+    let settings = || DrawSettings::unhinted(Size::new(run.font_size()), coords.as_slice());
+    for glyph in glyphs.positioned_glyphs() {
+        if glyph.id == 0 {
+            return Err(
+                "font has a missing glyph; choose an outline font with the necessary glyphs".into(),
+            );
+        }
+        let outline = outlines
+            .get(glyph.id.into())
+            .ok_or("color and bitmap glyphs require an outline font")?;
+        pen.offset = [f64::from(glyph.x), f64::from(glyph.y - baseline)];
+        outline
+            .draw(settings(), pen)
+            .map_err(|error| format!("glyph outline: {error}"))?;
+        if synthesis.embolden() {
+            pen.offset[0] += f64::from(run.font_size()) / 24.;
+            outline
+                .draw(settings(), pen)
+                .map_err(|error| format!("bold glyph outline: {error}"))?;
+        }
+        if pen.outline.len() > max_bytes / std::mem::size_of::<TextSegment>() {
+            return Err("text exceeds its glyph outline byte budget".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "catalog")]
+pub(crate) fn exact_outline(
+    face: FontRef<'_>,
+    text: &str,
+    size: f32,
+) -> Result<Option<ShapedText>, String> {
+    let size = Size::new(size);
+    let map = face.charmap();
+    let outlines = face.outline_glyphs();
+    let bitmaps = face.bitmap_strikes();
+    let colors = face.color_glyphs();
+    let metrics = face.glyph_metrics(size, skrifa::instance::LocationRef::default());
+    let mut pen = Pen {
+        outline: Vec::new(),
+        offset: [0.; 2],
+        skew: 0.,
+        current: [0.; 2],
+        bounds: [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ],
+    };
+    for character in text.chars() {
+        let Some(glyph) = map.map(character) else {
+            return Ok(None);
+        };
+        if colors.get(glyph).is_some() || bitmaps.glyph_for_size(size, glyph).is_some() {
+            return Ok(None);
+        }
+        let Some(outline) = outlines.get(glyph) else {
+            return Ok(None);
+        };
+        outline
+            .draw(
+                DrawSettings::unhinted(size, skrifa::instance::LocationRef::default()),
+                &mut pen,
+            )
+            .map_err(|error| format!("font specimen glyph: {error}"))?;
+        pen.offset[0] += f64::from(metrics.advance_width(glyph).unwrap_or_default());
+    }
+    if pen.outline.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ShapedText::from_outlines(
+        pen.bounds,
+        pen.outline,
+        pen.offset[0],
+        [0.; 2],
     )))
 }
 

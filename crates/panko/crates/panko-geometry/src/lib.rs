@@ -8,10 +8,6 @@ mod ellipse;
 mod morph;
 pub mod optical_flow;
 mod projective;
-#[cfg(feature = "skia")]
-mod skia;
-#[cfg(feature = "skia")]
-pub use skia::*;
 pub mod snap;
 mod stabilization;
 mod transform;

@@ -24,8 +24,6 @@ pub use css::{css_color_names, parse_css_color};
 mod gdk;
 #[cfg(feature = "gif")]
 mod gif;
-#[cfg(feature = "skia")]
-mod skia;
 mod transparent_fill;
 pub use blend::LayerBlendMode;
 #[cfg(feature = "gif")]

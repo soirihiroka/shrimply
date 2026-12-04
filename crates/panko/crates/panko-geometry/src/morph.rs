@@ -1,5 +1,8 @@
 use panko::Vec2;
 
+mod lyon;
+pub use lyon::morph_path;
+
 const MANIM_SHAPE_TOLERANCE: f32 = 0.01;
 
 #[derive(Clone, Debug)]

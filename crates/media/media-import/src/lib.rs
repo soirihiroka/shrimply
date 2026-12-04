@@ -338,7 +338,7 @@ pub fn inspect(
         kind @ (VisualMediaKind::Image | VisualMediaKind::Svg | VisualMediaKind::Gif),
     ) = file_kind
     {
-        use shrimply_drawing::media::{self, animation::Animation};
+        use ika::media::{self, animation::Animation};
         let bytes = snapshot.read_bounded(media::MAX_SOURCE_BYTES)?;
         let (visual_kind, [width, height], duration, video_fps) =
             if let Some(mut animation) = Animation::probe(&bytes)? {

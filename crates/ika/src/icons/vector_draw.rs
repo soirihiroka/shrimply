@@ -227,10 +227,7 @@ fn paths(
                 normal: None,
                 transform,
                 clips: Arc::default(),
-                brush: Brush {
-                    stops: vec![[r, g, b, 1., 0.]],
-                    axis: [0.; 3],
-                },
+                brush: Brush::solid(Color::from_rgb(r, g, b)),
                 opacity: paint.opacity * paint_alpha,
                 bounds: draw::rect([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]),
             })));

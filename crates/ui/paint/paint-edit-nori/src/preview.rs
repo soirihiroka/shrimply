@@ -753,7 +753,7 @@ impl PaintMapping {
             canvas_operations
                 .iter()
                 .fold(local_to_canvas, |matrix, operation| match operation {
-                    CanvasOperation::Transform(transform) => transform.matrix * matrix,
+                    CanvasOperation::Transform(transform) => *transform * matrix,
                     _ => matrix,
                 });
         let item_to_screen = canvas_to_screen * interactive_to_canvas;
@@ -950,16 +950,15 @@ fn draw_paint_layer(
         renderer.opacity,
         renderer.blend_mode,
         |canvas| {
-            shrimply_preview_provider_nori::drawing::draw_with_operations(
-                canvas,
-                renderer.canvas_operations,
-                |canvas| {
+            canvas
+                .draw_operations(renderer.canvas_operations, || {
                     canvas.save();
                     canvas.concat(renderer.mapping.local_to_canvas);
                     draw(canvas);
                     canvas.restore();
-                },
-            );
+                    Ok(())
+                })
+                .expect("paint overlay records into the canvas");
         },
     );
     canvas.restore();

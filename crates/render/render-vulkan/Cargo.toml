@@ -26,11 +26,12 @@ libc.workspace = true
 shrimply-render-core = { workspace = true, features = ["shaders"] }
 shrimply-denoise-oidn.workspace = true
 panko-geometry.workspace = true
-skia-safe = { workspace = true, features = ["vulkan", "ganesh"] }
+panko.workspace = true
 tracing.workspace = true
 
 [target.'cfg(target_os = "linux")'.build-dependencies]
 pkg-config = "0.3"
+naga = { workspace = true, features = ["spv-out"] }
 serde_json.workspace = true
 shrimply-slang-build.workspace = true
 
@@ -42,4 +43,4 @@ shrimply-video-decoder = { workspace = true, optional = true }
 shrimply-visual-frame = { workspace = true, optional = true }
 shrimply-render-core = { workspace = true, features = ["shaders"] }
 panko-geometry.workspace = true
-skia-safe = { workspace = true, features = ["vulkan", "ganesh"] }
+panko.workspace = true

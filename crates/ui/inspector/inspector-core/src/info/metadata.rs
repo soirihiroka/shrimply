@@ -24,7 +24,7 @@ impl Artwork {
     }
 
     fn prepare(bytes: Vec<u8>) -> Result<Arc<Self>, String> {
-        let source = shrimply_drawing::media::prepare(&bytes)?;
+        let source = ika::media::prepare(&bytes)?;
         let thumbnail = source.thumbnail(super::ARTWORK_PREVIEW_HEIGHT)?;
         let [width, height] = thumbnail.size();
         let encoded = ika::image::encode_png(width, height, &thumbnail.rgba8()?)?;

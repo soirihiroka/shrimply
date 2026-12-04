@@ -1,5 +1,7 @@
 use super::FontPickerItem;
-use skia_safe::{Color, Font, Paint, Typeface, surfaces};
+use ika::{fonts::catalog::FontFace, gpu::canvas::Canvas};
+use panko::{Color, Vec2};
+use shrimply_components_nori::{Rect, font_grid::FontSpecimen};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
@@ -8,7 +10,7 @@ const SPECIMEN_SIZE: f32 = 100.0;
 const SPECIMEN_INSET: f32 = 18.0;
 const CACHE_ENTRIES: usize = 128;
 const WORKERS: usize = 2;
-pub(super) type Loader = Arc<dyn Fn(&FontPickerItem) -> Result<Typeface, String> + Send + Sync>;
+pub(super) type Loader = Arc<dyn Fn(&FontPickerItem) -> Result<FontFace, String> + Send + Sync>;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct Key {
@@ -130,57 +132,19 @@ impl Drop for Previews {
     }
 }
 
-fn render(face: Typeface, key: &Key) -> Result<Vec<u8>, String> {
-    // Check coverage before drawing: Skia must never substitute a different face.
-    let specimen = [
-        "Aa", "漢", "あ", "한", "ع", "א", "क", "অ", "ਕ", "ક", "க", "క", "ಕ", "മ", "සි", "ก", "ກ",
-        "က", "ក", "Ꭰ", "⠿", "😀", "☎", "∑",
-    ]
-    .into_iter()
-    .find(|sample| sample.chars().all(|c| face.unichar_to_glyph(c as i32) != 0))
-    .map(str::to_string)
-    .or_else(|| {
-        (0x21..=0xffff)
-            .filter_map(char::from_u32)
-            .find(|c| {
-                !c.is_control() && !c.is_whitespace() && face.unichar_to_glyph(*c as i32) != 0
-            })
-            .map(|c| c.to_string())
-    })
-    .ok_or_else(|| "This font has no displayable specimen".to_string())?;
+fn render(face: FontFace, key: &Key) -> Result<Vec<u8>, String> {
     let scale = key.scale as f32;
-    let edge = SPECIMEN_EDGE as f32;
-    let pixels = (edge * scale) as i32;
-    let mut surface =
-        surfaces::raster_n32_premul((pixels, pixels)).ok_or("Could not allocate a font preview")?;
-    let canvas = surface.canvas();
-    canvas.clear(Color::TRANSPARENT);
-    canvas.scale((scale, scale));
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(if key.dark {
-        Color::from_rgb(235, 235, 235)
-    } else {
-        Color::from_rgb(40, 40, 40)
-    });
-    let mut font = Font::new(face, SPECIMEN_SIZE);
-    let (_, bounds) = font.measure_str(&specimen, Some(&paint));
-    let available = edge - SPECIMEN_INSET * 2.0;
-    let fit = (available / bounds.width().max(1.0))
-        .min(available / bounds.height().max(1.0))
-        .min(1.0);
-    font.set_size(SPECIMEN_SIZE * fit);
-    let (_, bounds) = font.measure_str(&specimen, Some(&paint));
-    canvas.draw_str(
-        &specimen,
-        (
-            (edge - bounds.width()) / 2.0 - bounds.left,
-            (edge - bounds.height()) / 2.0 - bounds.top,
-        ),
-        &font,
-        &paint,
+    let edge = (SPECIMEN_EDGE as f32 * scale) as u32;
+    let inset = SPECIMEN_INSET * scale;
+    let channel = if key.dark { 235 } else { 40 };
+    let color = Color::from(Color::<u8>::from([channel; 3]));
+    let specimen = FontSpecimen::prepare(&face, SPECIMEN_SIZE * scale, color)?;
+    let canvas = Canvas::new([edge; 2]);
+    specimen.draw_centered(
+        &canvas,
+        Rect::from_min_size(Vec2::splat(inset), Vec2::splat(edge as f32 - 2.0 * inset)),
+        color,
     );
-    skia_safe::png_encoder::encode_image(None, &surface.image_snapshot(), &Default::default())
-        .map(|data| data.as_bytes().to_vec())
-        .ok_or_else(|| "Could not encode a font preview".to_string())
+    let pixels = canvas.read_straight_rgba(Color::TRANSPARENT)?;
+    ika::image::encode_png(edge, edge, &pixels)
 }

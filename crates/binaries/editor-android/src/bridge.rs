@@ -17,7 +17,7 @@ use shrimply_player_core as player;
 use shrimply_render_vulkan::surface::Renderer;
 use std::{
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, SyncSender},
     },
@@ -83,7 +83,8 @@ enum ProjectCommand {
 struct Frame {
     size: (u32, u32),
     palette: Option<crate::runtime::palette::NativePalette>,
-    picture: Option<skia_safe::Picture>,
+    drawing: Option<ika::gpu::canvas::Canvas>,
+    raster: OnceLock<shrimply_render_vulkan::Texture>,
     preview: Option<crate::preview::Frame>,
     density: f32,
     input_at: Option<Instant>,
@@ -146,8 +147,8 @@ fn publish_frame(targets: &RenderTargets, surface: usize, frame: Frame) {
     }
 }
 
-/// The canonical document, its history and Scene stay on one worker. Only Skia's
-/// immutable display list crosses to the Vulkan worker; no pixels cross the CPU.
+/// The canonical document, its history and scene stay on one worker. The
+/// Vulkan worker receives an Ika recording or a retained video texture.
 fn run_project(
     worker: ProjectWorker,
     benchmark: Option<bool>,
@@ -195,7 +196,7 @@ fn run_project(
     }
     let mut generation = runtime.generation;
     let mut changed = true;
-    let mut picture_dirty = true;
+    let mut timeline_dirty = true;
     let mut audio_meter = shrimply_components_nori::audio_meter::AudioMeter::default();
     let mut meter_animating = false;
     let mut benchmark_frames = 0;
@@ -280,7 +281,7 @@ fn run_project(
                         last_preview = None;
                     }
                     changed = true;
-                    picture_dirty |= !matches!(
+                    timeline_dirty |= !matches!(
                         request["op"].as_str(),
                         Some(
                             "status"
@@ -327,7 +328,7 @@ fn run_project(
         match runtime.changed() {
             Ok(value) => {
                 changed |= value;
-                picture_dirty |= value;
+                timeline_dirty |= value;
             }
             Err(error) => {
                 log(format!("project reload: {error}"));
@@ -335,7 +336,7 @@ fn run_project(
             }
         }
         // Export progress updates native controls, not the document or timeline
-        // picture. A paused timeline stays idle while an export is running.
+        // frame. A paused timeline stays idle while an export is running.
         changed |= runtime.poll_timeline_service();
         changed |= runtime.poll_export();
         changed |= runtime.poll_preview_image();
@@ -361,7 +362,7 @@ fn run_project(
             )
         };
         if surfaces_changed {
-            picture_dirty = true;
+            timeline_dirty = true;
             runtime.graph_dirty = true;
             last_preview = None;
             changed = true;
@@ -377,20 +378,21 @@ fn run_project(
                 Frame {
                     size: (0, 0),
                     palette: runtime.native_palette,
-                    picture: None,
+                    drawing: None,
+                    raster: OnceLock::new(),
                     preview: None,
                     density: 1.0,
                     input_at: None,
                     record_ns: 0,
                 },
             );
-            picture_dirty = true;
+            timeline_dirty = true;
         }
         if reset && let Some(scene) = runtime.timeline.as_mut() {
             scene.set_wake(notify.clone());
         }
         if next_viewport != viewport {
-            picture_dirty = true;
+            timeline_dirty = true;
             let capture = runtime.screen_recording_pending();
             if !next_viewport.visible
                 && let Some(scene) = runtime.timeline.as_mut()
@@ -526,7 +528,7 @@ fn run_project(
                         preview_input = true;
                         match runtime.preview_touch(&changes, size) {
                             Ok(timeline_changed) => {
-                                picture_dirty |= timeline_changed;
+                                timeline_dirty |= timeline_changed;
                                 changed |= timeline_changed || begins_edit;
                             }
                             Err(error) => {
@@ -607,14 +609,14 @@ fn run_project(
                         }
                     }
                 }
-                picture_dirty |= timeline_event;
+                timeline_dirty |= timeline_event;
                 changed |= timeline_event || graph_event;
             }
         }
         changed |= runtime.poll_preview_input();
         meter_animating = audio_meter.update(runtime.take_audio_peaks(), Instant::now());
         if let Some(scene) = runtime.timeline.as_mut() {
-            picture_dirty |= meter_animating && scene.audio_monitor_progress() > 0.0;
+            timeline_dirty |= meter_animating && scene.audio_monitor_progress() > 0.0;
             if runtime.foreground && viewport.visible && viewport.width > 0 && viewport.height > 0 {
                 let size = shrimply_components_nori::canvas::vec2(
                     viewport.width as f32 / viewport.density,
@@ -626,7 +628,7 @@ fn run_project(
                     (size.x - shown_meter_width).max(1.0),
                     size.y,
                 );
-                if picture_dirty || scene.needs_redraw(timeline_size) || benchmark_running {
+                if timeline_dirty || scene.needs_redraw(timeline_size) || benchmark_running {
                     if benchmark_running {
                         let direction = if benchmark_frames / 120 % 2 == 0 {
                             -1.0
@@ -642,48 +644,46 @@ fn run_project(
                         benchmark_frames += 1;
                     }
                     let record_start = Instant::now();
-                    let mut recorder = skia_safe::PictureRecorder::new();
-                    let canvas =
-                        recorder.begin_recording(skia_safe::Rect::from_wh(size.x, size.y), false);
+                    let canvas = shrimply_preview_interaction_nori::surface::overlay_canvas(
+                        [viewport.width, viewport.height],
+                        viewport.density,
+                    );
+                    let square = ika::draw::Corners::Round(0.0);
                     canvas.save();
                     canvas.clip_rect(
-                        skia_safe::Rect::from_wh(timeline_size.x, timeline_size.y),
-                        None,
-                        false,
+                        ika::draw::rect([0.0, 0.0, timeline_size.x, timeline_size.y]),
+                        square,
                     );
                     let layout_before = (scene.tools_progress(), scene.audio_monitor_progress());
-                    scene.draw(canvas, timeline_size);
+                    scene.draw(&canvas, timeline_size);
                     changed |=
                         layout_before != (scene.tools_progress(), scene.audio_monitor_progress());
                     canvas.restore();
                     if shown_meter_width > 0.0 {
                         canvas.save();
-                        canvas.translate((timeline_size.x, 0.0));
+                        canvas.translate(panko::Vec2::new(timeline_size.x, 0.0));
                         canvas.clip_rect(
-                            skia_safe::Rect::from_wh(shown_meter_width, size.y),
-                            None,
-                            false,
+                            ika::draw::rect([0.0, 0.0, shown_meter_width, size.y]),
+                            square,
                         );
-                        audio_meter.draw(canvas, meter_width, size.y);
+                        audio_meter.draw(&canvas, meter_width, size.y);
                         canvas.restore();
                     }
-                    let picture = recorder
-                        .finish_recording_as_picture(None)
-                        .expect("record timeline scene");
                     publish_frame(
                         &targets,
                         0,
                         Frame {
                             size: (viewport.width, viewport.height),
                             palette: runtime.native_palette,
-                            picture: Some(picture),
+                            drawing: Some(canvas),
+                            raster: OnceLock::new(),
                             preview: None,
                             density: viewport.density,
                             input_at: at.or(input_at.take()),
                             record_ns: record_start.elapsed().as_nanos(),
                         },
                     );
-                    picture_dirty = false;
+                    timeline_dirty = false;
                 }
             }
             requests = Some(scene.take_requests());
@@ -776,21 +776,19 @@ fn run_project(
                     .is_some_and(|graph| runtime.graph_dirty || graph.core.is_animating())
                 {
                     let record_start = Instant::now();
-                    let mut recorder = skia_safe::PictureRecorder::new();
-                    let canvas =
-                        recorder.begin_recording(skia_safe::Rect::from_wh(size.x, size.y), false);
-                    runtime.graph_draw(*surface, canvas, size);
+                    let canvas = shrimply_preview_interaction_nori::surface::overlay_canvas(
+                        [graph_viewport.width, graph_viewport.height],
+                        graph_viewport.density,
+                    );
+                    runtime.graph_draw(*surface, &canvas, size);
                     publish_frame(
                         &targets,
                         *surface,
                         Frame {
                             size: (graph_viewport.width, graph_viewport.height),
                             palette: runtime.native_palette,
-                            picture: Some(
-                                recorder
-                                    .finish_recording_as_picture(None)
-                                    .expect("record frame graph"),
-                            ),
+                            drawing: Some(canvas),
+                            raster: OnceLock::new(),
                             preview: None,
                             density: graph_viewport.density,
                             input_at: at,
@@ -842,7 +840,8 @@ fn run_project(
                     Frame {
                         size: (preview_viewport.width, preview_viewport.height),
                         palette: runtime.native_palette,
-                        picture: None,
+                        drawing: None,
+                        raster: OnceLock::new(),
                         preview: Some(preview),
                         density: preview_viewport.density,
                         input_at: None,
@@ -851,7 +850,7 @@ fn run_project(
                 );
             }
         }
-        if at.is_some() && picture_dirty {
+        if at.is_some() && timeline_dirty {
             input_at = input_at.or(at);
         }
     }
@@ -926,6 +925,7 @@ struct RenderState {
     current_palette: Option<crate::runtime::palette::NativePalette>,
     source_frames: shrimply_profiling::SourceFrameTracker,
     renderer: Option<Renderer>,
+    preview: crate::preview::Preview,
     window: Option<NativeWindow>,
     width: u32,
     height: u32,
@@ -943,6 +943,7 @@ impl RenderState {
             current_palette: None,
             source_frames: shrimply_profiling::SourceFrameTracker::default(),
             renderer: None,
+            preview: crate::preview::Preview::default(),
             window: None,
             width: 0,
             height: 0,
@@ -981,25 +982,40 @@ impl RenderState {
             self.current_palette = Some(palette);
         }
         let valid = if let Some(preview) = &frame.preview {
-            crate::preview::draw(
-                renderer,
-                preview,
-                self.density,
-                frame.size == (self.width, self.height) && frame.density == self.density,
-            )
+            self.preview
+                .draw(
+                    renderer,
+                    preview,
+                    self.density,
+                    frame.size == (self.width, self.height) && frame.density == self.density,
+                )
+                .expect("present Android preview")
         } else {
-            renderer.draw(|canvas, _, _| {
-                canvas.clear(skia_safe::Color4f::from(
-                    shrimply_cross_ui_theme::current().view_bg,
-                ));
-                if let Some(picture) = &frame.picture {
-                    canvas.save();
-                    canvas.scale((frame.density, frame.density));
-                    canvas.draw_picture(picture, None, None);
-                    canvas.restore();
-                }
-                None
-            })
+            let clear = shrimply_cross_ui_theme::current().view_bg;
+            let (width, height) = renderer.size();
+            if let Some(drawing) = frame
+                .drawing
+                .as_ref()
+                .filter(|drawing| drawing.size() == [width, height])
+            {
+                let texture = frame.raster.get_or_init(|| {
+                    let pixels = drawing.read_rgba(clear).expect("render Android editor UI");
+                    renderer
+                        .upload_rgba(drawing.size(), &pixels)
+                        .expect("transfer Android editor UI")
+                });
+                let mut layer =
+                    shrimply_render_vulkan::surface::Layer::full(texture, (width, height));
+                layer.premultiplied = true;
+                layer.sampling = shrimply_render_vulkan::surface::Sampling::Nearest;
+                renderer
+                    .present(clear, &[layer], None)
+                    .expect("present Android editor UI")
+            } else {
+                renderer
+                    .present(clear, &[], None)
+                    .expect("clear Android editor UI")
+            }
         };
         if valid {
             self.source_frames.submitted(

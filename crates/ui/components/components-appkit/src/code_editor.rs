@@ -1,3 +1,4 @@
+use ika::gpu::canvas::Canvas;
 use objc2::{
     AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -13,8 +14,9 @@ use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSObjectProtocol,
     NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString,
 };
+use panko::{Affine2, Vec2};
 use shrimply_code_editor_ffi::{Command, Editor, KeyInput, Modifiers, Pointer};
-use shrimply_surface_metal::Renderer;
+use shrimply_surface_metal::CanvasRenderer;
 use std::{cell::RefCell, ops::Range};
 
 fn modifiers(flags: NSEventModifierFlags) -> Modifiers {
@@ -28,7 +30,7 @@ fn modifiers(flags: NSEventModifierFlags) -> Modifiers {
 
 pub struct Ivars {
     editor: RefCell<Editor>,
-    renderer: RefCell<Option<Renderer>>,
+    renderer: RefCell<Option<CanvasRenderer>>,
     tracking_area: RefCell<Option<Retained<NSTrackingArea>>>,
     edited: Box<dyn Fn(String)>,
     committed: Box<dyn Fn()>,
@@ -301,7 +303,7 @@ define_class!(
         ) -> NSRect {
             if !actual.is_null() { unsafe { *actual = range; } }
             let caret = self.ivars().editor.borrow_mut().caret_rect();
-            let rect = NSRect::new(NSPoint::new(caret.left.into(), caret.top.into()),
+            let rect = NSRect::new(NSPoint::new(caret.left().into(), caret.top().into()),
                 NSSize::new(caret.width().into(), caret.height().into()));
             let rect = self.convertRect_toView(rect, None);
             self.window().map_or(rect, |window| window.convertRectToScreen(rect))
@@ -499,22 +501,35 @@ impl CodeEditorView {
                 .is_some_and(|name| *name == *NSAppearanceNameDarkAqua)
         };
         let mut renderer = self.ivars().renderer.borrow_mut();
-        let renderer = renderer.get_or_insert_with(|| {
-            let renderer = Renderer::default();
-            self.setLayer(Some(renderer.layer()));
+        if renderer.is_none() {
+            let surface = match CanvasRenderer::new() {
+                Ok(surface) => surface,
+                Err(error) => {
+                    tracing::error!(%error, "Could not initialize expression editor drawing");
+                    return;
+                }
+            };
+            self.setLayer(Some(surface.layer()));
             self.setWantsLayer(true);
-            renderer
-        });
+            *renderer = Some(surface);
+        }
+        let renderer = renderer
+            .as_mut()
+            .expect("initialized expression editor renderer");
         renderer.layer().setContentsScale(scale);
-        renderer.layer().setDrawableSize(NSSize::new(
-            (size.width * scale).ceil(),
-            (size.height * scale).ceil(),
-        ));
-        renderer.draw("Expression editor", |canvas| {
-            canvas.scale((scale as f32, scale as f32));
-            let mut editor = self.ivars().editor.borrow_mut();
-            editor.viewport(size.width as f32, size.height as f32, dark);
-            editor.draw(canvas);
-        });
+        let pixels = [
+            (size.width * scale).ceil() as u32,
+            (size.height * scale).ceil() as u32,
+        ];
+        let canvas = Canvas::new(pixels);
+        canvas.transform(Affine2::from_scale(Vec2::splat(scale as f32)));
+        let mut editor = self.ivars().editor.borrow_mut();
+        editor.viewport(size.width as f32, size.height as f32, dark);
+        if let Err(error) = editor
+            .draw(&canvas)
+            .and_then(|()| renderer.present(&canvas))
+        {
+            tracing::error!(%error, "Could not render expression editor");
+        }
     }
 }

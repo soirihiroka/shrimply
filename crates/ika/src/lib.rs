@@ -17,3 +17,12 @@ pub mod loading_screen;
 pub use ika_animation as animation;
 #[cfg(feature = "icons")]
 pub mod icons;
+
+#[cfg(all(feature = "media", not(target_arch = "wasm32")))]
+pub mod media;
+
+#[cfg(feature = "svg")]
+pub mod svg;
+
+#[cfg(feature = "svg-paint")]
+pub mod svg_brush;

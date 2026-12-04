@@ -25,7 +25,7 @@ shrimply-visual-frame.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 shrimply-video-decoder.workspace = true
-skia-safe.workspace = true
+ika = { workspace = true, features = ["image"] }
 shrimply-visual-modifiers.workspace = true
 shrimply-scene-3d.workspace = true
 shrimply-property-model.workspace = true

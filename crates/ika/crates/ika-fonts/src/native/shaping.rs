@@ -177,6 +177,14 @@ pub struct Metrics {
     pub missing_glyphs: i32,
     pub color_glyphs: bool,
 }
+/// One visually ordered outline from a shaped Pango layout. `cluster` is a UTF-8 byte offset.
+pub struct GlyphOutline {
+    pub cluster: usize,
+    pub position: [f64; 2],
+    pub advance: f64,
+    pub outline: Vec<TextSegment>,
+}
+
 pub struct NativeLayout {
     prepared: PreparedFont,
     key: Key,
@@ -482,6 +490,59 @@ fn layout_with_key(
 }
 
 impl NativeLayout {
+    /// Read horizontal glyph outlines when a caller needs to position individual clusters.
+    pub fn glyph_outlines(&self) -> Result<Vec<GlyphOutline>, String> {
+        if self.key.vertical || self.metrics.color_glyphs {
+            return Err("individual outlines require horizontal non-color glyphs".into());
+        }
+        let surface = cairo::RecordingSurface::create(cairo::Content::Alpha, None)
+            .map_err(|error| error.to_string())?;
+        let canvas = cairo::Context::new(&surface).map_err(|error| error.to_string())?;
+        let layout = self.layout();
+        let units = f64::from(pango::SCALE);
+        let mut runs = layout.iter();
+        let mut single = pango::GlyphString::new();
+        single.set_size(1);
+        let mut outlines = Vec::new();
+        let mut bytes = 0;
+        loop {
+            if let Some(run) = runs.run_readonly() {
+                let item = run.item();
+                let font = item.analysis().font();
+                let glyphs = run.glyph_string();
+                let (_, logical) = runs.run_extents();
+                let mut x = f64::from(logical.x()) / units;
+                let y = f64::from(runs.run_baseline() - layout.baseline()) / units;
+                for (glyph, &cluster) in glyphs.glyph_info().iter().zip(glyphs.log_clusters()) {
+                    canvas.new_path();
+                    canvas.move_to(0., 0.);
+                    single.glyph_info_mut()[0] = *glyph;
+                    pangocairo::functions::glyph_string_path(&canvas, &font, &mut single);
+                    let outline = extract_outline(&canvas)?;
+                    bytes += size_of::<GlyphOutline>() + outline.len() * size_of::<TextSegment>();
+                    if bytes > MAX_SHAPED_BYTES {
+                        return Err(
+                            "individual glyph outlines exceed the native outline byte budget"
+                                .into(),
+                        );
+                    }
+                    let advance = f64::from(glyph.geometry().width()) / units;
+                    outlines.push(GlyphOutline {
+                        cluster: (item.offset() + cluster) as usize,
+                        position: [x, y],
+                        advance,
+                        outline,
+                    });
+                    x += advance;
+                }
+            }
+            if !runs.next_run() {
+                break;
+            }
+        }
+        Ok(outlines)
+    }
+
     /// Real outlines are produced only when a renderer asks for them. Code
     /// paragraph measurement uses metrics and never constructs an unused path.
     pub fn shaped(&self) -> Result<&Arc<ShapedText>, String> {
@@ -508,19 +569,7 @@ impl NativeLayout {
                 canvas.identity_matrix();
                 let (left, top, right, bottom) =
                     canvas.path_extents().map_err(|error| error.to_string())?;
-                let outline = canvas
-                    .copy_path()
-                    .map_err(|e| e.to_string())?
-                    .iter()
-                    .map(|segment| match segment {
-                        cairo::PathSegment::MoveTo(p) => TextSegment::Move([p.0, p.1]),
-                        cairo::PathSegment::LineTo(p) => TextSegment::Line([p.0, p.1]),
-                        cairo::PathSegment::CurveTo(a, b, c) => {
-                            TextSegment::Curve([a.0, a.1], [b.0, b.1], [c.0, c.1])
-                        }
-                        cairo::PathSegment::ClosePath => TextSegment::Close,
-                    })
-                    .collect::<Vec<_>>();
+                let outline = extract_outline(&canvas)?;
                 let bounds = self.metrics.bounds;
                 let shaped = Arc::new(ShapedText {
                     bounds: [
@@ -567,6 +616,31 @@ impl NativeLayout {
         }
         Ok(self.shaped.get().expect("initialized native outline"))
     }
+}
+
+/// Return glyph contours of an already-shaped native paragraph at its top-left origin.
+pub fn paragraph_outline(paragraph: &pango::Layout) -> Result<Vec<TextSegment>, String> {
+    let surface = cairo::RecordingSurface::create(cairo::Content::Alpha, None)
+        .map_err(|error| error.to_string())?;
+    let canvas = cairo::Context::new(&surface).map_err(|error| error.to_string())?;
+    pangocairo::functions::layout_path(&canvas, paragraph);
+    extract_outline(&canvas)
+}
+
+fn extract_outline(canvas: &cairo::Context) -> Result<Vec<TextSegment>, String> {
+    Ok(canvas
+        .copy_path()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .map(|segment| match segment {
+            cairo::PathSegment::MoveTo(p) => TextSegment::Move([p.0, p.1]),
+            cairo::PathSegment::LineTo(p) => TextSegment::Line([p.0, p.1]),
+            cairo::PathSegment::CurveTo(a, b, c) => {
+                TextSegment::Curve([a.0, a.1], [b.0, b.1], [c.0, c.1])
+            }
+            cairo::PathSegment::ClosePath => TextSegment::Close,
+        })
+        .collect())
 }
 
 #[cfg(test)]

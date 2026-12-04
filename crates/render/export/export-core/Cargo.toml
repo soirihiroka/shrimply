@@ -27,7 +27,6 @@ shrimply-preview-render-vulkan.workspace = true
 shrimply-render-vulkan = { workspace = true, features = ["android-media"] }
 shrimply-visual-frame.workspace = true
 ndk = { version = "0.9.0", default-features = false }
-skia-safe.workspace = true
 
 [dev-dependencies]
 fastrand = "2"

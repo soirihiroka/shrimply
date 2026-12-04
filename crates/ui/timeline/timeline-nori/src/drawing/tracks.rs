@@ -7,7 +7,7 @@ mod video;
 
 #[derive(Clone, Copy)]
 pub struct TrackDrawInput<'a> {
-    painter: &'a TimelinePainter,
+    painter: &'a TimelinePainter<'a>,
     pub project: &'a Project,
     selected_items: &'a [ItemKey],
     pub selected_nested_items: &'a [crate::project::ItemAddress],

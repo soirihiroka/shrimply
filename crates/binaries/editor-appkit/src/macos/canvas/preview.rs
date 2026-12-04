@@ -9,6 +9,7 @@ mod input;
 pub struct State {
     pub media: PreviewMedia<shrimply_preview_render_metal::Frame>,
     pub presenter: shrimply_preview_render_metal::Presenter,
+    presentation_view: Option<ika::gpu::wgpu::TextureView>,
     startup: shrimply_preview_render_metal::Startup,
     displayed_position: Option<panko_core::Time>,
     presented_revision: Option<u64>,
@@ -52,6 +53,7 @@ impl State {
         Self {
             media,
             presenter: Default::default(),
+            presentation_view: None,
             startup: startup.expect("Metal preview worker spawned"),
             displayed_position: None,
             presented_revision: None,
@@ -70,6 +72,21 @@ impl State {
             modifiers: shrimply_preview_provider_nori::Modifiers::NONE,
             caption_split_hover: None,
         }
+    }
+
+    pub(super) fn texture_view(
+        &mut self,
+        renderer: &CanvasRenderer,
+    ) -> Result<Option<&ika::gpu::wgpu::TextureView>, String> {
+        let Some(texture) = self.presenter.texture() else {
+            return Ok(None);
+        };
+        if self.presentation_view.is_none() {
+            // Presenter only receives a frame after its compositor and
+            // mipmap submissions complete, and published textures are immutable.
+            self.presentation_view = Some(unsafe { renderer.import_rgba_texture(texture) }?);
+        }
+        Ok(self.presentation_view.as_ref())
     }
 
     pub fn sync_loading(
@@ -224,6 +241,7 @@ impl CanvasView {
                     ..
                 }) => {
                     preview.presenter.set_frame(frame);
+                    preview.presentation_view = None;
                     preview.displayed_position = Some(position);
                     preview.presented_revision = Some(revision);
                     self.ivars().surface_dirty.set(true);
@@ -232,6 +250,7 @@ impl CanvasView {
                     position, revision, ..
                 }) => {
                     preview.presenter.clear();
+                    preview.presentation_view = None;
                     preview.displayed_position = Some(position);
                     preview.presented_revision = Some(revision);
                     self.ivars().surface_dirty.set(true);

@@ -7,7 +7,6 @@ use shrimply_inspector_core::{
     font_selector::{Browser, GOOGLE_LOOKUP_DELAY},
 };
 use shrimply_project_document::FontFamily as ProjectFontFamily;
-use skia_safe::{FontMgr, FontStyle};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -45,18 +44,12 @@ pub fn show(
             .get(&item.id)
             .cloned()
             .ok_or_else(|| "Font left the search results".to_string())?;
-        match family.source {
-            FontSource::Local => {
-                thread_local! { static MANAGER: FontMgr = FontMgr::new(); }
-                MANAGER
-                    .with(|manager| manager.match_family_style(&family.name, FontStyle::default()))
-                    .ok_or_else(|| format!("Font {} is unavailable", family.name))
-            }
-            FontSource::Google if family.revision < 0 => font_cache::preview_google_family(
-                &lookup.ok_or("Google font metadata is unavailable")?,
-            ),
-            FontSource::Google => font_cache::preview_typeface(&family.name),
-        }
+        font_cache::preview_face(
+            &family.name,
+            family.source,
+            family.revision,
+            lookup.as_ref(),
+        )
     })
     .on_search({
         let browser = browser.clone();

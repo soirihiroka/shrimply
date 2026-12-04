@@ -539,16 +539,12 @@ fn paint_sample(project: &Project) -> std::time::Duration {
     let mut samples = Vec::with_capacity(FRAMES as usize);
     for index in 0..WARMUP + FRAMES as usize {
         let start = std::time::Instant::now();
-        let mut recorder = skia_safe::PictureRecorder::new();
-        let canvas =
-            recorder.begin_recording(skia_safe::Rect::from_wh(WIDTH as f32, HEIGHT as f32), false);
+        let canvas = ika::gpu::canvas::Canvas::new([WIDTH as u32, HEIGHT as u32]);
         scene.draw(
-            canvas,
+            &canvas,
             shrimply_components_nori::canvas::vec2(WIDTH as f32, HEIGHT as f32),
         );
-        drop(std::hint::black_box(
-            recorder.finish_recording_as_picture(None).unwrap(),
-        ));
+        drop(std::hint::black_box(canvas));
         if index >= WARMUP {
             samples.push(start.elapsed());
         }

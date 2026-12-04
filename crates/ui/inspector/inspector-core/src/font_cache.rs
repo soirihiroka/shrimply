@@ -3,17 +3,18 @@ mod native;
 pub use native::{
     NativeFontPreview, native_preview_ready, native_preview_source, prepare_native_preview,
 };
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
+use std::{fs, io::Write};
 
+pub use ika_fonts::catalog::FontAxis;
+use ika_fonts::catalog::{self, FontFace};
 use reqwest::Url;
 use rusqlite::{Connection, OptionalExtension, params};
 use shrimply_project_document::project::{
     FontFamily as ProjectFontFamily, Project, VideoItemContent,
 };
-use skia_safe::{FontMgr, Typeface, font_style::Slant};
 use tempfile::TempDir;
 
 const CACHE_DATABASE_NAME: &str = "google-fonts.sqlite3";
@@ -33,14 +34,6 @@ pub struct FontFamily {
     pub name: String,
     pub source: FontSource,
     pub revision: i64,
-}
-
-#[derive(Clone, Debug)]
-pub struct FontAxis {
-    pub tag: String,
-    pub minimum: f32,
-    pub default: f32,
-    pub maximum: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -163,10 +156,7 @@ pub fn available_families() -> FontCatalog {
     static LOCAL_FAMILIES: OnceLock<Vec<FontFamily>> = OnceLock::new();
     let mut families = LOCAL_FAMILIES
         .get_or_init(|| {
-            let mut names = FontMgr::new().family_names().collect::<Vec<_>>();
-            names.sort_by_key(|name| name.to_lowercase());
-            names.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-            names
+            catalog::installed_families()
                 .into_iter()
                 .map(|name| FontFamily {
                     name,
@@ -383,7 +373,6 @@ pub fn lookup_google_family(input: &str) -> Result<GoogleFamily, String> {
 }
 
 pub fn download_google_family(family: &GoogleFamily) -> Result<FontFamily, String> {
-    let manager = FontMgr::new();
     let mut filenames = HashSet::new();
     let mut faces = Vec::new();
     let client = http_client()?;
@@ -407,14 +396,14 @@ pub fn download_google_family(family: &GoogleFamily) -> Result<FontFamily, Strin
             ));
         }
         let data = limited_bytes(response)?;
-        let typeface = manager
-            .new_from_bytes(&data, None)
-            .ok_or_else(|| format!("{} is not a supported font", face.filename))?;
-        let mut downloaded =
-            downloaded_face(face.filename.clone(), url.to_string(), data, &typeface);
-        downloaded.metadata.style.clone_from(&face.style);
-        downloaded.metadata.weight = face.weight;
-        faces.push(downloaded);
+        let font = FontFace::new(data.clone(), 0, MAX_RESPONSE_BYTES)
+            .map_err(|error| format!("{}: {error}", face.filename))?;
+        faces.push(DownloadedFace {
+            metadata: face.clone(),
+            source_url: url.to_string(),
+            data,
+            axes: font.axes(),
+        });
     }
     if faces.is_empty() {
         return Err(format!(
@@ -425,8 +414,7 @@ pub fn download_google_family(family: &GoogleFamily) -> Result<FontFamily, Strin
     store_family(family, &faces)
 }
 
-pub fn preview_google_family(family: &GoogleFamily) -> Result<Typeface, String> {
-    let manager = FontMgr::new();
+fn preview_google_family(family: &GoogleFamily) -> Result<FontFace, String> {
     let client = http_client()?;
     for face in family.faces.iter().rev() {
         let Some(url) = face.source_url.as_ref() else {
@@ -440,8 +428,8 @@ pub fn preview_google_family(family: &GoogleFamily) -> Result<Typeface, String> 
             continue;
         }
         let data = limited_bytes(response)?;
-        if let Some(typeface) = manager.new_from_bytes(&data, None) {
-            return Ok(typeface);
+        if let Ok(face) = FontFace::new(data, 0, MAX_RESPONSE_BYTES) {
+            return Ok(face);
         }
     }
     Err(format!(
@@ -485,7 +473,7 @@ pub fn cached_family(name: &str) -> Result<Option<FontFamily>, String> {
         .map_err(database_error)
 }
 
-pub fn preview_typeface(name: &str) -> Result<Typeface, String> {
+fn cached_preview_face(name: &str) -> Result<FontFace, String> {
     let connection = connection()?;
     let mut statement = connection
         .prepare(
@@ -498,12 +486,28 @@ pub fn preview_typeface(name: &str) -> Result<Typeface, String> {
         .map_err(database_error)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(database_error)?;
-    let manager = FontMgr::new();
     files
-        .iter()
-        .filter_map(|data| manager.new_from_bytes(data, None))
-        .find(|typeface| typeface.unichar_to_glyph('A' as i32) != 0)
+        .into_iter()
+        .filter_map(|data| FontFace::new(data, 0, MAX_RESPONSE_BYTES).ok())
+        .find(|face| face.covers('A'))
         .ok_or_else(|| format!("cached font {name} has no usable Latin preview face"))
+}
+
+pub fn preview_face(
+    name: &str,
+    source: FontSource,
+    revision: i64,
+    lookup: Option<&GoogleFamily>,
+) -> Result<FontFace, String> {
+    match source {
+        FontSource::Local => FontFace::installed(name),
+        FontSource::Google if revision < 0 => preview_google_family(
+            lookup
+                .filter(|lookup| lookup.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| format!("Google font {name} preview is unavailable"))?,
+        ),
+        FontSource::Google => cached_preview_face(name),
+    }
 }
 
 pub fn cached_capabilities(name: &str) -> Result<FontCapabilities, String> {
@@ -540,28 +544,9 @@ pub fn local_capabilities(name: &str) -> FontCapabilities {
     {
         return capabilities;
     }
-    let mut axes = HashMap::<String, FontAxis>::new();
-    let mut style_set = FontMgr::new().match_family(name);
-    for index in 0..style_set.count() {
-        let Some(typeface) = style_set.new_typeface(index) else {
-            continue;
-        };
-        for axis in typeface.variation_design_parameters().unwrap_or_default() {
-            if axis.is_hidden() {
-                continue;
-            }
-            let tag = String::from_utf8_lossy(&axis.tag.to_be_bytes()).into_owned();
-            axes.entry(tag.clone()).or_insert(FontAxis {
-                tag,
-                minimum: axis.min,
-                default: axis.def,
-                maximum: axis.max,
-            });
-        }
-    }
-    let mut axes = axes.into_values().collect::<Vec<_>>();
-    axes.sort_by(|left, right| left.tag.cmp(&right.tag));
-    let capabilities = FontCapabilities { axes };
+    let capabilities = FontCapabilities {
+        axes: catalog::installed_axes(name),
+    };
     cache
         .lock()
         .unwrap_or_else(|_| panic!("local font capability cache lock died"))
@@ -594,9 +579,7 @@ pub fn materialize_family(name: &str) -> Result<MaterializedFamily, String> {
         .map_err(|error| format!("could not create runtime font directory: {error}"))?;
     let mut paths = Vec::with_capacity(files.len());
     for (filename, data) in files {
-        let filename = Path::new(&filename)
-            .file_name()
-            .ok_or_else(|| "cached font has an invalid filename".to_string())?;
+        let (filename, data) = native_font_file(&filename, data)?;
         let path = directory.path().join(filename);
         fs::write(&path, data)
             .map_err(|error| format!("could not materialize {}: {error}", path.display()))?;
@@ -693,9 +676,7 @@ fn materialize_cached_preview_file(name: &str, revision: i64) -> Result<PathBuf,
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .map_err(database_error)?;
-    let filename = Path::new(&filename)
-        .file_name()
-        .ok_or_else(|| "cached font has an invalid filename".to_string())?;
+    let (filename, data) = native_font_file(&filename, data)?;
     let family = canonical
         .chars()
         .map(|character| {
@@ -717,10 +698,38 @@ fn materialize_cached_preview_file(name: &str, revision: i64) -> Result<PathBuf,
         filename.to_string_lossy()
     ));
     if !path.exists() {
-        fs::write(&path, data)
-            .map_err(|error| format!("could not cache font preview {}: {error}", path.display()))?;
+        let format_error = |error: std::io::Error| {
+            format!("could not cache font preview {}: {error}", path.display())
+        };
+        let mut file = tempfile::NamedTempFile::new_in(&directory).map_err(format_error)?;
+        file.write_all(&data).map_err(format_error)?;
+        if let Err(error) = file.persist_noclobber(&path)
+            && error.error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(format_error(error.error));
+        }
     }
     Ok(path)
+}
+
+fn native_font_file(filename: &str, data: Vec<u8>) -> Result<(PathBuf, Vec<u8>), String> {
+    let filename = Path::new(filename)
+        .file_name()
+        .ok_or("cached font has an invalid filename")?;
+    let filename = PathBuf::from(filename);
+    let web_font = matches!(data.get(..4), Some(b"wOFF" | b"wOF2"));
+    let data = catalog::sfnt(data, MAX_RESPONSE_BYTES)?;
+    let filename = if web_font {
+        let extension = match data.get(..4) {
+            Some(b"OTTO") => "sfnt.otf",
+            Some(b"ttcf") => "sfnt.ttc",
+            _ => "sfnt.ttf",
+        };
+        filename.with_extension(extension)
+    } else {
+        filename
+    };
+    Ok((filename, data))
 }
 
 pub fn activate_family(family: MaterializedFamily) -> Result<(), String> {
@@ -993,44 +1002,6 @@ fn css_property<'a>(block: &'a str, name: &str) -> Option<&'a str> {
         let (property, value) = declaration.split_once(':')?;
         (property.trim().trim_start_matches('{').trim() == name).then(|| value.trim())
     })
-}
-
-fn downloaded_face(
-    filename: String,
-    source_url: String,
-    data: Vec<u8>,
-    typeface: &Typeface,
-) -> DownloadedFace {
-    let style = match typeface.font_style().slant() {
-        Slant::Italic => "italic",
-        Slant::Oblique => "oblique",
-        _ => "normal",
-    }
-    .to_string();
-    let weight = *typeface.font_style().weight();
-    let axes = typeface
-        .variation_design_parameters()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|axis| !axis.is_hidden())
-        .map(|axis| FontAxis {
-            tag: String::from_utf8_lossy(&axis.tag.to_be_bytes()).into_owned(),
-            minimum: axis.min,
-            default: axis.def,
-            maximum: axis.max,
-        })
-        .collect();
-    DownloadedFace {
-        metadata: GoogleFace {
-            filename,
-            style,
-            weight,
-            source_url: None,
-        },
-        source_url,
-        data,
-        axes,
-    }
 }
 
 fn limited_bytes(response: reqwest::blocking::Response) -> Result<Vec<u8>, String> {

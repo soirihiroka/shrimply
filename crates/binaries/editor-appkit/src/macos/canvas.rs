@@ -11,7 +11,7 @@ use objc2_foundation::{NSArray, NSObjectProtocol};
 use shrimply_components_nori::audio_meter::AudioMeter;
 use shrimply_cross_ui_core::editor::EditorSession;
 use shrimply_preview_provider_nori::{KeyState, PointerEvent};
-use shrimply_surface_metal::Renderer;
+use shrimply_surface_metal::CanvasRenderer;
 use shrimply_timeline_nori::TimelineTool;
 use std::{
     cell::{Cell, RefCell},
@@ -34,7 +34,7 @@ pub enum Content {
 }
 
 pub struct CanvasState {
-    renderer: RefCell<Renderer>,
+    renderer: RefCell<CanvasRenderer>,
     surface_dirty: Rc<Cell<bool>>,
     content: RefCell<Content>,
     session: Rc<EditorSession>,
@@ -1007,11 +1007,6 @@ impl CanvasView {
             renderer.layer().setDrawableSize(drawable_size);
         }
         let mut result = Ok(());
-        let surface_label = match &*self.ivars().content.borrow() {
-            Content::Timeline(_) => "Timeline",
-            Content::Preview(_) => "Preview",
-            Content::Meter(_) => "Meter",
-        };
         if matches!(&*self.ivars().content.borrow(), Content::Preview(_)) {
             if redraw {
                 shrimply_process_reporting::diagnostics::count(
@@ -1038,43 +1033,53 @@ impl CanvasView {
                     Content::Meter(_) => "Meter UI surface submission",
                 },
             );
-            renderer.draw(surface_label, |canvas| {
-                self.ivars().surface_dirty.set(false);
-                // Custom Skia drawing does not inherit AppKit's appearance automatically.
-                let dark = unsafe {
-                    self.effectiveAppearance()
-                        .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[
-                            NSAppearanceNameAqua,
-                            NSAppearanceNameDarkAqua,
-                        ]))
-                        .is_some_and(|name| *name == *NSAppearanceNameDarkAqua)
-                };
-                shrimply_cross_ui_theme::set_dark(dark);
-                let accent = objc2_app_kit::NSColor::controlAccentColor()
-                    .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())
-                    .map(|color| {
-                        (
-                            shrimply_components_nori::Color::new(
-                                color.redComponent() as f32,
-                                color.greenComponent() as f32,
-                                color.blueComponent() as f32,
-                                color.alphaComponent() as f32,
-                            ),
-                            shrimply_components_nori::Color::ACCENT_FG,
-                        )
-                    });
-                shrimply_cross_ui_theme::set_accent(accent);
-                canvas.clear(shrimply_cross_ui_theme::current().view_bg);
-                canvas.scale((scale as f32, scale as f32));
-                match &mut *self.ivars().content.borrow_mut() {
-                    Content::Timeline(scene) => scene.draw(
-                        canvas,
-                        panko::Vec2::new(size.width as f32, size.height as f32),
-                    ),
-                    Content::Meter(meter) => {
-                        meter.draw(canvas, size.width as f32, size.height as f32);
-                    }
+            let dark = unsafe {
+                self.effectiveAppearance()
+                    .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[
+                        NSAppearanceNameAqua,
+                        NSAppearanceNameDarkAqua,
+                    ]))
+                    .is_some_and(|name| *name == *NSAppearanceNameDarkAqua)
+            };
+            shrimply_cross_ui_theme::set_dark(dark);
+            let accent = objc2_app_kit::NSColor::controlAccentColor()
+                .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())
+                .map(|color| {
+                    (
+                        panko::Color::new(
+                            color.redComponent() as f32,
+                            color.greenComponent() as f32,
+                            color.blueComponent() as f32,
+                            color.alphaComponent() as f32,
+                        ),
+                        panko::Color::ACCENT_FG,
+                    )
+                });
+            shrimply_cross_ui_theme::set_accent(accent);
+            let pixels = [drawable_size.width as u32, drawable_size.height as u32];
+            let background = shrimply_cross_ui_theme::current().view_bg;
+            let canvas =
+                shrimply_preview_interaction_nori::surface::overlay_canvas(pixels, scale as f32);
+            let record = (|| {
+                let mut content = self.ivars().content.borrow_mut();
+                if !matches!(&*content, Content::Preview(_)) {
+                    canvas.rect(
+                        ika::draw::rect([
+                            0.0,
+                            0.0,
+                            (drawable_size.width / scale) as f32,
+                            (drawable_size.height / scale) as f32,
+                        ]),
+                        ika::draw::Corners::Round(0.0),
+                        background,
+                    );
+                }
+                let logical_size = panko::Vec2::new(size.width as f32, size.height as f32);
+                match &mut *content {
+                    Content::Timeline(scene) => scene.draw(&canvas, logical_size),
+                    Content::Meter(meter) => meter.draw(&canvas, logical_size.x, logical_size.y),
                     Content::Preview(preview) => {
+                        use shrimply_preview_provider_nori::{Rect, drawing::path_rect};
                         let clock = self.preview_clock();
                         let project = self.ivars().session.project.borrow();
                         let frame = project.canvas_size;
@@ -1086,57 +1091,43 @@ impl CanvasView {
                         let layout = preview.surface.layout(&project, configuration);
                         let content = layout.viewport.content_rect;
                         let clip_rect = layout.clip_rect;
-                        let pixels = [drawable_size.width as u32, drawable_size.height as u32];
-                        let gpu_canvas = shrimply_preview_interaction_nori::surface::overlay_canvas(
-                            pixels,
-                            scale as f32,
-                        );
                         shrimply_preview_interaction_nori::surface::draw_background(
-                            &gpu_canvas,
+                            &canvas,
                             shrimply_preview_interaction_nori::surface::BackgroundAppearance {
                                 content_rect: content,
                                 clip_rect,
                                 background:
                                     shrimply_preview_interaction_nori::surface::background_color(
-                                        shrimply_cross_ui_theme::current().view_bg,
+                                        background,
                                         preview.fullscreen,
                                     ),
                                 shadow_size: prefs.preview_shadow_size_px,
                                 pixel_scale: scale as f32,
                             },
                         );
-                        if let Err(error) =
-                            present_preview_canvas(canvas, &gpu_canvas, scale as f32, false)
-                        {
-                            result = Err(error);
-                            return;
-                        }
-                        canvas.save();
-                        canvas.clip_rect(skia_safe::Rect::from(clip_rect), None, false);
-                        canvas.translate((content.min.x, content.min.y));
-                        canvas.scale((
-                            content.width() / frame.width as f32,
-                            content.height() / frame.height as f32,
-                        ));
-                        canvas.clip_rect(
-                            skia_safe::Rect::from_wh(frame.width as f32, frame.height as f32),
-                            None,
-                            false,
-                        );
-                        let downsampling = content.width() * (scale as f32) < frame.width as f32
-                            || content.height() * (scale as f32) < frame.height as f32;
-                        let sampling = shrimply_preview_render_core::math::preview_sampling(
-                            downsampling,
-                            prefs.preview_upsample_method,
-                            prefs.preview_downsample_method,
-                        );
-                        {
-                            let _timing = shrimply_process_reporting::diagnostics::timing(
-                                "Preview paint / image and mipmaps",
+                        if let Some(view) = preview.texture_view(&renderer)? {
+                            let authored =
+                                panko::Vec2::new(frame.width as f32, frame.height as f32);
+                            let source = view.texture().size();
+                            let source =
+                                panko::Vec2::new(source.width as f32, source.height as f32);
+                            let drawn = Rect::from_min_size(
+                                content.min,
+                                content.size() * source / authored,
                             );
-                            result = preview.presenter.draw(canvas, sampling);
+                            let downsampling =
+                                (content.size() * scale as f32).cmplt(authored).any();
+                            canvas.save();
+                            canvas.clip_rect(path_rect(clip_rect), ika::draw::Corners::Round(0.0));
+                            canvas.clip_rect(path_rect(content), ika::draw::Corners::Round(0.0));
+                            canvas.image_view(
+                                path_rect(drawn),
+                                view,
+                                1.0,
+                                preview_image_sampling(downsampling, &prefs),
+                            );
+                            canvas.restore();
                         }
-                        canvas.restore();
                         let focused_video =
                             shrimply_timeline_nori::selection_state::focused_video_address(
                                 &self.ivars().session.selection_state,
@@ -1148,37 +1139,28 @@ impl CanvasView {
                                 &project,
                             )
                             .filter(|address| project.caption_item(address).is_some());
-                        let _timing = shrimply_process_reporting::diagnostics::timing(
-                            "Preview paint / interaction overlay",
-                        );
-                        let overlay = shrimply_preview_interaction_nori::surface::overlay_canvas(
-                            pixels,
-                            scale as f32,
-                        );
-                        if let Err(error) = preview
-                            .surface
-                            .draw_overlay(
-                                &overlay,
-                                &project,
-                                focused_video.as_ref(),
-                                clock,
-                                configuration,
-                                preview::captions::appearance(
-                                    size,
-                                    &prefs,
-                                    preview.caption_bottom_inset,
-                                ),
-                                focused_caption.as_ref().zip(preview.caption_split_hover),
-                                |_| {},
-                            )
-                            .and_then(|_| {
-                                present_preview_canvas(canvas, &overlay, scale as f32, true)
-                            })
-                        {
-                            result = Err(error);
-                        }
+                        preview.surface.draw_overlay(
+                            &canvas,
+                            &project,
+                            focused_video.as_ref(),
+                            clock,
+                            configuration,
+                            preview::captions::appearance(
+                                size,
+                                &prefs,
+                                preview.caption_bottom_inset,
+                            ),
+                            focused_caption.as_ref().zip(preview.caption_split_hover),
+                            |_| {},
+                        )?;
                     }
                 }
+                Ok::<_, String>(())
+            })();
+            result = record.and_then(|()| {
+                let presented = renderer.present(&canvas)?;
+                self.ivars().surface_dirty.set(!presented);
+                Ok(())
             });
         } else {
             shrimply_process_reporting::diagnostics::count(match &*self.ivars().content.borrow() {
@@ -1290,14 +1272,27 @@ fn closed_hand_software_cursor() -> shrimply_components_nori::cursor::SoftwareCu
     let encoded = native
         .TIFFRepresentation()
         .expect("macOS closed-hand cursor must provide an image");
-    let image = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(unsafe {
-        encoded.as_bytes_unchecked()
-    }))
-    .expect("macOS closed-hand cursor image must be decodable by Skia");
+    let image = objc2_app_kit::NSBitmapImageRep::imageRepWithData(&encoded)
+        .expect("decode macOS cursor TIFF");
+    let png = unsafe {
+        image.representationUsingType_properties(
+            objc2_app_kit::NSBitmapImageFileType::PNG,
+            &objc2_foundation::NSDictionary::new(),
+        )
+    }
+    .expect("encode macOS cursor as PNG");
+    let raster = ika_image::codecs::decode(unsafe { png.as_bytes_unchecked() }, 1024 * 1024)
+        .expect("decode macOS cursor PNG")
+        .expect("recognized cursor image format");
+    let bitmap = ika::gpu::canvas::Bitmap::new(
+        raster.size(),
+        raster.rgba8().expect("convert cursor to RGBA"),
+    )
+    .expect("valid GPU cursor bitmap");
     let hot_spot = cursor.hotSpot();
     let size = native.size();
-    shrimply_components_nori::cursor::SoftwareCursor::from_image(
-        image,
+    shrimply_components_nori::cursor::SoftwareCursor::new(
+        bitmap,
         panko::Vec2::new(hot_spot.x as f32, hot_spot.y as f32),
         panko::Vec2::new(size.width as f32, size.height as f32),
     )
@@ -1309,6 +1304,7 @@ pub fn new(
     imports: Rc<RefCell<super::media::Imports>>,
     mtm: MainThreadMarker,
 ) -> Retained<CanvasView> {
+    let renderer = CanvasRenderer::new().expect("create Ika Metal editor surface");
     let view = CanvasView::alloc(mtm).set_ivars(CanvasState {
         surface_dirty: Rc::new(Cell::new(true)),
         tools: RefCell::new(Vec::new()),
@@ -1331,7 +1327,7 @@ pub fn new(
         video_recording: RefCell::new(None),
         drop_source: RefCell::new(None),
         imports,
-        renderer: RefCell::new(Renderer::default()),
+        renderer: RefCell::new(renderer),
         content: RefCell::new(content),
         session,
     });
@@ -1358,40 +1354,22 @@ pub fn new(
     view
 }
 
-fn present_preview_canvas(
-    host: &skia_safe::Canvas,
-    canvas: &shrimply_preview_provider_nori::PreviewCanvas,
-    scale: f32,
-    overlay: bool,
-) -> Result<(), String> {
-    let [width, height] = canvas.size();
-    let info = skia_safe::ImageInfo::new(
-        (width as i32, height as i32),
-        skia_safe::ColorType::RGBA8888,
-        skia_safe::AlphaType::Premul,
-        None,
-    );
-    let row_bytes = width as usize * 4;
-    let backdrop = overlay && canvas.reads_backdrop();
-    let pixels = if backdrop {
-        let mut seed = vec![0; row_bytes * height as usize];
-        if !host.read_pixels(&info, &mut seed, row_bytes, (0, 0)) {
-            return Err("could not read the preview backdrop".into());
+fn preview_image_sampling(
+    downsampling: bool,
+    preferences: &shrimply_editor_state::preferences::PreferencesSnapshot,
+) -> ika::gpu::canvas::ImageSampling {
+    use ika::gpu::canvas::ImageSampling;
+    use shrimply_editor_state::preferences::{PreviewDownsampleMethod, PreviewUpsampleMethod};
+    if downsampling {
+        match preferences.preview_downsample_method {
+            PreviewDownsampleMethod::Nearest => ImageSampling::Nearest,
+            PreviewDownsampleMethod::Bilinear => ImageSampling::Linear,
+            PreviewDownsampleMethod::Trilinear => ImageSampling::Trilinear,
         }
-        canvas.read_rgba_with_backdrop(&seed)?
     } else {
-        canvas.read_rgba(panko::Color::TRANSPARENT)?
-    };
-    let image =
-        skia_safe::images::raster_from_data(&info, skia_safe::Data::new_copy(&pixels), row_bytes)
-            .ok_or("could not upload rendered preview pixels")?;
-    let mut paint = skia_safe::Paint::default();
-    if !overlay || backdrop {
-        paint.set_blend_mode(skia_safe::BlendMode::Src);
+        match preferences.preview_upsample_method {
+            PreviewUpsampleMethod::Nearest => ImageSampling::Nearest,
+            PreviewUpsampleMethod::Bilinear => ImageSampling::Linear,
+        }
     }
-    host.save();
-    host.scale((scale.recip(), scale.recip()));
-    host.draw_image(&image, (0.0, 0.0), Some(&paint));
-    host.restore();
-    Ok(())
 }

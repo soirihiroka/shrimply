@@ -189,7 +189,7 @@ fn draw_track_icon_button(
         config
     };
     let frame = controls.buttons.entry(id).or_default().draw(config);
-    shrimply_components_nori::draw_rounded_rect(painter.canvas(), frame.background);
+    painter.canvas().rounded_rect(frame.background);
     *controls.animation_active |= frame.animating;
     frame.content_bounds
 }

@@ -1,3 +1,7 @@
+mod operations;
+pub use operations::{Operation, repeat_offsets};
+
+pub use crate::scene::ImageSampling;
 use crate::scene::{
     Brush, Clip, Command, DrawCommand, Geometry, GpuRenderer, Image, LayerEffect, Material, Region,
 };
@@ -57,12 +61,62 @@ pub struct AlphaPattern {
     pub uv: Affine2,
 }
 
+/// Immutable, independently recorded vector content to repeat in a path fill.
+#[derive(Clone)]
+pub struct VectorTile(Arc<TileRecording>);
+
+struct TileRecording {
+    size: [u32; 2],
+    items: Vec<Item>,
+    error: Option<String>,
+}
+
 enum Item {
     Geometry(Geometry),
-    Image(Geometry, Bitmap),
+    Image(Geometry, Bitmap, ImageSampling),
+    Texture(Geometry, wgpu::TextureView, ImageSampling),
     AlphaPattern(Geometry, AlphaPattern),
+    Tile(Geometry, VectorTile, Affine2),
     Material(Geometry, Material<'static>),
     Layer(Vec<Self>, f32, Region, LayerEffect),
+}
+
+impl Item {
+    fn bounds(&self) -> Rect {
+        let geometry = match self {
+            Self::Geometry(geometry)
+            | Self::Image(geometry, _, _)
+            | Self::Texture(geometry, _, _)
+            | Self::AlphaPattern(geometry, _)
+            | Self::Tile(geometry, ..)
+            | Self::Material(geometry, _) => geometry,
+            Self::Layer(_, _, region, _) => {
+                let [left, top] = region.origin.map(|side| side as f32);
+                let [width, height] = region.size.map(|side| side as f32);
+                return draw::rect([left, top, left + width, top + height]);
+            }
+        };
+        device_bounds(geometry.bounds, geometry.transform).inflate(1., 1.)
+    }
+}
+
+fn device_bounds(bounds: Rect, transform: Affine2) -> Rect {
+    let Rect { min, max } = bounds;
+    Rect::from_points(
+        [
+            [min.x, min.y],
+            [max.x, min.y],
+            [min.x, max.y],
+            [max.x, max.y],
+        ]
+        .map(|point| {
+            draw::Point::from(
+                transform
+                    .transform_point2(Vec2::from_array(point))
+                    .to_array(),
+            )
+        }),
+    )
 }
 
 impl DrawCommand for Item {
@@ -73,13 +127,22 @@ impl DrawCommand for Item {
                 projection: None,
                 image: None,
             },
-            Self::Image(geometry, bitmap) => Command::Draw {
+            Self::Image(geometry, bitmap, sampling) => Command::Draw {
                 geometry,
                 projection: None,
                 image: Some(Image::Bitmap {
                     revision: bitmap.revision,
                     size: bitmap.size,
                     pixels: &bitmap.pixels,
+                    sampling: *sampling,
+                }),
+            },
+            Self::Texture(geometry, view, sampling) => Command::Draw {
+                geometry,
+                projection: None,
+                image: Some(Image::Texture {
+                    view,
+                    sampling: *sampling,
                 }),
             },
             Self::AlphaPattern(geometry, pattern) => Command::Draw {
@@ -92,6 +155,13 @@ impl DrawCommand for Item {
                     uv: pattern.uv,
                 }),
             },
+            Self::Tile(geometry, tile, uv) => Command::Tile {
+                geometry,
+                commands: &tile.0.items,
+                size: tile.0.size,
+                identity: Arc::as_ptr(&tile.0) as usize,
+                uv: *uv,
+            },
             Self::Material(geometry, material) => Command::Material {
                 geometry,
                 material: *material,
@@ -101,7 +171,7 @@ impl DrawCommand for Item {
                 commands,
                 opacity: *opacity,
                 region: *region,
-                effect: *effect,
+                effect: effect.clone(),
             },
         }
     }
@@ -115,7 +185,14 @@ struct DrawingState {
 
 struct Scope {
     state: DrawingState,
-    layer: Option<(usize, f32, LayerEffect)>,
+    layer: Option<LayerScope>,
+}
+
+struct LayerScope {
+    start: usize,
+    opacity: f32,
+    effect: LayerEffect,
+    region: Option<Region>,
 }
 
 #[derive(Default)]
@@ -153,14 +230,19 @@ impl Canvas {
     }
 
     pub fn save_layer_with(&self, opacity: f32, effect: LayerEffect) {
-        self.push_scope(Some((opacity.clamp(0., 1.), effect)));
+        self.push_scope(Some((opacity, effect, None)));
     }
 
-    fn push_scope(&self, layer: Option<(f32, LayerEffect)>) {
+    fn push_scope(&self, layer: Option<(f32, LayerEffect, Option<Region>)>) {
         let mut recording = self.recording.borrow_mut();
         let scope = Scope {
             state: recording.state.clone(),
-            layer: layer.map(|(opacity, effect)| (recording.items.len(), opacity, effect)),
+            layer: layer.map(|(opacity, effect, region)| LayerScope {
+                start: recording.items.len(),
+                opacity: opacity.clamp(0., 1.),
+                effect,
+                region,
+            }),
         };
         recording.scopes.push(scope);
     }
@@ -169,20 +251,192 @@ impl Canvas {
         let mut recording = self.recording.borrow_mut();
         let scope = recording.scopes.pop().expect("matching Ika canvas save");
         recording.state = scope.state;
-        if let Some((start, opacity, effect)) = scope.layer
-            && start < recording.items.len()
+        if let Some(LayerScope {
+            start,
+            opacity,
+            effect,
+            region,
+        }) = scope.layer
         {
             let children = recording.items.split_off(start);
-            recording.items.push(Item::Layer(
-                children,
-                opacity,
-                Region {
-                    origin: [0; 2],
-                    size: self.size,
-                },
-                effect,
-            ));
+            let region = region.or_else(|| self.layer_region(&children, &effect));
+            if let Some(region) = region.filter(|region| !region.size.contains(&0)) {
+                recording
+                    .items
+                    .push(Item::Layer(children, opacity, region, effect));
+            }
         }
+    }
+
+    fn layer_region(&self, children: &[Item], effect: &LayerEffect) -> Option<Region> {
+        // A standalone mask samples transparent coverage across its parent wherever
+        // the caller did not provide a content region.
+        if matches!(effect, LayerEffect::Mask { .. }) {
+            return Some(Region {
+                origin: [0; 2],
+                size: self.size,
+            });
+        }
+        let bounds = children
+            .iter()
+            .map(Item::bounds)
+            .reduce(|a, b| a.union(&b))?;
+        let padding = match effect {
+            LayerEffect::Blur { sigma, horizontal } => {
+                let pad = (3. * sigma).ceil() + 2.;
+                if *horizontal {
+                    Vec2::new(pad, 0.)
+                } else {
+                    Vec2::new(0., pad)
+                }
+            }
+            LayerEffect::Morphology {
+                step,
+                radius,
+                erode: false,
+            } => (step.abs() * *radius as f32).ceil(),
+            LayerEffect::DirectionalBlur { sigma, .. } => {
+                (sigma.abs() * 3.).ceil() + Vec2::splat(2.)
+            }
+            LayerEffect::Offset(shift)
+            | LayerEffect::Displace {
+                amplitude: shift, ..
+            } => shift.abs().ceil(),
+            LayerEffect::Outline { sigma, .. } => Vec2::splat((3. * sigma).ceil()),
+            _ => Vec2::ZERO,
+        };
+        self.region(bounds.inflate(padding.x, padding.y))
+    }
+
+    fn region(&self, bounds: Rect) -> Option<Region> {
+        let [width, height] = self.size.map(|side| side as f32);
+        let bounds = bounds.intersection(&draw::rect([0., 0., width, height]))?;
+        let min = bounds.min.to_array().map(|side| side.floor() as u32);
+        let max = bounds.max.to_array().map(|side| side.ceil() as u32);
+        Some(Region {
+            origin: min,
+            size: [max[0] - min[0], max[1] - min[1]],
+        })
+    }
+
+    /// Isolate a filter with an explicit source region in local coordinates.
+    pub fn save_layer_in(&self, bounds: Rect, effect: LayerEffect) {
+        let bounds = device_bounds(bounds, self.local_to_device());
+        let region = self.region(bounds).unwrap_or(Region {
+            origin: [0; 2],
+            size: [0; 2],
+        });
+        self.push_scope(Some((1., effect, Some(region))));
+    }
+
+    /// Composite a drawing where the mask has alpha coverage.
+    pub fn mask<T>(&self, draw_content: impl FnOnce() -> T, draw_mask: impl FnOnce()) -> T {
+        self.mask_with(false, draw_content, draw_mask)
+    }
+
+    /// Composite a drawing through the mask's alpha or luminance.
+    pub fn mask_with<T>(
+        &self,
+        luminance: bool,
+        draw_content: impl FnOnce() -> T,
+        draw_mask: impl FnOnce(),
+    ) -> T {
+        self.save_layer(1.);
+        let start = self.recording.borrow().items.len();
+        self.save();
+        let content = draw_content();
+        self.restore();
+        let region = self.layer_region(
+            &self.recording.borrow().items[start..],
+            &LayerEffect::Normal,
+        );
+        if let Some(region) = region {
+            self.push_scope(Some((1., LayerEffect::Mask { luminance }, Some(region))));
+            // Content already carries inherited clip coverage.
+            self.recording.borrow_mut().state.clips = Arc::default();
+            draw_mask();
+            self.restore();
+        }
+        self.restore();
+        content
+    }
+
+    /// Current local-to-device axis lengths for filters specified in local units.
+    pub fn pixel_scale(&self) -> Vec2 {
+        let matrix = self.recording.borrow().state.transform.matrix2;
+        Vec2::new(matrix.x_axis.length(), matrix.y_axis.length())
+    }
+
+    /// Resolve a channel-wise minimum or maximum along two device-space axes.
+    pub fn morphology(&self, axes: [Vec2; 2], erode: bool, draw: impl FnOnce()) {
+        const SINGLE_PASS: u32 = 64;
+        let limit = self.size[0].max(self.size[1]) as f32;
+        let mut passes = 0;
+        for axis in axes {
+            let length = axis.length().floor().min(limit) as u32;
+            if length == 0 {
+                continue;
+            }
+            let direction = axis.normalize_or_zero();
+            let radius = length.min(SINGLE_PASS);
+            self.save_layer_with(
+                1.,
+                LayerEffect::Morphology {
+                    step: direction,
+                    radius,
+                    erode,
+                },
+            );
+            passes += 1;
+            let mut covered = radius;
+            while covered < length {
+                // Translated windows overlap or touch, preserving the whole interval.
+                let distance = (length - covered).min(covered * 2 + 1);
+                self.save_layer_with(
+                    1.,
+                    LayerEffect::Morphology {
+                        step: direction * distance as f32,
+                        radius: 1,
+                        erode,
+                    },
+                );
+                passes += 1;
+                covered += distance;
+            }
+        }
+        draw();
+        for _ in 0..passes {
+            self.restore();
+        }
+    }
+
+    pub fn blur(&self, sigma: f32, draw: impl FnOnce()) {
+        if sigma <= 0. {
+            draw();
+            return;
+        }
+        let scale = self.pixel_scale();
+        self.save_layer_with(
+            1.,
+            LayerEffect::Blur {
+                sigma: sigma * scale.y,
+                horizontal: false,
+            },
+        );
+        self.save_layer_with(
+            1.,
+            LayerEffect::Blur {
+                sigma: sigma * scale.x,
+                horizontal: true,
+            },
+        );
+        draw();
+        self.restore();
+        self.restore();
+    }
+
+    pub fn local_to_device(&self) -> Affine2 {
+        self.recording.borrow().state.transform
     }
 
     pub fn transform(&self, transform: Affine2) {
@@ -230,6 +484,53 @@ impl Canvas {
             Some(pattern) => Item::AlphaPattern(geometry, pattern),
             None => Item::Geometry(geometry),
         });
+    }
+
+    /// Finish an independent recording. Tile pixels are produced on the destination device.
+    pub fn into_tile(self) -> VectorTile {
+        let mut recording = self.recording.into_inner();
+        if !recording.scopes.is_empty() {
+            recording
+                .error
+                .get_or_insert_with(|| "Ika tile has an open drawing scope".into());
+        }
+        VectorTile(Arc::new(TileRecording {
+            size: self.size,
+            items: recording.items,
+            error: recording.error,
+        }))
+    }
+
+    /// Fill a path with a vector tile. `uv` maps local points to normalized tile coordinates.
+    pub fn fill_tile(
+        &self,
+        path: &Path,
+        rule: FillRule,
+        tile: &VectorTile,
+        uv: Affine2,
+        opacity: f32,
+    ) {
+        if let Some(error) = &tile.0.error {
+            let _ = self
+                .recording
+                .borrow_mut()
+                .error
+                .get_or_insert_with(|| error.clone());
+            return;
+        }
+        if tile.0.items.is_empty() {
+            return;
+        }
+        self.draw(
+            path,
+            rule,
+            None,
+            Brush::solid(Color::WHITE),
+            |mut geometry| {
+                geometry.opacity = opacity;
+                Item::Tile(geometry, tile.clone(), uv)
+            },
+        );
     }
 
     /// Fill the device clip outside a local path's ordinary fill coverage.
@@ -280,6 +581,12 @@ impl Canvas {
         }
     }
 
+    pub fn stroke_brush(&self, path: &Path, brush: Brush, stroke: StrokeOptions) {
+        if stroke.line_width > 0. {
+            self.draw(path, FillRule::NonZero, Some(stroke), brush, Item::Geometry);
+        }
+    }
+
     fn path(&self, path: &Path, color: Color, rule: FillRule, stroke: Option<StrokeOptions>) {
         if color.is_transparent() {
             return;
@@ -290,6 +597,21 @@ impl Canvas {
     pub fn rect(&self, bounds: Rect, corners: Corners, color: Color) {
         if !bounds.is_empty() {
             self.fill(&draw::box_path(bounds, corners), color, FillRule::NonZero);
+        }
+    }
+
+    pub fn rounded_rect(&self, shape: draw::RoundedRect) {
+        if shape.bounds.is_empty() || shape.color.is_transparent() {
+            return;
+        }
+        if let Some(width) = shape.stroke {
+            self.stroke(
+                &draw::rounded_rect(shape.bounds, shape.radius),
+                shape.color,
+                StrokeOptions::default().with_line_width(width),
+            );
+        } else {
+            self.rect(shape.bounds, Corners::Round(shape.radius), shape.color);
         }
     }
 
@@ -307,6 +629,35 @@ impl Canvas {
     }
 
     pub fn image(&self, bounds: Rect, bitmap: &Bitmap, opacity: f32) {
+        self.image_sampled(bounds, bitmap, opacity, ImageSampling::Nearest);
+    }
+
+    pub fn image_sampled(
+        &self,
+        bounds: Rect,
+        bitmap: &Bitmap,
+        opacity: f32,
+        sampling: ImageSampling,
+    ) {
+        self.image_quad(bounds, opacity, |geometry| {
+            Item::Image(geometry, bitmap.clone(), sampling)
+        });
+    }
+
+    /// Sample a straight-alpha texture owned by the device used to render this canvas.
+    pub fn image_view(
+        &self,
+        bounds: Rect,
+        view: &wgpu::TextureView,
+        opacity: f32,
+        sampling: ImageSampling,
+    ) {
+        self.image_quad(bounds, opacity, |geometry| {
+            Item::Texture(geometry, view.clone(), sampling)
+        });
+    }
+
+    fn image_quad(&self, bounds: Rect, opacity: f32, item: impl FnOnce(Geometry) -> Item) {
         if !bounds.is_empty() && opacity > 0. {
             self.draw(
                 &draw::rounded_rect(bounds, 0.),
@@ -315,7 +666,7 @@ impl Canvas {
                 Brush::solid(Color::WHITE),
                 |mut geometry| {
                     geometry.opacity = opacity.clamp(0., 1.);
-                    Item::Image(geometry, bitmap.clone())
+                    item(geometry)
                 },
             );
         }
@@ -385,13 +736,19 @@ impl Canvas {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_rgba(&self, clear: Color) -> Result<Vec<u8>, String> {
-        self.read_rgba_inner(clear, None)
+        self.readback(clear, None)?.into_pixels()
+    }
+
+    /// Read an RGBA frame with straight alpha.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_straight_rgba(&self, clear: Color) -> Result<Vec<u8>, String> {
+        self.readback(clear, None)?.into_straight_pixels()
     }
 
     /// Whether the recording will change its result when drawn over a native frame.
     pub fn reads_backdrop(&self) -> bool {
         self.recording.borrow().items.iter().any(|item| {
-            matches!(item, Item::Layer(_, _, _, effect @ LayerEffect::Blend(_)) if !effect.is_normal())
+            matches!(item, Item::Layer(_, _, _, effect) if effect.uses_parent())
                 || item.reads_backdrop()
         })
     }
@@ -399,18 +756,22 @@ impl Canvas {
     /// Composite over tightly packed premultiplied RGBA pixels in Ika color order.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_rgba_with_backdrop(&self, pixels: &[u8]) -> Result<Vec<u8>, String> {
-        self.read_rgba_inner(Color::TRANSPARENT, Some(pixels))
+        self.readback(Color::TRANSPARENT, Some(pixels))?
+            .into_pixels()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn read_rgba_inner(&self, clear: Color, background: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    fn readback(
+        &self,
+        clear: Color,
+        background: Option<&[u8]>,
+    ) -> Result<crate::RgbaReadback, String> {
         crate::scene::headless::copy_with_background(
             self.size,
             &self.recorded()?.items,
             gpu_color(clear),
             background,
-        )?
-        .into_pixels()
+        )
     }
 
     fn recorded(&self) -> Result<std::cell::Ref<'_, Recording>, String> {
@@ -419,16 +780,6 @@ impl Canvas {
         match &recording.error {
             Some(error) => Err(error.clone()),
             None => Ok(recording),
-        }
-    }
-}
-
-impl Brush {
-    pub fn solid(color: Color) -> Self {
-        let [r, g, b, a] = color.to_array();
-        Self {
-            stops: vec![[r, g, b, a, 0.]],
-            axis: [0.; 3],
         }
     }
 }

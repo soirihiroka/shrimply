@@ -31,7 +31,7 @@ fn native_wrapped_caret_and_scrollbar_work_at_each_width() {
     assert_eq!(editor.caret_utf16(), 0);
     assert!(editor.scroll(0.0, -10_000.0));
     editor.select_utf16(300, 300);
-    assert!(editor.caret_rect().bottom <= 90.0);
+    assert!(editor.caret_rect().bottom() <= 90.0);
     editor.viewport(4096.0, 90.0, true);
     assert!(!editor.scroll(0.0, -10_000.0));
     editor.viewport(118.0, 90.0, true);
@@ -39,7 +39,7 @@ fn native_wrapped_caret_and_scrollbar_work_at_each_width() {
     assert!(editor.scroll(-10_000.0, 0.0));
     assert!(!editor.scroll(0.0, 10_000.0));
     editor.select_utf16(300, 300);
-    assert!(editor.caret_rect().right <= 118.0);
+    assert!(editor.caret_rect().right() <= 118.0);
     assert_eq!(editor.source(), text);
 }
 
@@ -53,8 +53,8 @@ fn native_hover_follows_the_highlighted_glyph_at_each_scroll_offset() {
     let start = editor.caret_rect();
     editor.select_utf16(end, end);
     let end = editor.caret_rect();
-    let x = start.left + (end.left - start.left) * 0.75;
-    let y = end.center_y();
+    let x = start.left() + (end.left() - start.left()) * 0.75;
+    let y = end.center().y;
     assert!(editor.hover_text(x, y).unwrap().contains("Use snake_case"));
     assert!(editor.hover_text(220.0, y).is_none());
     assert!(editor.scroll(0.0, -1000.0));

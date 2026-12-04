@@ -1,12 +1,12 @@
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
 
+use ika::draw::{self, Path, Rect};
+use ika::gpu::canvas::Bitmap;
 pub use ika_fonts::native::register_application_font;
 use ika_fonts::native::{self as fonts, FontEpoch};
 use pango::Alignment;
+use panko::{Affine2, Vec2};
 use shrimply_resource_pipeline::cache::Cache;
-use skia_safe::{
-    AlphaType, ColorType, Data, IRect, Image, ImageInfo, Matrix, Path, PathBuilder, Rect, Region,
-};
 
 use shrimply_project_document::project::{
     Color, FontFamily, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem, VerticalAlign,
@@ -39,11 +39,11 @@ struct ColorGlyphLayout {
     offset: panko::Vec2,
     size: panko::Vec2,
     silhouette: Path,
-    images: RefCell<Cache<u32, Image, Rc<Image>>>,
+    images: RefCell<Cache<u32, Bitmap, Rc<Bitmap>>>,
 }
 
 pub struct ColorGlyphImage {
-    pub image: Rc<Image>,
+    pub image: Rc<Bitmap>,
     pub offset: panko::Vec2,
     pub silhouette: Path,
 }
@@ -63,25 +63,19 @@ impl TextLayout {
 }
 
 impl ColorGlyphLayout {
-    fn image(&self, color: Color<u8>) -> Rc<Image> {
+    fn image(&self, color: Color<u8>) -> Rc<Bitmap> {
         let key = color.to_rgba_u32();
         if let Some(image) = self.images.borrow_mut().get(&key) {
             return image;
         }
 
-        let (pixels, width, height) = self.rasterize(color);
+        let (mut pixels, width, height) = self.rasterize(color);
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            *pixel = Color::from(*pixel).unpremultiply().to_array();
+        }
         let image = Rc::new(
-            skia_safe::images::raster_from_data(
-                &ImageInfo::new(
-                    (width, height),
-                    ColorType::RGBA8888,
-                    AlphaType::Premul,
-                    None,
-                ),
-                Data::new_copy(&pixels),
-                width as usize * 4,
-            )
-            .expect("create native color glyph image"),
+            Bitmap::new([width as u32, height as u32], pixels)
+                .expect("create native color glyph bitmap"),
         );
         self.images.borrow_mut().insert(
             key,
@@ -93,38 +87,75 @@ impl ColorGlyphLayout {
 
     fn silhouette(&self) -> Path {
         let (pixels, width, height) = self.rasterize(Color::<u8>::WHITE);
-        let mut spans = Vec::new();
-        for (y, row) in pixels
-            .chunks_exact(width as usize * 4)
-            .take(height as usize)
-            .enumerate()
-        {
-            let mut x = 0;
-            while x < width as usize {
-                if row[x * 4 + 3] == 0 {
-                    x += 1;
+        let (width, height) = (width as usize, height as usize);
+        let active = |[x, y]: [i32; 2]| {
+            x >= 0
+                && y >= 0
+                && (x as usize) < width
+                && (y as usize) < height
+                && pixels[(y as usize * width + x as usize) * 4 + 3] != 0
+        };
+        let mut edges = BTreeMap::<[i32; 2], u8>::new();
+        for y in 0..height as i32 {
+            for x in 0..width as i32 {
+                if !active([x, y]) {
                     continue;
                 }
-                let start = x;
-                while x < width as usize && row[x * 4 + 3] != 0 {
-                    x += 1;
+                for (direction, (neighbor, corner)) in [
+                    ([x, y - 1], [x, y]),
+                    ([x + 1, y], [x + 1, y]),
+                    ([x, y + 1], [x + 1, y + 1]),
+                    ([x - 1, y], [x, y + 1]),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if !active(neighbor) {
+                        *edges.entry(corner).or_default() |= 1 << direction;
+                    }
                 }
-                spans.push(IRect::from_xywh(
-                    start as i32,
-                    y as i32,
-                    (x - start) as i32,
-                    1,
-                ));
             }
         }
-        let mut region = Region::new();
-        if spans.is_empty() || !region.set_rects(&spans) {
-            return Path::default();
+
+        let mut path = Path::builder();
+        let point = |[x, y]: [i32; 2]| {
+            (Vec2::new(x as f32, y as f32) + self.offset)
+                .to_array()
+                .into()
+        };
+        let delta = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+        while let Some((&first, &directions)) = edges.first_key_value() {
+            let mut direction = directions.trailing_zeros() as usize;
+            let mut current = first;
+            path.begin(point(first));
+            loop {
+                let remaining = edges
+                    .get_mut(&current)
+                    .expect("color glyph boundary is closed");
+                *remaining &= !(1 << direction);
+                if *remaining == 0 {
+                    edges.remove(&current);
+                }
+                current = [
+                    current[0] + delta[direction][0],
+                    current[1] + delta[direction][1],
+                ];
+                if current == first {
+                    break;
+                }
+                let available = edges[&current];
+                let next = [(direction + 1) % 4, direction, (direction + 3) % 4]
+                    .into_iter()
+                    .find(|&index| available & (1 << index) != 0)
+                    .expect("color glyph boundary has a successor");
+                if next != direction {
+                    path.line_to(point(current));
+                }
+                direction = next;
+            }
+            path.close();
         }
-        region
-            .boundary_path()
-            .map(|path| path.with_transform(&Matrix::translate((self.offset.x, self.offset.y))))
-            .unwrap_or_default()
+        path.build()
     }
 
     fn rasterize(&self, color: Color<u8>) -> (Vec<u8>, i32, i32) {
@@ -135,8 +166,8 @@ impl ColorGlyphLayout {
         let cairo = cairo::Context::new(&surface).expect("create native color glyph context");
         for clip in &self.clips {
             cairo.rectangle(
-                f64::from(clip.left - self.offset.x),
-                f64::from(clip.top - self.offset.y),
+                f64::from(clip.min.x - self.offset.x),
+                f64::from(clip.min.y - self.offset.y),
                 f64::from(clip.width()),
                 f64::from(clip.height()),
             );
@@ -231,21 +262,13 @@ pub fn layout(
                 .map(|family| family.name().len())
                 .sum::<usize>()
             + key.text.len()
-            + layout.path.approximate_bytes_used()
-            + layout
-                .subpaths
-                .iter()
-                .map(Path::approximate_bytes_used)
-                .sum::<usize>()
-            + layout
-                .word_subpaths
-                .iter()
-                .map(Path::approximate_bytes_used)
-                .sum::<usize>()
+            + path_bytes(&layout.path)
+            + layout.subpaths.iter().map(path_bytes).sum::<usize>()
+            + layout.word_subpaths.iter().map(path_bytes).sum::<usize>()
             + layout
                 .mask_units
                 .iter()
-                .map(|unit| unit.path.approximate_bytes_used())
+                .map(|unit| path_bytes(&unit.path))
                 .sum::<usize>();
         layouts.borrow_mut().insert(key, Rc::clone(&layout), bytes);
     });
@@ -374,30 +397,13 @@ fn build(key: &Key) -> TextLayout {
         shaped.bounds[2] - shaped.origin[0],
         shaped.bounds[3] - shaped.origin[1],
     ];
-    let mut path = PathBuilder::new();
-    let point = |[x, y]: [f64; 2]| {
-        (
-            (x - shaped.origin[0] - min_x) as f32,
-            (y - shaped.origin[1] - min_y) as f32,
-        )
-    };
-    for segment in shaped.outline.iter() {
-        match segment {
-            ika_fonts::TextSegment::Move(to) => {
-                path.move_to(point(*to));
-            }
-            ika_fonts::TextSegment::Line(to) => {
-                path.line_to(point(*to));
-            }
-            ika_fonts::TextSegment::Curve(a, b, to) => {
-                path.cubic_to(point(*a), point(*b), point(*to));
-            }
-            ika_fonts::TextSegment::Close => {
-                path.close();
-            }
-        }
-    }
-    let base_path: Path = path.into();
+    let base_path = draw::transform_path(
+        draw::outline(&shaped.outline),
+        Affine2::from_translation(Vec2::new(
+            -shaped.bounds[0] as f32,
+            -shaped.bounds[1] as f32,
+        )),
+    );
     let character_rects = character_rects
         .into_iter()
         .map(|(rect, word_index, color)| CharacterRect {
@@ -410,17 +416,17 @@ fn build(key: &Key) -> TextLayout {
         .iter()
         .map(|rect| normalized_pango_rect(rect, direction, min_x, min_y))
         .map(|rect| {
-            Rect::from_ltrb(
-                rect.left.floor(),
-                rect.top.floor(),
-                rect.right.ceil(),
-                rect.bottom.ceil(),
-            )
+            draw::rect([
+                rect.min.x.floor(),
+                rect.min.y.floor(),
+                rect.max.x.ceil(),
+                rect.max.y.ceil(),
+            ])
         })
         .collect::<Vec<_>>();
     let color_bounds = color_clips.first().copied().map(|mut bounds| {
         for clip in &color_clips[1..] {
-            bounds.join(clip);
+            bounds = bounds.union(clip);
         }
         bounds
     });
@@ -430,9 +436,9 @@ fn build(key: &Key) -> TextLayout {
         clips: color_clips,
         min_x,
         min_y,
-        offset: panko::Vec2::new(bounds.left, bounds.top),
+        offset: panko::Vec2::new(bounds.min.x, bounds.min.y),
         size: panko::Vec2::new(bounds.width(), bounds.height()),
-        silhouette: Path::default(),
+        silhouette: Path::builder().build(),
         images: RefCell::new(Cache::new(
             MAX_COLOR_GLYPH_CACHE_BYTES,
             MAX_COLOR_GLYPH_CACHE_ENTRIES,
@@ -441,44 +447,42 @@ fn build(key: &Key) -> TextLayout {
 
     let mut subpaths = character_rects
         .iter()
-        .map(|_| PathBuilder::new())
+        .map(|_| Path::builder())
         .collect::<Vec<_>>();
-    let mut word_subpaths = (0..word_count)
-        .map(|_| PathBuilder::new())
-        .collect::<Vec<_>>();
-    let mut path = PathBuilder::new();
-    for contour in crate::path::contours(&base_path) {
+    let mut word_subpaths = (0..word_count).map(|_| Path::builder()).collect::<Vec<_>>();
+    let mut path = Path::builder();
+    for contour in draw::contours(&base_path) {
         let Some(index) = nearest_character(&contour, &character_rects, false) else {
             continue;
         };
         if character_rects[index].color {
             continue;
         }
-        path.add_path(&contour, None);
-        subpaths[index].add_path(&contour, None);
+        path.extend_from_paths(&[contour.as_slice()]);
+        subpaths[index].extend_from_paths(&[contour.as_slice()]);
         if let Some(word_index) = character_rects[index].word_index {
-            word_subpaths[word_index].add_path(&contour, None);
+            word_subpaths[word_index].extend_from_paths(&[contour.as_slice()]);
         }
     }
 
     if let Some(color_glyphs) = &mut color_glyphs {
         let silhouette = color_glyphs.silhouette();
-        for contour in crate::path::contours(&silhouette) {
+        for contour in draw::contours(&silhouette) {
             let Some(index) = nearest_character(&contour, &character_rects, true) else {
                 continue;
             };
-            path.add_path(&contour, None);
-            subpaths[index].add_path(&contour, None);
+            path.extend_from_paths(&[contour.as_slice()]);
+            subpaths[index].extend_from_paths(&[contour.as_slice()]);
             if let Some(word_index) = character_rects[index].word_index {
-                word_subpaths[word_index].add_path(&contour, None);
+                word_subpaths[word_index].extend_from_paths(&[contour.as_slice()]);
             }
         }
         color_glyphs.silhouette = silhouette;
     }
-    let path = path.detach();
+    let path = path.build();
     let subpaths = subpaths
         .into_iter()
-        .map(|mut builder| builder.detach())
+        .map(|builder| builder.build())
         .collect::<Vec<_>>();
     let mask_units = subpaths
         .iter()
@@ -490,7 +494,7 @@ fn build(key: &Key) -> TextLayout {
         .collect::<Vec<_>>();
     let word_subpaths = word_subpaths
         .into_iter()
-        .map(|mut builder| builder.detach())
+        .map(|builder| builder.build())
         .filter(|path| !path.is_empty())
         .collect::<Vec<_>>();
 
@@ -586,12 +590,12 @@ fn normalized_pango_rect(
     min_y: f64,
 ) -> Rect {
     let (left, top, right, bottom) = pango_rect_bounds(rect, direction);
-    Rect::from_ltrb(
+    draw::rect([
         (left - min_x) as f32,
         (top - min_y) as f32,
         (right - min_x) as f32,
         (bottom - min_y) as f32,
-    )
+    ])
 }
 
 fn nearest_character(
@@ -599,20 +603,25 @@ fn nearest_character(
     characters: &[CharacterRect],
     color_only: bool,
 ) -> Option<usize> {
-    let center = contour.compute_tight_bounds().center();
+    let center = draw::bounds(contour).center();
     characters
         .iter()
         .enumerate()
         .filter(|(_, character)| !color_only || character.color)
         .min_by(|(_, left), (_, right)| {
             let distance = |rect: &Rect| {
-                let dx = center.x - center.x.clamp(rect.left, rect.right);
-                let dy = center.y - center.y.clamp(rect.top, rect.bottom);
+                let dx = center.x - center.x.clamp(rect.min.x, rect.max.x);
+                let dy = center.y - center.y.clamp(rect.min.y, rect.max.y);
                 dx * dx + dy * dy
             };
             distance(&left.rect).total_cmp(&distance(&right.rect))
         })
         .map(|(index, _)| index)
+}
+
+fn path_bytes(path: &Path) -> usize {
+    // An event carries up to two control points and one endpoint.
+    path.iter().count() * (3 * std::mem::size_of::<draw::Point>() + 1)
 }
 
 fn normalized_variations(text: &TextItem) -> Vec<(String, u32)> {

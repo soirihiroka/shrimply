@@ -131,24 +131,25 @@ impl ToolkitTimeline {
         if !force_redraw && !self.scene.needs_redraw(size) {
             return Ok(());
         }
-        let painter = self.renderer.begin_frame(
+        self.renderer.draw(
             panko::UVec2::new(width.max(1), height.max(1)),
             scale,
             shrimply_cross_ui_theme::current().view_bg,
-        )?;
-        self.scene.draw_frame(
-            painter.canvas(),
-            size,
-            Frame {
-                before_seek: None,
-                accent_color,
-                active_audio_recording_key: None,
-                active_video_recording_key: None,
-                live_recording: None,
-                live_video_recording: None,
+            |painter| {
+                self.scene.draw_frame(
+                    painter.canvas(),
+                    size,
+                    Frame {
+                        before_seek: None,
+                        accent_color,
+                        active_audio_recording_key: None,
+                        active_video_recording_key: None,
+                        live_recording: None,
+                        live_video_recording: None,
+                    },
+                );
             },
-        );
-        self.renderer.end_frame()?;
+        )?;
         let requests = self.scene.take_requests();
         if let Some((point, touch)) = requests.context_menu {
             self.prepare_context_menu_for_input(point, touch);

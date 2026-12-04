@@ -1,3 +1,5 @@
+mod template_image;
+
 use crate::action;
 use block2::RcBlock;
 use objc2::ffi::{OBJC_ASSOCIATION_RETAIN_NONATOMIC, objc_setAssociatedObject};
@@ -1901,28 +1903,17 @@ fn clear_stack(stack: &NSStackView) {
 }
 
 pub fn bundled_symbol(name: &str, label: &str) -> Retained<NSImage> {
-    use shrimply_components_nori::{Rect, Vec2, icon};
-
     thread_local! {
-        static PDF: RefCell<std::collections::HashMap<&'static str, Vec<u8>>> = RefCell::default();
+        static IMAGES: RefCell<std::collections::HashMap<&'static str, Vec<u8>>> = RefCell::default();
     }
-    const SIZE: f32 = 16.0;
     let index = ika::icons::ALL
         .binary_search_by_key(&name, |(candidate, _)| *candidate)
         .expect("bundled Adwaita icon exists");
-    let (name, _) = ika::icons::ALL[index];
-    let image = PDF.with_borrow_mut(|cache| {
+    let (name, source) = ika::icons::ALL[index];
+    let image = IMAGES.with_borrow_mut(|cache| {
         let bytes = cache.entry(name).or_insert_with(|| {
-            let mut data = Vec::new();
-            let mut page =
-                skia_safe::pdf::new_document(&mut data, None).begin_page((SIZE, SIZE), None);
-            icon::draw_template(
-                page.canvas(),
-                icon::Icon(name),
-                Rect::from_min_size(Vec2::ZERO, Vec2::splat(SIZE)),
-            );
-            page.end_page().close();
-            data
+            template_image::encode(name, source)
+                .unwrap_or_else(|error| panic!("could not render bundled icon {name}: {error}"))
         });
         NSImage::initWithData(
             NSImage::alloc(),
@@ -1930,7 +1921,8 @@ pub fn bundled_symbol(name: &str, label: &str) -> Retained<NSImage> {
         )
         .expect("valid bundled Adwaita icon")
     });
-    image.setSize(NSSize::new(f64::from(SIZE), f64::from(SIZE)));
+    let edge = f64::from(template_image::EDGE);
+    image.setSize(NSSize::new(edge, edge));
     image.setTemplate(true);
     image.setAccessibilityDescription(Some(&NSString::from_str(label)));
     image

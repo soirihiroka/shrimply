@@ -1,3 +1,4 @@
+use ika::gpu::canvas::Operation;
 use std::rc::Rc;
 
 use panko_geometry::ComposedTransform2D;
@@ -69,10 +70,10 @@ pub(crate) trait VisualData {
         None
     }
 
-    /// Draws this source and every queued vector operation into a project-sized Skia surface.
+    /// Draws this source and every queued vector operation into a project-sized Ika canvas.
     ///
     /// `operations` are part of vector rendering, not post-raster layer state. In particular,
-    /// transforms (including shear), opacity, repeats, and vector transitions must reach Skia so
+    /// transforms (including shear), opacity, repeats, and vector transitions are retained by Ika so
     /// paths are transformed before rasterization. Do not rasterize the source alone and replay
     /// these operations on the returned texture; that silently reduces vector quality.
     fn rasterize(
@@ -131,7 +132,7 @@ pub(crate) struct VectorMorphInput {
 }
 
 impl VectorVisual {
-    /// Starts a vector plan whose transform remains a Skia operation until rasterization.
+    /// Starts a vector plan whose transform remains a canvas operation until rasterization.
     ///
     /// The source implementations render at project canvas size. Keeping the item transform in
     /// `vector_operations` is intentional: moving it back into `VisualState` would make affine
@@ -143,7 +144,7 @@ impl VectorVisual {
         Self(LazyVisual {
             source: LazySource::Data(data),
             initial: state,
-            vector_operations: vec![VectorOperation::Transform(transform)],
+            vector_operations: vec![Operation::Transform(transform.matrix).into()],
             operations: Vec::new(),
         })
     }
@@ -249,7 +250,7 @@ impl Visual {
 
     pub fn push_transform(&mut self, transform: ComposedTransform2D) {
         match self {
-            Self::Vector(value) => value.push(VectorOperation::Transform(transform)),
+            Self::Vector(value) => value.push(Operation::Transform(transform.matrix).into()),
             Self::Raster(value) => value.push_spatial(move |state| {
                 state.transform = transform.compose(state.transform);
             }),
@@ -273,10 +274,17 @@ impl Visual {
         let Some(transforms) = panko_geometry::relative_motion_transforms(current, samples) else {
             return;
         };
-        let transforms: Rc<[ComposedTransform2D]> = transforms.into();
         match self {
-            Self::Vector(value) => value.push(VectorOperation::MotionBlur(transforms)),
-            Self::Raster(value) => value.push_motion_blur(transforms),
+            Self::Vector(value) => value.push(
+                Operation::MotionBlur(
+                    transforms
+                        .into_iter()
+                        .map(|transform| transform.matrix)
+                        .collect(),
+                )
+                .into(),
+            ),
+            Self::Raster(value) => value.push_motion_blur(transforms.into()),
         }
     }
 

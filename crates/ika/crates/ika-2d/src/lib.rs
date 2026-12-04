@@ -9,11 +9,15 @@ use panko::Color;
 
 mod corners;
 mod loading_circle;
+mod path_measure;
+mod shaky;
 pub use corners::{Corners, box_contains, box_path};
 pub use loading_circle::LoadingCircle;
 pub use lyon_path::math::Point;
 pub use lyon_path::{FillRule, LineCap, LineJoin, Path, path::Builder as PathBuilder};
 pub use lyon_tessellation::StrokeOptions;
+pub use path_measure::{PathMeasure, bounds, contours, sample_closed, transform_path, trim};
+pub use shaky::{ResolvedShakyPath, shake};
 
 pub fn outline(segments: &[ika_fonts::TextSegment]) -> Path {
     use ika_fonts::TextSegment::{Close, Curve, Line, Move};
@@ -58,6 +62,17 @@ pub fn rounded_rect(bounds: Rect, radius: f32) -> Path {
     } else {
         path.add_rectangle(&bounds, Winding::Positive);
     }
+    path.build()
+}
+
+pub fn ellipse(center: panko::Vec2, radius: panko::Vec2) -> Path {
+    let mut path = Path::builder();
+    path.add_ellipse(
+        center.to_array().into(),
+        radius.to_array().into(),
+        lyon_path::geom::Angle::zero(),
+        Winding::Positive,
+    );
     path.build()
 }
 

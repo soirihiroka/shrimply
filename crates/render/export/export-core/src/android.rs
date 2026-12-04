@@ -298,23 +298,16 @@ impl VideoBackend for Backend {
         let timestamp = panko_core::time_ticks(position, 1_000_000_000)
             .ok_or("export timestamp exceeds the native range")?
             .max(1);
-        let valid = self
+        let surface = self
             .surface
             .as_mut()
-            .ok_or("MediaCodec input surface was not prepared")?
-            .draw_texture(
-                Some(&texture),
-                Some(timestamp),
-                |canvas, image, width, height| {
-                    assert_eq!(
-                        (width, height),
-                        (rendered.width, rendered.height),
-                        "encoder surface dimensions changed"
-                    );
-                    canvas.clear(skia_safe::Color::TRANSPARENT);
-                    canvas.draw_image(image.expect("completed export texture"), (0, 0), None);
-                },
-            );
+            .ok_or("MediaCodec input surface was not prepared")?;
+        let size = (rendered.width, rendered.height);
+        if surface.size() != size {
+            return Err("MediaCodec input surface dimensions changed".into());
+        }
+        let layer = shrimply_render_vulkan::surface::Layer::full(&texture, size);
+        let valid = surface.present(panko::Color::TRANSPARENT, &[layer], Some(timestamp))?;
         if !valid {
             return Err("MediaCodec input surface changed during export".into());
         }

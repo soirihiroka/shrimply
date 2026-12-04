@@ -20,7 +20,6 @@ shrimply-project-document = { workspace = true, default-features = true }
 panko-core = { workspace = true }
 panko-geometry = { workspace = true }
 panko-media = { workspace = true }
-skia-safe.workspace = true
 objc2.workspace = true
 objc2-metal.workspace = true
 objc2-core-video.workspace = true

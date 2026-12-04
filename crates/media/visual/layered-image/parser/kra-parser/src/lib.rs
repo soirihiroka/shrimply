@@ -7,7 +7,6 @@ use quick_xml::Reader;
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 use rayon::prelude::*;
-use skia_safe::{AlphaType, Color, ColorType, FontMgr, ImageInfo, surfaces, svg};
 use zip::ZipArchive;
 
 const TILE_WIDTH: usize = 64;
@@ -362,32 +361,8 @@ fn render_vector_layer(
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(vec![0; pixels * 4]);
     }
-    let source = std::str::from_utf8(bytes)
-        .map_err(|error| format!("Krita vector layer is not valid UTF-8: {error}"))?;
-    let dom = svg::Dom::from_str(source, FontMgr::new())
-        .map_err(|error| format!("could not parse Krita vector layer SVG: {error}"))?;
-    let width_i32 = i32::try_from(width).map_err(|_| "Krita vector layer is too wide")?;
-    let height_i32 = i32::try_from(height).map_err(|_| "Krita vector layer is too tall")?;
-    let mut root = dom.root();
-    root.set_width(svg::Length::new(width as f32, svg::LengthUnit::PX));
-    root.set_height(svg::Length::new(height as f32, svg::LengthUnit::PX));
-    let mut surface = surfaces::raster_n32_premul((width_i32, height_i32))
-        .ok_or_else(|| "could not allocate Krita vector layer surface".to_string())?;
-    surface.canvas().clear(Color::TRANSPARENT);
-    dom.render(surface.canvas());
-
-    let row_bytes = width as usize * 4;
-    let mut rgba = vec![0; pixels * 4];
-    let image_info = ImageInfo::new(
-        (width_i32, height_i32),
-        ColorType::RGBA8888,
-        AlphaType::Unpremul,
-        None,
-    );
-    if !surface.read_pixels(&image_info, &mut rgba, row_bytes, (0, 0)) {
-        return Err("could not read Krita vector layer pixels".to_string());
-    }
-    Ok(rgba)
+    let svg = ika::svg::Svg::parse(bytes)?;
+    Ok(svg.rasterize([width, height])?.rgba8()?.to_vec())
 }
 
 fn attribute(element: &BytesStart<'_>, key: &str) -> Result<Option<String>, String> {

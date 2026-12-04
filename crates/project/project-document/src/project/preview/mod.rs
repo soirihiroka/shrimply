@@ -113,7 +113,7 @@ fn resolved_paint_modifiers(
                         shear: builder.resolve(effect.shear()),
                         rotation_degrees: builder.resolve(effect.rotation_degrees()),
                     }
-                    .composed(),
+                    .matrix(),
                 ));
             }
             shrimply_visual_modifiers::VectorModifierEffect::Repeat(effect) => {

@@ -1,5 +1,4 @@
 pub use shrimply_components_core::{layout, presentation};
-pub use shrimply_components_nori::{skia_font, skia_system_font};
 pub use shrimply_surface_gl::gl_loader;
 pub mod canvas {
     pub use shrimply_components_nori::canvas::*;

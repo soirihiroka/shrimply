@@ -5,6 +5,7 @@ edition = "2024"
 build = "build.rs"
 
 [dependencies]
+ika = { workspace = true, features = ["media"] }
 shrimply-preview-render-core.workspace = true
 ebi-runtime.workspace = true
 shrimply-preferences-core.workspace = true
@@ -41,8 +42,8 @@ shrimply-visual-frame = { workspace = true, features = ["cuda"] }
 shrimply-layered-image-loader = { workspace = true }
 panko-media = { workspace = true }
 panko-core = { workspace = true }
-panko = { workspace = true, features = ["cuda", "skia"] }
-panko-geometry = { workspace = true, features = ["skia"] }
+panko = { workspace = true, features = ["cuda"] }
+panko-geometry.workspace = true
 shrimply-manim-bridge = { workspace = true }
 shrimply-manim-wgpu = { workspace = true }
 shrimply-manim-state = { workspace = true }
@@ -53,7 +54,6 @@ shrimply-denoise-oidn.workspace = true
 shrimply-paint-render = { workspace = true }
 shrimply-path-core.workspace = true
 shrimply-pdf = { workspace = true }
-shrimply-drawing = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-render-core = { workspace = true, features = ["cuda"] }
 shrimply-render-kernels-cuda = { workspace = true }
@@ -67,7 +67,6 @@ shrimply-visual-modifiers = { workspace = true, default-features = true }
 shrimply-video-decoder = { workspace = true, features = ["cuda"] }
 shrimply-video-recording.workspace = true
 shrimply-compute-client = { workspace = true }
-skia-safe = { workspace = true, features = ["gl", "vulkan", "textlayout", "svg"] }
 tempfile.workspace = true
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }

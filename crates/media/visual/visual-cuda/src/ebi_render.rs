@@ -4,7 +4,6 @@ use crate::{
     visual_source::{VisualElement, VisualRender, VisualRenderRequest, VisualSourceCache},
 };
 use shrimply_project_document::project::{CanvasSize, VideoItem, VideoItemContent};
-use shrimply_project_evaluation::VisualEvaluation;
 use std::{rc::Rc, sync::Arc};
 
 pub struct EbiElement {
@@ -63,12 +62,6 @@ impl VisualElement for EbiElement {
         };
         let prepared = DeferredEbi {
             recording,
-            evaluation: VisualEvaluation::for_item_with_audio(
-                request.project,
-                request.item,
-                request.position,
-                request.audio_analysis,
-            ),
             canvas: request.project.canvas_size,
         };
         let visual = Visual::Vector(VectorVisual::prepared(Box::new(prepared), request.state));
@@ -81,7 +74,6 @@ impl VisualElement for EbiElement {
 }
 struct DeferredEbi {
     recording: Arc<ebi_runtime::ebi_render::Recording>,
-    evaluation: VisualEvaluation,
     canvas: CanvasSize,
 }
 impl VisualData for DeferredEbi {
@@ -95,7 +87,6 @@ impl VisualData for DeferredEbi {
                 self.canvas,
                 self.canvas,
                 &shrimply_visual_core::ebi::RecordedVisual::new(self.recording.clone()),
-                &self.evaluation,
                 operations,
             )
             .map(Rc::new)

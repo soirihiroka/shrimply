@@ -1,8 +1,9 @@
 use adw::prelude::*;
 use gtk::{gdk, glib};
+use ika::gpu::canvas::Canvas;
+use panko::{Affine2, Color, Vec2};
 use shrimply_code_editor_ffi::{Command, Editor, KeyInput, Modifiers, Pointer};
-use shrimply_components_nori::canvas::UVec2;
-use shrimply_surface_gl::TimelineRenderer;
+use shrimply_surface_gl::CanvasPresenter;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -57,7 +58,7 @@ pub fn code_editor_surface(
             text.is_some()
         }
     });
-    let renderer = Rc::new(RefCell::new(TimelineRenderer::new()));
+    let renderer = Rc::new(RefCell::new(CanvasPresenter::default()));
     area.connect_render({
         let model = model.clone();
         let renderer = renderer.clone();
@@ -66,19 +67,15 @@ pub fn code_editor_surface(
             let width = area.width().max(1) as f32;
             let height = area.height().max(1) as f32;
             let dark = adw::StyleManager::for_display(&area.display()).is_dark();
-            let mut renderer = renderer.borrow_mut();
-            let result = renderer
-                .begin_frame(
-                    UVec2::new((width * scale) as u32, (height * scale) as u32),
-                    scale,
-                    shrimply_components_nori::Color::TRANSPARENT,
-                )
-                .and_then(|painter| {
-                    model.borrow_mut().viewport(width, height, dark);
-                    model.borrow_mut().draw(painter.canvas());
-                    drop(painter);
-                    renderer.end_frame()
-                });
+            let canvas = Canvas::new([(width * scale) as u32, (height * scale) as u32]);
+            canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
+            let mut model = model.borrow_mut();
+            model.viewport(width, height, dark);
+            let result = model.draw(&canvas).and_then(|()| {
+                renderer
+                    .borrow_mut()
+                    .present(&canvas, Color::TRANSPARENT, false)
+            });
             if let Err(error) = result {
                 tracing::error!(%error, "Could not render expression editor");
             }

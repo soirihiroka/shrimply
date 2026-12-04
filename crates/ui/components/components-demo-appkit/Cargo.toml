@@ -19,4 +19,4 @@ shrimply-cross-ui-theme = { workspace = true }
 shrimply-keyframe-graph-nori = { workspace = true }
 panko = { workspace = true }
 shrimply-process-reporting = { workspace = true }
-skia-safe.workspace = true
+ika-fonts = { workspace = true, features = ["catalog"] }

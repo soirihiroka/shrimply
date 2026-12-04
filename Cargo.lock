@@ -3295,7 +3295,12 @@ dependencies = [
  "ika-image",
  "ika-layout",
  "ika-wgpu",
+ "pango",
  "panko",
+ "panko-geometry",
+ "quick-xml 0.42.0",
+ "shrimply-resource-pipeline",
+ "svgtypes",
  "usvg",
  "wgpu",
 ]
@@ -3308,6 +3313,7 @@ dependencies = [
  "lyon_path",
  "lyon_tessellation",
  "panko",
+ "panko-core",
  "panko-interpolation",
  "usvg",
 ]
@@ -5252,7 +5258,6 @@ dependencies = [
  "rayon",
  "serde",
  "shrimply-gpu-cuda",
- "skia-safe",
 ]
 
 [[package]]
@@ -5268,10 +5273,10 @@ dependencies = [
 name = "panko-geometry"
 version = "0.1.0"
 dependencies = [
+ "lyon_path",
  "panko",
  "rayon",
  "serde",
- "skia-safe",
  "uuid",
 ]
 
@@ -7314,11 +7319,13 @@ version = "0.2.0"
 dependencies = [
  "ebi-core",
  "ebi-editor",
+ "ika",
+ "ika-fonts",
  "nori",
  "panko",
- "shrimply-components-nori",
+ "panko-geometry",
+ "parley",
  "shrimply-cross-ui-theme",
- "skia-safe",
 ]
 
 [[package]]
@@ -7329,6 +7336,7 @@ dependencies = [
  "ika",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-quartz-core",
@@ -7344,7 +7352,7 @@ dependencies = [
  "shrimply-i18n",
  "shrimply-keyframe-graph-nori",
  "shrimply-surface-metal",
- "skia-safe",
+ "tracing",
  "uuid",
 ]
 
@@ -7368,6 +7376,7 @@ dependencies = [
 name = "shrimply-components-demo-appkit"
 version = "0.1.0"
 dependencies = [
+ "ika-fonts",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -7379,7 +7388,6 @@ dependencies = [
  "shrimply-keyframe-graph-nori",
  "shrimply-process-reporting",
  "shrimply-profiling",
- "skia-safe",
 ]
 
 [[package]]
@@ -7443,7 +7451,6 @@ dependencies = [
  "num-traits",
  "panko",
  "panko-core",
- "panko-geometry",
  "panko-interpolation",
  "shrimply-code-editor-ffi",
  "shrimply-components-core",
@@ -7458,7 +7465,6 @@ dependencies = [
  "shrimply-resource-pipeline",
  "shrimply-surface-gl",
  "shrimply-trust-core",
- "skia-safe",
  "sourceview5",
  "strum 0.28.0",
  "tracing",
@@ -7474,12 +7480,12 @@ dependencies = [
  "hashbrown 0.17.1",
  "ika",
  "ika-fonts",
+ "lyon_path",
  "nori",
+ "pango",
  "panko",
  "panko-geometry",
- "shrimply-components-core",
  "shrimply-cross-ui-theme",
- "skia-safe",
 ]
 
 [[package]]
@@ -7506,6 +7512,7 @@ dependencies = [
  "shrimply-process-reporting",
  "shrimply-project-types",
  "shrimply-surface-gl",
+ "tracing",
  "uuid",
 ]
 
@@ -7610,18 +7617,6 @@ dependencies = [
  "panko",
  "panko-core",
  "shrimply-components-nori",
-]
-
-[[package]]
-name = "shrimply-drawing"
-version = "0.1.0"
-dependencies = [
- "ika-fonts",
- "ika-image",
- "panko",
- "panko-geometry",
- "shrimply-resource-pipeline",
- "skia-safe",
 ]
 
 [[package]]
@@ -7756,8 +7751,8 @@ dependencies = [
  "shrimply-video-decoder",
  "shrimply-video-recording",
  "shrimply-visual-frame",
- "skia-safe",
  "tempfile",
+ "tracing",
  "uuid",
 ]
 
@@ -7766,6 +7761,8 @@ name = "shrimply-editor-appkit"
 version = "0.2.0"
 dependencies = [
  "block2",
+ "ika",
+ "ika-image",
  "objc2",
  "objc2-app-kit",
  "objc2-core-graphics",
@@ -7805,7 +7802,6 @@ dependencies = [
  "shrimply-tts",
  "shrimply-video-recording",
  "shrimply-visual-core",
- "skia-safe",
  "tempfile",
  "tracing",
  "uuid",
@@ -7947,7 +7943,6 @@ dependencies = [
  "shrimply-render-vulkan",
  "shrimply-visual-core",
  "shrimply-visual-frame",
- "skia-safe",
  "strum 0.28.0",
  "tempfile",
  "tracing",
@@ -7958,6 +7953,7 @@ name = "shrimply-export-cuda"
 version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
+ "ika",
  "panko-core",
  "serde_json",
  "shrimply-blender-core",
@@ -7978,7 +7974,6 @@ dependencies = [
  "shrimply-visual-cuda",
  "shrimply-visual-frame",
  "shrimply-visual-modifiers",
- "skia-safe",
  "uuid",
 ]
 
@@ -8043,10 +8038,12 @@ dependencies = [
 name = "shrimply-framegraph-appkit"
 version = "0.1.0"
 dependencies = [
+ "ika",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-quartz-core",
+ "panko",
  "panko-core",
  "shrimply-components-nori",
  "shrimply-cross-ui-theme",
@@ -8142,7 +8139,6 @@ dependencies = [
  "shrimply-property-transfer",
  "shrimply-timeline-edit",
  "shrimply-tts",
- "skia-safe",
 ]
 
 [[package]]
@@ -8166,7 +8162,6 @@ dependencies = [
  "shrimply-blender-core",
  "shrimply-components-core",
  "shrimply-compute-client",
- "shrimply-drawing",
  "shrimply-editor-state",
  "shrimply-i18n",
  "shrimply-keyframe-graph-nori",
@@ -8192,7 +8187,6 @@ dependencies = [
  "shrimply-visual-core",
  "shrimply-visual-cuda",
  "shrimply-visual-modifiers",
- "skia-safe",
  "strum 0.28.0",
  "tempfile",
  "tracing",
@@ -8250,7 +8244,6 @@ dependencies = [
  "shrimply-timeline-edit",
  "shrimply-tts",
  "shrimply-tts-gtk",
- "skia-safe",
  "tracing",
  "uuid",
 ]
@@ -8314,6 +8307,7 @@ name = "shrimply-keyframe-graph-nori"
 version = "0.1.0"
 dependencies = [
  "ika",
+ "lyon_path",
  "nori",
  "panko",
  "panko-core",
@@ -8323,7 +8317,6 @@ dependencies = [
  "shrimply-cross-ui-theme",
  "shrimply-discrete-keyframe-graph-nori",
  "shrimply-i18n",
- "skia-safe",
  "uuid",
 ]
 
@@ -8332,12 +8325,12 @@ name = "shrimply-kra-parser"
 version = "0.1.0"
 dependencies = [
  "half",
+ "ika",
  "lzf",
  "moxcms 0.9.1",
  "panko",
  "quick-xml 0.42.0",
  "rayon",
- "skia-safe",
  "zip",
 ]
 
@@ -8546,11 +8539,11 @@ dependencies = [
  "ebi-lang",
  "ffmpeg-next",
  "hashbrown 0.17.1",
+ "ika",
  "panko",
  "panko-core",
  "shrimply-3dgs-core",
  "shrimply-blender-core",
- "shrimply-drawing",
  "shrimply-layered-image-loader",
  "shrimply-media-info",
  "shrimply-pdf",
@@ -8673,7 +8666,6 @@ dependencies = [
  "ika-image",
  "lyon_path",
  "panko",
- "panko-core",
  "panko-geometry",
  "shrimply-asset",
  "shrimply-paint-geometry",
@@ -8872,7 +8864,6 @@ dependencies = [
  "panko-core",
  "panko-geometry",
  "shrimply-cross-ui-theme",
- "shrimply-drawing",
  "shrimply-profiling",
  "shrimply-timeline-value",
  "uuid",
@@ -8916,7 +8907,6 @@ dependencies = [
  "panko-media",
  "shrimply-audio-engine",
  "shrimply-background",
- "shrimply-drawing",
  "shrimply-editor-state",
  "shrimply-i18n",
  "shrimply-layered-image-loader",
@@ -8940,7 +8930,6 @@ dependencies = [
  "shrimply-visual-core",
  "shrimply-visual-frame",
  "shrimply-visual-modifiers",
- "skia-safe",
  "tracing",
  "uuid",
 ]
@@ -8971,7 +8960,6 @@ dependencies = [
  "shrimply-resource-pipeline",
  "shrimply-visual-core",
  "shrimply-visual-frame",
- "skia-safe",
  "tracing",
  "uuid",
 ]
@@ -8993,7 +8981,6 @@ dependencies = [
  "shrimply-render-vulkan",
  "shrimply-visual-core",
  "shrimply-visual-frame",
- "skia-safe",
  "uuid",
 ]
 
@@ -9002,6 +8989,7 @@ name = "shrimply-preview-runtime-cuda"
 version = "0.1.0"
 dependencies = [
  "glow",
+ "ika",
  "libc",
  "libloading 0.9.0",
  "panko",
@@ -9241,11 +9229,11 @@ dependencies = [
 name = "shrimply-render-3d-core"
 version = "0.1.0"
 dependencies = [
+ "ika",
  "panko",
  "serde",
  "serde_json",
  "shrimply-asset",
- "shrimply-drawing",
  "shrimply-render-core",
  "shrimply-scene-3d",
  "shrimply-slang-build",
@@ -9302,7 +9290,6 @@ dependencies = [
  "shrimply-render-core",
  "shrimply-slang-build",
  "shrimply-visual-frame",
- "skia-safe",
  "tracing",
 ]
 
@@ -9313,7 +9300,9 @@ dependencies = [
  "ash",
  "ffmpeg-next",
  "libc",
+ "naga",
  "ndk",
+ "panko",
  "panko-geometry",
  "pkg-config",
  "serde_json",
@@ -9329,7 +9318,6 @@ dependencies = [
  "shrimply-slang-build",
  "shrimply-video-decoder",
  "shrimply-visual-frame",
- "skia-safe",
  "tracing",
 ]
 
@@ -9450,7 +9438,6 @@ dependencies = [
  "panko",
  "shrimply-components-nori",
  "shrimply-cross-ui-theme",
- "skia-safe",
  "windows",
 ]
 
@@ -9458,11 +9445,11 @@ dependencies = [
 name = "shrimply-surface-metal"
 version = "0.1.0"
 dependencies = [
+ "ika",
  "objc2",
  "objc2-metal",
  "objc2-quartz-core",
- "skia-safe",
- "tracing",
+ "pollster",
 ]
 
 [[package]]
@@ -9537,7 +9524,6 @@ dependencies = [
  "shrimply-video-recording",
  "shrimply-visual-cuda",
  "shrimply-visual-modifiers",
- "skia-safe",
  "tracing",
  "uuid",
 ]
@@ -9548,7 +9534,9 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "hashbrown 0.17.1",
+ "ika",
  "imagesize 0.15.0",
+ "lyon_path",
  "nori",
  "panko",
  "panko-core",
@@ -9579,7 +9567,6 @@ dependencies = [
  "shrimply-tts",
  "shrimply-video-recording",
  "shrimply-visual-modifiers",
- "skia-safe",
  "tokio-util",
  "tracing",
  "uuid",
@@ -9755,7 +9742,6 @@ dependencies = [
  "shrimply-project-types",
  "shrimply-render-vulkan",
  "shrimply-visual-frame",
- "skia-safe",
  "tracing",
  "uuid",
  "windows",
@@ -9798,7 +9784,6 @@ dependencies = [
  "shrimply-background",
  "shrimply-blender-core",
  "shrimply-compute-client",
- "shrimply-drawing",
  "shrimply-i18n",
  "shrimply-layered-image-loader",
  "shrimply-mesh-flow-stabilization",
@@ -9815,7 +9800,6 @@ dependencies = [
  "shrimply-text-3d",
  "shrimply-transform-3d",
  "shrimply-visual-modifiers",
- "skia-safe",
  "tempfile",
  "tracing",
  "uuid",
@@ -9833,6 +9817,7 @@ dependencies = [
  "ffmpeg-next",
  "glib",
  "hashbrown 0.17.1",
+ "ika",
  "libc",
  "num-traits",
  "pango",
@@ -9856,7 +9841,6 @@ dependencies = [
  "shrimply-compute-client",
  "shrimply-denoise-oidn",
  "shrimply-denoise-optix",
- "shrimply-drawing",
  "shrimply-gpu-cuda",
  "shrimply-gpu-cuda-memory",
  "shrimply-i18n",
@@ -9892,7 +9876,6 @@ dependencies = [
  "shrimply-visual-core",
  "shrimply-visual-frame",
  "shrimply-visual-modifiers",
- "skia-safe",
  "tempfile",
  "tracing",
  "uuid",
@@ -9980,47 +9963,6 @@ name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
-
-[[package]]
-name = "skia-bindings"
-version = "0.153.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb325787c91b3f6c34a7c6f2b8a2297b20292d733ca53a08c233e5028aec49af"
-dependencies = [
- "bindgen 0.72.1",
- "cc",
- "flate2",
- "heck 0.5.0",
- "pkg-config",
- "regex",
- "serde_json",
- "tar",
- "toml 1.1.8+spec-1.1.0",
-]
-
-[[package]]
-name = "skia-safe"
-version = "0.153.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c61cb643dac43067f3eb76c866635a74377ac0abca0ff2590674e1e295514c3d"
-dependencies = [
- "base64 0.23.1",
- "bitflags 2.13.2",
- "percent-encoding",
- "skia-bindings",
- "skia-svg-macros",
-]
-
-[[package]]
-name = "skia-svg-macros"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fec38aa7a389d249e1ce357b050ae5bdb302fd9943661fa650f39cf6ea51be97"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.9",
-]
 
 [[package]]
 name = "skrifa"

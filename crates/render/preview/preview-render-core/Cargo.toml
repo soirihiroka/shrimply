@@ -4,12 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-ika = { workspace = true, features = ["image"] }
+ika = { workspace = true, features = ["media"] }
 shrimply-profiling.workspace = true
 shrimply-preferences-core.workspace = true
 shrimply-editor-state.workspace = true
 shrimply-playback-performance.workspace = true
-shrimply-drawing.workspace = true
 shrimply-pdf = { workspace = true }
 shrimply-paint-render = { workspace = true }
 shrimply-audio-engine = { workspace = true }
@@ -18,7 +17,6 @@ ffmpeg-next.workspace = true
 shrimply-video-decoder.workspace = true
 shrimply-video-recording.workspace = true
 shrimply-visual-frame.workspace = true
-skia-safe = { workspace = true, features = ["svg", "textlayout"] }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-property-model.workspace = true
 shrimply-manim-state = { workspace = true }
