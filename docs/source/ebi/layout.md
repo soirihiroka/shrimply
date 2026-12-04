@@ -238,3 +238,50 @@ animate(seed, to = 0, duration = 3s, ease = "linear")
 `Material.eggshell` gives the surface a fine, pebbled finish with small
 highlights and shadows. The right swatch uses the same blue as the paper
 beside it. Eggshell accepts the same `color`, `grain`, and `scale` controls.
+
+### Marble
+
+`Material.marble` draws softly veined stone. `color` and `vein` default to
+Adwaita `light1` and `light5`. `contrast` sets vein strength from 0 to 1 and
+defaults to 0.35. `scale` sets the pattern size from 0.01 to 100, with
+larger values giving wider spacing. The veins stay fixed to the box as it
+moves or rotates.
+
+```ebi-demo
+let cool = Material.marble(color = Color("blue1"), vein = Color("blue5"), contrast = 0.65)
+
+<Box w-full h-full p-12 gap-8 flex-row items-center fill="dark4">
+    <Box flex-1 h-150 gap-6 flex-col>
+        <Text text-sm fill="light1">Marble</Text>
+        <Box w-full h-128 rounded-8 material={Material.marble()}/>
+    </Box>
+    <Box flex-1 h-150 gap-6 flex-col>
+        <Text text-sm fill="light1">Blue marble</Text>
+        <Box w-full h-128 rounded-8 material={cool}/>
+    </Box>
+</Box>
+```
+
+### Hatches
+
+`Material.hatches` draws overlapping bundles of fine ink strokes over the
+box's fill. The default puts 50 strokes per 100 points, each 0.45 points
+wide, in varying directions around `45deg`. Change `density` to adjust
+the spacing, `width` to adjust the thickness, and `length` to scale the
+bundles. `roughness` varies stroke directions from 0 to 1. Set
+`crosshatch = false` for a single set of directions.
+
+```ebi-demo
+let ink = Color("dark4").alpha(72%)
+<Box w-full h-full p-12 gap-8 flex-row items-center fill="dark4">
+    <Box flex-1 h-150 gap-6 flex-col>
+        <Text text-sm fill="light1">Crosshatch</Text>
+        <Box w-full h-128 rounded-8 fill="light2" material={Material.hatches(color = ink)}/>
+    </Box>
+    <Box flex-1 h-150 gap-6 flex-col>
+        <Text text-sm fill="light1">One main angle</Text>
+        <Box w-full h-128 rounded-8 fill="light2"
+            material={Material.hatches(color = ink, crosshatch = false)}/>
+    </Box>
+</Box>
+```

@@ -32,6 +32,15 @@ fn frosted_backdrop(pixel: vec2f) -> vec4f {
     return textureSampleLevel(ika_surface_layer, image_sampler, pixel * surface.viewport.xy, 0.0);
 }
 
+// Integrate a centered periodic stripe across the pixel footprint.
+fn ika_periodic_coverage(phase: f32, width: f32, footprint: f32) -> f32 {
+    let center = fract(phase + 0.5 * width);
+    let low = center - 0.5 * footprint;
+    let high = center + 0.5 * footprint;
+    let inside = (floor(high) - floor(low)) * width + min(fract(high), width) - min(fract(low), width);
+    return clamp(inside / footprint, 0.0, 1.0);
+}
+
 fn material_color(in: Vertex) -> vec4f {
     let color = clamp(material(SurfaceInput(in.uv, in.local, surface.bounds, in.position.xy)), vec4f(0.), vec4f(1.));
     return vec4f(color.rgb * color.a, color.a);

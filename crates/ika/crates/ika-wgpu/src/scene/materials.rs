@@ -14,9 +14,13 @@ use wgpu::util::DeviceExt;
 
 mod blur;
 mod glass;
+mod hatches;
+mod marble;
 mod paper;
 mod ripple;
 pub use glass::Glass;
+pub use hatches::Hatches;
+pub use marble::Marble;
 pub use paper::{Eggshell, Paper};
 pub use ripple::Ripple;
 

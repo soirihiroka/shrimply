@@ -79,6 +79,21 @@ pub enum Material {
         grain: f32,
         scale: f32,
     },
+    Marble {
+        color: Color,
+        vein: Color,
+        contrast: f32,
+        scale: f32,
+    },
+    Hatches {
+        color: Color,
+        density: f32,
+        angle: f32,
+        width: f32,
+        crosshatch: bool,
+        length: f32,
+        roughness: f32,
+    },
 }
 
 impl Material {
@@ -124,6 +139,23 @@ impl Material {
                         grain,
                         scale,
                     }
+                })
+            }
+            ("marble", [base, vein, contrast, scale]) => Ok(Self::Marble {
+                color: color(base, "color")?,
+                vein: color(vein, "vein")?,
+                contrast: scalar(contrast, "contrast", Unit::Number, 0.0..=1.0)?,
+                scale: scalar(scale, "scale", Unit::Number, 0.01..=100.0)?,
+            }),
+            ("hatches", [ink, density, angle, width, crosshatch, length, roughness]) => {
+                Ok(Self::Hatches {
+                    color: color(ink, "color")?,
+                    density: scalar(density, "density", Unit::Number, 0.01..=1000.0)?,
+                    angle: scalar(angle, "angle", Unit::Angle, -f32::MAX..=f32::MAX)?,
+                    width: scalar(width, "width", Unit::Length, 0.0..=100.0)?,
+                    crosshatch: crosshatch.boolean()?,
+                    length: scalar(length, "length", Unit::Length, 1.0..=1000.0)?,
+                    roughness: scalar(roughness, "roughness", Unit::Number, 0.0..=1.0)?,
                 })
             }
             ("shader", [Value::String(source), inputs, backdrop, work]) => {
@@ -217,6 +249,40 @@ impl Material {
                 };
                 (op, fields)
             }
+            Self::Marble {
+                color,
+                vein,
+                contrast,
+                scale,
+            } => (
+                Op::Marble,
+                vec![
+                    rgba(color),
+                    rgba(vein),
+                    numeric(*contrast, Unit::Number)?,
+                    numeric(*scale, Unit::Number)?,
+                ],
+            ),
+            Self::Hatches {
+                color,
+                density,
+                angle,
+                width,
+                crosshatch,
+                length,
+                roughness,
+            } => (
+                Op::Hatches,
+                vec![
+                    rgba(color),
+                    numeric(*density, Unit::Number)?,
+                    numeric(*angle, Unit::Angle)?,
+                    numeric(*width, Unit::Length)?,
+                    Value::Bool(*crosshatch),
+                    numeric(*length, Unit::Length)?,
+                    numeric(*roughness, Unit::Number)?,
+                ],
+            ),
             Self::Shader {
                 source,
                 inputs,
@@ -246,15 +312,19 @@ pub enum Op {
     Shader,
     Paper,
     Eggshell,
+    Marble,
+    Hatches,
 }
 
 impl Op {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Glass,
         Self::Ripple,
         Self::Shader,
         Self::Paper,
         Self::Eggshell,
+        Self::Marble,
+        Self::Hatches,
     ];
 
     pub fn declaration(self) -> (&'static str, &'static str) {
@@ -274,6 +344,14 @@ impl Op {
             Self::Eggshell => (
                 "Material.eggshell",
                 "Draw a softly textured eggshell finish with a base color. Grain controls contrast from 0 to 1. Scale changes the texture size from 0.01 to 100.",
+            ),
+            Self::Marble => (
+                "Material.marble",
+                "Draw still, softly veined stone with a base color and vein color. Contrast sets vein strength and scale sets the size of the pattern.",
+            ),
+            Self::Hatches => (
+                "Material.hatches",
+                "Draw overlapping bundles of fine ink strokes. Density is measured in lines per 100 points. Roughness varies stroke direction. Crosshatch alternates between perpendicular directions.",
             ),
             Self::Shader => (
                 "Material.shader",
@@ -316,6 +394,21 @@ impl Op {
                 }
                 parameters
             }
+            Self::Marble => vec![
+                ("color", Type::Color, false),
+                ("vein", Type::Color, false),
+                ("contrast", number.clone(), false),
+                ("scale", number, false),
+            ],
+            Self::Hatches => vec![
+                ("color", Type::Color, false),
+                ("density", number.clone(), false),
+                ("angle", Type::Numeric(Unit::Angle), false),
+                ("width", length.clone(), false),
+                ("crosshatch", Type::Bool, false),
+                ("length", length, false),
+                ("roughness", number, false),
+            ],
             Self::Shader => vec![
                 ("source", Type::String, true),
                 ("inputs", numbers(SHADER_INPUT_COMPONENTS), false),
@@ -383,6 +476,21 @@ impl Op {
                 }
                 fields
             }
+            Self::Marble => vec![
+                default_color("color", "light1", 1.into())?,
+                default_color("vein", "light5", 1.into())?,
+                raw("contrast", number(Fraction::new(7u64, 20u64), Unit::Number)),
+                raw("scale", number(1.into(), Unit::Number)),
+            ],
+            Self::Hatches => vec![
+                default_color("color", "dark4", Fraction::new(18u64, 25u64))?,
+                raw("density", number(50.into(), Unit::Number)),
+                raw("angle", number(45.into(), Unit::Angle)),
+                raw("width", number(Fraction::new(9u64, 20u64), Unit::Length)),
+                raw("crosshatch", Value::Bool(true)),
+                raw("length", number(24.into(), Unit::Length)),
+                raw("roughness", number(Fraction::new(4u64, 5u64), Unit::Number)),
+            ],
             Self::Shader => {
                 let Some(Value::String(source)) = args.get("wgsl") else {
                     return Err("Material.shader needs a compiled GPU function".into());

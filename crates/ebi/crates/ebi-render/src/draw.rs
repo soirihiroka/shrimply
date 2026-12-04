@@ -62,7 +62,7 @@ impl Surface {
         element: &Element,
         transform: Affine2,
     ) -> Result<Option<Self>, String> {
-        use render::materials::{Eggshell, Glass, Paper, Ripple};
+        use render::materials::{Eggshell, Glass, Hatches, Marble, Paper, Ripple};
         let scale = transform
             .matrix2
             .x_axis
@@ -83,6 +83,17 @@ impl Surface {
             Material::Paper { color, .. } | Material::Eggshell { color, .. }
                 if color.0.a == 0.into() =>
             {
+                return Ok(None);
+            }
+            Material::Hatches { color, width, .. } if color.0.a == 0.into() || *width == 0. => {
+                return Ok(None);
+            }
+            Material::Marble {
+                color,
+                vein,
+                contrast,
+                ..
+            } if color.0.a == 0.into() && (vein.0.a == 0.into() || *contrast == 0.) => {
                 return Ok(None);
             }
             Material::Glass {
@@ -138,6 +149,40 @@ impl Surface {
                     Eggshell(surface).material()
                 })
             }
+            Material::Marble {
+                color: base,
+                vein,
+                contrast,
+                scale,
+            } => Self::BuiltIn(
+                Marble {
+                    color: color(base)?,
+                    vein: color(vein)?,
+                    contrast: *contrast,
+                    scale: *scale,
+                }
+                .material(),
+            ),
+            Material::Hatches {
+                color: ink,
+                density,
+                angle,
+                width,
+                crosshatch,
+                length,
+                roughness,
+            } => Self::BuiltIn(
+                Hatches {
+                    color: color(ink)?,
+                    density: *density,
+                    angle: angle.rem_euclid(360.).to_radians(),
+                    width: *width,
+                    cross: *crosshatch,
+                    length: *length,
+                    roughness: *roughness,
+                }
+                .material(),
+            ),
             Material::Shader {
                 source,
                 inputs,

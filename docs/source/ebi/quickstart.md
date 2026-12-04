@@ -27,15 +27,17 @@ let eggshell_start = launch_position(eggshell_rng)
 let glass = Material.glass(blur = 4pt, refraction = 14pt, tint = Color("blue1").alpha(32%))
 let paper = Material.paper(color = Color("light2"), grain = 0.7)
 let eggshell = Material.eggshell(color = Color("purple1"))
+let marble = Material.marble(color = Color("green1"), vein = Color("green5"), contrast = 0.65, scale = 0.7)
+let hatches = Material.hatches(color = Color("orange5").alpha(80%))
 let rest_radius = 40pt
 mut tonal_radius = rest_radius
 let blue = <Box position={blue_start} w-126 h-126 rounded-32 corner_style="continuous" material={glass}
     x_align={Align.Center} y_align={Align.Center}/>
 let orange = <Box position={orange_start} w-150 h-84 radius={tonal_radius}
-    fill="orange1" rotation={-24deg} x_align={Align.Center} y_align={Align.Center}/>
+    fill="orange1" material={hatches} rotation={-24deg} x_align={Align.Center} y_align={Align.Center}/>
 let sheet = <Box position={paper_start} w-114 h-66 rounded-2 material={paper}
     rotation={24deg} x_align={Align.Center} y_align={Align.Center}/>
-let green = <Box position={green_start} w-96 h-96 rounded-full fill="green1"
+let green = <Box position={green_start} w-96 h-96 rounded-full material={marble}
     x_align={Align.Center} y_align={Align.Center}/>
 let painted = <Box position={eggshell_start} w-92 h-68 rounded-10 material={eggshell}
     x_align={Align.Center} y_align={Align.Center}/>
@@ -119,10 +121,11 @@ Change `seed` to try different tosses. The [random source](functions.md#random-v
 
 The blue lens passes over the shapes while the title stays sharp above it.
 Change the alpha of its Adwaita blue tint to adjust how much of the artwork
-shows through. The orange shape animates its corner radius over a tonal fill,
-inspired by Material 3 Expressive.
-The light sheet uses `Material.paper` for subtle fibers, the purple shape
-uses `Material.eggshell` for a fine, pebbled finish.
+shows through. The orange shape uses `Material.hatches` for fine overlapping
+ink strokes and animates its corner radius.
+The light sheet uses `Material.paper` for subtle fibers. The purple shape
+uses `Material.eggshell` for a fine, pebbled finish, and the green circle
+uses `Material.marble` for soft mineral veins.
 [Surface controls and more examples](layout.md#surface-materials)
 
 ```console
