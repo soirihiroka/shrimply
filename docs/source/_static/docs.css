@@ -591,7 +591,6 @@ pre {
 .code-block > pre { margin: 0; padding-inline-end: .5rem; background: transparent; }
 .install-panel > .code-block, .code-comparison figure > .code-block { margin: 0; }
 .install-panel > .code-block { background: var(--page); }
-:is(pre, .code-block):has(code[data-ebi-mounted]) { display: none; }
 .copy-code {
   position: relative;
   z-index: 1;

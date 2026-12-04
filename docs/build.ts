@@ -15,7 +15,6 @@ const adwaita = resolve(import.meta.dir, "../external/adwaita-icon-theme/Adwaita
 const iconRoots = [resolve(import.meta.dir, "../assets/icons") + sep, adwaita + sep];
 const demos = new Set(["ebi-demo", "ebi-demo-open"]);
 const highlighted = new Set(["ebi", ...demos, ...shellLanguages, "ebi-signature", "javascript", "json", "python"]);
-const codeSelector = [...highlighted].map((language) => "pre > code.language-" + language).join(", ");
 
 export async function renderSite() {
   const files = new Set(Array.from(new Bun.Glob("**/*").scanSync(source), (file) => file.replaceAll(sep, "/")));
@@ -46,9 +45,7 @@ export async function renderSite() {
             const commands = text.match(/^\$ (?:flatpak|brew) install .+$/gm);
             installCommands = commands?.map((command) => command.slice(2)).join("\n");
           }
-          if (info?.language && highlighted.has(info.language)) {
-            codeBlocks.push({ code: text, language: info.language });
-          }
+          codeBlocks.push({ code: text, language: info?.language ?? "" });
           return text + "\n";
         },
         html: () => "",
@@ -66,28 +63,19 @@ export async function renderSite() {
       const html = new HTMLRewriter()
         .on("pre", {
           element(element) {
-            const index = codeIndex;
-            element.onEndTag((end) => {
-              const block = codeBlocks[index];
-              if (index === codeIndex || !demos.has(block.language)) return;
-              end.after(
-                `<div class="ebi-example">
-                  <div class="ebi-widget" hidden${block.language === "ebi-demo-open" ? " data-preview-open" : ""}>${playgroundMarkup(block.code)}</div>
-                </div>`,
-                { html: true },
-              );
-            });
-          },
-        })
-        .on(codeSelector, {
-          element(element) {
             const block = codeBlocks[codeIndex++];
             if (!block) throw new Error(file + " contains code outside a Markdown fence");
+            if (!highlighted.has(block.language)) return;
             const demo = demos.has(block.language);
             const html = block.language === "ebi-signature"
               ? highlightSignature(block.code)
               : highlightCode(block.code, demo ? "ebi" : block.language);
-            element.setInnerContent(html, { html: true });
+            if (demo) {
+              const widget = playgroundMarkup(block.code, block.language === "ebi-demo-open", html);
+              element.replace(`<div class="ebi-widget">${widget}</div>`, { html: true });
+            } else {
+              element.setInnerContent(`<code class="language-${block.language}">${html}</code>`, { html: true });
+            }
           },
         })
         .on("table", {

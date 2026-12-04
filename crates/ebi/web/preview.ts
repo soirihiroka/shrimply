@@ -1,4 +1,4 @@
-import { pauseIcon, playIcon, previewMarkup } from "./playground-markup";
+import { pauseIcon, playIcon } from "./playground-markup";
 
 export type Evaluation = { readonly metadata: string; free(): void };
 export type Player = {
@@ -52,9 +52,12 @@ export async function displayFrameRate(signal: AbortSignal) {
   });
 }
 
-export function sharedPreview(createPlayer: (canvas: HTMLCanvasElement) => Promise<Player>, frameRate: number, signal: AbortSignal) {
-  const panel = document.createElement("div");
-  panel.innerHTML = previewMarkup();
+export function mountPreview(
+  panel: HTMLElement,
+  createPlayer: (canvas: HTMLCanvasElement) => Promise<Player>,
+  refreshRate: Promise<number>,
+  signal: AbortSignal,
+) {
   const canvas = panel.querySelector<HTMLCanvasElement>("[data-preview]")!;
   const playbar = panel.querySelector<HTMLElement>(".ebi-playbar")!;
   const playback = panel.querySelector<HTMLButtonElement>("[data-playback]")!;
@@ -62,7 +65,6 @@ export function sharedPreview(createPlayer: (canvas: HTMLCanvasElement) => Promi
   const timeline = panel.querySelector<HTMLInputElement>(".ebi-timeline")!;
   const status = panel.querySelector<HTMLOutputElement>("output")!;
   const spinner = panel.querySelector<SVGSVGElement>(".ebi-spinner")!;
-  let host: HTMLElement | undefined;
   let requested: Evaluation | undefined;
   let applied: Evaluation | undefined;
   let player: Promise<Player> | undefined;
@@ -76,6 +78,9 @@ export function sharedPreview(createPlayer: (canvas: HTMLCanvasElement) => Promi
   let drawing: Promise<void> | undefined;
   let dirtySize = true;
   let failed = false;
+  let onScreen = false;
+  let frameRate = defaultFrameRate;
+  void refreshRate.then((rate) => { frameRate = rate; });
 
   function setPosition(time: number) {
     timeline.valueAsNumber = time / 1000;
@@ -93,7 +98,7 @@ export function sharedPreview(createPlayer: (canvas: HTMLCanvasElement) => Promi
   }
 
   function schedule() {
-    if (!signal.aborted && requested && !failed && !frame && !drawing &&
+    if (!signal.aborted && onScreen && requested && !failed && !frame && !drawing &&
         (applied !== requested || dirtySize || seekTime !== undefined || !paused && !playback.hidden)) {
       frame = requestAnimationFrame((now) => {
         frame = 0;
@@ -144,14 +149,13 @@ export function sharedPreview(createPlayer: (canvas: HTMLCanvasElement) => Promi
       await renderer.draw_async(time);
       if (signal.aborted || requested !== evaluation) return;
       position = time;
-      spinner.toggleAttribute("hidden", true);
-      panel.removeAttribute("data-loading");
+      stopLoading();
       if (seekTime === undefined && !timeline.hidden) setPosition(time);
     } catch (error) {
       if (signal.aborted || requested !== evaluation) return;
       failed = true;
       playbar.hidden = true;
-      spinner.toggleAttribute("hidden", true);
+      stopLoading();
       status.textContent = describe(error);
     }
   }
@@ -168,6 +172,16 @@ export function sharedPreview(createPlayer: (canvas: HTMLCanvasElement) => Promi
   }
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
+  const visibility = new IntersectionObserver(([entry]) => {
+    onScreen = entry.isIntersecting;
+    startTime = undefined;
+    if (!onScreen) {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
+    schedule();
+  });
+  visibility.observe(panel);
   addEventListener("resize", resize, { signal });
   watchPixelDensity();
   playback.addEventListener("click", () => setPaused(!paused), { signal });
@@ -185,35 +199,28 @@ export function sharedPreview(createPlayer: (canvas: HTMLCanvasElement) => Promi
 
   signal.addEventListener("abort", () => {
     observer.disconnect();
+    visibility.disconnect();
     cancelAnimationFrame(frame);
     void Promise.allSettled([drawing, player]).then(([, initialized]) => {
       if (initialized.status === "fulfilled") initialized.value?.free();
     });
   }, { once: true });
 
-  return (slot?: HTMLElement, evaluation?: Evaluation) => {
-    if (host === slot && requested === evaluation) return;
+  function show(evaluation: Evaluation) {
     requested = evaluation;
-    if (host !== slot) {
-      if (host) host.hidden = true;
-      host = slot;
-      position = 0;
-      seekTime = undefined;
-      applied = undefined;
-      if (host) {
-        host.append(panel);
-        host.hidden = false;
-      } else {
-        panel.remove();
-      }
-      setPaused(false);
-      dirtySize = true;
-    }
-    if (!requested) return;
     failed = false;
     status.textContent = "";
-    spinner.removeAttribute("hidden");
-    panel.setAttribute("data-loading", "");
+    if (!applied) {
+      spinner.removeAttribute("hidden");
+      panel.setAttribute("data-loading", "");
+    }
     schedule();
-  };
+  }
+
+  function stopLoading() {
+    spinner.toggleAttribute("hidden", true);
+    panel.removeAttribute("data-loading");
+  }
+
+  return { show, stopLoading };
 }

@@ -86,7 +86,7 @@ A `Box` is transparent by default and stacks its children vertically. A plain `B
 
 ## Size and place elements
 
-```ebi-demo
+```ebi
 fn tile(width: Length, color: Color): Element {
     return <Box width={width} h-26 shrink-0 rounded-5 fill={color}/>
 }
@@ -138,7 +138,7 @@ A `Box` accepts a `material` along with its usual layout attributes.
 `corner_style="continuous"` softens the transition from each straight edge
 into the corner.
 
-```ebi-demo
+```ebi
 fn<sig> sheen(ctx: ShaderContext, sig sweep: Number, shade: Color, shine: Color): Color {
     let light = max(0, 1 - 4 * abs(ctx.u - 0.45 * ctx.v - sweep))
     return Rgb(
@@ -208,7 +208,7 @@ Set `seed` to a whole number for a repeatable pattern. Fractional seeds
 blend neighboring patterns. The blue paper below animates `seed` from 0
 to 2 and back.
 
-```ebi-demo
+```ebi
 let white = Material.paper()
 let blue = Color("blue1")
 mut seed = 0
@@ -247,7 +247,7 @@ defaults to 0.35. `scale` sets the pattern size from 0.01 to 100, with
 larger values giving wider spacing. The veins stay fixed to the box as it
 moves or rotates.
 
-```ebi-demo
+```ebi
 let cool = Material.marble(color = Color("blue1"), vein = Color("blue5"), contrast = 0.65)
 
 <Box w-full h-full p-12 gap-8 flex-row items-center fill="dark4">
@@ -271,7 +271,7 @@ the spacing, `width` to adjust the thickness, and `length` to scale the
 bundles. `roughness` varies stroke directions from 0 to 1. Set
 `crosshatch = false` for a single set of directions.
 
-```ebi-demo
+```ebi
 let ink = Color("dark4").alpha(72%)
 <Box w-full h-full p-12 gap-8 flex-row items-center fill="dark4">
     <Box flex-1 h-150 gap-6 flex-col>

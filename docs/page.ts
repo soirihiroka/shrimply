@@ -30,7 +30,7 @@ async function icon(path: string) {
 }
 
 const adwaita = "../external/adwaita-icon-theme/Adwaita/symbolic/";
-const [chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon, docsIcon, discussionIcon, copyIcon] = await Promise.all([
+const [chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon, docsIcon, discussionIcon] = await Promise.all([
   icon(adwaita + "ui/pan-end-symbolic.svg"),
   icon(adwaita + "actions/system-search-symbolic.svg"),
   icon("../assets/icons/pencil-symbolic.svg"),
@@ -40,7 +40,6 @@ const [chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon
   icon(adwaita + "actions/document-save-symbolic.svg"),
   icon("../assets/icons/book-symbolic.svg"),
   icon(adwaita + "actions/chat-message-new-symbolic.svg"),
-  icon(adwaita + "actions/edit-copy-symbolic.svg"),
 ]);
 
 function SiteHeader({ docsUrl }: { docsUrl?: typeof hostedDocsUrl }) {
@@ -82,7 +81,7 @@ function SiteDocument({ title, docsUrl = hostedDocsUrl, head, children }: Docume
   <link rel="stylesheet" href="${attr(docsUrl("_static/docs.css"))}">
   ${head}
 </head>
-<body><template id="copy-code-icon">${copyIcon}</template>${children}</body>
+<body>${children}</body>
 </html>`;
 }
 

@@ -1,5 +1,5 @@
 use crate::{Graphics, fonts, result};
-use ebi_core::{Animation, Diagnostic, Fraction, Value, Viewport};
+use ebi_core::{Animation, Diagnostic, Fraction, Type, Value, Viewport};
 use ebi_lang::Prepared;
 use ebi_render::TextureBake;
 use ebi_runtime::SourceRuntime;
@@ -37,8 +37,13 @@ pub struct Evaluator {
 #[wasm_bindgen]
 impl Evaluator {
     #[wasm_bindgen(constructor)]
-    pub fn new(width: u32, height: u32, frame_rate: u32) -> Result<Self, JsError> {
-        Self::for_viewport(width, height, Some(frame_rate), true)
+    pub fn new(
+        width: u32,
+        height: u32,
+        frame_rate: u32,
+        capture_result: bool,
+    ) -> Result<Self, JsError> {
+        Self::for_viewport(width, height, Some(frame_rate), capture_result)
     }
 
     pub async fn evaluate(
@@ -51,25 +56,35 @@ impl Evaluator {
         self.set_source(ENTRY.into(), source.into_bytes());
         let prepared = self.prepare_async(ENTRY, &overrides, None).await?;
         let animation = prepared.animation;
-        let visible = !animation.layers.is_empty()
-            || animation.background != Animation::for_viewport(&self.engine.viewport).background;
-        let result = (!matches!(prepared.result, Value::Unit))
+        let result = (!matches!(prepared.result, Value::Unit | Value::Animation(_)))
             .then(|| result::inspect(&prepared.result, self.engine.limits.data));
         let inputs: Vec<_> = prepared
             .reflected
             .iter()
             .map(|input| {
+                let editor = match input.ty.as_ref() {
+                    Type::Color => "color",
+                    Type::Bool => "boolean",
+                    Type::String | Type::StringLiteral(_) => "text",
+                    ty if ty.numeric_unit().is_some() || *ty == Type::Fraction => "number",
+                    _ => "json",
+                };
                 json!({
                     "key": input.key,
                     "label": input.label,
                     "type": input.ty.to_string(),
-                    "default": result::input_default(&input.default),
+                    "editor": editor,
+                    "default": ebi_data::to_json(&input.default).ok().map(|value| value.to_string()),
+                    "color": match &input.value {
+                        Value::Color(color) => result::color_hex(color).ok(),
+                        _ => None,
+                    },
                 })
             })
             .collect();
         Ok(Evaluation {
             animation,
-            metadata: json!({ "visible": visible, "result": result, "inputs": inputs }).to_string(),
+            metadata: json!({ "result": result, "inputs": inputs }).to_string(),
         })
     }
 }

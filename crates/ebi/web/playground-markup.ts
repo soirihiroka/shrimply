@@ -10,7 +10,7 @@ export function editorHeight(rows: number) {
 export const previewWidth = 640;
 export const previewHeight = 360;
 
-export function previewMarkup() {
+function previewMarkup() {
   return `
   <div class="ebi-preview">
     <canvas data-preview width="${previewWidth}" height="${previewHeight}" role="img" aria-label="Ebi animation preview"></canvas>
@@ -20,7 +20,7 @@ export function previewMarkup() {
     </svg>
     <output class="ebi-preview-status" role="status"></output>
   </div>
-  <div class="ebi-playbar" role="group" aria-label="Playback controls" tabindex="-1">
+  <div class="ebi-playbar" role="group" aria-label="Playback controls" tabindex="-1" hidden>
     <button type="button" data-playback aria-label="Pause" title="Pause" hidden>
       <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="${pauseIcon}"/></svg>
     </button>
@@ -28,12 +28,13 @@ export function previewMarkup() {
   </div>`;
 }
 
-export function playgroundMarkup(source: string) {
+export function playgroundMarkup(source: string, preview: boolean, highlighted?: string) {
   const height = editorHeight(source.split("\n").length);
   return `
-  <div class="ebi-preview-slot" hidden></div>
+  ${preview ? `<div class="ebi-preview-slot" data-loading>${previewMarkup()}</div>` : ""}
   <div class="ebi-editor" style="--ebi-editor-height:${height}px">
-    <div class="ebi-editor-scroll" tabindex="-1">
+    ${highlighted === undefined ? "" : `<pre class="ebi-editor-fallback" tabindex="0"><code>${highlighted}</code></pre>`}
+    <div class="ebi-editor-scroll" tabindex="-1"${highlighted === undefined ? "" : " hidden"}>
       <div class="ebi-editor-viewport">
         <canvas tabindex="0" role="textbox" aria-label="Source" aria-multiline="true" inert></canvas>
         ${["horizontal", "vertical"].map(axis => `
@@ -45,18 +46,17 @@ export function playgroundMarkup(source: string) {
     </div>
     <div class="ebi-hover" role="tooltip" hidden></div>
     <div class="ebi-completions" aria-label="Completions" hidden></div>
+    ${highlighted === undefined ? "" : copyCodeMarkup}
   </div>
-  <div class="ebi-example-controls" hidden>
-    <button class="ebi-preview-toggle" type="button" aria-pressed="false" hidden>Preview</button>
-  </div>
-  <section class="ebi-reflection" aria-label="Reflected inputs" hidden>
-    <h3>Reflected inputs</h3>
-    <p>Enter JSON values or clear a field to use its default.</p>
-    <div></div>
+  <section class="ebi-reflection" aria-label="Inputs" hidden>
+    <header><h3>Inputs</h3><button type="button" disabled>Reset</button></header>
+    <div class="ebi-input-list"></div>
   </section>
   <output class="ebi-evaluation-status" role="status"></output>
-  <section class="ebi-result" aria-label="Result" hidden>
+  ${preview ? "" : `<section class="ebi-result" aria-label="Result" hidden>
     <h3>Result</h3>
     <div class="ebi-result-content"></div>
-  </section>`;
+  </section>`}`;
 }
+import { copyCodeMarkup } from "./code-copy";
+

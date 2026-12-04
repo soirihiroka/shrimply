@@ -38,17 +38,7 @@ pub(super) fn inspect(value: &Value, limits: Limits) -> Node {
     .value(value)
 }
 
-pub(super) fn input_default(value: &Value) -> Option<String> {
-    if let Value::Color(color) = value
-        && let Ok(hex) = color_hex(color)
-        && Color::parse(&hex).is_ok_and(|parsed| &parsed == color)
-    {
-        return Some(Json::String(hex).to_string());
-    }
-    ebi_data::to_json(value).ok().map(|json| json.to_string())
-}
-
-fn color_hex(color: &Color) -> Result<String, String> {
+pub(super) fn color_hex(color: &Color) -> Result<String, String> {
     let [r, g, b, a] = color.rgba8()?;
     Ok(if a == u8::MAX {
         format!("#{r:02x}{g:02x}{b:02x}")
