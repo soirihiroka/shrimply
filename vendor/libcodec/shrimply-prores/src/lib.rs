@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-//! Decode progressive Apple ProRes packets into straight-alpha WebGPU textures.
+//! Decode progressive Apple ProRes packets into WebGPU textures.
 
 mod packet;
 
@@ -55,7 +55,7 @@ impl Decoder {
         let groups = [
             [picture.slices.div_ceil(32), 3 + u32::from(picture.alpha), 1],
             [
-                (picture.padded[0] + 2 * picture.chroma_width) / 8,
+                (picture.padded[0] + 2 * picture.chroma_width).div_ceil(32),
                 picture.padded[1] / 8,
                 1,
             ],

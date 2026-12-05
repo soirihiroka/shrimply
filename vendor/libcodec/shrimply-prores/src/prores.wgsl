@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // ProRes entropy tables and scan order from SMPTE RDD 36 and FFmpeg's
-// libavcodec/proresdec.c and proresdata.c, copyright 2010–2011 Maxim Poliakovski.
+// libavcodec/proresdec.c and proresdata.c.
+// Copyright (c) 2010–2011 Maxim Poliakovski
+// Copyright (c) 2010–2011 Elvis Presley
 
 struct Picture {
     width: u32,
@@ -107,6 +109,7 @@ fn block_offset(base: vec2<u32>, block: u32, plane: u32) -> u32 {
 fn decode_color(bits: ptr<function, Bits>, mb: vec2<u32>, count: u32, plane: u32) {
     let shift = select(picture.chroma_shift, 0u, plane == 0u);
     let blocks = count << (2u - shift);
+    let index_bits = countTrailingZeros(blocks);
     let base = mb * vec2<u32>(16u >> shift, 16u);
     let first = codeword(bits, 0xb8, peek(bits));
     var dc = i32(first >> 1u) ^ -i32(first & 1u);
@@ -131,8 +134,8 @@ fn decode_color(bits: ptr<function, Bits>, mb: vec2<u32>, count: u32, plane: u32
         if position >= blocks * 64u { break; }
         level = codeword(bits, LEVEL[min(level, 9u)], peek(bits)) + 1u;
         let sign_bit = -i32(read_bits(bits, 1u));
-        let coordinate = SCAN[position / blocks];
-        let index = block_offset(base, position % blocks, plane) +
+        let coordinate = SCAN[position >> index_bits];
+        let index = block_offset(base, position & (blocks - 1u), plane) +
             (coordinate >> 3u) * color_pitch(plane) + (coordinate & 7u);
         color[index] = (i32(level) ^ sign_bit) - sign_bit;
     }
@@ -140,6 +143,7 @@ fn decode_color(bits: ptr<function, Bits>, mb: vec2<u32>, count: u32, plane: u32
 
 fn decode_alpha(bits: ptr<function, Bits>, mb: vec2<u32>, count: u32) {
     let width = count * 16u;
+    let column_bits = countTrailingZeros(width);
     let base = mb.y * 16u * picture.pitch + mb.x * 16u;
     let length = width * min(picture.height - mb.y * 16u, 16u);
     let mask = (1u << picture.alpha_bits) - 1u;
@@ -161,7 +165,7 @@ fn decode_alpha(bits: ptr<function, Bits>, mb: vec2<u32>, count: u32) {
         }
         let end = min(position + 1u + repeat, length);
         for (; position < end; position++) {
-            alpha[base + (position / width) * picture.pitch + position % width] = opacity;
+            alpha[base + (position >> column_bits) * picture.pitch + (position & (width - 1u))] = opacity;
         }
     }
 }
@@ -182,60 +186,90 @@ fn entropy(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
-// Inverse DCT basis, indexed by spatial sample followed by frequency.
-const BASIS = array<vec4<f32>, 16>(
-    vec4(0.353553391, 0.490392640, 0.461939766, 0.415734806), vec4(0.353553391, 0.277785117, 0.191341716, 0.097545161),
-    vec4(0.353553391, 0.415734806, 0.191341716, -0.097545161), vec4(-0.353553391, -0.490392640, -0.461939766, -0.277785117),
-    vec4(0.353553391, 0.277785117, -0.191341716, -0.490392640), vec4(-0.353553391, 0.097545161, 0.461939766, 0.415734806),
-    vec4(0.353553391, 0.097545161, -0.461939766, -0.277785117), vec4(0.353553391, 0.415734806, -0.191341716, -0.490392640),
-    vec4(0.353553391, -0.097545161, -0.461939766, 0.277785117), vec4(0.353553391, -0.415734806, -0.191341716, 0.490392640),
-    vec4(0.353553391, -0.277785117, -0.191341716, 0.490392640), vec4(-0.353553391, -0.097545161, 0.461939766, -0.415734806),
-    vec4(0.353553391, -0.415734806, 0.191341716, 0.097545161), vec4(-0.353553391, 0.490392640, -0.461939766, 0.277785117),
-    vec4(0.353553391, -0.490392640, 0.461939766, -0.415734806), vec4(0.353553391, -0.277785117, 0.191341716, -0.097545161),
+// Reflection around the center retains even frequencies and negates odd ones.
+const EVEN = array<vec4<f32>, 4>(
+    vec4(0.353553391, 0.461939766, 0.353553391, 0.191341716),
+    vec4(0.353553391, 0.191341716, -0.353553391, -0.461939766),
+    vec4(0.353553391, -0.191341716, -0.353553391, 0.461939766),
+    vec4(0.353553391, -0.461939766, 0.353553391, -0.191341716),
+);
+const ODD = array<vec4<f32>, 4>(
+    vec4(0.490392640, 0.415734806, 0.277785117, 0.097545161),
+    vec4(0.415734806, -0.097545161, -0.490392640, -0.277785117),
+    vec4(0.277785117, -0.490392640, 0.097545161, 0.415734806),
+    vec4(0.097545161, -0.277785117, 0.415734806, -0.490392640),
 );
 
-var<workgroup> rows: array<f32, 64>;
+fn inverse_1d(even: vec4<f32>, odd: vec4<f32>) -> array<f32, 8> {
+    let e = vec4(dot(even, EVEN[0]), dot(even, EVEN[1]), dot(even, EVEN[2]), dot(even, EVEN[3]));
+    let o = vec4(dot(odd, ODD[0]), dot(odd, ODD[1]), dot(odd, ODD[2]), dot(odd, ODD[3]));
+    let first = e + o;
+    let last = e - o;
+    return array(first.x, first.y, first.z, first.w, last.w, last.z, last.y, last.x);
+}
 
-@compute @workgroup_size(8, 8)
-fn inverse(@builtin(workgroup_id) block: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {
+// Each subgroup of eight lanes transforms one 8×8 block. A lane owns a
+// column first, then a row, so each coefficient is fetched once.
+var<workgroup> columns: array<f32, 256>;
+
+@compute @workgroup_size(32)
+fn inverse(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    let lane = local & 7u;
+    let block_in_group = local >> 3u;
+    let group_offset = block_in_group * 64u;
+    let block_x = group.x * 4u + block_in_group;
     let start_cb = picture.pitch / 8u;
     let start_cr = start_cb + picture.chroma_pitch / 8u;
-    let plane = u32(block.x >= start_cb) + u32(block.x >= start_cr);
-    let x = block.x - select(select(start_cb, start_cr, plane == 2u), 0u, plane == 0u);
+    let valid_block = block_x < start_cr + picture.chroma_pitch / 8u;
+    let plane = u32(block_x >= start_cb) + u32(block_x >= start_cr);
+    let x = block_x - select(select(start_cb, start_cr, plane == 2u), 0u, plane == 0u);
     let pitch = color_pitch(plane);
-    let shift = select(picture.chroma_shift, 0u, plane == 0u);
-    let mb = (block.y >> 1u) * (picture.pitch >> 4u) + (x >> (1u - shift));
-    let scale = picture.slices_and_scales[picture.slice_count * 8u + mb];
-    let index = color_offset(plane) + (block.y * 8u + id.y) * pitch + x * 8u;
-    let matrix = select(64u, 0u, plane == 0u) + id.y * 8u;
-    var low: vec4<f32>;
-    var high: vec4<f32>;
-    for (var i = 0u; i < 4u; i++) {
-        low[i] = f32(color[index + i] * i32(scale * picture.matrices[matrix + i]));
-        high[i] = f32(color[index + i + 4u] * i32(scale * picture.matrices[matrix + i + 4u]));
+    let base = color_offset(plane) + group.y * 8u * pitch + x * 8u;
+
+    var even: vec4<f32>;
+    var odd: vec4<f32>;
+    if valid_block {
+        let shift = select(picture.chroma_shift, 0u, plane == 0u);
+        let mb = (group.y >> 1u) * (picture.pitch >> 4u) + (x >> (1u - shift));
+        let scale = picture.slices_and_scales[picture.slice_count * 8u + mb];
+        let matrix = select(64u, 0u, plane == 0u) + lane;
+        for (var i = 0u; i < 4u; i++) {
+            let index = base + lane + i * 2u * pitch;
+            let step = matrix + i * 16u;
+            even[i] = f32(color[index] * i32(scale * picture.matrices[step]));
+            odd[i] = f32(color[index + pitch] * i32(scale * picture.matrices[step + 8u]));
+        }
+        let values = inverse_1d(even, odd);
+        for (var i = 0u; i < 8u; i++) {
+            columns[group_offset + i * 8u + lane] = values[i];
+        }
     }
-    rows[id.y * 8u + id.x] = dot(low, BASIS[id.x * 2u]) + dot(high, BASIS[id.x * 2u + 1u]);
     workgroupBarrier();
-    // The color buffer also holds the reconstructed pixels; no invocation can
-    // overwrite a coefficient until every lane has read its input row.
     storageBarrier();
-    for (var i = 0u; i < 4u; i++) {
-        low[i] = rows[i * 8u + id.x];
-        high[i] = rows[(i + 4u) * 8u + id.x];
+    if valid_block {
+        for (var i = 0u; i < 4u; i++) {
+            let index = group_offset + lane * 8u + i * 2u;
+            even[i] = columns[index];
+            odd[i] = columns[index + 1u];
+        }
+        let values = inverse_1d(even, odd);
+        let center = f32(1u << (picture.depth - 1u));
+        // ProRes coefficients are normalized to 12 bits, including 10-bit profiles.
+        let depth_scale = f32(1u << (12u - picture.depth));
+        let upper = i32((1u << picture.depth) - 5u);
+        for (var i = 0u; i < 8u; i++) {
+            color[base + lane * pitch + i] = clamp(i32(round(center + values[i] / depth_scale)), 4, upper);
+        }
     }
-    let center = f32(1u << (picture.depth - 1u));
-    let result = center + dot(low, BASIS[id.y * 2u]) + dot(high, BASIS[id.y * 2u + 1u]);
-    color[index + id.x] = clamp(i32(round(result)), 4, i32((1u << picture.depth) - 5u));
 }
 
 fn chroma(x: u32, y: u32, plane: u32) -> f32 {
     let row = color_offset(plane) + y * picture.chroma_pitch;
     if picture.chroma_shift == 0u { return f32(color[row + x]); }
-    let position = f32(x) * 0.5 - 0.25;
-    let left = i32(floor(position));
-    let edge = i32((picture.width + 1u) / 2u) - 1;
-    return mix(f32(color[row + u32(clamp(left, 0, edge))]),
-        f32(color[row + u32(clamp(left + 1, 0, edge))]), fract(position));
+    // ProRes 4:2:2 chroma samples are co-sited with the even luma samples.
+    let left = x >> 1u;
+    let right = min(left + 1u, (picture.width - 1u) >> 1u);
+    return mix(f32(color[row + left]), f32(color[row + right]), f32(x & 1u) * 0.5);
 }
 
 @compute @workgroup_size(8, 8)

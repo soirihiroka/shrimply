@@ -2,7 +2,7 @@
 
 ## Import media
 
-Native Linux builds can open local `.braw` and `.r3d` clips with the optional codec worker and the matching vendor adapter. RED footage can stay on the GPU when the CUDA adapter is installed and the renderer uses a compatible NVIDIA device. CPU frames travel through shared memory. [Codec worker setup](https://github.com/soirihiroka/shrimply/tree/main/vendor/nonfree-codec)
+Linux, macOS, and Windows builds can open local `.braw` and `.r3d` clips with the optional codec worker and the matching vendor adapter. CPU frames travel through shared memory. On Linux, RED footage can stay on the GPU when the CUDA adapter is installed and the renderer uses a compatible NVIDIA device. [Codec worker setup](https://github.com/soirihiroka/shrimply/tree/main/vendor/nonfree-codec)
 
 Move the playhead to the desired start time, then select the destination track.
 Click <img class="action-icon" src="../../../assets/icons/plus-symbolic.svg" alt="Add"> **Add** in that track's controls and choose <img class="action-icon" src="../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/document-open-symbolic.svg" alt="Import"> **Import

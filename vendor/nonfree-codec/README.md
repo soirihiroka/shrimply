@@ -1,20 +1,24 @@
 # Nonfree codec workers
 
-Shrimply and native Ebi can open local Blackmagic RAW and RED files through a separately built Linux codec worker. The apps keep their ordinary FFmpeg path and build without the vendor SDKs. The worker’s SDK adapters and the shared [iceoryx2 transport](../libcodec/codec-ipc) use the MIT license. The standard exporter links the free [Shrimply AAC library](../libcodec).
+Shrimply and native Ebi can open local Blackmagic RAW and RED files through a separately built codec worker on Linux, macOS, and Windows. The apps keep their ordinary FFmpeg path and build without the vendor SDKs. The worker’s SDK adapters and the shared [iceoryx2 transport](../libcodec/codec-ipc) use the MIT license. The standard exporter links the free [Shrimply AAC library](../libcodec).
 
 ## Build
 
 ```sh
 make -C vendor/nonfree-codec worker
-make -C vendor/nonfree-codec braw BRAW_SDK=/path/to/Blackmagic-RAW-SDK/Linux
+make -C vendor/nonfree-codec braw BRAW_HEADERS=/path/to/Blackmagic-RAW-SDK/Include
 make -C vendor/nonfree-codec red RED_SDK=/path/to/RED-R3D-SDK
 ```
 
-For RED R3D SDK 9.2.1, set `RED_SDK` to the extracted `R3DSDKv9_2_1` directory and `R3DSDK_DIR` to its `Redistributable/linux` subdirectory.
+Use the native toolchain for the app architecture. On Windows, run GNU Make with Bash and the Visual Studio tools on `PATH`. The build selects the RED x64 or ARM64 libraries using `VSCMD_ARG_TGT_ARCH`. The Rust MSVC target and LLVM `libclang` must be available to the worker build.
 
-With the CUDA toolkit installed, `make -C vendor/nonfree-codec red red-cuda RED_SDK=/path/to/R3DSDKv9_2_1` adds the optional NVIDIA adapter. Set `NVCC` if the toolkit is outside `PATH` or requires a specific host compiler. Keep both RED adapters beside the worker.
+For RED R3D SDK 9.2.1, set `RED_SDK` to the extracted `R3DSDKv9_2_1` directory. Set `R3DSDK_DIR` to the absolute path of `Redistributable/linux`, `Redistributable/mac`, or `Redistributable/win`, depending on the platform.
 
-Set `SHRIMPLY_CODEC_WORKER` to the absolute path of `target/nonfree-codec/shrimply-codec-worker`. Keep the selected adapter libraries beside that executable. Set `BRAW_RUNTIME_DIR` to the absolute path of the matching installed Blackmagic runtime, or `R3DSDK_DIR` to the absolute path of the RED runtime directory. Video assets go through the regular native decoder. Only the main video track is exposed by these adapters. Audio uses the standard application path when FFmpeg can demux it from the original clip.
+For Blackmagic RAW, use SDK 6 headers. `BRAW_HEADERS` must contain `BlackmagicRawAPI.h`. Set `BRAW_RUNTIME_DIR` to the absolute path of the directory containing `libBlackmagicRawAPI.so` on Linux, `BlackmagicRawAPI.framework` on macOS, or `BlackmagicRawAPI.dll` on Windows.
+
+On Linux with the CUDA toolkit installed, `make -C vendor/nonfree-codec red red-cuda RED_SDK=/path/to/R3DSDKv9_2_1` adds the optional NVIDIA adapter. Set `NVCC` if the toolkit is outside `PATH` or requires a specific host compiler. Keep both RED adapters beside the worker.
+
+Set `SHRIMPLY_CODEC_WORKER` to the absolute path of `target/nonfree-codec/shrimply-codec-worker` (`shrimply-codec-worker.exe` on Windows). Keep the selected adapter libraries beside that executable. Video assets go through the regular native decoder. The adapters expose the main video track. Audio uses the standard application path when FFmpeg can demux it from the original clip.
 
 `make -C vendor/nonfree-codec fdk` builds a separate LGPL-only FFmpeg library set against the installed FDK AAC development package. The FDK build exposes AAC decoding and encoding via FFmpeg’s FFI. The worker does not yet route AAC packets to that library set.
 

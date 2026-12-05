@@ -308,10 +308,13 @@ impl render::DrawCommand for Command {
                             frame: video,
                             id: frame.id(),
                         },
-                        ika::video::BrowserVideo::Texture(view) => render::Image::Texture {
+                        ika::video::BrowserVideo::Texture {
+                            view,
+                            premultiplied,
+                        } => render::Image::Texture {
                             view,
                             sampling: render::ImageSampling::Linear,
-                            premultiplied: false,
+                            premultiplied: *premultiplied,
                         },
                     },
                     #[cfg(not(target_arch = "wasm32"))]

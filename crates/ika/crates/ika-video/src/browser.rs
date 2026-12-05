@@ -173,6 +173,7 @@ struct OpenSource {
     key: String,
     metadata: Metadata,
     prores_depth: u32,
+    premultiplied: bool,
 }
 
 impl Drop for OpenSource {
@@ -221,7 +222,8 @@ impl Source {
                 rotation: integer(&metadata, "rotation")? as i32,
                 duration: Time::from_fraction(duration, 1_000_000),
             },
-            prores_depth: integer(&metadata, "proresDepth")?,
+            prores_depth: integer(&metadata, "proresDepth").unwrap_or(0),
+            premultiplied: integer(&metadata, "premultiplied").unwrap_or(0) != 0,
         })))
     }
 
@@ -242,7 +244,10 @@ pub struct BrowserFrame {
 
 pub enum BrowserVideo {
     External(VideoFrame),
-    Texture(wgpu::TextureView),
+    Texture {
+        view: wgpu::TextureView,
+        premultiplied: bool,
+    },
 }
 
 impl Drop for BrowserFrame {
@@ -348,16 +353,22 @@ impl BrowserDecoder {
             };
         }
         slot.seen = true;
+        let mut use_prores =
+            self.prores.is_some() && source.0.prores_depth != 0 && !slot.prores_rejected;
         if let Some(pending) = slot.queued.as_mut() {
             match pending.try_recv() {
                 Ok(Some(reply)) => {
                     slot.queued = None;
-                    slot.last_error = match reply
+                    slot.last_error = reply
                         .and_then(|reply| slot.receive(reply, source, self.prores.as_mut()))
-                    {
-                        Ok(()) => None,
-                        Err(error) => Some(error),
-                    };
+                        .err();
+                    if use_prores && slot.last_error.is_some() {
+                        // Retry the same timeline position with FFmpeg.
+                        slot.prores_rejected = true;
+                        slot.target = None;
+                        slot.current = None;
+                        use_prores = false;
+                    }
                 }
                 Ok(None) => {}
                 Err(_) => return Err("Ika video worker disconnected".into()),
@@ -377,13 +388,7 @@ impl BrowserDecoder {
             let sample = message("sample", slot.source)?;
             set(&sample, "cursor", &cursor.into())?;
             set(&sample, "time", &JsValue::from_f64(micros as f64))?;
-            set(
-                &sample,
-                "prores",
-                &JsValue::from_bool(
-                    self.prores.is_some() && source.0.prores_depth != 0 && !slot.prores_rejected,
-                ),
-            )?;
+            set(&sample, "prores", &JsValue::from_bool(use_prores))?;
             set(
                 &sample,
                 "mode",
@@ -454,20 +459,15 @@ impl Cursor {
             Some(BrowserVideo::External(frame))
         } else if let Ok(packet) = get(&reply, "prores")?.dyn_into::<Uint8Array>() {
             let decoder = decoder.ok_or("ProRes WebGPU device is missing")?;
-            match decoder.decode(
+            let view = decoder.decode(
                 &packet.to_vec(),
                 source.0.prores_depth,
                 source.metadata().coded_size,
-            ) {
-                Ok(view) => Some(BrowserVideo::Texture(view)),
-                Err(_) => {
-                    // Retry the same timeline position through the existing FFmpeg decoder.
-                    self.prores_rejected = true;
-                    self.target = None;
-                    self.current = None;
-                    return Ok(());
-                }
-            }
+            )?;
+            Some(BrowserVideo::Texture {
+                view,
+                premultiplied: source.0.premultiplied,
+            })
         } else {
             None
         };

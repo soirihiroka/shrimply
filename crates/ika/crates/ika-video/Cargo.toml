@@ -22,6 +22,8 @@ ffmpeg-next = { workspace = true, features = ["static"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 shrimply-codec-ipc = { path = "../../../../vendor/libcodec/codec-ipc" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

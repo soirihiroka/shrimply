@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "video_rate.hpp"
+#include "runtime_path.hpp"
 #include <R3DSDK.h>
 
 #include <cstdlib>
@@ -32,8 +33,6 @@ struct Clip {
 
 int shrimply_video_open_v1(const char* path, void** out, shrimply_video_info_v1* info) {
     if (!path || !out || !info) return -1;
-    const char* runtime = std::getenv("R3DSDK_DIR");
-    if (!runtime || runtime[0] != '/') return -2;
     auto clip = std::unique_ptr<Clip>(new (std::nothrow) Clip);
     if (!clip) return -2;
 #ifdef SHRIMPLY_RED_CUDA
@@ -43,9 +42,15 @@ int shrimply_video_open_v1(const char* path, void** out, shrimply_video_info_v1*
 #else
     constexpr auto options = OPTION_RED_NONE;
 #endif
-    clip->runtime.attempted = true;
-    if (R3DSDK::InitializeSdk(runtime, options) != R3DSDK::ISInitializeOK) return -2;
     try {
+#ifdef _WIN32
+        const auto runtime = runtime_path(L"R3DSDK_DIR").u8string();
+#else
+        const auto runtime = runtime_path("R3DSDK_DIR").u8string();
+#endif
+        if (runtime.empty()) return -2;
+        clip->runtime.attempted = true;
+        if (R3DSDK::InitializeSdk(runtime.c_str(), options) != R3DSDK::ISInitializeOK) return -2;
         clip->source = std::make_unique<R3DSDK::Clip>(path);
         if (clip->source->Status() != R3DSDK::LSClipLoaded) return -3;
         clip->info.width = clip->source->Width();

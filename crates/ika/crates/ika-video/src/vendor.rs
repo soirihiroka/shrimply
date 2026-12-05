@@ -1,28 +1,30 @@
-use crate::vendor_cuda::CudaFrames;
-use crate::{DecodeControl, DecodeControls, DecodedVisual, DecoderBackend, NextFrame, VideoFrame};
+use crate::{DecodeControl, DecodeControls, DecodedVisual, NextFrame, VideoFrame};
+#[cfg(target_os = "linux")]
+use crate::{DecoderBackend, vendor_cuda::CudaFrames};
 use ffmpeg_next::{self as ffmpeg, sys};
 use panko_core::{Fraction, Time, fraction_new, time_from_frame};
 use shrimply_asset::AssetSnapshot;
 use shrimply_codec_ipc::{
     FRAME_PADDING, Node, NodeBuilder, RGB48_BYTES_PER_PIXEL, Subscriber, VideoInfo, VideoSample,
-    VideoService, video_channel,
+    VideoService, provider_library, video_channel,
 };
 use std::{
     ffi::c_void,
     io::{self, Read, Write},
-    os::fd::AsRawFd,
     path::PathBuf,
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
     },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 static NEXT_CHANNEL: AtomicU64 = AtomicU64::new(0);
 const WORKER_TIMEOUT: Duration = Duration::from_secs(30);
-const CANCELLATION_POLL_MS: i32 = 25;
+const CANCELLATION_INTERVAL: Duration = Duration::from_millis(25);
 
 pub(crate) struct VendorSession {
     source: AssetSnapshot,
@@ -39,6 +41,7 @@ enum Transport {
         subscriber: Subscriber<VideoService, [u8], ()>,
         _node: Node<VideoService>,
     },
+    #[cfg(target_os = "linux")]
     Cuda(CudaFrames),
 }
 
@@ -50,40 +53,86 @@ struct Pending {
 struct Worker {
     child: Child,
     input: ChildStdin,
-    output: ChildStdout,
+    replies: Option<Receiver<io::Result<Reply>>>,
+    reader: Option<JoinHandle<()>>,
+}
+
+enum Reply {
+    Opened(VideoInfo),
+    Frame,
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        drop(self.replies.take());
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
     }
 }
 
 impl Worker {
-    fn wait(&self, cancelled: impl Fn() -> bool) -> Result<bool, String> {
-        let started = Instant::now();
-        let mut descriptor = libc::pollfd {
-            fd: self.output.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
+    fn start(command: &mut Command) -> Result<Self, String> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("Start codec worker: {error}"))?;
+        let mut output = child.stdout.take().expect("piped codec output");
+        let (send, receive) = mpsc::sync_channel(1);
+        let mut worker = Self {
+            input: child.stdin.take().expect("piped codec input"),
+            child,
+            replies: Some(receive),
+            reader: None,
         };
+        worker.reader = Some(
+            thread::Builder::new()
+                .name("codec-replies".into())
+                .spawn(move || {
+                    let mut reply = VideoInfo::read(&mut output).map(Reply::Opened);
+                    loop {
+                        let failed = reply.is_err();
+                        if send.send(reply).is_err() || failed {
+                            break;
+                        }
+                        let mut ready = [0];
+                        reply = output.read_exact(&mut ready).and_then(|()| {
+                            if ready != [1] {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "Invalid codec worker response",
+                                ));
+                            }
+                            Ok(Reply::Frame)
+                        });
+                    }
+                })
+                .map_err(|error| format!("Watch codec worker: {error}"))?,
+        );
+        Ok(worker)
+    }
+
+    fn reply(&self, cancelled: impl Fn() -> bool) -> Result<Option<Reply>, String> {
+        let started = Instant::now();
+        let replies = self.replies.as_ref().expect("live codec reply channel");
         while !cancelled() {
-            let status = unsafe { libc::poll(&mut descriptor, 1, CANCELLATION_POLL_MS) };
-            if status > 0 {
-                return Ok(true);
-            }
-            if status < 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() != io::ErrorKind::Interrupted {
-                    return Err(error.to_string());
+            match replies.recv_timeout(CANCELLATION_INTERVAL) {
+                Ok(reply) => {
+                    return reply
+                        .map(Some)
+                        .map_err(|error| format!("Read codec worker reply: {error}"));
                 }
-            }
-            if started.elapsed() >= WORKER_TIMEOUT {
-                return Err("Codec worker timed out".into());
+                Err(RecvTimeoutError::Disconnected) => return Err("Codec worker stopped".into()),
+                Err(RecvTimeoutError::Timeout) if started.elapsed() >= WORKER_TIMEOUT => {
+                    return Err("Codec worker timed out".into());
+                }
+                Err(RecvTimeoutError::Timeout) => {}
             }
         }
-        Ok(false)
+        Ok(None)
     }
 }
 
@@ -94,9 +143,17 @@ impl VendorSession {
         pixel_limit: Option<i64>,
         cancellation: Option<&DecodeControl>,
     ) -> Result<Option<Self>, String> {
-        Self::open_with_transport(source, track, pixel_limit, cancellation, None)
+        Self::open_with_transport(
+            source,
+            track,
+            pixel_limit,
+            cancellation,
+            #[cfg(target_os = "linux")]
+            None,
+        )
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn prefer_cuda(
         self,
         backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
@@ -110,7 +167,10 @@ impl VendorSession {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("r3d"))
             && std::env::var_os("SHRIMPLY_CODEC_WORKER")
                 .map(PathBuf::from)
-                .is_some_and(|path| path.with_file_name("libshrimply-red-cuda.so").is_file());
+                .is_some_and(|path| {
+                    path.with_file_name(provider_library("r3d-cuda").expect("Linux CUDA provider"))
+                        .is_file()
+                });
         if !has_cuda_provider {
             return self;
         }
@@ -146,7 +206,7 @@ impl VendorSession {
         track: u32,
         pixel_limit: Option<i64>,
         cancellation: Option<&DecodeControl>,
-        gpu: Option<CudaFrames>,
+        #[cfg(target_os = "linux")] gpu: Option<CudaFrames>,
     ) -> Result<Option<Self>, String> {
         let Some(executable) = std::env::var_os("SHRIMPLY_CODEC_WORKER").map(PathBuf::from) else {
             return Ok(None);
@@ -154,16 +214,15 @@ impl VendorSession {
         let Some(extension) = source.path().extension().and_then(|ext| ext.to_str()) else {
             return Ok(None);
         };
+        let codec = extension.to_ascii_lowercase();
+        #[cfg(target_os = "linux")]
         let codec = if gpu.is_some() {
             "r3d-cuda".into()
         } else {
-            extension.to_ascii_lowercase()
+            codec
         };
-        let provider = match codec.as_str() {
-            "braw" => "libshrimply-braw.so",
-            "r3d" => "libshrimply-red.so",
-            "r3d-cuda" => "libshrimply-red-cuda.so",
-            _ => return Ok(None),
+        let Some(provider) = provider_library(&codec) else {
+            return Ok(None);
         };
         if track != 0
             || source.asset().has_bound_reader()
@@ -172,20 +231,14 @@ impl VendorSession {
             return Ok(None);
         }
         source.verify_current()?;
-        let path = source
-            .path()
-            .canonicalize()
-            .map_err(|error| error.to_string())?;
+        let path = std::path::absolute(source.path()).map_err(|error| error.to_string())?;
         let name = format!(
             "shrimply-codec-v1-{}-{}",
             std::process::id(),
             NEXT_CHANNEL.fetch_add(1, Ordering::Relaxed)
         );
         let mut command = Command::new(executable);
-        let transport = if let Some(gpu) = gpu {
-            command.env("SHRIMPLY_CODEC_CUDA_UUID", gpu.device_uuid()?);
-            Transport::Cuda(gpu)
-        } else {
+        let shared = || {
             let node = NodeBuilder::new()
                 .create::<VideoService>()
                 .map_err(|error| error.to_string())?;
@@ -193,29 +246,26 @@ impl VendorSession {
                 .subscriber_builder()
                 .create()
                 .map_err(|error| error.to_string())?;
-            Transport::Shared {
+            Ok::<_, String>(Transport::Shared {
                 subscriber,
                 _node: node,
-            }
+            })
         };
-        let mut child = command
-            .arg(&name)
-            .arg(codec)
-            .arg(path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|error| format!("Start codec worker: {error}"))?;
-        let mut process = Worker {
-            input: child.stdin.take().expect("piped codec input"),
-            output: child.stdout.take().expect("piped codec output"),
-            child,
+        #[cfg(not(target_os = "linux"))]
+        let transport = shared()?;
+        #[cfg(target_os = "linux")]
+        let transport = if let Some(gpu) = gpu {
+            command.env("SHRIMPLY_CODEC_CUDA_UUID", gpu.device_uuid()?);
+            Transport::Cuda(gpu)
+        } else {
+            shared()?
         };
-        if !process.wait(|| cancellation.is_some_and(DecodeControl::superseded))? {
-            return Err("Vendor video open superseded".into());
-        }
-        let info = VideoInfo::read(&mut process.output)
-            .map_err(|error| format!("Open vendor video: {error}"))?;
+        let process = Worker::start(command.arg(&name).arg(codec).arg(path))?;
+        let info = match process.reply(|| cancellation.is_some_and(DecodeControl::superseded))? {
+            Some(Reply::Opened(info)) => info,
+            None => return Err("Vendor video open superseded".into()),
+            Some(Reply::Frame) => return Err("Expected vendor video metadata".into()),
+        };
         let pixels = u64::from(info.width) * u64::from(info.height);
         if pixels == 0
             || info.width > i32::MAX as u32
@@ -261,6 +311,7 @@ impl VendorSession {
 
     pub(crate) fn next_frame(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
         let result = self.read_frame(controls);
+        #[cfg(target_os = "linux")]
         if let Err(error) = &result
             && matches!(self.transport, Transport::Cuda(_))
             && let Some(mut cpu) =
@@ -298,6 +349,7 @@ impl VendorSession {
                         });
                         self.process.input.write_all(&self.next.to_le_bytes())
                     }
+                    #[cfg(target_os = "linux")]
                     Transport::Cuda(cuda) => {
                         let (gpu_frame, request) = cuda.frame(self.next)?;
                         self.pending = Some(Pending {
@@ -309,16 +361,10 @@ impl VendorSession {
                 };
                 result.map_err(|error| format!("Request vendor frame: {error}"))?;
             }
-            if !self.process.wait(superseded)? {
-                return Ok(NextFrame::Superseded);
-            }
-            let mut ready = [0];
-            self.process
-                .output
-                .read_exact(&mut ready)
-                .map_err(|error| format!("Decode vendor frame: {error}"))?;
-            if ready != [1] {
-                return Err("Invalid codec worker response".into());
+            match self.process.reply(superseded)? {
+                Some(Reply::Frame) => {}
+                None => return Ok(NextFrame::Superseded),
+                Some(Reply::Opened(_)) => return Err("Expected vendor frame completion".into()),
             }
             let pending = self
                 .pending
@@ -331,6 +377,7 @@ impl VendorSession {
                         .map_err(|error| error.to_string())?
                         .ok_or("Codec worker did not publish a frame")?,
                 ),
+                #[cfg(target_os = "linux")]
                 Transport::Cuda(_) => None,
             };
             if pending.index == self.next {
