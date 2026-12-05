@@ -109,15 +109,15 @@ impl Player {
         load_default_fonts: Option<bool>,
         frame_rate: Option<u32>,
     ) -> Result<Player, JsError> {
+        let instance = browser_instance();
+        let adapter = request_adapter(&instance).await?;
         if load_default_fonts.unwrap_or(true) {
             fonts::load_defaults().await?;
         }
         let (width, height) = (canvas.width(), canvas.height());
-        let instance = browser_instance();
         let surface = instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
             .map_err(|error| JsError::new(&format!("Create Ebi WebGPU canvas: {error}")))?;
-        let adapter = request_adapter(&instance, Some(&surface)).await?;
         let (device, queue) = request_device(&adapter).await?;
         let evaluator = Evaluator::for_viewport(width, height, frame_rate, false)?;
         validate_surface_size(&device, width, height)?;
@@ -303,17 +303,15 @@ fn browser_instance() -> wgpu::Instance {
     wgpu::Instance::new(descriptor)
 }
 
-async fn request_adapter(
-    instance: &wgpu::Instance,
-    surface: Option<&wgpu::Surface<'_>>,
-) -> Result<wgpu::Adapter, JsError> {
+async fn request_adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, JsError> {
     instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            compatible_surface: surface,
-            ..Default::default()
-        })
+        .request_adapter(&Default::default())
         .await
-        .map_err(|error| JsError::new(&format!("Request Ebi WebGPU adapter: {error}")))
+        .map_err(|_| {
+            JsError::new(
+                "This browser could not access a WebGPU adapter. Check hardware acceleration or use a browser with working WebGPU support.",
+            )
+        })
 }
 
 async fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), JsError> {
@@ -352,7 +350,7 @@ impl Graphics {
     }
 
     async fn headless() -> Result<Self, JsError> {
-        let adapter = request_adapter(&browser_instance(), None).await?;
+        let adapter = request_adapter(&browser_instance()).await?;
         let (device, queue) = request_device(&adapter).await?;
         Ok(Self::new(device, queue, wgpu::TextureFormat::Rgba8Unorm))
     }

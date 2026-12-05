@@ -232,7 +232,7 @@ async function mountAll(
   for (const { example, preview: slot } of slots) {
     starts.set(example.root, () => {
       const preview = slot ? mountPreview(slot, async (canvas) => {
-        if (!hasGpu) throw new Error("WebGPU is required to render this preview.");
+        if (!hasGpu) throw new Error("This preview needs a browser with WebGPU enabled.");
         return createPlayer(canvas);
       }, frameRate, signal) : undefined;
       setupExample(example, ebi, frameRate, getFonts, preview,
