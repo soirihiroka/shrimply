@@ -1,0 +1,33 @@
+name: Verify ProRes browser decoder
+on:
+  push:
+    branches: [verify/webgpu-prores-browser-*]
+permissions:
+  contents: read
+env:
+  TZ: UTC
+  CC_wasm32_unknown_unknown: clang-18
+  CARGO_BUILD_JOBS: "4"
+jobs:
+  browser-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: docs/package.json
+      - uses: emscripten-core/setup-emsdk@v15
+        with:
+          version: '4.0.23'
+      - run: rustup toolchain install --no-self-update
+      - run: bun docs/ebi-web.ts
+      - uses: actions/upload-artifact@v7
+        with:
+          name: prores-browser-runtime
+          path: crates/ebi/target/docs-web/pkg/
+          if-no-files-found: error
+          retention-days: 1
