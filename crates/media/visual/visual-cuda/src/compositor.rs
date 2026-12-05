@@ -695,22 +695,9 @@ pub fn benchmark_playback(
 ) -> Result<shrimply_preview_render_core::benchmark::Report<CompositedVideoFrame>, String> {
     #[cfg(target_os = "linux")]
     crate::gpu::configure_gtk_backend()?;
-    shrimply_preview_render_core::benchmark::run(
-        project,
-        frames,
-        |project, observer| {
-            spawn_worker_with_resources_and_observer(project, Default::default(), Some(observer))
-        },
-        |frame| {
-            if let Ok(buffer) = frame.buffer.cuda() {
-                buffer
-                    .context()
-                    .synchronize()
-                    .map_err(|error| error.to_string())?;
-            }
-            Ok(())
-        },
-    )
+    shrimply_preview_render_core::benchmark::run(project, frames, |project, observer| {
+        spawn_worker_with_resources_and_observer(project, Default::default(), Some(observer))
+    })
 }
 
 fn video_compositor_worker(

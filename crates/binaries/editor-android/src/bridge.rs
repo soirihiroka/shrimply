@@ -1373,12 +1373,10 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_throughput<'caller>(
                             None,
                         )
                     },
-                    // The production Vulkan worker publishes only after its GPU fence completes.
-                    |_| Ok(()),
                 )?;
                 std::fs::write(
                     shrimply_path_core::cache_directory()?.join("pipeline-last-frame.png"),
-                    report.frame.png()?,
+                    report.frame.ok_or("No visible benchmark frame")?.png()?,
                 )
                 .map_err(|error| error.to_string())?;
                 Ok(report.text)
