@@ -96,6 +96,17 @@ impl Brush {
     }
 
     pub fn alpha(&self, point: Vec2) -> f32 {
+        let (a, b, t) = self.stops_at(point);
+        a[3] + (b[3] - a[3]) * t
+    }
+
+    pub(crate) fn luminance(&self, point: Vec2) -> f32 {
+        let (a, b, t) = self.stops_at(point);
+        let rgb = |index: usize| a[index] + (b[index] - a[index]) * t;
+        rgb(0) * 0.2126 + rgb(1) * 0.7152 + rgb(2) * 0.0722
+    }
+
+    fn stops_at(&self, point: Vec2) -> (&[f32; 5], &[f32; 5], f32) {
         let t = match self.gradient {
             Gradient::Linear([x, y, offset]) => point.x * x + point.y * y + offset,
             Gradient::Radial { inverse, focus } => {
@@ -108,13 +119,14 @@ impl Brush {
             Spread::Repeat => t - t.floor(),
         };
         let upper = self.stops.partition_point(|stop| stop[4] <= t);
-        let a = self.stops[upper.saturating_sub(1)];
-        let b = self.stops[upper.min(self.stops.len() - 1)];
-        if a[4] < b[4] {
-            a[3] + (b[3] - a[3]) * ((t - a[4]) / (b[4] - a[4])).clamp(0., 1.)
+        let a = &self.stops[upper.saturating_sub(1)];
+        let b = &self.stops[upper.min(self.stops.len() - 1)];
+        let fraction = if a[4] < b[4] {
+            ((t - a[4]) / (b[4] - a[4])).clamp(0., 1.)
         } else {
-            a[3]
-        }
+            0.
+        };
+        (a, b, fraction)
     }
 }
 
@@ -139,14 +151,25 @@ impl Geometry {
         (self.brush.alpha(local) * self.opacity > 0.).then_some(local)
     }
 
-    pub fn bitmap_contains(&self, local: Vec2, [width, height]: [u32; 2], pixels: &[u8]) -> bool {
+    pub fn bitmap_pixel(
+        &self,
+        local: Vec2,
+        [width, height]: [u32; 2],
+        pixels: &[u8],
+    ) -> Option<[u8; 4]> {
         let x = (local.x - self.bounds.min.x) / self.bounds.width() * width as f32;
         let y = (local.y - self.bounds.min.y) / self.bounds.height() * height as f32;
-        x >= 0.
-            && y >= 0.
-            && x < width as f32
-            && y < height as f32
-            && pixels[(y as usize * width as usize + x as usize) * 4 + 3] != 0
+        if x >= 0. && y >= 0. && x < width as f32 && y < height as f32 {
+            let [pixel, ..] = pixels[(y as usize * width as usize + x as usize) * 4..]
+                .as_chunks::<4>()
+                .0
+            else {
+                return None;
+            };
+            Some(*pixel)
+        } else {
+            None
+        }
     }
 
     pub fn mesh_contains(&self, point: Vec2, local: Vec2, tolerance: f32) -> bool {

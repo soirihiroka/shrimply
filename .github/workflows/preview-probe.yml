@@ -30,8 +30,8 @@ jobs:
           nix develop .#gtk --accept-flake-config --command make -f Makefile -f /dev/stdin ika-svg-native <<'MAKE'
           .PHONY: ika-svg-native
           ika-svg-native: linux-ffmpeg
-           	$(FFMPEG_RUNTIME_ENV) $(MAKE) -C crates/ebi media-check picking-check
-           	$(FFMPEG_RUNTIME_ENV) $(CARGO) clippy --manifest-path crates/ebi/Cargo.toml -p ebi-data -p ebi-render --all-targets -- -D warnings
+          	$(FFMPEG_RUNTIME_ENV) $(MAKE) -C crates/ebi media-check picking-check
+          	$(FFMPEG_RUNTIME_ENV) $(CARGO) clippy --manifest-path crates/ebi/Cargo.toml -p ebi-data -p ebi-render --all-targets -- -D warnings
           MAKE
       - name: Browser dependency and compile check
-        run: nix develop .#docs --accept-flake-config --command make -C crates/ebi web-check
+        run: nix develop .#gtk --accept-flake-config --command make -C crates/ebi web-check

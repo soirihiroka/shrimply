@@ -55,7 +55,8 @@ fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Result<Option<&Hit>
                 };
                 let local = draw.geometry.transform.inverse().transform_point2(point);
                 draw.geometry
-                    .bitmap_contains(local, [image.width(), image.height()], image.pixels())
+                    .bitmap_pixel(local, [image.width(), image.height()], image.pixels())
+                    .is_some_and(|pixel| pixel[3] != 0)
                     .then_some(candidate)
             }
         };

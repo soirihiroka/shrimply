@@ -107,10 +107,7 @@ impl DisplayList {
     }
 
     pub fn depth_at(&self, point: Vec2) -> Option<f32> {
-        self.items()
-            .iter()
-            .filter_map(|item| item.depth_at(point))
-            .min_by(f32::total_cmp)
+        pick_items(self.items(), point, false)
     }
 }
 
@@ -151,26 +148,23 @@ impl Item {
         }
     }
 
-    fn depth_at(&self, point: Vec2) -> Option<f32> {
+    fn depth_at(&self, point: Vec2, luminance: bool) -> Option<f32> {
         if let Self::Layer(items, opacity, region, _) = self {
             if *opacity <= 0. || !region_rect(*region).contains(point.to_array().into()) {
                 return None;
             }
-            return items
-                .as_ref()
-                .borrow()
-                .iter()
-                .filter_map(|item| item.depth_at(point))
-                .min_by(f32::total_cmp);
+            return pick_items(items.as_ref().borrow(), point, luminance);
         }
         let geometry = self.geometry().expect("canvas item geometry");
         let local = geometry.visible_local(point)?;
         let on_shape = geometry.mesh_contains(point, local, 0.)
             && match self {
-                Self::Image(_, bitmap, _) => {
-                    geometry.bitmap_contains(local, bitmap.size, &bitmap.pixels)
-                }
-                _ => true,
+                Self::Image(_, bitmap, _) => geometry
+                    .bitmap_pixel(local, bitmap.size, &bitmap.pixels)
+                    .is_some_and(|[r, g, b, a]| {
+                        a != 0 && (!luminance || r != 0 || g != 0 || b != 0)
+                    }),
+                _ => !luminance || geometry.brush.luminance(local) > 0.,
             };
         let [x, y, offset] = geometry.depth.unwrap_or_default();
         on_shape.then_some(x * local.x + y * local.y + offset)
@@ -194,6 +188,20 @@ impl Item {
                 }
             }
     }
+}
+
+fn pick_items(items: &[Item], point: Vec2, luminance: bool) -> Option<f32> {
+    let mut depth: Option<f32> = None;
+    for item in items {
+        if let Item::Layer(_, _, _, LayerEffect::Mask { luminance }) = item {
+            if item.depth_at(point, *luminance).is_none() {
+                depth = None;
+            }
+        } else if let Some(candidate) = item.depth_at(point, luminance) {
+            depth = Some(depth.map_or(candidate, |depth| depth.min(candidate)));
+        }
+    }
+    depth
 }
 
 fn region_rect(region: Region) -> Rect {

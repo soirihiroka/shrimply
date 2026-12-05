@@ -613,7 +613,7 @@ impl Drawing<'_> {
         )
     }
 
-    pub(crate) fn path_primitive(
+    fn path_primitive(
         &self,
         context: &Context,
         bounds: Rect,
@@ -641,7 +641,7 @@ impl Drawing<'_> {
         }
     }
 
-    pub(crate) fn paint_path(
+    fn paint_path(
         &mut self,
         context: &Context,
         path: &lyon_path::Path,

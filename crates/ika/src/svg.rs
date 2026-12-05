@@ -259,24 +259,21 @@ impl Svg {
                 usvg::Node::Path(path) if path.is_visible() => {
                     for paint in crate::draw::svg::paints(path) {
                         let geometry = draw::svg::path(&paint.path);
-                        if let Some((brush, to_root)) = override_brush {
-                            let mut brush = brush.transformed(to_root * canvas.local_to_device());
-                            for stop in &mut brush.stops {
-                                stop[3] *= paint.opacity;
-                            }
-                            canvas.fill_brush(&geometry, brush, paint.fill_rule, None);
+                        let mut brush = if let Some((brush, to_root)) = override_brush {
+                            brush.transformed(to_root * canvas.local_to_device())
                         } else if let usvg::Paint::Pattern(pattern) = paint.paint {
                             let tile = &self.patterns[&pattern_key(pattern)];
                             tile.draw(canvas, &geometry, paint.fill_rule, paint.opacity, |tile| {
                                 self.group(tile, pattern.root())
                             });
+                            continue;
                         } else {
-                            let mut brush = brush(paint.paint).expect("validated SVG paint");
-                            for stop in &mut brush.stops {
-                                stop[3] *= paint.opacity;
-                            }
-                            canvas.fill_brush(&geometry, brush, paint.fill_rule, None);
+                            brush(paint.paint).expect("validated SVG paint")
+                        };
+                        for stop in &mut brush.stops {
+                            stop[3] *= paint.opacity;
                         }
+                        canvas.fill_brush(&geometry, brush, paint.fill_rule, None);
                     }
                 }
                 usvg::Node::Image(image) if image.is_visible() => {

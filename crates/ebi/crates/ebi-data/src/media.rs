@@ -25,7 +25,7 @@ mod portable {
         cache::Cache,
         media::{Kind, Source},
     };
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::Arc;
     pub use usvg as svg;
 
     pub enum Prepared {
@@ -111,16 +111,13 @@ mod portable {
         limits: Limits,
         prepare: impl FnOnce() -> Result<(Prepared, usize), String>,
     ) -> Result<Arc<Prepared>, String> {
-        type Key = (String, usize, usize, usize);
-        static CACHE: OnceLock<Mutex<Cache<Key, Prepared>>> = OnceLock::new();
-        let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(Limits::default().max_bytes, 256)));
         let key = (
             fingerprint,
             limits.max_bytes,
             limits.max_values,
             limits.max_depth,
         );
-        if let Some(prepared) = cache.lock().expect("media cache poisoned").get(&key) {
+        if let Some(prepared) = with_cache(|cache| cache.get(&key)) {
             return Ok(prepared);
         }
         let (value, retained) = prepare()?;
@@ -128,12 +125,32 @@ mod portable {
         if retained > limits.max_bytes {
             return Err("prepared media exceeds its byte budget".into());
         }
-        let mut cache = cache.lock().expect("media cache poisoned");
-        if let Some(previous) = cache.get(&key) {
-            return Ok(previous);
+        Ok(with_cache(|cache| {
+            if let Some(previous) = cache.get(&key) {
+                return previous;
+            }
+            cache.insert(key, prepared.clone(), retained);
+            prepared
+        }))
+    }
+
+    type MediaCache = Cache<(String, usize, usize, usize), Prepared>;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn with_cache<T>(use_cache: impl FnOnce(&mut MediaCache) -> T) -> T {
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<Mutex<MediaCache>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(Limits::default().max_bytes, 256)));
+        use_cache(&mut cache.lock().expect("media cache poisoned"))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn with_cache<T>(use_cache: impl FnOnce(&mut MediaCache) -> T) -> T {
+        use std::cell::RefCell;
+        thread_local! {
+            static CACHE: RefCell<MediaCache> = RefCell::new(Cache::new(Limits::default().max_bytes, 256));
         }
-        cache.insert(key, prepared.clone(), retained);
-        Ok(prepared)
+        CACHE.with(|cache| use_cache(&mut cache.borrow_mut()))
     }
 
     fn prepare_svg(

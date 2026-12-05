@@ -5,9 +5,6 @@ use panko::{LayerBlendMode, Mat3, Vec2};
 
 include!(concat!(env!("OUT_DIR"), "/abi.rs"));
 
-#[cfg(all(feature = "cuda", windows))]
-unsafe impl shrimply_gpu_cuda::DeviceCopy for ConvolutionTerm {}
-
 /// A normal layer with no addressing, motion sampling, or crop effects.
 pub fn normal_texel_layer(p: &Nv12LayerParams) -> bool {
     p.crop == [0.0; 4]
