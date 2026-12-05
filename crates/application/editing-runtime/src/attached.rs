@@ -177,6 +177,15 @@ pub fn load_snapshot(path: &Path, bridge: Bridge) -> Result<Project, String> {
     Ok(snapshot.project)
 }
 
+pub fn load_saved_snapshot(path: &Path) -> Result<Project, String> {
+    let Some(media) = Media::open(path)? else {
+        return project::load_project_snapshot(path);
+    };
+    let mut project = media.workspace.draft()?;
+    media.bind(&mut project)?;
+    Ok(project)
+}
+
 pub fn flush_checkpoint(path: &Path) -> Result<(), String> {
     request(path, BridgeCommand::FlushCheckpoint).map(|_| ())
 }
