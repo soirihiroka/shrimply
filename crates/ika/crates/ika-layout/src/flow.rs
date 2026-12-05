@@ -75,7 +75,7 @@ struct Key {
 pub struct Item {
     pub position: [f64; 2],
     pub size: [f64; 2],
-    pub main_size: f64,
+    pub input_size: [f64; 2],
 }
 
 pub struct Plan {
@@ -102,7 +102,7 @@ impl Flow {
             }
             for (child, item) in children.iter_mut().zip(previous.items.iter()) {
                 if !child.absolute {
-                    child.size[main_axis] = item.main_size;
+                    child.size[main_axis] = item.input_size[main_axis];
                 }
             }
         }
@@ -243,7 +243,7 @@ impl Flow {
                 .map(|(item, child)| Item {
                     position: item.position,
                     size: item.size,
-                    main_size: child.size[main_axis],
+                    input_size: child.size,
                 })
                 .collect(),
         });

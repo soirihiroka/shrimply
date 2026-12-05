@@ -112,13 +112,42 @@ const FONT_ENTRY_BYTES: usize = std::mem::size_of::<imbl::OrdMap<usize, Weak<Vec
 
 /// Charge generated values before retaining or copying them into expression caches.
 /// Traversal itself stops at the configured limits; no serialization allocation.
+#[inline]
 pub fn charge(
     value: &Value,
     bytes: &mut usize,
     items: &mut usize,
     max_depth: usize,
 ) -> Result<(), String> {
+    if matches!(
+        value,
+        Value::Number(_) | Value::Fraction(_) | Value::Bool(_) | Value::None
+    ) {
+        return take_value(value, bytes, items, max_depth);
+    }
     charge_with_budget(value, bytes, items, max_depth, &mut Budget::default())
+}
+
+fn take(bytes: &mut usize, items: &mut usize, size: usize) -> Result<(), String> {
+    *bytes = bytes
+        .checked_sub(size)
+        .ok_or("generated value byte budget exceeded")?;
+    *items = items
+        .checked_sub(1)
+        .ok_or("generated value item budget exceeded")?;
+    Ok(())
+}
+
+fn take_value(
+    value: &Value,
+    bytes: &mut usize,
+    items: &mut usize,
+    depth: usize,
+) -> Result<(), String> {
+    if depth == 0 {
+        return Err("generated value nesting limit exceeded".into());
+    }
+    take(bytes, items, std::mem::size_of_val(value))
 }
 
 /// Charge several independently retained roots against one shared payload budget.
@@ -130,15 +159,6 @@ pub fn charge_with_budget(
     max_depth: usize,
     fonts: &mut Budget,
 ) -> Result<(), String> {
-    fn take(bytes: &mut usize, items: &mut usize, size: usize) -> Result<(), String> {
-        *bytes = bytes
-            .checked_sub(size)
-            .ok_or("generated value byte budget exceeded")?;
-        *items = items
-            .checked_sub(1)
-            .ok_or("generated value item budget exceeded")?;
-        Ok(())
-    }
     fn shared_text(
         text: &Arc<str>,
         bytes: &mut usize,
@@ -575,11 +595,8 @@ pub fn charge_with_budget(
         depth: usize,
         fonts: &mut Budget,
     ) -> Result<(), String> {
-        if depth == 0 {
-            return Err("generated value nesting limit exceeded".into());
-        }
+        take_value(value, bytes, items, depth)?;
         fonts.observe_depth(depth);
-        take(bytes, items, std::mem::size_of_val(value))?;
         match value {
             Value::Texture(texture) => charge_texture(texture, bytes, items, fonts)?,
             Value::Shader(kernel) => take(bytes, items, kernel.bytes())?,

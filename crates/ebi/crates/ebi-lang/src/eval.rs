@@ -1072,8 +1072,13 @@ impl<'a, 's> Runtime<'a, 's> {
             return self.expression_inner(expr, env);
         }
         let key = if self.cache_expressions
+            && !matches!(
+                expr.kind,
+                ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::None
+            )
             && self.limits.max_cache_entries > 0
             && self.limits.max_cache_bytes > 0
+            && !plans::cheap_numeric_expression(expr, env)
             && !self
                 .loaded
                 .iter()
@@ -1273,10 +1278,10 @@ impl<'a, 's> Runtime<'a, 's> {
                 });
                 Ok(current)
             }
-            ExprKind::Name(name) if prelude::values().contains_key(name.as_str()) => {
-                Ok(prelude::values()[name.as_str()].value.clone())
-            }
             ExprKind::Name(name) => {
+                if let Some(builtin) = prelude::values().get(name.as_str()) {
+                    return Ok(builtin.value.clone());
+                }
                 let binding = env.get(name).cloned().ok_or_else(|| {
                     self.error(
                         "S120",

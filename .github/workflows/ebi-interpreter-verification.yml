@@ -1,0 +1,48 @@
+name: Ebi interpreter verification
+
+on:
+  push:
+    branches: ['verify/ebi-interpreter-*']
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 external/adwaita-icon-theme
+      - name: Verify and compare
+        working-directory: crates/ebi
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/ebi.mk" <<'MAKE'
+          .PHONY: performance-verification performance-regression
+          performance-verification:
+          	$(CARGO) test --locked --release -p ebi-lang --no-default-features --test interpreter_timing -- --nocapture
+          	$(CARGO) test --locked --release -p ebi-lang --no-default-features --test absolute_layout absolute_layout_benchmark -- --ignored --nocapture
+          performance-regression:
+          	$(CARGO) clippy --locked -p ebi-lang --no-default-features --lib -- -D warnings
+          	$(CARGO) test --locked -p ebi-lang --no-default-features --test math_types --test absolute_layout --test charts --test pure_functions --test boolean_assertions --test guarded_runtime --test reload --test reactivity --no-fail-fast
+          	$(CARGO) test --locked -p ebi-core --test duration_literals --test numeric_lists --lib --no-fail-fast
+          MAKE
+          cd ../..
+          git show HEAD --format= --binary -- crates/ebi/crates/ebi-core/src crates/ebi/crates/ebi-lang/src crates/ika crates/panko > "$RUNNER_TEMP/candidate.patch"
+          test -s "$RUNNER_TEMP/candidate.patch"
+          git apply -R "$RUNNER_TEMP/candidate.patch"
+          echo "::group::Baseline"
+          make -C crates/ebi -f Makefile -f "$RUNNER_TEMP/ebi.mk" performance-verification
+          echo "::endgroup::"
+          git apply "$RUNNER_TEMP/candidate.patch"
+          echo "::group::Candidate"
+          make -C crates/ebi -f Makefile -f "$RUNNER_TEMP/ebi.mk" performance-verification
+          echo "::endgroup::"
+          make -C crates/ebi -f Makefile -f "$RUNNER_TEMP/ebi.mk" performance-regression

@@ -814,7 +814,7 @@ pub(crate) fn projected_element(
         .collect();
     for (key, size) in ["width", "height"].into_iter().zip(size) {
         layout.entry(key.into()).or_insert(Value::Number(Number {
-            value: math::from_f64(size)?,
+            value: math::from_visual_f64(size)?,
             unit: Unit::Length,
         }));
     }
@@ -883,7 +883,7 @@ pub(crate) fn composition(
         {
             if field.is_none() {
                 *field = Some(Number {
-                    value: math::from_f64(high[axis] - low[axis])?,
+                    value: math::from_visual_f64(high[axis] - low[axis])?,
                     unit: Unit::Length,
                 });
             }

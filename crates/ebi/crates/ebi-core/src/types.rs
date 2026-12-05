@@ -1197,13 +1197,17 @@ impl Value {
         })
     }
     pub fn number(&self) -> Result<Number, String> {
+        self.as_number()
+            .ok_or_else(|| "expected a numeric value".into())
+    }
+    pub(crate) fn as_number(&self) -> Option<Number> {
         match self {
-            Self::Number(n) => Ok(*n),
-            Self::Fraction(value) => Ok(Number {
+            Self::Number(n) => Some(*n),
+            Self::Fraction(value) => Some(Number {
                 value: *value,
                 unit: Unit::Number,
             }),
-            _ => Err("expected a numeric value".into()),
+            _ => None,
         }
     }
     pub fn string(&self) -> Result<&str, String> {
