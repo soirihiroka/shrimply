@@ -122,8 +122,8 @@ impl Playback {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn set_webgpu(&mut self, device: wgpu::Device, queue: wgpu::Queue) {
-        self.decoder.set_webgpu(device, queue);
+    pub fn set_webgpu(&mut self, device: wgpu::Device, queue: wgpu::Queue, enable_prores: bool) {
+        self.decoder.set_webgpu(device, queue, enable_prores);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

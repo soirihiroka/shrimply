@@ -26,11 +26,12 @@ type Session = {
   target: number;
   eof: boolean;
   lastBlock?: ReadBlock;
+  bitmapContext?: OffscreenCanvasRenderingContext2D;
 };
 type Request =
   | { type: "open"; request: number; source: number; input: Blob | string }
   | { type: "drop"; source: number }
-  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: "scrub" | "playback" | "export"; previous?: number; prores: boolean }
+  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: "scrub" | "playback" | "export"; previous?: number; prores: boolean; bitmapLimits?: [number, number] }
   | { type: "release"; cursor: string }
   | { type: "cancel"; cursor: string };
 
@@ -402,9 +403,24 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       context.postMessage({ request: request.request, time: selected.time, rgba: bytes }, [bytes.buffer]);
     } else if (selected.decoded instanceof Uint8Array) {
       context.postMessage({ request: request.request, time: selected.time, prores: selected.decoded });
-    } else {
+    } else if (!request.bitmapLimits) {
       const frame = selected.decoded.clone();
       context.postMessage({ request: request.request, time: selected.time, video: frame }, [frame]);
+    } else {
+      const { displayWidth, displayHeight } = selected.decoded;
+      const [maxDimension, maxPixels] = request.bitmapLimits;
+      if (displayWidth > maxDimension || displayHeight > maxDimension || displayWidth * displayHeight > maxPixels) {
+        throw new Error("Video display size exceeds Ika’s texture limits");
+      }
+      const videoCanvas = session.bitmapContext ??=
+        new OffscreenCanvas(displayWidth, displayHeight).getContext("2d") ?? undefined;
+      if (!videoCanvas) throw new Error("Could not create a canvas for uploading video to WebGPU");
+      const canvas = videoCanvas.canvas;
+      if (canvas.width !== displayWidth) canvas.width = displayWidth;
+      if (canvas.height !== displayHeight) canvas.height = displayHeight;
+      videoCanvas.drawImage(selected.decoded, 0, 0);
+      const bitmap = canvas.transferToImageBitmap();
+      context.postMessage({ request: request.request, time: selected.time, video: bitmap }, [bitmap]);
     }
   } catch (error) {
     sessions.delete(request.cursor);
