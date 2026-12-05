@@ -18,9 +18,6 @@ struct Resources {
 impl CanvasPresenter {
     /// Present into the toolkit's currently bound framebuffer.
     pub fn present(&mut self, canvas: &Canvas, clear: Color, overlay: bool) -> Result<(), String> {
-        if overlay && clear == Color::TRANSPARENT && canvas.is_empty()? {
-            return Ok(());
-        }
         let size = canvas.size();
         if self.resources.is_none() {
             self.resources = Some(Resources::new(crate::gl_loader::context())?);

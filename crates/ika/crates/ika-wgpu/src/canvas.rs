@@ -55,10 +55,6 @@ impl Bitmap {
         self.size
     }
 
-    pub fn is_empty(&self) -> Result<bool, String> {
-        Ok(self.recorded()?.items.is_empty())
-    }
-
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
     }

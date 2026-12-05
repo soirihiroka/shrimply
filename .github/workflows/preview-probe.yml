@@ -1,0 +1,63 @@
+name: Native preview benchmark builds
+on: [push]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: installed
+            ref: cf70c9352ea1881ad408d77eb6f3a6b1de0e85b6
+          - name: candidate
+            ref: ''
+    runs-on: ubuntu-24.04
+    name: ${{ matrix.name }}
+    timeout-minutes: 85
+    steps:
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref || github.sha }}
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/cache-cargo
+        with:
+          scope: linux
+      - uses: cachix/install-nix-action@v30
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.35.2/install
+          extra_nix_config: |
+            accept-flake-config = true
+            extra-substituters = https://cache.nixos-cuda.org https://shrimply.cachix.org
+            extra-trusted-public-keys = cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9M= shrimply.cachix.org-1:cAgdyBbGPgJZMWUP4PAQPVENeCYtGT7OPPkocvo+uuA=
+      - name: Build the native playback benchmark
+        env:
+          CARGO_BUILD_JOBS: '3'
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          path = pathlib.Path('crates/media/visual/visual-cuda/examples/gpu_playback.rs')
+          text = path.read_text()
+          text = text.replace('    print!("{}", report.text);', '''    print!("{}", report.text);
+              if let Some(path) = args.next() {
+                  std::fs::write(path, report.frame.rgba_bytes()?).map_err(|error| error.to_string())?;
+              }''')
+          path.write_text(text)
+          PY
+          nix develop .#gtk --accept-flake-config --command             make -f Makefile -f /dev/stdin CUDA_IMAGE_FORMAT=ptx CUDA_PTX_TARGET=compute_86 preview-fixture-build <<'MAKE'
+          .PHONY: preview-fixture-build
+          preview-fixture-build: linux-ffmpeg
+          	$(BUILD_ENV) $(CARGO) build --release -p shrimply-visual-cuda --example gpu_playback
+          	mkdir -p "$(RUNNER_TEMP)/preview-probe"
+          	cp target/release/examples/gpu_playback "$(RUNNER_TEMP)/preview-probe/"
+          	$(HOST_MEDIA_ENV) ldd "$(RUNNER_TEMP)/preview-probe/gpu_playback" > "$(RUNNER_TEMP)/preview-probe/libraries.txt"
+          MAKE
+      - uses: actions/upload-artifact@v7
+        with:
+          name: preview-${{ matrix.name }}
+          path: ${{ runner.temp }}/preview-probe
+          retention-days: 3

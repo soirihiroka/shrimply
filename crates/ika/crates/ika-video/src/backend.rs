@@ -169,6 +169,7 @@ impl DecoderBackend {
         parameters: &ffmpeg::codec::Parameters,
         time_base: ffmpeg::Rational,
         max_pixels: Option<i64>,
+        prefer_hardware: bool,
     ) -> Result<ffmpeg::decoder::Video, String> {
         let mut context = ffmpeg::codec::Context::from_parameters(parameters.clone())
             .map_err(|error| error.to_string())?
@@ -222,7 +223,11 @@ impl DecoderBackend {
             }
             unsafe {
                 (*context.as_mut_ptr()).hw_device_ctx = reference;
-                (*context.as_mut_ptr()).get_format = Some(hardware_format);
+                (*context.as_mut_ptr()).get_format = Some(if prefer_hardware {
+                    preferred_format
+                } else {
+                    hardware_format
+                });
             }
         }
         let mut options = ffmpeg::Dictionary::new();
@@ -271,4 +276,40 @@ unsafe extern "C" fn hardware_format(
         cursor = unsafe { cursor.add(1) };
     }
     sys::AVPixelFormat::AV_PIX_FMT_NONE
+}
+
+unsafe extern "C" fn preferred_format(
+    context: *mut sys::AVCodecContext,
+    formats: *const sys::AVPixelFormat,
+) -> sys::AVPixelFormat {
+    use sys::AVPixelFormat::*;
+    let hardware = unsafe { hardware_format(context, formats) };
+    let software = unsafe { (*context).sw_pix_fmt };
+    // The native compositor imports two-plane 4:2:0 hardware surfaces.
+    if hardware != AV_PIX_FMT_NONE
+        && (hardware == AV_PIX_FMT_MEDIACODEC
+            || matches!(
+                software,
+                AV_PIX_FMT_NONE
+                    | AV_PIX_FMT_YUV420P
+                    | AV_PIX_FMT_YUVJ420P
+                    | AV_PIX_FMT_YUV420P10LE
+                    | AV_PIX_FMT_NV12
+                    | AV_PIX_FMT_P010LE
+            ))
+    {
+        return hardware;
+    }
+    let mut cursor = formats;
+    while !cursor.is_null() && unsafe { *cursor } != AV_PIX_FMT_NONE {
+        let format = unsafe { *cursor };
+        let description = unsafe { sys::av_pix_fmt_desc_get(format).as_ref() };
+        if description.is_some_and(|description| {
+            description.flags & u64::from(sys::AV_PIX_FMT_FLAG_HWACCEL) == 0
+        }) {
+            return format;
+        }
+        cursor = unsafe { cursor.add(1) };
+    }
+    AV_PIX_FMT_NONE
 }
