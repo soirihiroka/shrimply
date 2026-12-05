@@ -30,6 +30,8 @@ mod rgb;
 pub use rgb::RgbFrameConverter;
 #[cfg(not(target_arch = "wasm32"))]
 mod session;
+#[cfg(target_os = "linux")]
+mod vendor;
 #[cfg(not(target_arch = "wasm32"))]
 pub use session::{
     DecodeControl, DecodeControls, DecodeMode, DecodeOutcome, DecodedVisual, NextFrame,

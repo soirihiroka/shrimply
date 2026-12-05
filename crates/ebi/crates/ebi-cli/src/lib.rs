@@ -10,12 +10,10 @@ mod video;
 pub use video::{NativeExport, VideoExport};
 
 mod catalog;
-mod codecs;
 mod console;
 mod profile;
 mod source_format;
 pub use catalog::{COMMANDS, OPTIONS, schema};
-pub use codecs::run as run_codecs;
 
 #[derive(Default)]
 struct Args {
@@ -57,9 +55,6 @@ pub fn run_with_video_export(
     arguments: Vec<std::ffi::OsString>,
     video_export: Option<NativeExport>,
 ) -> u8 {
-    if arguments.first().is_some_and(|name| name == "codecs") {
-        return run_codecs(arguments.into_iter().skip(1));
-    }
     let argv = match arguments
         .into_iter()
         .map(|value| {

@@ -164,7 +164,7 @@ members = [
     "crates/media/visual/3d/transform-3d",
 ]
 default-members = ["crates/binaries/editor-gtk", "crates/binaries/launcher-gtk"]
-exclude = ["external/vtracer", "crates/ebi", "vendor/libcodec/shrimply-aac"]
+exclude = ["external/vtracer", "crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/libcodec/codec-ipc", "vendor/nonfree-codec/worker"]
 
 [workspace.package]
 version = "0.2.1"

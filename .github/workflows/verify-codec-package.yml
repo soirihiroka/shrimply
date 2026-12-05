@@ -1,61 +1,37 @@
 name: Verify codec package
 on:
   push:
-    branches: ['verify/codec-package-*']
+    branches: ['verify/codec-ffi-*']
 permissions:
   contents: read
 jobs:
-  codec-package:
+  worker:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: false
-          persist-credentials: false
-      - name: Build Shrimply AAC without editor submodules
-        run: make -C vendor/libcodec -j4
-      - name: Install FDK build dependencies
+      - run: sudo apt-get update -qq && sudo apt-get install -y libclang-dev
+      - name: Build free AAC and the independent worker
         run: |
-          git submodule update --init --depth 1 external/ffmpeg
-          sudo apt-get update -qq
-          sudo apt-get install -y libfdk-aac-dev nasm ffmpeg
-      - name: Build separate FDK helper
+          make -C vendor/libcodec -j4
+          make -C vendor/nonfree-codec -j4
+      - name: Verify in-memory delivery, frame seeking and lease release from another thread
         run: |
-          make -C vendor/nonfree-codec -j4 fdk
-          ldd target/nonfree-codec/bin/shrimply-ffmpeg-fdk | grep libfdk-aac
-      - name: Exercise the decode and encode commands
-        run: |
-          output="$RUNNER_TEMP/codec test"
-          mkdir "$output"
-          ffmpeg -hide_banner -loglevel error -f lavfi -i sine=frequency=997:sample_rate=48000 -t 0.125 -ac 2 "$output/input.wav"
-          ffmpeg -hide_banner -loglevel error -i "$output/input.wav" -f f32le "$output/input.f32"
-          target/libcodec/release/shrimply-aac "$output/input.f32" "$output/shrimply.aac" 48000 192000
-          codec="$PWD/target/nonfree-codec/bin/shrimply-codecs"
-          "$codec" fdk-aac "$output/input.wav" "$output/fdk.m4a" 192000
-          "$codec" fdk-aac-decode "$output/fdk.m4a" "$output/fdk.wav"
-          "$codec" fdk-aac-decode "$output/shrimply.aac" "$output/shrimply.wav"
-          for audio in "$output/shrimply.aac" "$output/fdk.m4a"; do
-            ffmpeg -hide_banner -loglevel error -xerror -i "$audio" -f null -
-            ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,profile,channels,sample_rate -of compact "$audio" | grep -F 'codec_name=aac|profile=LC|sample_rate=48000|channels=2'
-          done
-          for audio in "$output/fdk.wav" "$output/shrimply.wav"; do
-            ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,channels,sample_rate -of compact "$audio" | grep -F 'codec_name=pcm_f32le|sample_rate=48000|channels=2'
-          done
-          if "$codec" fdk-aac-decode "$output/fdk.m4a" "$output/fdk.wav"; then
-            exit 1
-          fi
-      - name: Check REDline argument and file handoff
-        run: |
-          output="$RUNNER_TEMP/codec test"
-          cat > "$output/REDline" <<'RED'
-          #!/usr/bin/env bash
-          set -eu
-          test "$1" = --i
-          test "$3" = --o
-          test "$5 $6 $7 $8" = '--format 201 --PRcodec 4'
-          ffmpeg -hide_banner -loglevel error -f lavfi -i color=s=16x16:d=0.04 -c:v prores_ks -profile:v 4 "$4-4444.mov"
-          RED
-          chmod +x "$output/REDline"
-          REDLINE="$output/REDline" target/nonfree-codec/bin/shrimply-codecs red "$output/input.wav" "$output/take.mov"
-          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$output/take.mov" | grep -Fx prores
+          cat > "$RUNNER_TEMP/provider.c" <<'PROVIDER'
+          #include "video_v1.h"
+          #include <stdlib.h>
+          #include <string.h>
+          int shrimply_video_open_v1(const char *path, void **clip, struct shrimply_video_info_v1 *info) {
+              (void) path; *clip = malloc(1); *info = (struct shrimply_video_info_v1){2, 2, 24000, 1001, 3}; return *clip ? 0 : -1;
+          }
+          int shrimply_video_read_v1(void *clip, uint64_t index, struct shrimply_video_frame_v1 *frame) {
+              (void) clip; void *pixels = malloc(24); if (!pixels) return -1; memset(pixels, index, 24);
+              *frame = (struct shrimply_video_frame_v1){pixels, 24, 12, pixels, free}; return 0;
+          }
+          void shrimply_video_close_v1(void *clip) { free(clip); }
+          PROVIDER
+          cc -fPIC -shared -I vendor/nonfree-codec "$RUNNER_TEMP/provider.c" -o target/nonfree-codec/libshrimply-braw.so
+          make -f - smoke <<'MAKE'
+          smoke:
+          	cargo run --locked --manifest-path vendor/nonfree-codec/worker/Cargo.toml --target-dir target/nonfree-codec/cargo --release --example ipc-smoke -- target/nonfree-codec/shrimply-codec-worker
+          MAKE

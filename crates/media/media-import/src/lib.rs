@@ -201,9 +201,8 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
     }
     Some(match extension.to_ascii_lowercase().as_str() {
         "mp4" | "m4v" | "mov" | "mkv" | "webm" | "mxf" | "avi" | "mpg" | "mpeg" | "ts" | "m2ts"
-        | "mts" | "ogv" | "flv" | "wmv" | "asf" | "nut" | "dv" | "3gp" | "3g2" | "apng" => {
-            FileKind::Visual(Video)
-        }
+        | "mts" | "ogv" | "flv" | "wmv" | "asf" | "nut" | "dv" | "3gp" | "3g2" | "apng"
+        | "braw" | "r3d" => FileKind::Visual(Video),
         "gif" => FileKind::Visual(Gif),
         "svg" => FileKind::Visual(Svg),
         "pdf" => FileKind::Visual(Pdf),

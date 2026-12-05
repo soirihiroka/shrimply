@@ -246,7 +246,7 @@ pub fn schema(command: &str) -> Result<Value, String> {
 
 pub(crate) fn help() -> String {
     let mut text = String::from(
-        "Ebi development tools (also available as shrimply ebi)\n\nUsage: ebi <command> <file.ebi> [options]\n       ebi repl\n       ebi codecs --help\n\nCommands:\n",
+        "Ebi development tools (also available as shrimply ebi)\n\nUsage: ebi <command> <file.ebi> [options]\n       ebi repl\n\nCommands:\n",
     );
     for command in COMMANDS {
         text.push_str(&format!("  {:<10} {}\n", command.name, command.summary));

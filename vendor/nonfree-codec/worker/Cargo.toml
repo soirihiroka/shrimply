@@ -1,0 +1,11 @@
+[package]
+name = "shrimply-codec-worker"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+libloading = "0.9"
+shrimply-codec-ipc = { path = "../../libcodec/codec-ipc" }

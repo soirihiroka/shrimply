@@ -1,0 +1,8 @@
+[package]
+name = "shrimply-codec-ipc"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+iceoryx2 = "0.10"
