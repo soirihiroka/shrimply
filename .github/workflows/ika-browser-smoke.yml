@@ -1,5 +1,5 @@
 name: Ika browser video smoke
-on: [workflow_dispatch]
+on: [push]
 jobs:
   browser:
     runs-on: ubuntu-24.04
