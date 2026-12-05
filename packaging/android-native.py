@@ -243,7 +243,7 @@ def build_media(args, sources, root, compiler):
         f"--cc={compiler}", f"--cxx={compiler}++", f"--ar={toolchain}/llvm-ar",
         f"--nm={toolchain}/llvm-nm", f"--ranlib={toolchain}/llvm-ranlib",
         f"--strip={toolchain}/llvm-strip", "--enable-pic", "--enable-static", "--disable-shared",
-        "--disable-autodetect", "--disable-programs", "--disable-doc", "--disable-stripping",
+        "--disable-autodetect", "--disable-programs", "--disable-doc", "--disable-stripping", "--enable-zlib",
         "--enable-mediacodec", "--enable-jni", "--enable-libopus", "--enable-libmp3lame", "--enable-libvorbis", "--enable-libvpx", "--enable-debug=2",
         "--enable-gpl", "--enable-libx264", "--enable-libx265",
         "--pkg-config-flags=--static",
