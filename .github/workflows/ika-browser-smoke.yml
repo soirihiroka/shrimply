@@ -35,7 +35,7 @@ jobs:
           const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
             const path = new URL(request.url).pathname;
             if (path === "/worker-cpu.js") {
-              return new Response("self.VideoDecoder = undefined; import('/pkg/ika-video-worker.js');", { headers: { "Content-Type": "application/javascript" } });
+              return new Response("self.VideoDecoder = undefined; await import('/pkg/ika-video-worker.js');", { headers: { "Content-Type": "application/javascript" } });
             }
             return new Response(Bun.file(join(root, path === "/" ? "index.html" : path.slice(1))));
           }});

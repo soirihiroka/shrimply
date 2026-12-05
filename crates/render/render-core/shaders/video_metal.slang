@@ -1,5 +1,6 @@
 import abi;
 import color;
+import export;
 
 float2 video_texture_chroma(Texture2D<float2> plane, uint2 size, int2 position,
                             bool p010) {
@@ -32,4 +33,26 @@ void video_texture_to_rgba(uint3 id : SV_DispatchThreadID,
   float luma = y_texture.Load(int3(pixel, 0));
   if (p010) luma = floor(luma * 65535.0f / 256.0f) / 255.0f;
   output[i] = color_to_rgba(from_ycbcr(luma, chroma, coefficients, full_range));
+}
+
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void rgba_to_video_textures(uint3 id : SV_DispatchThreadID,
+                            uniform uint *rgba, uniform uint width,
+                            uniform uint height, uniform bool p010,
+                            uniform bool flip_y,
+                            uniform RWTexture2D<float> y_texture,
+                            uniform RWTexture2D<float2> uv_texture) {
+  uint2 size = uint2(width, height);
+  uint2 pixel = uint2(id.x % width, id.x / width);
+  if (pixel.y >= height) return;
+  uint2 out_pixel = uint2(pixel.x, flip_y ? height - 1u - pixel.y : pixel.y);
+  float normalization = p010 ? 256.0f / 65535.0f : 1.0f / 255.0f;
+  y_texture[out_pixel] = float(to_bt709_ycbcr(load_pixel(rgba, width, pixel.x, pixel.y)).x) * normalization;
+  if (((pixel.x | pixel.y) & 1u) == 0u) {
+    let uv_pixel = pixel / 2u;
+    let uv_height = (size.y + 1u) / 2u;
+    let uv_output = uint2(uv_pixel.x, flip_y ? uv_height - 1u - uv_pixel.y : uv_pixel.y);
+    let chroma = to_bt709_ycbcr(average_block(rgba, width, height, uv_pixel.x, uv_pixel.y));
+    uv_texture[uv_output] = float2(chroma.yz) * normalization;
+  }
 }

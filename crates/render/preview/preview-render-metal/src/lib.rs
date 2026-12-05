@@ -50,6 +50,17 @@ impl ExportRenderer {
             .render_accurate_rgba(project, time, cancelled, "Export cancelled")
             .map(|frame| frame.pixels)
     }
+
+    pub fn render_to_video_frame(
+        &mut self,
+        project: &Project,
+        time: Time,
+        cancelled: &AtomicBool,
+        output: &ffmpeg_next::frame::Video,
+    ) -> Result<(), String> {
+        self.compositor
+            .render_to_video_frame(project, time, cancelled, output)
+    }
 }
 
 pub struct Frame {

@@ -40,6 +40,8 @@ pub struct Source {
     waker: Option<crate::generated::SourceWake>,
     renderer: Renderer,
     video_mode: VideoMode,
+    #[cfg(target_os = "macos")]
+    use_video_hardware: bool,
     scene: Option<(String, Scene)>,
     generation: u64,
     warned_revision: u64,
@@ -75,6 +77,8 @@ impl Source {
             waker: None,
             renderer: Renderer::default(),
             video_mode: VideoMode::Scrub,
+            #[cfg(target_os = "macos")]
+            use_video_hardware: false,
             scene: None,
             generation: 0,
             warned_revision: 0,
@@ -102,6 +106,14 @@ impl Source {
     pub fn set_video_mode(&mut self, mode: VideoMode) {
         self.video_mode = mode;
     }
+
+    #[cfg(target_os = "macos")]
+    pub fn enable_metal_video(&mut self) {
+        self.use_video_hardware = true;
+        if let Ok(backend) = ebi_runtime::ebi_render::VideoBackend::videotoolbox() {
+            self.renderer.set_video_backend(backend);
+        }
+    }
     pub fn needs_update(&self) -> bool {
         let state = self.runtime.snapshot();
         state.generation != self.generation || self.renderer.video_changed()
@@ -123,7 +135,13 @@ impl Source {
         }
         if self.file != item.file {
             let wake = self.waker.clone();
+            #[cfg(target_os = "macos")]
+            let use_video_hardware = self.use_video_hardware;
             *self = Self::with_viewport(item, self.viewport.clone())?;
+            #[cfg(target_os = "macos")]
+            if use_video_hardware {
+                self.enable_metal_video();
+            }
             self.set_waker(wake);
         }
         let viewport = ebi_core::Viewport {

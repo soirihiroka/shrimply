@@ -42,6 +42,8 @@ fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Result<Option<&Hit>
                     }
                     #[cfg(target_arch = "wasm32")]
                     Some(Image::WebVideo(_)) => return Ok(Some(candidate)),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Some(Image::NativeVideo(_)) => return Ok(Some(candidate)),
                     None => return Ok(Some(candidate)),
                 };
                 let local = draw.geometry.transform.inverse().transform_point2(point);

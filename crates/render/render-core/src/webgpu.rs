@@ -7,6 +7,7 @@ const KERNELS: &str = include_str!(concat!(env!("OUT_DIR"), "/composite_webgpu.w
 pub struct Compositor {
     straight_alpha: wgpu::RenderPipeline,
     blend: wgpu::RenderPipeline,
+    buffer_rgba: wgpu::RenderPipeline,
 }
 
 pub struct Layer<'a> {
@@ -54,6 +55,7 @@ impl Compositor {
         Self {
             straight_alpha: pipeline("straight_alpha"),
             blend: pipeline("composite_layer"),
+            buffer_rgba: pipeline("buffer_rgba"),
         }
     }
 
@@ -89,12 +91,7 @@ impl Compositor {
             layer.noise_seed,
             layer.width,
         ];
-        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_ne_bytes).collect();
-        let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Shrimply blend parameters"),
-            contents: &bytes,
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let uniforms = self.uniform(device, words);
         draw(
             device,
             encoder,
@@ -115,6 +112,42 @@ impl Compositor {
             ],
             target,
         );
+    }
+
+    pub fn unpack_rgba(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        buffer: &wgpu::Buffer,
+        shape: [u32; 3],
+        target: &wgpu::TextureView,
+    ) {
+        let uniforms = self.uniform(device, [shape[0], shape[1], shape[2], 0]);
+        draw(
+            device,
+            encoder,
+            &self.buffer_rgba,
+            &[
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: uniforms.as_entire_binding(),
+                },
+            ],
+            target,
+        );
+    }
+
+    fn uniform(&self, device: &wgpu::Device, words: [u32; 4]) -> wgpu::Buffer {
+        let bytes = words.map(u32::to_ne_bytes);
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Shrimply compositor parameters"),
+            contents: bytes.as_flattened(),
+            usage: wgpu::BufferUsages::UNIFORM,
+        })
     }
 }
 

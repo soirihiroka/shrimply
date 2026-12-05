@@ -5,6 +5,13 @@ use std::sync::Arc;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub struct Frame {
+    pub frame: Arc<ika::video::VideoFrame>,
+    pub rotation: i32,
+}
+
 pub(crate) fn contains(element: &Element) -> bool {
     matches!(
         element.geometry.as_ref(),
@@ -36,6 +43,8 @@ pub(crate) struct Playback {
     ready: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     wake: Option<Wake>,
+    #[cfg(not(target_arch = "wasm32"))]
+    backend: Option<ika::video::DecoderBackend>,
 }
 
 impl Playback {
@@ -48,12 +57,19 @@ impl Playback {
                 .store(false, std::sync::atomic::Ordering::Release);
             self.textures
                 .retain(|_, texture| texture.strong_count() != 0);
+            if let Some(decoder) = &self.decoder {
+                decoder.begin_frame();
+            }
         }
     }
 
     pub fn end_frame(&mut self) {
         #[cfg(target_arch = "wasm32")]
         self.decoder.retain(|cursor| self.seen.contains(cursor));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(decoder) = &self.decoder {
+            decoder.end_frame();
+        }
     }
 
     pub fn pending(&self) -> bool {
@@ -103,6 +119,12 @@ impl Playback {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_backend(&mut self, backend: ika::video::DecoderBackend) {
+        self.backend = Some(backend);
+        self.clear();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn notification(&self) -> Wake {
         let ready = self.ready.clone();
         let wake = self.wake.clone();
@@ -130,8 +152,13 @@ impl Playback {
         #[cfg(not(target_arch = "wasm32"))]
         {
             if self.decoder.is_none() {
-                let decoder = ika::video::Decoder::software()?;
+                let decoder = ika::video::Decoder::new(
+                    self.backend
+                        .clone()
+                        .unwrap_or(ika::video::DecoderBackend::Software),
+                )?;
                 decoder.set_waker(Some(self.notification()));
+                decoder.begin_frame();
                 self.decoder = Some(decoder);
             }
             let Some(sample) = self
@@ -146,9 +173,12 @@ impl Playback {
             if let Some(texture) = self.textures.get(&id).and_then(std::sync::Weak::upgrade) {
                 return Ok(Some(Image::Bitmap(texture)));
             }
-            let rgba = sample
-                .rgba
-                .ok_or("software video decoder returned an opaque frame")?;
+            let Some(rgba) = sample.rgba else {
+                return Ok(Some(Image::NativeVideo(Frame {
+                    frame: sample.frame,
+                    rotation: source.metadata().rotation,
+                })));
+            };
             let [width, height] = source.metadata().display_size();
             let texture = Arc::new(Texture::new(width, height, rgba)?);
             self.textures.insert(id, Arc::downgrade(&texture));

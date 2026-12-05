@@ -371,6 +371,8 @@ impl Scene {
                                 ..Default::default()
                             },
                         )?;
+                        #[cfg(target_os = "macos")]
+                        source.enable_metal_video();
                         source.set_waker(self.source_waker.clone());
                         entry.insert(source);
                     }
