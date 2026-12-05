@@ -2,6 +2,8 @@
 
 ## Import media
 
+The [optional codec package](https://github.com/soirihiroka/shrimply/tree/main/vendor/codecs) can convert Blackmagic RAW to lossless MKV and encode AAC with FDK or Shrimply AAC. Use `shrimply codecs --help` or `ebi codecs --help` after installing the package, then import the resulting media.
+
 Move the playhead to the desired start time, then select the destination track.
 Click <img class="action-icon" src="../../../assets/icons/plus-symbolic.svg" alt="Add"> **Add** in that track's controls and choose <img class="action-icon" src="../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/document-open-symbolic.svg" alt="Import"> **Import
 Media…** or **Import Captions…**. The file is inserted at the playhead on the

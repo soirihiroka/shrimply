@@ -19,6 +19,10 @@ pub fn run_if_requested() -> Option<u8> {
     let ebi = executable.eq_ignore_ascii_case("ebi") || executable.eq_ignore_ascii_case("ebi.exe");
     #[cfg(not(windows))]
     let ebi = executable == "ebi";
+    if !ebi && arguments.peek().is_some_and(|name| name == "codecs") {
+        arguments.next();
+        return Some(ebi_cli::run_codecs(arguments));
+    }
     if !ebi {
         let name = arguments.peek()?.to_str().unwrap_or_default();
         if !(name.starts_with('-')
