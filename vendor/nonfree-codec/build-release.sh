@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+export -n SDK_CACHE_KEY RED_SDK_URL BRAW_SDK_URL RED_CODEC_EULA BRAW_CODEC_EULA
 
 if [[ $# != 1 || ( -z "${RED_EULA:-}" && -z "${BRAW_EULA:-}" ) ]]; then
     echo "Usage: set RED_EULA and/or BRAW_EULA, then run $0 OUTPUT_DIRECTORY" >&2
@@ -25,13 +26,16 @@ fetch_sdk() {
         : "${SDK_CACHE_KEY:?Missing SDK cache key}"
         install -d -m700 "$SDK_ENCRYPTED_CACHE_DIR" "$scratch/gnupg"
         encrypted="$SDK_ENCRYPTED_CACHE_DIR/$sha256.gpg"
-        if [[ ! -f "$archive" && -f "$encrypted" ]] &&
-            gpg --homedir "$scratch/gnupg" --batch --yes --pinentry-mode loopback \
+        if [[ ! -f "$archive" && -f "$encrypted" ]]; then
+            if gpg --homedir "$scratch/gnupg" --batch --yes --pinentry-mode loopback \
                 --no-symkey-cache --passphrase-fd 0 --output "$scratch/decrypted" \
                 --decrypt "$encrypted" <<< "$SDK_CACHE_KEY" &&
-            printf '%s  %s\n' "$sha256" "$scratch/decrypted" | sha256sum --check --status; then
-            mv -- "$scratch/decrypted" "$archive"
-            echo "Restored verified SDK archive from encrypted cache"
+                printf '%s  %s\n' "$sha256" "$scratch/decrypted" | sha256sum --check --status; then
+                mv -- "$scratch/decrypted" "$archive"
+                echo "Restored verified SDK archive from encrypted cache"
+            else
+                unlink "$encrypted"
+            fi
         fi
     fi
     if [[ ! -f "$archive" ]]; then
