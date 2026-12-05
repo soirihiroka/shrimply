@@ -60,7 +60,7 @@ enum MediaImage {
     Svg(Arc<ebi_data::media::svg::Tree>),
 }
 
-enum Surface {
+pub(crate) enum Surface {
     BuiltIn(render::Material<'static>),
     Shader {
         source: Arc<str>,
@@ -71,7 +71,7 @@ enum Surface {
 }
 
 impl Surface {
-    fn new(
+    pub(crate) fn new(
         material: &Material,
         element: &Element,
         transform: Affine2,

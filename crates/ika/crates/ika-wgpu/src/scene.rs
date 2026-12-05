@@ -1280,6 +1280,12 @@ impl GpuRenderer {
         Ok(path)
     }
 
+    /// Compile a material ahead of its first visible draw.
+    pub fn prepare_material_pipeline(&mut self, material: Material<'_>) -> Result<bool, String> {
+        self.materials
+            .prepare_pipeline(&self.device, self.format, material)
+    }
+
     fn prepare_strokes(&mut self) {
         self.stroke_pipeline.get_or_insert_with(|| {
             let shader = slang_shader(

@@ -193,6 +193,30 @@ impl Player {
         self.show_animation(evaluation.animation.clone())
     }
 
+    /// Wait for first-use material pipelines before starting the browser clock.
+    pub async fn prepare_playback(&mut self) -> Result<(), JsError> {
+        let scene = self
+            .scene
+            .as_ref()
+            .ok_or_else(|| JsError::new("Load an Ebi module before preparing playback"))?;
+        if self
+            .graphics
+            .gpu
+            .prepare_material_pipelines(scene.animation())
+            .map_err(|error| JsError::new(&error))?
+        {
+            let queue = self
+                .graphics
+                .queue
+                .as_webgpu()
+                .expect("browser WebGPU queue");
+            wasm_bindgen_futures::JsFuture::from(queue.on_submitted_work_done())
+                .await
+                .map_err(|_| JsError::new("Prepare Ebi WebGPU materials"))?;
+        }
+        self.graphics.playback.ready()
+    }
+
     /// Paint the visible text runs of a read-only inspector onto this canvas.
     pub fn draw_inspector(&mut self, json: &str) -> Result<Vec<u32>, JsError> {
         use ebi_render::inspector::TextRun;

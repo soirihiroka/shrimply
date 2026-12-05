@@ -13,6 +13,41 @@ impl GpuRenderer {
         Self(scene::GpuRenderer::new(device, queue, format))
     }
 
+    /// Compile the built-in materials that can appear in a scene before playback.
+    pub fn prepare_material_pipelines(
+        &mut self,
+        animation: &ebi_core::Animation,
+    ) -> Result<bool, String> {
+        use ebi_core::Material;
+        let roots = animation
+            .layers
+            .iter()
+            .map(|layer| (&layer.element, layer.birth));
+        let mut materials = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        animation.list_views.visit_reachable(roots, |reachable| {
+            let element = reachable.element;
+            if let Some(material) = element.layout.material.as_deref()
+                && !matches!(material, Material::Shader { .. })
+                && let Ok(Some(crate::draw::Surface::BuiltIn(material))) =
+                    crate::draw::Surface::new(material, element, panko::Affine2::IDENTITY)
+            {
+                let blur = matches!(
+                    material.backdrop,
+                    Some(scene::Backdrop::Gaussian { sigma, .. }) if sigma > 0.
+                );
+                if seen.insert((material.wgsl, blur)) {
+                    materials.push(material);
+                }
+            }
+        });
+        let mut created = false;
+        for material in materials {
+            created |= self.0.prepare_material_pipeline(material)?;
+        }
+        Ok(created)
+    }
+
     pub fn render(
         &mut self,
         recording: &Recording,

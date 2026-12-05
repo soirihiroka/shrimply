@@ -1,7 +1,7 @@
-name: Ebi Flow Fields web verification
+name: Ebi playground GPU verification
 on:
   push:
-    branches: ['verify/ebi-flow-field-*']
+    branches: ['verify/ebi-playground-gpu-*']
 permissions:
   contents: read
 jobs:
@@ -10,6 +10,7 @@ jobs:
     timeout-minutes: 35
     env:
       CC_wasm32_unknown_unknown: clang-18
+      CARGO_BUILD_JOBS: "4"
     steps:
       - uses: actions/checkout@v7
         with:
