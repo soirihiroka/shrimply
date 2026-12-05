@@ -233,12 +233,15 @@ module scope:
 let title = reflect("Opening titles")
 let accent = reflect(Color("blue3"), key="palette.accent", label="Accent Color")
 let max_lines: Option<Number> = reflect(None)
+let opacity: Percent<0%, 100%, 5%> = reflect(50%)
 let style = { fill=reflect(Color("light1")), radius=reflect(12pt) }
-{title=title, colors=[accent, style.fill], max_lines=max_lines, style=style}
+{title=title, colors=[accent, style.fill], max_lines=max_lines, opacity=opacity, style=style}
 ```
 
-Change the title, choose an accent color, or edit the corner radius to see
+Change the title, choose an accent color, or adjust the opacity to see
 the record update. **Reset** restores the original values.
+
+`Percent<0%, 100%, 5%>` sets an inclusive minimum, an inclusive maximum, and a control step in that order. The step controls the editor’s increment. An explicit value such as `53%` is still valid inside the bounds. All three arguments use the base type’s unit. For example, `Number<0.25, 3, 0.05>` describes a playback speed and `Duration<0s, 2s, 50ms>` describes a delay. Ebi checks the range on defaults and overrides.
 
 * Default keys are `relative/file.ebi::variable_name` (plus nested field
   paths such as `style.fill`). Explicit `key="..."` stays stable across
