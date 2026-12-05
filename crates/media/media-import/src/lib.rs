@@ -232,8 +232,9 @@ pub fn inspect(
     let path = snapshot.path();
     let file_kind = file_kind(path).ok_or_else(|| "unsupported file type".to_string())?;
     let file_kind = if media_extension(path).is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
-        && ika::image::is_animated_png(std::io::BufReader::new(snapshot.open_reader()?))
-    {
+        && ika::image::is_animated_png(std::io::BufReader::new(
+            snapshot.open_reader().map_err(|error| error.to_string())?,
+        )) {
         FileKind::Visual(VisualMediaKind::Video)
     } else {
         file_kind

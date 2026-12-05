@@ -54,14 +54,32 @@ impl Drop for RgbFrameConverter {
 fn pack_rgba(frame: &ffmpeg_next::frame::Video, rotation: i32) -> Result<Vec<u8>, String> {
     let width = frame.width() as usize;
     let height = frame.height() as usize;
-    let length = width * height * 4;
-    let stride = frame.stride(0);
-    let rows = frame.data(0).chunks_exact(stride).take(height);
+    let row_bytes = width.checked_mul(4).ok_or("RGBA row size overflow")?;
+    let length = row_bytes
+        .checked_mul(height)
+        .ok_or("RGBA frame size overflow")?;
+    let raw = unsafe { &*frame.as_ptr() };
+    let first_row = raw.data[0];
+    let stride = raw.linesize[0] as isize;
+    if first_row.is_null() || stride.unsigned_abs() < row_bytes || length > isize::MAX as usize {
+        return Err("Invalid decoded RGBA frame layout".into());
+    }
+    let last_row = isize::try_from(height.saturating_sub(1))
+        .ok()
+        .and_then(|last_row| stride.checked_mul(last_row))
+        .ok_or("RGBA frame row offset overflow")?;
+    if last_row.unsigned_abs() > isize::MAX as usize - row_bytes {
+        return Err("RGBA frame plane is too large".into());
+    }
+    // FFmpeg can point the first logical row at the end of a bottom-up plane.
+    let rows = (0..height).map(|row| unsafe {
+        std::slice::from_raw_parts(first_row.offset(row as isize * stride), row_bytes)
+    });
     let mut output = Vec::with_capacity(length);
     let rotation = rotation.rem_euclid(360);
     if rotation == 0 {
         for row in rows {
-            output.extend_from_slice(&row[..width * 4]);
+            output.extend_from_slice(row);
         }
         return Ok(output);
     }
