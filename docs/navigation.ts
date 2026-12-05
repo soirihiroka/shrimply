@@ -25,11 +25,16 @@ export const children: Record<string, string[]> = {
   "ebi/expressions": ["ebi/from-after-effects", "ebi/lip-sync"],
   "ebi/editor-setup": ["ebi/editor-setup/vscode", "ebi/editor-setup/zed", "ebi/editor-setup/neovim", "ebi/editor-setup/language-server"],
   "ebi/components": [
-    "ebi/layout", "ebi/shapes", "ebi/scene-3d", "ebi/charts", "ebi/text-wrapping", "ebi/images-and-textures",
+    "ebi/layout", "ebi/shapes", "ebi/scene-3d", "ebi/charts", "ebi/text-wrapping", "ebi/images-and-textures", "ebi/video",
     "ebi/layout-and-animation", "ebi/curves", "ebi/colors",
     "ebi/scrolling", "ebi/code", "ebi/tex",
   ],
   "ebi/charts": ["ebi/charts/functions-and-data", "ebi/charts/plot", "ebi/charts/flow-fields", "ebi/charts/vector-fields", "ebi/charts/distributions"],
+  "ebi/images-and-textures": [
+    "ebi/images-and-textures/remote-images",
+    "ebi/images-and-textures/filters",
+    "ebi/images-and-textures/masks-and-layers",
+  ],
 };
 
 export const movedPages = new Map([
