@@ -131,7 +131,7 @@ fn row_values(
             .map(|(column, _, _)| {
                 fields
                     .get(column)
-                    .map_or(Ok(Sql::Null), json_input)
+                    .map_or(Ok(Sql::Null), |value| json_input(value))
                     .map_err(|error| {
                         format!("SQL input '{name}' row {index}, column '{column}': {error}")
                     })
@@ -514,7 +514,7 @@ impl Database {
                     .checked_sub(columns.len() + 1)
                     .ok_or("SQL result value budget exceeded")?;
                 let mut fields = BTreeMap::new();
-                let mut unstructured = BTreeMap::new();
+                let mut unstructured = ebi_core::Dict::new();
                 for (i, name) in columns.iter().enumerate() {
                     let value = row.get_value(i);
                     let length = match value {
@@ -527,7 +527,7 @@ impl Database {
                         .filter(|n| *n <= limits.max_bytes)
                         .ok_or("SQL result byte budget exceeded")?;
                     if *row_type.as_ref() == Type::Dict {
-                        unstructured.insert(name.clone(), dynamic(value)?);
+                        unstructured.insert(name.clone(), dynamic(value)?.into());
                     } else {
                         let ty = match row_type.as_ref() {
                             Type::Record(types) => &types[name],
@@ -542,7 +542,7 @@ impl Database {
                     }
                 }
                 rows.push(if *row_type.as_ref() == Type::Dict {
-                    Value::Dict(unstructured.into_iter().collect())
+                    Value::Dict(unstructured)
                 } else if matches!(row_type.as_ref(), Type::Record(_)) {
                     Value::Record(fields.into())
                 } else {

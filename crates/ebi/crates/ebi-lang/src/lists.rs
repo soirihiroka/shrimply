@@ -59,6 +59,11 @@ const EDITS: &[(&str, &str, &[&str])] = &[
         &["items", "value"],
     ),
     (
+        "appendleft",
+        "Return the list with a value added at the front.",
+        &["items", "value"],
+    ),
+    (
         "insert",
         "Return the list with a value inserted at the requested index.",
         &["items", "index", "value"],
@@ -110,7 +115,7 @@ pub(crate) fn register(builtins: &mut Vec<Builtin>) {
             state_effect: false,
             timing: Default::default(),
             content: Default::default(),
-            execute: Execution::Access(execute),
+            execute: Execution::Collection(execute),
             check,
         });
     }
@@ -141,7 +146,7 @@ fn check(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
         inner.as_ref().clone()
     };
     let length = match builtin.name {
-        "append" | "insert" => length.checked_add(ebi_core::ListLength::Exact(1))?,
+        "append" | "appendleft" | "insert" => length.checked_add(ebi_core::ListLength::Exact(1))?,
         "pop" | "popleft" => match length {
             ebi_core::ListLength::Exact(value) => {
                 ebi_core::ListLength::Exact(value.saturating_sub(1))
@@ -182,8 +187,12 @@ pub(crate) fn execute(
     }
     let operation = match name {
         "append" => ListEdit::Append(value()?),
-        "insert" => ListEdit::Insert {
-            index: index("index")?,
+        "appendleft" | "insert" => ListEdit::Insert {
+            index: if name == "appendleft" {
+                0
+            } else {
+                index("index")?
+            },
             value: value()?,
         },
         "pop" => ListEdit::RemoveAt(if args.contains_key("index") {

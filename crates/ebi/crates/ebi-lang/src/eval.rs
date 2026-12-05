@@ -134,7 +134,8 @@ pub(crate) fn evaluate(
     let root = loaded
         .last()
         .ok_or_else(|| runtime.error("S301", "no root module", Span::default()))?;
-    let capture_entry_result = root.checked.mode == crate::checker::ModuleMode::Result;
+    let capture_entry_result = root.checked.mode.captures_result();
+    let repl = root.checked.mode == crate::checker::ModuleMode::Repl;
     let mut result = Value::Unit;
     for module in loaded {
         runtime.module = module.id.clone();
@@ -184,23 +185,29 @@ pub(crate) fn evaluate(
             runtime.report_evaluation(Some(statement.span));
             let tail = module.checked.is_result_expression(statement) && !measure_only;
             let output = runtime.block(std::slice::from_ref(statement), &mut env, tail)?;
-            if runtime.root_active
+            let captured = if runtime.root_active
                 && let Some(value) = output
             {
                 if !tail {
                     runtime.collect_output(&value, statement.span)?;
                     runtime.entry_returned = true;
                 }
-                if capture_entry_result && !measure_only {
-                    runtime.retain_binding_value(&value, statement.span)?;
-                    result = value;
-                }
-            }
+                (capture_entry_result && !measure_only).then_some(value)
+            } else {
+                None
+            };
             runtime.completed_statements += 1;
             runtime.report_evaluation(Some(statement.span));
             runtime.globals.insert(module.id.clone(), env.clone());
-            if runtime.root_active && !tail && !(capture_entry_result && runtime.entry_returned) {
+            if runtime.root_active
+                && (!tail || repl)
+                && !(capture_entry_result && runtime.entry_returned)
+            {
                 states.save(&runtime, &env, index + 1);
+            }
+            if let Some(value) = captured {
+                runtime.retain_binding_value(&value, statement.span)?;
+                result = value;
             }
         }
     }
@@ -1304,7 +1311,7 @@ impl<'a, 's> Runtime<'a, 's> {
                     .collect::<Result<_, Diagnostic>>()?,
             )),
             ExprKind::Dict(entries) => {
-                let mut out = BTreeMap::new();
+                let mut out = ebi_core::Dict::new();
                 for (key, value) in entries {
                     let key_value = self.expression(key, env)?;
                     let name = key_value
@@ -1314,7 +1321,7 @@ impl<'a, 's> Runtime<'a, 's> {
                     if out
                         .insert(
                             name.to_string(),
-                            ebi_data::to_json(&value)
+                            ebi_data::to_shared_json(&value)
                                 .map_err(|e| self.error("S305", e, expr.span))?,
                         )
                         .is_some()
@@ -1326,7 +1333,7 @@ impl<'a, 's> Runtime<'a, 's> {
                         ));
                     }
                 }
-                Ok(Value::Dict(out.into()))
+                Ok(Value::Dict(out))
             }
             ExprKind::Unary(op, value) => {
                 let value = self.expression(value, env)?;

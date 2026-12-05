@@ -10,6 +10,7 @@ mod video;
 pub use video::{NativeExport, VideoExport};
 
 mod catalog;
+mod console;
 mod profile;
 mod source_format;
 pub use catalog::{COMMANDS, OPTIONS, schema};
@@ -113,12 +114,17 @@ fn emit_error(error: &str, json: bool) {
 }
 
 fn parse(argv: Vec<String>) -> Result<Args, String> {
-    if argv.len() < 2 {
+    let repl = argv[0] == "repl";
+    if argv.len() < 2 && !repl {
         return Err(catalog::help());
     }
     let mut args = Args {
         command: argv[0].clone(),
-        path: PathBuf::from(&argv[1]),
+        path: if repl {
+            PathBuf::new()
+        } else {
+            PathBuf::from(&argv[1])
+        },
         ..Args::default()
     };
     if !COMMANDS.iter().any(|command| command.name == args.command) {
@@ -128,7 +134,7 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
             catalog::help()
         ));
     }
-    let mut i = 2;
+    let mut i = if repl { 1 } else { 2 };
     let mut seen = std::collections::BTreeSet::new();
     while i < argv.len() {
         let name = &argv[i];
@@ -250,6 +256,9 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
 }
 
 fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String> {
+    if args.command == "repl" {
+        return console::repl();
+    }
     if args.command == "fmt" {
         return source_format::run(&args);
     }
@@ -264,6 +273,9 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
         .file_name()
         .and_then(|v| v.to_str())
         .ok_or("script filename must be UTF-8")?;
+    if args.command == "run" {
+        return console::run(&args, entry, sources);
+    }
     if args.command == "watch" {
         let runtime =
             ebi_runtime::Runtime::with_viewport(&args.path, args.viewport(), args.limits())?;

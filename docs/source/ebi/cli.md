@@ -10,6 +10,32 @@ $ shrimply ebi render scene.ebi --time 500ms --output frame.png
 $ shrimply ebi video scene.ebi --output animation.mp4
 ```
 
+## Scripts and interactive sessions
+
+`ebi run FILE` prints the value of the final expression or an explicit
+`return`. An entry with no result prints `()`. Use `ebi run -` for standard
+input, or `--json` for a structured result.
+
+```console
+$ printf 'let price = 12\nprice * 3\n' | ebi run -
+36
+$ ebi repl
+> let price = 12
+> fn triple(value: Number): Number {
+...     return value * 3
+... }
+> triple(price)
+36
+```
+
+In the REPL, press Tab to complete Ebi names, members, and named arguments.
+Use the arrow keys to edit the line or recall session history. Open blocks and
+calls continue at the `...` prompt. Ctrl-C clears the current input, `.reset`
+clears the session's definitions, and Ctrl-D or `.exit` closes the session.
+Imports and assets resolve from the current directory for stdin and the REPL,
+and from the script directory for `ebi run FILE`. Both subcommands also work
+under `shrimply ebi`.
+
 ## Subcommands
 
 * `lint`: parses and type-checks the entry file and its imports, reporting

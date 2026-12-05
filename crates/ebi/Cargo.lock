@@ -830,8 +830,12 @@ dependencies = [
  "ebi-runtime",
  "panko",
  "png",
+ "rustix",
  "serde_json",
  "tempfile",
+ "unicode-segmentation",
+ "unicode-width 0.2.3",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

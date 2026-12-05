@@ -263,7 +263,7 @@ impl Runtime<'_, '_> {
                     self.checks.push_back(verification);
                 }
                 Value::Predicate(predicate) => self.assertions.push_back(Assertion {
-                    predicate: predicate.as_ref().clone(),
+                    predicate,
                     time,
                     required,
                     module: self.module.clone(),
@@ -283,6 +283,7 @@ impl Runtime<'_, '_> {
         let evaluate = match builtin.execute {
             prelude::Execution::Native(evaluate)
             | prelude::Execution::Source(evaluate)
+            | prelude::Execution::Collection(evaluate)
             | prelude::Execution::Access(evaluate) => evaluate,
             prelude::Execution::Plot { cache_expressions } => {
                 let mut count = 0;

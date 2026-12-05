@@ -155,11 +155,15 @@ impl Sources for MemorySources {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+type SourceSnapshot = (Arc<Vec<u8>>, String);
+
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct FileSources {
     root: PathBuf,
     pub max_bytes: usize,
     downloads: Arc<Mutex<Cache<String, remote::Download>>>,
+    entry: Option<(String, SourceSnapshot)>,
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for FileSources {
@@ -182,7 +186,15 @@ impl FileSources {
             root: root.as_ref().canonicalize().map_err(|e| e.to_string())?,
             max_bytes: 64 * 1024 * 1024,
             downloads: Arc::new(Mutex::new(Cache::new(128 * 1024 * 1024, 128))),
+            entry: None,
         })
+    }
+
+    /// Supply an in-memory entry while resolving its resources from the same root.
+    pub fn with_entry(mut self, path: impl Into<String>, bytes: Vec<u8>) -> Self {
+        let fingerprint = digest(&bytes);
+        self.entry = Some((path.into(), (Arc::new(bytes), fingerprint)));
+        self
     }
 
     pub fn clear_downloads(&self) {
@@ -224,6 +236,36 @@ impl FileSources {
         downloads.insert(url, download.clone(), size);
         Ok(download)
     }
+
+    fn read_local(&self, path: &str) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        let resolved = self.local_path(path)?;
+        let mut bytes = vec![];
+        std::fs::File::open(resolved)
+            .map_err(|e| e.to_string())?
+            .take(self.max_bytes as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > self.max_bytes {
+            return Err(format!(
+                "resource '{path}' exceeds {} bytes",
+                self.max_bytes
+            ));
+        }
+        Ok(bytes)
+    }
+
+    fn pinned(&self, path: &str) -> Option<Result<SourceSnapshot, String>> {
+        if let Some((entry, snapshot)) = &self.entry
+            && entry == path
+        {
+            return Some(Ok(snapshot.clone()));
+        }
+        is_remote(path).then(|| {
+            let download = self.download(path)?;
+            Ok((download.bytes.clone(), download.fingerprint.clone()))
+        })
+    }
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl Sources for FileSources {
@@ -244,35 +286,19 @@ impl Sources for FileSources {
     }
 
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-        if is_remote(path) {
-            return self
-                .download(path)
-                .map(|download| download.bytes.as_ref().clone());
+        match self.pinned(path) {
+            Some(snapshot) => snapshot.map(|(bytes, _)| Arc::unwrap_or_clone(bytes)),
+            None => self.read_local(path),
         }
-        use std::io::Read;
-        let resolved = self.local_path(path)?;
-        let mut bytes = vec![];
-        std::fs::File::open(resolved)
-            .map_err(|e| e.to_string())?
-            .take(self.max_bytes as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() > self.max_bytes {
-            return Err(format!(
-                "resource '{path}' exceeds {} bytes",
-                self.max_bytes
-            ));
-        }
-        Ok(bytes)
     }
+
     fn read_snapshot(&self, path: &str) -> Result<(Arc<Vec<u8>>, String), String> {
-        if is_remote(path) {
-            let download = self.download(path)?;
-            return Ok((download.bytes.clone(), download.fingerprint.clone()));
+        if let Some(snapshot) = self.pinned(path) {
+            return snapshot;
         }
-        let bytes = Arc::new(self.read(path)?);
+        let bytes = self.read_local(path)?;
         let fingerprint = digest(&bytes);
-        Ok((bytes, fingerprint))
+        Ok((Arc::new(bytes), fingerprint))
     }
 }
 

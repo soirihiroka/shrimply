@@ -14,6 +14,7 @@ mod yaml;
 
 use ebi_core::{Color, Number, Type, Unit, Value};
 use serde_json::Value as Json;
+use std::sync::Arc;
 
 /// Width/policy changes need the same bounded shaping work as a pending source.
 pub fn requires_resolution(element: &ebi_core::Element) -> bool {
@@ -197,7 +198,7 @@ fn convert(
                         .as_object()
                         .ok_or_else(bad)?
                         .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .map(|(k, v)| (k.clone(), Arc::new(v.clone())))
                         .collect(),
                 ))
             } else {
@@ -458,13 +459,24 @@ fn validate_dynamic(
     Ok(())
 }
 
+/// Reuse the payload when a value has already crossed the unstructured boundary.
+pub fn to_shared_json(value: &Value) -> Result<Arc<Json>, String> {
+    match value {
+        Value::Data(value) => Ok(value.clone()),
+        value => to_json(value).map(Arc::new),
+    }
+}
+
 /// Convert language data to ordinary data, preserving the unstructured boundary.
 pub fn to_json(value: &Value) -> Result<Json, String> {
     Ok(match value {
         Value::Data(value) => value.as_ref().clone(),
-        Value::Dict(values) => {
-            Json::Object(values.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        }
+        Value::Dict(values) => Json::Object(
+            values
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_ref().clone()))
+                .collect(),
+        ),
         Value::Bool(value) => Json::Bool(*value),
         Value::String(value) => Json::String(value.to_string()),
         Value::Number(n) => {

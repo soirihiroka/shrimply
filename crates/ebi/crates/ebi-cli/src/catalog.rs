@@ -8,6 +8,14 @@ pub struct Command {
 
 pub const COMMANDS: &[Command] = &[
     Command {
+        name: "run",
+        summary: "Evaluate an Ebi script and print its final expression or return value",
+    },
+    Command {
+        name: "repl",
+        summary: "Start an interactive Ebi session with Tab completion and input history",
+    },
+    Command {
         name: "fmt",
         summary: "Format Ebi source with the canonical parser; check or atomically write on request",
     },
@@ -176,6 +184,19 @@ pub const OPTIONS: &[OptionDefinition] = &[
 
 pub(crate) fn options_for(command: &str) -> impl Iterator<Item = &'static OptionDefinition> {
     OPTIONS.iter().filter(move |option| match option.name {
+        _ if command == "repl" => false,
+        _ if command == "run" => matches!(
+            option.name,
+            "json"
+                | "progress"
+                | "set"
+                | "duration"
+                | "width"
+                | "height"
+                | "fps"
+                | "dpi"
+                | "max-native-work"
+        ),
         "check" | "write" => command == "fmt",
         "check-format" => matches!(command, "lint" | "check"),
         "indent-width" | "line-width" | "tabs" => matches!(command, "fmt" | "lint" | "check"),
@@ -204,16 +225,28 @@ pub fn schema(command: &str) -> Result<Value, String> {
         "command":format!("shrimply ebi {}",definition.name),
         "summary":definition.summary,"project_required":false,"read_only":!matches!(command,"render"|"video"|"watch"|"fmt"),
         "request":{"type":"object","properties":properties},
-        "positional":{"file":{"type":"string","required":true,"description":"Ebi entry file; resources resolve relative to its directory"}},
+        "positional":if command == "repl" { json!({}) } else { json!({
+            "file":{"type":"string","required":true,"description":if command == "run" {
+                "Ebi entry file or - for stdin; resources resolve relative to the file or current directory"
+            } else {
+                "Ebi entry file; resources resolve relative to its directory"
+            }}
+        }) },
         "output_required":matches!(command,"render"|"video"|"watch"),
         "diagnostics":"code, severity, source, span, message; exit 1 on errors or denied warnings, exit 2 on invalid arguments",
-        "evaluation":if matches!(command,"check"|"inspect") { "full" } else if matches!(command,"lint"|"fmt") { "static" } else { "demand" }
+        "evaluation":match command {
+            "run" => "result",
+            "repl" => "interactive",
+            "check" | "inspect" => "full",
+            "lint" | "fmt" => "static",
+            _ => "demand",
+        }
     }))
 }
 
 pub(crate) fn help() -> String {
     let mut text = String::from(
-        "Ebi development tools (also available as shrimply ebi)\n\nUsage: ebi <command> <file.ebi> [options]\n       shrimply ebi <command> <file.ebi> [options]\n\nCommands:\n",
+        "Ebi development tools (also available as shrimply ebi)\n\nUsage: ebi <command> <file.ebi> [options]\n       ebi repl\n\nCommands:\n",
     );
     for command in COMMANDS {
         text.push_str(&format!("  {:<10} {}\n", command.name, command.summary));

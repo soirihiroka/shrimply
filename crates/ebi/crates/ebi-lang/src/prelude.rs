@@ -36,6 +36,8 @@ pub(crate) enum Execution {
     Source(Evaluator),
     /// Cheap accessors must not serialize/hash their entire input just to cache a lookup.
     Access(Evaluator),
+    /// Pure collection operations that reuse persistent inputs without hashing them.
+    Collection(Evaluator),
     /// Higher-order list operations call declared functions through the runtime.
     List,
     /// Sample a pure plotting callback using the checked Ebi evaluator.
@@ -737,6 +739,7 @@ fn build_builtins() -> Vec<Builtin> {
     crate::colors::register(&mut out);
     out.extend(crate::utilities::builtins());
     crate::lists::register(&mut out);
+    crate::collections::register(&mut out);
     crate::animation_plan::register(&mut out);
     for builtin in &mut out {
         finalize(builtin);
@@ -859,6 +862,12 @@ fn value_methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> 
         .then_some("len")
         .into_iter()
         .chain(accessors.iter().copied())
+        .chain(
+            crate::collections::DICT_METHODS
+                .iter()
+                .copied()
+                .filter(move |_| matches!(receiver, Type::Dict)),
+        )
         .chain(crate::lists::edit_names().filter(move |_| matches!(receiver, Type::List(..))))
         .map(|name| builtin(name).expect("registered value method"))
 }

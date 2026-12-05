@@ -127,7 +127,9 @@ impl Inspector {
             Value::Dict(fields) => self.tree(
                 format!("Dict ({})", fields.len()),
                 fields.len(),
-                fields.iter().map(|(key, item)| (key.clone(), item)),
+                fields
+                    .iter()
+                    .map(|(key, item)| (key.clone(), item.as_ref())),
                 Self::json,
             ),
             Value::DataFrame(frame) if !frame.groups.is_empty() => scalar(

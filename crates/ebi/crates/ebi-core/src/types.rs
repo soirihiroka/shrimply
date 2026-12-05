@@ -1031,6 +1031,9 @@ impl Vec2 {
     }
 }
 
+/// Persistent string-keyed data with shared JSON payloads.
+pub type Dict = imbl::OrdMap<String, Arc<serde_json::Value>>;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Value {
     Unit,
@@ -1068,7 +1071,7 @@ pub enum Value {
     },
     Font(crate::Font),
     Data(Arc<serde_json::Value>),
-    Dict(imbl::OrdMap<String, serde_json::Value>),
+    Dict(Dict),
     Template(Arc<crate::Template>),
     Signal(SignalRef),
     Sql(Arc<crate::sql::Sql>),
@@ -1280,7 +1283,7 @@ impl Value {
     }
     pub fn lookup(&self, key: &Value) -> Result<Value, String> {
         let value = match self {
-            Self::Dict(entries) => entries.get(key.string()?).cloned().map(|value| Self::Data(value.into())),
+            Self::Dict(entries) => entries.get(key.string()?).cloned().map(Self::Data),
             Self::Data(data) => match data.as_ref() {
                 serde_json::Value::Object(entries) => entries.get(key.string()?).cloned().map(|value| Self::Data(value.into())),
                 serde_json::Value::Array(items) => items.get(key.number()?.usize()?).cloned().map(|value| Self::Data(value.into())),

@@ -211,8 +211,10 @@ pub fn parse(name: &str, source: &str, limits: &Limits) -> Result<crate::ast::Mo
 pub fn allows_builtin(builtin: &prelude::Builtin) -> bool {
     use prelude::Execution;
     let name = builtin.name;
-    matches!(builtin.execute, Execution::Host | Execution::List)
-        || ebi_core::math::cast::Cast::function(name).is_some()
+    matches!(
+        builtin.execute,
+        Execution::Host | Execution::List | Execution::Collection(_)
+    ) || ebi_core::math::cast::Cast::function(name).is_some()
         || ebi_core::math::string::Op::from_name(name).is_some()
         || ebi_core::math::functions::function(name).is_some()
         || ebi_core::math::linear::LIST_FUNCTIONS
@@ -229,12 +231,6 @@ pub fn allows_builtin(builtin: &prelude::Builtin) -> bool {
                 | "get"
                 | "Some"
                 | "unwrap"
-                | "append"
-                | "insert"
-                | "pop"
-                | "popleft"
-                | "replace_at"
-                | "move_item"
                 | "keys"
                 | "Data"
                 | "assert"

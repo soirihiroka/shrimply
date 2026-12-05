@@ -18,3 +18,11 @@ ebi-data.workspace = true
 tempfile.workspace = true
 png.workspace = true
 panko.workspace = true
+unicode-segmentation = "1"
+unicode-width = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["termios"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }

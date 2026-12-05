@@ -36,10 +36,17 @@ pub(crate) enum ExpressionContext {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) enum ModuleMode {
-    #[default]
     Import,
+    #[default]
     Scene,
     Result,
+    Repl,
+}
+
+impl ModuleMode {
+    pub(crate) fn captures_result(self) -> bool {
+        matches!(self, Self::Result | Self::Repl)
+    }
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -120,7 +127,7 @@ fn check_module(
         .statements
         .last()
         .filter(|statement| {
-            mode == ModuleMode::Result && matches!(statement.kind, StatementKind::Expr(_))
+            mode.captures_result() && matches!(statement.kind, StatementKind::Expr(_))
         })
         .map(|statement| statement.span.start);
     let mut checker = Checker {
@@ -1258,6 +1265,9 @@ impl Checker<'_> {
                         self.collects_output = true;
                     } else if !matches!(ty, Type::Animation | Type::Unit)
                         && self.result_expression != Some(statement.span.start)
+                        && !(self.mode.captures_result()
+                            && self.function.is_none()
+                            && self.binding_scopes.len() == 1)
                     {
                         return Err(self.error(
                             "S114",

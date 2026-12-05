@@ -78,6 +78,37 @@ List edits such as `items.append(value)`, `items.pop()`, and
 `items.replace_at(index, value)` return the updated list. For example,
 `[1, 2].append(3).len()` returns `3`.
 
+## Functional collections
+
+Lists and dictionaries share storage between snapshots. An edit returns the
+next value, so other references keep their previous contents.
+
+* **Deque** operations use a list. Use `append` and `appendleft` to add
+  items, `get` to read safely, and `pop` and `popleft` to remove items.
+* **Dict** uses string keys. Use `with_key(key, value)` and `without_key(key)`
+  to edit it. To supply a missing-key default, use
+  `settings.get("theme").unwrap(Data("light"))`.
+* **Counter** takes a list of strings, a string to count by character, or a
+  dictionary of signed counts. `Counter.count` returns zero for a missing key.
+  `Counter.update` and `Counter.subtract` produce new dictionaries.
+  `Counter.total` includes negative counts. `Counter.elements` repeats keys
+  with positive counts. `Counter.most_common` returns records with `key` and
+  `count` fields, breaking ties in dictionary key order.
+* **ChainMap** works on a list of dictionaries. `ChainMap.get` searches from
+  first to last and `ChainMap.flatten` produces a single dictionary with the
+  same precedence. Use `appendleft` to add a higher-priority layer.
+* **OrderedDict** creates a snapshot with `entries` and insertion-order
+  `keys`. Use `OrderedDict.get`, `set`, `remove`, and `move_to_end`.
+  Set `last=false` to move a key to the front.
+* **Named tuples** are typed records in Ebi. Use a record type and construct
+  it with named fields.
+
+```ebi-demo
+let counts = Counter(["blue", "red", "blue", "green", "blue", "red"])
+let updated = Counter.subtract(counts, ["red", "green"])
+Counter.most_common(updated, 2)
+```
+
 ## Types, records, enums, and unions
 
 Built-in types include `Number`, `Bool`, `String`, `Color`, numeric

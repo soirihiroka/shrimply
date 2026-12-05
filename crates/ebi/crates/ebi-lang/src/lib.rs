@@ -9,6 +9,7 @@ mod cache;
 mod charts;
 mod checker;
 mod code_view;
+mod collections;
 mod colors;
 pub mod dataframe;
 pub mod documentation;
@@ -457,7 +458,7 @@ pub struct Engine {
     /// External temporal viewport; None measures the returned root intrinsically.
     pub available_duration: Option<ebi_core::Fraction>,
     pub viewport: ebi_core::Viewport,
-    capture_result: bool,
+    mode: checker::ModuleMode,
     parsed: ebi_core::cache::Cache<String, ast::Module>,
     checked: ebi_core::cache::Cache<String, cache::checked::Module>,
     values: cache::ValueCache,
@@ -487,7 +488,12 @@ impl Engine {
     }
     /// Allow the entry module to return an inspectable value.
     pub fn with_result(mut self) -> Self {
-        self.capture_result = true;
+        self.mode = checker::ModuleMode::Result;
+        self
+    }
+    /// Accept standalone expressions in the retained prefix of an interactive session.
+    pub fn with_repl(mut self) -> Self {
+        self.mode = checker::ModuleMode::Repl;
         self
     }
     pub fn set_progress_observer(&mut self, observer: Option<progress::Observer>) {
@@ -629,7 +635,7 @@ impl Engine {
                 &mut vec![],
                 (&mut statistics, &type_budget, reporter),
             )?;
-            if !self.capture_result
+            if !self.mode.captures_result()
                 && loaded
                     .last()
                     .is_none_or(|module| module.checked.output_type.is_none())
@@ -901,10 +907,8 @@ impl Engine {
         );
         let mode = if active.len() != 1 {
             checker::ModuleMode::Import
-        } else if self.capture_result {
-            checker::ModuleMode::Result
         } else {
-            checker::ModuleMode::Scene
+            self.mode
         };
         let check_key = digest(
             &serde_json::to_vec(&(

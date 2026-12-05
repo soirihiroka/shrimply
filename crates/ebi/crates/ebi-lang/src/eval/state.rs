@@ -348,7 +348,9 @@ impl Store {
                 * (std::mem::size_of::<String>()
                     + std::mem::size_of::<Arc<crate::ElementSource>>())
             + runtime.used_functions.len() * 128
-            + runtime.assertions.len() * std::mem::size_of::<Assertion>()
+            + runtime.assertions.len()
+                * (std::mem::size_of::<Assertion>()
+                    + std::mem::size_of::<ebi_core::verify::Predicate>())
             + runtime.checks.len() * std::mem::size_of::<Verification>()
             + runtime.reflected.len() * std::mem::size_of::<ReflectedInput>();
         let limit = runtime.limits.max_cache_bytes;

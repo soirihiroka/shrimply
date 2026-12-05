@@ -233,11 +233,9 @@ pub(crate) fn data(
     args: &imbl::OrdMap<String, Value>,
     _context: Context<'_>,
 ) -> Result<Value, String> {
-    let required = |name: &str| {
-        args.get(name)
-            .ok_or_else(|| format!("missing argument '{name}'"))
-    };
-    Ok(Value::Data(ebi_data::to_json(required("value")?)?.into()))
+    Ok(Value::Data(ebi_data::to_shared_json(required(
+        args, "value",
+    )?)?))
 }
 
 pub(crate) fn keys(
