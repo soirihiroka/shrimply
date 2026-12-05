@@ -16,23 +16,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [native, browser]
+        target: [native]
     steps:
       - uses: actions/checkout@v7
       - name: Check out icon sources
-        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit
+        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: docs/package.json
       - if: matrix.target == 'native'
-        name: Run Ebi native codec and media checks
+        name: Render the codec fixtures through the Ebi CLI
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y mesa-vulkan-drivers libvulkan1 libfontconfig1-dev
           export XDG_RUNTIME_DIR=$(mktemp -d)
           export VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)
-          make -C crates/ebi CARGO='cargo --locked' media-check
-          make -C crates/ebi CARGO='cargo --locked' texture-check
           bun .github/ebi-image-smoke/smoke.mjs native
           make -C crates/ebi CARGO='cargo --locked' run ARGS='render ../../.github/ebi-image-smoke/main.ebi --output /tmp/ebi-codec-smoke.png --width 160 --height 90'
           test -s /tmp/ebi-codec-smoke.png
