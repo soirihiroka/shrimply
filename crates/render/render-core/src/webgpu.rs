@@ -119,10 +119,10 @@ impl Compositor {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         buffer: &wgpu::Buffer,
-        shape: [u32; 3],
+        width: u32,
         target: &wgpu::TextureView,
     ) {
-        let uniforms = self.uniform(device, [shape[0], shape[1], shape[2], 0]);
+        let uniforms = self.uniform(device, [width, 0, 0, 0]);
         draw(
             device,
             encoder,

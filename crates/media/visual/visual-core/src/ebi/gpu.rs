@@ -11,6 +11,8 @@ const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 #[cfg(any(target_os = "linux", windows))]
 mod vulkan;
 #[cfg(any(target_os = "linux", windows))]
+pub use shrimply_gpu_vulkan::ExportedFrame;
+#[cfg(any(target_os = "linux", windows))]
 pub use vulkan::VulkanOutput;
 #[cfg(target_os = "macos")]
 mod metal;

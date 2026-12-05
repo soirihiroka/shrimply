@@ -1,6 +1,6 @@
 import abi;
 import color;
-import export;
+import video_pixels;
 
 float2 video_texture_chroma(Texture2D<float2> plane, uint2 size, int2 position,
                             bool p010) {

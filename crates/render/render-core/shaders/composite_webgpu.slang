@@ -21,9 +21,6 @@ struct BlendParameters {
 
 struct BufferParameters {
   uint width;
-  uint height;
-  uint rotation;
-  uint reserved;
 };
 [[vk::binding(4, 0)]] ConstantBuffer<BufferParameters> buffer_params;
 
@@ -36,13 +33,7 @@ float4 straight_alpha(float4 position : SV_Position) : SV_Target {
 
 [shader("fragment")]
 float4 buffer_rgba(float4 position : SV_Position) : SV_Target {
-  uint2 pixel = uint2(position.xy);
-  switch (buffer_params.rotation) {
-  case 90u: pixel = uint2(pixel.y, buffer_params.height - 1u - pixel.x); break;
-  case 180u: pixel = uint2(buffer_params.width - 1u - pixel.x, buffer_params.height - 1u - pixel.y); break;
-  case 270u: pixel = uint2(buffer_params.width - 1u - pixel.y, pixel.x); break;
-  default: break;
-  }
+  let pixel = uint2(position.xy);
   let result = color_from_rgba(packed_rgba.Load(4u * (pixel.y * buffer_params.width + pixel.x)));
   return float4(result.r, result.g, result.b, result.a);
 }

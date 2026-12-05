@@ -36,7 +36,7 @@ pub enum Source {
     #[serde(skip)]
     Shader(Arc<crate::math::texture::shader::Image>),
     Kernel(Arc<crate::math::texture::shader::Kernel>),
-    Video(Video),
+    Video(Arc<Video>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,7 +60,11 @@ pub struct Asset {
     pub height: u32,
 }
 impl Asset {
-    pub fn from_video(video: Video, [width, height]: [u32; 2]) -> Result<Self, String> {
+    pub fn from_video(
+        video: impl Into<Arc<Video>>,
+        [width, height]: [u32; 2],
+    ) -> Result<Self, String> {
+        let video = video.into();
         if width == 0 || height == 0 || video.duration <= crate::Fraction::from(0) {
             return Err("video requires positive dimensions and duration".into());
         }

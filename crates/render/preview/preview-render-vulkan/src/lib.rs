@@ -121,6 +121,18 @@ impl Compositor {
         }
         let (gpu, image) = self.ebi_gpu.as_mut().expect("initialized Ebi GPU output");
         let result = (|| {
+            use shrimply_visual_frame::GpuFrame;
+
+            for input in visual.video_frames() {
+                gpu.import_video(input, true, |exported, semaphore| {
+                    let input =
+                        gpu::ImportedFrame::import(&mut self.renderer, input.frame.clone())?;
+                    input.submission.wait()?;
+                    let target = gpu::ExternalImage::new(exported)?;
+                    self.renderer
+                        .copy_to_external(&target, &input.output, semaphore)
+                })?;
+            }
             let (semaphore, exported) = gpu.render(
                 visual,
                 frame.render_size,
@@ -142,9 +154,19 @@ impl Compositor {
 
     pub fn new() -> Result<Self, String> {
         let renderer = Renderer::new()?;
+        #[cfg(target_os = "linux")]
+        let scene = {
+            let mut scene = Scene::default();
+            if let Ok(backend) = gpu::decoder_backend() {
+                scene.set_ebi_video_backend(backend);
+            }
+            scene
+        };
+        #[cfg(target_os = "android")]
+        let scene = Scene::default();
         Ok(Self {
             presentation: None,
-            scene: Scene::default(),
+            scene,
             morphs: HashMap::new(),
             used_morphs: HashSet::new(),
             renderer,
