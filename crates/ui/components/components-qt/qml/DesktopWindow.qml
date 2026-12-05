@@ -88,18 +88,18 @@ ApplicationWindow {
 
                 CaptionButton {
                     visible: !root.dialogWindow
-                    iconName: "window-minimize"
+                    iconName: "minimize"
                     text: ComponentTranslations.text("Minimize")
                     onClicked: root.showMinimized()
                 }
                 CaptionButton {
                     visible: !root.dialogWindow
-                    iconName: root.visibility === Window.Maximized ? "window-restore" : "window-maximize"
+                    iconName: root.visibility === Window.Maximized ? "restore" : "maximize"
                     text: ComponentTranslations.text(root.visibility === Window.Maximized ? "Restore" : "Maximize")
                     onClicked: root.toggleMaximized()
                 }
                 CaptionButton {
-                    iconName: "window-close"
+                    iconName: "close"
                     text: ComponentTranslations.text("Close")
                     onClicked: root.close()
                 }
@@ -109,10 +109,11 @@ ApplicationWindow {
 
     component CaptionButton: ToolButton {
         required property string iconName
+        Layout.preferredWidth: 44
         display: AbstractButton.IconOnly
-        icon.source: "qrc:/shrimply/icons/" + iconName + "-symbolic.svg"
-        icon.width: 16
-        icon.height: 16
+        icon.source: "qrc:/shrimply/icons/caption-" + iconName + ".svg"
+        icon.width: 14
+        icon.height: 14
         ToolTip.visible: hovered
         ToolTip.text: text
     }
