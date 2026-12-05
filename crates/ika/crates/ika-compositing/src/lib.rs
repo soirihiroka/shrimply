@@ -41,9 +41,9 @@ impl VideoSampleMethod {
 #[cfg(all(feature = "cuda", target_os = "linux"))]
 unsafe impl shrimply_gpu_cuda::DeviceCopy for VideoSampleMethod {}
 
-
 pub use panko::ColorCorrectionParams;
 use serde::{Deserialize, Serialize};
+use shrimply_resource_pipeline::cache::Cache;
 
 /// A device-space rectangle with a pixel-aligned origin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +54,10 @@ pub struct Region {
 
 impl Region {
     pub fn full(size: [u32; 2]) -> Self {
-        Self { origin: [0; 2], size }
+        Self {
+            origin: [0; 2],
+            size,
+        }
     }
 
     pub fn fits(self, size: [u32; 2]) -> bool {
@@ -72,13 +75,17 @@ impl Region {
         source: [u32; 2],
         target: [u32; 2],
     ) -> Option<Self> {
-        if inverse.x_axis != panko::Vec3::X || inverse.y_axis != panko::Vec3::Y
+        if inverse.x_axis != panko::Vec3::X
+            || inverse.y_axis != panko::Vec3::Y
             || inverse.z_axis.z != 1.
         {
             return None;
         }
         let offset = [-inverse.z_axis.x, -inverse.z_axis.y];
-        if !offset.iter().all(|&pixel| pixel >= 0. && pixel == pixel.floor()) {
+        if !offset
+            .iter()
+            .all(|&pixel| pixel >= 0. && pixel == pixel.floor())
+        {
             return None;
         }
         let region = Self {
@@ -86,6 +93,33 @@ impl Region {
             size: source,
         };
         region.fits(target).then_some(region)
+    }
+}
+
+/// Retain immutable GPU layers until their byte or layer budget is reached.
+pub struct RetainedLayers<K, T>(Cache<K, T, (T, Region)>);
+
+impl<K: Eq + std::hash::Hash + Clone, T: Clone> Default for RetainedLayers<K, T> {
+    fn default() -> Self {
+        Self(Cache::new(64 * 1024 * 1024, 32))
+    }
+}
+
+impl<K: Eq + std::hash::Hash + Clone, T: Clone> RetainedLayers<K, T> {
+    pub fn get(&mut self, key: Option<&K>) -> Option<(T, Region)> {
+        self.0.get(key?)
+    }
+
+    pub fn insert(&mut self, key: Option<K>, output: &(T, Region), bytes: usize) {
+        if let Some(key) = key {
+            self.0.insert(key, output.clone(), bytes);
+        }
+    }
+
+    pub fn clear(&mut self) -> bool {
+        let used = self.0.usage().1 != 0;
+        self.0.clear();
+        used
     }
 }
 

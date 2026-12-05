@@ -124,11 +124,7 @@ pub struct CudaVideoCompositor {
     generated_renderer: Option<generated_gpu::GeneratedGpuRenderer>,
     generated_renderer_generation: u64,
     ebi_gpu: Option<ebi::Output>,
-    text_frames: shrimply_resource_pipeline::cache::Cache<
-        (shrimply_visual_core::text::RasterKey, bool),
-        VisualFrame,
-        crate::layer::RasterizedVisual,
-    >,
+    text_frames: shrimply_visual_core::generated::CanvasCache<Rc<VisualFrame>>,
     module: kernels::PreviewModule,
     export_module: Option<kernels::ExportModule>,
     stream: Arc<CudaStream>,
@@ -170,7 +166,7 @@ impl CudaVideoCompositor {
             generated_renderer: None,
             generated_renderer_generation: 0,
             ebi_gpu: None,
-            text_frames: shrimply_resource_pipeline::cache::Cache::new(64 * 1024 * 1024, 32),
+            text_frames: Default::default(),
             next_serial: 1,
             render_control: None,
             observed_gpu_oom_generation: gpu_oom_generation(),
@@ -571,7 +567,7 @@ impl CudaVideoCompositor {
                     if layer.kind == kernels::LayerKind::Nv12 {
                         layer.inverse == panko::Mat3::IDENTITY && source == size
                     } else {
-                        ika::gpu::scene::Region::from_inverse_translation(layer.inverse, source, size).is_some()
+                        shrimply_render_core::aligned_rgba_region(layer, size).is_some()
                     }
                 });
                 let launch = |compositor: &Self, buffer: &mut DeviceBuffer<u32>| unsafe {
@@ -657,26 +653,24 @@ impl CudaVideoCompositor {
         bounded: bool,
     ) -> Result<crate::layer::RasterizedVisual, String> {
         self.fail_if_superseded()?;
-        let key = visual.text_key(render_size, canvas_size, operations)
+        let key = visual
+            .text_key(render_size, canvas_size, operations)
             .map(|key| (key, bounded));
-        if let Some(frame) = key.as_ref().and_then(|key| self.text_frames.get(key)) {
+        if let Some(frame) = self.text_frames.get(key.as_ref()) {
             return Ok(frame);
         }
         let canvas = {
             let _measurement = shrimply_profiling::measure("Video / Record vector layer");
             visual.record(render_size, canvas_size, operations)?
         };
-        let full = ika::gpu::scene::Region::full(canvas.size());
-        let region = if bounded { canvas.content_region()?.unwrap_or(full) } else { full };
+        let region = shrimply_visual_core::generated::canvas_region(&canvas, bounded)?;
         let [width, height] = region.size;
         let rgba = self.render_gpu_output(CanvasSize { width, height }, |_, renderer| {
             renderer.render_canvas_region(&canvas, region)
         })?;
-        let frame = (Rc::new(rgba), region.origin);
-        if let Some(key) = key {
-            self.text_frames
-                .insert(key, frame.clone(), width as usize * height as usize * 4);
-        }
+        let frame = (Rc::new(rgba), region);
+        self.text_frames
+            .insert(key, &frame, width as usize * height as usize * 4);
         Ok(frame)
     }
 
@@ -913,8 +907,7 @@ impl CudaVideoCompositor {
         released |= self.export_output.take().is_some();
         released |= !self.preview_outputs.is_empty();
         self.preview_outputs.clear();
-        released |= self.text_frames.usage().0 != 0;
-        self.text_frames.clear();
+        released |= self.text_frames.clear();
         released |= self.solid_layer.take().is_some();
         released |= self.modifier_workspace.clear_cached_gpu_resources();
         if let Some(renderer) = self.generated_renderer.as_mut() {

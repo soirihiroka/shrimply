@@ -64,7 +64,7 @@ pub enum GpuFrame {
     Rgba(Rc<VisualFrame>),
 }
 
-pub(crate) type RasterizedVisual = (Rc<VisualFrame>, [u32; 2]);
+pub(crate) type RasterizedVisual = (Rc<VisualFrame>, ika::gpu::scene::Region);
 
 pub(crate) trait VisualData {
     fn morph_scene(&self) -> Option<crate::vector_morph::MorphScene> {
@@ -429,9 +429,7 @@ impl LazyVisual {
             "alpha mask branch was not ended"
         );
 
-        let (frame, state) = execution
-            .materialize(compositor, true)?
-            .into_materialized();
+        let (frame, state) = execution.materialize(compositor, true)?.into_materialized();
         Ok(frame_layer(frame, state))
     }
 }
@@ -536,9 +534,15 @@ impl ExecutionState {
                 let (frame, state) = match source {
                     LazySource::Data(data) => {
                         let mut state = state.baked();
-                        let bounded = bounded && state.sampling.samples_texel_centers_exactly()
-                            && matches!(state.compositing.blend_mode, LayerBlendMode::Normal | LayerBlendMode::PassThrough);
-                        let (layer, origin) = data.rasterize(compositor, &vector_operations, bounded)?;
+                        let bounded = bounded
+                            && state.sampling.samples_texel_centers_exactly()
+                            && matches!(
+                                state.compositing.blend_mode,
+                                LayerBlendMode::Normal | LayerBlendMode::PassThrough
+                            );
+                        let (layer, region) =
+                            data.rasterize(compositor, &vector_operations, bounded)?;
+                        let origin = region.origin;
                         if origin != [0; 2] {
                             state.transform.matrix = panko::Mat3::from_translation(
                                 panko::Vec2::from_array(origin.map(|pixel| pixel as f32)),

@@ -1,6 +1,28 @@
 fn main() {
     #[cfg(feature = "gpu")]
     compile();
+    #[cfg(feature = "native")]
+    compile_native();
+}
+
+#[cfg(feature = "native")]
+fn compile_native() {
+    use shrimply_slang_build::{Compiler, Target, generate_abi};
+    use std::path::PathBuf;
+    let shaders = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("shaders");
+    let output = PathBuf::from(std::env::var_os("OUT_DIR").expect("Ika shader output"));
+    let artifacts = Compiler::new(&shaders, &output).compile(
+        &shaders.join("reflection.slang"),
+        Target::Host,
+        &["reflect_abi"],
+    );
+    let reflection = serde_json::from_slice(&artifacts.reflection)
+        .expect("parse Ika compositor host reflection");
+    std::fs::write(
+        output.join("abi.rs"),
+        generate_abi(&reflection, &artifacts.abi),
+    )
+    .expect("write Ika compositor host ABI");
 }
 
 #[cfg(feature = "gpu")]

@@ -101,6 +101,9 @@ impl VisualData for DeferredEbi {
                 &shrimply_visual_core::ebi::RecordedVisual::new(self.recording.clone()),
                 operations,
             )
-            .map(|frame| (Rc::new(frame), [0; 2]))
+            .map(|frame| {
+                let region = ika::gpu::scene::Region::full([frame.width(), frame.height()]);
+                (Rc::new(frame), region)
+            })
     }
 }

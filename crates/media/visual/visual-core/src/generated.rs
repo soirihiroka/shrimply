@@ -52,34 +52,7 @@ pub struct GeneratedFrame {
 
 pub type CanvasKey = (crate::text::RasterKey, bool);
 
-/// Retain immutable generated layers, bounded by their actual GPU allocation.
-pub struct CanvasCache<T>(
-    shrimply_resource_pipeline::cache::Cache<CanvasKey, T, (T, Region)>,
-);
-
-impl<T: Clone> Default for CanvasCache<T> {
-    fn default() -> Self {
-        Self(shrimply_resource_pipeline::cache::Cache::new(64 * 1024 * 1024, 32))
-    }
-}
-
-impl<T: Clone> CanvasCache<T> {
-    pub fn get(&mut self, key: Option<&CanvasKey>) -> Option<(T, Region)> {
-        self.0.get(key?)
-    }
-
-    pub fn insert(&mut self, key: Option<CanvasKey>, output: &(T, Region), bytes: usize) {
-        if let Some(key) = key {
-            self.0.insert(key, output.clone(), bytes);
-        }
-    }
-
-    pub fn clear(&mut self) -> bool {
-        let used = self.0.usage().1 != 0;
-        self.0.clear();
-        used
-    }
-}
+pub type CanvasCache<T> = ika::gpu::scene::RetainedLayers<CanvasKey, T>;
 
 impl GeneratedFrame {
     pub fn canvas_bounds_supported(&self) -> bool {
@@ -90,7 +63,8 @@ impl GeneratedFrame {
         let Source::Canvas(visual) = &self.visual else {
             return None;
         };
-        visual.text_key(self.render_size, self.canvas_size, &self.operations)
+        visual
+            .text_key(self.render_size, self.canvas_size, &self.operations)
             .map(|key| (key, bounded))
     }
 

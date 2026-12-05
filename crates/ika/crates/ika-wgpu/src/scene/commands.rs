@@ -1,5 +1,5 @@
 use ika_2d::{Corners, Mesh, Rect, box_contains};
-pub use ika_compositing::Region;
+pub use ika_compositing::{Region, RetainedLayers};
 use panko::{Affine2, Color, LayerBlendMode, Vec2, Vec3};
 use std::sync::Arc;
 
