@@ -44,7 +44,7 @@ pub fn binary_type(op: &str, a: &Type, b: &Type) -> Result<Type, String> {
     }
     let same_scale = scalar_unit(a)
         .zip(scalar_unit(b))
-        .is_some_and(|(a, b)| a == b || a.mixes_seconds(b));
+        .is_some_and(|(a, b)| a.comparable(b));
     if matches!(op, "==" | "!=")
         && (a.accepts(b)
             || b.accepts(a)
@@ -83,18 +83,7 @@ pub fn binary_type(op: &str, a: &Type, b: &Type) -> Result<Type, String> {
     }
 
     if let (Some(x), Some(y)) = (scalar_unit(a), scalar_unit(b)) {
-        let unit = Number {
-            value: Fraction::from(1),
-            unit: x,
-        }
-        .binary(
-            op,
-            Number {
-                value: Fraction::from(1),
-                unit: y,
-            },
-        )?
-        .unit;
+        let unit = Number::binary_unit(op, x, y)?;
         return Ok(
             if unit == Unit::Number && (*a == Type::Fraction || *b == Type::Fraction) {
                 Type::Fraction
@@ -196,29 +185,27 @@ fn map_list(
 }
 
 pub fn unary(op: &str, value: Value) -> Result<Value, String> {
-    if let Value::Series(series) = value {
-        return series
-            .unary(op)
-            .map(|series| Value::Series(std::sync::Arc::new(series)));
-    }
-    unary_type(op, &value.ty())?;
-    if op == "+" {
-        return Ok(value);
-    }
     match value {
-        Value::Bool(v) => Ok(Value::Bool(!v)),
-        Value::Number(mut n) => {
+        Value::Series(series) => series
+            .unary(op)
+            .map(|series| Value::Series(std::sync::Arc::new(series))),
+        Value::Bool(v) if matches!(op, "not" | "!") => Ok(Value::Bool(!v)),
+        Value::Number(mut n) if op == "-" => {
             n.value = -n.value;
             Ok(Value::Number(n))
         }
-        Value::Fraction(v) => Ok(Value::Fraction(-v)),
-        Value::List(list) => {
-            let Type::List(inner, _) = unary_type(op, &Value::List(list.clone()).ty())? else {
-                unreachable!("numeric List")
-            };
-            map_list(list, inner, |_, value| unary(op, value.clone()))
+        Value::Fraction(v) if op == "-" => Ok(Value::Fraction(-v)),
+        Value::Number(_) | Value::Fraction(_) if op == "+" => Ok(value),
+        _ => {
+            let ty = unary_type(op, &value.ty())?;
+            if op == "+" {
+                return Ok(value);
+            }
+            if let (Value::List(list), Type::List(inner, _)) = (value, ty) {
+                return map_list(list, inner, |_, value| unary(op, value.clone()));
+            }
+            Err("unsupported unary operand".into())
         }
-        _ => Err("unsupported unary operand".into()),
     }
 }
 
@@ -244,7 +231,10 @@ fn identity_list<'a>(op: &str, a: &'a Value, b: &'a Value) -> Option<&'a Value> 
 }
 /// The interpreter and performance diagnostics charge work after no-op proofs.
 pub fn binary_work(op: &str, a: &Value, b: &Value) -> usize {
-    if !matches!(op, "+" | "-" | "*" | "/" | "%" | "**") || identity_list(op, a, b).is_some() {
+    if !matches!((a, b), (Value::List(_), _) | (_, Value::List(_)))
+        || !matches!(op, "+" | "-" | "*" | "/" | "%" | "**")
+        || identity_list(op, a, b).is_some()
+    {
         return 0;
     }
     match (a, b) {
@@ -272,23 +262,26 @@ pub fn binary_work(op: &str, a: &Value, b: &Value) -> usize {
     }
 }
 pub fn binary(op: &str, a: Value, b: Value) -> Result<Value, String> {
+    if let (Some(x), Some(y)) = (a.as_number(), b.as_number()) {
+        if matches!(op, "+" | "-" | "*" | "/" | "%" | "**") {
+            let result = x.binary(op, y)?;
+            return Ok(
+                if result.unit == Unit::Number
+                    && (matches!(a, Value::Fraction(_)) || matches!(b, Value::Fraction(_)))
+                {
+                    Value::Fraction(result.value)
+                } else {
+                    Value::Number(result)
+                },
+            );
+        }
+        if x.unit.comparable(y.unit) && matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=") {
+            return Ok(compare(op, x.value.cmp(&y.value)));
+        }
+    }
     if matches!(a, Value::Series(_)) || matches!(b, Value::Series(_)) {
         return crate::dataframe::Series::binary(op, a, b)
             .map(|series| Value::Series(std::sync::Arc::new(series)));
-    }
-    if matches!(op, "+" | "-" | "*" | "/" | "%" | "**")
-        && let (Ok(x), Ok(y)) = (a.number(), b.number())
-    {
-        let result = x.binary(op, y)?;
-        return Ok(
-            if result.unit == Unit::Number
-                && (matches!(a, Value::Fraction(_)) || matches!(b, Value::Fraction(_)))
-            {
-                Value::Fraction(result.value)
-            } else {
-                Value::Number(result)
-            },
-        );
     }
     let ty = match binary_type(op, &a.ty(), &b.ty()) {
         Ok(ty) => ty,
@@ -301,27 +294,10 @@ pub fn binary(op: &str, a: Value, b: Value) -> Result<Value, String> {
         return Ok(value.clone());
     }
     if matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=") {
-        if let (Ok(x), Ok(y)) = (a.number(), b.number()) {
-            let ordering = x.value.cmp(&y.value);
-            return Ok(Value::Bool(match op {
-                "==" => ordering.is_eq(),
-                "!=" => !ordering.is_eq(),
-                "<" => ordering.is_lt(),
-                ">" => ordering.is_gt(),
-                "<=" => ordering.is_le(),
-                _ => ordering.is_ge(),
-            }));
-        }
         if matches!(op, "==" | "!=") {
             return Ok(Value::Bool(if op == "==" { a == b } else { a != b }));
         }
-        let ordering = a.string()?.cmp(b.string()?);
-        return Ok(Value::Bool(match op {
-            "<" => ordering.is_lt(),
-            ">" => ordering.is_gt(),
-            "<=" => ordering.is_le(),
-            _ => ordering.is_ge(),
-        }));
+        return Ok(compare(op, a.string()?.cmp(b.string()?)));
     }
     if matches!(op, "and" | "or") {
         return Ok(b);
@@ -378,4 +354,16 @@ pub fn binary(op: &str, a: Value, b: Value) -> Result<Value, String> {
         }
         _ => Err("unsupported arithmetic operands".into()),
     }
+}
+
+fn compare(op: &str, ordering: std::cmp::Ordering) -> Value {
+    Value::Bool(match op {
+        "==" => ordering.is_eq(),
+        "!=" => !ordering.is_eq(),
+        "<" => ordering.is_lt(),
+        ">" => ordering.is_gt(),
+        "<=" => ordering.is_le(),
+        ">=" => ordering.is_ge(),
+        _ => unreachable!("comparison operator"),
+    })
 }

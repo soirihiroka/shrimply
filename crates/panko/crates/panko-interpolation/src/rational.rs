@@ -10,6 +10,23 @@ pub fn arithmetic(op: &str, a: Fraction, b: Fraction) -> Result<Fraction, String
     if matches!(op, "/" | "%") && b.is_zero() {
         return Err("division by zero".into());
     }
+    if let (Fraction::Rational(Sign::Plus, a), Fraction::Rational(Sign::Plus, b)) = (a, b)
+        && *a.denom() == 1
+        && *b.denom() == 1
+    {
+        let (a, b) = (*a.numer(), *b.numer());
+        let integer = match op {
+            "+" => a.checked_add(b),
+            "-" if a >= b => Some(a - b),
+            "-" => return Ok(Fraction::new_raw_signed(Sign::Minus, b - a, 1)),
+            "*" => a.checked_mul(b),
+            "%" => Some(a % b),
+            _ => None,
+        };
+        if let Some(value) = integer {
+            return Ok(Fraction::new_raw(value, 1));
+        }
+    }
     let value = match op {
         "+" => a.checked_add(&b),
         "-" => a.checked_sub(&b),
@@ -54,7 +71,14 @@ pub fn finite(value: &Fraction) -> bool {
     matches!(value, Fraction::Rational(..))
 }
 
+#[inline]
 pub fn to_f64(value: Fraction) -> Result<f64, String> {
+    if let Fraction::Rational(sign, ratio) = value
+        && *ratio.denom() == 1
+    {
+        let value = *ratio.numer() as f64;
+        return Ok(if sign == Sign::Minus { -value } else { value });
+    }
     value
         .to_f64()
         .filter(|v| v.is_finite())
@@ -83,15 +107,16 @@ pub fn from_f64(value: f64) -> Result<Fraction, String> {
             .ok_or_else(bad)?;
         1
     };
-    Fraction::new_generic(
+    // The power-of-two denominator has already been reduced above.
+    Ok(Fraction::new_raw_signed(
         if sign < 0 { Sign::Minus } else { Sign::Plus },
         numerator,
         denominator,
-    )
-    .ok_or_else(bad)
+    ))
 }
 
 /// Floating geometry and linear algebra reject non-finite inputs and results.
+#[inline]
 pub fn float_arithmetic(op: &str, a: f64, b: f64) -> Result<f64, String> {
     if !a.is_finite() || !b.is_finite() {
         return Err("non-finite vector or matrix component".into());
@@ -324,29 +349,37 @@ pub fn approximate(value: f64) -> Result<Fraction, String> {
     approximate_to(value, MAX_APPROX_DENOMINATOR)
 }
 
+/// Store a floating layout result in a rational field, using the full visual
+/// precision available when the binary denominator does not fit.
+pub fn from_visual_f64(value: f64) -> Result<Fraction, String> {
+    approximate_to(value, u64::MAX)
+}
+
 const MAX_APPROX_DENOMINATOR: u64 = 1_000_000_000;
 
 pub fn approximate_to(value: f64, max_denominator: u64) -> Result<Fraction, String> {
     if !value.is_finite() {
         return Err("math result is not finite (domain error or overflow)".into());
     }
-    // Transcendental output is approximate already. Bound its denominator so
-    // ordinary follow-up operations retain arithmetic headroom (sin(x)*0.25+1).
-    // This does not quantize source literals, explicit fractions, or timeline time.
+    // Already-approximate results may limit the denominator for subsequent arithmetic.
     if let Ok(exact) = from_f64(value)
         && let Fraction::Rational(_, ratio) = exact
         && *ratio.denom() <= max_denominator
     {
         return Ok(exact);
     }
-    // Quantize only explicit approximate math results. Time and ordinary scalar
-    // arithmetic never use this conversion. Leave headroom for float rounding.
-    let denominator =
-        ((u64::MAX as f64 / (value.abs().max(1.) * 2.)).floor() as u64).min(max_denominator);
+    // Leave headroom for float rounding.
+    let magnitude = value.abs();
+    let capacity = if magnitude <= 1. {
+        u64::MAX
+    } else {
+        (u64::MAX as f64 / (magnitude * 2.)).floor() as u64
+    };
+    let denominator = capacity.min(max_denominator);
     if denominator == 0 {
         return Err("math result exceeds scalar numeric range".into());
     }
-    let numerator = (value.abs() * denominator as f64).round() as u64;
+    let numerator = (magnitude * denominator as f64).round() as u64;
     Ok(Fraction::new_generic(
         if value < 0. { Sign::Minus } else { Sign::Plus },
         numerator,

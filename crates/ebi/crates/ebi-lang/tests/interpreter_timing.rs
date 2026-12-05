@@ -1,0 +1,95 @@
+use ebi_core::Fraction;
+use ebi_lang::{Engine, MemorySources};
+use std::{hint::black_box, time::Instant};
+
+#[test]
+fn interpreter_timing() {
+    for (name, expression) in [
+        ("integer", "(total + i * 21 - 4) % 1_000_003"),
+        ("fraction", "total + i / 32"),
+    ] {
+        let mut files = MemorySources::default();
+        files.insert(
+            "main.ebi",
+            format!(
+                "mut total=0\nfor i in range(15001, start=1) {{ total={expression} }}\nAnimation()"
+            ),
+        );
+        let mut elapsed = Vec::new();
+        for _ in 0..9 {
+            let mut engine = Engine::default();
+            let start = Instant::now();
+            let p = engine
+                .prepare("main.ebi", &files, &Default::default())
+                .unwrap();
+            elapsed.push(start.elapsed().as_micros());
+            let expected = (1u64..=15_000).fold(0, |total, i| (total + i * 21 - 4) % 1_000_003);
+            assert_eq!(
+                black_box(p.bindings["total"].number().unwrap().value),
+                if name == "integer" {
+                    expected.into()
+                } else {
+                    Fraction::new(112_507_500_u64, 32_u64)
+                },
+            );
+        }
+        elapsed.sort_unstable();
+        println!("{name} median_us={} samples={elapsed:?}", elapsed[4]);
+    }
+}
+
+#[test]
+fn flex_timing() {
+    let mut files = MemorySources::default();
+    let children = (0..1000)
+        .map(|i| format!("Box(id=\"leaf_{i}\",width=1pt,height=1pt)"))
+        .collect::<Vec<_>>()
+        .join(",");
+    files.insert(
+        "main.ebi",
+        format!("Animation(children=[Box(flex_direction=\"row\",width=1000pt,height=100pt,children=[{children}])])"),
+    );
+    let p = Engine::default()
+        .prepare("main.ebi", &files, &Default::default())
+        .unwrap();
+    let layout = || {
+        p.animation
+            .layout(0.into(), 1000.into(), 100.into())
+            .unwrap()
+    };
+    let first = layout();
+    let last = first[0].geometry.children().unwrap().last().unwrap();
+    assert_eq!(last.position.values[0], 999.0);
+    let mut elapsed = Vec::new();
+    for _ in 0..9 {
+        let start = Instant::now();
+        for _ in 0..100 {
+            black_box(layout());
+        }
+        elapsed.push(start.elapsed().as_micros());
+    }
+    elapsed.sort_unstable();
+    println!("flex_100x1000 median_us={} samples={elapsed:?}", elapsed[4]);
+}
+
+#[test]
+fn tiny_visual_length() {
+    let mut files = MemorySources::default();
+    files.insert(
+        "main.ebi",
+        "Animation(children=[Box(width=50%,height=1pt)])",
+    );
+    let p = Engine::default()
+        .prepare("main.ebi", &files, &Default::default())
+        .unwrap();
+    let roots = p
+        .animation
+        .layout(
+            0.into(),
+            Fraction::new(1u64, 1_000_000_000_000_000_000u64),
+            100.into(),
+        )
+        .unwrap();
+    let width = ebi_core::math::to_f64(roots[0].layout.width.unwrap().value).unwrap();
+    assert!((width - 5e-19).abs() < 5e-20, "{width}");
+}

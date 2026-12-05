@@ -6,8 +6,8 @@ use crate::{
 };
 use fraction::Fraction;
 use ika_animation::math::{
-    arithmetic, finite, float_arithmetic as calc, from_f64, motion_lerp, to_f64, visual_lerp,
-    visual_product,
+    arithmetic, finite, float_arithmetic as calc, from_visual_f64, motion_lerp, to_f64,
+    visual_lerp, visual_product,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -116,6 +116,7 @@ pub fn resolve<N: Node>(
         &mut measured,
         host,
         N::Text::default(),
+        false,
     )?;
     place(node, viewport, false, &measured, host)
 }
@@ -182,6 +183,7 @@ fn measure_boxes<N: Node>(
     measured: &mut Measurement<N::Dimension>,
     host: &mut impl Host<N>,
     inherited_text: N::Text,
+    remember_inputs: bool,
 ) -> Result<(), String> {
     let [width, height] = node.size();
     if node.anchor().projected && width.is_none() && height.is_none() {
@@ -191,7 +193,7 @@ fn measure_boxes<N: Node>(
     let is_box = kind == Kind::Box;
     let is_text = matches!(kind, Kind::Text | Kind::Code);
     node.inherit_text(inherited_text);
-    if is_box || is_text || is_percentage(width) || is_percentage(height) {
+    if remember_inputs && (is_box || is_text || is_percentage(width) || is_percentage(height)) {
         measured.remember(node);
     }
     if parent.height.is_none() && is_percentage(height) {
@@ -218,7 +220,7 @@ fn measure_boxes<N: Node>(
         .or(physical.map(|size| size[0]))
         .unwrap_or(parent.width);
     if is_text {
-        node.constrain_text(from_f64((width - 2. * padding).max(0.))?);
+        node.constrain_text(from_visual_f64((width - 2. * padding).max(0.))?);
     }
     host.measure(node)?;
     let height = to_length(node.size()[1])?
@@ -247,7 +249,14 @@ fn measure_boxes<N: Node>(
         if style.flex {
             measured.remember(child);
         }
-        measure_boxes(child, available, measured, host, text)?;
+        measure_boxes(
+            child,
+            available,
+            measured,
+            host,
+            text,
+            remember_inputs || fit_width || style.flex,
+        )?;
     }
 
     if is_box && let Some(direction) = style.direction {
@@ -268,7 +277,7 @@ fn measure_boxes<N: Node>(
         };
         let available = used.inset(padding);
         if fit_width {
-            let content_width = from_f64(available.width)?;
+            let content_width = from_visual_f64(available.width)?;
             let mut replan = false;
             for child in node.children_mut().take(flow_len) {
                 let absolute = child.child_style().absolute;
@@ -289,7 +298,7 @@ fn measure_boxes<N: Node>(
                 });
                 if absolute || resize {
                     measured.restore(child);
-                    measure_boxes(child, available, measured, host, text)?;
+                    measure_boxes(child, available, measured, host, text, true)?;
                     replan |= !absolute;
                 }
                 replan |= !absolute && is_percentage(child.child_style().basis);
@@ -305,26 +314,23 @@ fn measure_boxes<N: Node>(
                 if child.child_style().absolute {
                     continue;
                 }
-                let needs_layout = |child: &N| -> Result<bool, String> {
-                    Ok(extent(child, true)?
-                        .into_iter()
-                        .zip(item.size)
-                        .any(|(a, b)| {
-                            (a - b).abs() > f64::from(f32::EPSILON) * a.abs().max(b.abs()).max(1.)
-                        }))
+                let size_changed = |size: [f64; 2]| {
+                    size.into_iter().zip(item.size).any(|(a, b)| {
+                        (a - b).abs() > f64::from(f32::EPSILON) * a.abs().max(b.abs()).max(1.)
+                    })
                 };
-                if needs_layout(child)? {
+                if size_changed(item.input_size) {
                     measured.restore(child);
                     let mut dimensions = measured.input(child);
                     for (axis, field) in dimensions.iter_mut().enumerate() {
                         if axis == main_axis || field.is_some() {
-                            *field = Some(N::Dimension::points(from_f64(item.size[axis])?));
+                            *field = Some(N::Dimension::points(from_visual_f64(item.size[axis])?));
                         }
                     }
                     child.set_size(dimensions);
-                    measure_boxes(child, available, measured, host, text)?;
+                    measure_boxes(child, available, measured, host, text, true)?;
                     // Preserve the flex allocation when remeasurement fits it.
-                    changed |= needs_layout(child)?;
+                    changed |= size_changed(extent(child, true)?);
                 }
             }
             if changed {
@@ -332,7 +338,7 @@ fn measure_boxes<N: Node>(
             }
         }
         for child in node.children_mut().skip(flow_len) {
-            measure_boxes(child, available, measured, host, text)?;
+            measure_boxes(child, available, measured, host, text, remember_inputs)?;
         }
         node.set_size(point_size::<N::Dimension>(plan.size)?);
         measured.plans.insert(node.id().to_owned(), plan);
@@ -349,7 +355,7 @@ fn measure_boxes<N: Node>(
         let mut dimensions = node.size();
         for (axis, field) in dimensions.iter_mut().enumerate() {
             if field.is_none() {
-                *field = Some(N::Dimension::points(from_f64(
+                *field = Some(N::Dimension::points(from_visual_f64(
                     high[axis] - low[axis] + 2. * padding,
                 )?));
             }
@@ -370,7 +376,7 @@ fn place<N: Node>(
     let anchor = node.anchor();
     if anchor.horizontal_origin.is_percentage() {
         let width = to_length(node.size()[0])?.unwrap_or(parent[0]);
-        node.set_horizontal_origin(from_f64(calc(
+        node.set_horizontal_origin(from_visual_f64(calc(
             "+",
             calc("*", to_f64(anchor.horizontal_origin.value())?, width)?,
             to_f64(anchor.horizontal_offset)?,
@@ -707,8 +713,8 @@ fn to_length(dimension: Option<impl Dimension>) -> Result<Option<f64>, String> {
 
 fn point_size<D: Dimension>([width, height]: [f64; 2]) -> Result<[Option<D>; 2], String> {
     Ok([
-        Some(D::points(from_f64(width)?)),
-        Some(D::points(from_f64(height)?)),
+        Some(D::points(from_visual_f64(width)?)),
+        Some(D::points(from_visual_f64(height)?)),
     ])
 }
 
@@ -717,7 +723,7 @@ fn is_percentage(dimension: Option<impl Dimension>) -> bool {
 }
 
 fn percentage_length(value: Fraction, parent: f64) -> Result<Fraction, String> {
-    from_f64(calc("*", to_f64(value)?, parent)?)
+    from_visual_f64(calc("*", to_f64(value)?, parent)?)
 }
 
 fn resolve_dimensions<N: Node>(node: &mut N, parent: [f64; 2]) -> Result<(), String> {
