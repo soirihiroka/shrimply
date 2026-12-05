@@ -1081,7 +1081,7 @@ impl Renderer {
         Ok((texture, submission))
     }
 
-    #[cfg(all(any(target_os = "linux", windows), feature = "opengl"))]
+    #[cfg(all(any(target_os = "linux", windows), feature = "preview"))]
     pub(crate) fn export_display_texture(
         &self,
         source: &Buffer,
