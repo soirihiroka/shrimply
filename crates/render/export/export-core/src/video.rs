@@ -205,6 +205,7 @@ pub use crate::audio::Codec as ExportAudioEncoder;
 pub struct ExportSettings {
     pub path: PathBuf,
     pub overwrite: bool,
+    pub benchmark: bool,
     pub video_encoder: VideoEncoder,
     pub container: ExportContainer,
     pub fps: Fraction,
@@ -455,7 +456,7 @@ where
     let has_audio = !gif && settings.include_audio;
     let has_subtitles = !gif && settings.include_subtitles;
     let remux = has_audio || has_subtitles;
-    let write_benchmark_file = stream.is_none();
+    let write_benchmark_file = stream.is_none() && settings.benchmark;
     let (video_stream, remux_stream) = if remux {
         (None, stream)
     } else {
@@ -549,6 +550,7 @@ where
                 total_frames,
                 cancelled,
                 assets,
+                write_benchmark_file,
                 |count| context.progress(count),
             )?;
             let (destination, header) = output.finish_video()?;
@@ -958,6 +960,7 @@ fn encode_video_packets<B: VideoBackend>(
     total: u64,
     cancelled: &AtomicBool,
     assets: &[project::AssetSnapshot],
+    benchmark: bool,
     mut progress: impl FnMut(progress::Work) -> Result<(), String>,
 ) -> Result<Vec<ExportFrameBenchmark>, String> {
     let mut render_rate = progress::Rate::new();
@@ -1024,17 +1027,19 @@ fn encode_video_packets<B: VideoBackend>(
                 "export frame encoded"
             );
         }
-        benchmarks.push(ExportFrameBenchmark {
-            index: frame_index,
-            position,
-            render_ns,
-            compositor_gpu_ns: timing.compositor_ns,
-            conversion_gpu_ns: timing.conversion_ns,
-            encoder_send_ns,
-            packet_drain_and_mux_ns: packet_started.elapsed().as_nanos(),
-            packets_received,
-            total_ns: started.elapsed().as_nanos(),
-        });
+        if benchmark {
+            benchmarks.push(ExportFrameBenchmark {
+                index: frame_index,
+                position,
+                render_ns,
+                compositor_gpu_ns: timing.compositor_ns,
+                conversion_gpu_ns: timing.conversion_ns,
+                encoder_send_ns,
+                packet_drain_and_mux_ns: packet_started.elapsed().as_nanos(),
+                packets_received,
+                total_ns: started.elapsed().as_nanos(),
+            });
+        }
     }
     crate::ensure_assets_current(assets)?;
     encoded += send_video_frame(encoder, output, None, cancelled)? as u64;

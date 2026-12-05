@@ -48,7 +48,7 @@ jobs:
               } });
             }
             if (path === "/worker-cpu.js") {
-              return new Response("self.VideoDecoder = undefined; await import('/pkg/ika-video-worker.js');", { headers: { "Content-Type": "application/javascript" } });
+              return new Response("import '/pkg/ika-video-worker.js'; self.VideoDecoder = undefined;", { headers: { "Content-Type": "application/javascript" } });
             }
             return new Response(Bun.file(join(root, path === "/" ? "index.html" : path.slice(1))));
           }});

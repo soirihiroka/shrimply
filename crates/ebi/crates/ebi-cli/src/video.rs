@@ -1,13 +1,13 @@
-//! Standalone exact-time WebGPU frames streamed to an external FFmpeg encoder.
+//! Exact-time Ebi video export with the host GPU encoder or standalone FFmpeg.
 use crate::{Args, render_scene};
-use ebi_core::{Fraction, Viewport};
+use ebi_core::Fraction;
 use ebi_lang::Prepared;
 use ebi_render::Renderer;
 use std::{
-    collections::BTreeMap,
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
 };
 
 const MAX_VIDEO_FRAMES: u64 = 1_000_000;
@@ -18,16 +18,12 @@ pub type NativeExport = fn(VideoExport<'_>) -> Result<String, String>;
 pub struct VideoExport<'a> {
     pub source: &'a Path,
     pub output: &'a Path,
-    pub inputs: &'a BTreeMap<String, serde_json::Value>,
-    pub time_extent: Option<Fraction>,
-    pub rate: Fraction,
     pub frames: u64,
-    pub size: [u32; 2],
-    pub viewport: Viewport,
+    pub prepared: Arc<Prepared>,
 }
 
 pub(super) fn render(
-    prepared: &Prepared,
+    prepared: Arc<Prepared>,
     args: &Args,
     lint: &ebi_lang::LintReport,
     native: Option<NativeExport>,
@@ -38,29 +34,42 @@ pub(super) fn render(
                 .into(),
         );
     }
-    let mut renderer = Renderer::default();
-    let (scene, mut options) = render_scene(prepared, args, &mut renderer)?;
-    options.encode_png = false;
+    if let Some(output) = args
+        .output
+        .as_ref()
+        .and_then(|path| path.canonicalize().ok())
+    {
+        let root = args.path.parent().unwrap_or(Path::new("."));
+        if prepared.dependencies.keys().any(|dependency| {
+            let path = ebi_lang::source::dependency_path(dependency);
+            root.join(path)
+                .canonicalize()
+                .is_ok_and(|input| input == output)
+        }) {
+            return Err(format!(
+                "Video export would overwrite a scene input: {}",
+                output.display()
+            ));
+        }
+    }
+    let animation = &prepared.animation;
+    let rate = animation.rate;
+    let (width, height) = (animation.width, animation.height);
     let duration = args
         .duration
-        .or_else(|| (!scene.animation().indefinite).then_some(scene.animation().duration))
+        .or_else(|| (!animation.indefinite).then_some(animation.duration))
         .ok_or("this timeline waits forever; provide --duration 10s to render a finite video")?;
-    let rate = scene.animation().rate;
     let mut result = if let Some(export) = native {
         if args.ffmpeg.is_some() {
             return Err("--ffmpeg is available in the standalone ebi executable".into());
         }
-        let (output, frames) = video_output(args, rate, duration, options.width, options.height)?;
+        let (output, frames) = video_output(args, rate, duration, width, height)?;
         let started = std::time::Instant::now();
         let encoder = export(VideoExport {
             source: &args.path,
             output,
-            inputs: &args.sets,
-            time_extent: args.duration,
-            rate,
             frames,
-            size: [options.width, options.height],
-            viewport: args.viewport(),
+            prepared: prepared.clone(),
         })?;
         video_result(
             output,
@@ -68,10 +77,13 @@ pub(super) fn render(
             frames,
             rate,
             duration,
-            [options.width, options.height],
+            [width, height],
             started,
         )
     } else {
+        let mut renderer = Renderer::default();
+        let (scene, mut options) = render_scene(&prepared, args, &mut renderer)?;
+        options.encode_png = false;
         // Validate render limits before starting the external encoder.
         renderer.record(&scene, scene.animation().frame_time(0)?, &options)?;
         encode(
