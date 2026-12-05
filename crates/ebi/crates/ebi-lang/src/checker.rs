@@ -755,7 +755,7 @@ impl Checker<'_> {
         );
         let depends = match expr {
             TypeExpr::ConstLength(_)=>return Err(self.error("S105","a numeric length is only valid as the second List type argument, for example List<Number,3>",span)),
-            TypeExpr::Refined(inner, _, _) => {
+            TypeExpr::Refined(inner, _, _) | TypeExpr::NumericRange(inner, _) => {
                 self.validate_template(inner, variables, depth + 1, span)?
             }
             TypeExpr::StringLiteral(_) => false,
@@ -870,6 +870,14 @@ impl Checker<'_> {
                 domain
                     .constrained(operator, *bound)
                     .map(Type::RefinedNumeric)
+                    .map_err(|reason| self.error("S106", reason, span))
+            }
+            TypeExpr::NumericRange(inner, bounds) => {
+                let base = self.resolve(inner, variables, depth + 1, span)?;
+                let domain = base.numeric_domain().ok_or_else(|| {
+                    self.error("S106", format!("numeric range requires a concrete numeric type, found {base}"), span)
+                })?;
+                domain.with_range(**bounds).map(Type::RefinedNumeric)
                     .map_err(|reason| self.error("S106", reason, span))
             }
             TypeExpr::StringLiteral(value) => {
@@ -1573,7 +1581,9 @@ impl Checker<'_> {
                     .filter(|ty| {
                         crate::reflection::concrete_schema(ty)
                             && ty.reflectable()
-                            && ty.accepts(&actual)
+                            && (ty.accepts(&actual)
+                                || matches!(ty, Type::RefinedNumeric(domain)
+                                    if domain.step().is_some() && actual.numeric_unit() == Some(domain.unit)))
                     })
                     .cloned()
                     .unwrap_or_else(|| actual.editable_schema());

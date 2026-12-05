@@ -437,8 +437,9 @@
   display: flex;
   justify-content: flex-end;
   gap: .4rem;
+  align-items: center;
 }
-.ebi-input-control > input[type="text"] {
+.ebi-input-control > input:is([type="text"], [type="number"]) {
   min-inline-size: 0;
   inline-size: 100%;
   padding: .4em .65em;

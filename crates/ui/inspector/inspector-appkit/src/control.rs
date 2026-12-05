@@ -413,6 +413,7 @@ fn fraction(
     let committed_control = control.clone();
     let picker = NumberPicker::fraction_builder(fraction_new(numerator, denominator))
         .enabled(control.editable && control.sensitive)
+        .accepted_range(control.number.minimum, control.number.maximum)
         .drag_step(control.number.drag_step)
         .digits(control.number.digits.max(0) as usize)
         .unit_name(control.number.unit)
