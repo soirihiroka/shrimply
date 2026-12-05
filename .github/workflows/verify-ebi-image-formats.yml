@@ -28,7 +28,7 @@ jobs:
         name: Run Ebi native codec and media checks
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 fontconfig
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 libfontconfig1-dev
           export XDG_RUNTIME_DIR=$(mktemp -d)
           export VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)
           make -C crates/ebi CARGO='cargo --locked' media-check

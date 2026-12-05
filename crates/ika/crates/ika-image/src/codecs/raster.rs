@@ -185,7 +185,8 @@ pub(super) fn decode(
             .as_deref()
             .and_then(RgbProfile::from_icc)
     };
-    if color_space.is_some() || matches!(format, ImageFormat::Hdr | ImageFormat::OpenExr) {
+    let source_color = decoder.color_type();
+    if color_space.is_some() || source_color.bytes_per_pixel() > source_color.channel_count() {
         limits.check_size([width, height], COLOR_WORKING_BYTES)?;
     }
     let orientation = decoder.orientation().map_err(error)?;
