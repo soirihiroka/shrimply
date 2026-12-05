@@ -123,12 +123,10 @@ private struct SettingsForm: View {
     private var groups: some View {
         ForEach(sections.indices, id: \.self) { index in
             let section = sections[index]
-            let title = section.first as? String ?? ""
             if hasLists {
                 VStack(alignment: .leading, spacing: 8) {
-                    if !title.isEmpty {
-                        Text(title).font(.headline)
-                    }
+                    heading(section)
+                        .font(.headline)
                     VStack(spacing: 0) {
                         rows(section)
                     }
@@ -139,11 +137,25 @@ private struct SettingsForm: View {
                 Section {
                     rows(section)
                 } header: {
-                    if !title.isEmpty {
-                        Text(title)
-                    }
+                    heading(section)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func heading(_ section: [Any]) -> some View {
+        let parts = section.first as? [Any] ?? []
+        let title = parts.first as? String ?? ""
+        if let action = parts.dropFirst().first as? NSButton {
+            HStack {
+                Text(title)
+                Spacer()
+                AppKitControl(view: action, fullWidth: false)
+                    .id(ObjectIdentifier(action))
+            }
+        } else if !title.isEmpty {
+            Text(title)
         }
     }
 

@@ -64,6 +64,13 @@ fn text_field(label: &str, value: &str) -> Value {
     json!({"label":text(label),"value":value,"keyboard":"text","multiline":false})
 }
 
+fn group(label: &'static str, controls: Vec<Value>) -> (&'static str, Value) {
+    (
+        label,
+        json!({"widget":"group","label":text(label),"controls":controls}),
+    )
+}
+
 pub fn page(page: PreferencePage, controls: Vec<Value>) -> Value {
     let summary_controls =
         if controls.len() == 1 && controls[0]["label"] == text(page.title()).as_ref() {
@@ -192,9 +199,17 @@ impl PreferencesUi {
             ("Command Line", vec![unavailable("CLI")]),
             ("Acceleration Device", vec![json!({"widget":"text","label":text("Acceleration Device"),"display":"Vulkan","editable":false})]),
         ]);
+        let mut groups = groups
+            .into_iter()
+            .map(|(label, controls)| group(label, controls))
+            .collect::<HashMap<_, _>>();
         groups.extend(self.compute_servers(store));
         let controls = PreferencePage::ALL.map(|id| {
-            let controls = id.groups().iter().filter_map(|label| groups.remove(label).map(|controls| json!({"widget":"group","label":text(label),"controls":controls}))).collect::<Vec<_>>();
+            let controls = id
+                .groups()
+                .iter()
+                .filter_map(|label| groups.remove(label))
+                .collect();
             page(id, controls)
         });
         json!({
@@ -208,7 +223,7 @@ impl PreferencesUi {
         })
     }
 
-    fn compute_servers(&self, store: &SharedPreferences) -> Vec<(&'static str, Vec<Value>)> {
+    fn compute_servers(&self, store: &SharedPreferences) -> [(&'static str, Value); 4] {
         let settings = snapshot(store);
         let url = &settings.compute_server_url;
         let status = self.servers.get(url);
@@ -232,10 +247,10 @@ impl PreferencesUi {
                     "command":{"action":"server_remove","url":endpoint}},
             })
         }).collect::<Vec<_>>();
-        let endpoints = vec![
-            json!({"widget":"settings_list","label":"","kind":"inference","rows":rows,"actions_label":text("Server actions"),
-                "add":compute_server_editor("Add Server", None)}),
-        ];
+        // Radios send a choice command. Checkboxes send each row's command
+        // with the requested boolean in "value".
+        let endpoints = json!({"widget":"settings_list","label":"","kind":"inference","selection":"radio","rows":rows,
+            "actions_label":text("Server actions"),"add":compute_server_editor("Add Server", None)});
         let row = |label: &str, display: &str| json!({"widget":"text","label":text(label),"display":display,"editable":false});
         let mut selected = vec![
             row(
@@ -246,7 +261,6 @@ impl PreferencesUi {
                 "Protocol",
                 server.map_or("—", |server| server.protocol.as_str()),
             ),
-            json!({"widget":"button","label":text("Check Connection"),"enabled":!checking,"command":{"action":"server_check","url":url}}),
         ];
         if checking {
             selected.push(json!({"widget":"loading","label":text("Connecting…")}));
@@ -275,11 +289,14 @@ impl PreferencesUi {
                 server.map_or("—", |server| server.workers.as_str()),
             ),
         ]);
-        vec![
-            ("Inference Servers", endpoints),
-            ("Selected Server", selected),
-            ("Compute", compute),
-            (
+        let (label, mut selected) = group("Selected Server", selected);
+        selected["header_action"] = json!({"widget":"button","label":text("Check Connection"),
+            "enabled":!checking,"command":{"action":"server_check","url":url}});
+        [
+            group("Inference Servers", vec![endpoints]),
+            (label, selected),
+            group("Compute", compute),
+            group(
                 "Features",
                 vec![row(
                     "Available",

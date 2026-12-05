@@ -228,7 +228,17 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
                         key(child.getString("id")) { InspectorControl(timeline, child, active, send, selectFile, settings, submitEditor, discover) }
                     }
                 }
-                if (settings) SettingsGroup(label, content = children)
+                if (settings) {
+                    val headerAction = control.optJSONObject("header_action")
+                    SettingsGroup(label, headerAction = headerAction?.let { action ->
+                        {
+                            FilledTonalButton(
+                                onClick = { send(action.getJSONObject("command")) },
+                                enabled = active && action.optBoolean("enabled", true),
+                            ) { Text(action.getString("label")) }
+                        }
+                    }, content = children)
+                }
                 else {
                     if (label.isNotEmpty()) Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.labelLarge)

@@ -1,6 +1,6 @@
 use crate::page::{Bridge, items, text};
 use adw::prelude::*;
-use gtk::gio;
+use gtk::{gio, glib};
 use serde_json::{Value, json};
 use shrimply_components_gtk::ui::{ColorPicker, adaptive_choice, adaptive_menu, menu_action};
 use std::{cell::Cell, rc::Rc};
@@ -25,6 +25,11 @@ impl Section {
             return;
         }
         self.widget.set_title(text(&model["label"]));
+        if self.model["header_action"] != model["header_action"] {
+            let action = &model["header_action"];
+            let button = action.is_object().then(|| action_button(action, bridge));
+            self.widget.set_header_suffix(button.as_ref());
+        }
         let controls = items(&model["controls"]);
         let inline_actions = model["inline_actions"] == true;
         for (index, control) in controls
@@ -312,8 +317,39 @@ fn list(control: &Value, bridge: &Rc<Bridge>) -> gtk::ListBox {
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
         .build();
-    let mut radio = None::<gtk::CheckButton>;
-    for item in items(&control["rows"]) {
+    let rows = items(&control["rows"]);
+    let selection = text(&control["selection"]);
+    if selection == "radio" {
+        // A stateful choice action gives even a one-row list a native radio indicator.
+        let selected = rows
+            .iter()
+            .position(|row| row["selected"] == true)
+            .map_or_else(String::new, |index| index.to_string());
+        let action = gio::SimpleAction::new_stateful(
+            "choose",
+            Some(glib::VariantTy::STRING),
+            &selected.to_variant(),
+        );
+        let commands = rows
+            .iter()
+            .map(|row| row["select"].clone())
+            .collect::<Vec<_>>();
+        let weak = Rc::downgrade(bridge);
+        action.connect_activate(move |action, target| {
+            if let Some(target) = target
+                && action.state().as_ref() != Some(target)
+                && let Some(index) = target.str().and_then(|index| index.parse::<usize>().ok())
+                && let Some(command) = commands.get(index).filter(|command| command.is_object())
+                && weak.upgrade().is_some_and(|bridge| bridge.send(command))
+            {
+                action.set_state(target);
+            }
+        });
+        let group = gio::SimpleActionGroup::new();
+        group.add_action(&action);
+        list.insert_action_group("selection", Some(&group));
+    }
+    for (index, item) in rows.iter().enumerate() {
         let row = action_row(text(&item["label"]), text(&item["subtitle"]));
         if let Some(icon) = item["icon"].as_str() {
             row.add_prefix(&gtk::Image::from_icon_name(icon));
@@ -323,23 +359,35 @@ fn list(control: &Value, bridge: &Rc<Bridge>) -> gtk::ListBox {
             image.set_tooltip_text(item["suffix"]["label"].as_str());
             row.add_suffix(&image);
         }
-        if item["select"].is_object() {
+        if matches!(selection, "radio" | "checkbox") && item["select"].is_object() {
             let button = gtk::CheckButton::new();
-            button.set_group(radio.as_ref());
-            button.set_active(item["selected"] == true);
             button.set_valign(gtk::Align::Center);
-            radio.get_or_insert_with(|| button.clone());
+            button.set_sensitive(item["enabled"] != false);
+            button.update_property(&[gtk::accessible::Property::Label(text(&item["label"]))]);
+            if selection == "radio" {
+                button.set_action_target_value(Some(&index.to_string().to_variant()));
+                button.set_action_name(Some("selection.choose"));
+            } else {
+                button.set_active(item["selected"] == true);
+                let accepted = Cell::new(button.is_active());
+                let weak = Rc::downgrade(bridge);
+                let command = item["select"].clone();
+                button.connect_toggled(move |button| {
+                    let value = button.is_active();
+                    commit(
+                        &accepted,
+                        value,
+                        || {
+                            let mut command = command.clone();
+                            command["value"] = json!(value);
+                            weak.upgrade().is_some_and(|bridge| bridge.send(&command))
+                        },
+                        |previous| button.set_active(previous),
+                    );
+                });
+            }
             row.add_prefix(&button);
             row.set_activatable_widget(Some(&button));
-            let weak = Rc::downgrade(bridge);
-            let select = item["select"].clone();
-            button.connect_toggled(move |button| {
-                if button.is_active()
-                    && let Some(bridge) = weak.upgrade()
-                {
-                    bridge.send(&select);
-                }
-            });
         }
         let details = &item["details"];
         let actions = if details["choices"].is_array() {
