@@ -28,7 +28,7 @@ jobs:
       - name: Restore the native check cache
         uses: ./.github/actions/release-cache
         env:
-          CHECK_ABI: ${{ format('{0}-{1}', '4d287e5804c0bbac58a047683e39fa627fbaa18f', hashFiles('flake.nix', 'flake.lock', 'pkgs/**/*.nix')) }}
+          CHECK_ABI: ${{ format('{0}-{1}', '74e4393595cf2b5857f0da925c4e0dd74ea306e5', hashFiles('flake.nix', 'flake.lock', 'pkgs/**/*.nix')) }}
           CHECK_TOOLCHAIN: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Makefile') }}
         with:
           scope: linux-check-target-X64

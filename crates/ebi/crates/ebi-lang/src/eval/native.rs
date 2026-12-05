@@ -409,7 +409,7 @@ impl Runtime<'_, '_> {
                     ebi_data::sqlite::Request {
                         result: &ty,
                         sql: &sql.text,
-                        tables: Some(&args["tables"]),
+                        tables: &args["tables"],
                         limits: self.limits.data,
                     },
                     span,
