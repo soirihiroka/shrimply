@@ -52,6 +52,7 @@ fn main() {
         });
         let reflection: serde_json::Value =
             serde_json::from_slice(&artifacts.reflection).expect("Slang Metal reflection");
+        let abi = std::str::from_utf8(&artifacts.abi).expect("Slang Metal ABI");
         writeln!(generated, "Module {{ name: {module:?}, source: include_str!(concat!(env!(\"OUT_DIR\"), \"/{}\")), kernels: &[", artifacts.filename).unwrap();
         for entry in reflection["entryPoints"]
             .as_array()
@@ -82,17 +83,16 @@ fn main() {
                 write_fields(&mut generated, parameter, "", 0);
             }
             generated.push_str("], textures: &[\n");
-            for parameter in entry["parameters"].as_array().expect("kernel parameters") {
-                if matches!(
-                    parameter["binding"]["kind"].as_str(),
-                    Some("shaderResource" | "unorderedAccess")
-                ) && parameter["type"]["baseShape"] == "texture2D"
-                {
-                    let name = parameter["name"].as_str().expect("texture name");
-                    let index = parameter["binding"]["index"]
-                        .as_u64()
-                        .expect("texture binding");
-                    writeln!(generated, "({name:?}, {index}),").unwrap();
+            for line in abi.lines() {
+                let mut fields = line.split('\t');
+                if fields.next() == Some("metal-texture") && fields.next() == Some(name) {
+                    let texture = fields.next().expect("texture name");
+                    let index: usize = fields
+                        .next()
+                        .expect("texture binding")
+                        .parse()
+                        .expect("numeric texture binding");
+                    writeln!(generated, "({texture:?}, {index}),").unwrap();
                 }
             }
             generated.push_str("] },\n");
@@ -122,8 +122,15 @@ fn cached_artifacts(
         .collect::<Option<Vec<_>>>()?
         .into_iter()
         .min()?;
+    let filename = format!("{module}.slang");
+    let source = directory.join(&filename);
+    let source = if source.is_file() {
+        source
+    } else {
+        std::path::Path::new(shrimply_slang_build::SHARED_SHADER_MODULES).join(filename)
+    };
     let mut inputs = vec![
-        directory.join(format!("{module}.slang")),
+        source,
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs"),
     ];
     if module == "tracking" {

@@ -451,6 +451,14 @@ static int compile(const CompileRequest& request)
         {
             auto parameter_layout = entry->getParameterByIndex(parameter_index);
             auto parameter = parameter_layout->getVariable();
+            if (request.target == Target::Metal
+                && parameter->getType()->getKind() == slang::TypeReflection::Kind::Resource
+                && (parameter->getType()->getResourceShape() & SLANG_RESOURCE_BASE_SHAPE_MASK)
+                    == SLANG_TEXTURE_2D)
+            {
+                output << "metal-texture\t" << entry->getName() << '\t' << parameter->getName()
+                       << '\t' << parameter_layout->getBindingIndex() << '\n';
+            }
             if (!reflect_variable_rust_type(parameter, output))
                 return 1;
             if (!reflect_type(

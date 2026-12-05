@@ -33,6 +33,8 @@ const PAPER: &str = include_str!(concat!(env!("OUT_DIR"), "/material_paper.wgsl"
 const EGGSHELL: &str = include_str!(concat!(env!("OUT_DIR"), "/material_eggshell.wgsl"));
 const RIPPLE: &str = include_str!(concat!(env!("OUT_DIR"), "/material_ripple.wgsl"));
 const LAYER: &str = include_str!(concat!(env!("OUT_DIR"), "/material_layer.wgsl"));
+const SURFACE_ADAPTER: &str = include_str!(concat!(env!("OUT_DIR"), "/surface_adapter.wgsl"));
+include!(concat!(env!("OUT_DIR"), "/surface_adapter_layout.rs"));
 
 #[allow(dead_code)]
 mod bindings {
@@ -583,14 +585,8 @@ impl Renderer {
                 let source = if builtin {
                     std::borrow::Cow::Borrowed(source.trim_end_matches('\0'))
                 } else {
-                    let source = format!(
-                        "{}\n{}\n{}\n{}",
-                        include_str!("../scene.wgsl"),
-                        include_str!("materials/surface.wgsl"),
-                        include_str!("materials/noise.wgsl"),
-                        source
-                    );
-                    validate(&source, 7)?;
+                    let source = format!("{SURFACE_ADAPTER}\n{source}");
+                    validate(&source)?;
                     std::borrow::Cow::Owned(source)
                 };
                 let code_bytes = source.len();
@@ -708,7 +704,7 @@ impl Renderer {
     }
 }
 
-fn validate(source: &str, expected_resources: usize) -> Result<(), String> {
+fn validate(source: &str) -> Result<(), String> {
     let module = naga::front::wgsl::parse_str(source)
         .map_err(|error| format!("invalid surface shader: {}", error.emit_to_string(source)))?;
     let resources = module
@@ -716,7 +712,9 @@ fn validate(source: &str, expected_resources: usize) -> Result<(), String> {
         .iter()
         .filter(|(_, variable)| variable.binding.is_some())
         .count();
-    if resources != expected_resources || module.entry_points.len() != 6 {
+    if resources != SURFACE_ADAPTER_RESOURCES
+        || module.entry_points.len() != SURFACE_ADAPTER_ENTRIES
+    {
         return Err("a surface shader may only use Ika's inputs and entry points".into());
     }
     naga::valid::Validator::new(

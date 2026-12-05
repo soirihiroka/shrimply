@@ -1,3 +1,6 @@
+#[cfg(feature = "scene")]
+mod shader_adapter;
+
 fn main() {
     #[cfg(feature = "scene")]
     compile();
@@ -26,6 +29,7 @@ fn compile() {
         ("material_eggshell", material_entries),
         ("material_ripple", material_entries),
         ("material_layer", material_entries),
+        ("custom_surface", material_entries),
     ] {
         let artifacts = compiler.compile(
             &shaders.join(format!("{module}.slang")),
@@ -38,4 +42,5 @@ fn compile() {
         )
         .expect("write Ika shader bindings");
     }
+    shader_adapter::write(&output);
 }

@@ -571,7 +571,7 @@ impl Renderer {
         Ok(Submission::new(command, resources))
     }
 
-    /// Pixel operations are performed by render-core/shaders/preview.slang.
+    /// Pixel operations are performed by Ika’s preview Slang kernels.
     /// Parameters use the shared device-buffer ABI; this method only installs GPU addresses.
     pub fn composite(
         &mut self,
