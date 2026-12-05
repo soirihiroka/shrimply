@@ -1,7 +1,6 @@
 use serde_json::{Value, json};
 use shrimply_editing_api::{preview, protocol::PlayerBenchmarkRequest};
 use shrimply_preview_render_core::benchmark;
-use shrimply_project_document::project;
 use std::path::Path;
 
 pub fn benchmark(
@@ -10,7 +9,7 @@ pub fn benchmark(
     dry_run: bool,
     if_revision: Option<&str>,
 ) -> Result<Value, String> {
-    let project = project::load_project_snapshot(path)?;
+    let project = shrimply_editing_runtime::attached::load_saved_snapshot(path)?;
     if let Some(expected) = if_revision
         && preview::revision(&project)? != expected
     {

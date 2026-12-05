@@ -63,6 +63,11 @@ jobs:
           	if test -f crates/application/cli/src/bin/preview_probe.rs; then $(BUILD_ENV) $(CARGO) build --release -p shrimply-cli --bin preview_probe && cp target/release/preview_probe "$(RUNNER_TEMP)/preview-probe/"; fi
           	$(HOST_MEDIA_ENV) ldd "$(RUNNER_TEMP)/preview-probe/gpu_playback" > "$(RUNNER_TEMP)/preview-probe/libraries.txt"
           MAKE
+      - name: Verify schema and discovery
+        run: |
+          exe="$RUNNER_TEMP/preview-probe/preview_probe"
+          "$exe" schema player benchmark | jq -e '.properties.frames != null'
+          "$exe" cli search 'playback performance' | jq -e '.[] | select(.command == "shrimply player benchmark")'
       - uses: actions/upload-artifact@v7
         with:
           name: preview-${{ matrix.name }}
