@@ -38,7 +38,9 @@ impl ExternalImage {
                     .usage(
                         vk::ImageUsageFlags::COLOR_ATTACHMENT
                             | vk::ImageUsageFlags::STORAGE
-                            | vk::ImageUsageFlags::TRANSFER_SRC,
+                            | vk::ImageUsageFlags::TRANSFER_SRC
+                            | vk::ImageUsageFlags::TRANSFER_DST
+                            | vk::ImageUsageFlags::SAMPLED,
                     )
                     .sharing_mode(vk::SharingMode::EXCLUSIVE)
                     .push_next(&mut external),
@@ -124,10 +126,6 @@ impl Drop for ExternalImage {
 }
 
 impl Renderer {
-    pub fn device_uuid(&self) -> [u8; vk::UUID_SIZE] {
-        self.device.device_uuid()
-    }
-
     /// Copies GPU storage only. Completing the transfer lets WGPU reuse its target.
     pub fn copy_external(&self, source: &ExternalImage, value: u64) -> Result<Buffer, String> {
         let length = (source.width as usize)
@@ -135,18 +133,50 @@ impl Renderer {
             .and_then(|count| count.checked_mul(4))
             .ok_or("External frame size overflow")?;
         let output = self.allocate(length)?;
+        self.transfer_external(source, &output, value, false)?;
+        Ok(output)
+    }
+
+    pub fn copy_to_external(
+        &self,
+        image: &ExternalImage,
+        input: &Buffer,
+        value: u64,
+    ) -> Result<(), String> {
+        let required = image.width as u64 * image.height as u64 * 4;
+        if (input.len() as u64) < required {
+            return Err("external Vulkan image input is smaller than its dimensions".into());
+        }
+        self.transfer_external(image, input, value, true)
+    }
+
+    fn transfer_external(
+        &self,
+        source: &ExternalImage,
+        buffer: &Buffer,
+        value: u64,
+        write: bool,
+    ) -> Result<(), String> {
         let command = self.command()?;
+        let access = if write {
+            vk::AccessFlags::TRANSFER_WRITE
+        } else {
+            vk::AccessFlags::TRANSFER_READ
+        };
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)
             .layer_count(1);
+        let source_buffer = [vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
+            .dst_access_mask(vk::AccessFlags::TRANSFER_READ)];
         unsafe {
             self.device.raw.cmd_pipeline_barrier(
                 command,
                 vk::PipelineStageFlags::ALL_COMMANDS,
                 vk::PipelineStageFlags::TRANSFER,
                 vk::DependencyFlags::empty(),
-                &[],
+                if write { &source_buffer } else { &[] },
                 &[],
                 &[vk::ImageMemoryBarrier::default()
                     .image(source.image)
@@ -155,25 +185,36 @@ impl Renderer {
                     .new_layout(vk::ImageLayout::GENERAL)
                     .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
                     .dst_queue_family_index(self.device.family)
-                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
+                    .dst_access_mask(access)],
             );
-            self.device.raw.cmd_copy_image_to_buffer(
-                command,
-                source.image,
-                vk::ImageLayout::GENERAL,
-                output.raw(),
-                &[vk::BufferImageCopy::default()
-                    .image_subresource(
-                        vk::ImageSubresourceLayers::default()
-                            .aspect_mask(vk::ImageAspectFlags::COLOR)
-                            .layer_count(1),
-                    )
-                    .image_extent(vk::Extent3D {
-                        width: source.width,
-                        height: source.height,
-                        depth: 1,
-                    })],
-            );
+            let regions = &[vk::BufferImageCopy::default()
+                .image_subresource(
+                    vk::ImageSubresourceLayers::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .layer_count(1),
+                )
+                .image_extent(vk::Extent3D {
+                    width: source.width,
+                    height: source.height,
+                    depth: 1,
+                })];
+            if write {
+                self.device.raw.cmd_copy_buffer_to_image(
+                    command,
+                    buffer.raw(),
+                    source.image,
+                    vk::ImageLayout::GENERAL,
+                    regions,
+                );
+            } else {
+                self.device.raw.cmd_copy_image_to_buffer(
+                    command,
+                    source.image,
+                    vk::ImageLayout::GENERAL,
+                    buffer.raw(),
+                    regions,
+                );
+            }
             self.device.raw.cmd_pipeline_barrier(
                 command,
                 vk::PipelineStageFlags::TRANSFER,
@@ -190,16 +231,15 @@ impl Renderer {
                     .new_layout(vk::ImageLayout::GENERAL)
                     .src_queue_family_index(self.device.family)
                     .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-                    .src_access_mask(vk::AccessFlags::TRANSFER_READ)],
+                    .src_access_mask(access)],
             );
         }
         self.submit_with_semaphores(
             command,
-            vec![output.clone()],
+            vec![buffer.clone()],
             &[(source.semaphore, value)],
             &[],
         )?
-        .wait()?;
-        Ok(output)
+        .wait()
     }
 }

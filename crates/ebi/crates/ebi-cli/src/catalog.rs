@@ -115,7 +115,7 @@ pub const OPTIONS: &[OptionDefinition] = &[
     OptionDefinition {
         name: "ffmpeg",
         kind: "string",
-        summary: "Override the project FFmpeg executable for video",
+        summary: "Override the standalone ebi FFmpeg executable for video",
     },
     OptionDefinition {
         name: "frame",

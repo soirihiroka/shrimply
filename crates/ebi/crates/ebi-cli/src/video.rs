@@ -1,20 +1,32 @@
-//! Standalone exact-time WebGPU frames streamed to an external FFmpeg encoder.
+//! Exact-time Ebi video export with the host GPU encoder or standalone FFmpeg.
 use crate::{Args, render_scene};
+use ebi_core::Fraction;
 use ebi_lang::Prepared;
 use ebi_render::Renderer;
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
 };
 
 const MAX_VIDEO_FRAMES: u64 = 1_000_000;
 const MAX_ENCODER_DIAGNOSTIC: u64 = 16_384;
 
+pub type NativeExport = fn(VideoExport<'_>) -> Result<String, String>;
+
+pub struct VideoExport<'a> {
+    pub source: &'a Path,
+    pub output: &'a Path,
+    pub frames: u64,
+    pub prepared: Arc<Prepared>,
+}
+
 pub(super) fn render(
-    prepared: &Prepared,
+    prepared: Arc<Prepared>,
     args: &Args,
     lint: &ebi_lang::LintReport,
+    native: Option<NativeExport>,
 ) -> Result<(), String> {
     if args.time.is_some() || args.frame != 0 {
         return Err(
@@ -22,30 +34,77 @@ pub(super) fn render(
                 .into(),
         );
     }
-    let mut renderer = Renderer::default();
-    let (scene, mut options) = render_scene(prepared, args, &mut renderer)?;
-    options.encode_png = false;
+    if let Some(output) = args
+        .output
+        .as_ref()
+        .and_then(|path| path.canonicalize().ok())
+    {
+        let root = args.path.parent().unwrap_or(Path::new("."));
+        if prepared.dependencies.keys().any(|dependency| {
+            let path = ebi_lang::source::dependency_path(dependency);
+            root.join(path)
+                .canonicalize()
+                .is_ok_and(|input| input == output)
+        }) {
+            return Err(format!(
+                "Video export would overwrite a scene input: {}",
+                output.display()
+            ));
+        }
+    }
+    let animation = &prepared.animation;
+    let rate = animation.rate;
+    let (width, height) = (animation.width, animation.height);
     let duration = args
         .duration
-        .or_else(|| (!scene.animation().indefinite).then_some(scene.animation().duration))
+        .or_else(|| (!animation.indefinite).then_some(animation.duration))
         .ok_or("this timeline waits forever; provide --duration 10s to render a finite video")?;
-    // Validate output size/work limits before starting the encoder.
-    renderer.record(&scene, scene.animation().frame_time(0)?, &options)?;
-    let mut result = encode(
-        args,
-        scene.animation().rate,
-        duration,
-        options.width,
-        options.height,
-        |index, output| {
-            let frame =
-                renderer.render_opaque(&scene, scene.animation().frame_time(index)?, &options)?;
-            output
-                .write_all(&frame.rgba)
-                .map_err(|error| error.to_string())?;
-            Ok(frame.rgba.len())
-        },
-    )?;
+    let mut result = if let Some(export) = native {
+        if args.ffmpeg.is_some() {
+            return Err("--ffmpeg is available in the standalone ebi executable".into());
+        }
+        let (output, frames) = video_output(args, rate, duration, width, height)?;
+        let started = std::time::Instant::now();
+        let encoder = export(VideoExport {
+            source: &args.path,
+            output,
+            frames,
+            prepared: prepared.clone(),
+        })?;
+        video_result(
+            output,
+            &encoder,
+            frames,
+            rate,
+            duration,
+            [width, height],
+            started,
+        )
+    } else {
+        let mut renderer = Renderer::default();
+        let (scene, mut options) = render_scene(&prepared, args, &mut renderer)?;
+        options.encode_png = false;
+        // Validate render limits before starting the external encoder.
+        renderer.record(&scene, scene.animation().frame_time(0)?, &options)?;
+        encode(
+            args,
+            rate,
+            duration,
+            options.width,
+            options.height,
+            |index, output| {
+                let frame = renderer.render_opaque(
+                    &scene,
+                    scene.animation().frame_time(index)?,
+                    &options,
+                )?;
+                output
+                    .write_all(&frame.rgba)
+                    .map_err(|error| error.to_string())?;
+                Ok(frame.rgba.len())
+            },
+        )?
+    };
     result["statistics"] = serde_json::to_value(&prepared.statistics).map_err(|e| e.to_string())?;
     result["performance"] =
         serde_json::to_value(crate::performance_diagnostics(&prepared.performance))
@@ -164,14 +223,13 @@ fn ffmpeg(
     ))
 }
 
-pub(super) fn encode(
+fn video_output(
     args: &Args,
-    rate: ebi_core::Fraction,
-    duration: ebi_core::Fraction,
+    rate: Fraction,
+    duration: Fraction,
     width: u32,
     height: u32,
-    mut frame: impl FnMut(u64, &mut dyn Write) -> Result<usize, String>,
-) -> Result<serde_json::Value, String> {
+) -> Result<(&Path, u64), String> {
     let output = args
         .output
         .as_ref()
@@ -188,6 +246,18 @@ pub(super) fn encode(
             "video needs 1..={MAX_VIDEO_FRAMES} frames, got {frames}"
         ));
     }
+    Ok((output, frames))
+}
+
+pub(super) fn encode(
+    args: &Args,
+    rate: Fraction,
+    duration: Fraction,
+    width: u32,
+    height: u32,
+    mut frame: impl FnMut(u64, &mut dyn Write) -> Result<usize, String>,
+) -> Result<serde_json::Value, String> {
+    let (output, frames) = video_output(args, rate, duration, width, height)?;
     let directory = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -265,7 +335,27 @@ pub(super) fn encode(
     temporary
         .persist(output)
         .map_err(|e| format!("cannot publish video: {e}"))?;
-    Ok(
-        serde_json::json!({"ok":true,"output":output,"encoder":codec.name,"frames":frames,"rate":rate.to_string(),"duration":duration.to_string(),"render_micros":started.elapsed().as_micros(),"width":width,"height":height}),
-    )
+    Ok(video_result(
+        output,
+        codec.name,
+        frames,
+        rate,
+        duration,
+        [width, height],
+        started,
+    ))
+}
+
+fn video_result(
+    output: &Path,
+    encoder: &str,
+    frames: u64,
+    rate: Fraction,
+    duration: Fraction,
+    [width, height]: [u32; 2],
+    started: std::time::Instant,
+) -> serde_json::Value {
+    serde_json::json!({"ok":true,"output":output,"encoder":encoder,"frames":frames,
+        "rate":rate.to_string(),"duration":duration.to_string(),"render_micros":started.elapsed().as_micros(),
+        "width":width,"height":height})
 }

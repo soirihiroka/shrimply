@@ -5,6 +5,7 @@ use shrimply_render_vulkan as gpu;
 #[path = "../../preview-render-core/src/gpu_alpha_mask.rs"]
 mod alpha_mask;
 pub mod analysis;
+mod ebi;
 #[path = "../../preview-render-core/src/gpu_effects.rs"]
 mod effects;
 #[path = "../../preview-render-core/src/gpu_layered_image.rs"]
@@ -90,6 +91,7 @@ pub struct Compositor {
     used_layered_sources: HashSet<(String, usize)>,
     sam2_proxy: Option<Buffer>,
     sam2_target: Option<shrimply_visual_core::sam2::analysis::AnalysisTarget>,
+    ebi_gpu: Option<ebi::Output>,
     #[cfg(target_os = "linux")]
     manim: Option<shrimply_manim_wgpu::vulkan::Renderer>,
     #[cfg(target_os = "linux")]
@@ -106,7 +108,7 @@ impl Compositor {
         let renderer = Renderer::new()?;
         Ok(Self {
             presentation: None,
-            scene: Scene::default(),
+            scene: ebi::scene(),
             morphs: HashMap::new(),
             used_morphs: HashSet::new(),
             renderer,
@@ -119,6 +121,7 @@ impl Compositor {
             used_layered_sources: HashSet::new(),
             sam2_proxy: None,
             sam2_target: None,
+            ebi_gpu: None,
             #[cfg(target_os = "linux")]
             manim: None,
             #[cfg(target_os = "linux")]
@@ -430,7 +433,13 @@ impl Compositor {
                     }
                 },
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
-                Source::Generated(frame) => self.renderer.upload(&frame.rasterize()?)?,
+                Source::Generated(frame) => {
+                    if let Some(visual) = frame.visual.ebi() {
+                        self.render_ebi(frame, visual)?
+                    } else {
+                        self.renderer.upload(&frame.rasterize()?)?
+                    }
+                }
                 Source::Background(uniforms) => {
                     let (buffer, submission) = self.renderer.background(uniforms)?;
                     submissions.push(submission);

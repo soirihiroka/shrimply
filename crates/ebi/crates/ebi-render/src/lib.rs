@@ -13,10 +13,16 @@ mod pick;
 mod svg;
 mod texture;
 use ebi_core::cache::Cache;
+#[cfg(not(target_arch = "wasm32"))]
+pub use ika::video::DecoderBackend as VideoBackend;
+pub use ika::video::Mode as VideoMode;
 pub use pick::Hit;
 #[cfg(target_arch = "wasm32")]
 pub use texture::TextureBake;
 pub use texture::{install_texture_drawing, install_texture_shader};
+#[cfg(not(target_arch = "wasm32"))]
+pub use video::Frame as VideoFrame;
+mod video;
 use web_time::Instant;
 
 #[derive(Clone, Debug)]
@@ -63,6 +69,7 @@ pub struct Scene {
     times: SampleTimes,
     layer_times: Vec<SampleTimes>,
     shader_images: bool,
+    has_video: bool,
 }
 impl Scene {
     pub fn animation(&self) -> &Animation {
@@ -89,6 +96,7 @@ pub struct Recording {
     pub record_micros: u64,
     work: usize,
     bytes: usize,
+    has_video: bool,
     pub(crate) backdrop: bool,
     pub(crate) commands: Vec<draw::Command>,
 }
@@ -99,6 +107,7 @@ impl Recording {
         started: Instant,
         work: usize,
         commands: Vec<draw::Command>,
+        has_video: bool,
     ) -> Self {
         let bytes =
             std::mem::size_of::<Self>() + commands.iter().map(draw::Command::bytes).sum::<usize>();
@@ -111,6 +120,7 @@ impl Recording {
             record_micros: started.elapsed().as_micros().try_into().unwrap_or(u64::MAX),
             work,
             bytes,
+            has_video,
             backdrop,
             commands,
         }
@@ -124,17 +134,45 @@ impl Recording {
             .work
             .checked_add(overlay.work)
             .ok_or("Ebi overlay work overflow")?;
+        let has_video = base.has_video || overlay.has_video;
         Ok(Self::new(
             base.width,
             base.height,
             Instant::now(),
             work,
             vec![draw::Command::Replay(base), draw::Command::Replay(overlay)],
+            has_video,
         ))
     }
 
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn video_frames(&self) -> Vec<&VideoFrame> {
+        if !self.has_video {
+            return Vec::new();
+        }
+        fn visit<'a>(commands: &'a [draw::Command], frames: &mut Vec<&'a VideoFrame>) {
+            for command in commands {
+                match command {
+                    draw::Command::Draw(primitive) => {
+                        if let Some(draw::Image::NativeVideo(video)) = &primitive.image {
+                            frames.push(video);
+                        }
+                    }
+                    draw::Command::Layer { commands, .. } => visit(commands, frames),
+                    draw::Command::Replay(recording) if recording.has_video => {
+                        visit(&recording.commands, frames)
+                    }
+                    draw::Command::Replay(_) => {}
+                }
+            }
+        }
+        let mut frames = Vec::new();
+        visit(&self.commands, &mut frames);
+        frames
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -217,6 +255,7 @@ pub struct Renderer {
     pub geometry_key_hits: u64,
     geometry_cache: Cache<String, geometry::PreparedPath, Rc<geometry::PreparedPath>>,
     geometry_hints: BTreeMap<geometry::GeometryIdentity, geometry::GeometryHint>,
+    video: video::Playback,
 }
 impl Default for Renderer {
     fn default() -> Self {
@@ -242,6 +281,7 @@ impl Renderer {
             renderer: self,
             work: options.max_work,
             commands: Vec::new(),
+            video: None,
         };
         for element in elements {
             drawing.element(&context, element, Reveal::default())?;
@@ -252,6 +292,7 @@ impl Renderer {
             started,
             options.max_work - drawing.work,
             drawing.commands,
+            false,
         ))
     }
 
@@ -276,6 +317,7 @@ impl Renderer {
                 geometry::MAX_GEOMETRY_CACHE_ENTRIES,
             ),
             geometry_hints: BTreeMap::new(),
+            video: video::Playback::default(),
         }
     }
     /// Preserve immutable path geometry across source, style, timing and viewport edits.
@@ -320,6 +362,14 @@ impl Renderer {
             });
         }
         let animation = Arc::new(animation);
+        let has_video = animation
+            .layers
+            .iter()
+            .any(|layer| video::contains(&layer.element))
+            || animation.list_views.elements().any(video::contains);
+        if !has_video {
+            self.video.clear();
+        }
         self.previous = Some((key.clone(), animation.clone()));
         Ok(Scene {
             shader_images: animation.reactive.has_shader_images(),
@@ -327,6 +377,7 @@ impl Renderer {
             key,
             times,
             layer_times,
+            has_video,
         })
     }
     /// Force every current/future path for full CLI validation. Interactive scene
@@ -372,6 +423,7 @@ impl Renderer {
         self.geometry_cache.clear();
         self.geometry_hints.clear();
         self.previous = None;
+        self.video.clear();
     }
     pub fn frame_state(
         &mut self,
@@ -410,7 +462,7 @@ impl Renderer {
         time: Fraction,
         options: &Options,
     ) -> Result<Arc<Recording>, String> {
-        self.record_mode(scene, time, options, false)
+        self.record_mode(scene, time, options, false, VideoMode::Export)
     }
 
     /// Sample directly displayed shaders as GPU work for a WebGPU renderer.
@@ -420,7 +472,34 @@ impl Renderer {
         time: Fraction,
         options: &Options,
     ) -> Result<Arc<Recording>, String> {
-        self.record_mode(scene, time, options, true)
+        self.record_gpu_video(scene, time, options, VideoMode::Export)
+    }
+
+    pub fn record_gpu_video(
+        &mut self,
+        scene: &Scene,
+        time: Fraction,
+        options: &Options,
+        mode: VideoMode,
+    ) -> Result<Arc<Recording>, String> {
+        self.record_mode(scene, time, options, true, mode)
+    }
+
+    pub fn set_video_waker(&mut self, wake: Option<video::Wake>) {
+        self.video.set_waker(wake);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_video_backend(&mut self, backend: VideoBackend) {
+        self.video.set_backend(backend);
+    }
+
+    pub fn video_changed(&self) -> bool {
+        self.video.changed()
+    }
+
+    pub fn video_pending(&self) -> bool {
+        self.video.pending()
     }
 
     fn record_mode(
@@ -429,25 +508,34 @@ impl Renderer {
         time: Fraction,
         options: &Options,
         shader_images: bool,
+        mode: VideoMode,
     ) -> Result<Arc<Recording>, String> {
         let started = Instant::now();
         options.validate_pixels()?;
         let key = record_key(scene, time, options, shader_images)?;
-        if let Some(recording) = self.recordings.get(&key) {
+        if !scene.has_video
+            && let Some(recording) = self.recordings.get(&key)
+        {
             self.cache_hits += 1;
             return Ok(recording);
         }
         let state = self.frame_state_at(scene, key.state.clone(), options)?;
-        let (work, commands) = self.draw_history(scene, &state, &key, options)?;
+        self.video.begin_frame();
+        let drawn = self.draw_history(scene, &state, &key, options, time, mode);
+        self.video.end_frame();
+        let (work, commands) = drawn?;
         let recording = Arc::new(Recording::new(
             options.width,
             options.height,
             started,
             work,
             commands,
+            scene.has_video,
         ));
-        let bytes = recording.bytes();
-        self.recordings.insert(key, recording.clone(), bytes);
+        if !scene.has_video {
+            let bytes = recording.bytes();
+            self.recordings.insert(key, recording.clone(), bytes);
+        }
         Ok(recording)
     }
     #[cfg(not(target_arch = "wasm32"))]

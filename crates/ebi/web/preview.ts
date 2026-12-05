@@ -4,10 +4,11 @@ export type Evaluation = { readonly metadata: string; free(): void };
 export type Player = {
   resize(width: number, height: number): void;
   show(evaluation: Evaluation): number;
-  draw_async(milliseconds: number): Promise<void>;
+  draw_async(milliseconds: number, playing?: boolean): Promise<void>;
   draw_inspector(runs: string): Uint32Array;
   readonly indefinite: boolean;
   readonly needs_recovery: boolean;
+  readonly video_pending: boolean;
   free(): void;
 };
 
@@ -117,9 +118,10 @@ export function mountPreview(
     return player;
   }
 
+  let videoPending = false;
   function schedule() {
     if (!signal.aborted && onScreen && requested && !failed && !frame && !drawing &&
-        (applied !== requested || dirtySize || seekTime !== undefined || !paused && !playback.hidden)) {
+        (applied !== requested || dirtySize || seekTime !== undefined || videoPending || !paused && !playback.hidden)) {
       frame = requestAnimationFrame((now) => {
         frame = 0;
         drawing = draw(now).finally(() => {
@@ -164,12 +166,14 @@ export function mountPreview(
       if (seek !== undefined || startTime === undefined) startTime = sample - (seek ?? position);
       const elapsed = Math.max(0, sample - startTime);
       const time = seek ?? (paused || playback.hidden ? position : indefinite ? elapsed : elapsed % duration);
-      await renderer.draw_async(time);
+      await renderer.draw_async(time, seek === undefined && !paused && !playback.hidden);
+      videoPending = renderer.video_pending;
       if (signal.aborted || requested !== evaluation) return;
       position = time;
       stopLoading();
       if (seekTime === undefined && !timeline.hidden) setPosition(time);
     } catch (error) {
+      videoPending = false;
       if (!renderer) player = undefined;
       if (signal.aborted || requested !== evaluation) return;
       if (renderer?.needs_recovery && !recovering) {

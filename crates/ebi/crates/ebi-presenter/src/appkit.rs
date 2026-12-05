@@ -234,7 +234,7 @@ impl Stage {
             let image = native_image(&frame)?;
             self.image_view.setImage(Some(&image));
         }
-        Ok(player.playing())
+        Ok(player.needs_frames())
     }
 
     fn fail(&self, error: String) {

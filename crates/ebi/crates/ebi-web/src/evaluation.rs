@@ -88,6 +88,10 @@ impl Evaluator {
             metadata: json!({ "result": result, "inputs": inputs }).to_string(),
         })
     }
+
+    pub fn set_video_source(&mut self, path: String, source: web_sys::Blob) {
+        self.sources.set_video(path, source);
+    }
 }
 
 impl Evaluator {
@@ -129,6 +133,7 @@ impl Evaluator {
         overrides: &BTreeMap<String, Json>,
     ) -> Result<Prepared, JsValue> {
         self.sources.take_missing();
+        self.sources.take_missing_video();
         self.engine
             .prepare_json(path, &self.sources, overrides)
             .map_err(|diagnostic| self.diagnostic(path, diagnostic))
@@ -143,12 +148,25 @@ impl Evaluator {
         let mut graphics = graphics;
         let mut headless = None;
         let mut requested = BTreeSet::new();
+        let mut video_requested = BTreeSet::new();
         let mut budget = self.engine.limits.data.max_bytes;
         for _ in 0..128 {
             let (result, bake) = TextureBake::capture(|| self.prepare(path, overrides));
             let missing = self.sources.take_missing();
-            if result.is_ok() || missing.is_empty() && bake.is_none() {
+            let videos = self.sources.take_missing_video();
+            if result.is_ok() || missing.is_empty() && videos.is_empty() && bake.is_none() {
                 return result;
+            }
+            for video in videos {
+                if video_requested.len() >= fonts::RESOURCE_CACHE_ENTRIES
+                    || !video_requested.insert(video.clone())
+                {
+                    return Err(JsError::new(
+                        "Ebi resources exceed the browser video source budget",
+                    )
+                    .into());
+                }
+                self.sources.probe_video(video).await?;
             }
             if let Some(bake) = bake {
                 let graphics = match graphics.as_deref_mut() {

@@ -28,11 +28,13 @@ pub enum Target {
     VulkanPortable,
     VulkanWordStorage,
     SpirvPortable,
+    Wgsl,
 }
 
 #[repr(C)]
 struct CompileRequest {
     directory: *const c_char,
+    shared_modules: *const c_char,
     module: *const c_char,
     target: Target,
     code_path: *const c_char,
@@ -63,7 +65,10 @@ pub struct Compiler {
 impl Compiler {
     pub fn new(directory: &Path, output: &Path) -> Self {
         // Track file edits explicitly as well as directory additions/removals.
-        let mut pending = vec![directory.to_path_buf()];
+        let mut pending = vec![
+            directory.to_path_buf(),
+            PathBuf::from(crate::SHARED_SHADER_MODULES),
+        ];
         while let Some(path) = pending.pop() {
             println!("cargo:rerun-if-changed={}", path.display());
             if path.is_dir() {
@@ -149,6 +154,7 @@ impl Compiler {
             Target::Cuda => "cu",
             Target::Metal => "metal",
             Target::Host => "cpp",
+            Target::Wgsl => "wgsl",
         };
         let filename = format!("{artifact_name}.{extension}");
         let code = self.output.join(&filename);
@@ -158,6 +164,7 @@ impl Compiler {
         let abi = self.output.join(format!("{artifact_name}.{extension}.abi"));
         let strings = [
             self.directory.as_path(),
+            Path::new(crate::SHARED_SHADER_MODULES),
             Path::new(module),
             &code,
             &reflection,
@@ -166,7 +173,14 @@ impl Compiler {
         .map(|path| {
             CString::new(path.as_os_str().as_encoded_bytes()).expect("Slang path contains NUL")
         });
-        let [directory, module_name, code_path, reflection_path, abi_path] = &strings;
+        let [
+            directory,
+            shared_modules,
+            module_name,
+            code_path,
+            reflection_path,
+            abi_path,
+        ] = &strings;
         let entries: Vec<_> = entries
             .iter()
             .map(|entry| CString::new(*entry).expect("entry point contains NUL"))
@@ -174,6 +188,7 @@ impl Compiler {
         let entry_pointers: Vec<_> = entries.iter().map(|entry| entry.as_ptr()).collect();
         let request = CompileRequest {
             directory: directory.as_ptr(),
+            shared_modules: shared_modules.as_ptr(),
             module: module_name.as_ptr(),
             target,
             code_path: code_path.as_ptr(),

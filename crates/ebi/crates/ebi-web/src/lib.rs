@@ -3,7 +3,7 @@
 use ebi_core::code::{Document, Highlight, Language, normalize_highlights};
 use ebi_core::{Animation, math::to_f64};
 use ebi_lang::editing::parse_source;
-use ebi_render::{GpuRenderer, Options, Recording, Renderer, Scene, TextureBake, wgpu};
+use ebi_render::{GpuRenderer, Options, Recording, Renderer, Scene, TextureBake, VideoMode, wgpu};
 use panko_core::{Time, nonnegative_frame_index};
 use std::{sync::Arc, time::Duration};
 use wasm_bindgen::prelude::*;
@@ -13,6 +13,11 @@ mod fonts;
 mod playback;
 
 use evaluation::{Evaluation, Evaluator};
+
+#[wasm_bindgen]
+pub fn configure_video_worker(url: String) -> Result<(), JsError> {
+    ika::video::configure_worker(url).map_err(|error| JsError::new(&error))
+}
 
 /// Highlight with the native expression editor or Code parser, returning UTF-8-safe runs.
 #[wasm_bindgen]
@@ -166,6 +171,10 @@ impl Player {
         self.evaluator.set_source(path, bytes);
     }
 
+    pub fn set_video_source(&mut self, path: String, source: web_sys::Blob) {
+        self.evaluator.set_video_source(path, source);
+    }
+
     /// Prepare the main module and return its duration in seconds.
     pub fn load(&mut self, path: &str) -> Result<f64, JsValue> {
         let prepared = self.evaluator.prepare(path, &Default::default())?;
@@ -218,10 +227,48 @@ impl Player {
     }
 
     /// Draw a sample, waiting for any newly evaluated Texture.draw operations.
-    pub async fn draw_async(&mut self, milliseconds: f64) -> Result<(), JsError> {
+    pub async fn draw_async(
+        &mut self,
+        milliseconds: f64,
+        playing: Option<bool>,
+    ) -> Result<(), JsError> {
+        let mode = if playing.unwrap_or(false) {
+            VideoMode::Playback
+        } else {
+            VideoMode::Scrub
+        };
+        self.draw_with_bakes(milliseconds, mode).await
+    }
+
+    pub async fn draw_exact_async(&mut self, milliseconds: f64) -> Result<(), JsError> {
+        for _ in 0..1800 {
+            self.draw_with_bakes(milliseconds, VideoMode::Export)
+                .await?;
+            if !self.renderer.video_pending() {
+                return Ok(());
+            }
+            let wait = js_sys::Promise::new(&mut |accept, _| {
+                if let Some(window) = web_sys::window() {
+                    if window
+                        .set_timeout_with_callback_and_timeout_and_arguments_0(&accept, 16)
+                        .is_ok()
+                    {
+                        return;
+                    }
+                }
+                let _ = accept.call0(&JsValue::UNDEFINED);
+            });
+            wasm_bindgen_futures::JsFuture::from(wait)
+                .await
+                .map_err(|_| JsError::new("video export wait failed"))?;
+        }
+        Err(JsError::new("timed out waiting for an exact video frame"))
+    }
+
+    async fn draw_with_bakes(&mut self, milliseconds: f64, mode: VideoMode) -> Result<(), JsError> {
         self.graphics.playback.wait_for_slot().await?;
         for _ in 0..128 {
-            let (result, bake) = TextureBake::capture(|| self.draw(milliseconds));
+            let (result, bake) = TextureBake::capture(|| self.draw_mode(milliseconds, mode));
             let Some(bake) = bake.filter(|_| result.is_err()) else {
                 return result;
             };
@@ -242,8 +289,19 @@ impl Player {
         self.graphics.playback.needs_recovery()
     }
 
+    #[wasm_bindgen(getter)]
+    pub fn video_pending(&self) -> bool {
+        self.renderer.video_pending()
+    }
+
     /// Evaluate and present one sample at an elapsed browser-clock time.
     pub fn draw(&mut self, milliseconds: f64) -> Result<(), JsError> {
+        self.draw_mode(milliseconds, VideoMode::Scrub)
+    }
+}
+
+impl Player {
+    fn draw_mode(&mut self, milliseconds: f64, mode: VideoMode) -> Result<(), JsError> {
         self.graphics.playback.ready()?;
         if !milliseconds.is_finite() || milliseconds < 0. {
             return Err(JsError::new("Playback time must be nonnegative and finite"));
@@ -272,8 +330,11 @@ impl Player {
         };
         let recording = self
             .renderer
-            .record_gpu(scene, time, &options)
+            .record_gpu_video(scene, time, &options, mode)
             .map_err(|error| JsError::new(&error))?;
+        if mode == VideoMode::Export && self.renderer.video_pending() {
+            return Ok(());
+        }
         if self
             .presented
             .as_ref()
@@ -296,9 +357,7 @@ impl Player {
         self.presented = Some(recording);
         Ok(())
     }
-}
 
-impl Player {
     fn show_animation(&mut self, animation: Animation) -> Result<f64, JsError> {
         let duration = to_f64(animation.duration).map_err(|error| JsError::new(&error))?;
         self.scene = Some(
