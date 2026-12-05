@@ -13,12 +13,14 @@ let bandwidth = reflect(2)
 let xs = LinearScale(domain=[-5, 40], range=[-180pt, 180pt])
 let ys = LinearScale(domain=[0, 0.08], range=[80pt, -80pt])
 let bars = <Histogram values={highs} bins={bins} normalization="density" x_scale={xs} y_scale={ys} fill="blue4"/>
-let estimate = <DensityPlot values={highs} bandwidth={bandwidth} x_scale={xs} y_scale={ys} fill="orange3"/>
+let estimate = <DensityPlot values={highs} bandwidth={bandwidth} x_scale={xs} y_scale={ys} fill="orange3" shade={false}/>
 let ax = NumberPlane(x_range=[-5, 40, 5], y_range=[0, 0.08, 0.02], x_length=360pt, y_length=160pt)
-<Plot axes={ax} font_size={10pt}/>
-<Text text="Density" position={[-140pt, -100pt]} font_size={12pt}/>
-<Text text="Daily high (°C)" position={[0pt, 112pt]} font_size={12pt}/>
-bars
+<Plot axes={ax} edge_axes={true} font_size={10pt}>
+    {bars}
+    {estimate}
+</Plot>
+<Text text="Density" position={[-218pt, 0pt]} rotation={-90deg} font_size={12pt}/>
+<Text text="Daily high (°C)" position={[0pt, 104pt]} font_size={12pt}/>
 estimate.create(duration=1s)
 wait(500ms)
 estimate.uncreate(duration=1s)

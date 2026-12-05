@@ -2,21 +2,47 @@ use super::*;
 use crate::charts::plots::{boolean, fraction, numbers, text};
 use ika::layout::graph::Axis as PlotAxis;
 
+enum FrameLayer {
+    Complete,
+    Grid,
+    Axes,
+}
+
+fn frame(
+    name: &str,
+    args: &Values,
+    context: &Context<'_>,
+    op: Op,
+    layer: FrameLayer,
+) -> Result<Value, String> {
+    let mut chart = Chart::new(name, args, context)?;
+    Plot {
+        axes: Coordinates::read(args)?,
+        args,
+        chart: &mut chart,
+        ink: &color(args, "fill", "light3")?,
+        width: positive(num(args, "stroke_width", 2.)?, "stroke_width")?,
+    }
+    .frame(op, layer)?;
+    chart.finish()
+}
+
 pub(super) fn evaluate(
     name: &str,
     args: &Values,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
+    let operation = op(name);
+    if let Some(op @ (Op::Frame | Op::XAxis | Op::YAxis)) = operation {
+        return frame(name, args, &context, op, FrameLayer::Complete);
+    }
     let mut axes = Coordinates::read(args)?;
     let mut chart = Chart::new(name, args, &context)?;
     let ink = color(
         args,
         "fill",
         if matches!(name, "NumberLine" | "UnitInterval")
-            || matches!(
-                op(name),
-                Some(Op::Frame | Op::XAxis | Op::YAxis | Op::XLabel | Op::YLabel | Op::AxisLabels)
-            )
+            || matches!(operation, Some(Op::XLabel | Op::YLabel | Op::AxisLabels))
         {
             "light3"
         } else {
@@ -36,7 +62,7 @@ pub(super) fn evaluate(
         baseline.draw(&mut chart, "x", x, 0., false, false)?;
         return chart.finish();
     }
-    let op = op(name).ok_or_else(|| format!("unknown plot '{name}'"))?;
+    let op = operation.ok_or_else(|| format!("unknown plot '{name}'"))?;
     if op == Op::Origin {
         let [x, y] = axes.point([axes.x.baseline(), axes.y.baseline()])?;
         return vec2(x, y);
@@ -62,7 +88,6 @@ pub(super) fn evaluate(
         width,
     };
     match op {
-        Op::Frame | Op::XAxis | Op::YAxis => plot.frame(op)?,
         Op::AxisLabels | Op::XLabel | Op::YLabel => plot.labels(op)?,
         Op::Derivative | Op::Integral | Op::Polar | Op::Parametric => {
             let breaks = if args.contains_key("discontinuities") {
@@ -276,7 +301,14 @@ pub(super) fn evaluate(
                 )?;
             }
         }
-        Op::ToPoint | Op::ToCoords | Op::FromPolar | Op::ToPolar | Op::Origin => unreachable!(),
+        Op::Frame
+        | Op::XAxis
+        | Op::YAxis
+        | Op::ToPoint
+        | Op::ToCoords
+        | Op::FromPolar
+        | Op::ToPolar
+        | Op::Origin => unreachable!(),
     }
     chart.finish()
 }
@@ -401,9 +433,8 @@ impl Plot<'_, '_> {
         Ok(())
     }
 
-    fn frame(&mut self, op: Op) -> Result<(), String> {
+    fn frame(&mut self, op: Op, layer: FrameLayer) -> Result<(), String> {
         let ink = self.ink;
-        let style = AxisStyle::read(self.args, ink, self.width)?;
         let axes = self.axes;
         let plane = self
             .args
@@ -411,7 +442,7 @@ impl Plot<'_, '_> {
             .map(|value| field(value, "plane")?.string())
             .transpose()?
             .unwrap_or("cartesian");
-        if op == Op::Frame {
+        if op == Op::Frame && !matches!(layer, FrameLayer::Axes) {
             let xs = axes.x.span();
             let ys = axes.y.span();
             if plane == "polar" {
@@ -465,22 +496,30 @@ impl Plot<'_, '_> {
                 }
             }
         }
+        if matches!(layer, FrameLayer::Grid) {
+            return Ok(());
+        }
+        let edge_axes = boolean(self.args, "edge_axes", false)?;
+        let baseline = |axis: Axis| {
+            if edge_axes {
+                Ok(axis.span()[0])
+            } else {
+                axis.coordinate(axis.baseline())
+            }
+        };
+        let mut style = AxisStyle::read(self.args, ink, self.width)?;
+        style.tips &= !edge_axes;
         if op != Op::YAxis {
-            style.draw(
-                self.chart,
-                "x",
-                axes.x,
-                axes.y.coordinate(axes.y.baseline())?,
-                false,
-                false,
-            )?;
+            style.draw(self.chart, "x", axes.x, baseline(axes.y)?, false, false)?;
         }
         if op != Op::XAxis {
+            style.show_zero =
+                edge_axes || op == Op::YAxis || axes.x.baseline() != 0. || axes.y.baseline() != 0.;
             style.draw(
                 self.chart,
                 "y",
                 axes.y,
-                axes.x.coordinate(axes.x.baseline())?,
+                baseline(axes.x)?,
                 true,
                 plane == "complex",
             )?;
@@ -527,6 +566,7 @@ struct AxisStyle<'a> {
     width: f64,
     size: f64,
     show_labels: bool,
+    show_zero: bool,
     tips: bool,
 }
 
@@ -541,6 +581,7 @@ impl<'a> AxisStyle<'a> {
             width,
             size: positive(num(args, "font_size", 12.)?, "font_size")?,
             show_labels: boolean(args, "show_labels", true)?,
+            show_zero: true,
             tips: boolean(args, "tips", true)?,
         })
     }
@@ -586,7 +627,7 @@ impl<'a> AxisStyle<'a> {
                 self.width,
                 0.8,
             )?;
-            if self.show_labels && index % label_every == 0 && !(vertical && tick == 0.) {
+            if self.show_labels && index % label_every == 0 && (tick != 0. || self.show_zero) {
                 let mut label = number_label(tick, false);
                 if imaginary {
                     label.push('i');
@@ -661,29 +702,50 @@ pub(super) fn layout(args: &Values, context: Context<'_>) -> Result<Value, Strin
     let axes = Coordinates::read(args)?;
     let chart = Chart::new("Plot", args, &context)?;
     let mut children = Vec::new();
-    if !boolean(args, "hide_axes", false)? {
-        let mut frame = Values::new();
-        for key in ["axes", "font", "font_size", "stroke_width"] {
+    let foreground = if boolean(args, "hide_axes", false)? {
+        None
+    } else {
+        let edge_axes = boolean(args, "edge_axes", false)?;
+        let mut settings = Values::new();
+        for key in ["axes", "font", "font_size", "stroke_width", "edge_axes"] {
             if let Some(value) = args.get(key) {
-                frame.insert(key.into(), value.clone());
+                settings.insert(key.into(), value.clone());
             }
         }
-        frame.insert(
+        if edge_axes && field(required(args, "axes")?, "plane")?.string()? != "cartesian" {
+            settings.insert(
+                "id".into(),
+                Value::String(format!("{}/grid", chart.id).into()),
+            );
+            children.push(frame(
+                "Axes.frame",
+                &settings,
+                &context,
+                Op::Frame,
+                FrameLayer::Grid,
+            )?);
+        }
+        settings.insert(
             "id".into(),
             Value::String(format!("{}/axes", chart.id).into()),
         );
-        children.push(evaluate(
-            "Axes.frame",
-            &frame,
-            Context {
-                native_work: &mut *context.native_work,
-                ..context
-            },
-        )?);
-    }
+        let layer = if edge_axes {
+            FrameLayer::Axes
+        } else {
+            FrameLayer::Complete
+        };
+        let axes = frame("Axes.frame", &settings, &context, Op::Frame, layer)?;
+        if edge_axes {
+            Some(axes)
+        } else {
+            children.push(axes);
+            None
+        }
+    };
     if let Some(values) = args.get("children") {
         children.extend(values.list()?.iter().cloned());
     }
+    children.extend(foreground);
     let mut layout = args.clone();
     layout.insert("id".into(), Value::String(chart.id.clone().into()));
     layout.insert("children".into(), Value::List(children.into()));
