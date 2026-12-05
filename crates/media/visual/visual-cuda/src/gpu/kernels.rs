@@ -66,6 +66,35 @@ impl PreviewModule {
         }
     }
 
+    pub(crate) unsafe fn composite_aligned_layers(
+        &self,
+        stream: &Arc<CudaStream>,
+        layers: &DeviceBuffer<Nv12LayerParams>,
+        output: &mut DeviceBuffer<u32>,
+        size: project::CanvasSize,
+        background: u32,
+    ) -> Result<(), DriverError> {
+        let block = (32, 8, 1);
+        let config = LaunchConfig {
+            grid_dim: (
+                size.width.div_ceil(block.0),
+                size.height.div_ceil(block.1),
+                1,
+            ),
+            block_dim: block,
+            shared_mem_bytes: 0,
+        };
+        unsafe {
+            cuda_launch! {
+                kernel: composite_aligned_layers,
+                stream: stream,
+                module: &self.0,
+                config: config,
+                args: [slice(layers), output.cu_deviceptr(), size.width, size.height, background]
+            }
+        }
+    }
+
     pub(crate) unsafe fn composite_layered_image_layer(
         &self,
         stream: &Arc<CudaStream>,

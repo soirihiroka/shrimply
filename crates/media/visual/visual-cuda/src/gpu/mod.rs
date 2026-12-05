@@ -12,7 +12,7 @@ use ffmpeg_next::{frame as ffmpeg_frame, sys as ffmpeg_sys};
 use shrimply_gpu_cuda::{CudaContext, CudaEvent, CudaStream, DeviceCopy, LaunchConfig, sys};
 use shrimply_gpu_cuda_memory::GpuBuffer as DeviceBuffer;
 use shrimply_project_document::project::{CanvasSize, Color};
-use shrimply_render_core::{LayerCompositeParams, math};
+use shrimply_render_core::{LayerCompositeParams, VideoSampleMethod, math};
 pub use shrimply_visual_frame::cuda::VisualFrame;
 use shrimply_visual_frame::cuda::{
     Device, GPU_FRAME_ALLOCATION_EXHAUSTED, gpu_allocation_stats, gpu_oom_generation,
@@ -559,17 +559,36 @@ impl CudaVideoCompositor {
         {
             let _measurement = shrimply_profiling::measure("CUDA compositor / Launch");
             if let Some(params) = params.as_ref() {
-                let result = unsafe {
-                    self.module.composite_nv12_layers(
-                        &self.stream,
-                        LaunchConfig::for_num_elems(launch_count),
-                        params,
-                        &motion_transforms,
-                        &mut buffer,
-                        background,
-                    )
+                let aligned = prepared.params.iter().all(|layer| {
+                    math::aligned_normal_layer(layer, width, height)
+                        && matches!(
+                            layer.sample_method,
+                            VideoSampleMethod::Nearest
+                                | VideoSampleMethod::Bilinear
+                                | VideoSampleMethod::Bicubic
+                        )
+                });
+                let launch = |compositor: &Self, buffer: &mut DeviceBuffer<u32>| unsafe {
+                    if aligned {
+                        compositor.module.composite_aligned_layers(
+                            &compositor.stream,
+                            params,
+                            buffer,
+                            CanvasSize { width, height },
+                            background,
+                        )
+                    } else {
+                        compositor.module.composite_nv12_layers(
+                            &compositor.stream,
+                            LaunchConfig::for_num_elems(launch_count),
+                            params,
+                            &motion_transforms,
+                            buffer,
+                            background,
+                        )
+                    }
                 };
-                if let Err(error) = result {
+                if let Err(error) = launch(self, &mut buffer) {
                     let output_bytes = u64::try_from(pixel_count)
                         .unwrap_or(u64::MAX)
                         .saturating_mul(size_of::<u32>() as u64);
@@ -577,22 +596,11 @@ impl CudaVideoCompositor {
                         return Err(format!("launch CUDA compositor kernel: {error:?}"));
                     }
                     self.relieve_gpu_pressure(output_bytes, "CUDA compositor kernel output")?;
-                    unsafe {
-                        self.module
-                            .composite_nv12_layers(
-                                &self.stream,
-                                LaunchConfig::for_num_elems(launch_count),
-                                params,
-                                &motion_transforms,
-                                &mut buffer,
-                                background,
-                            )
-                            .map_err(|retry| {
-                                format!(
-                                    "launch CUDA compositor kernel after GPU pressure relief: {retry:?}"
-                                )
-                            })?;
-                    }
+                    launch(self, &mut buffer).map_err(|retry| {
+                        format!(
+                            "launch CUDA compositor kernel after GPU pressure relief: {retry:?}"
+                        )
+                    })?;
                 }
             } else if background != 0 {
                 buffer
