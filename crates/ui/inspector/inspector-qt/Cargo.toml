@@ -33,3 +33,6 @@ uuid.workspace = true
 
 [build-dependencies]
 cxx-qt-build = { workspace = true, features = ["link_qt_object_files"] }
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+shrimply-preview-render-vulkan.workspace = true

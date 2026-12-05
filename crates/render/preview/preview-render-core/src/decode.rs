@@ -16,7 +16,7 @@ use std::{
 #[derive(Clone)]
 pub enum DecodedImage {
     Raster(Raster),
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+    #[cfg(any(target_os = "linux", windows, target_os = "macos", target_os = "android"))]
     Video(Arc<VideoFrame>),
 }
 
@@ -24,21 +24,21 @@ impl DecodedImage {
     pub fn width(&self) -> i32 {
         match self {
             Self::Raster(image) => image.size()[0] as i32,
-            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+            #[cfg(any(target_os = "linux", windows, target_os = "macos", target_os = "android"))]
             Self::Video(video) => video.native().width() as i32,
         }
     }
     pub fn height(&self) -> i32 {
         match self {
             Self::Raster(image) => image.size()[1] as i32,
-            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+            #[cfg(any(target_os = "linux", windows, target_os = "macos", target_os = "android"))]
             Self::Video(video) => video.native().height() as i32,
         }
     }
     pub fn source(&self) -> crate::Source {
         match self {
             Self::Raster(image) => crate::Source::Image(image.clone()),
-            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+            #[cfg(any(target_os = "linux", windows, target_os = "macos", target_os = "android"))]
             Self::Video(video) => crate::Source::Video(video.clone()),
         }
     }
@@ -177,11 +177,6 @@ impl Decoder {
     }
 
     fn image_for_frame(&mut self, source: &Arc<VideoFrame>) -> Result<DecodedImage, String> {
-        #[cfg(target_os = "linux")]
-        if source.native().format() == Pixel::CUDA {
-            return Ok(DecodedImage::Video(source.clone()));
-        }
-        #[cfg(not(windows))]
         if matches!(
             source.native().format(),
             Pixel::CUDA | Pixel::VAAPI | Pixel::VIDEOTOOLBOX | Pixel::MEDIACODEC
@@ -213,16 +208,12 @@ fn select_backend(_parameters: &ffmpeg::codec::Parameters) -> Result<DecoderBack
             (SCRUB_CACHE_FRAME_LIMIT + DECODER_WORKING_FRAMES) as u32,
         )
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         ika_video_render::decoder_backend()
     }
     #[cfg(target_os = "macos")]
     {
         DecoderBackend::videotoolbox()
-    }
-    #[cfg(windows)]
-    {
-        Ok(DecoderBackend::Software)
     }
 }

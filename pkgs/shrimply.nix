@@ -118,7 +118,7 @@ rustPlatform.buildRustPackage {
     runHook postBuild
   '';
 
-  # The application tests require CUDA hardware, display services, and test fixtures.
+  # The application tests require Vulkan graphics, display services, and test fixtures.
   doCheck = false;
 
   installPhase = ''

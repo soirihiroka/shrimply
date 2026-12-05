@@ -1,0 +1,20 @@
+name: Ika SVG WebGPU compile
+on: [push]
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      CC_wasm32_unknown_unknown: clang-18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: docs/package.json
+      - run: rustup target add wasm32-unknown-unknown
+      - run: make -C crates/ebi web-check

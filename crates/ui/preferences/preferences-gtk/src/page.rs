@@ -188,7 +188,7 @@ pub fn show_settings(
 ) -> adw::Dialog {
     let mut state = Preferences::default();
     #[cfg(target_os = "linux")]
-    state.set_acceleration_devices(shrimply_visual_cuda::gpu::acceleration_devices().map(
+    state.set_acceleration_devices(ika_video_render::device::adapters().map(
         |devices| {
             devices
                 .into_iter()

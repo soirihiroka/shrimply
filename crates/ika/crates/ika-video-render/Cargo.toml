@@ -10,7 +10,7 @@ renderer = []
 android-media = ["renderer", "dep:shrimply-video-decoder", "dep:shrimply-visual-frame"]
 opengl = ["renderer", "dep:glow"]
 
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+[target.'cfg(any(target_os = "linux", windows, target_os = "android"))'.dependencies]
 shrimply-profiling.workspace = true
 shrimply-3dgs-vulkan.workspace = true
 shrimply-3dgs-core.workspace = true
@@ -18,25 +18,28 @@ shrimply-render-3d-core.workspace = true
 shrimply-scene-3d.workspace = true
 shrimply-asset.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 ash.workspace = true
 shrimply-gpu-vulkan.workspace = true
 ffmpeg-next.workspace = true
 glow = { workspace = true, optional = true }
 ika-video.workspace = true
 shrimply-visual-frame.workspace = true
-libc.workspace = true
 shrimply-render-core = { workspace = true, features = ["shaders"] }
-shrimply-denoise-oidn.workspace = true
 panko-geometry.workspace = true
 panko.workspace = true
 tracing.workspace = true
 
-[target.'cfg(target_os = "linux")'.build-dependencies]
+[target.'cfg(any(target_os = "linux", windows))'.build-dependencies]
 pkg-config = "0.3"
 naga = { workspace = true, features = ["spv-out"] }
 serde_json.workspace = true
 shrimply-slang-build.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+shrimply-denoise-oidn.workspace = true
+uuid.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 ash.workspace = true

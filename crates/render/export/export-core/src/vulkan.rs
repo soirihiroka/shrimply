@@ -67,7 +67,7 @@ impl VideoBackend for Backend {
     fn name(&self) -> &'static str { "vulkan" }
 
     fn validate(&self, project: &Project, settings: &video::ExportSettings) -> Result<(), String> {
-        if settings.video_encoder.codec() == ExportVideoCodec::Gif {
+        if !settings.video_encoder.format().hardware {
             return Ok(());
         }
         let size = project.canvas_size;
@@ -91,7 +91,7 @@ impl VideoBackend for Backend {
     }
 
     fn open_video_encoder(&mut self, project: &Project, settings: &video::ExportSettings, global_header: bool) -> Result<ffmpeg::codec::encoder::video::Encoder, String> {
-        let (format, _) = if settings.video_encoder.is_nvenc() { (Pixel::CUDA, "NVENC") } else { (Pixel::VAAPI, "VA-API") };
+        let format = if settings.video_encoder.is_nvenc() { Pixel::CUDA } else { Pixel::VAAPI };
         let layout = if self.options.profile == settings::ExportProfile::Main10 { Pixel::P010LE } else { Pixel::NV12 };
         let frames = self.frames.insert(HardwareFrames::new(format, layout, project.canvas_size.width, project.canvas_size.height)?);
         let name = settings.video_encoder.format().ffmpeg;
