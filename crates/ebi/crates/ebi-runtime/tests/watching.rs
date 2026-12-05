@@ -720,7 +720,7 @@ fn recovered_source_directory_keeps_its_canonical_escape_boundary() {
 
 fn literal_edit_source(size: usize, level: usize) -> String {
     format!(
-        "let stable=Text(\"Shared stable glyphs\")\nAnimation(children=[stable])\nwait(200ms)\nlet edge=reflect({size}pt,key=\"edge\")\nmut level={level}\nlet changing=Box(width=edge, height=40pt+level*0.01pt, fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)\nAnimation(children=[changing])\nwait(1s)\n"
+        "let stable=Text(\"Shared stable glyphs\",font=Font(\"fixture.ttf\"))\nAnimation(children=[stable])\nwait(200ms)\nlet edge=reflect({size}pt,key=\"edge\")\nmut level={level}\nlet changing=Box(width=edge, height=40pt+level*0.01pt, fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)\nAnimation(children=[changing])\nwait(1s)\n"
     )
 }
 fn resident_bytes() -> Option<usize> {
@@ -744,6 +744,8 @@ fn resident_bytes() -> Option<usize> {
 fn exercise_literal_edits(edits: usize) -> (Option<usize>, Option<usize>) {
     use std::sync::Arc;
     let files = Fixture::new();
+    // Activating a downloaded default font invalidates saved execution state.
+    std::fs::write(files.0.join("fixture.ttf"), font_file::bytes()).unwrap();
     let mut size = 40;
     let mut level = 0;
     files.write("main.ebi", &literal_edit_source(size, level));
