@@ -1,6 +1,7 @@
 #include <emscripten.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/common.h>
 #include <libavutil/display.h>
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
@@ -110,7 +111,7 @@ EMSCRIPTEN_KEEPALIVE IkaVideo *ika_video_open(int source, double length) {
     video->format->probesize = 4 * 1024 * 1024;
     video->format->max_streams = 16;
     video->format->max_index_size = 2 * 1024 * 1024;
-    video->format->format_whitelist = av_strdup("mov,matroska,webm");
+    video->format->format_whitelist = av_strdup("mov,matroska,webm,avi,mpegts,mpeg,flv,ogg,asf,ivf,gif,apng,mxf,nut,dv");
     video->format->protocol_whitelist = av_strdup("none");
     if (avformat_open_input(&video->format, NULL, NULL, NULL) < 0 ||
         avformat_find_stream_info(video->format, NULL) < 0)
@@ -134,6 +135,26 @@ EMSCRIPTEN_KEEPALIVE IkaVideo *ika_video_open(int source, double length) {
     video->duration_us = video->stream->duration > 0
         ? av_rescale_q(video->stream->duration, video->stream->time_base, AV_TIME_BASE_Q)
         : video->format->duration;
+    if (video->duration_us <= 0 && parameters->codec_id == AV_CODEC_ID_APNG) {
+        AVPacket *packet = av_packet_alloc();
+        if (!packet)
+            goto fail;
+        int64_t duration = 0;
+        int status = 0;
+        for (unsigned count = 0; count <= 65536; ++count) {
+            status = av_read_frame(video->format, packet);
+            if (status < 0)
+                break;
+            int64_t pts = packet->pts == AV_NOPTS_VALUE ? duration : packet->pts;
+            duration = FFMAX(duration, av_sat_add64(pts, packet->duration));
+            av_packet_unref(packet);
+        }
+        av_packet_free(&packet);
+        if (status != AVERROR_EOF || av_seek_frame(video->format, video->stream->index,
+                                                 video->first_pts, AVSEEK_FLAG_BACKWARD) < 0)
+            goto fail;
+        video->duration_us = av_rescale_q(duration, video->stream->time_base, AV_TIME_BASE_Q);
+    }
     if (video->duration_us <= 0)
         goto fail;
     const AVPacketSideData *matrix = av_packet_side_data_get(

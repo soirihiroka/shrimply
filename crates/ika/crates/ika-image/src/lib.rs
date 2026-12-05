@@ -6,6 +6,17 @@ pub use raster::{PixelData, Raster, RgbProfile};
 #[cfg(feature = "codecs")]
 pub mod codecs;
 
+/// Inspect a PNG header without decoding image pixels.
+pub fn is_animated_png(input: impl std::io::BufRead + std::io::Seek) -> bool {
+    let mut decoder = png::Decoder::new(input);
+    decoder.set_limits(png::Limits {
+        bytes: 4 * 1024 * 1024,
+    });
+    decoder
+        .read_info()
+        .is_ok_and(|reader| reader.info().animation_control.is_some())
+}
+
 /// Encode tightly packed straight-alpha RGBA pixels as an 8-bit PNG.
 pub fn encode_png(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, String> {
     let bytes = (width as usize)

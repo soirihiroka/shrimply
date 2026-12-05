@@ -209,7 +209,16 @@ impl VideoDecoderSession {
         backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
         cancellation: Option<DecodeControl>,
     ) -> Result<Self, String> {
-        Self::open_with_pixel_limit(source, media_track_id, backend, cancellation, None)
+        Self::open_inner(source, media_track_id, backend, cancellation, None, false)
+    }
+
+    pub fn open_preferred(
+        source: &AssetSnapshot,
+        media_track_id: u32,
+        backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
+        cancellation: Option<DecodeControl>,
+    ) -> Result<Self, String> {
+        Self::open_inner(source, media_track_id, backend, cancellation, None, true)
     }
 
     pub fn open_with_pixel_limit(
@@ -218,6 +227,24 @@ impl VideoDecoderSession {
         backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
         cancellation: Option<DecodeControl>,
         max_pixels: Option<i64>,
+    ) -> Result<Self, String> {
+        Self::open_inner(
+            source,
+            media_track_id,
+            backend,
+            cancellation,
+            max_pixels,
+            false,
+        )
+    }
+
+    fn open_inner(
+        source: &AssetSnapshot,
+        media_track_id: u32,
+        backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
+        cancellation: Option<DecodeControl>,
+        max_pixels: Option<i64>,
+        allow_software: bool,
     ) -> Result<Self, String> {
         source.verify_current()?;
         ffmpeg::init().map_err(|error| error.to_string())?;
@@ -278,13 +305,25 @@ impl VideoDecoderSession {
         };
 
         let decoder_open_started = Instant::now();
-        let backend = backend(&parameters)?;
+        let selected = backend(&parameters).and_then(|backend| {
+            let decoder = backend.open(&parameters, stream_time_base, max_pixels)?;
+            Ok((backend, decoder))
+        });
+        let selected = match selected {
+            Err(error) if allow_software => {
+                tracing::debug!(codec = ?parameters.id(), %error, "Using software video decoding");
+                let backend = DecoderBackend::Software;
+                let decoder = backend.open(&parameters, stream_time_base, max_pixels)?;
+                (backend, decoder)
+            }
+            result => result?,
+        };
+        let (_backend, decoder) = selected;
         #[cfg(target_os = "android")]
-        let android_pool = match &backend {
+        let android_pool = match &_backend {
             DecoderBackend::Android { pool, .. } => Some(pool.clone()),
             _ => None,
         };
-        let decoder = backend.open(&parameters, stream_time_base, max_pixels)?;
         let decoder_name = decoder
             .codec()
             .ok_or("opened video decoder has no codec")?

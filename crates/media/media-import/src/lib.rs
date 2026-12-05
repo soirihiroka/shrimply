@@ -200,8 +200,10 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
         return Some(FileKind::Visual(Ebi));
     }
     Some(match extension.to_ascii_lowercase().as_str() {
-        "mp4" | "mov" => FileKind::Visual(Video),
-        "mkv" | "webm" => FileKind::RemuxToMp4,
+        "mp4" | "m4v" | "mov" | "mkv" | "webm" | "mxf" | "avi" | "mpg" | "mpeg" | "ts" | "m2ts"
+        | "mts" | "ogv" | "flv" | "wmv" | "asf" | "nut" | "dv" | "3gp" | "3g2" | "apng" => {
+            FileKind::Visual(Video)
+        }
         "gif" => FileKind::Visual(Gif),
         "svg" => FileKind::Visual(Svg),
         "pdf" => FileKind::Visual(Pdf),
@@ -229,9 +231,13 @@ pub fn inspect(
     let snapshot = source.snapshot()?;
     let path = snapshot.path();
     let file_kind = file_kind(path).ok_or_else(|| "unsupported file type".to_string())?;
-    if file_kind == FileKind::RemuxToMp4 {
-        return Err("MKV/WebM must be remuxed to MP4 before timeline import".into());
-    }
+    let file_kind = if media_extension(path).is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        && ika::image::is_animated_png(std::io::BufReader::new(snapshot.open_reader()?))
+    {
+        FileKind::Visual(VisualMediaKind::Video)
+    } else {
+        file_kind
+    };
     if file_kind == FileKind::Visual(VisualMediaKind::Ebi) {
         let parent = path.parent().unwrap_or(Path::new("."));
         let entry = path

@@ -1,4 +1,6 @@
-use shrimply_visual_frame::{GpuFrame, cuda::ImportedFrame};
+use ffmpeg_next::format::Pixel;
+use shrimply_visual_frame::{GpuFrame, VideoFrame, cuda::ImportedFrame};
+use std::{rc::Rc, sync::Arc};
 
 use shrimply_project_document::project::{Time, VideoItem};
 pub use shrimply_video_decoder::{
@@ -18,7 +20,8 @@ pub struct VideoElement {
     decoder: VideoDecoderHandle,
     handoff_from: Option<VideoDecoderOwner>,
     prepared: Option<PreparedVideoFrame>,
-    imported: Option<ImportedFrame>,
+    imported: Option<(Arc<VideoFrame>, crate::layer::GpuFrame)>,
+    scaler: Option<shrimply_video_decoder::RgbFrameConverter>,
 }
 
 struct PreparedVideoFrame {
@@ -60,6 +63,7 @@ impl VideoElement {
             handoff_from,
             prepared: None,
             imported: None,
+            scaler: None,
         }
     }
 }
@@ -282,18 +286,36 @@ impl VideoElement {
         if self
             .imported
             .as_ref()
-            .is_none_or(|imported| !std::sync::Arc::ptr_eq(imported.source(), &source))
+            .is_none_or(|(previous, _)| !Arc::ptr_eq(previous, &source))
         {
-            self.imported = Some(ImportedFrame::import(&mut compositor.context, source)?);
+            let native = source.native();
+            let frame = if native.format() == Pixel::CUDA {
+                let imported = ImportedFrame::import(&mut compositor.context, source.clone())?;
+                crate::layer::GpuFrame::Nv12(imported.frame)
+            } else {
+                let scaler = match &mut self.scaler {
+                    Some(scaler) => scaler,
+                    empty @ None => {
+                        empty.insert(shrimply_video_decoder::RgbFrameConverter::new(Pixel::RGBA)?)
+                    }
+                };
+                let pixels = scaler.rgba(native, 0)?;
+                let frame = crate::gpu::VisualFrame::from_rgba_bytes(
+                    native.width(),
+                    native.height(),
+                    pixels,
+                )?;
+                crate::layer::GpuFrame::Rgba(Rc::new(compositor.upload_frame(&frame)?))
+            };
+            self.imported = Some((source, frame));
         }
         let frame = self
             .imported
             .as_ref()
             .expect("imported CUDA video frame")
-            .frame
+            .1
             .clone();
-        let mut visual =
-            crate::layer::RasterVisual::materialized(crate::layer::GpuFrame::Nv12(frame), state);
+        let mut visual = crate::layer::RasterVisual::materialized(frame, state);
         if let Some(warp) = crate::video_stabilization::source_warp(item, source_position) {
             match warp {
                 crate::video_stabilization::StabilizationWarp::Affine(source_transform) => visual

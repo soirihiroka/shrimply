@@ -16,6 +16,17 @@ impl RgbFrameConverter {
         Ok(Self { context, format })
     }
 
+    pub fn rgba(&mut self, source: &Video, rotation: i32) -> Result<Vec<u8>, String> {
+        if self.format != Pixel::RGBA {
+            return Err("RGBA packing requires an RGBA converter".into());
+        }
+        if source.format() == Pixel::RGBA {
+            pack_rgba(source, rotation)
+        } else {
+            pack_rgba(&self.convert(source)?, rotation)
+        }
+    }
+
     pub fn convert(&mut self, source: &Video) -> Result<Video, String> {
         let mut rgb = Video::empty();
         rgb.set_format(self.format);
@@ -38,4 +49,33 @@ impl Drop for RgbFrameConverter {
     fn drop(&mut self) {
         unsafe { sys::sws_free_context(&mut self.context) };
     }
+}
+
+fn pack_rgba(frame: &ffmpeg_next::frame::Video, rotation: i32) -> Result<Vec<u8>, String> {
+    let width = frame.width() as usize;
+    let height = frame.height() as usize;
+    let length = width * height * 4;
+    let stride = frame.stride(0);
+    let rows = frame.data(0).chunks_exact(stride).take(height);
+    let mut output = Vec::with_capacity(length);
+    let rotation = rotation.rem_euclid(360);
+    if rotation == 0 {
+        for row in rows {
+            output.extend_from_slice(&row[..width * 4]);
+        }
+        return Ok(output);
+    }
+    output.resize(length, 0);
+    for (y, row) in rows.enumerate() {
+        for x in 0..width {
+            let pixel = match rotation {
+                90 => x * height + height - 1 - y,
+                180 => (height - 1 - y) * width + width - 1 - x,
+                270 => (width - 1 - x) * height + y,
+                _ => return Err("video display rotation must be a right angle".into()),
+            };
+            output[pixel * 4..][..4].copy_from_slice(&row[x * 4..][..4]);
+        }
+    }
+    Ok(output)
 }

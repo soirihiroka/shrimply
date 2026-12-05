@@ -210,7 +210,7 @@ async function configure(ffmpeg: Module, session: Session, metadata: Metadata) {
 
 async function openVideo(ffmpeg: Module, source: number, length: number) {
   const ref = await io(ffmpeg, "ika_video_open", source, length);
-  if (!ref) throw new Error("FFmpeg could not open a finite MP4, MOV or WebM video");
+  if (!ref) throw new Error("FFmpeg could not open a seekable video with a finite duration");
   return ref;
 }
 

@@ -18,8 +18,9 @@ $(BUILD)/config.h: $(FFMPEG_INPUTS) Makefile
 		--disable-everything --disable-autodetect --disable-programs --disable-doc \
 		--disable-avfilter --disable-avdevice --disable-swresample \
 		--disable-pthreads --disable-network --disable-runtime-cpudetect \
-		--enable-small --enable-demuxer=mov,matroska \
-		--enable-decoder=h264,hevc,vp8,vp9,av1 --enable-parser=h264,hevc,vp8,vp9,av1 \
+		--enable-small --enable-demuxer=mov,matroska,avi,mpegts,mpegps,flv,ogg,asf,ivf,gif,apng,mxf,nut,dv \
+		--enable-decoder=h264,hevc,vp8,vp9,av1,ffv1,prores,apng,gif,png,mpeg1video,mpeg2video,mpeg4,theora,dvvideo,mjpeg,wmv1,wmv2,wmv3,vc1,huffyuv,lagarith,utvideo,dnxhd,cfhd,rawvideo \
+		--enable-parser=h264,hevc,vp8,vp9,av1,mpegvideo,mpeg4video,mjpeg,vc1 \
 		--extra-cflags=-msimd128
 
 $(BUILD)/archives: $(BUILD)/config.h

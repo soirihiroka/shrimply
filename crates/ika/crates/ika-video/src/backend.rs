@@ -179,9 +179,27 @@ impl DecoderBackend {
         }
         let device = match self {
             Self::Software => {
+                use ffmpeg::codec::{Capabilities, threading};
+                let codec = ffmpeg::decoder::find(parameters.id()).ok_or_else(|| {
+                    format!("No software video decoder for {:?}", parameters.id())
+                })?;
+                let capabilities = codec.capabilities();
+                let (kind, count) = if capabilities.contains(Capabilities::SLICE_THREADS) {
+                    (threading::Type::Slice, 4)
+                } else if capabilities.contains(Capabilities::FRAME_THREADS) {
+                    (threading::Type::Frame, 2)
+                } else {
+                    (threading::Type::None, 1)
+                };
+                let mut threading = threading::Config::kind(kind);
+                threading.count = count;
+                context.set_threading(threading);
                 return context
-                    .video()
-                    .map_err(|error| format!("open software video decoder: {error}"));
+                    .open_as(codec)
+                    .and_then(|opened| opened.video())
+                    .map_err(|error| {
+                        format!("open {} software video decoder: {error}", codec.name())
+                    });
             }
             Self::Hardware(device) => device,
             #[cfg(target_os = "android")]
