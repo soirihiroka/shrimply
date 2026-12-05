@@ -7,20 +7,29 @@ type WeatherDay = {
 }
 let url = "https://raw.githubusercontent.com/vega/vega/main/docs/data/seattle-weather.csv"
 let days = read<List<WeatherDay>>(url)
+let ax = NumberPlane(x_range=[-10, 20, 5], y_range=[-5, 40, 5], x_length=330pt, y_length=200pt)
+let dates = days.map(fn (day: WeatherDay): String { return day.date })
 let points = days.map(fn (day: WeatherDay): List<Number, 2> {
     return [day.temp_min, day.temp_max]
 })
-let ax = NumberPlane(x_range=[-10, 20, 5], y_range=[-5, 40, 5], x_length=330pt, y_length=200pt)
-<Plot axes={ax}>
-    {ax.scatter(points, radius=1.5pt, fill=Color("blue2"))}
-</Plot>
-<Text text="Daily high (°C)" position={[-55pt, -113pt]} font_size={12pt}/>
-<Text text="Daily low (°C)" position={[0pt, 112pt]} font_size={12pt}/>
-wait(1s)
+let years = [2012, 2013, 2014, 2015].map(fn (year: Number): Element {
+    let start = dates.bisect_left("{year}-01-01")
+    let end = dates.bisect_left("{year + 1}-01-01")
+    return ax.scatter(points.slice(start=start, end=end), radius=1.5pt, fill=Color("blue2"))
+})
+<Plot axes={ax} edge_axes={true}/>
+<Text text="Daily high (°C)" position={[-165pt, -116pt]} font_size={12pt}/>
+<Text text="Daily low (°C)" position={[0pt, 125pt]} font_size={12pt}/>
+for observations in years {
+    observations.fade_in(duration=500ms)
+}
+wait(1200ms)
+years.fade_out(duration=500ms)
 ```
 
-Each dot pairs the daily low and high from one of Seattle’s 1,461 weather
-observations between 2012 and 2015. [NOAA data via Vega Datasets](https://vega.github.io/vega-datasets/datasets/seattle_weather/)
+The observations fade in one year at a time. Each dot pairs the daily low
+and high from one of Seattle’s 1,461 weather observations between 2012 and
+2015. [NOAA data via Vega Datasets](https://vega.github.io/vega-datasets/datasets/seattle_weather/)
 
 `read<List<WeatherDay>>` accepts a project-relative path or an HTTP(S) URL.
 Ebi uses the URL’s path extension to select the data format. A bounded
@@ -45,5 +54,8 @@ Use `ax.c2p([x, y])` to position an Ebi element from data. Use
 `ax.p2c([x, y])` for the inverse. For a logarithmic axis, set
 `x_log_base` or `y_log_base` and use positive range endpoints. On a complex
 plane, pass `[real, imaginary]`.
+
+Set `edge_axes=true` on `Plot` to place the rulers and tick labels along the
+left and bottom edges. The grid draws behind the series.
 
 Pass a signal to `points` on `ax.plot_line_graph` or `ax.scatter` to move the data. For a function plot, pass a second `Number` into the callback with `parameter=` as in the [wave example](../charts.md). Sampled curves and contours keep the points computed at construction. You can animate the position, rotation, scale, or opacity of the resulting element.

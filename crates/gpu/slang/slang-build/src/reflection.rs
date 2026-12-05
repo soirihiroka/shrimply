@@ -895,3 +895,93 @@ fn screaming_snake(identifier: &str) -> String {
     }
     output
 }
+
+/// Generate WebGPU resource bindings, uniform layouts, and stage interfaces.
+pub fn generate_webgpu(abi: &[u8], reflection: &[u8]) -> String {
+    use std::fmt::Write;
+
+    let mut output = String::new();
+    for line in std::str::from_utf8(abi)
+        .expect("Slang WebGPU ABI must be UTF-8")
+        .lines()
+    {
+        let fields = line.split('\t').collect::<Vec<_>>();
+        match fields.as_slice() {
+            ["enum", name, representation, variant, value] => {
+                let name = screaming_snake(name);
+                let variant = screaming_snake(variant);
+                let ty = match *representation {
+                    "uint32" => "u32",
+                    "int32" => "i32",
+                    "uint8" => "u8",
+                    _ => panic!("Unsupported reflected enum representation {representation}"),
+                };
+                writeln!(output, "pub const {name}_{variant}: {ty} = {value};").unwrap();
+            }
+            ["webgpu-binding", name, group, binding] => {
+                let name = screaming_snake(name);
+                writeln!(output, "pub const {name}_GROUP: u32 = {group};").unwrap();
+                writeln!(output, "pub const {name}_BINDING: u32 = {binding};").unwrap();
+            }
+            ["webgpu-layout", name, size] => {
+                let name = screaming_snake(name);
+                writeln!(output, "pub const {name}_SIZE: usize = {size};").unwrap();
+            }
+            ["webgpu-field", name, field, offset, size] => {
+                let name = screaming_snake(name);
+                let field = screaming_snake(field);
+                writeln!(output, "pub const {name}_{field}_OFFSET: usize = {offset};").unwrap();
+                writeln!(output, "pub const {name}_{field}_SIZE: usize = {size};").unwrap();
+            }
+            ["webgpu-entry", name] => {
+                let symbol = screaming_snake(name);
+                writeln!(output, "pub const {symbol}_ENTRY: &str = {name:?};").unwrap();
+            }
+            ["webgpu-workgroup", name, x, y, z] => {
+                let symbol = screaming_snake(name);
+                writeln!(
+                    output,
+                    "pub const {symbol}_WORKGROUP: [u32; 3] = [{x}, {y}, {z}];"
+                )
+                .unwrap();
+            }
+            _ => {}
+        }
+    }
+    let layout: Value = serde_json::from_slice(reflection).expect("Slang WebGPU reflection");
+    for entry in layout["entryPoints"]
+        .as_array()
+        .expect("Slang WebGPU entry points")
+        .iter()
+        .filter(|entry| entry["stage"] == "vertex")
+    {
+        let name = screaming_snake(required_string(entry, "name"));
+        for parameter in required(entry, "parameters")
+            .as_array()
+            .expect("Slang vertex parameters")
+        {
+            let binding = &parameter["binding"];
+            if binding["kind"] != "varyingInput" {
+                continue;
+            }
+            let fields = parameter["type"]["fields"].as_array();
+            let base = fields.map_or(0, |_| required_usize(binding, "index"));
+            for field in fields.map_or(std::slice::from_ref(parameter), Vec::as_slice) {
+                if field["semanticName"]
+                    .as_str()
+                    .is_some_and(|semantic| semantic.starts_with("SV_"))
+                {
+                    continue;
+                }
+                let location = base + required_usize(&field["binding"], "index");
+                let field_name = screaming_snake(required_string(field, "name"));
+                writeln!(
+                    output,
+                    "pub const {name}_INPUT_{field_name}: u32 = {location};"
+                )
+                .unwrap();
+            }
+        }
+    }
+    output
+}

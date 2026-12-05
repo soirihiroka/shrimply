@@ -347,6 +347,7 @@ pub(super) fn builtins() -> impl Iterator<Item = Builtin> {
         parameter("axes", axis_type(), true),
         parameter("children", list(Type::Element, ListLength::Unknown), false),
         parameter("hide_axes", Type::Bool, false),
+        parameter("edge_axes", Type::Bool, false),
         parameter("axis_fill", Paint::ty(), false),
     ];
     plot_parameters.extend(

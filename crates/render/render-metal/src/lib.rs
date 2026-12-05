@@ -1,7 +1,8 @@
 #![cfg(target_os = "macos")]
 
 mod video;
-pub use video::ImportedFrame;
+mod webgpu;
+pub use video::{ImportedFrame, VideoToolboxFrames};
 
 use objc2::{msg_send, rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
@@ -27,7 +28,7 @@ struct KernelLayout {
     name: &'static str,
     group: [usize; 3],
     fields: &'static [Field],
-    textures: &'static [(&'static str, usize)],
+    textures: &'static [&'static str],
 }
 struct Module {
     name: &'static str,
@@ -41,6 +42,7 @@ struct Kernel {
     layout: &'static KernelLayout,
     binding: usize,
     argument_size: usize,
+    textures: Vec<(&'static str, usize)>,
 }
 
 /// Named values are packed using Slang's Metal reflection, never CUDA argument offsets.
@@ -192,6 +194,7 @@ impl Renderer {
 
 /// Metal resource management and dispatch for the shared Slang rendering modules.
 pub struct Renderer {
+    compositor: Option<webgpu::Compositor>,
     video_cache: Option<Retained<objc2_core_video::CVMetalTextureCache>>,
     context: shrimply_gpu_metal::Context,
     libraries: HashMap<&'static str, Retained<ProtocolObject<dyn MTLLibrary>>>,
@@ -350,6 +353,7 @@ impl Renderer {
 
     pub fn new() -> Result<Self, String> {
         Ok(Self {
+            compositor: None,
             video_cache: None,
             context: shrimply_gpu_metal::Context::new()?,
             libraries: HashMap::new(),
@@ -432,19 +436,42 @@ impl Renderer {
             let bindings = reflection
                 .ok_or("Metal omitted pipeline reflection")?
                 .bindings();
-            let textures: Vec<_> = bindings
+            // Slang reports entry-local texture slots. Its Metal code generator
+            // can renumber slots across the linked module, so match the declared
+            // resources by name and use the compiled Metal pipeline's indices.
+            let textures = bindings
                 .iter()
                 .filter(|binding| binding.r#type() == MTLBindingType::Texture)
-                .map(|binding| binding.index())
-                .collect();
-            if textures.len() != layout.textures.len()
-                || layout
-                    .textures
-                    .iter()
-                    .any(|(_, index)| !textures.contains(index))
-            {
+                .map(|binding| {
+                    let name_in_metal = binding.name().to_string();
+                    let symbol = name_in_metal
+                        .strip_prefix("entryPointParams_")
+                        .unwrap_or(&name_in_metal);
+                    let texture = layout
+                        .textures
+                        .iter()
+                        .copied()
+                        .find(|texture| {
+                            symbol == *texture
+                                || symbol
+                                    .strip_prefix(*texture)
+                                    .and_then(|tail| tail.strip_prefix('_'))
+                                    .is_some_and(|suffix| {
+                                        !suffix.is_empty()
+                                            && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                                    })
+                        })
+                        .ok_or_else(|| {
+                            format!(
+                                "Metal texture {name_in_metal} in {name} is absent from Slang reflection"
+                            )
+                        })?;
+                    Ok::<_, String>((texture, binding.index()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if textures.len() != layout.textures.len() {
                 return Err(format!(
-                    "Slang and Metal disagree about {name} texture bindings"
+                    "Slang and Metal disagree about the texture count for {name}"
                 ));
             }
             let buffers: Vec<_> = bindings
@@ -475,6 +502,7 @@ impl Renderer {
                     layout,
                     binding: binding.index(),
                     argument_size,
+                    textures,
                 },
             );
         }
@@ -506,6 +534,16 @@ impl Renderer {
         resources: Vec<Buffer>,
         extent: [usize; 3],
     ) -> Result<Submission, String> {
+        unsafe { self.dispatch_with_textures(arguments, resources, extent, &[]) }
+    }
+
+    unsafe fn dispatch_with_textures(
+        &mut self,
+        arguments: Arguments,
+        resources: Vec<Buffer>,
+        extent: [usize; 3],
+        textures: &[(&str, &ProtocolObject<dyn MTLTexture>)],
+    ) -> Result<Submission, String> {
         if extent.contains(&0) {
             return Err("Metal dispatch dimensions must be nonzero".into());
         }
@@ -522,6 +560,14 @@ impl Renderer {
         encoder.setComputePipelineState(&kernel.pipeline);
         unsafe {
             encoder.setBuffer_offset_atIndex(Some(argument_buffer.metal()), 0, kernel.binding);
+        }
+        for (name, texture) in textures {
+            let (_, index) = kernel
+                .textures
+                .iter()
+                .find(|(field, _)| field == name)
+                .ok_or_else(|| format!("Metal shader has no {name} texture binding"))?;
+            unsafe { encoder.setTexture_atIndex(Some(texture), *index) };
         }
         let mut resources = resources;
         resources.push(argument_buffer);
@@ -548,7 +594,7 @@ impl Renderer {
         Ok(Submission::new(command, resources))
     }
 
-    /// Pixel operations are performed by render-core/shaders/preview.slang.
+    /// Pixel operations are performed by Ika’s preview Slang kernels.
     /// Parameters use the shared device-buffer ABI; this method only installs GPU addresses.
     pub fn composite(
         &mut self,
@@ -572,6 +618,9 @@ impl Renderer {
         height: u32,
         background: u32,
     ) -> Result<Frame, String> {
+        if let Some(frame) = self.composite_aligned(layers, [width, height], background)? {
+            return Ok(frame);
+        }
         self.composite_buffers_with_transforms(layers, width, height, background, &[])
     }
 

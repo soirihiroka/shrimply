@@ -109,6 +109,11 @@ jobs:
         with:
           bun-version-file: docs/package.json
 
+      - if: matrix.platform == 'linux'
+        uses: emscripten-core/setup-emsdk@v15
+        with:
+          version: '4.0.23'
+
       - name: Enable software Vulkan for Ebi tests
         if: matrix.platform == 'linux'
         run: |

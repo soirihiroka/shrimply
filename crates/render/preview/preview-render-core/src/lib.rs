@@ -172,6 +172,7 @@ pub struct Scene {
     >,
     manim: std::collections::HashMap<uuid::Uuid, shrimply_manim_wgpu::Source>,
     ebi: std::collections::HashMap<uuid::Uuid, shrimply_visual_core::ebi::Source>,
+    ebi_video_backend: Option<shrimply_visual_core::ebi::VideoBackend>,
     ebi_errors: Vec<String>,
     ebi_loading: bool,
     ebi_active: std::collections::HashSet<uuid::Uuid>,
@@ -289,6 +290,12 @@ impl Scene {
     }
     pub fn take_ebi_errors(&mut self) -> Vec<String> {
         std::mem::take(&mut self.ebi_errors)
+    }
+    pub fn set_ebi_video_backend(&mut self, backend: shrimply_visual_core::ebi::VideoBackend) {
+        for source in self.ebi.values_mut() {
+            source.set_video_backend(backend.clone());
+        }
+        self.ebi_video_backend = Some(backend);
     }
     pub fn set_source_waker(&mut self, wake: Option<shrimply_visual_core::generated::SourceWake>) {
         self.media.set_source_waker(wake.clone());

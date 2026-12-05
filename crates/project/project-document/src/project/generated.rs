@@ -1,5 +1,6 @@
 use hashbrown::HashMap;
 use serde::{Deserialize, Serialize};
+use std::{any::Any, fmt, sync::Arc};
 use uuid::Uuid;
 
 use super::{
@@ -56,10 +57,41 @@ pub struct ManimItem {
     pub parameters: HashMap<String, ManimParameterValue>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct EbiItem {
     #[serde(default)]
     pub parameters: std::collections::BTreeMap<String, serde_json::Value>,
+    /// The immutable scene already validated by the Ebi command.
+    #[serde(skip)]
+    prepared_export: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+impl fmt::Debug for EbiItem {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("EbiItem")
+            .field("parameters", &self.parameters)
+            .field("has_prepared_export", &self.prepared_export.is_some())
+            .finish()
+    }
+}
+
+impl EbiItem {
+    pub fn with_prepared_export(mut self, prepared: Arc<dyn Any + Send + Sync>) -> Self {
+        self.prepared_export = Some(prepared);
+        self
+    }
+
+    pub fn prepared_export<T: Any + Send + Sync>(&self) -> Result<Option<Arc<T>>, String> {
+        self.prepared_export
+            .clone()
+            .map(|prepared| {
+                prepared
+                    .downcast::<T>()
+                    .map_err(|_| "Invalid prepared Ebi scene".into())
+            })
+            .transpose()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

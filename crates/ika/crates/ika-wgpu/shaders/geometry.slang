@@ -1,0 +1,131 @@
+import scene_geometry;
+#include "scene_vertex.slang"
+
+float mitchell(float distance) {
+    let x = abs(distance);
+    if (x < 1.0) {
+        return ((7.0 * x - 12.0) * x * x + 16.0 / 3.0) / 6.0;
+    }
+    if (x < 2.0) {
+        return (((-7.0 / 3.0 * x + 12.0) * x - 20.0) * x + 32.0 / 3.0) / 6.0;
+    }
+    return 0.0;
+}
+
+float4 bicubic(float2 uv) {
+    uint width, height;
+    image.GetDimensions(width, height);
+    let size = int2(width, height);
+    let position = uv * float2(size) - float2(0.5);
+    let first = int2(floor(position));
+    let offset = frac(position);
+    float4 result = float4(0.0);
+    for (int y = -1; y <= 2; y += 1) {
+        let weight_y = mitchell(float(y) - offset.y);
+        for (int x = -1; x <= 2; x += 1) {
+            let point = clamp(first + int2(x, y), int2(0), size - int2(1));
+            let sample_color = image.Load(int3(point, 0));
+            let weight = weight_y * mitchell(float(x) - offset.x);
+            result += float4(sample_color.rgb * sample_color.a, sample_color.a) * weight;
+        }
+    }
+    let alpha = clamp(result.a, 0.0, 1.0);
+    return float4(clamp(result.rgb, float3(0.0), float3(alpha)), alpha);
+}
+
+float4 shade(Vertex input) {
+    let uv_dx = ddx(input.uv);
+    let uv_dy = ddy(input.uv);
+    let draw = draws[input.draw];
+    let opacity = geometry_opacity(input);
+
+    if (draw.image.x == 5u) {
+        return bicubic(input.uv) * opacity;
+    }
+    if (draw.image.x == 4u) {
+        let sample_color = image.SampleGrad(image_sampler, input.uv, uv_dx, uv_dy);
+        return float4(sample_color.rgb * sample_color.a, sample_color.a) * opacity;
+    }
+    if (draw.image.x == 1u || draw.image.x == 2u) {
+        let sample_color = image.SampleLevel(image_sampler, input.uv, 0.0);
+        float4 premul = sample_color;
+        if (draw.image.x == 1u) {
+            premul = float4(sample_color.rgb * sample_color.a, sample_color.a);
+        }
+        return premul * opacity;
+    }
+
+    let local = float3(input.local, 1.0);
+    float t = dot(draw.axis_opacity.xyz, local);
+    if (draw.image.z == 1u) {
+        let focus = float2(draw.radial[0].w, draw.radial[1].w);
+        let point = float2(dot(draw.radial[0].xyz, local), dot(draw.radial[1].xyz, local)) - focus;
+        let b = dot(point, focus);
+        let a = 1.0 - dot(focus, focus);
+        t = (b + sqrt(b * b + a * dot(point, point))) / a;
+    }
+    if (draw.image.y == 1u) {
+        t = 1.0 - abs(2.0 * frac(0.5 * t) - 1.0);
+    } else if (draw.image.y == 2u) {
+        t = frac(t);
+    }
+    uint lo = draw.stops.x;
+    uint hi = draw.stops.y;
+    while (lo < hi) {
+        let mid = (lo + hi) / 2u;
+        if (stops[mid].offset <= t) {
+            lo = mid + 1u;
+        } else {
+            hi = mid;
+        }
+    }
+    let a = stops[max(lo, draw.stops.x + 1u) - 1u];
+    let b = stops[min(lo, draw.stops.y - 1u)];
+    float4 color = a.color;
+    if (a.offset < b.offset) {
+        color = lerp(a.color, b.color, clamp((t - a.offset) / (b.offset - a.offset), 0.0, 1.0));
+    }
+    let light = normalize(float3(-0.5, 0.65, 1.0));
+    float3 normal = draw.normal.xyz;
+    if (dot(input.normal, input.normal) > 0.000001) {
+        normal = normalize(input.normal);
+    }
+    let diffuse = abs(dot(normal, light));
+    let illumination = lerp(1.0, 0.45 + 0.55 * diffuse, draw.normal.w);
+    color = float4(color.rgb * illumination, color.a * opacity);
+    if (draw.image.x == 3u) {
+        color.a *= image.SampleLevel(image_sampler, input.uv, 0.0).r;
+    }
+    return float4(color.rgb * color.a, color.a);
+}
+
+[shader("fragment")]
+float4 fragment(Vertex input) : SV_Target {
+    return shade(input);
+}
+
+[shader("fragment")]
+float4 spatial_opaque(Vertex input) : SV_Target {
+    let color = shade(input);
+    if (color.a < 1.0) {
+        discard;
+    }
+    return color;
+}
+
+struct Transparency {
+    float4 accumulated : SV_Target0;
+    float4 revealage : SV_Target1;
+};
+
+[shader("fragment")]
+Transparency translucent(Vertex input) {
+    let color = shade(input);
+    if (color.a <= 0.0 || color.a >= 1.0) {
+        discard;
+    }
+    let distance = 1.0 - input.position.z;
+    let weight = 0.03 + 3.0 * distance * distance * distance;
+    Transparency result = {color * weight, float4(color.a)};
+    return result;
+}

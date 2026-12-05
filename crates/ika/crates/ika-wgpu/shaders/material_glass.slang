@@ -1,0 +1,49 @@
+import material_noise;
+import scene_geometry;
+#include "surface_parameters.slang"
+
+float lens_bend(float inset, float half_extent) {
+    // A fourth-power bevel gives the lens a flat center and a steep rim.
+    // Apply Snell's law to the slope as the ray enters glass (IOR 1.5).
+    let x = 1.0 - clamp(inset / max(0.6 * half_extent, 1e-5), 0.0, 1.0);
+    let x2 = x * x;
+    let height = sqrt(sqrt(max(1.0 - x2 * x2, 1e-6)));
+    let incoming = normalize(float2(height * height * height, x2 * x));
+    let refracted_sine = incoming.y / 1.5;
+    let refracted = float2(sqrt(1.0 - refracted_sine * refracted_sine), refracted_sine);
+    let tangent = (incoming.y * refracted.x - incoming.x * refracted.y) / dot(incoming, refracted);
+    return clamp(tangent / sqrt(1.5 * 1.5 - 1.0), 0.0, 1.0);
+}
+
+float4 material(SurfaceInput input) {
+    let tint = clamp(param(0u), float4(0.), float4(1.));
+    let options = param(1u);
+    let blur = clamp(options.x, 0.0, 128.0);
+    let refraction = clamp(options.y, 0.0, 128.0);
+    let edge = box_edge(input.local, input.bounds, options.z, options.w > 0.5);
+    let derivative = float2(ddx(edge), ddy(edge));
+    let magnitude = max(length(derivative), 1e-5);
+    let normal = derivative / magnitude;
+    let pixels_inside = -edge / magnitude;
+    let size = input.bounds.zw - input.bounds.xy;
+    let bend = lens_bend(-edge, 0.5 * min(size.x, size.y));
+    let refracted = input.pixel - normal * (refraction * bend);
+    let background = frosted_backdrop(refracted);
+    float4 result = float4(tint.rgb * tint.a, tint.a) + background * (1.0 - tint.a);
+
+    let optics = min(max(blur, refraction), 1.0);
+    let facing_light = dot(normal, float2(-0.5, -0.866));
+    let luminance = dot(result.rgb, float3(0.2126, 0.7152, 0.0722)) / max(result.a, 1e-5);
+    let bright = smoothstep(0.25, 0.8, luminance);
+    let bevel = 1.0 - smoothstep(0.35, 3.5, pixels_inside);
+    let shade = optics * bevel * max(0.0, -facing_light) * lerp(0.06, 0.19, bright);
+    result = float4(result.rgb * (1.0 - shade), result.a);
+    let glint = 1.0 - smoothstep(0.15, 1.85, pixels_inside);
+    let glow = 1.0 - smoothstep(0.1, 6.0, pixels_inside);
+    let light = optics * (glint + 0.15 * glow * glow)
+        * (0.23 + 0.47 * max(0.0, facing_light)) * lerp(1.0, 0.62, bright);
+    result = float4(float3(light), light) + result * (1.0 - light);
+    return float4(result.rgb / max(result.a, 1e-5), result.a);
+}
+
+#include "surface_entry.slang"

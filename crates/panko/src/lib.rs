@@ -63,7 +63,7 @@ impl ColorChannel for u8 {
     const OPAQUE: Self = u8::MAX;
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColorCorrectionParams {
     pub exposure: f32,
     pub gamma: f32,

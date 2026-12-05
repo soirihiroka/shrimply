@@ -5,18 +5,25 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [features]
-scene = ["dep:bytemuck", "dep:ika-2d", "dep:naga", "dep:pollster", "dep:shrimply-resource-pipeline"]
+scene = ["dep:bytemuck", "dep:ika-2d", "dep:ika-compositing", "dep:naga", "dep:pollster", "dep:shrimply-resource-pipeline", "dep:shrimply-slang-build"]
+
+[build-dependencies]
+naga = { workspace = true, optional = true, features = ["wgsl-out"] }
+shrimply-slang-build = { workspace = true, optional = true }
 
 [dependencies]
 bytemuck = { workspace = true, optional = true, features = ["derive"] }
 naga = { workspace = true, optional = true }
 panko.workspace = true
 ika-2d = { path = "../ika-2d", optional = true }
+ika-compositing = { path = "../ika-compositing", features = ["gpu"], optional = true }
 shrimply-resource-pipeline = { workspace = true, optional = true }
 wgpu.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-channel = "0.3"
+web-sys = { version = "0.3", features = ["VideoFrame"] }
+wgpu = { workspace = true, features = ["webgpu"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = { version = "1", optional = true }

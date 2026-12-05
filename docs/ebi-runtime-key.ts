@@ -8,7 +8,7 @@ export async function ebiRuntimeKey() {
     ...["core", "data", "editor", "lang", "render", "runtime", "web"]
       .map((name) => "crates/ebi/crates/ebi-" + name),
     "crates/ika",
-    ...["2d", "animation", "fonts", "icons", "image", "layout", "wgpu"]
+    ...["2d", "animation", "fonts", "icons", "image", "layout", "video", "wgpu"]
       .map((name) => "crates/ika/crates/ika-" + name),
     "crates/nori",
     "crates/panko",
@@ -25,6 +25,9 @@ export async function ebiRuntimeKey() {
     "crates/ebi/Makefile",
     "crates/ebi/web/grammar-builtins.h",
     "crates/ebi/web/wasm-cc",
+    "crates/ika/crates/ika-video/Makefile",
+    "crates/ika/crates/ika-video/native/web.c",
+    "crates/ika/crates/ika-video/web/worker.ts",
     "docs/ebi-runtime-key.ts",
     "docs/ebi-web.ts",
     ...[
@@ -47,6 +50,9 @@ export async function ebiRuntimeKey() {
     Bun.env.CC_wasm32_unknown_unknown, Bun.env.CFLAGS_wasm32_unknown_unknown,
     Bun.env.WEB_PROFILE,
   ]));
+  const ffmpeg = Bun.spawnSync(["git", "rev-parse", "HEAD:external/ffmpeg"], { cwd: repository });
+  if (!ffmpeg.success) throw new Error("Could not read the FFmpeg dependency revision");
+  hash.update(ffmpeg.stdout);
   for (const path of files.sort()) {
     const bytes = await Bun.file(resolve(repository, path)).bytes();
     hash.update(path + "\0" + bytes.length + "\0");

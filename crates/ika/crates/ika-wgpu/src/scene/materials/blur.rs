@@ -1,5 +1,21 @@
 use super::*;
 
+#[allow(dead_code)]
+mod bindings {
+    include!(concat!(env!("OUT_DIR"), "/backdrop_blur_bindings.rs"));
+}
+
+const _: () = {
+    assert!(bindings::SOURCE_GROUP == 0);
+    assert!(bindings::SOURCE_SAMPLER_GROUP == bindings::SOURCE_GROUP);
+    assert!(bindings::BLUR_INPUT_GROUP == bindings::SOURCE_GROUP);
+    assert!(bindings::SOURCE_BINDING == super::bindings::IMAGE_BINDING);
+    assert!(bindings::SOURCE_SAMPLER_BINDING == super::bindings::IMAGE_SAMPLER_BINDING);
+    assert!(bindings::BLUR_INPUT_BINDING == super::bindings::SURFACE_BINDING);
+    assert!(bindings::BLUR_INPUT_SIZE == UNIFORM_BYTES);
+    assert!(bindings::BLUR_INPUT_VIEWPORT_OFFSET == std::mem::offset_of!(Uniforms, viewport));
+};
+
 pub(super) struct Area {
     scissor: [[u32; 4]; 2],
 }
@@ -58,30 +74,24 @@ impl Pass {
             bind_group_layouts: &[Some(bindings)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Ika separable Gaussian backdrop"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("gaussian.wgsl"),
-                    "\n",
-                    include_str!("blur.wgsl")
-                )
-                .into(),
-            ),
-        });
+        let shader = slang_shader(
+            device,
+            "Ika separable Gaussian backdrop",
+            include_str!(concat!(env!("OUT_DIR"), "/backdrop_blur.wgsl")),
+        );
         Self(
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Ika Gaussian backdrop"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: Some("vertex"),
+                    entry_point: Some(bindings::VERTEX_ENTRY),
                     compilation_options: Default::default(),
                     buffers: &[],
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fragment"),
+                    entry_point: Some(bindings::FRAGMENT_ENTRY),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
@@ -117,7 +127,7 @@ impl Pass {
             );
             pass.set_pipeline(&self.0);
             pass.set_scissor_rect(x, y, width, height);
-            pass.set_bind_group(0, bindings, &[offset]);
+            pass.set_bind_group(self::bindings::SOURCE_GROUP, bindings, &[offset]);
             pass.draw(0..3, axis..axis + 1);
         }
     }

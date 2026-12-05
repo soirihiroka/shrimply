@@ -1,12 +1,22 @@
-#![cfg(any(target_os = "linux", windows))]
+#![cfg(any(target_os = "linux", target_os = "android", windows))]
 
-use ash_wgpu::{khr, vk};
+#[cfg(any(target_os = "linux", windows))]
+use ash_wgpu::khr;
+use ash_wgpu::vk;
+#[cfg(any(target_os = "linux", windows))]
+use std::cell::Cell;
 #[cfg(target_os = "linux")]
 use std::os::fd::{FromRawFd, OwnedFd};
 #[cfg(windows)]
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
-use std::{borrow::Cow, cell::Cell};
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::HardwareOutput;
+
+#[cfg(any(target_os = "linux", windows))]
 pub struct ExportedFrame {
     #[cfg(target_os = "linux")]
     pub fd: OwnedFd,
@@ -22,12 +32,11 @@ pub struct ExportedFrame {
     pub height: u32,
 }
 
+#[cfg(any(target_os = "linux", windows))]
 pub struct ExternalImage {
     width: u32,
     height: u32,
     pub output: wgpu::Texture,
-    external_layout_pipeline: wgpu::ComputePipeline,
-    external_layout_bind_group: wgpu::BindGroup,
     export_memory: vk::DeviceMemory,
     export_allocation_size: u64,
     memory_type_index: u32,
@@ -78,7 +87,14 @@ pub fn device_for_uuid(
                 &descriptor.required_limits,
                 &descriptor.memory_hints,
                 Some(Box::new(|args| {
-                    for extension in [external_memory_extension(), external_semaphore_extension()] {
+                    #[cfg(any(target_os = "linux", windows))]
+                    let external = [external_memory_extension(), external_semaphore_extension()];
+                    #[cfg(target_os = "android")]
+                    let external = [
+                        ash_wgpu::android::external_memory_android_hardware_buffer::NAME,
+                        ash_wgpu::ext::queue_family_foreign::NAME,
+                    ];
+                    for extension in external {
                         if !args.extensions.contains(&extension) {
                             args.extensions.push(extension);
                         }
@@ -96,54 +112,12 @@ pub fn device_for_uuid(
     Ok((device, queue))
 }
 
+#[cfg(any(target_os = "linux", windows))]
 impl ExternalImage {
     pub fn new(device: &wgpu::Device, size: [u32; 2]) -> Result<Self, String> {
         let [width, height] = size;
         let (output, export_memory, export_allocation_size, memory_type_index) =
             make_export_texture(device, width, height)?;
-        let output_view = output.create_view(&Default::default());
-        let external_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Vulkan external image layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::StorageTexture {
-                    access: wgpu::StorageTextureAccess::WriteOnly,
-                    format: COLOR_FORMAT,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                },
-                count: None,
-            }],
-        });
-        let external_layout_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Vulkan external image layout"),
-            layout: &external_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&output_view),
-            }],
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Vulkan external image layout"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(
-                "@group(0) @binding(0) var output: texture_storage_2d<rgba8unorm, write>;\n\
-                 @compute @workgroup_size(1) fn main() {}",
-            )),
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Vulkan external image layout"),
-            bind_group_layouts: &[Some(&external_layout)],
-            immediate_size: 0,
-        });
-        let external_layout_pipeline =
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("Vulkan external image layout"),
-                layout: Some(&layout),
-                module: &shader,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
         let (semaphore, raw_device) = make_export_semaphore(device)?;
         let queue_family = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
             .ok_or("External output device is not Vulkan")?
@@ -153,8 +127,6 @@ impl ExternalImage {
             height,
             output,
 
-            external_layout_pipeline,
-            external_layout_bind_group,
             export_memory,
             export_allocation_size,
             memory_type_index,
@@ -167,13 +139,14 @@ impl ExternalImage {
     }
 
     pub fn prepare_external_layout(&self, encoder: &mut wgpu::CommandEncoder) {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("Vulkan external image layout"),
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&self.external_layout_pipeline);
-        pass.set_bind_group(0, &self.external_layout_bind_group, &[]);
-        pass.dispatch_workgroups(1, 1, 1);
+        encoder.transition_resources(
+            std::iter::empty(),
+            std::iter::once(wgpu::TextureTransition {
+                texture: &self.output,
+                selector: None,
+                state: wgpu::TextureUses::STORAGE_WRITE_ONLY,
+            }),
+        );
     }
 
     pub fn submit(
@@ -208,6 +181,7 @@ impl ExternalImage {
     pub fn acquire_external(&self, encoder: &mut wgpu::CommandEncoder) -> Result<(), String> {
         if self.external_owner.get() {
             self.transfer_ownership(encoder, true)?;
+            self.external_owner.set(false);
         }
         Ok(())
     }
@@ -340,6 +314,7 @@ impl ExternalImage {
         })
     }
 }
+#[cfg(any(target_os = "linux", windows))]
 impl Drop for ExternalImage {
     fn drop(&mut self) {
         if unsafe { self.raw_device.device_wait_idle() }.is_err() {
@@ -349,6 +324,7 @@ impl Drop for ExternalImage {
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
 fn make_export_texture(
     device: &wgpu::Device,
     width: u32,
@@ -380,7 +356,9 @@ fn make_export_texture(
         .usage(
             vk::ImageUsageFlags::COLOR_ATTACHMENT
                 | vk::ImageUsageFlags::STORAGE
-                | vk::ImageUsageFlags::TRANSFER_SRC,
+                | vk::ImageUsageFlags::TRANSFER_SRC
+                | vk::ImageUsageFlags::TRANSFER_DST
+                | vk::ImageUsageFlags::SAMPLED,
         )
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .initial_layout(vk::ImageLayout::UNDEFINED)
@@ -432,7 +410,9 @@ fn make_export_texture(
     }
     let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
         | wgpu::TextureUsages::STORAGE_BINDING
-        | wgpu::TextureUsages::COPY_SRC;
+        | wgpu::TextureUsages::COPY_SRC
+        | wgpu::TextureUsages::COPY_DST
+        | wgpu::TextureUsages::TEXTURE_BINDING;
     let descriptor = wgpu::TextureDescriptor {
         label: Some("Vulkan export image"),
         size: wgpu::Extent3d {
@@ -457,7 +437,9 @@ fn make_export_texture(
         format: descriptor.format,
         usage: wgpu::TextureUses::COLOR_TARGET
             | wgpu::TextureUses::STORAGE_WRITE_ONLY
-            | wgpu::TextureUses::COPY_SRC,
+            | wgpu::TextureUses::COPY_SRC
+            | wgpu::TextureUses::COPY_DST
+            | wgpu::TextureUses::RESOURCE,
         memory_flags: wgpu::hal::MemoryFlags::empty(),
         texture_binding_view_dimension: None,
         view_formats: Vec::new(),
@@ -482,6 +464,7 @@ fn make_export_texture(
     Ok((texture, memory, requirements.size, memory_type))
 }
 
+#[cfg(any(target_os = "linux", windows))]
 fn make_export_semaphore(
     device: &wgpu::Device,
 ) -> Result<(vk::Semaphore, ash_wgpu::Device), String> {

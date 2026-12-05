@@ -321,7 +321,7 @@ impl WatchedSources {
     }
     pub fn retain(&self, dependencies: impl Iterator<Item = impl AsRef<str>>) {
         let active = dependencies
-            .map(|path| path.as_ref().to_owned())
+            .map(|path| ebi_lang::source::dependency_path(path.as_ref()).to_owned())
             .collect::<BTreeSet<_>>();
         let mut state = self.state.lock().expect("Ebi watch dependencies poisoned");
         state.retain(&active);
@@ -346,8 +346,29 @@ impl WatchedSources {
             watched.remove(&directory);
         }
     }
+
+    fn observe_resource(&self, path: &str) -> Result<(), String> {
+        if !ebi_lang::source::is_remote(path) {
+            return self.watch(path);
+        }
+        let mut state = self.state.lock().expect("Ebi watch dependencies poisoned");
+        if !state.remote.contains(path)
+            && state.remote.len() + state.dependencies.len() >= MAX_WATCHED_RESOURCES
+        {
+            return Err(format!(
+                "Ebi dependency budget exceeds {MAX_WATCHED_RESOURCES} resources"
+            ));
+        }
+        state.remote.insert(path.to_owned());
+        Ok(())
+    }
 }
 impl Sources for WatchedSources {
+    fn open_video(&self, path: &str) -> Result<shrimply_asset::AssetSnapshot, String> {
+        self.observe_resource(path)?;
+        self.sources()?.open_video(path)
+    }
+
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         #[cfg(test)]
         self.copied_reads
@@ -356,23 +377,11 @@ impl Sources for WatchedSources {
             .map(|(bytes, _)| bytes.as_ref().clone())
     }
     fn read_snapshot(&self, path: &str) -> Result<(Arc<Vec<u8>>, String), String> {
+        self.observe_resource(path)?;
         if ebi_lang::source::is_remote(path) {
-            {
-                let mut state = self.state.lock().expect("Ebi watch dependencies poisoned");
-                if !state.remote.contains(path)
-                    && state.remote.len() + state.dependencies.len() >= MAX_WATCHED_RESOURCES
-                {
-                    return Err(format!(
-                        "Ebi dependency budget exceeds {MAX_WATCHED_RESOURCES} resources"
-                    ));
-                }
-                state.remote.insert(path.to_owned());
-            }
             return self.sources()?.read_snapshot(path);
         }
 
-        // Security and directory replacement checks happen even on cache hits.
-        self.watch(path)?;
         let key = path.to_owned();
         let version = {
             let mut state = self.state.lock().expect("Ebi watch dependencies poisoned");
