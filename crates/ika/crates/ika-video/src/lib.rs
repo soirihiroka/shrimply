@@ -2,6 +2,18 @@
 //! on the calling thread.
 use panko_core::Time;
 
+const FRAME_PIXEL_BUDGET: u64 = 32 * 1024 * 1024;
+
+fn reserve_frame(used: &mut u64, metadata: Metadata) -> Result<(), String> {
+    let [width, height] = metadata.coded_size.map(u64::from);
+    let total = used.saturating_add(width * height);
+    if total > FRAME_PIXEL_BUDGET {
+        return Err("visible video frames exceed Ika's decoded pixel budget".into());
+    }
+    *used = total;
+    Ok(())
+}
+
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]

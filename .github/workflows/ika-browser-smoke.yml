@@ -20,7 +20,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for attempt in $(seq 1 80); do
-            if gh api repos/${{ github.repository }}/actions/runs/47493495094/artifacts --jq '.artifacts[].name' | grep -Fxq ika-web-runtime; then
+            if gh api repos/${{ github.repository }}/actions/runs/47494122112/artifacts --jq '.artifacts[].name' | grep -Fxq ika-web-runtime; then
               exit 0
             fi
             sleep 15
@@ -30,7 +30,7 @@ jobs:
         with:
           name: ika-web-runtime
           path: crates/ebi/target/web/pkg
-          run-id: '47493495094'
+          run-id: '47494122112'
           github-token: ${{ github.token }}
       - run: |
           ffmpeg -v error -f lavfi -i testsrc2=s=128x72:r=24:d=5 -c:v libvpx-vp9 -g 48 /tmp/fixture.webm
@@ -104,10 +104,12 @@ jobs:
               const expected = workerUrl.includes("cpu") ? "ffmpeg" : "webcodecs";
               if (result.results.some((frame) => frame[2] !== expected)) throw new Error("wrong worker backend: " + workerUrl);
             }
-            const scene = await page.evaluate(async () => {
+            for (const backend of ["webcodecs", "ffmpeg"]) {
+              await page.goto(new URL(`/probe?backend=${backend}`, server.url).href);
+              const scene = await page.evaluate(async (backend) => {
               const ebi = await import("/pkg/ebi_web.js");
               await ebi.default();
-              ebi.configure_video_worker(new URL("/pkg/ika-video-worker.js", location.href).href);
+              ebi.configure_video_worker(new URL(backend === "ffmpeg" ? "/worker-cpu.js" : "/pkg/ika-video-worker.js", location.href).href);
               const canvas = document.createElement("canvas");
               canvas.width = 128;
               canvas.height = 72;
@@ -177,13 +179,15 @@ jobs:
                 const sixClips = await take(500, "six visible video clips");
                 return { staticFrame, first, middle, rewind, inverted, compared, solid, sixClips };
               } finally { player.free(); }
-            });
-            if (rangeRequests < 2) throw new Error("The browser did not use byte ranges");
-            console.log("Ebi WebGPU exact render", scene, { rangeRequests });
+              }, backend);
+              if (rangeRequests < 2) throw new Error("The browser did not use byte ranges");
+              console.log("Ebi WebGPU exact render", backend, scene, { rangeRequests });
+            }
           } finally {
+            server.stop(true);
             await browser.close();
-            server.stop();
           }
+          process.exit(0);
           SCRIPT
           bun browser.ts
 

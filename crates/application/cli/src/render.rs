@@ -41,7 +41,7 @@ pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
     item.file = Asset::new(source);
     item.source_duration = end;
     item.content = VisualSource::Ebi(Box::new(
-        EbiItem::default().with_prepared_export(job.prepared),
+        EbiItem::default().with_prepared_export(std::sync::Arc::new(job.prepared)),
     ));
     let project = Project {
         fps: rate,
