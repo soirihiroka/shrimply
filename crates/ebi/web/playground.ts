@@ -179,6 +179,7 @@ function setupExample(
 
   function schedule() {
     revision++;
+    preview?.prepareAnimation();
     pending = false;
     clearTimeout(timer);
     timer = window.setTimeout(() => {

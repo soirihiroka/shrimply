@@ -1,17 +1,21 @@
-# Images and textures
+# Textures
 
 ```ebi-demo-open
 let tile = Texture(size=[2,2], pixels=[Color("blue5"), Color("orange3"), Color("orange3"), Color("blue5")])
 let texture = tile.resize(size=[24,24], filter="nearest").tile(size=[72,72])
-let original = <Image src={texture} width={124pt} position={[-90pt,0pt]}/>
-let processed = <Image src={texture.hue(75deg)} width={124pt} position={[90pt,0pt]}/>
-original
-processed.rotate_to(18deg, duration=850ms, ease="smootherstep")
-processed.rotate_to(-18deg, duration=1.7s, ease="smootherstep")
-processed.rotate_to(0deg, duration=850ms, ease="smootherstep")
+mut hue = 0deg
+sig processed = texture.hue(hue)
+<Image src={texture} width={124pt} position={[-90pt,0pt]}/>
+<Image src={processed} width={124pt} position={[90pt,0pt]}/>
+animate(hue, to=120deg, duration=1.6s, ease="smootherstep")
+animate(hue, to=0deg, duration=1.6s, ease="smootherstep")
 ```
 
-Change the two colors, the tile size, or the hue adjustment. Both images come from the same texture.
+Both images come from the same texture. The hue signal changes only the image on the right.
+
+- [Remote images](images-and-textures/remote-images.md) loads a photo from a URL and processes it as a texture.
+- [Animated filters](images-and-textures/filters.md) varies the blur radius over time and compares filters.
+- [Masks and layers](images-and-textures/masks-and-layers.md) draws an alpha mask and composites an overlay.
 
 ## Size and style an image
 
@@ -24,38 +28,19 @@ Pass a `Texture`, an image path, or an HTTP(S) URL as the source. Set one dimens
 Rounding clips the image itself, including textures and SVGs. Set an explicit
 `radius` in points or use `rounded-full` for a pill-shaped image.
 
-## Play a video
-
-```ebi
-let clip = Video(src="clips/water.mp4", width=60%, offset=500ms, loop=true)
-clip
-wait(4s)
-```
-
-Use a path relative to the scene or a seekable HTTP(S) URL. In the browser,
-the server must allow cross-origin requests and expose the `Content-Range`
-response header to Ebi. A host can also provide a local file directly.
-
-The clip starts when its layer appears. `offset` selects the starting point
-in the source, and `rate` changes playback speed. The default rate is `1`.
-The last frame stays visible at the end. Set `loop=true` to repeat the clip.
-Use the same sizing, `fit`, and styling options as `Image`. Video contributes
-pixels to the scene. Its audio is omitted.
-
 ## Apply GPU effects
 
 ```ebi
-let plate = Video(
-    src="clips/water.mp4",
+let image = Image(
+    src=texture,
     width=60%,
     effects=[Effect.color_correction(exposure=0.3, saturation=0.8), Effect.posterize(levels=12)],
 )
-plate
-wait(4s)
+image
 ```
 
 Ebi applies `effects` in list order after rendering the element. The same
-effects work on an `Image` and on a `Box` with a `Material`. They run on the
+effects work on a `Box` with a `Material`. They run on the
 GPU in the editor and in the browser.
 Apply pixel effects to the whole 3D scene to preserve depth ordering.
 

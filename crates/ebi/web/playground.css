@@ -293,7 +293,7 @@
   aspect-ratio: 16 / 9;
   border-radius: inherit;
 }
-[data-loading] .ebi-preview canvas { visibility: hidden; }
+[data-loading]:not([data-preview-ready]) .ebi-preview canvas { visibility: hidden; }
 .ebi-loading {
   position: absolute;
   display: none;
@@ -304,6 +304,19 @@
   text-align: center;
 }
 [data-loading] .ebi-loading { display: grid; }
+[data-preview-ready] .ebi-loading {
+  inset-block-start: .6rem;
+  inset-inline-start: .6rem;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: .4rem;
+  border-radius: .4rem;
+  padding: .3rem .5rem;
+  background: #1d1d20e8;
+  font-size: .75rem;
+  pointer-events: none;
+}
+[data-preview-ready] .ebi-spinner { width: .9rem; height: .9rem; }
 .ebi-spinner {
   fill: none;
   stroke: currentColor;
@@ -424,8 +437,9 @@
   display: flex;
   justify-content: flex-end;
   gap: .4rem;
+  align-items: center;
 }
-.ebi-input-control > input[type="text"] {
+.ebi-input-control > input:is([type="text"], [type="number"]) {
   min-inline-size: 0;
   inline-size: 100%;
   padding: .4em .65em;

@@ -92,6 +92,7 @@ export function mountPreview(
   let failed = false;
   let recovering = false;
   let onScreen = false;
+  let preparing = false;
   let frameRate = defaultFrameRate;
   void refreshRate.then((rate) => { frameRate = rate; });
 
@@ -138,12 +139,12 @@ export function mountPreview(
     let renderer: Player | undefined;
     let seek: number | undefined;
     try {
-      if (applied !== evaluation) setStage("Starting WebGPU…");
+      if (!applied) setRenderStage("Starting WebGPU…");
       renderer = await preparePlayer();
       if (signal.aborted || requested !== evaluation) return;
       const firstFrame = applied !== evaluation;
       if (firstFrame) {
-        setStage("Preparing graphics…");
+        setRenderStage("Preparing graphics…");
         const nextDuration = 1000 * renderer.show(evaluation);
         await renderer.prepare_playback();
         if (signal.aborted || requested !== evaluation) return;
@@ -175,13 +176,16 @@ export function mountPreview(
       }
       const elapsed = Math.max(0, sample - startTime);
       const time = seek ?? (paused || playback.hidden ? position : indefinite ? elapsed : elapsed % duration);
-      if (firstFrame) setStage("Drawing the first frame…");
+      if (firstFrame) setRenderStage("Drawing the first frame…");
       await renderer.draw_async(time, seek === undefined && !paused && !playback.hidden, firstFrame);
       if (signal.aborted || requested !== evaluation) return;
       videoPending = renderer.video_pending;
       if (firstFrame) startTime = undefined;
       position = time;
-      stopLoading();
+      if (firstFrame) {
+        panel.setAttribute("data-preview-ready", "");
+        if (!preparing) stopLoading();
+      }
       if (seekTime === undefined && !timeline.hidden) setPosition(time);
     } catch (error) {
       videoPending = false;
@@ -198,7 +202,7 @@ export function mountPreview(
       failed = true;
       playback.hidden = timeline.hidden = true;
       playbar.setAttribute("aria-hidden", "true");
-      stopLoading();
+      if (!preparing) stopLoading();
       status.textContent = describe(error);
     } finally {
       if (!signal.aborted && requested !== evaluation) seekTime ??= seek;
@@ -257,28 +261,31 @@ export function mountPreview(
   }, { once: true });
 
   function show(evaluation: Evaluation) {
+    preparing = false;
     requested = evaluation;
     failed = false;
     recovering = false;
     status.textContent = "";
-    if (!applied && !panel.hasAttribute("data-loading")) {
-      panel.setAttribute("data-loading", "");
-      setStage("Starting WebGPU…");
-    }
+    setStage(applied ? "Preparing graphics…" : "Starting WebGPU…");
     schedule();
   }
 
   function prepareAnimation() {
-    if (applied) return;
-    panel.setAttribute("data-loading", "");
-    setStage("Preparing animation…");
+    preparing = true;
+    setStage(panel.hasAttribute("data-preview-ready") ? "Updating animation…" : "Preparing animation…");
   }
 
   function setStage(message: string) {
-    if (panel.hasAttribute("data-loading")) stage.textContent = message;
+    panel.toggleAttribute("data-loading", true);
+    if (stage.textContent !== message) stage.textContent = message;
+  }
+
+  function setRenderStage(message: string) {
+    if (!preparing && panel.hasAttribute("data-loading")) setStage(message);
   }
 
   function stopLoading() {
+    preparing = false;
     panel.removeAttribute("data-loading");
   }
 
