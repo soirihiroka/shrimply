@@ -223,6 +223,8 @@ EMSCRIPTEN_KEEPALIVE int ika_video_software(IkaVideo *video) {
 }
 
 EMSCRIPTEN_KEEPALIVE int ika_video_decode(IkaVideo *video) {
+    if (!video->decoder)
+        return AVERROR_DECODER_NOT_FOUND;
     av_frame_unref(video->decoded);
     for (;;) {
         int outcome = avcodec_receive_frame(video->decoder, video->decoded);

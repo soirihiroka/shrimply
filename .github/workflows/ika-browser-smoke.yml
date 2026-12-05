@@ -20,7 +20,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for attempt in $(seq 1 80); do
-            if gh api repos/${{ github.repository }}/actions/runs/47494122112/artifacts --jq '.artifacts[].name' | grep -Fxq ika-web-runtime; then
+            if gh api repos/${{ github.repository }}/actions/runs/47494353210/artifacts --jq '.artifacts[].name' | grep -Fxq ika-web-runtime; then
               exit 0
             fi
             sleep 15
@@ -30,11 +30,12 @@ jobs:
         with:
           name: ika-web-runtime
           path: crates/ebi/target/web/pkg
-          run-id: '47494122112'
+          run-id: '47494353210'
           github-token: ${{ github.token }}
       - run: |
           ffmpeg -v error -f lavfi -i testsrc2=s=128x72:r=24:d=5 -c:v libvpx-vp9 -g 48 /tmp/fixture.webm
           cp /tmp/fixture.webm crates/ebi/target/web/
+          ffmpeg -v error -f lavfi -i testsrc2=s=128x72:r=24:d=1 -c:v mpeg4 crates/ebi/target/web/unsupported.mp4
           cd "$RUNNER_TEMP"
           bun add playwright
           bun x playwright install chromium
@@ -89,13 +90,26 @@ jobs:
                   });
                   const { metadata } = await call({ type: "open", source: 100, input: blob });
                   const results = [];
-                  for (const time of [0, 1000000, 2500000, 200000, 4980000]) {
-                    const frame = await call({ type: "sample", source: 100, cursor: "clip", time, mode: "export" });
+                  for (const [time, mode] of [[0,"export"],[1000000,"export"],[2500000,"export"],[200000,"export"],[4980000,"export"],
+                    [0,"scrub"],[42000,"playback"],[125000,"playback"],[250000,"playback"],[2500000,"scrub"]] as const) {
+                    const frame = await call({ type: "sample", source: 100, cursor: "clip", time, mode });
                     if (frame.time > time || time - frame.time > 42000) throw new Error(`wrong PTS ${frame.time} for ${time}`);
                     const backend = frame.video ? "webcodecs" : frame.rgba?.length === 128 * 72 * 4 ? "ffmpeg" : "invalid";
                     frame.video?.close();
                     if (backend === "invalid") throw new Error("missing decoded frame");
                     results.push([time, frame.time, backend]);
+                  }
+                  if (workerUrl.includes("cpu")) {
+                    const unsupported = await (await fetch("/unsupported.mp4")).blob();
+                    await call({ type: "open", source: 101, input: unsupported });
+                    for (const time of [0, 100_000]) {
+                      let rejected = false;
+                      try { await call({ type: "sample", source: 101, cursor: "unsupported", time, mode: "export" }); }
+                      catch (error) { if (!String(error).includes("open software video decoder")) throw error; rejected = true; }
+                      if (!rejected) throw new Error("An unsupported decoder did not return a clear error");
+                    }
+                    const recovery = await call({ type: "sample", source: 100, cursor: "clip", time: 0, mode: "export" });
+                    if (!recovery.rgba || recovery.time !== 0) throw new Error("Worker failed to recover after unsupported source");
                   }
                   return { metadata, results };
                 } finally { worker.terminate(); }
