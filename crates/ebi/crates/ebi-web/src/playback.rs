@@ -65,9 +65,13 @@ impl Playback {
     pub(super) async fn wait_for_slot(&self) -> Result<(), JsError> {
         // Allow CPU/GPU overlap while bounding retained command buffers and textures.
         const IN_FLIGHT_FRAMES: usize = 2;
+        self.wait_for_pending(IN_FLIGHT_FRAMES - 1).await
+    }
+
+    pub(super) async fn wait_for_pending(&self, pending: usize) -> Result<(), JsError> {
         poll_fn(|context| {
             let mut state = self.0.lock().expect("WebGPU playback lock");
-            if state.submitted < IN_FLIGHT_FRAMES || state.failure.is_some() {
+            if state.submitted <= pending || state.failure.is_some() {
                 Poll::Ready(())
             } else {
                 state.waiter = Some(context.waker().clone());

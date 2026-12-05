@@ -1,9 +1,11 @@
+import raster;
+
 [[vk::binding(0, 0)]] Texture2DMS<float4> accumulated;
 [[vk::binding(1, 0)]] Texture2DMS<float4> revealage;
 
 [shader("vertex")]
 float4 vertex(uint index : SV_VertexID) : SV_Position {
-    let xy = float2(float((index << 1u) & 2u), float(index & 2u));
+    let xy = fullscreen_triangle_uv(index);
     return float4(xy * 2.0 - 1.0, 0.0, 1.0);
 }
 
