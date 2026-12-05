@@ -20,7 +20,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for attempt in $(seq 1 80); do
-            if gh api repos/${{ github.repository }}/actions/runs/47494122112/artifacts --jq '.artifacts[].name' | grep -Fxq ika-web-runtime; then
+            if gh api repos/${{ github.repository }}/actions/runs/47494353210/artifacts --jq '.artifacts[].name' | grep -Fxq ika-web-runtime; then
               exit 0
             fi
             sleep 15
@@ -30,7 +30,7 @@ jobs:
         with:
           name: ika-web-runtime
           path: crates/ebi/target/web/pkg
-          run-id: '47494122112'
+          run-id: '47494353210'
           github-token: ${{ github.token }}
       - run: |
           ffmpeg -v error -f lavfi -i testsrc2=s=128x72:r=24:d=5 -c:v libvpx-vp9 -g 48 /tmp/fixture.webm
