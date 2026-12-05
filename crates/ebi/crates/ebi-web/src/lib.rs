@@ -248,18 +248,24 @@ impl Player {
         Ok(painted)
     }
 
-    /// Draw a sample, waiting for any newly evaluated Texture.draw operations.
+    /// Draw a sample, waiting for newly evaluated Texture.draw operations.
+    /// Playback can also wait for its first frame before starting the clock.
     pub async fn draw_async(
         &mut self,
         milliseconds: f64,
         playing: Option<bool>,
+        wait_for_frame: Option<bool>,
     ) -> Result<(), JsError> {
         let mode = if playing.unwrap_or(false) {
             VideoMode::Playback
         } else {
             VideoMode::Scrub
         };
-        self.draw_with_bakes(milliseconds, mode).await.map(|_| ())
+        self.draw_with_bakes(milliseconds, mode).await?;
+        if wait_for_frame.unwrap_or(false) {
+            self.graphics.playback.wait_for_pending(0).await?;
+        }
+        Ok(())
     }
 
     pub async fn draw_exact_async(&mut self, milliseconds: f64) -> Result<(), JsError> {

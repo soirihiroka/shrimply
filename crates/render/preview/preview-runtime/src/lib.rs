@@ -6,7 +6,7 @@ pub use shrimply_editor_state::player_state;
 pub use shrimply_project_document::{caption, project, time_format};
 pub use shrimply_surface_gl::gl_loader;
 
-use project::Time;
+use project::{Project, Time};
 
 pub use shrimply_preview_interaction_nori::captions;
 pub use shrimply_preview_interaction_nori::surface::background_color;
