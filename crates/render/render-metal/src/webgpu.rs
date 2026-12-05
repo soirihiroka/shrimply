@@ -2,7 +2,8 @@ use crate::{Buffer, Frame, Renderer, Submission};
 use objc2_metal::{MTLBuffer, MTLCommandBuffer, MTLCommandQueue};
 use shrimply_gpu_metal::webgpu;
 use shrimply_render_core::{
-    Nv12LayerParams, aligned_rgba_region, webgpu::{AlignedCompositor, AlignedLayer},
+    Nv12LayerParams, aligned_rgba_region,
+    webgpu::{AlignedCompositor, AlignedLayer},
 };
 
 pub(crate) struct Compositor {
@@ -28,8 +29,7 @@ impl Renderer {
             {
                 return Ok(None);
             }
-            let Some(region) = aligned_rgba_region(params, size)
-            else {
+            let Some(region) = aligned_rgba_region(params, size) else {
                 return Ok(None);
             };
             let bytes = rgba_bytes(region.size)?;

@@ -4,12 +4,12 @@ use cxx_qt_lib::{QList, QMap, QMapPair_QString_QVariant, QString, QUrl, QVariant
 use serde_json::Value;
 use shrimply_cross_ui_core::editor::EditorSession;
 use shrimply_editor_state::preferences::{self, SharedPreferences};
+use shrimply_export_core::vulkan as video;
 use shrimply_export_core::{
     job::{Job, Outcome, Update},
     video::settings,
 };
 use shrimply_export_core::{media::Request, output, project, time_format};
-use shrimply_export_cuda as video;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;

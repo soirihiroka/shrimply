@@ -176,16 +176,9 @@ modules:
         SHRIMPLY_FFMPEG_PREFIX: /app
         # Link the bundled FFmpeg before the SDK's incompatible version.
         RUSTFLAGS: "-L native=/app/lib -C link-arg=-fuse-ld=lld"
-        PATH: /run/host/usr/local/cargo/bin:/run/host/usr/local/cuda-12.9/bin:/usr/lib/sdk/llvm22/bin:/app/bin:/usr/bin
-        CUDA_HOME: /run/host/usr/local/cuda-12.9
-        CUDA_TOOLKIT_PATH: /run/host/usr/local/cuda-12.9
-        CUDA_IMAGE_FORMAT: ptx
-        CUDA_PTX_TARGET: compute_50
-        CUDA_HOST_CXX: /run/build/shrimply-gtk/packaging/flatpak/nvcc-g++
-        CUDA_ALLOW_UNSUPPORTED_COMPILER: "1"
+        PATH: /run/host/usr/local/cargo/bin:/usr/lib/sdk/llvm22/bin:/app/bin:/usr/bin
         CLANG_PATH: /run/host/usr/bin/clang
         LIBCLANG_PATH: /run/host/usr/lib/llvm-18/lib
-        LIBRARY_PATH: /run/host/usr/local/cuda-12.9/lib64/stubs
     build-commands:
       - |
         set -e

@@ -58,7 +58,10 @@ impl Layer {
             && self.transform == Mat3::IDENTITY
             && self.output_transform == Mat3::IDENTITY
             && normal_texel_layer(&self.parameters)
-            && self.parameters.sample_method.samples_texel_centers_exactly()
+            && self
+                .parameters
+                .sample_method
+                .samples_texel_centers_exactly()
     }
 }
 

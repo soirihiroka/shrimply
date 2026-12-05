@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 pub use panko::Color;
 pub use shrimply_audio_engine as audio;
@@ -11,6 +11,8 @@ use project::Time;
 pub use shrimply_preview_interaction_nori::captions;
 pub use shrimply_preview_interaction_nori::surface::background_color;
 pub use shrimply_preview_interaction_nori::{geometry, guides, navigation, provider, surface};
+#[cfg(target_os = "linux")]
+pub mod gtk;
 pub mod renderer;
 
 pub use shrimply_preview_render_vulkan::worker::Frame;
@@ -22,7 +24,10 @@ pub fn spawn_worker(
     project: Project,
     config: shrimply_preview_render_core::worker::RenderResourceConfig,
     observer: Option<shrimply_preview_render_core::worker::PlaybackRenderObserver>,
-) -> (shrimply_preview_render_core::worker::VideoCommandSender, std::sync::mpsc::Receiver<VideoEvent>) {
+) -> (
+    shrimply_preview_render_core::worker::VideoCommandSender,
+    std::sync::mpsc::Receiver<VideoEvent>,
+) {
     shrimply_preview_render_vulkan::worker::spawn_worker(project, config, observer, None)
 }
 

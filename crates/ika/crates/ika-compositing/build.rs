@@ -1,17 +1,25 @@
 fn main() {
-    #[cfg(feature = "gpu")]
-    compile();
-    #[cfg(feature = "native")]
-    compile_native();
+    #[cfg(any(feature = "gpu", feature = "native"))]
+    {
+        use std::path::PathBuf;
+        let shaders = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("shaders");
+        let output = PathBuf::from(std::env::var_os("OUT_DIR").expect("Ika shader output"));
+        let compiler = shrimply_slang_build::Compiler::new(&shaders, &output);
+        #[cfg(feature = "gpu")]
+        compile_webgpu(&compiler, &shaders, &output);
+        #[cfg(feature = "native")]
+        compile_native(&compiler, &shaders, &output);
+    }
 }
 
 #[cfg(feature = "native")]
-fn compile_native() {
-    use shrimply_slang_build::{Compiler, Target, generate_abi};
-    use std::path::PathBuf;
-    let shaders = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("shaders");
-    let output = PathBuf::from(std::env::var_os("OUT_DIR").expect("Ika shader output"));
-    let artifacts = Compiler::new(&shaders, &output).compile(
+fn compile_native(
+    compiler: &shrimply_slang_build::Compiler,
+    shaders: &std::path::Path,
+    output: &std::path::Path,
+) {
+    use shrimply_slang_build::{Target, generate_abi};
+    let artifacts = compiler.compile(
         &shaders.join("reflection.slang"),
         Target::Host,
         &["reflect_abi"],
@@ -26,12 +34,13 @@ fn compile_native() {
 }
 
 #[cfg(feature = "gpu")]
-fn compile() {
-    use shrimply_slang_build::{Compiler, Target, generate_webgpu};
-    use std::path::PathBuf;
-    let shaders = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("shaders");
-    let output = PathBuf::from(std::env::var_os("OUT_DIR").expect("Ika shader output"));
-    let artifacts = Compiler::new(&shaders, &output).compile(
+fn compile_webgpu(
+    compiler: &shrimply_slang_build::Compiler,
+    shaders: &std::path::Path,
+    output: &std::path::Path,
+) {
+    use shrimply_slang_build::{Target, generate_webgpu};
+    let artifacts = compiler.compile(
         &shaders.join("composite.slang"),
         Target::Wgsl,
         &[

@@ -1,7 +1,7 @@
-#[cfg(any(target_os = "linux", feature = "android-media"))]
+#[cfg(any(target_os = "linux", windows, feature = "android-media"))]
 #[path = "imported_frame.rs"]
 mod imported_frame;
-#[cfg(any(target_os = "linux", feature = "android-media"))]
+#[cfg(any(target_os = "linux", windows, feature = "android-media"))]
 pub use imported_frame::ImportedFrame;
 #[cfg(all(target_os = "android", feature = "android-media"))]
 #[path = "android_image.rs"]
@@ -17,15 +17,16 @@ mod buffer;
 mod texture;
 use crate::device;
 pub use texture::Texture;
+pub(crate) use texture::TextureKind;
 #[path = "effects.rs"]
 mod effects;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[path = "external.rs"]
 mod external;
-#[cfg(target_os = "linux")]
-#[path = "vaapi.rs"]
-mod vaapi;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
+#[path = "video_surface.rs"]
+mod video_surface;
+#[cfg(any(target_os = "linux", windows))]
 pub use external::ExternalImage;
 #[path = "denoise.rs"]
 mod denoise;
@@ -40,8 +41,8 @@ mod oidn;
 mod optical_flow;
 pub use buffer::Buffer;
 pub use optical_flow::OpticalFlow;
-#[cfg(target_os = "linux")]
-pub use vaapi::decoder_backend;
+#[cfg(any(target_os = "linux", windows))]
+pub use video_surface::decoder_backend;
 
 use ash::vk::{self, Handle};
 use device::Device;
@@ -114,8 +115,8 @@ pub struct Submission {
     fence: vk::Fence,
     submitted: bool,
     _resources: Vec<Buffer>,
-    #[cfg(target_os = "linux")]
-    _video: Option<vaapi::MappedVideo>,
+    #[cfg(any(target_os = "linux", windows))]
+    _video: Option<video_surface::MappedVideo>,
     _prior: Vec<Submission>,
     _textures: Vec<Texture>,
     #[cfg(all(target_os = "android", feature = "android-media"))]
@@ -177,9 +178,12 @@ pub struct Renderer {
     pool: Rc<Pool>,
     pipeline_layout: vk::PipelineLayout,
     kernels: HashMap<(&'static str, u32, u64), vk::Pipeline>,
-    #[cfg(target_os = "linux")]
-    video_contexts: VecDeque<(vaapi::VideoContextKey, Rc<vaapi::FramesContext>)>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
+    video_contexts: VecDeque<(
+        video_surface::VideoContextKey,
+        Rc<video_surface::FramesContext>,
+    )>,
+    #[cfg(any(target_os = "linux", windows))]
     video_context_limit: usize,
     buffers: RefCell<Vec<(bool, Buffer)>>,
     textures: RefCell<VecDeque<Texture>>,
@@ -230,16 +234,16 @@ impl Renderer {
             device,
             pipeline_layout,
             kernels: HashMap::new(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             video_contexts: VecDeque::new(),
             // A source decoder and an encoder; the compositor applies its decoder limit.
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             video_context_limit: 2,
             buffers: RefCell::new(Vec::new()),
             textures: RefCell::new(VecDeque::new()),
         })
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub fn set_video_context_limit(&mut self, maximum: usize) {
         assert!(maximum > 0, "video context limit must be positive");
         self.video_context_limit = maximum;
@@ -248,7 +252,7 @@ impl Renderer {
         }
     }
     pub fn clear_video_contexts(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         self.video_contexts.clear();
         #[cfg(all(target_os = "android", feature = "android-media"))]
         self.native_images.clear();
@@ -441,7 +445,7 @@ impl Renderer {
             fence: vk::Fence::null(),
             submitted: false,
             _resources: resources,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             _video: None,
             _prior: Vec::new(),
             _textures: Vec::new(),
@@ -852,10 +856,10 @@ impl Renderer {
         &self,
         width: u32,
         height: u32,
-        mipmapped: bool,
+        kind: TextureKind,
     ) -> Result<Texture, String> {
         let mut textures = self.textures.borrow_mut();
-        let levels = if mipmapped {
+        let levels = if kind.mipmapped() {
             width.max(height).ilog2() + 1
         } else {
             1
@@ -865,7 +869,7 @@ impl Renderer {
             texture.width() == width
                 && texture.height() == height
                 && texture.levels() == levels
-                && texture.mipmapped() == mipmapped
+                && texture.kind() == kind
                 && texture.unused()
         }) {
             shrimply_profiling::increment("Vulkan rendering / Presentation textures reused");
@@ -873,7 +877,7 @@ impl Renderer {
         }
         let _measurement =
             shrimply_profiling::measure("Vulkan rendering / Allocate presentation texture");
-        let texture = Texture::new(self.device.clone(), width, height, mipmapped)?;
+        let texture = Texture::new(self.device.clone(), width, height, kind)?;
         shrimply_profiling::increment("Vulkan rendering / Presentation textures allocated");
         let mut retained = textures.iter().map(Texture::bytes).sum::<u64>();
         while !textures.is_empty()
@@ -893,20 +897,20 @@ impl Renderer {
         Ok(texture)
     }
 
-    pub fn presentation_texture(
+    pub fn display_texture(
         &self,
         source: &Buffer,
         width: u32,
         height: u32,
     ) -> Result<(Texture, Submission), String> {
-        self.upload_texture(source, (width, height), true)
+        self.upload_texture(source, (width, height), TextureKind::Video)
     }
 
     pub(crate) fn upload_texture(
         &self,
         source: &Buffer,
         (width, height): (u32, u32),
-        presentation: bool,
+        kind: TextureKind,
     ) -> Result<(Texture, Submission), String> {
         if (width as usize)
             .checked_mul(height as usize)
@@ -915,7 +919,7 @@ impl Renderer {
         {
             return Err("Presentation dimensions do not match the composited buffer".into());
         }
-        let texture = self.presentation_allocation(width, height, presentation)?;
+        let texture = self.presentation_allocation(width, height, kind)?;
         let command = self.command()?;
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
@@ -1013,23 +1017,22 @@ impl Renderer {
                     vk::Filter::LINEAR,
                 );
             }
-            let (source_family, destination_family, access, stage) =
-                if cfg!(target_os = "linux") && presentation {
-                    (
-                        self.device.family,
-                        vk::QUEUE_FAMILY_EXTERNAL,
-                        vk::AccessFlags::empty(),
-                        vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                    )
-                } else {
-                    (
-                        vk::QUEUE_FAMILY_IGNORED,
-                        vk::QUEUE_FAMILY_IGNORED,
-                        vk::AccessFlags::SHADER_READ,
-                        vk::PipelineStageFlags::FRAGMENT_SHADER
-                            | vk::PipelineStageFlags::COMPUTE_SHADER,
-                    )
-                };
+            let (source_family, destination_family, access, stage) = if kind.exportable() {
+                (
+                    self.device.family,
+                    vk::QUEUE_FAMILY_EXTERNAL,
+                    vk::AccessFlags::empty(),
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                )
+            } else {
+                (
+                    vk::QUEUE_FAMILY_IGNORED,
+                    vk::QUEUE_FAMILY_IGNORED,
+                    vk::AccessFlags::SHADER_READ,
+                    vk::PipelineStageFlags::FRAGMENT_SHADER
+                        | vk::PipelineStageFlags::COMPUTE_SHADER,
+                )
+            };
             let mut releases = Vec::new();
             for (base, count, layout) in [
                 (
@@ -1047,7 +1050,7 @@ impl Renderer {
                     releases.push(
                         vk::ImageMemoryBarrier::default()
                             .old_layout(layout)
-                            .new_layout(if presentation {
+                            .new_layout(if kind.mipmapped() || kind.exportable() {
                                 vk::ImageLayout::GENERAL
                             } else {
                                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
@@ -1076,6 +1079,15 @@ impl Renderer {
         let mut submission = self.submit(command, vec![source.clone()])?;
         submission._textures.push(texture.clone());
         Ok((texture, submission))
+    }
+
+    #[cfg(all(any(target_os = "linux", windows), feature = "opengl"))]
+    pub(crate) fn export_display_texture(
+        &self,
+        source: &Buffer,
+        size: [u32; 2],
+    ) -> Result<(Texture, Submission), String> {
+        self.upload_texture(source, (size[0], size[1]), TextureKind::Shared)
     }
 
     pub fn readback(&self, source: &Buffer) -> Result<Vec<u8>, String> {

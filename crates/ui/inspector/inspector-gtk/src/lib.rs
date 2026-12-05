@@ -122,6 +122,12 @@ pub fn new(
     )
     .with_default_text_font(default_font.clone())
     .with_property_clipboard(property_clipboard.clone());
+    #[cfg(target_os = "linux")]
+    let core = core.with_analysis_backend(
+        shrimply_inspector_core::InspectorAnalysisBackend::default()
+            .camera(shrimply_preview_render_vulkan::analysis::camera)
+            .transparent_fill(shrimply_preview_render_vulkan::analysis::transparent_fill),
+    );
     activate_project_google_fonts(&project.borrow(), &default_font, &core);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let category_bar = gtk::Box::new(gtk::Orientation::Vertical, 0);

@@ -1,5 +1,5 @@
 #![recursion_limit = "256"]
-#![cfg(any(target_os = "linux", target_os = "android"))]
+#![cfg(any(target_os = "linux", windows, target_os = "android"))]
 
 use ika_video_render as gpu;
 #[path = "../../preview-render-core/src/gpu_alpha_mask.rs"]
@@ -10,7 +10,7 @@ mod ebi;
 mod effects;
 #[path = "../../preview-render-core/src/gpu_layered_image.rs"]
 mod layered_image;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod manim;
 pub mod modifier_cache;
 mod morph;
@@ -25,9 +25,10 @@ use panko_core::Time;
 use shrimply_preview_render_core::{FramePlan, Layer, Scene, Source};
 use shrimply_project_document::project::Project;
 use shrimply_render_core::Nv12LayerParams;
+#[cfg(target_os = "android")]
+use std::rc::Rc;
 use std::{
     collections::{HashMap, HashSet},
-    rc::Rc,
     sync::Arc,
 };
 
@@ -57,27 +58,29 @@ impl Rendered {
     }
 }
 
-pub struct Presented {
+pub struct PreviewFrame {
+    #[cfg(target_os = "android")]
     pub display: gpu::Texture,
     pub rendered: Rendered,
-    presentation: Rc<Submission>,
+    #[cfg(target_os = "android")]
+    display_ready: Rc<Submission>,
 }
 
-impl Presented {
-    pub fn into_buffers(self) -> (gpu::Texture, Buffer) {
-        assert!(
-            self.completed().expect("Vulkan GPU submission failed"),
-            "Vulkan frame published before GPU completion"
-        );
-        (self.display, self.rendered.buffer)
-    }
+impl PreviewFrame {
     pub fn completed(&self) -> Result<bool, String> {
-        self.presentation.completed()
+        #[cfg(target_os = "android")]
+        return self.display_ready.completed();
+        #[cfg(any(target_os = "linux", windows))]
+        self.rendered
+            ._submissions
+            .last()
+            .map_or(Ok(true), Submission::completed)
     }
 }
 
 pub struct Compositor {
-    presentation: Option<(u64, gpu::Texture, Rc<Submission>)>,
+    #[cfg(target_os = "android")]
+    display: Option<(u64, gpu::Texture, Rc<Submission>)>,
     scene: Scene,
     morphs: HashMap<shrimply_preview_render_core::MorphCacheKey, morph::Cached>,
     used_morphs: HashSet<shrimply_preview_render_core::MorphCacheKey>,
@@ -92,13 +95,13 @@ pub struct Compositor {
     sam2_proxy: Option<Buffer>,
     sam2_target: Option<shrimply_visual_core::sam2::analysis::AnalysisTarget>,
     ebi_gpu: Option<ebi::Output>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     manim: Option<shrimply_manim_wgpu::vulkan::Renderer>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     manim_slots: HashMap<uuid::Uuid, manim::Slot>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     used_manim: HashSet<uuid::Uuid>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     next_manim_slot: usize,
     manim_updates: Vec<shrimply_manim_state::Update>,
 }
@@ -107,7 +110,8 @@ impl Compositor {
     pub fn new() -> Result<Self, String> {
         let renderer = Renderer::new()?;
         Ok(Self {
-            presentation: None,
+            #[cfg(target_os = "android")]
+            display: None,
             scene: ebi::scene(),
             morphs: HashMap::new(),
             used_morphs: HashSet::new(),
@@ -122,20 +126,20 @@ impl Compositor {
             sam2_proxy: None,
             sam2_target: None,
             ebi_gpu: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             manim: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             manim_slots: HashMap::new(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             used_manim: HashSet::new(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             next_manim_slot: 0,
             manim_updates: Vec::new(),
         })
     }
     pub fn set_decoder_limit(&mut self, maximum: usize) {
         self.scene.set_decoder_limit(maximum);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         self.renderer.set_video_context_limit(
             maximum
                 .checked_add(1)
@@ -149,12 +153,18 @@ impl Compositor {
         self.scene.set_capture_target(target);
     }
     pub fn request_project_frame(&mut self, audio_changed: bool) {
-        self.presentation = None;
+        #[cfg(target_os = "android")]
+        {
+            self.display = None;
+        }
         self.scene.request_project_frame(audio_changed);
         self.morphs.clear();
     }
     pub fn invalidate(&mut self) {
-        self.presentation = None;
+        #[cfg(target_os = "android")]
+        {
+            self.display = None;
+        }
         self.scene.invalidate();
         self.morphs.clear();
         self.renderer.clear_video_contexts();
@@ -165,7 +175,7 @@ impl Compositor {
             self.used_live_native = false;
         }
         self.layered_sources.clear();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             self.manim_slots.clear();
             if let Some(manim) = &mut self.manim {
@@ -187,38 +197,45 @@ impl Compositor {
     ) -> Result<Option<FramePlan>, String> {
         self.scene.prepare(project, time, accuracy)
     }
-    pub fn render(&mut self, plan: FramePlan) -> Result<Presented, String> {
+    pub fn render(&mut self, plan: FramePlan) -> Result<PreviewFrame, String> {
+        #[cfg(target_os = "android")]
         let continuous = plan.accuracy.continuous_playback();
         let rendered = {
             let _measurement = shrimply_profiling::measure("Vulkan rendering / Compose layers");
             self.render_gpu(plan, 0)?
         };
-        let _measurement = shrimply_profiling::measure("Vulkan rendering / Prepare presentation");
-        let (display, presentation) = if let Some((source, display, submitted)) = &self.presentation
-            && continuous
-            && rendered.source_frame == Some(*source)
+        #[cfg(any(target_os = "linux", windows))]
+        return Ok(PreviewFrame { rendered });
+
+        #[cfg(target_os = "android")]
         {
-            shrimply_profiling::increment(
-                "Vulkan rendering / Unchanged video presentations reused",
-            );
-            (display.clone(), submitted.clone())
-        } else {
-            let (display, submitted) = self.renderer.presentation_texture(
-                &rendered.buffer,
-                rendered.width,
-                rendered.height,
-            )?;
-            let submitted = Rc::new(submitted);
-            self.presentation = rendered
-                .source_frame
-                .map(|source| (source, display.clone(), submitted.clone()));
-            (display, submitted)
-        };
-        Ok(Presented {
-            display,
-            rendered,
-            presentation,
-        })
+            let _measurement = shrimply_profiling::measure("Vulkan rendering / Prepare display");
+            let (display, display_ready) = if let Some((source, display, submitted)) = &self.display
+                && continuous
+                && rendered.source_frame == Some(*source)
+            {
+                shrimply_profiling::increment(
+                    "Vulkan rendering / Unchanged display textures reused",
+                );
+                (display.clone(), submitted.clone())
+            } else {
+                let (display, submitted) = self.renderer.display_texture(
+                    &rendered.buffer,
+                    rendered.width,
+                    rendered.height,
+                )?;
+                let submitted = Rc::new(submitted);
+                self.display = rendered
+                    .source_frame
+                    .map(|source| (source, display.clone(), submitted.clone()));
+                (display, submitted)
+            };
+            Ok(PreviewFrame {
+                display,
+                rendered,
+                display_ready,
+            })
+        }
     }
 
     pub fn render_rgba(
@@ -312,12 +329,13 @@ impl Compositor {
     pub fn render_gpu(&mut self, plan: FramePlan, background: u32) -> Result<Rendered, String> {
         let source_frame =
             shrimply_preview_render_core::math::unmodified_video(&plan).map(|video| video.id());
+        #[cfg(target_os = "android")]
         if self
-            .presentation
+            .display
             .as_ref()
             .is_some_and(|(source, ..)| Some(*source) != source_frame)
         {
-            self.presentation = None;
+            self.display = None;
         }
         let direct_video = source_frame.is_some();
         let mut submissions = Vec::new();
@@ -328,7 +346,7 @@ impl Compositor {
         }
         self.used_morphs.clear();
         self.used_layered_sources.clear();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         self.used_manim.clear();
         let mut external_masks = Vec::new();
         let size = (plan.width, plan.height);
@@ -362,7 +380,7 @@ impl Compositor {
         }
         self.layered_sources
             .retain(|key, _| self.used_layered_sources.contains(key));
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         self.manim_slots.retain(|key, slot| {
             if self.used_manim.contains(key) {
                 return true;
@@ -483,7 +501,7 @@ impl Compositor {
                         submissions,
                     )?
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 Source::Manim(frame) => self.manim_frame(frame)?,
                 #[cfg(target_os = "android")]
                 Source::Manim(_) => {
@@ -493,9 +511,7 @@ impl Compositor {
             };
             if let Some(region) = generated_region {
                 let mut parameters = layer.parameters;
-                shrimply_render_core::place_canvas_region(
-                    &mut parameters, region,
-                );
+                shrimply_render_core::place_canvas_region(&mut parameters, region);
                 parameters.rgba_pitch = parameters.source_width as usize * size_of::<u32>();
                 result.push((parameters, buffer));
                 continue;

@@ -1,10 +1,43 @@
 use crate::device::Device;
 use ash::{vk, vk::Handle};
 #[cfg(target_os = "linux")]
-use std::os::fd::{FromRawFd, OwnedFd};
-use std::sync::Arc;
+use std::os::fd::{FromRawFd, OwnedFd as SharedHandle};
+#[cfg(windows)]
+use std::os::windows::io::{FromRawHandle, OwnedHandle as SharedHandle};
+
 #[cfg(target_os = "linux")]
+pub(crate) const MEMORY_HANDLE: vk::ExternalMemoryHandleTypeFlags =
+    vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD;
+#[cfg(windows)]
+pub(crate) const MEMORY_HANDLE: vk::ExternalMemoryHandleTypeFlags =
+    vk::ExternalMemoryHandleTypeFlags::OPAQUE_WIN32;
+#[cfg(target_os = "linux")]
+pub(crate) const SEMAPHORE_HANDLE: vk::ExternalSemaphoreHandleTypeFlags =
+    vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_FD;
+#[cfg(windows)]
+pub(crate) const SEMAPHORE_HANDLE: vk::ExternalSemaphoreHandleTypeFlags =
+    vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_WIN32;
+use std::sync::Arc;
+#[cfg(any(target_os = "linux", windows))]
 use std::sync::Mutex;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextureKind {
+    Local,
+    Video,
+    #[cfg(all(any(target_os = "linux", windows), feature = "opengl"))]
+    Shared,
+}
+
+impl TextureKind {
+    pub(crate) fn mipmapped(self) -> bool {
+        self == Self::Video
+    }
+
+    pub(crate) fn exportable(self) -> bool {
+        cfg!(any(target_os = "linux", windows)) && self != Self::Local
+    }
+}
 
 #[derive(Clone)]
 pub struct Texture(Arc<Storage>);
@@ -20,13 +53,13 @@ struct Storage {
     device: Arc<Device>,
     image: vk::Image,
     memory: vk::DeviceMemory,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     exports: Mutex<Vec<(vk::Semaphore, vk::Fence)>>,
     allocation_size: u64,
     width: u32,
     height: u32,
     levels: u32,
-    mipmapped: bool,
+    kind: TextureKind,
 }
 
 impl Texture {
@@ -34,19 +67,19 @@ impl Texture {
         device: Arc<Device>,
         width: u32,
         height: u32,
-        mipmapped: bool,
+        kind: TextureKind,
     ) -> Result<Self, String> {
         if width == 0 || height == 0 {
             return Err("Vulkan presentation dimensions must be positive".into());
         }
+        let mipmapped = kind.mipmapped();
         let levels = if mipmapped {
             width.max(height).ilog2() + 1
         } else {
             1
         };
-        #[cfg(target_os = "linux")]
-        let mut external = vk::ExternalMemoryImageCreateInfo::default()
-            .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
+        #[cfg(any(target_os = "linux", windows))]
+        let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(MEMORY_HANDLE);
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(vk::Format::R8G8B8A8_UNORM)
@@ -59,7 +92,7 @@ impl Texture {
             .array_layers(1)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(if mipmapped {
+            .usage(if mipmapped || kind.exportable() {
                 vk::ImageUsageFlags::SAMPLED
                     | vk::ImageUsageFlags::STORAGE
                     | vk::ImageUsageFlags::COLOR_ATTACHMENT
@@ -73,8 +106,8 @@ impl Texture {
             })
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .initial_layout(vk::ImageLayout::UNDEFINED);
-        #[cfg(target_os = "linux")]
-        let info = if mipmapped {
+        #[cfg(any(target_os = "linux", windows))]
+        let info = if kind.exportable() {
             info.push_next(&mut external)
         } else {
             info
@@ -94,16 +127,15 @@ impl Texture {
             }
             return Err("Vulkan texture has no device-local memory type".into());
         };
-        #[cfg(target_os = "linux")]
-        let mut export = vk::ExportMemoryAllocateInfo::default()
-            .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
+        #[cfg(any(target_os = "linux", windows))]
+        let mut export = vk::ExportMemoryAllocateInfo::default().handle_types(MEMORY_HANDLE);
         let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
         let info = vk::MemoryAllocateInfo::default()
             .allocation_size(requirements.size)
             .memory_type_index(index)
             .push_next(&mut dedicated);
-        #[cfg(target_os = "linux")]
-        let info = if mipmapped {
+        #[cfg(any(target_os = "linux", windows))]
+        let info = if kind.exportable() {
             info.push_next(&mut export)
         } else {
             info
@@ -128,13 +160,13 @@ impl Texture {
             device,
             image,
             memory,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             exports: Mutex::new(Vec::new()),
             allocation_size: requirements.size,
             width,
             height,
             levels,
-            mipmapped,
+            kind,
         })))
     }
     pub(crate) fn bytes(&self) -> u64 {
@@ -144,7 +176,7 @@ impl Texture {
         // Linux releases every presentation image to EXTERNAL ownership, even
         // frames dropped before GL import. Only fence-bearing Vulkan borrowers
         // currently return ownership through their Rust allocation leases.
-        cfg!(target_os = "android") || !self.0.mipmapped
+        !self.0.kind.exportable()
     }
     pub(crate) fn unused(&self) -> bool {
         Arc::strong_count(&self.0) == 1 && self.cacheable()
@@ -175,26 +207,49 @@ impl Texture {
     pub(crate) fn image(&self) -> vk::Image {
         self.0.image
     }
-    pub(crate) fn mipmapped(&self) -> bool {
-        self.0.mipmapped
+    pub(crate) fn kind(&self) -> TextureKind {
+        self.0.kind
     }
-    #[cfg(target_os = "linux")]
-    pub fn export(&self) -> Result<(OwnedFd, u64, OwnedFd), String> {
-        let memory =
-            ash::khr::external_memory_fd::Device::new(&self.0.device.instance, &self.0.device.raw);
-        let fd = unsafe {
-            memory.get_memory_fd(
-                &vk::MemoryGetFdInfoKHR::default()
-                    .memory(self.0.memory)
-                    .handle_type(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD),
-            )
-        }
-        .map_err(|e| format!("Export Vulkan texture memory: {e:?}"))?;
-        let memory = unsafe { OwnedFd::from_raw_fd(fd) };
+    pub(crate) fn mipmapped(&self) -> bool {
+        self.0.kind.mipmapped()
+    }
+    #[cfg(any(target_os = "linux", windows))]
+    pub fn export(&self) -> Result<(SharedHandle, u64, SharedHandle), String> {
+        #[cfg(target_os = "linux")]
+        let memory = {
+            let extension = ash::khr::external_memory_fd::Device::new(
+                &self.0.device.instance,
+                &self.0.device.raw,
+            );
+            let fd = unsafe {
+                extension.get_memory_fd(
+                    &vk::MemoryGetFdInfoKHR::default()
+                        .memory(self.0.memory)
+                        .handle_type(MEMORY_HANDLE),
+                )
+            }
+            .map_err(|error| format!("Export texture memory: {error:?}"))?;
+            unsafe { SharedHandle::from_raw_fd(fd) }
+        };
+        #[cfg(windows)]
+        let memory = {
+            let extension = ash::khr::external_memory_win32::Device::new(
+                &self.0.device.instance,
+                &self.0.device.raw,
+            );
+            let handle = unsafe {
+                extension.get_memory_win32_handle(
+                    &vk::MemoryGetWin32HandleInfoKHR::default()
+                        .memory(self.0.memory)
+                        .handle_type(MEMORY_HANDLE),
+                )
+            }
+            .map_err(|error| format!("Export texture memory: {error:?}"))?;
+            unsafe { SharedHandle::from_raw_handle(handle as *mut _) }
+        };
         // Each GL import consumes one binary semaphore signal. A fresh signal
         // permits multiple preview surfaces and recreated OpenGL contexts.
-        let mut export = vk::ExportSemaphoreCreateInfo::default()
-            .handle_types(vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_FD);
+        let mut export = vk::ExportSemaphoreCreateInfo::default().handle_types(SEMAPHORE_HANDLE);
         let semaphore = unsafe {
             self.0.device.raw.create_semaphore(
                 &vk::SemaphoreCreateInfo::default().push_next(&mut export),
@@ -228,27 +283,45 @@ impl Texture {
             .lock()
             .expect("Vulkan export mutex poisoned")
             .push((semaphore, fence));
-        let external = ash::khr::external_semaphore_fd::Device::new(
-            &self.0.device.instance,
-            &self.0.device.raw,
-        );
-        let fd = unsafe {
-            external.get_semaphore_fd(
-                &vk::SemaphoreGetFdInfoKHR::default()
-                    .semaphore(semaphore)
-                    .handle_type(vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_FD),
-            )
-        }
-        .map_err(|e| format!("Export Vulkan texture semaphore: {e:?}"))?;
-        Ok((memory, self.0.allocation_size, unsafe {
-            OwnedFd::from_raw_fd(fd)
-        }))
+        #[cfg(target_os = "linux")]
+        let signal = {
+            let extension = ash::khr::external_semaphore_fd::Device::new(
+                &self.0.device.instance,
+                &self.0.device.raw,
+            );
+            let fd = unsafe {
+                extension.get_semaphore_fd(
+                    &vk::SemaphoreGetFdInfoKHR::default()
+                        .semaphore(semaphore)
+                        .handle_type(SEMAPHORE_HANDLE),
+                )
+            }
+            .map_err(|error| format!("Export presentation semaphore: {error:?}"))?;
+            unsafe { SharedHandle::from_raw_fd(fd) }
+        };
+        #[cfg(windows)]
+        let signal = {
+            let extension = ash::khr::external_semaphore_win32::Device::new(
+                &self.0.device.instance,
+                &self.0.device.raw,
+            );
+            let handle = unsafe {
+                extension.get_semaphore_win32_handle(
+                    &vk::SemaphoreGetWin32HandleInfoKHR::default()
+                        .semaphore(semaphore)
+                        .handle_type(SEMAPHORE_HANDLE),
+                )
+            }
+            .map_err(|error| format!("Export presentation semaphore: {error:?}"))?;
+            unsafe { SharedHandle::from_raw_handle(handle as *mut _) }
+        };
+        Ok((memory, self.0.allocation_size, signal))
     }
 }
 
 impl Drop for Storage {
     fn drop(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         for &(semaphore, fence) in self
             .exports
             .get_mut()

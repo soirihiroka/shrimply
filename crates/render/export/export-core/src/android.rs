@@ -8,9 +8,9 @@ use ffmpeg_next::{
     format::{Pixel, context::StreamIo},
     sys,
 };
+use ika_video_render::surface::Renderer;
 use shrimply_preview_render_vulkan::{Compositor, Rendered};
 use shrimply_project_document::project::{Project, Time};
-use ika_video_render::surface::Renderer;
 use shrimply_visual_frame::android::{encoder_submission, encoder_surface};
 use std::{
     fs::File,
@@ -63,8 +63,7 @@ fn encoder_name(encoder: VideoEncoder) -> Option<&'static str> {
 
 fn media_inputs(encoder: VideoEncoder) -> impl Iterator<Item = Pixel> {
     let surface = encoder.format().hardware
-        && ika_video_render::device::Device::get()
-            .is_ok_and(|device| device.presentation_timing);
+        && ika_video_render::device::Device::get().is_ok_and(|device| device.presentation_timing);
     MEDIA_CODEC_INPUTS
         .into_iter()
         .filter(move |&pixel| surface || pixel != Pixel::MEDIACODEC)
@@ -290,7 +289,7 @@ impl VideoBackend for Backend {
             .as_mut()
             .expect("prepared export compositor")
             .renderer
-            .presentation_texture(&rendered.buffer, rendered.width, rendered.height)?;
+            .display_texture(&rendered.buffer, rendered.width, rendered.height)?;
         submission.wait()?;
         // Android's Vulkan WSI forwards desiredPresentTime to the window's
         // buffer timestamp. Zero means automatic wall-clock timing, so use 1ns

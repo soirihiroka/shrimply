@@ -188,14 +188,12 @@ pub fn show_settings(
 ) -> adw::Dialog {
     let mut state = Preferences::default();
     #[cfg(target_os = "linux")]
-    state.set_acceleration_devices(shrimply_visual_cuda::gpu::acceleration_devices().map(
-        |devices| {
-            devices
-                .into_iter()
-                .map(|device| (device.id, device.name))
-                .collect()
-        },
-    ));
+    state.set_acceleration_devices(ika_video_render::device::adapters().map(|devices| {
+        devices
+            .into_iter()
+            .map(|device| (device.id, device.name))
+            .collect()
+    }));
     let document = state.snapshot(&preferences);
     let settings = adw::Dialog::builder()
         .title(text(&document["title"]))

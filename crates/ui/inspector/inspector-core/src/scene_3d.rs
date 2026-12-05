@@ -273,19 +273,13 @@ pub fn render_card(material: &PbrMaterial, runtime: InspectorRuntime) -> VideoCa
 fn denoising_methods(
     selected: shrimply_scene_3d::DenoisingMethod,
 ) -> Vec<(shrimply_scene_3d::DenoisingMethod, &'static str)> {
-    #[cfg(feature = "cuda-backend")]
-    let mut methods = shrimply_visual_cuda::gpu::denoising_methods();
-    #[cfg(not(feature = "cuda-backend"))]
     let mut methods = vec![
         (shrimply_scene_3d::DenoisingMethod::Auto, "Auto"),
         (shrimply_scene_3d::DenoisingMethod::Off, "Off"),
     ];
-    #[cfg(all(not(feature = "cuda-backend"), target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     methods.push((shrimply_scene_3d::DenoisingMethod::MetalSvgf, "Metal SVGF"));
-    #[cfg(all(
-        not(feature = "cuda-backend"),
-        any(target_os = "linux", target_os = "android")
-    ))]
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
     methods.push((
         shrimply_scene_3d::DenoisingMethod::Atrous,
         "À-trous (basic GPU fallback)",

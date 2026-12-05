@@ -10,7 +10,6 @@ use ffmpeg_next::{frame::Video, sys};
 pub mod android;
 pub mod math;
 
-
 /// An immutable FFmpeg frame reference. Cloning its Arc never copies pixels.
 /// Native frame metadata and hardware-pool ownership survive until the last reader.
 pub struct VideoFrame {
