@@ -205,22 +205,28 @@ impl Runtime<'_, '_> {
         Ok(values)
     }
     pub(super) fn read_reactive(&mut self, id: Id, span: Span) -> Result<Value, Diagnostic> {
-        let node = self.reactive.nodes.get(&id).cloned().ok_or_else(|| {
+        let node = self.reactive.nodes.get(&id).ok_or_else(|| {
             self.error("S140", "reactive binding escaped its lexical scope", span)
         })?;
         match node {
-            Node::Cell(_) => {
-                self.refresh_cell(id, span)?;
-                let Some(Node::Cell(cell)) = self.reactive.nodes.get(&id) else {
-                    unreachable!("live cell")
+            Node::Cell(cell) => {
+                let value = if cell.sampled_at == Some(self.cursor) {
+                    cell.value.clone()
+                } else {
+                    self.refresh_cell(id, span)?;
+                    let Some(Node::Cell(cell)) = self.reactive.nodes.get(&id) else {
+                        unreachable!("live cell")
+                    };
+                    cell.value.clone()
                 };
                 if let Some(frame) = self.signal_frames.last_mut() {
                     frame.dependencies.insert(id);
                 }
-                Ok(cell.value.clone())
+                Ok(value)
             }
             Node::Signal(signal) => {
-                for dependency in &signal.dependencies {
+                let dependencies = signal.dependencies.clone();
+                for dependency in &dependencies {
                     self.refresh_cell(*dependency, span)?;
                 }
                 let Some(Node::Signal(signal)) = self.reactive.nodes.get(&id).cloned() else {
@@ -410,7 +416,7 @@ impl Runtime<'_, '_> {
             ));
         };
         self.refresh_cell(id, span)?;
-        let Some(Node::Cell(cell)) = self.reactive.nodes.get(&id).cloned() else {
+        let Some(Node::Cell(cell)) = self.reactive.nodes.get(&id) else {
             return Err(self.error(
                 "S140",
                 format!("'{name}' is a read-only signal; assign to its mut inputs instead"),
@@ -418,6 +424,7 @@ impl Runtime<'_, '_> {
             ));
         };
         let list = matches!(cell.value, Value::List(_));
+        let ty = cell.ty.clone();
         let timed = self.animation.reactive.has_cell(id) || self.animation.list_views.has_cell(id);
         if timed {
             if list {
@@ -429,16 +436,20 @@ impl Runtime<'_, '_> {
         // Fully evaluate and validate against the old store before committing the write.
         let value = self
             .expression(expr, env)?
-            .with_type(&cell.ty)
+            .with_type(&ty)
             .map_err(|e| self.error("S140", e, span))?;
         self.refresh_cell(id, span)?;
-        let current = match self.reactive.nodes.get(&id) {
-            Some(Node::Cell(current)) => current.value.clone(),
-            _ => unreachable!("live assignment target"),
+        let delta = if self.list_edit.is_some() {
+            let Some(Node::Cell(current)) = self.reactive.nodes.get(&id) else {
+                unreachable!("live assignment target");
+            };
+            let current = current.value.clone();
+            self.take_list_edit(name, expr, &current, &value, &ty)
+        } else {
+            None
         };
-        let delta = self.take_list_edit(name, expr, &current, &value, &cell.ty);
         if delta.is_none() {
-            validate_value(&cell.ty, &value)
+            validate_value(&ty, &value)
                 .map_err(|e| self.error("S140", format!("cannot assign '{name}': {e}"), span))?;
         }
         let (start, easing) = (self.cursor, Easing::default());
@@ -512,9 +523,6 @@ impl Runtime<'_, '_> {
             .ok_or_else(|| self.error("S140", "binding is missing its checked static type", span))
     }
     pub(super) fn refresh_cell(&mut self, id: Id, span: Span) -> Result<(), Diagnostic> {
-        if !self.animation.reactive.has_cell(id) && !self.animation.list_views.has_cell(id) {
-            return Ok(());
-        }
         let Some(Node::Cell(cell)) = self.reactive.nodes.get(&id) else {
             return Ok(());
         };
@@ -528,11 +536,13 @@ impl Runtime<'_, '_> {
                     .map_err(|error| self.error("S140", error, span))?
                     .expect("registered list channel"),
             )
-        } else {
+        } else if self.animation.reactive.has_cell(id) {
             self.animation
                 .reactive
                 .sample_cell(id, self.cursor)
                 .map_err(|error| self.error("S140", error, span))?
+        } else {
+            return Ok(());
         };
         let Some(Node::Cell(cell)) = self.reactive.nodes.get_mut(&id) else {
             unreachable!("live cell")
@@ -617,7 +627,9 @@ impl Runtime<'_, '_> {
     ) -> Result<Option<Value>, Diagnostic> {
         let first = self.reactive.next;
         let result = self.block(body, env, false);
-        self.reactive.remove_since(first);
+        if first != self.reactive.next {
+            self.reactive.remove_since(first);
+        }
         result
     }
 }

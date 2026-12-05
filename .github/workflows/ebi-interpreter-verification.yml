@@ -1,0 +1,72 @@
+name: Ebi interpreter verification
+
+on:
+  push:
+    branches: ['verify/ebi-performance-next-*']
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            crates/ebi/target/debug
+            ${{ runner.temp }}/ffmpeg
+          key: ebi-terminal-probe-reuse-${{ github.sha }}
+          restore-keys: ebi-terminal-probe-
+      - name: Prepare FFmpeg for the Ebi comparison
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/ffmpeg-build"
+          root=$PWD
+          cd "$RUNNER_TEMP/ffmpeg-build"
+          if [ ! -f "$RUNNER_TEMP/ffmpeg/lib/libavcodec.so" ]; then
+            "$root/external/ffmpeg/configure" --prefix="$RUNNER_TEMP/ffmpeg" --disable-programs --disable-doc --disable-autodetect --disable-everything --disable-debug --disable-x86asm --enable-shared --disable-static
+            make -j4 install > "$RUNNER_TEMP/ffmpeg-build.log"
+          fi
+          echo "FFMPEG_DIR=$RUNNER_TEMP/ffmpeg" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/ffmpeg/lib" >> "$GITHUB_ENV"
+      - name: Verify and compare
+        working-directory: crates/ebi
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/ebi.mk" <<'MAKE'
+          .PHONY: performance-verification performance-regression
+          performance-verification:
+          	$(CARGO) test --locked --release -p ebi-lang --no-default-features --test interpreter_timing -- --nocapture --test-threads=1 --skip tiny_visual_length
+          	$(CARGO) test --locked --release -p ebi-lang --no-default-features --test absolute_layout absolute_layout_benchmark -- --ignored --nocapture
+          performance-regression:
+          	$(CARGO) test --locked --release -p ebi-lang --no-default-features --test interpreter_timing tiny_visual_length -- --exact
+          	$(CARGO) clippy --locked -p ebi-lang --no-default-features --lib -- -D warnings
+          	$(CARGO) test --locked -p ebi-lang --no-default-features --test math_types --test absolute_layout --test pure_functions --test boolean_assertions --test guarded_runtime --test reload --test reactivity --test keyframe_curves --test signal_functions --test reactive_layout --no-fail-fast
+          	$(CARGO) test --locked -p ebi-core --test duration_literals --test numeric_lists --test reactive --test keyframe_curves --lib --no-fail-fast
+          	$(CARGO) test --locked -p ebi-lang --no-default-features --features native-text --test charts --no-fail-fast
+          MAKE
+          cd ../..
+          git show HEAD --format= --binary -- crates/ebi/crates/ebi-core/src crates/ebi/crates/ebi-lang/src crates/ika crates/panko > "$RUNNER_TEMP/candidate.patch"
+          test -s "$RUNNER_TEMP/candidate.patch"
+          git apply -R "$RUNNER_TEMP/candidate.patch"
+          echo "::group::Baseline"
+          make -C crates/ebi -f Makefile -f "$RUNNER_TEMP/ebi.mk" performance-verification
+          echo "::endgroup::"
+          git apply "$RUNNER_TEMP/candidate.patch"
+          echo "::group::Candidate"
+          make -C crates/ebi -f Makefile -f "$RUNNER_TEMP/ebi.mk" performance-verification
+          echo "::endgroup::"
+          make -C crates/ebi -f Makefile -f "$RUNNER_TEMP/ebi.mk" performance-regression

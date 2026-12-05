@@ -349,9 +349,20 @@ pub(crate) fn evaluate(
         ))
         .map_err(|e| runtime.error("S301", e.to_string(), Span::default()))?,
     );
-    let mut performance:Vec<_>=runtime.hotspots.into_iter().filter(|(_,count)|*count>=limits.warn_operations).map(|((module,start,line,column),operations)|PerformanceWarning{
-        code:"P001".into(),message:format!("this statement performed {operations} interpreted preparation operations (warning budget {}). Hoist invariant work out of loops, reduce collection sizes, or split independent elements.",limits.warn_operations),source:module,span:Span{start,end:start,line,column},operations,
-    }).collect();
+    let mut performance = Vec::new();
+    for (module, statements) in runtime.hotspots {
+        for ((start, line, column), operations) in statements {
+            if operations >= limits.warn_operations {
+                performance.push(PerformanceWarning {
+                    code: "P001".into(),
+                    message: format!("this statement performed {operations} interpreted preparation operations (warning budget {}). Hoist invariant work out of loops, reduce collection sizes, or split independent elements.", limits.warn_operations),
+                    source: module.clone(),
+                    span: Span { start, end: start, line, column },
+                    operations,
+                });
+            }
+        }
+    }
     performance.extend(runtime.performance);
     Ok(Prepared {
         source: root.id.clone(),
@@ -435,7 +446,7 @@ pub(crate) struct Runtime<'a, 's> {
     root_active: bool,
     signal_return: Option<Type>,
     type_bindings: TypeBindings,
-    hotspots: imbl::OrdMap<(String, usize, usize, usize), u64>,
+    hotspots: BTreeMap<String, BTreeMap<(usize, usize, usize), u64>>,
     performance: Vec<PerformanceWarning>,
     retained_bytes: usize,
     retained_items: usize,
@@ -747,7 +758,7 @@ impl<'a, 's> Runtime<'a, 's> {
             measure_only: false,
             signal_return: None,
             type_bindings: Arc::default(),
-            hotspots: imbl::OrdMap::new(),
+            hotspots: BTreeMap::new(),
             performance: Vec::new(),
             retained_bytes: limits.data.max_bytes,
             retained_items: limits.data.max_values,
@@ -983,11 +994,11 @@ impl<'a, 's> Runtime<'a, 's> {
                             statement.span,
                         ));
                     }
+                    let site = self.instance_site(statement.span);
                     for (index, value) in values.iter().enumerate() {
                         let mut scope = env.clone();
                         scope.insert(name.clone(), value.clone().into());
-                        self.identity
-                            .push(format!("for{}:{index}", self.instance_site(statement.span)));
+                        self.identity.push(format!("for{site}:{index}"));
                         let result = self.scoped_block(body, &mut scope);
                         self.identity.pop();
                         if let Some(value) = result? {
@@ -1013,11 +1024,9 @@ impl<'a, 's> Runtime<'a, 's> {
                             statement.span,
                         ));
                     }
+                    let site = self.instance_site(statement.span);
                     for index in 0..count {
-                        self.identity.push(format!(
-                            "repeat{}:{index}",
-                            self.instance_site(statement.span)
-                        ));
+                        self.identity.push(format!("repeat{site}:{index}"));
                         let result = self.scoped_block(body, &mut env.clone());
                         self.identity.pop();
                         if let Some(value) = result? {
@@ -1060,10 +1069,12 @@ impl<'a, 's> Runtime<'a, 's> {
                 }
             }
             let count = self.statistics.interpreted_operations - before;
-            *self
-                .hotspots
+            let statements = match self.hotspots.get_mut(&self.module) {
+                Some(statements) => statements,
+                None => self.hotspots.entry(self.module.clone()).or_default(),
+            };
+            *statements
                 .entry((
-                    self.module.clone(),
                     statement.span.start,
                     statement.span.line,
                     statement.span.column,
@@ -1098,15 +1109,15 @@ impl<'a, 's> Runtime<'a, 's> {
                 })
                 .is_some_and(Type::contains_animation)
         {
-            let cache_started = Instant::now();
             let plan = self.expression_plan(expr)?;
             // Resolving reactive reads remains execution work; never hide them behind a value hit.
-            let key = if let Some(fingerprint) = &plan.fingerprint
+            if let Some(fingerprint) = &plan.fingerprint
                 && !plan
                     .names
                     .iter()
                     .any(|name| env.get(name).is_some_and(|binding| binding.is_dynamic() || matches!(binding,Binding::Value(value) if pure::contains_animation(value))))
             {
+                let cache_started = Instant::now();
                 let identity = plan.element_identity.then_some(&self.identity);
                 let limits = plan.iteration_limit.then_some(self.limits.max_iterations);
                 let mut deps = BTreeMap::new();
@@ -1119,7 +1130,7 @@ impl<'a, 's> Runtime<'a, 's> {
                         deps.insert(name, value);
                     }
                 }
-                Some(digest(
+                let key = digest(
                     &serde_json::to_vec(&(
                         SEMANTICS_VERSION,
                         self.measure_only,
@@ -1142,18 +1153,14 @@ impl<'a, 's> Runtime<'a, 's> {
                         deps,
                     ))
                     .map_err(|error| self.error("S301", error.to_string(), expr.span))?,
-                ))
+                );
+                self.statistics.cache_key_micros = self.statistics.cache_key_micros.saturating_add(
+                    cache_started.elapsed().as_micros().try_into().unwrap_or(u64::MAX),
+                );
+                Some(key)
             } else {
                 None
-            };
-            self.statistics.cache_key_micros = self.statistics.cache_key_micros.saturating_add(
-                cache_started
-                    .elapsed()
-                    .as_micros()
-                    .try_into()
-                    .unwrap_or(u64::MAX),
-            );
-            key
+            }
         } else {
             None
         };
@@ -1183,26 +1190,36 @@ impl<'a, 's> Runtime<'a, 's> {
         }
         let mut bytes = self.limits.data.max_bytes;
         let mut items = self.limits.data.max_values;
-        let validation_started = Instant::now();
-        if let Some(delta) = self.proven_list_edit_result(expr, &value) {
-            crate::lists::charge_delta(delta, &mut bytes, &mut items)
+        if let Some(result) = ebi_core::value_budget::charge_inline(
+            &value,
+            &mut bytes,
+            &mut items,
+            self.limits.data.max_depth,
+        ) {
+            result.map_err(|e| self.error("S303", e, expr.span))?;
         } else {
-            ebi_core::value_budget::charge(
-                &value,
-                &mut bytes,
-                &mut items,
-                self.limits.data.max_depth,
-            )
+            let validation_started = Instant::now();
+            if let Some(delta) = self.proven_list_edit_result(expr, &value) {
+                crate::lists::charge_delta(delta, &mut bytes, &mut items)
+            } else {
+                ebi_core::value_budget::charge_with_budget(
+                    &value,
+                    &mut bytes,
+                    &mut items,
+                    self.limits.data.max_depth,
+                    &mut ebi_core::value_budget::Budget::default(),
+                )
+            }
+            .map_err(|e| self.error("S303", e, expr.span))?;
+            self.statistics.value_validation_micros =
+                self.statistics.value_validation_micros.saturating_add(
+                    validation_started
+                        .elapsed()
+                        .as_micros()
+                        .try_into()
+                        .unwrap_or(u64::MAX),
+                );
         }
-        .map_err(|e| self.error("S303", e, expr.span))?;
-        self.statistics.value_validation_micros =
-            self.statistics.value_validation_micros.saturating_add(
-                validation_started
-                    .elapsed()
-                    .as_micros()
-                    .try_into()
-                    .unwrap_or(u64::MAX),
-            );
         if let Some(key) = key.filter(|_| !value.ty().contains_signal()) {
             let sources = previous_sources
                 .expect("cached expression provenance root")

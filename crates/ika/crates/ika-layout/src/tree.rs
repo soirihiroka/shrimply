@@ -235,12 +235,28 @@ fn measure_boxes<N: Node>(
     let Some(child_count) = node.child_count() else {
         return Ok(());
     };
+    let style = node.box_style();
+    // Empty boxes with definite dimensions and no insets use those dimensions
+    // directly. Keep Taffy's coordinate precision on this path.
+    if child_count == 0
+        && is_box
+        && style.direction.is_some()
+        && !fit_width
+        && style.gap == Fraction::from(0)
+        && style.padding == Fraction::from(0)
+        && let Some(height) = height
+        && [width, height]
+            .into_iter()
+            .all(|size| size >= 0. && size.is_finite() && size == f64::from(size as f32))
+    {
+        node.set_size(point_size::<N::Dimension>([width, height])?);
+        return Ok(());
+    }
     let mut flow_len = child_count;
     if fit_width && let Some(destination_len) = host.destination_len(node.id())? {
         // Leaving elements are appended after destination items and must not enter flow.
         flow_len = flow_len.min(destination_len);
     }
-    let style = node.box_style();
     let text = node.text();
     for child in node.children_mut().take(flow_len) {
         if fit_width && child.child_style().absolute {
@@ -341,7 +357,9 @@ fn measure_boxes<N: Node>(
             measure_boxes(child, available, measured, host, text, remember_inputs)?;
         }
         node.set_size(point_size::<N::Dimension>(plan.size)?);
-        measured.plans.insert(node.id().to_owned(), plan);
+        if child_count != 0 {
+            measured.plans.insert(node.id().to_owned(), plan);
+        }
     } else if is_box && node.size().iter().any(Option::is_none) {
         let mut low = [0.0f64; 2];
         let mut high = [0.0f64; 2];
