@@ -28,7 +28,7 @@ struct KernelLayout {
     name: &'static str,
     group: [usize; 3],
     fields: &'static [Field],
-    textures: &'static [(&'static str, usize)],
+    textures: &'static [&'static str],
 }
 struct Module {
     name: &'static str,
@@ -42,6 +42,7 @@ struct Kernel {
     layout: &'static KernelLayout,
     binding: usize,
     argument_size: usize,
+    textures: Vec<(&'static str, usize)>,
 }
 
 /// Named values are packed using Slang's Metal reflection, never CUDA argument offsets.
@@ -435,20 +436,39 @@ impl Renderer {
             let bindings = reflection
                 .ok_or("Metal omitted pipeline reflection")?
                 .bindings();
-            let textures: Vec<_> = bindings
+            // Slang reports entry-local texture slots. Its Metal code generator
+            // can renumber slots across the linked module, so match the declared
+            // resources by name and use the compiled Metal pipeline's indices.
+            let textures = bindings
                 .iter()
                 .filter(|binding| binding.r#type() == MTLBindingType::Texture)
-                .map(|binding| binding.index())
-                .collect();
-            if textures.len() != layout.textures.len()
-                || layout
-                    .textures
-                    .iter()
-                    .any(|(_, index)| !textures.contains(index))
-            {
+                .map(|binding| {
+                    let symbol = binding.name().to_string();
+                    let texture = layout
+                        .textures
+                        .iter()
+                        .copied()
+                        .find(|texture| {
+                            symbol == *texture
+                                || symbol
+                                    .strip_prefix(*texture)
+                                    .and_then(|tail| tail.strip_prefix('_'))
+                                    .is_some_and(|suffix| {
+                                        !suffix.is_empty()
+                                            && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                                    })
+                        })
+                        .ok_or_else(|| {
+                            format!(
+                                "Metal texture {symbol} in {name} is absent from Slang reflection"
+                            )
+                        })?;
+                    Ok::<_, String>((texture, binding.index()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if textures.len() != layout.textures.len() {
                 return Err(format!(
-                    "Slang and Metal disagree about {name} texture bindings: {:?} and {textures:?}",
-                    layout.textures
+                    "Slang and Metal disagree about the texture count for {name}"
                 ));
             }
             let buffers: Vec<_> = bindings
@@ -479,6 +499,7 @@ impl Renderer {
                     layout,
                     binding: binding.index(),
                     argument_size,
+                    textures,
                 },
             );
         }
@@ -539,7 +560,6 @@ impl Renderer {
         }
         for (name, texture) in textures {
             let (_, index) = kernel
-                .layout
                 .textures
                 .iter()
                 .find(|(field, _)| field == name)

@@ -84,7 +84,7 @@ impl Source {
             video_mode: VideoMode::Scrub,
             video_backend: None,
             scene: None,
-            generation: 0,
+            generation: u64::from(settings.prepared_export.is_some()),
             warned_revision: 0,
             error: None,
             export: None,
@@ -285,9 +285,6 @@ impl Source {
         let scene = &self.scene.as_ref().expect("prepared Ebi scene").1;
         let mut options = Options::for_animation(scene.animation());
         options.encode_png = false;
-        options.width = canvas.width;
-        options.height = canvas.height;
-        (options.logical_width, options.logical_height) = scene.animation().logical_size();
         self.renderer.record_gpu_video(scene, time, &options, mode)
     }
     pub fn inspection(&self) -> Option<Arc<inspection::FrameSource>> {

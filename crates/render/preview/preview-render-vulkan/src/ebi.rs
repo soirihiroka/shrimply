@@ -4,7 +4,9 @@ use shrimply_visual_core::{ebi::RecordedVisual, generated::GeneratedFrame};
 
 pub(super) fn scene() -> Scene {
     #[cfg(target_os = "android")]
-    return Scene::default();
+    {
+        Scene::default()
+    }
     #[cfg(target_os = "linux")]
     {
         let mut scene = Scene::default();
