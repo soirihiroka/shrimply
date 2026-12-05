@@ -67,17 +67,17 @@ float3 shift_hsv(float3 rgb, float3 adjustment) {
     return value * lerp(float3(1.0), shape, saturation);
 }
 
-float4 for_compositing(float4 pixel, bool linear) {
-    if (!linear) {
+float4 for_compositing(float4 pixel, bool linear_space) {
+    if (!linear_space) {
         return pixel;
     }
     let color = straight(pixel);
     return float4(svg_linear(clamp(color.rgb, float3(0.), float3(1.))) * color.a, color.a);
 }
 
-float4 from_compositing(float4 pixel, bool linear) {
+float4 from_compositing(float4 pixel, bool linear_space) {
     let color = straight(pixel);
-    return float4(choose(color.rgb, svg_srgb(clamp(color.rgb, float3(0.), float3(1.))), linear), color.a);
+    return float4(choose(color.rgb, svg_srgb(clamp(color.rgb, float3(0.), float3(1.))), linear_space), color.a);
 }
 
 float4 compose(float4 source, float4 destination, uint mode) {
@@ -169,7 +169,7 @@ float3 unit_or_zero(float3 value) {
     return value / max(length(value), 0.000001);
 }
 
-float4 lighting(float2 uv, float alpha, float mode, bool linear) {
+float4 lighting(float2 uv, float alpha, float mode, bool linear_space) {
     let dimensions = int2(texture_size(ika_surface_layer));
     let sample_pixel = uv * float2(dimensions);
     let nearest = clamp(int2(sample_pixel), int2(0), dimensions - 1);
@@ -193,10 +193,10 @@ float4 lighting(float2 uv, float alpha, float mode, bool linear) {
     let specular = spot.w > 0.0;
     let direction = choose(light, unit_or_zero(light + float3(0.0, 0.0, 1.0)), specular);
     let alignment = max(dot(normal, direction), 0.0);
-    let color = choose(colors.rgb, svg_linear(colors.rgb), linear);
+    let color = choose(colors.rgb, svg_linear(colors.rgb), linear_space);
     let shading = clamp(color * strength * pow(alignment, choose(1.0, spot.w, specular)), float3(0.0), float3(1.0));
     let coverage = choose(1.0, max(shading.r, max(shading.g, shading.b)), specular);
-    return from_compositing(float4(shading, coverage), linear);
+    return from_compositing(float4(shading, coverage), linear_space);
 }
 
 uint wrapped_lattice_index(float value) {
@@ -204,7 +204,7 @@ uint wrapped_lattice_index(float value) {
 }
 
 float4 lattice_dot(float2 cell, float2 local, float2 span, float2 end) {
-    let wrapped = choose(cell, cell - span, bool2(span.x > 0.0 && cell.x >= end.x, span.y > 0.0 && cell.y >= end.y));
+    let wrapped = select(bool2(span.x > 0.0 && cell.x >= end.x, span.y > 0.0 && cell.y >= end.y), cell - span, cell);
     let column = uint(layer_values[wrapped_lattice_index(wrapped.x)]);
     let cell_id = uint(layer_values[(column + wrapped_lattice_index(wrapped.y)) & 255u]);
     let offset = 256u + cell_id * 8u;
@@ -213,7 +213,7 @@ float4 lattice_dot(float2 cell, float2 local, float2 span, float2 end) {
     return x * local.x + y * local.y;
 }
 
-float4 turbulence(float2 uv, bool fractal, bool linear) {
+float4 turbulence(float2 uv, bool fractal, bool linear_space) {
     let settings = param(1u);
     let fit = param(3u);
     let basis = surface.parameters[4];
@@ -238,7 +238,7 @@ float4 turbulence(float2 uv, bool fractal, bool linear) {
         end *= 2.0;
     }
     let color = clamp(choose(sum, sum * 0.5 + 0.5, fractal), float4(0.0), float4(1.0));
-    return float4(choose(color.rgb, svg_srgb(color.rgb), linear), color.a);
+    return float4(choose(color.rgb, svg_srgb(color.rgb), linear_space), color.a);
 }
 
 float4 material(SurfaceInput input) {
@@ -248,10 +248,10 @@ float4 material(SurfaceInput input) {
     let source = ika_surface_layer.SampleLevel(image_sampler, input.uv, 0.0);
     switch (effect) {
         case 1u: {
-            let linear = settings.w != 0.0;
-            let foreground = for_compositing(source, linear) * opacity;
-            let background = for_compositing(backdrop(input.pixel), linear);
-            return from_compositing(blend_layer(foreground, background, uint(settings.z)), linear);
+            let linear_space = settings.w != 0.0;
+            let foreground = for_compositing(source, linear_space) * opacity;
+            let background = for_compositing(backdrop(input.pixel), linear_space);
+            return from_compositing(blend_layer(foreground, background, uint(settings.z)), linear_space);
         }
         case 2u: {
             let color = straight(source);
@@ -269,15 +269,15 @@ float4 material(SurfaceInput input) {
             return float4(0., 0., 0., coverage * opacity);
         }
         case 9u: {
-            let linear = settings.z != 0.0;
+            let linear_space = settings.z != 0.0;
             let color = straight(source);
             let rgb = clamp(color.rgb, float3(0.0), float3(1.0));
-            let input_color = float4(choose(rgb, svg_linear(rgb), linear), color.a);
+            let input_color = float4(choose(rgb, svg_linear(rgb), linear_space), color.a);
             let output_color = clamp(
                 float4(dot(param(1u), input_color), dot(param(2u), input_color),
                       dot(param(3u), input_color), dot(surface.parameters[4], input_color)) + surface.parameters[5],
                 float4(0.0), float4(1.0));
-            return float4(choose(output_color.rgb, svg_srgb(output_color.rgb), linear), output_color.a * opacity);
+            return float4(choose(output_color.rgb, svg_srgb(output_color.rgb), linear_space), output_color.a * opacity);
         }
         case 10u: {
             let size = float2(texture_size(ika_surface_layer));
@@ -288,10 +288,10 @@ float4 material(SurfaceInput input) {
             return straight(gaussian_axis(ika_surface_layer, image_sampler, input.uv, settings.z, param(1u).xy, settings.w != 0.0, false) * opacity);
         }
         case 12u: {
-            let linear = settings.w != 0.0;
-            let foreground = for_compositing(source, linear) * opacity;
-            let background = for_compositing(backdrop(input.pixel), linear);
-            return from_compositing(compose(foreground, background, uint(settings.z)), linear);
+            let linear_space = settings.w != 0.0;
+            let foreground = for_compositing(source, linear_space) * opacity;
+            let background = for_compositing(backdrop(input.pixel), linear_space);
+            return from_compositing(compose(foreground, background, uint(settings.z)), linear_space);
         }
         case 5u: {
             let color = straight(source);
@@ -312,14 +312,14 @@ float4 material(SurfaceInput input) {
             return straight(morphology(input.uv, settings.zw, int(configuration.x), configuration.y != 0.0) * opacity);
         }
         case 15u: {
-            let linear = settings.z != 0.0;
-            let source_color = clamp(straight(for_compositing(source, linear)), float4(0.0), float4(1.0));
+            let linear_space = settings.z != 0.0;
+            let source_color = clamp(straight(for_compositing(source, linear_space)), float4(0.0), float4(1.0));
             float4 transformed = float4(0.0);
             for (uint channel = 0u; channel < 4u; channel++) {
                 transformed[channel] = transfer_component(source_color[channel], surface.parameters[1u + channel]);
             }
             transformed = clamp(transformed, float4(0.0), float4(1.0));
-            return float4(choose(transformed.rgb, svg_srgb(transformed.rgb), linear), transformed.a * opacity);
+            return float4(choose(transformed.rgb, svg_srgb(transformed.rgb), linear_space), transformed.a * opacity);
         }
         case 16u: {
             let shade = lighting(input.uv, source.a, settings.z, settings.w != 0.0);

@@ -55,10 +55,10 @@ pub use audio_generator::{
 };
 pub use generated::VisualSource as VideoItemContent;
 pub use generated::{
-    BlenderItem, BlenderPreviewDownsample, BlenderRenderMethod, DEFAULT_TEXT_FONT_FAMILY, EbiItem,
-    FontFamily, FontVariation, LayerVisibility, LayeredImageItem, ManimItem, ManimParameter,
-    ManimParameterControl, ManimParameterValue, PdfItem, ShapeItem, ShapeKind,
-    ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
+    BlenderItem, BlenderPreviewDownsample, BlenderRenderMethod, DEFAULT_TEXT_FONT_FAMILY,
+    EbiExportViewport, EbiItem, FontFamily, FontVariation, LayerVisibility, LayeredImageItem,
+    ManimItem, ManimParameter, ManimParameterControl, ManimParameterValue, PdfItem, ShapeItem,
+    ShapeKind, ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
     VisualSource,
 };
 #[cfg(feature = "editor")]

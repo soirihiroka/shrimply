@@ -15,7 +15,7 @@ float2 ika_noise_gradient(int2 point, uint channel, bool discrete) {
     if (discrete) {
         // Eight unit directions avoid trigonometry for dense surface textures.
         let direction = uint(hash * 8.0);
-        let sign = choose(float2(-1.0), float2(1.0), (uint2(direction) & uint2(1u, 2u)) != uint2(0u));
+        let sign = select((uint2(direction) & uint2(1u, 2u)) != uint2(0u), float2(1.0), float2(-1.0));
         if (direction < 4u) {
             return sign * 0.70710678118;
         }

@@ -26,7 +26,7 @@ $ shrimply ebi video scene.ebi --output animation.mp4
 * `inspect`: exports source dependencies, reflected inputs, resolved types
   and symbols, temporal layout, verification evidence, and diagnostics as JSON.
 * `render` / `video` / `watch`: render a single frame (`--time` or
-  `--frame`), stream H.264 MP4 video via FFmpeg, or watch for filesystem
+  `--frame`), export H.264 MP4 video, or watch for filesystem
   changes and re-render automatically. Video export requires a finite
   `--duration` for indefinite scenes.
 * `profile`: measures preparation and cold/warm frame passes without

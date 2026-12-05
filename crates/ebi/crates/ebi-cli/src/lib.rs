@@ -7,6 +7,7 @@ use std::{
 };
 
 mod video;
+pub use video::{NativeExport, VideoExport};
 
 mod catalog;
 mod profile;
@@ -46,6 +47,13 @@ struct Args {
 /// Run the same headless tooling from `ebi` or `shrimply ebi`.
 /// Arguments exclude the executable name and the optional `ebi` prefix.
 pub fn run(arguments: Vec<std::ffi::OsString>) -> u8 {
+    run_with_video_export(arguments, None)
+}
+
+pub fn run_with_video_export(
+    arguments: Vec<std::ffi::OsString>,
+    video_export: Option<NativeExport>,
+) -> u8 {
     let argv = match arguments
         .into_iter()
         .map(|value| {
@@ -77,7 +85,7 @@ pub fn run(arguments: Vec<std::ffi::OsString>) -> u8 {
             return 2;
         }
     };
-    match execute(args) {
+    match execute(args, video_export) {
         Ok(status) => status,
         Err(error) => {
             emit_error(&error, json);
@@ -241,7 +249,7 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
     Ok(args)
 }
 
-fn execute(args: Args) -> Result<u8, String> {
+fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String> {
     if args.command == "fmt" {
         return source_format::run(&args);
     }
@@ -465,7 +473,7 @@ fn execute(args: Args) -> Result<u8, String> {
                 serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?
             );
         }
-        "video" => video::render(&prepared, &args, &lint)?,
+        "video" => video::render(&prepared, &args, &lint, video_export)?,
         "profile" => {
             let result = profile::run(&prepared, &args)?;
             println!(
