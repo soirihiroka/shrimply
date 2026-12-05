@@ -96,6 +96,7 @@ pub struct Recording {
     pub record_micros: u64,
     work: usize,
     bytes: usize,
+    has_video: bool,
     pub(crate) backdrop: bool,
     pub(crate) commands: Vec<draw::Command>,
 }
@@ -106,6 +107,7 @@ impl Recording {
         started: Instant,
         work: usize,
         commands: Vec<draw::Command>,
+        has_video: bool,
     ) -> Self {
         let bytes =
             std::mem::size_of::<Self>() + commands.iter().map(draw::Command::bytes).sum::<usize>();
@@ -118,6 +120,7 @@ impl Recording {
             record_micros: started.elapsed().as_micros().try_into().unwrap_or(u64::MAX),
             work,
             bytes,
+            has_video,
             backdrop,
             commands,
         }
@@ -131,12 +134,14 @@ impl Recording {
             .work
             .checked_add(overlay.work)
             .ok_or("Ebi overlay work overflow")?;
+        let has_video = base.has_video || overlay.has_video;
         Ok(Self::new(
             base.width,
             base.height,
             Instant::now(),
             work,
             vec![draw::Command::Replay(base), draw::Command::Replay(overlay)],
+            has_video,
         ))
     }
 
@@ -146,6 +151,9 @@ impl Recording {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn video_frames(&self) -> Vec<&VideoFrame> {
+        if !self.has_video {
+            return Vec::new();
+        }
         fn visit<'a>(commands: &'a [draw::Command], frames: &mut Vec<&'a VideoFrame>) {
             for command in commands {
                 match command {
@@ -155,7 +163,10 @@ impl Recording {
                         }
                     }
                     draw::Command::Layer { commands, .. } => visit(commands, frames),
-                    draw::Command::Replay(recording) => visit(&recording.commands, frames),
+                    draw::Command::Replay(recording) if recording.has_video => {
+                        visit(&recording.commands, frames)
+                    }
+                    draw::Command::Replay(_) => {}
                 }
             }
         }
@@ -281,6 +292,7 @@ impl Renderer {
             started,
             options.max_work - drawing.work,
             drawing.commands,
+            false,
         ))
     }
 
@@ -518,6 +530,7 @@ impl Renderer {
             started,
             work,
             commands,
+            scene.has_video,
         ));
         if !scene.has_video {
             let bytes = recording.bytes();

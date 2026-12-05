@@ -161,6 +161,40 @@ struct Pass {
     size: [u32; 2],
     draws: Vec<Draw>,
     target: wgpu::TextureView,
+    filter: Option<(ika_compositing::PixelEffect, wgpu::TextureView)>,
+}
+
+#[allow(dead_code)]
+mod geometry_bindings {
+    include!(concat!(env!("OUT_DIR"), "/geometry_bindings.rs"));
+}
+#[allow(dead_code)]
+mod stroke_bindings {
+    include!(concat!(env!("OUT_DIR"), "/stroke_bindings.rs"));
+}
+
+const SCENE_BINDINGS: [u32; 3] = [
+    geometry_bindings::DRAWS_BINDING,
+    geometry_bindings::STOPS_BINDING,
+    geometry_bindings::CLIPS_BINDING,
+];
+const _: () = {
+    assert!(geometry_bindings::DRAWS_GROUP == 0);
+    assert!(geometry_bindings::STOPS_GROUP == geometry_bindings::DRAWS_GROUP);
+    assert!(geometry_bindings::CLIPS_GROUP == geometry_bindings::DRAWS_GROUP);
+    assert!(geometry_bindings::IMAGE_GROUP == 1);
+    assert!(geometry_bindings::IMAGE_SAMPLER_GROUP == geometry_bindings::IMAGE_GROUP);
+};
+
+fn slang_shader(
+    device: &wgpu::Device,
+    label: &'static str,
+    source: &'static str,
+) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.trim_end_matches('\0').into()),
+    })
 }
 
 #[derive(Default)]
@@ -218,6 +252,7 @@ pub struct GpuRenderer {
     translucent_pipeline: wgpu::RenderPipeline,
     transparency: transparency::Composite,
     materials: materials::Renderer,
+    pixel_pipeline: std::cell::OnceCell<ika_compositing::PixelPipeline>,
     scene_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     scene_bindings: Option<([wgpu::Buffer; 3], wgpu::BindGroup)>,
@@ -243,9 +278,9 @@ impl GpuRenderer {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Ika scene layout"),
-            entries: &[0, 1, 2].map(|binding| wgpu::BindGroupLayoutEntry {
+            entries: &SCENE_BINDINGS.map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
-                visibility: if binding == 0 {
+                visibility: if binding == geometry_bindings::DRAWS_BINDING {
                     wgpu::ShaderStages::VERTEX_FRAGMENT
                 } else {
                     wgpu::ShaderStages::FRAGMENT
@@ -262,7 +297,7 @@ impl GpuRenderer {
             label: Some("Ika image layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
-                    binding: 0,
+                    binding: geometry_bindings::IMAGE_BINDING,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -272,7 +307,7 @@ impl GpuRenderer {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding: 1,
+                    binding: geometry_bindings::IMAGE_SAMPLER_BINDING,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
@@ -284,27 +319,31 @@ impl GpuRenderer {
             bind_group_layouts: &[Some(&scene_layout), Some(&image_layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
+        let shader = slang_shader(
+            &device,
+            "Ika geometry",
+            include_str!(concat!(env!("OUT_DIR"), "/geometry.wgsl")),
+        );
         let color_target = [Some(color_target(format))];
         let scene_pipeline = |entry, depth, targets: &[Option<wgpu::ColorTargetState>]| {
             geometry_pipeline(
                 &device,
                 &layout,
                 &shader,
-                ("vertex", entry),
+                (geometry_bindings::VERTEX_ENTRY, entry),
                 Vertex::LAYOUT,
                 depth,
                 targets,
             )
         };
-        let pipeline = scene_pipeline("fragment", None, &color_target);
+        let pipeline = scene_pipeline(geometry_bindings::FRAGMENT_ENTRY, None, &color_target);
         let weighted = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::Constant,
             dst_factor: wgpu::BlendFactor::OneMinusConstant,
             operation: wgpu::BlendOperation::Add,
         };
         let backdrop_composite = scene_pipeline(
-            "fragment",
+            geometry_bindings::FRAGMENT_ENTRY,
             None,
             &[Some(wgpu::ColorTargetState {
                 format,
@@ -315,10 +354,13 @@ impl GpuRenderer {
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         );
-        let spatial_pipeline =
-            scene_pipeline("spatial_opaque", Some(depth_state(true)), &color_target);
+        let spatial_pipeline = scene_pipeline(
+            geometry_bindings::SPATIAL_OPAQUE_ENTRY,
+            Some(depth_state(true)),
+            &color_target,
+        );
         let translucent_pipeline = scene_pipeline(
-            "translucent",
+            geometry_bindings::TRANSLUCENT_ENTRY,
             Some(depth_state(false)),
             &transparency::targets(),
         );
@@ -361,6 +403,7 @@ impl GpuRenderer {
             translucent_pipeline,
             transparency,
             materials,
+            pixel_pipeline: std::cell::OnceCell::new(),
             scene_layout,
             pipeline_layout: layout,
             scene_bindings: None,
@@ -517,6 +560,7 @@ impl GpuRenderer {
             size,
             draws: root,
             target: target.clone(),
+            filter: None,
         });
         self.materials.upload_inputs(&self.device, &self.queue)?;
         let [vertices, indices, paints, stops, clips] = &mut self.uploads;
@@ -565,7 +609,7 @@ impl GpuRenderer {
                 label: Some("Ika frame buffers"),
                 layout: &self.scene_layout,
                 entries: &std::array::from_fn::<_, 3, _>(|binding| wgpu::BindGroupEntry {
-                    binding: binding as u32,
+                    binding: SCENE_BINDINGS[binding],
                     resource: storage[binding].as_entire_binding(),
                 }),
             });
@@ -711,6 +755,7 @@ impl GpuRenderer {
                     [width, height],
                 );
             }
+            self.apply_filter(&mut encoder, pass);
         }
         Ok(encoder)
     }
@@ -723,6 +768,14 @@ impl GpuRenderer {
             ));
         }
         Ok(())
+    }
+
+    fn apply_filter(&self, encoder: &mut wgpu::CommandEncoder, pass: &Pass) {
+        if let Some((effect, output)) = &pass.filter {
+            self.pixel_pipeline
+                .get_or_init(|| ika_compositing::PixelPipeline::new(&self.device, self.format))
+                .apply(&self.device, encoder, *effect, &pass.target, output);
+        }
     }
 
     pub fn copy_frame(
@@ -935,7 +988,7 @@ impl GpuRenderer {
                     region: child_region,
                     effect,
                 } => {
-                    let inherited = effect.is_normal()
+                    let inherited = (effect.is_normal() || matches!(effect, LayerEffect::Pixel(_)))
                         && uses_backdrop
                         && commands.iter().any(DrawCommand::reads_backdrop);
                     // Preserve the entire parent sampling domain, including
@@ -958,7 +1011,7 @@ impl GpuRenderer {
                     } else {
                         child_region
                     };
-                    let (pass, view) = self.collect_layer(
+                    let (pass, mut view) = self.collect_layer(
                         commands,
                         child_target,
                         inherited,
@@ -966,7 +1019,21 @@ impl GpuRenderer {
                         frame,
                         encoder,
                     )?;
-                    if !effect.is_normal() {
+                    if let LayerEffect::Pixel(effect) = effect {
+                        effect.validate()?;
+                        view = self
+                            .scratch
+                            .target(
+                                &self.device,
+                                self.format,
+                                scratch::Kind::FilteredLayer,
+                                child_target.size,
+                                pass,
+                            )
+                            .view
+                            .clone();
+                        frame.passes[pass].filter = Some((effect, view.clone()));
+                    } else if !effect.is_normal() {
                         let prepared = self.materials.prepare_layer(
                             &self.device,
                             self.format,
@@ -1051,6 +1118,7 @@ impl GpuRenderer {
             size: target.size,
             draws,
             target: view.clone(),
+            filter: None,
         });
         Ok((pass, view))
     }
@@ -1187,24 +1255,19 @@ impl GpuRenderer {
 
     fn prepare_strokes(&mut self) {
         self.stroke_pipeline.get_or_insert_with(|| {
-            let shader = self
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Ika retained strokes"),
-                    source: wgpu::ShaderSource::Wgsl(
-                        concat!(
-                            include_str!("scene.wgsl"),
-                            "\n",
-                            include_str!("scene/stroke.wgsl")
-                        )
-                        .into(),
-                    ),
-                });
+            let shader = slang_shader(
+                &self.device,
+                "Ika retained strokes",
+                include_str!(concat!(env!("OUT_DIR"), "/stroke.wgsl")),
+            );
             geometry_pipeline(
                 &self.device,
                 &self.pipeline_layout,
                 &shader,
-                ("stroke_vertex", "stroke_fragment"),
+                (
+                    stroke_bindings::STROKE_VERTEX_ENTRY,
+                    stroke_bindings::STROKE_FRAGMENT_ENTRY,
+                ),
                 STROKE_LAYOUT,
                 Some(depth_state(true)),
                 &[Some(color_target(self.format))],
@@ -1246,7 +1309,7 @@ struct FrameBuffers<'a> {
 impl FrameBuffers<'_> {
     fn bind(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, self.bindings, &[]);
+        pass.set_bind_group(geometry_bindings::DRAWS_GROUP, self.bindings, &[]);
         pass.set_vertex_buffer(0, self.vertex.slice(..));
         pass.set_index_buffer(self.index.slice(..), wgpu::IndexFormat::Uint32);
     }
@@ -1267,7 +1330,7 @@ impl FrameBuffers<'_> {
                         self.bind(pass, pipeline);
                         stroke_bound = false;
                     }
-                    pass.set_bind_group(1, &**texture, &[]);
+                    pass.set_bind_group(geometry_bindings::IMAGE_GROUP, &**texture, &[]);
                     pass.draw_indexed(draw.indices.clone(), 0, 0..1);
                 }
                 DrawKind::Stroke { path, points } => {
@@ -1275,7 +1338,7 @@ impl FrameBuffers<'_> {
                         stroke.expect("retained strokes use the opaque depth pass");
                     if !stroke_bound {
                         pass.set_pipeline(pipeline);
-                        pass.set_bind_group(1, white, &[]);
+                        pass.set_bind_group(geometry_bindings::IMAGE_GROUP, white, &[]);
                         stroke_bound = true;
                     }
                     pass.set_vertex_buffer(0, path.segments.slice(..));
@@ -1609,11 +1672,11 @@ fn bind_image(
         layout,
         entries: &[
             wgpu::BindGroupEntry {
-                binding: 0,
+                binding: geometry_bindings::IMAGE_BINDING,
                 resource: wgpu::BindingResource::TextureView(view),
             },
             wgpu::BindGroupEntry {
-                binding: 1,
+                binding: geometry_bindings::IMAGE_SAMPLER_BINDING,
                 resource: wgpu::BindingResource::Sampler(sampler),
             },
         ],

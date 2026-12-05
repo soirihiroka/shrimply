@@ -42,6 +42,27 @@ The last frame stays visible at the end. Set `loop=true` to repeat the clip.
 Use the same sizing, `fit`, and styling options as `Image`. Video contributes
 pixels to the scene. Its audio is omitted.
 
+## Apply GPU effects
+
+```ebi
+let plate = Video(
+    src="clips/water.mp4",
+    width=60%,
+    effects=[Effect.color_correction(exposure=0.3, saturation=0.8), Effect.posterize(levels=12)],
+)
+plate
+wait(4s)
+```
+
+Ebi applies `effects` in list order after rendering the element. The same
+effects work on an `Image` and on a `Box` with a `Material`. They run on the
+GPU in the editor and in the browser.
+
+`Effect.color_correction` uses Shrimply's color adjustment. Exposure is in
+stops, hue accepts angles, and gamma, saturation, and value default to `1`.
+Other effects include `invert`, `posterize`, `duotone`, `threshold`, and
+`channel_mixer`.
+
 ## Create pixels
 
 ```ebi-signature

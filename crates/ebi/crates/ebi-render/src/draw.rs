@@ -253,6 +253,7 @@ pub(crate) enum Command {
         opacity: f32,
         region: Region,
         backdrop: bool,
+        filter: Option<ika::compositing::PixelEffect>,
     },
     Replay(Arc<Recording>),
 }
@@ -317,13 +318,14 @@ impl render::DrawCommand for Command {
                 commands,
                 opacity,
                 region,
+                filter,
                 ..
             } => render::Command::Layer {
                 depth: *depth,
                 commands,
                 opacity: *opacity,
                 region: *region,
-                effect: Default::default(),
+                effect: filter.map_or(render::LayerEffect::Normal, render::LayerEffect::Pixel),
             },
             Self::Replay(recording) => render::Command::Replay(&recording.commands),
         }
@@ -755,6 +757,17 @@ impl Drawing<'_> {
         }
         let start = self.commands.len();
         draw(self)?;
+        self.finish_group(context, start, opacity, depth, None)
+    }
+
+    fn finish_group(
+        &mut self,
+        context: &Context,
+        start: usize,
+        opacity: f32,
+        depth: bool,
+        filter: Option<ika::compositing::PixelEffect>,
+    ) -> Result<(), String> {
         if let Some(bounds) = self.commands[start..]
             .iter()
             .map(Command::pixel_bounds)
@@ -775,7 +788,7 @@ impl Drawing<'_> {
             } else {
                 raster_area(bounds).saturating_mul(if depth { 3 } else { 1 })
             };
-            self.charge(work)?;
+            self.charge(work.saturating_mul(if filter.is_some() { 2 } else { 1 }))?;
             let commands = self.commands.split_off(start);
             self.commands.push(Command::Layer {
                 depth,
@@ -783,6 +796,7 @@ impl Drawing<'_> {
                 opacity,
                 region: Region { origin, size },
                 backdrop,
+                filter,
             });
         }
         Ok(())
@@ -1252,6 +1266,20 @@ impl Drawing<'_> {
     }
 
     pub(crate) fn element(
+        &mut self,
+        context: &Context,
+        element: &Element,
+        inherited: Reveal,
+    ) -> Result<(), String> {
+        let start = self.commands.len();
+        self.element_body(context, element, inherited)?;
+        for &effect in element.layout.effects.iter() {
+            self.finish_group(context, start, 1.0, false, Some(effect))?;
+        }
+        Ok(())
+    }
+
+    fn element_body(
         &mut self,
         context: &Context,
         element: &Element,

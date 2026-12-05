@@ -20,17 +20,6 @@ fn compile_shaders() {
     let source = shader_directory.join("reflection.slang");
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let compiler = shrimply_slang_build::Compiler::new(&shader_directory, &output);
-    #[cfg(feature = "webgpu")]
-    compiler.compile(
-        &shader_directory.join("composite_webgpu.slang"),
-        shrimply_slang_build::Target::Wgsl,
-        &[
-            "full_screen",
-            "straight_alpha",
-            "buffer_rgba",
-            "composite_aligned",
-        ],
-    );
     let artifacts = compiler.compile(
         &source,
         shrimply_slang_build::Target::Host,

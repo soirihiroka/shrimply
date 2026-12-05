@@ -37,8 +37,8 @@ impl Drop for ImportedFrame {
 }
 
 impl ImportedFrame {
-    pub fn wait(&self) -> Result<(), String> {
-        self.submission.wait()
+    pub fn completed(&self) -> Result<bool, String> {
+        self.submission.completed()
     }
 }
 

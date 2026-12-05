@@ -26,12 +26,27 @@ pub use ripple::Ripple;
 
 const SHADER_LIMIT: usize = 64 * 1024;
 const UNIFORM_BYTES: usize = std::mem::size_of::<Uniforms>();
-const GLASS: &str = include_str!("materials/glass.wgsl");
-const HATCHES: &str = include_str!("materials/hatches.wgsl");
-const MARBLE: &str = include_str!("materials/marble.wgsl");
-const PAPER: &str = include_str!("materials/paper.wgsl");
-const EGGSHELL: &str = include_str!("materials/eggshell.wgsl");
-const RIPPLE: &str = include_str!("materials/ripple.wgsl");
+const GLASS: &str = include_str!(concat!(env!("OUT_DIR"), "/material_glass.wgsl"));
+const HATCHES: &str = include_str!(concat!(env!("OUT_DIR"), "/material_hatches.wgsl"));
+const MARBLE: &str = include_str!(concat!(env!("OUT_DIR"), "/material_marble.wgsl"));
+const PAPER: &str = include_str!(concat!(env!("OUT_DIR"), "/material_paper.wgsl"));
+const EGGSHELL: &str = include_str!(concat!(env!("OUT_DIR"), "/material_eggshell.wgsl"));
+const RIPPLE: &str = include_str!(concat!(env!("OUT_DIR"), "/material_ripple.wgsl"));
+const LAYER: &str = include_str!(concat!(env!("OUT_DIR"), "/material_layer.wgsl"));
+const SURFACE_ADAPTER: &str = include_str!(concat!(env!("OUT_DIR"), "/surface_adapter.wgsl"));
+include!(concat!(env!("OUT_DIR"), "/surface_adapter_layout.rs"));
+
+#[allow(dead_code)]
+mod bindings {
+    include!(concat!(env!("OUT_DIR"), "/material_layer_bindings.rs"));
+}
+const MATERIAL_BINDINGS: [u32; 5] = [
+    bindings::IMAGE_BINDING,
+    bindings::IMAGE_SAMPLER_BINDING,
+    bindings::SURFACE_BINDING,
+    bindings::IKA_SURFACE_LAYER_BINDING,
+    bindings::LAYER_VALUES_BINDING,
+];
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -40,6 +55,14 @@ struct Uniforms {
     bounds: [f32; 4],
     viewport: [f32; 4],
 }
+
+const _: () = {
+    assert!(bindings::SURFACE_GROUP == 1);
+    assert!(bindings::SURFACE_SIZE == UNIFORM_BYTES);
+    assert!(bindings::SURFACE_PARAMETERS_OFFSET == std::mem::offset_of!(Uniforms, inputs));
+    assert!(bindings::SURFACE_BOUNDS_OFFSET == std::mem::offset_of!(Uniforms, bounds));
+    assert!(bindings::SURFACE_VIEWPORT_OFFSET == std::mem::offset_of!(Uniforms, viewport));
+};
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 enum Output {
@@ -143,9 +166,9 @@ impl Renderer {
                 },
             ]
             .into_iter()
-            .enumerate()
-            .map(|(binding, ty)| wgpu::BindGroupLayoutEntry {
-                binding: binding as u32,
+            .zip(MATERIAL_BINDINGS)
+            .map(|(ty, binding)| wgpu::BindGroupLayoutEntry {
+                binding,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty,
                 count: None,
@@ -270,6 +293,7 @@ impl Renderer {
         let mut inputs = [[0.; 4]; 6];
         let mut buffer = None;
         let output = match effect {
+            LayerEffect::Pixel(_) => unreachable!("pixel filters resolve with the Ika compositor"),
             LayerEffect::Blend(mode) | LayerEffect::BlendLinear(mode) => {
                 let linear = matches!(effect, LayerEffect::BlendLinear(_));
                 inputs[0] = [
@@ -483,24 +507,13 @@ impl Renderer {
             }
             LayerEffect::Normal => unreachable!("normal layers use the image pipeline"),
         };
-        static SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        let source = SOURCE.get_or_init(|| {
-            use std::fmt::Write;
-            let mut source = String::new();
-            for mode in panko::LayerBlendMode::ALL {
-                writeln!(source, "const {mode:?} = {}u;", *mode as u8).expect("write to string");
-            }
-            source.push_str(include_str!("materials/layer.wgsl"));
-            source.push_str(include_str!("materials/outline_layer.wgsl"));
-            source
-        });
         self.prepare_program(
             device,
             format,
             ika_2d::rect([0., 0., 1., 1.]),
             size,
             Program {
-                source,
+                source: LAYER,
                 output,
                 inputs,
                 blur_sigma: 0.,
@@ -565,29 +578,21 @@ impl Renderer {
         let pipeline = match self.pipelines.get(&key) {
             Some(pipeline) => pipeline,
             None => {
-                let builtin = layer.is_none()
-                    && matches!(source, GLASS | HATCHES | MARBLE | PAPER | EGGSHELL | RIPPLE);
-                let source = format!(
-                    "{}\n{}\n{}\n{}\n{}",
-                    include_str!("../scene.wgsl"),
-                    include_str!("materials/surface.wgsl"),
-                    include_str!("materials/noise.wgsl"),
-                    if layer.is_some() {
-                        include_str!("materials/gaussian.wgsl")
-                    } else {
-                        ""
-                    },
-                    source
+                let builtin = matches!(
+                    source,
+                    GLASS | HATCHES | MARBLE | PAPER | EGGSHELL | RIPPLE | LAYER
                 );
-                // WebGPU still validates the full module. Only custom code needs Ika's
-                // additional check for unexpected bindings and entry points.
-                if !builtin {
-                    validate(&source, 7 + usize::from(layer.is_some()))?;
-                }
+                let source = if builtin {
+                    std::borrow::Cow::Borrowed(source.trim_end_matches('\0'))
+                } else {
+                    let source = format!("{SURFACE_ADAPTER}\n{source}");
+                    validate(&source)?;
+                    std::borrow::Cow::Owned(source)
+                };
                 let code_bytes = source.len();
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Ika surface shader"),
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                    source: wgpu::ShaderSource::Wgsl(source),
                 });
                 let targets = [Some(wgpu::ColorTargetState {
                     format,
@@ -595,15 +600,15 @@ impl Renderer {
                     write_mask: wgpu::ColorWrites::ALL,
                 })];
                 let entry = if backdrop {
-                    "surface_backdrop"
+                    bindings::SURFACE_BACKDROP_ENTRY
                 } else {
-                    "surface_overlay"
+                    bindings::SURFACE_OVERLAY_ENTRY
                 };
                 let pipeline = Arc::new(geometry_pipeline(
                     device,
                     &self.pipeline_layout,
                     &module,
-                    ("vertex", entry),
+                    (bindings::VERTEX_ENTRY, entry),
                     Vertex::LAYOUT,
                     None,
                     &targets,
@@ -692,17 +697,14 @@ impl Renderer {
                 values.as_entire_binding(),
             ]
             .into_iter()
-            .enumerate()
-            .map(|(binding, resource)| wgpu::BindGroupEntry {
-                binding: binding as u32,
-                resource,
-            })
+            .zip(MATERIAL_BINDINGS)
+            .map(|(resource, binding)| wgpu::BindGroupEntry { binding, resource })
             .collect::<Vec<_>>(),
         })
     }
 }
 
-fn validate(source: &str, expected_resources: usize) -> Result<(), String> {
+fn validate(source: &str) -> Result<(), String> {
     let module = naga::front::wgsl::parse_str(source)
         .map_err(|error| format!("invalid surface shader: {}", error.emit_to_string(source)))?;
     let resources = module
@@ -710,7 +712,9 @@ fn validate(source: &str, expected_resources: usize) -> Result<(), String> {
         .iter()
         .filter(|(_, variable)| variable.binding.is_some())
         .count();
-    if resources != expected_resources || module.entry_points.len() != 6 {
+    if resources != SURFACE_ADAPTER_RESOURCES
+        || module.entry_points.len() != SURFACE_ADAPTER_ENTRIES
+    {
         return Err("a surface shader may only use Ika's inputs and entry points".into());
     }
     naga::valid::Validator::new(
@@ -874,6 +878,8 @@ impl<'a> FlatFrame<'a> {
             wgpu::StoreOp::Discard,
         );
         self.draw_segment(&mut last, seed.as_ref(), &pass.draws[start..]);
+        drop(last);
+        gpu.apply_filter(encoder, pass);
     }
 
     fn draw_segment(&self, pass: &mut wgpu::RenderPass<'_>, seed: Option<&Draw>, draws: &[Draw]) {
@@ -916,7 +922,11 @@ impl<'a> FlatFrame<'a> {
             .materials
             .bind(&gpu.device, backdrop, filtered, material);
         self.buffers.bind(pass, &material.pipeline);
-        pass.set_bind_group(1, &*bindings, &[material.offset]);
+        pass.set_bind_group(
+            self::bindings::SURFACE_GROUP,
+            &*bindings,
+            &[material.offset],
+        );
         pass.draw_indexed(draw.indices.clone(), 0, 0..1);
     }
 }

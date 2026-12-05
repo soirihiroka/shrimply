@@ -11,6 +11,7 @@ const MAX_RETAINED_TEXTURES: usize = 96;
 pub(super) enum Kind {
     Readback,
     ResolvedLayer,
+    FilteredLayer,
     Multisample,
     Depth,
     Accumulated,
@@ -68,6 +69,7 @@ impl Scratch {
                 attachment | TextureUsages::COPY_SRC,
             ),
             Kind::ResolvedLayer => ("Ika layer color", format, 1, sampled),
+            Kind::FilteredLayer => ("Ika filtered layer color", format, 1, sampled),
             Kind::Multisample => ("Ika layer multisample color", format, SAMPLES, attachment),
             Kind::Depth => ("Ika layer depth", DEPTH, SAMPLES, attachment),
             Kind::Accumulated => (

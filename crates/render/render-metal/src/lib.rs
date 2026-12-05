@@ -447,7 +447,8 @@ impl Renderer {
                     .any(|(_, index)| !textures.contains(index))
             {
                 return Err(format!(
-                    "Slang and Metal disagree about {name} texture bindings"
+                    "Slang and Metal disagree about {name} texture bindings: {:?} and {textures:?}",
+                    layout.textures
                 ));
             }
             let buffers: Vec<_> = bindings
@@ -570,7 +571,7 @@ impl Renderer {
         Ok(Submission::new(command, resources))
     }
 
-    /// Pixel operations are performed by render-core/shaders/preview.slang.
+    /// Pixel operations are performed by Ika’s preview Slang kernels.
     /// Parameters use the shared device-buffer ABI; this method only installs GPU addresses.
     pub fn composite(
         &mut self,

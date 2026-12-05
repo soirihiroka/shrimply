@@ -98,6 +98,19 @@ impl Renderer {
         output: &wgpu::TextureView,
         inputs: Vec<(u64, wgpu::TextureView)>,
     ) -> Result<(), String> {
+        let premultiplied =
+            self.render_premultiplied(visual, render_size, canvas_size, operations, inputs)?;
+        self.convert(&premultiplied, output)
+    }
+
+    fn render_premultiplied(
+        &mut self,
+        visual: &RecordedVisual,
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
+        inputs: Vec<(u64, wgpu::TextureView)>,
+    ) -> Result<wgpu::TextureView, String> {
         let recording = &visual.recording;
         let size = [recording.width, recording.height];
         let mut premultiplied = self.main.view(&self.device, size);
@@ -125,7 +138,7 @@ impl Renderer {
                 .view(&self.device, generated::size(render_size));
             self.renderer.render_canvas(&canvas, &premultiplied)?;
         }
-        self.convert(&premultiplied, output)
+        Ok(premultiplied)
     }
 
     fn convert(&self, input: &wgpu::TextureView, output: &wgpu::TextureView) -> Result<(), String> {
