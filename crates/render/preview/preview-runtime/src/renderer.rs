@@ -17,11 +17,12 @@ pub struct Appearance {
     pub downsample_method: PreviewDownsampleMethod,
 }
 
-pub struct VideoRenderer(Preview);
+pub struct VideoRenderer(Option<Preview>);
 
 impl VideoRenderer {
     pub fn new() -> Result<Self, String> {
-        Preview::new(gl_loader::context(), gl_loader::proc_address).map(Self)
+        Preview::new(gl_loader::context(), gl_loader::proc_address)
+            .map(|preview| Self(Some(preview)))
     }
 
     pub fn render(
@@ -32,7 +33,7 @@ impl VideoRenderer {
         appearance: Appearance,
         draw_overlay: impl FnOnce(&PreviewCanvas),
     ) -> Result<(), String> {
-        self.0.draw(
+        self.0.as_mut().ok_or("Preview display was closed")?.draw(
             [surface.x.max(1) as u32, surface.y.max(1) as u32],
             frame.map(|frame| (&frame.rendered, [frame.width, frame.height])),
             |canvas, video| {
@@ -64,7 +65,7 @@ impl VideoRenderer {
                     };
                     canvas.save();
                     canvas.clip_rect(appearance.clip_rect, Default::default());
-                    canvas.image_view(appearance.content_rect, texture, 1., sampling);
+                    canvas.image_view_premultiplied(appearance.content_rect, texture, 1., sampling);
                     canvas.restore();
                 }
                 draw_overlay(canvas);
@@ -72,7 +73,9 @@ impl VideoRenderer {
         )
     }
 
-    pub fn destroy(self) {
-        self.0.destroy();
+    pub fn destroy(&mut self) {
+        if let Some(preview) = self.0.take() {
+            preview.destroy();
+        }
     }
 }

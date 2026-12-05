@@ -1,5 +1,7 @@
-use super::{Compositor, Presented};
-use ika_video_render::{Buffer, Texture};
+use super::{Compositor, PreviewFrame};
+use ika_video_render::Buffer;
+#[cfg(target_os = "android")]
+use ika_video_render::Texture;
 use shrimply_preview_render_core::{CompositeAccuracy, FrameAudioAnalysis, Scene, worker::*};
 use shrimply_project_document::project::{Project, Time};
 use std::sync::{Arc, mpsc::Receiver};
@@ -7,6 +9,7 @@ use std::sync::{Arc, mpsc::Receiver};
 #[derive(Clone)]
 pub struct Frame {
     pub source_frame: Option<u64>,
+    #[cfg(target_os = "android")]
     pub display: Texture,
     pub rendered: Buffer,
     pub width: u32,
@@ -34,11 +37,11 @@ impl Frame {
     }
 }
 
-impl PendingGpuFrame for Presented {
+impl PendingGpuFrame for PreviewFrame {
     type Frame = Frame;
 
     fn completed(&self) -> Result<bool, String> {
-        Presented::completed(self)
+        PreviewFrame::completed(self)
     }
 
     fn loading(&self) -> bool {
@@ -55,12 +58,16 @@ impl PendingGpuFrame for Presented {
         let audio_analysis = self.rendered.audio_analysis.clone();
         let ebi_sources = self.rendered.ebi_sources.clone();
         let source_frame = self.rendered.source_frame;
-        let (display, rendered) = self.into_buffers();
+        assert!(
+            self.completed().expect("Vulkan GPU submission failed"),
+            "Frame emitted before GPU completion"
+        );
         (
             Frame {
                 source_frame,
-                display,
-                rendered,
+                #[cfg(target_os = "android")]
+                display: self.display,
+                rendered: self.rendered.buffer,
                 width,
                 height,
                 serial,
@@ -72,7 +79,7 @@ impl PendingGpuFrame for Presented {
 }
 
 impl GpuCompositor for Compositor {
-    type Pending = Presented;
+    type Pending = PreviewFrame;
 
     fn scene(&mut self) -> &mut Scene {
         &mut self.scene
@@ -107,7 +114,7 @@ impl GpuCompositor for Compositor {
         project: &Project,
         position: Time,
         accuracy: CompositeAccuracy,
-    ) -> Result<Option<Presented>, String> {
+    ) -> Result<Option<PreviewFrame>, String> {
         let prepared = {
             let _measurement = shrimply_profiling::measure("Vulkan compositor / Prepare scene");
             self.prepare(project, position, accuracy)?

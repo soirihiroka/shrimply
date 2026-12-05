@@ -329,6 +329,8 @@ fn main() {
         }
         generated.push_str("];\n");
     }
+    let abi_directory = crates.join("ika/crates/ika-compositing/shaders");
+    let abi_compiler = shrimply_slang_build::Compiler::new(&abi_directory, &output);
     let mut reference_abi = None;
     for (target, suffix) in [
         (shrimply_slang_build::Target::Vulkan, ""),
@@ -338,8 +340,8 @@ fn main() {
             "_word_storage",
         ),
     ] {
-        let abi = compiler.compile_as(
-            &directory.join("reflection.slang"),
+        let abi = abi_compiler.compile_as(
+            &abi_directory.join("reflection.slang"),
             &format!("reflection{suffix}"),
             target,
             &["reflect_abi"],
@@ -596,10 +598,23 @@ fn prepare_portable_shader(output: &std::path::Path, source: &str) -> String {
 
 #[cfg(any(target_os = "linux", windows))]
 fn compile_present_shaders(output: &std::path::Path) {
-    use shrimply_slang_build::{Compiler, Target};
+    use shrimply_slang_build::{Compiler, Target, generate_webgpu};
     use std::path::PathBuf;
     let shaders = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("shaders");
-    let artifacts = Compiler::new(&shaders, output).compile(
+    let compiler = Compiler::new(&shaders, output);
+    if std::env::var_os("CARGO_FEATURE_PREVIEW").is_some() {
+        let mips = compiler.compile(
+            &shaders.join("video_mips.slang"),
+            Target::Wgsl,
+            &["vertex", "fragment"],
+        );
+        std::fs::write(
+            output.join("video_mips_bindings.rs"),
+            generate_webgpu(&mips.abi, &mips.reflection),
+        )
+        .expect("write Ika video mip bindings");
+    }
+    let artifacts = compiler.compile(
         &shaders.join("present.slang"),
         Target::VulkanWordStorage,
         &["vertex", "fragment"],

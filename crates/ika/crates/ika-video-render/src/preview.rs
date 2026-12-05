@@ -6,6 +6,10 @@ use shrimply_gpu_vulkan::ExternalImage as WebGpuImage;
 
 const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+mod mip_shader {
+    include!(concat!(env!("OUT_DIR"), "/video_mips_bindings.rs"));
+}
+
 struct SharedImage {
     size: [u32; 2],
     webgpu: WebGpuImage,
@@ -21,24 +25,6 @@ impl SharedImage {
             webgpu,
             native,
         })
-    }
-
-    fn acquire(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), String> {
-        let mut command = device.create_command_encoder(&Default::default());
-        self.webgpu.acquire_external(&mut command)?;
-        queue
-            .submit([command.finish()])
-            .ok_or("Acquire Ika surface image")?;
-        Ok(())
-    }
-
-    fn release(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<u64, String> {
-        let mut layout = device.create_command_encoder(&Default::default());
-        self.webgpu.prepare_external_layout(&mut layout);
-        let mut release = device.create_command_encoder(&Default::default());
-        self.webgpu.release_external(&mut release)?;
-        self.webgpu
-            .submit(queue, [layout.finish(), release.finish()], true)
     }
 }
 
@@ -89,7 +75,9 @@ impl Composition {
             self.output = Some(SharedImage::new(&self.device, size)?);
         }
         let output = self.output.as_ref().expect("initialized preview surface");
-        output.acquire(&self.device, &self.queue)?;
+        output
+            .webgpu
+            .acquire_for_rendering(&self.device, &self.queue)?;
         let recording = Canvas::new(size);
         draw(
             &recording,
@@ -100,7 +88,9 @@ impl Composition {
             &output.webgpu.output.create_view(&Default::default()),
             Color::TRANSPARENT,
         )?;
-        let ready = output.release(&self.device, &self.queue)?;
+        let ready = output
+            .webgpu
+            .release_after_rendering(&self.device, &self.queue)?;
         let pixels = self.native.copy_external(&output.native, ready)?;
         let (texture, submission) = self.native.export_display_texture(&pixels, size)?;
         submission.wait()?;
@@ -166,10 +156,16 @@ impl Composition {
         {
             return Ok(());
         }
-        let ready = video.bridge.release(&self.device, &self.queue)?;
+        let ready = video
+            .bridge
+            .webgpu
+            .release_after_rendering(&self.device, &self.queue)?;
         self.native
             .copy_to_external(&video.bridge.native, buffer, ready)?;
-        video.bridge.acquire(&self.device, &self.queue)?;
+        video
+            .bridge
+            .webgpu
+            .acquire_for_rendering(&self.device, &self.queue)?;
         let mut command = self.device.create_command_encoder(&Default::default());
         command.copy_texture_to_texture(
             video.bridge.webgpu.output.as_image_copy(),
@@ -196,20 +192,22 @@ impl Mipmaps {
     fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Ika video mipmaps"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("video_mips.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!(concat!(env!("OUT_DIR"), "/video_mips.wgsl")).into(),
+            ),
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Ika video mipmaps"),
             layout: None,
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some("vertex"),
+                entry_point: Some(mip_shader::VERTEX_ENTRY),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fragment"),
+                entry_point: Some(mip_shader::FRAGMENT_ENTRY),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: RGBA,
@@ -223,7 +221,8 @@ impl Mipmaps {
             multiview_mask: None,
             cache: None,
         });
-        let bindings = pipeline.get_bind_group_layout(0);
+        assert_eq!(mip_shader::PIXELS_GROUP, mip_shader::LINEAR_FILTER_GROUP);
+        let bindings = pipeline.get_bind_group_layout(mip_shader::PIXELS_GROUP);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             min_filter: wgpu::FilterMode::Linear,
             mag_filter: wgpu::FilterMode::Linear,
@@ -257,11 +256,11 @@ impl Mipmaps {
                 layout: &self.bindings,
                 entries: &[
                     wgpu::BindGroupEntry {
-                        binding: 0,
+                        binding: mip_shader::PIXELS_BINDING,
                         resource: wgpu::BindingResource::TextureView(&input),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 1,
+                        binding: mip_shader::LINEAR_FILTER_BINDING,
                         resource: wgpu::BindingResource::Sampler(&self.sampler),
                     },
                 ],
@@ -279,7 +278,7 @@ impl Mipmaps {
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &bindings, &[]);
+            pass.set_bind_group(mip_shader::PIXELS_GROUP, &bindings, &[]);
             pass.draw(0..3, 0..1);
         }
     }

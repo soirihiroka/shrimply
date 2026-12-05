@@ -12,7 +12,7 @@ float mitchell(float distance) {
     return 0.0;
 }
 
-float4 bicubic(float2 uv) {
+float4 bicubic(float2 uv, bool premultiplied) {
     uint width, height;
     image.GetDimensions(width, height);
     let size = int2(width, height);
@@ -26,7 +26,7 @@ float4 bicubic(float2 uv) {
             let point = clamp(first + int2(x, y), int2(0), size - int2(1));
             let sample_color = image.Load(int3(point, 0));
             let weight = weight_y * mitchell(float(x) - offset.x);
-            result += float4(sample_color.rgb * sample_color.a, sample_color.a) * weight;
+            result += (premultiplied ? sample_color : float4(sample_color.rgb * sample_color.a, sample_color.a)) * weight;
         }
     }
     let alpha = clamp(result.a, 0.0, 1.0);
@@ -38,18 +38,20 @@ float4 shade(Vertex input) {
     let uv_dy = ddy(input.uv);
     let draw = draws[input.draw];
     let opacity = geometry_opacity(input.position.xy, input.draw);
+    let mode = draw.image.x & 0xffu;
+    let premultiplied = (draw.image.x & 0x100u) != 0u;
 
-    if (draw.image.x == 5u) {
-        return bicubic(input.uv) * opacity;
+    if (mode == 5u) {
+        return bicubic(input.uv, premultiplied) * opacity;
     }
-    if (draw.image.x == 4u) {
+    if (mode == 4u) {
         let sample_color = image.SampleGrad(image_sampler, input.uv, uv_dx, uv_dy);
-        return float4(sample_color.rgb * sample_color.a, sample_color.a) * opacity;
+        return (premultiplied ? sample_color : float4(sample_color.rgb * sample_color.a, sample_color.a)) * opacity;
     }
-    if (draw.image.x == 1u || draw.image.x == 2u) {
+    if (mode == 1u || mode == 2u) {
         let sample_color = image.SampleLevel(image_sampler, input.uv, 0.0);
         float4 premul = sample_color;
-        if (draw.image.x == 1u) {
+        if (mode == 1u && !premultiplied) {
             premul = float4(sample_color.rgb * sample_color.a, sample_color.a);
         }
         return premul * opacity;

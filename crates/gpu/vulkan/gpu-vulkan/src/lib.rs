@@ -190,6 +190,33 @@ impl ExternalImage {
         self.transfer_ownership(encoder, false)
     }
 
+    pub fn acquire_for_rendering(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(), String> {
+        if self.external_owner.get() {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            self.acquire_external(&mut encoder)?;
+            queue
+                .submit([encoder.finish()])
+                .ok_or("Acquire shared Vulkan image")?;
+        }
+        Ok(())
+    }
+
+    pub fn release_after_rendering(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<u64, String> {
+        let mut layout = device.create_command_encoder(&Default::default());
+        self.prepare_external_layout(&mut layout);
+        let mut release = device.create_command_encoder(&Default::default());
+        self.release_external(&mut release)?;
+        self.submit(queue, [layout.finish(), release.finish()], true)
+    }
+
     fn transfer_ownership(
         &self,
         encoder: &mut wgpu::CommandEncoder,

@@ -251,7 +251,7 @@ mod codec_impl {
             let (buffer, imported) = uploader.import_android_image(image, (width, height))?;
             imported.wait()?;
             if let Some(surface) = &mut self.surface {
-                let (texture, submitted) = uploader.presentation_texture(&buffer, width, height)?;
+                let (texture, submitted) = uploader.display_texture(&buffer, width, height)?;
                 submitted.wait()?;
                 let timestamp = (pts as u64).saturating_mul(1_000_000_000) / self.fps;
                 let mut layer = ika_video_render::surface::Layer::full(&texture, surface.size());

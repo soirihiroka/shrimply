@@ -24,7 +24,6 @@ runs:
         {
           echo "CARGO_HOME=/usr/local/cargo"
           echo "RUSTUP_HOME=/usr/local/rustup"
-          echo "CUDA_VERSION=12.9"
           echo "FLATPAK_PLATFORM=${platform:?}//${branch:?}"
           echo "FLATPAK_SDK=${sdk:?}//${branch:?}"
           echo "FLATPAK_LLVM_SDK=org.freedesktop.Sdk.Extension.llvm22//26.08"
@@ -36,8 +35,6 @@ runs:
 
     - name: Install host build dependencies
       shell: bash
-      env:
-        CUDA_KEYRING_SHA256: d2a6b11c096396d868758b86dab1823b25e14d70333f1dfa74da5ddaf6a06dba
       run: |
         # Chrome is preinstalled on the runner but is not a build dependency.
         for source in /etc/apt/sources.list.d/*; do
@@ -64,14 +61,6 @@ runs:
         )
         "${install_host_dependencies[@]}" || "${install_host_dependencies[@]}"
 
-        cuda_keyring="${RUNNER_TEMP}/cuda-keyring.deb"
-        curl --fail --location --silent --show-error \
-          "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb" \
-          --output "${cuda_keyring}"
-        echo "${CUDA_KEYRING_SHA256}  ${cuda_keyring}" | sha256sum --check --strict
-        sudo dpkg --install "${cuda_keyring}"
-        sudo apt-get update
-        sudo apt-get install --yes --no-install-recommends "cuda-nvcc-${CUDA_VERSION//./-}"
         sudo apt-get clean
 
         sudo install -d -o "${USER}" -g "$(id -gn)" "${RUSTUP_HOME}" "${CARGO_HOME}"
@@ -91,10 +80,6 @@ runs:
         do
           sudo ln -sf "/run/host/usr/lib/x86_64-linux-gnu/${library}" "/usr/local/libclang-deps/${library}"
         done
-
-        test -x "/usr/local/cuda-${CUDA_VERSION}/bin/nvcc"
-        test -f "/usr/local/cuda-${CUDA_VERSION}/include/cuda.h"
-        test -f "/usr/local/cuda-${CUDA_VERSION}/lib64/stubs/libcuda.so"
 
     - name: Cache Rust toolchain
       uses: ./.github/actions/release-cache
@@ -207,14 +192,14 @@ runs:
       id: cache-keys
       shell: bash
       env:
-        NATIVE_INPUTS: ${{ hashFiles('packaging/flatpak/*.patch', 'packaging/flatpak/nvcc-g++') }}
+        NATIVE_INPUTS: ${{ hashFiles('packaging/flatpak/*.patch') }}
         RUST_INPUTS: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}
         CARGO_SOURCES: ${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}
       run: |
         sdk="$(flatpak info --user --show-commit "$FLATPAK_SDK")"
         sdk_llvm="$(flatpak info --user --show-commit "$FLATPAK_LLVM_SDK")"
         host_cxx="$(/usr/bin/g++ --version)"
-        host_packages="$(dpkg-query -W "cuda-*-${CUDA_VERSION//./-}" 'libclang*18*' \
+        host_packages="$(dpkg-query -W 'libclang*18*' \
           clang-18 libllvm18 libc6-dev linux-libc-dev | LC_ALL=C sort)"
         native=$(
           {

@@ -3432,6 +3432,7 @@ dependencies = [
  "ffmpeg-next",
  "glow",
  "ika-video",
+ "ika-wgpu",
  "libc",
  "ndk",
  "panko",
@@ -3452,6 +3453,7 @@ dependencies = [
  "shrimply-visual-frame",
  "tracing",
  "uuid",
+ "wgpu",
 ]
 
 [[package]]
