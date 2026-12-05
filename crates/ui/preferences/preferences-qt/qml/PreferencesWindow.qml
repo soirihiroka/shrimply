@@ -17,7 +17,7 @@ ApplicationWindow {
     property var document: ({})
     property int selected: 0
     property bool finishWhenIdle: false
-    property var copilot: ({})
+    readonly property var copilot: document.copilot_login || ({})
     readonly property var pages: document.controls || []
     readonly property var page: pages[selected]
     readonly property bool wide: width >= (document.wide_width || 780)
@@ -35,6 +35,10 @@ ApplicationWindow {
         const next = backend.settingsDocument()
         if (serialized !== next)
             update(next)
+        if (visible && copilot.browser) {
+            const command = Object.assign({}, copilot.browser_reply, {success: Qt.openUrlExternally(copilot.browser)})
+            send(command)
+        }
         if (finishWhenIdle && !document.pending) {
             finishWhenIdle = false
             settingsClosed()
@@ -96,8 +100,8 @@ ApplicationWindow {
     }
 
     onClosing: {
-        if (copilot.loggingIn)
-            backend.cancelCopilotLogin()
+        if (document.close_command)
+            send(document.close_command)
         if (document.pending)
             finishWhenIdle = true
         else
@@ -111,11 +115,14 @@ ApplicationWindow {
     }
     Dialog {
         id: copilotLogin
-        title: backend.translate("Sign in to GitHub Copilot")
+        title: root.copilot.title || ""
         modal: true
         anchors.centerIn: Overlay.overlay
         standardButtons: Dialog.Cancel
-        onRejected: backend.cancelCopilotLogin()
+        onRejected: {
+            if (root.copilot.cancel)
+                root.send(root.copilot.cancel)
+        }
         onClosed: codeCopied.stop()
         contentItem: Item {
             implicitWidth: loginContent.implicitWidth
@@ -126,7 +133,7 @@ ApplicationWindow {
                 anchors.fill: parent
 
                 Label {
-                    text: backend.translate("Enter this one-time code in the browser.")
+                    text: root.copilot.instruction || ""
                 }
                 TextField {
                     id: copilotCode
@@ -137,7 +144,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                 }
                 Button {
-                    text: backend.translate("Copy Code")
+                    text: root.copilot.copy_label || ""
                     Layout.alignment: Qt.AlignHCenter
                     onClicked: {
                         copilotCode.selectAll()
@@ -147,7 +154,7 @@ ApplicationWindow {
                 }
                 Button {
                     visible: !!root.copilot.browserLink
-                    text: backend.translate("Open GitHub")
+                    text: root.copilot.browser_label || ""
                     onClicked: Qt.openUrlExternally(root.copilot.browserLink)
                 }
             }
@@ -156,7 +163,7 @@ ApplicationWindow {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 padding: 8
-                text: backend.translate("Code copied")
+                text: root.copilot.copied_label || ""
                 color: palette.highlightedText
                 background: Rectangle {
                     color: palette.highlight

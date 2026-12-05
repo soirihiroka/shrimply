@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use shrimply_i18n::text;
 use shrimply_preferences_core::{self as preferences, SharedPreferences};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
 #[derive(Default)]
@@ -9,6 +9,7 @@ pub(super) struct Settings {
     #[cfg(target_os = "linux")]
     pub(super) acceleration: Option<Result<Vec<(String, String)>, String>>,
     blender_picker: bool,
+    copilot_login: bool,
     blender: Option<Receiver<Result<PathBuf, String>>>,
     cli: Option<Receiver<Result<Option<String>, String>>>,
     cli_status: Option<Result<Option<String>, String>>,
@@ -16,8 +17,15 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    pub(super) fn close(&mut self) {
+        if std::mem::take(&mut self.copilot_login) {
+            super::copilot::cancel_login();
+        }
+        self.blender_picker = false;
+    }
+
     pub(super) fn pending(&self) -> bool {
-        self.blender.is_some()
+        self.blender.is_some() || self.cli.is_some()
     }
 
     pub(super) fn decorate(&mut self, store: &SharedPreferences, document: &mut Value) {
@@ -77,6 +85,11 @@ impl Settings {
                 "settings:acceleration-device",
             );
             groups.insert(0, group);
+        }
+        if self.copilot_login {
+            let login = super::copilot::state();
+            self.copilot_login = login["loggingIn"] == true;
+            document["copilot_login"] = login;
         }
         let Some(groups) = document["controls"]
             .as_array_mut()
@@ -140,6 +153,7 @@ impl Settings {
         &mut self,
         store: &SharedPreferences,
         request: &Value,
+        path: Option<&Path>,
     ) -> Result<(), String> {
         match request["action"].as_str() {
             #[cfg(target_os = "linux")]
@@ -149,7 +163,12 @@ impl Settings {
                     .as_str()
                     .ok_or("Acceleration device is required")?,
             )?,
-            Some("desktop_copilot_login") => super::copilot::log_in()?,
+            Some("desktop_copilot_login") => {
+                self.copilot_login = super::copilot::log_in()? || self.copilot_login;
+            }
+            Some("desktop_copilot_browser_opened") if self.copilot_login => {
+                super::copilot::browser_opened(request["success"] == true);
+            }
             Some("desktop_copilot_cancel") => super::copilot::cancel_login(),
             Some("desktop_copilot_logout") => super::copilot::log_out()?,
             Some("desktop_copilot_set_inline") => super::copilot::set_inline_enabled(
@@ -167,11 +186,7 @@ impl Settings {
             Some("desktop_blender_set") if self.blender_picker && self.blender.is_none() => {
                 self.blender_picker = false;
                 self.error = None;
-                let path = PathBuf::from(
-                    request["path"]
-                        .as_str()
-                        .ok_or("Blender binary is required")?,
-                );
+                let path = path.ok_or("Blender binary is required")?.to_owned();
                 let (send, receive) = mpsc::channel();
                 std::thread::spawn(move || {
                     let _ = send.send(preferences::validate_blender_binary(&path));

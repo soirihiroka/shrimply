@@ -158,13 +158,13 @@ impl Client {
         self.error.as_deref()
     }
 
-    pub fn log_in(&mut self, config: &Path) -> Result<(), String> {
+    pub fn log_in(&mut self, config: &Path) -> Result<bool, String> {
         if !matches!(self.account, Account::LoggedOut | Account::Restoring) {
-            return Ok(());
+            return Ok(false);
         }
         self.restore_attempted = true;
         self.reset();
-        self.start(config, Account::LoggingIn)
+        self.start(config, Account::LoggingIn).map(|()| true)
     }
 
     pub fn log_out(&mut self) -> Result<(), String> {

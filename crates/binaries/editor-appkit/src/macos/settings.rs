@@ -366,7 +366,11 @@ impl SettingsWindow {
     }
 
     fn finish_closing(&self) {
-        shrimply_settings_ffi::copilot::cancel_login();
+        let _ = self
+            .ivars()
+            .settings
+            .borrow_mut()
+            .apply(&self.ivars().store, &json!({"action":"preferences_close"}));
         if let Some(alert) = self.ivars().copilot_alert.take() {
             self.ivars()
                 .layout
@@ -510,15 +514,15 @@ impl SettingsWindow {
             .borrow_mut()
             .snapshot(&self.ivars().store);
         self.render(&document);
-        self.refresh_copilot();
+        self.refresh_copilot(&document["copilot_login"]);
     }
 
-    fn refresh_copilot(&self) {
-        use shrimply_settings_ffi::copilot;
-        let mut state = copilot::state();
+    fn refresh_copilot(&self, state: &Value) {
         if let Some(url) = state["browser"].as_str() {
-            copilot::browser_opened(Self::open_copilot_url(url));
-            state = copilot::state();
+            let mut command = state["browser_reply"].clone();
+            command["success"] = json!(Self::open_copilot_url(url));
+            self.apply(&command);
+            return;
         }
         let window = &self.ivars().layout.get().expect("settings layout").window;
         if let Some(code) = state["code"].as_str() {
@@ -527,20 +531,16 @@ impl SettingsWindow {
             }
             let mtm = self.mtm();
             let alert = NSAlert::new(mtm);
-            alert.setMessageText(&NSString::from_str(
-                text("Sign in to GitHub Copilot").as_ref(),
-            ));
-            alert.setInformativeText(&NSString::from_str(
-                text("Enter this one-time code in the browser.").as_ref(),
-            ));
-            alert.addButtonWithTitle(&NSString::from_str(text("Cancel").as_ref()));
+            alert.setMessageText(&NSString::from_str(string(&state["title"])));
+            alert.setInformativeText(&NSString::from_str(string(&state["instruction"])));
+            alert.addButtonWithTitle(&NSString::from_str(string(&state["cancel_label"])));
             let content = column_stack(6.0, mtm);
             let code = NSString::from_str(code);
             let label = NSTextField::labelWithString(&code, mtm);
             label.setSelectable(true);
             column_append(&content, &label);
             let copied = NSTextField::labelWithString(
-                &NSString::from_str(text("Code copied").as_ref()),
+                &NSString::from_str(string(&state["copied_label"])),
                 mtm,
             );
             copied.setAlignment(NSTextAlignment::Center);
@@ -548,7 +548,7 @@ impl SettingsWindow {
             copied.setDrawsBackground(true);
             copied.setAlphaValue(0.0);
             let copy = ActionButton::new(
-                text("Copy Code").as_ref(),
+                string(&state["copy_label"]),
                 {
                     let copied = Weak::new(&*copied);
                     let timer = Cell::new(None::<Retained<NSTimer>>);
@@ -581,7 +581,7 @@ impl SettingsWindow {
             if let Some(url) = state["browserLink"].as_str() {
                 let url = url.to_owned();
                 let open = ActionButton::new(
-                    text("Open GitHub").as_ref(),
+                    string(&state["browser_label"]),
                     move || {
                         Self::open_copilot_url(&url);
                     },
@@ -593,10 +593,12 @@ impl SettingsWindow {
             content.setFrameSize(content.fittingSize());
             alert.setAccessoryView(Some(&content));
             let weak = Weak::new(self);
+            let cancel = state["cancel"].clone();
             let complete = RcBlock::new(move |_| {
-                if let Some(window) = weak.load() {
-                    window.ivars().copilot_alert.take();
-                    copilot::cancel_login();
+                if let Some(window) = weak.load()
+                    && window.ivars().copilot_alert.take().is_some()
+                {
+                    window.apply(&cancel);
                 }
             });
             self.ivars().copilot_alert.replace(Some(alert.clone()));

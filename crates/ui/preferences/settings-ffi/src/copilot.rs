@@ -18,23 +18,31 @@ pub fn poll() {
     with_client(poll_client);
 }
 
-pub fn state() -> Value {
+pub(super) fn state() -> Value {
     with_client(|client| {
         poll_client(client);
         json!({
             "loggingIn":client.account() == Account::LoggingIn,
             "browser":client.browser_url(),
+            "browser_reply":{"action":"desktop_copilot_browser_opened"},
+            "cancel":{"action":"desktop_copilot_cancel"},
+            "title":text("Sign in to GitHub Copilot"),
+            "instruction":text("Enter this one-time code in the browser."),
+            "copy_label":text("Copy Code"),
+            "copied_label":text("Code copied"),
+            "browser_label":text("Open GitHub"),
+            "cancel_label":text("Cancel"),
             "code":client.device_code().map(|code| &code.code),
             "browserLink":client.device_code().and_then(|code| code.browser_link.as_deref())
         })
     })
 }
 
-pub fn browser_opened(success: bool) {
+pub(super) fn browser_opened(success: bool) {
     with_client(|client| client.browser_opened(success));
 }
 
-pub fn cancel_login() {
+pub(super) fn cancel_login() {
     with_client(Client::cancel_login);
 }
 
@@ -42,7 +50,7 @@ pub(super) fn set_inline_enabled(value: bool) -> Result<(), String> {
     with_client(|client| client.set_inline_enabled(value))
 }
 
-pub(super) fn log_in() -> Result<(), String> {
+pub(super) fn log_in() -> Result<bool, String> {
     with_client(|client| client.log_in(&config_directory()))
 }
 

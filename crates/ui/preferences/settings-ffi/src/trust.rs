@@ -12,12 +12,16 @@ pub(super) struct Sources {
 
 impl Sources {
     pub fn decorate(&self, document: &mut Value) {
-        document["source_picker"]=self.pending.as_ref().map(|(id,kind)|json!({"id":id,"folder":*kind==Kind::Folder,"title":text("Add trusted source"),
+        document["source_picker"]=self.pending.as_ref().map(|(id,kind)|json!({"id":id,"folder":*kind==Kind::Folder,"title":text("Add trusted source"),"accept_label":text("Trust"),
             "complete":{"action":"trust_add","picker":id},"cancel":{"action":"trust_cancel","picker":id}})).unwrap_or(Value::Null);
         document["dialog"] = self.dialog.clone().unwrap_or(Value::Null);
     }
 
-    pub fn apply(&mut self, request: &Value) -> Result<Option<PathBuf>, String> {
+    pub fn apply(
+        &mut self,
+        request: &Value,
+        path: Option<&Path>,
+    ) -> Result<Option<PathBuf>, String> {
         match request["action"]
             .as_str()
             .ok_or("Trust action is required")?
@@ -31,8 +35,8 @@ impl Sources {
                 let kind = *kind;
                 self.pending = None;
                 if request["action"] == "trust_add" {
-                    let path=request["path"].as_str().ok_or_else(||text("Open the source project before trusting files in its managed copy.").into_owned())?;
-                    shrimply_trust_core::approve_source(Path::new(path), kind)?;
+                    let path = path.ok_or_else(||text("Open the source project before trusting files in its managed copy.").into_owned())?;
+                    shrimply_trust_core::approve_source(path, kind)?;
                 }
             }
             action @ ("trust_remove" | "trust_info" | "trust_show") => {
@@ -40,8 +44,19 @@ impl Sources {
                 let entry = shrimply_trust_core::entries()?
                     .into_iter()
                     .find(|entry| {
-                        request["path"] == entry.path.to_string_lossy().as_ref()
-                            && entry.kind == kind
+                        entry.kind == kind
+                            && match request["path_bytes"].as_array() {
+                                Some(bytes) => {
+                                    bytes.len() == entry.path.as_os_str().as_encoded_bytes().len()
+                                        && bytes
+                                            .iter()
+                                            .zip(entry.path.as_os_str().as_encoded_bytes())
+                                            .all(|(left, right)| {
+                                                left.as_u64() == Some(u64::from(*right))
+                                            })
+                                }
+                                None => path == Some(entry.path.as_path()),
+                            }
                     })
                     .ok_or("The trusted source changed")?;
                 match action {
@@ -73,13 +88,22 @@ impl Sources {
                             Kind::File => "file",
                             Kind::Folder => "folder",
                         };
+                        let command = |action| {
+                            let mut command = json!({"action":action,"kind":kind});
+                            if let Some(path) = path.to_str() {
+                                command["path"] = json!(path);
+                            } else {
+                                command["path_bytes"] = json!(path.as_os_str().as_encoded_bytes());
+                            }
+                            command
+                        };
                         json!({
                             "label":path.to_string_lossy(), "suffix":{"icon":icon,"label":text(label)},
                             "details":{"choices":[
-                                {"label":text("Info"),"command":{"action":"trust_info","path":path,"kind":kind}},
-                                {"label":text("Show in File Manager"),"command":{"action":"trust_show","path":path,"kind":kind}}
+                                {"label":text("Info"),"command":command("trust_info")},
+                                {"label":text("Show in File Manager"),"command":command("trust_show")}
                             ]},
-                            "remove":{"label":text("Remove"),"command":{"action":"trust_remove","path":path,"kind":kind}}
+                            "remove":{"label":text("Remove"),"command":command("trust_remove")}
                         })
                     })
                     .collect::<Vec<_>>();

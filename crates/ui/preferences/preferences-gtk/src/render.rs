@@ -140,6 +140,21 @@ fn number(data: &Value, key: &str) -> f64 {
         / data["scale"].as_i64().expect("numeric preference scale") as f64
 }
 
+fn commit<T: Copy + PartialEq>(
+    accepted: &Cell<T>,
+    value: T,
+    apply: impl FnOnce() -> bool,
+    revert: impl FnOnce(T),
+) {
+    if value != accepted.get() {
+        if apply() {
+            accepted.set(value);
+        } else {
+            revert(accepted.get());
+        }
+    }
+}
+
 fn widget(control: &Value, bridge: &Rc<Bridge>) -> gtk::Widget {
     let title = text(&control["label"]);
     let subtitle = text(&control["subtitle"]);
@@ -155,12 +170,19 @@ fn widget(control: &Value, bridge: &Rc<Bridge>) -> gtk::Widget {
                 .use_markup(false)
                 .sensitive(enabled)
                 .build();
+            let accepted = Cell::new(row.is_active());
             row.connect_active_notify(move |row| {
-                if let Some(bridge) = weak.upgrade() {
-                    let mut command = command.clone();
-                    command["value"] = json!(row.is_active());
-                    bridge.send(&command);
-                }
+                let value = row.is_active();
+                commit(
+                    &accepted,
+                    value,
+                    || {
+                        let mut command = command.clone();
+                        command["value"] = json!(value);
+                        weak.upgrade().is_some_and(|bridge| bridge.send(&command))
+                    },
+                    |previous| row.set_active(previous),
+                );
             });
             row.upcast()
         }
@@ -189,18 +211,19 @@ fn widget(control: &Value, bridge: &Rc<Bridge>) -> gtk::Widget {
             adaptive_choice(&row);
             let selected = Cell::new(row.selected());
             row.connect_selected_notify(move |row| {
-                if row.selected() == selected.get() {
-                    return;
-                }
-                if let (Some(bridge), Some(choice)) =
-                    (weak.upgrade(), choices.get(row.selected() as usize))
-                {
-                    if bridge.send(&choice["command"]) {
-                        selected.set(row.selected());
-                    } else {
-                        row.set_selected(selected.get());
-                    }
-                }
+                let value = row.selected();
+                commit(
+                    &selected,
+                    value,
+                    || {
+                        let Some(choice) = choices.get(value as usize) else {
+                            return false;
+                        };
+                        weak.upgrade()
+                            .is_some_and(|bridge| bridge.send(&choice["command"]))
+                    },
+                    |previous| row.set_selected(previous),
+                );
             });
             row.upcast()
         }
@@ -213,20 +236,22 @@ fn widget(control: &Value, bridge: &Rc<Bridge>) -> gtk::Widget {
             );
             row.set_title(title);
             row.set_subtitle(subtitle);
-            row.set_digits(
-                data["scale"]
-                    .as_u64()
-                    .expect("numeric preference scale")
-                    .ilog10(),
-            );
+            row.set_digits(data["digits"].as_u64().expect("numeric precision") as u32);
             row.set_value(number(data, "value"));
             let command = control["editor"]["command"].clone();
+            let accepted = Cell::new(row.value());
             row.connect_value_notify(move |row| {
-                if let Some(bridge) = weak.upgrade() {
-                    let mut command = command.clone();
-                    command["values"] = json!([row.value().to_string()]);
-                    bridge.send(&command);
-                }
+                let value = row.value();
+                commit(
+                    &accepted,
+                    value,
+                    || {
+                        let mut command = command.clone();
+                        command["values"] = json!([value.to_string()]);
+                        weak.upgrade().is_some_and(|bridge| bridge.send(&command))
+                    },
+                    |previous| row.set_value(previous),
+                );
             });
             row.upcast()
         }
@@ -287,6 +312,7 @@ fn list(control: &Value, bridge: &Rc<Bridge>) -> gtk::ListBox {
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
         .build();
+    let mut radio = None::<gtk::CheckButton>;
     for item in items(&control["rows"]) {
         let row = action_row(text(&item["label"]), text(&item["subtitle"]));
         if let Some(icon) = item["icon"].as_str() {
@@ -298,14 +324,19 @@ fn list(control: &Value, bridge: &Rc<Bridge>) -> gtk::ListBox {
             row.add_suffix(&image);
         }
         if item["select"].is_object() {
-            let selected = gtk::Image::from_icon_name("object-select-symbolic");
-            selected.set_visible(item["selected"] == true);
-            row.add_prefix(&selected);
-            row.set_activatable(true);
+            let button = gtk::CheckButton::new();
+            button.set_group(radio.as_ref());
+            button.set_active(item["selected"] == true);
+            button.set_valign(gtk::Align::Center);
+            radio.get_or_insert_with(|| button.clone());
+            row.add_prefix(&button);
+            row.set_activatable_widget(Some(&button));
             let weak = Rc::downgrade(bridge);
             let select = item["select"].clone();
-            row.connect_activated(move |_| {
-                if let Some(bridge) = weak.upgrade() {
+            button.connect_toggled(move |button| {
+                if button.is_active()
+                    && let Some(bridge) = weak.upgrade()
+                {
                     bridge.send(&select);
                 }
             });
