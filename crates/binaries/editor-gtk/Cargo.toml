@@ -51,3 +51,5 @@ uuid.workspace = true
 shrimply-preview-render-core.workspace = true
 panko.workspace = true
 glow.workspace = true
+
+# Build scope fixture
