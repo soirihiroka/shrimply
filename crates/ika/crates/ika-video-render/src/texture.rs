@@ -25,7 +25,7 @@ use std::sync::Mutex;
 pub(crate) enum TextureKind {
     Local,
     Video,
-    #[cfg(all(any(target_os = "linux", windows), feature = "opengl"))]
+    #[cfg(all(any(target_os = "linux", windows), feature = "preview"))]
     Shared,
 }
 

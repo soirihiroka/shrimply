@@ -155,8 +155,8 @@ impl<T> VulkanOutput<T> {
             &mut self.renderer,
             &target.output.create_view(&Default::default()),
         )?;
-        let semaphore = target.release_after_rendering(&self.renderer.device, &self.renderer.queue)?;
+        let semaphore =
+            target.release_after_rendering(&self.renderer.device, &self.renderer.queue)?;
         Ok((semaphore, exported))
     }
 }
-

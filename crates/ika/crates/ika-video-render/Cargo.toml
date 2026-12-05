@@ -8,7 +8,7 @@ license = "GPL-3.0-or-later"
 default = ["renderer"]
 renderer = []
 android-media = ["renderer", "dep:shrimply-video-decoder", "dep:shrimply-visual-frame"]
-opengl = ["renderer", "dep:glow", "dep:ika-wgpu", "dep:wgpu"]
+preview = ["renderer", "dep:glow", "dep:ika-wgpu", "dep:wgpu"]
 
 [target.'cfg(any(target_os = "linux", windows, target_os = "android"))'.dependencies]
 shrimply-profiling.workspace = true

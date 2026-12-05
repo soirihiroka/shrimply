@@ -494,3 +494,7 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 .PHONY: android-deps android-native android-build android-check android-install android-device-check android-benchmark android-dependency-check
 .PHONY: check lint test fmt fmt-check docs docs-check dev-compute-server compute-server-check manim manim-python-check
 .PHONY: gtk-components-showcase qt-components-showcase ebi-check dev-project-server project-server project-server-release project-server-check project-server-smoke
+
+.PHONY: verify-ika-desktop
+verify-ika-desktop: native-deps
+	$(BUILD_ENV) $(CARGO) build --locked -p $(EDITOR_PACKAGE) --example gpu_preferences

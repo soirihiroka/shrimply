@@ -1,5 +1,6 @@
 import material_gaussian;
 import material_support;
+import raster;
 
 struct BlurUniforms {
     float4 parameters_and_bounds[7];
@@ -17,7 +18,7 @@ struct BlurVertex {
 
 [shader("vertex")]
 BlurVertex vertex(uint index : SV_VertexID, uint axis : SV_InstanceID) {
-    let xy = float2(float((index << 1u) & 2u), float(index & 2u));
+    let xy = fullscreen_triangle_uv(index);
     BlurVertex result = {float4(xy * 2.0 - 1.0, 0.0, 1.0), axis};
     return result;
 }

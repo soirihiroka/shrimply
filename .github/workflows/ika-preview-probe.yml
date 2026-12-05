@@ -1,0 +1,37 @@
+name: Ika GTK preview fixture
+on:
+  push:
+    branches: ['verify/ika-desktop-*']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: ./.github/actions/cache-cargo
+        with:
+          scope: linux
+      - uses: cachix/install-nix-action@v30
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.35.2/install
+          extra_nix_config: |
+            accept-flake-config = true
+            extra-substituters = https://shrimply.cachix.org
+            extra-trusted-public-keys = shrimply.cachix.org-1:cAgdyBbGPgJZMWUP4PAQPVENeCYtGT7OPPkocvo+uuA=
+      - name: Build the existing GTK GPU fixture
+        run: nix develop .#gtk --accept-flake-config --command make verify-ika-desktop
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ika-gtk-gpu-fixture
+          path: target/debug/examples/gpu_preferences
+          if-no-files-found: error
+          retention-days: 1

@@ -256,10 +256,11 @@ pub enum Image<'a> {
         pixels: &'a [u8],
         sampling: ImageSampling,
     },
-    /// Already initialized, straight-alpha RGBA on the renderer's own WebGPU device.
+    /// Already initialized RGBA on the renderer's own WebGPU device.
     Texture {
         view: &'a wgpu::TextureView,
         sampling: ImageSampling,
+        premultiplied: bool,
     },
     /// A texture imported on this renderer's device for the current submission.
     Input(u64),
