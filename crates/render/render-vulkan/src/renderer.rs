@@ -178,7 +178,7 @@ pub struct Renderer {
     pipeline_layout: vk::PipelineLayout,
     kernels: HashMap<(&'static str, u32, u64), vk::Pipeline>,
     #[cfg(target_os = "linux")]
-    video_contexts: VecDeque<((usize, i32), Rc<vaapi::FramesContext>)>,
+    video_contexts: VecDeque<(vaapi::VideoContextKey, Rc<vaapi::FramesContext>)>,
     #[cfg(target_os = "linux")]
     video_context_limit: usize,
     buffers: RefCell<Vec<(bool, Buffer)>>,

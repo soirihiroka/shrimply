@@ -5,6 +5,7 @@ edition = "2024"
 build = "build.rs"
 
 [dependencies]
+serde = { workspace = true, features = ["derive"], optional = true }
 autodiff.workspace = true
 num-traits.workspace = true
 panko = { workspace = true }
@@ -12,7 +13,7 @@ panko-geometry = { workspace = true }
 ika-compositing.workspace = true
 
 [features]
-shaders = ["dep:serde_json", "dep:shrimply-slang-build", "ika-compositing/native"]
+shaders = ["dep:serde", "dep:serde_json", "dep:shrimply-slang-build", "ika-compositing/native"]
 cuda = ["shaders", "ika-compositing/cuda"]
 webgpu = ["shaders", "ika-compositing/gpu"]
 

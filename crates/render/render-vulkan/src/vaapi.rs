@@ -87,6 +87,19 @@ fn frame_layout(source: &ffmpeg::frame::Video) -> Result<Layout, String> {
 
 pub(super) struct FramesContext(*mut sys::AVBufferRef);
 
+#[derive(PartialEq, Eq)]
+pub(super) enum VideoContextKey {
+    DrmPrime {
+        source: usize,
+        flags: i32,
+    },
+    Cuda {
+        format: sys::AVPixelFormat,
+        width: i32,
+        height: i32,
+    },
+}
+
 impl Drop for FramesContext {
     fn drop(&mut self) {
         unsafe {
@@ -110,7 +123,21 @@ impl Renderer {
         flags: i32,
     ) -> Result<MappedVideo, String> {
         let source_context = unsafe { (*source.as_ptr()).hw_frames_ctx };
-        let key = (unsafe { (*source_context).data } as usize, flags);
+        let source_data = unsafe { (*source_context).data };
+        let source_frames = unsafe { &*source_data.cast::<sys::AVHWFramesContext>() };
+        let cuda = source.format() == ffmpeg::format::Pixel::CUDA;
+        let key = if cuda {
+            VideoContextKey::Cuda {
+                format: source_frames.sw_format,
+                width: source_frames.width,
+                height: source_frames.height,
+            }
+        } else {
+            VideoContextKey::DrmPrime {
+                source: source_data as usize,
+                flags,
+            }
+        };
         let context = if let Some(index) = self
             .video_contexts
             .iter()
@@ -120,6 +147,27 @@ impl Renderer {
                 .remove(index)
                 .expect("cached video context")
                 .1
+        } else if cuda {
+            // CUDA transfers need a regular Vulkan pool. A derived pool would
+            // allocate in CUDA and try to map the result as a DRM frame.
+            let target = unsafe { sys::av_hwframe_ctx_alloc(self.device.vulkan) };
+            if target.is_null() {
+                return Err("Allocate Vulkan video pool".into());
+            }
+            let context = FramesContext(target);
+            let frames = unsafe { &mut *(*target).data.cast::<sys::AVHWFramesContext>() };
+            frames.format = sys::AVPixelFormat::AV_PIX_FMT_VULKAN;
+            frames.sw_format = source_frames.sw_format;
+            frames.width = source_frames.width;
+            frames.height = source_frames.height;
+            let status = unsafe { sys::av_hwframe_ctx_init(target) };
+            if status < 0 {
+                return Err(format!(
+                    "Initialize Vulkan video pool: {}",
+                    ffmpeg::Error::from(status)
+                ));
+            }
+            Rc::new(context)
         } else {
             let mut derived = ptr::null_mut();
             let result = unsafe {
@@ -127,7 +175,7 @@ impl Renderer {
                     &mut derived,
                     sys::AVPixelFormat::AV_PIX_FMT_VULKAN,
                     self.device.vulkan,
-                    (*source.as_ptr()).hw_frames_ctx,
+                    source_context,
                     flags,
                 )
             };
@@ -143,7 +191,7 @@ impl Renderer {
         while self.video_contexts.len() > self.video_context_limit {
             self.video_contexts.pop_front();
         }
-        if source.format() == ffmpeg::format::Pixel::CUDA {
+        if cuda {
             let mut frame = ffmpeg::frame::Video::empty();
             // The CUDA hardware context and Vulkan device share the same adapter.
             // FFmpeg imports the output planes into CUDA and copies them device to device.

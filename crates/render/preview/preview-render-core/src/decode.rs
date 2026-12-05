@@ -180,7 +180,7 @@ impl Decoder {
         #[cfg(not(windows))]
         if matches!(
             source.native().format(),
-            Pixel::VAAPI | Pixel::VIDEOTOOLBOX | Pixel::MEDIACODEC
+            Pixel::CUDA | Pixel::VAAPI | Pixel::VIDEOTOOLBOX | Pixel::MEDIACODEC
         ) {
             return Ok(DecodedImage::Video(source.clone()));
         }
