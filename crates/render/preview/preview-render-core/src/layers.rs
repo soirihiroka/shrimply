@@ -359,6 +359,11 @@ impl Scene {
                 }
                 VideoItemContent::Ebi(_) => {
                     self.ebi_active.insert(item.id);
+                    #[cfg(target_os = "macos")]
+                    self.ebi_video_backend.get_or_insert_with(|| {
+                        use shrimply_visual_core::ebi::VideoBackend;
+                        VideoBackend::videotoolbox().unwrap_or(VideoBackend::Software)
+                    });
                     if let std::collections::hash_map::Entry::Vacant(entry) =
                         self.ebi.entry(item.id)
                     {
@@ -371,8 +376,9 @@ impl Scene {
                                 ..Default::default()
                             },
                         )?;
-                        #[cfg(target_os = "macos")]
-                        source.enable_metal_video();
+                        if let Some(backend) = &self.ebi_video_backend {
+                            source.set_video_backend(backend.clone());
+                        }
                         source.set_waker(self.source_waker.clone());
                         entry.insert(source);
                     }

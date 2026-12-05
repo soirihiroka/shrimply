@@ -7,7 +7,8 @@ use shrimply_resource_pipeline::cache::Cache;
 pub struct VulkanOutput {
     renderer: Renderer,
     target: Option<([u32; 2], ExternalImage)>,
-    video: Cache<u64, ExternalImage>,
+    bridge: Option<([u32; 2], ExternalImage)>,
+    video: Cache<u64, wgpu::TextureView>,
 }
 
 impl VulkanOutput {
@@ -16,6 +17,7 @@ impl VulkanOutput {
         Ok(Self {
             renderer: Renderer::new(device, queue),
             target: None,
+            bridge: None,
             video: Cache::new(128 * 1024 * 1024, 4),
         })
     }
@@ -33,15 +35,43 @@ impl VulkanOutput {
         let frame = input.frame.native();
         let size = [frame.width(), frame.height()];
         let (device, queue) = (&self.renderer.device, &self.renderer.queue);
-        let target = ExternalImage::new(device, size)?;
+        if self
+            .bridge
+            .as_ref()
+            .is_none_or(|(current, _)| *current != size)
+        {
+            self.bridge = Some((size, ExternalImage::new(device, size)?));
+        }
+        let target = &self.bridge.as_ref().expect("Ebi video import target").1;
         let exported = target.export(device)?;
-        let semaphore = submit_external(&target, device, queue, transfer_ownership)?;
+        let semaphore = submit_external(target, device, queue, transfer_ownership)?;
         transfer(exported, semaphore)?;
         if transfer_ownership {
-            acquire_external(&target, device, queue)?;
+            acquire_external(target, device, queue)?;
         }
+        let texture = super::texture_2d(
+            device,
+            "Ika Vulkan video frame",
+            size,
+            super::RGBA,
+            1,
+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_texture(
+            target.output.as_image_copy(),
+            texture.as_image_copy(),
+            texture.size(),
+        );
+        queue
+            .submit([encoder.finish()])
+            .ok_or("cache imported Vulkan video frame")?;
         let bytes = size[0] as usize * size[1] as usize * 4;
-        self.video.insert(id, std::sync::Arc::new(target), bytes);
+        self.video.insert(
+            id,
+            std::sync::Arc::new(texture.create_view(&Default::default())),
+            bytes,
+        );
         Ok(())
     }
 
@@ -79,7 +109,7 @@ impl VulkanOutput {
                     .video
                     .get(&id)
                     .ok_or("Ebi video frame is missing its GPU import")?;
-                Ok((id, texture.output.create_view(&Default::default())))
+                Ok((id, texture.as_ref().clone()))
             })
             .collect::<Result<Vec<_>, String>>()?;
         self.renderer.render_with_inputs(

@@ -21,11 +21,20 @@ struct BlendParameters {
 
 struct BufferParameters {
   uint width;
-  uint height;
-  uint rotation;
-  uint reserved;
 };
 [[vk::binding(4, 0)]] ConstantBuffer<BufferParameters> buffer_params;
+
+struct AlignedLayer {
+  uint width;
+  uint height;
+  uint pitch;
+  uint mode;
+  float opacity;
+  uint background;
+  uint first;
+};
+[[vk::binding(5, 0)]] ConstantBuffer<AlignedLayer> aligned_layer;
+[[vk::binding(6, 0)]] RWStructuredBuffer<uint> aligned_output;
 
 [shader("fragment")]
 float4 straight_alpha(float4 position : SV_Position) : SV_Target {
@@ -36,13 +45,7 @@ float4 straight_alpha(float4 position : SV_Position) : SV_Target {
 
 [shader("fragment")]
 float4 buffer_rgba(float4 position : SV_Position) : SV_Target {
-  uint2 pixel = uint2(position.xy);
-  switch (buffer_params.rotation) {
-  case 90u: pixel = uint2(pixel.y, buffer_params.height - 1u - pixel.x); break;
-  case 180u: pixel = uint2(buffer_params.width - 1u - pixel.x, buffer_params.height - 1u - pixel.y); break;
-  case 270u: pixel = uint2(buffer_params.width - 1u - pixel.y, pixel.x); break;
-  default: break;
-  }
+  let pixel = uint2(position.xy);
   let result = color_from_rgba(packed_rgba.Load(4u * (pixel.y * buffer_params.width + pixel.x)));
   return float4(result.r, result.g, result.b, result.a);
 }
@@ -58,4 +61,17 @@ float4 composite_layer(float4 position : SV_Position) : SV_Target {
   let mode = LayerBlendMode(blend.mode);
   let result = blend_over(source, destination, mode, layer_opacity(source.a, blend.opacity, mode, blend.noise_seed, index), false);
   return float4(result.r, result.g, result.b, result.a);
+}
+
+[shader("compute")][numthreads(16, 16, 1)]
+void composite_aligned(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= aligned_layer.width || id.y >= aligned_layer.height)
+    return;
+  let index = id.y * aligned_layer.width + id.x;
+  let source = color_from_rgba(packed_rgba.Load(4u * (id.y * aligned_layer.pitch + id.x)));
+  uint bottom = aligned_layer.background;
+  if (aligned_layer.first == 0u) bottom = aligned_output[index];
+  let result = blend_over(source, color_from_rgba(bottom), LayerBlendMode(aligned_layer.mode),
+                          source.a * aligned_layer.opacity, true);
+  aligned_output[index] = color_to_rgba(result);
 }

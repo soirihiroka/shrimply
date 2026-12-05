@@ -30,7 +30,7 @@ pub struct ImportedImage {
     size: [u32; 2],
 }
 
-pub struct ImageDestination {
+pub struct LinearRgba {
     pub address: sys::CUdeviceptr,
     pub pitch_bytes: usize,
     pub memory_type: sys::CUmemorytype,
@@ -229,30 +229,47 @@ impl ImportedImage {
         &self,
         stream: &CudaStream,
         semaphore_value: u64,
-        destination: ImageDestination,
+        destination: LinearRgba,
+    ) -> Result<(), String> {
+        self.copy_rgba(stream, semaphore_value, destination, false)
+    }
+
+    pub fn copy_rgba_from(
+        &self,
+        stream: &CudaStream,
+        semaphore_value: u64,
+        source: LinearRgba,
+    ) -> Result<(), String> {
+        self.copy_rgba(stream, semaphore_value, source, true)
+    }
+
+    fn copy_rgba(
+        &self,
+        stream: &CudaStream,
+        semaphore_value: u64,
+        linear: LinearRgba,
+        write: bool,
     ) -> Result<(), String> {
         self.wait(stream, semaphore_value)?;
-        let copy = sys::CUDA_MEMCPY2D {
-            srcXInBytes: 0,
-            srcY: 0,
-            srcMemoryType: sys::CUmemorytype_enum_CU_MEMORYTYPE_ARRAY,
-            srcHost: ptr::null(),
-            srcDevice: 0,
-            srcArray: self.array,
-            srcPitch: 0,
-            dstXInBytes: 0,
-            dstY: 0,
-            dstMemoryType: destination.memory_type,
-            dstHost: ptr::null_mut(),
-            dstDevice: destination.address,
-            dstArray: ptr::null_mut(),
-            dstPitch: destination.pitch_bytes,
-            WidthInBytes: self.size[0] as usize * 4,
-            Height: self.size[1] as usize,
-        };
+        let mut copy: sys::CUDA_MEMCPY2D = unsafe { std::mem::zeroed() };
+        copy.WidthInBytes = self.size[0] as usize * 4;
+        copy.Height = self.size[1] as usize;
+        if write {
+            copy.srcMemoryType = linear.memory_type;
+            copy.srcDevice = linear.address;
+            copy.srcPitch = linear.pitch_bytes;
+            copy.dstMemoryType = sys::CUmemorytype_enum_CU_MEMORYTYPE_ARRAY;
+            copy.dstArray = self.array;
+        } else {
+            copy.srcMemoryType = sys::CUmemorytype_enum_CU_MEMORYTYPE_ARRAY;
+            copy.srcArray = self.array;
+            copy.dstMemoryType = linear.memory_type;
+            copy.dstDevice = linear.address;
+            copy.dstPitch = linear.pitch_bytes;
+        }
         cuda_check(
             unsafe { sys::cuMemcpy2DAsync_v2(&copy, stream.cu_stream()) },
-            "copy external RGBA image to CUDA frame",
+            "copy RGBA pixels between CUDA and an external image",
         )
     }
 }

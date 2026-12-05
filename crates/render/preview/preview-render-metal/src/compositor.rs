@@ -38,7 +38,7 @@ pub(super) struct Pending {
     loading: bool,
     audio_analysis: shrimply_preview_render_core::FrameAudioAnalysis,
     frame: shrimply_render_metal::Frame,
-    texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     width: u32,
     height: u32,
     revision: u64,
@@ -76,7 +76,7 @@ impl Pending {
         (
             super::Frame {
                 buffer,
-                texture: self.texture,
+                texture: self.texture.expect("Metal preview frame texture"),
                 size: (self.width, self.height),
             },
             self.audio_analysis,
@@ -329,7 +329,7 @@ impl Compositor {
             let Some((_, plan)) = self.queued.take() else {
                 return Ok(None);
             };
-            self.render_plan(0, plan)
+            self.render_plan(0, plan, true)
         })
     }
 
@@ -369,13 +369,18 @@ impl Compositor {
         let Some((request_id, plan)) = self.queued.take() else {
             return Ok(());
         };
-        if let Some(pending) = self.render_plan(request_id, plan)? {
+        if let Some(pending) = self.render_plan(request_id, plan, false)? {
             self.pending = Some(pending);
         }
         Ok(())
     }
 
-    fn render_plan(&mut self, request_id: u64, plan: FramePlan) -> Result<Option<Pending>, String> {
+    fn render_plan(
+        &mut self,
+        request_id: u64,
+        plan: FramePlan,
+        display: bool,
+    ) -> Result<Option<Pending>, String> {
         if self.compute.is_none() {
             self.compute = Some(shrimply_render_metal::Renderer::new()?);
         }
@@ -438,12 +443,17 @@ impl Compositor {
                 plan.height,
                 u32::from(self.background_alpha) << 24,
             )?;
-        let (texture, presentation) = self
-            .compute
-            .as_ref()
-            .expect("initialized Metal compositor")
-            .presentation_texture(&frame, (plan.width, plan.height))?;
-        effect_submissions.push(presentation);
+        let texture = if display {
+            let (texture, presentation) = self
+                .compute
+                .as_ref()
+                .expect("initialized Metal compositor")
+                .presentation_texture(&frame, (plan.width, plan.height))?;
+            effect_submissions.push(presentation);
+            Some(texture)
+        } else {
+            None
+        };
         Ok(Some(Pending {
             request_id,
             time: plan.time,

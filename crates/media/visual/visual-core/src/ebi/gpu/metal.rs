@@ -98,12 +98,7 @@ impl MetalOutput {
         let imported = ImportedFrame::import(metal, input.frame.clone())?;
         imported.wait()?;
         let source = input.frame.native();
-        let coded = [source.width(), source.height()];
-        let size = if input.rotation.rem_euclid(180) == 90 {
-            [coded[1], coded[0]]
-        } else {
-            coded
-        };
+        let size = [source.width(), source.height()];
         let device = &self.renderer.device;
         let texture = texture_2d(
             device,
@@ -114,22 +109,16 @@ impl MetalOutput {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
         let view = texture.create_view(&Default::default());
-        let buffer = unsafe {
-            device.create_buffer_from_hal::<wgpu::hal::api::Metal>(
-                wgpu::hal::metal::Device::buffer_from_raw(imported.output.metal().clone()),
-                &wgpu::BufferDescriptor {
-                    label: Some("Ika GPU-decoded Metal pixels"),
-                    size: u64::from(coded[0]) * u64::from(coded[1]) * 4,
-                    usage: wgpu::BufferUsages::STORAGE,
-                    mapped_at_creation: false,
-                },
-            )
-        };
+        let buffer = webgpu::buffer(
+            device,
+            &imported.output,
+            u64::from(size[0]) * u64::from(size[1]) * 4,
+            wgpu::BufferUsages::STORAGE,
+        )?;
         let mut encoder = device.create_command_encoder(&Default::default());
-        let shape = [coded[0], coded[1], input.rotation.rem_euclid(360) as u32];
         self.renderer
             .compositor
-            .unpack_rgba(device, &mut encoder, &buffer, shape, &view);
+            .unpack_rgba(device, &mut encoder, &buffer, size[0], &view);
         self.renderer
             .queue
             .submit([encoder.finish()])

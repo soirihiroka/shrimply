@@ -29,6 +29,7 @@ fn compile_shaders() {
             "straight_alpha",
             "composite_layer",
             "buffer_rgba",
+            "composite_aligned",
         ],
     );
     let artifacts = compiler.compile(

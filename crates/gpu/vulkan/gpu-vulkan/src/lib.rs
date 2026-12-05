@@ -208,6 +208,7 @@ impl ExternalImage {
     pub fn acquire_external(&self, encoder: &mut wgpu::CommandEncoder) -> Result<(), String> {
         if self.external_owner.get() {
             self.transfer_ownership(encoder, true)?;
+            self.external_owner.set(false);
         }
         Ok(())
     }

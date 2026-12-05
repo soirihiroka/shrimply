@@ -1,6 +1,14 @@
 --- a/libavcodec/videotoolbox.c
 +++ b/libavcodec/videotoolbox.c
-@@ -845,12 +845,7 @@
+@@ -817,6 +817,7 @@
+     if (pix_fmt)
+         CFDictionarySetValue(buffer_attributes, kCVPixelBufferPixelFormatTypeKey, cv_pix_fmt);
+     CFDictionarySetValue(buffer_attributes, kCVPixelBufferIOSurfacePropertiesKey, io_surface_properties);
++    CFDictionarySetValue(buffer_attributes, kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue);
+     CFDictionarySetValue(buffer_attributes, kCVPixelBufferWidthKey, w);
+     CFDictionarySetValue(buffer_attributes, kCVPixelBufferHeightKey, h);
+ #if TARGET_OS_IPHONE
+@@ -845,12 +846,7 @@
                                                                     &kCFTypeDictionaryValueCallBacks);
  
      CFDictionarySetValue(config_info,
@@ -14,3 +22,74 @@
                           kCFBooleanTrue);
  
      avc_info = CFDictionaryCreateMutable(kCFAllocatorDefault,
+--- a/libavutil/hwcontext_videotoolbox.c
++++ b/libavutil/hwcontext_videotoolbox.c
+@@ -218,6 +218,7 @@
+         &kCFTypeDictionaryKeyCallBacks,
+         &kCFTypeDictionaryValueCallBacks);
+     CFDictionarySetValue(attributes, kCVPixelBufferIOSurfacePropertiesKey, iosurface_properties);
++    CFDictionarySetValue(attributes, kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue);
+     CFRelease(iosurface_properties);
+ 
+     w = CFNumberCreate(NULL, kCFNumberSInt32Type, &ctx->width);
+--- a/libavcodec/videotoolboxenc.c
++++ b/libavcodec/videotoolboxenc.c
+@@ -32,6 +32,7 @@
+ #include "libavutil/mem.h"
+ #include "libavutil/opt.h"
+ #include "libavutil/pixdesc.h"
++#include "libavutil/hwcontext.h"
+ #include "libavutil/hwcontext_videotoolbox.h"
+ 
+ #include "atsc_a53.h"
+@@ -2704,21 +2705,35 @@
+     if (status)
+         goto pe_cleanup;
+ 
+-    pool = VTCompressionSessionGetPixelBufferPool(vtctx->session);
+-    if(!pool){
+-        av_log(avctx, AV_LOG_ERROR, "Error getting pixel buffer pool.\n");
+-        status = AVERROR_EXTERNAL;
+-        goto pe_cleanup;
+-    }
+-
+-    status = CVPixelBufferPoolCreatePixelBuffer(NULL,
+-                                                pool,
+-                                                &pix_buf);
+-
+-    if(status != kCVReturnSuccess){
+-        av_log(avctx, AV_LOG_ERROR, "Error creating frame from pool: %d\n", status);
+-        status = AVERROR_EXTERNAL;
+-        goto pe_cleanup;
++    if (avctx->pix_fmt == AV_PIX_FMT_VIDEOTOOLBOX && avctx->hw_frames_ctx) {
++        AVFrame *frame = av_frame_alloc();
++        if (!frame) {
++            status = AVERROR(ENOMEM);
++            goto pe_cleanup;
++        }
++        status = av_hwframe_get_buffer(avctx->hw_frames_ctx, frame, 0);
++        if (status >= 0)
++            pix_buf = CVPixelBufferRetain((CVPixelBufferRef)frame->data[3]);
++        av_frame_free(&frame);
++        if (status < 0)
++            goto pe_cleanup;
++    } else {
++        pool = VTCompressionSessionGetPixelBufferPool(vtctx->session);
++        if(!pool){
++            av_log(avctx, AV_LOG_ERROR, "Error getting pixel buffer pool.\n");
++            status = AVERROR_EXTERNAL;
++            goto pe_cleanup;
++        }
++
++        status = CVPixelBufferPoolCreatePixelBuffer(NULL,
++                                                    pool,
++                                                    &pix_buf);
++
++        if(status != kCVReturnSuccess){
++            av_log(avctx, AV_LOG_ERROR, "Error creating frame from pool: %d\n", status);
++            status = AVERROR_EXTERNAL;
++            goto pe_cleanup;
++        }
+     }
+ 
+     time = CMTimeMake(0, avctx->time_base.den);

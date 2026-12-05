@@ -314,6 +314,22 @@ struct Session {
     software: bool,
 }
 
+impl Session {
+    fn open(request: &Request, backend: DecoderBackend) -> Result<Self, String> {
+        let software = matches!(backend, DecoderBackend::Software);
+        Ok(Self {
+            decoder: open(
+                &request.source.asset,
+                backend,
+                Some(request.control.clone()),
+            )?,
+            cached: None,
+            converter: None,
+            software,
+        })
+    }
+}
+
 fn open(
     asset: &AssetSnapshot,
     backend: DecoderBackend,
@@ -329,31 +345,25 @@ fn sample(
     backend: &DecoderBackend,
 ) -> Result<Sample, String> {
     if let std::collections::hash_map::Entry::Vacant(entry) = sessions.entry(key.clone()) {
-        let (decoder, software) = open(
-            &request.source.asset,
-            backend.clone(),
-            Some(request.control.clone()),
-        )
-        .map(|decoder| (decoder, matches!(backend, DecoderBackend::Software)))
-        .or_else(|error| {
+        let session = Session::open(request, backend.clone()).or_else(|error| {
             if matches!(backend, DecoderBackend::Software) || request.control.superseded() {
                 return Err(error);
             }
-            open(
-                &request.source.asset,
-                DecoderBackend::Software,
-                Some(request.control.clone()),
-            )
-            .map(|decoder| (decoder, true))
+            Session::open(request, DecoderBackend::Software)
         })?;
-        entry.insert(Session {
-            decoder,
-            cached: None,
-            converter: None,
-            software,
-        });
+        entry.insert(session);
     }
     let session = sessions.get_mut(key).expect("open video cursor");
+    match decode_sample(session, request) {
+        Err(_) if !session.software && !request.control.superseded() => {
+            *session = Session::open(request, DecoderBackend::Software)?;
+            decode_sample(session, request)
+        }
+        result => result,
+    }
+}
+
+fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, String> {
     session.decoder.update_io_control(request.control.clone());
     let mode = if matches!(request.target.mode, Mode::Playback | Mode::Export)
         && session.cached.as_ref().is_some_and(|cached| {
@@ -395,6 +405,20 @@ fn sample(
         let rgba = converter.convert(frame.1.native())?;
         Some(pack_rgba(&rgba, request.source.metadata.rotation)?.into())
     } else {
+        use ffmpeg_next::{format::Pixel, sys::AVHWFramesContext};
+        let native = frame.1.native();
+        if matches!(
+            native.format(),
+            Pixel::VIDEOTOOLBOX | Pixel::CUDA | Pixel::VAAPI
+        ) {
+            let context = unsafe { (*native.as_ptr()).hw_frames_ctx.as_ref() };
+            if let Some(context) = context {
+                let format = unsafe { (*context.data.cast::<AVHWFramesContext>()).sw_format };
+                if !matches!(Pixel::from(format), Pixel::NV12 | Pixel::P010LE) {
+                    return Err("hardware video output requires a two-plane 4:2:0 surface".into());
+                }
+            }
+        }
         None
     };
     let sample = Sample {

@@ -66,7 +66,7 @@ fn connection() -> Result<Rc<Connection>, String> {
         let pending = Requests::default();
         let message = {
             let pending = pending.clone();
-            Closure::<dyn FnMut(MessageEvent)>::new(move |event| {
+            Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
                 let reply = event.data();
                 if let Ok(id) = integer(&reply, "request")
                     && let Some(sender) = pending.borrow_mut().remove(&id)
@@ -90,7 +90,7 @@ fn connection() -> Result<Rc<Connection>, String> {
         let error = {
             let pending = pending.clone();
             let failure = failure.clone();
-            Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(move |event| {
+            Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(move |event: web_sys::ErrorEvent| {
                 let message = format!("Ika browser video worker failed: {}", event.message());
                 *failure.borrow_mut() = Some(message.clone());
                 for (_, sender) in pending.borrow_mut().drain() {
@@ -353,6 +353,9 @@ impl BrowserDecoder {
     }
 
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        if self.slots.is_empty() {
+            return;
+        }
         let Ok(worker) = connection() else { return };
         self.slots.retain(|key, _| {
             let keep = key.split_once(':').is_some_and(|(_, key)| keep(key));

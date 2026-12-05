@@ -1,6 +1,6 @@
 #![cfg(any(target_os = "linux", windows))]
 use hashbrown::HashMap;
-use shrimply_gpu_cuda::{CudaContext, external::ImageDestination, sys};
+use shrimply_gpu_cuda::{CudaContext, external::LinearRgba, sys};
 use shrimply_manim_wgpu::vulkan;
 use shrimply_visual_frame::cuda::VisualFrame;
 use std::sync::{
@@ -216,7 +216,7 @@ fn copy_manim_source(
     source.image.copy_rgba_to(
         &stream,
         semaphore_value,
-        ImageDestination {
+        LinearRgba {
             address: destination.device_ptr,
             pitch_bytes: destination.pitch_bytes,
             memory_type,

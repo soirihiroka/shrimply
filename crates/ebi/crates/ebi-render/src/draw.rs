@@ -1208,6 +1208,21 @@ impl Drawing<'_> {
         hit: Arc<crate::Hit>,
     ) -> Result<(), String> {
         self.charge(6)?;
+        let (bounds, transform) = match &image {
+            #[cfg(not(target_arch = "wasm32"))]
+            Image::NativeVideo(frame) if frame.rotation.rem_euclid(360) != 0 => {
+                let center =
+                    Point::new(bounds.min.x + bounds.max.x, bounds.min.y + bounds.max.y) * 0.5;
+                let size = Point::new(bounds.width(), bounds.height());
+                let (orientation, size) = math::media::orient_video(frame.rotation, size)?;
+                let half = size * 0.5;
+                (
+                    rect([-half.x, -half.y, half.x, half.y]),
+                    context.transform * Affine2::from_translation(center) * orientation,
+                )
+            }
+            _ => (bounds, context.transform),
+        };
         self.commands.push(Command::Draw(Box::new(Primitive {
             geometry: render::Geometry {
                 mesh: Mesh {
@@ -1216,7 +1231,7 @@ impl Drawing<'_> {
                 },
                 depth: None,
                 normal: None,
-                transform: context.transform,
+                transform,
                 clips: context.clips.clone(),
                 brush: Brush::solid(panko::Color::WHITE),
                 opacity,

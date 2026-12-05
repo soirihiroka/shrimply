@@ -25,7 +25,9 @@ pub fn settings_backend() -> &'static core::settings::Encoders {
             core::hardware_encoder_opens(
                 encoder.format().ffmpeg,
                 Pixel::VIDEOTOOLBOX,
-                |encoder, _| {
+                |encoder, options| {
+                    encoder.set_flags(ffmpeg::codec::Flags::GLOBAL_HEADER);
+                    options.set("allow_sw", "0");
                     VideoToolboxFrames::new([encoder.width(), encoder.height()], Pixel::NV12)?
                         .attach(encoder)
                 },

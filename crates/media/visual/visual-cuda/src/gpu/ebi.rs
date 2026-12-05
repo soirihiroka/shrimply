@@ -1,11 +1,14 @@
 use super::{CudaVideoCompositor, VisualFrame};
-use crate::layer::VectorOperation;
+use crate::layer::{self, GpuFrame, ResolvedCompositing, VectorOperation, VisualState};
 use shrimply_gpu_cuda::{
-    external::{ImageDescriptor, ImageDestination, ImportedImage},
+    CudaContext, CudaStream,
+    external::{ImageDescriptor, ImportedImage, LinearRgba},
     sys,
 };
-use shrimply_project_document::project::CanvasSize;
+use shrimply_project_document::project::{CanvasSize, LayerBlendMode, VideoSampleMethod};
 use shrimply_visual_core::ebi::{RecordedVisual, gpu::VulkanOutput};
+use shrimply_visual_frame::{GpuFrame as _, cuda::ImportedFrame};
+use std::sync::Arc;
 
 pub(super) struct Output {
     renderer: VulkanOutput,
@@ -33,56 +36,90 @@ impl CudaVideoCompositor {
                 image: None,
             });
         }
-        let output = self.ebi_gpu.as_mut().expect("initialized Ebi GPU output");
-        if let Some(image) = &output.image {
-            image.synchronize()?;
-        }
+        let mut output = self.ebi_gpu.take().expect("initialized Ebi GPU output");
         let result = (|| {
+            if let Some(image) = &output.image {
+                image.synchronize()?;
+            }
+            for input in visual.video_frames() {
+                output
+                    .renderer
+                    .import_video(input, false, |export, semaphore| {
+                        let size = CanvasSize {
+                            width: export.width,
+                            height: export.height,
+                        };
+                        let decoded =
+                            ImportedFrame::import(&mut context.clone(), input.frame.clone())?;
+                        let layer = layer::frame_layer(
+                            GpuFrame::Nv12(decoded.frame),
+                            VisualState {
+                                transform: panko_geometry::ComposedTransform2D::IDENTITY,
+                                bounds: Default::default(),
+                                sampling: VideoSampleMethod::Nearest,
+                                compositing: ResolvedCompositing {
+                                    opacity: 1.0,
+                                    blend_mode: LayerBlendMode::Normal,
+                                },
+                            },
+                        );
+                        let rgba = self.render_layer_to_rgba(size, &layer)?;
+                        let image = import_image(context.clone(), stream.clone(), export)?;
+                        image.copy_rgba_from(&stream, semaphore, linear_rgba(&rgba)?)?;
+                        image.synchronize()
+                    })?;
+            }
             let (semaphore, export) =
                 output
                     .renderer
                     .render(visual, render_size, canvas_size, operations, false)?;
             if let Some(export) = export {
-                output.image = Some(ImportedImage::new(
-                    context,
-                    stream.clone(),
-                    ImageDescriptor {
-                        #[cfg(target_os = "linux")]
-                        fd: export.fd,
-                        #[cfg(target_os = "linux")]
-                        semaphore_fd: export.semaphore_fd,
-                        #[cfg(windows)]
-                        handle: export.handle,
-                        #[cfg(windows)]
-                        semaphore_handle: export.semaphore_handle,
-                        allocation_size: export.allocation_size,
-                        width: export.width,
-                        height: export.height,
-                    },
-                )?);
+                output.image = Some(import_image(context, stream.clone(), export)?);
             }
             let image = output.image.as_ref().ok_or("missing Ebi CUDA image")?;
-            let memory_type = match frame.memory_kind(0) {
-                Some(shrimply_gpu_cuda_memory::MemoryKind::Managed) => {
-                    sys::CUmemorytype_enum_CU_MEMORYTYPE_UNIFIED
-                }
-                _ => sys::CUmemorytype_enum_CU_MEMORYTYPE_DEVICE,
-            };
-            let plane = frame.plane(0).ok_or("missing Ebi CUDA RGBA plane")?;
-            image.copy_rgba_to(
-                &stream,
-                semaphore,
-                ImageDestination {
-                    address: plane.device_ptr,
-                    pitch_bytes: plane.pitch_bytes,
-                    memory_type,
-                },
-            )
+            image.copy_rgba_to(&stream, semaphore, linear_rgba(&frame)?)
         })();
-        if result.is_err() {
-            self.ebi_gpu = None;
-        }
         result?;
+        self.ebi_gpu = Some(output);
         Ok(frame)
     }
+}
+
+fn import_image(
+    context: Arc<CudaContext>,
+    stream: Arc<CudaStream>,
+    export: shrimply_visual_core::ebi::gpu::ExportedFrame,
+) -> Result<ImportedImage, String> {
+    ImportedImage::new(
+        context,
+        stream,
+        ImageDescriptor {
+            #[cfg(target_os = "linux")]
+            fd: export.fd,
+            #[cfg(target_os = "linux")]
+            semaphore_fd: export.semaphore_fd,
+            #[cfg(windows)]
+            handle: export.handle,
+            #[cfg(windows)]
+            semaphore_handle: export.semaphore_handle,
+            allocation_size: export.allocation_size,
+            width: export.width,
+            height: export.height,
+        },
+    )
+}
+
+fn linear_rgba(frame: &VisualFrame) -> Result<LinearRgba, String> {
+    let plane = frame.plane(0).ok_or("missing Ebi CUDA RGBA plane")?;
+    let memory_type = match frame.memory_kind(0) {
+        Some(shrimply_gpu_cuda_memory::MemoryKind::Managed) => {
+            sys::CUmemorytype_enum_CU_MEMORYTYPE_UNIFIED
+        }
+        _ => sys::CUmemorytype_enum_CU_MEMORYTYPE_DEVICE,
+    };
+    Ok(LinearRgba {
+        address: plane.device_ptr,
+        pitch_bytes: plane.pitch_bytes,
+        memory_type,
+    })
 }
