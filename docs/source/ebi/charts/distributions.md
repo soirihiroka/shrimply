@@ -19,7 +19,7 @@ let ax = NumberPlane(x_range=[-5, 40, 5], y_range=[0, 0.08, 0.02], x_length=360p
     {bars}
     {estimate}
 </Plot>
-<Text text="Density" position={[-218pt, 0pt]} rotation={-90deg} font_size={12pt}/>
+<Text text="Density" position={[-180pt, -98pt]} font_size={12pt}/>
 <Text text="Daily high (°C)" position={[0pt, 104pt]} font_size={12pt}/>
 estimate.create(duration=1s)
 wait(500ms)

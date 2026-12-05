@@ -18,7 +18,7 @@ let years = [2012, 2013, 2014, 2015].map(fn (year: Number): Element {
     return ax.scatter(points.slice(start=start, end=end), radius=1.5pt, fill=Color("blue2"))
 })
 <Plot axes={ax} edge_axes={true}/>
-<Text text="Daily high (°C)" position={[-205pt, 0pt]} rotation={-90deg} font_size={12pt}/>
+<Text text="Daily high (°C)" position={[-165pt, -116pt]} font_size={12pt}/>
 <Text text="Daily low (°C)" position={[0pt, 125pt]} font_size={12pt}/>
 for observations in years {
     observations.fade_in(duration=500ms)
