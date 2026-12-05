@@ -23,6 +23,10 @@ jobs:
           curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$archive.tar.gz" | tar -xzf - -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
       - run: make -C crates/ebi -j2 web
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ika-web-runtime
+          path: crates/ebi/target/web/pkg/
       - run: |
           ffmpeg -v error -f lavfi -i testsrc2=s=128x72:r=24:d=5 -c:v libvpx-vp9 -g 48 /tmp/fixture.webm
           cp /tmp/fixture.webm crates/ebi/target/web/
@@ -57,6 +61,9 @@ jobs:
             const page = await browser.newPage();
             page.on("console", (log) => console.log(log.type(), log.text()));
             page.on("pageerror", (error) => console.error(error));
+            page.on("request", (request) => {
+              if (request.url().endsWith("range.webm")) console.log("Ebi video range", request.headers()["range"]);
+            });
             await page.goto(new URL("/probe", server.url).href);
             for (const workerUrl of ["/pkg/ika-video-worker.js", "/worker-cpu.js"]) {
               const result = await page.evaluate(async (workerUrl) => {
@@ -103,31 +110,41 @@ jobs:
               const player = await ebi.Player.create(canvas, false, 24);
               try {
                 const source = new URL("/range.webm", location.href).href;
-                player.set_source("video.ebi", new TextEncoder().encode(`Video(src="${source}", width=128px, height=72px)\nwait(5s)\n`));
-                await player.load_with_fonts("video.ebi");
                 let bitmap: Uint8ClampedArray;
                 const capture = document.createElement("canvas");
                 capture.width = canvas.width;
                 capture.height = canvas.height;
                 const context = capture.getContext("2d")!;
-                const take = async (time: number) => {
-                  await player.draw_exact_async(time);
-                  await new Promise(requestAnimationFrame);
+                const read = () => {
                   context.clearRect(0, 0, capture.width, capture.height);
                   context.drawImage(canvas, 0, 0);
-                  const bytes = context.getImageData(0, 0, capture.width, capture.height).data;
+                  return context.getImageData(0, 0, capture.width, capture.height).data;
+                };
+                const hasColor = (bytes: Uint8ClampedArray) => bytes.some((value, index) => index % 4 === 3 && value > 0);
+                const take = async (time: number, label: string) => {
+                  await player.draw_exact_async(time);
+                  let bytes = read();
+                  if (!hasColor(bytes)) {
+                    await new Promise(requestAnimationFrame);
+                    bytes = read();
+                  }
                   bitmap = bytes;
-                  if (!bytes.some((value, index) => index % 4 === 3 && value > 0)) throw new Error(`no video at ${time}`);
+                  if (!hasColor(bytes)) throw new Error(`${label} produced a transparent frame at ${time}`);
                   return Array.from(bytes).reduce((hash, value) => (Math.imul(hash, 16777619) ^ value) >>> 0, 2166136261);
                 };
-                const first = await take(0);
-                const middle = await take(2400);
-                const rewind = await take(0);
+                player.set_source("video.ebi", new TextEncoder().encode(`<Box w-full h-full fill="orange1"/>\nwait(1s)\n`));
+                await player.load_with_fonts("video.ebi");
+                const staticFrame = await take(0, "static box");
+                player.set_source("video.ebi", new TextEncoder().encode(`let clip = Video(src="${source}", width=128px, height=72px)\nclip\nwait(5s)\n`));
+                await player.load_with_fonts("video.ebi");
+                const first = await take(0, "video");
+                const middle = await take(2400, "video");
+                const rewind = await take(0, "video");
                 if (first === middle || first !== rewind) throw new Error("video exact seek did not reproduce pixels");
                 const baseline = bitmap!.slice();
-                player.set_source("video.ebi", new TextEncoder().encode(`Video(src="${source}", width=128px, height=72px, effects=[Effect.invert()])\nwait(5s)\n`));
+                player.set_source("video.ebi", new TextEncoder().encode(`let clip = Video(src="${source}", width=128px, height=72px, effects=[Effect.invert()])\nclip\nwait(5s)\n`));
                 await player.load_with_fonts("video.ebi");
-                const inverted = await take(0);
+                const inverted = await take(0, "inverted video");
                 let compared = 0;
                 for (let i = 0; i < baseline.length; i += 4) {
                   if (baseline[i + 3] !== 255 || bitmap![i + 3] !== 255) continue;
@@ -144,10 +161,10 @@ jobs:
           wait(1s)
           `));
                 await player.load_with_fonts("video.ebi");
-                const solid = await take(0);
+                const solid = await take(0, "custom material");
                 if (!bitmap!.some((value, index) => index % 4 === 0 && value > 250 && bitmap![index + 1] < 5 && bitmap![index + 2] < 5 && bitmap![index + 3] === 255))
                   throw new Error("Authored surface produced no red pixels");
-                return { first, middle, rewind, inverted, compared, solid };
+                return { staticFrame, first, middle, rewind, inverted, compared, solid };
               } finally { player.free(); }
             });
             if (rangeRequests < 2) throw new Error("The browser did not use byte ranges");

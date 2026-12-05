@@ -21,7 +21,7 @@ panko-core.workspace = true
 shrimply-preferences-core.workspace = true
 shrimply-process-reporting.workspace = true
 shrimply-project-service.workspace = true
-shrimply-project-document = { workspace = true, default-features = true, features = ["prepared-ebi-export"] }
+shrimply-project-document = { workspace = true, default-features = true }
 shrimply-trust-core.workspace = true
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]

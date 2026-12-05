@@ -443,7 +443,10 @@ impl Renderer {
                 .iter()
                 .filter(|binding| binding.r#type() == MTLBindingType::Texture)
                 .map(|binding| {
-                    let symbol = binding.name().to_string();
+                    let name_in_metal = binding.name().to_string();
+                    let symbol = name_in_metal
+                        .strip_prefix("entryPointParams_")
+                        .unwrap_or(&name_in_metal);
                     let texture = layout
                         .textures
                         .iter()
@@ -460,7 +463,7 @@ impl Renderer {
                         })
                         .ok_or_else(|| {
                             format!(
-                                "Metal texture {symbol} in {name} is absent from Slang reflection"
+                                "Metal texture {name_in_metal} in {name} is absent from Slang reflection"
                             )
                         })?;
                     Ok::<_, String>((texture, binding.index()))

@@ -896,9 +896,8 @@ fn screaming_snake(identifier: &str) -> String {
     output
 }
 
-/// Generate host binding indices, uniform offsets, and group sizes from Slang's
-/// WebGPU target layout. The emitted constants track the compiled program.
-pub fn generate_webgpu(abi: &[u8]) -> String {
+/// Generate WebGPU resource bindings, uniform layouts, and stage interfaces.
+pub fn generate_webgpu(abi: &[u8], reflection: &[u8]) -> String {
     use std::fmt::Write;
 
     let mut output = String::new();
@@ -947,6 +946,41 @@ pub fn generate_webgpu(abi: &[u8]) -> String {
                 .unwrap();
             }
             _ => {}
+        }
+    }
+    let layout: Value = serde_json::from_slice(reflection).expect("Slang WebGPU reflection");
+    for entry in layout["entryPoints"]
+        .as_array()
+        .expect("Slang WebGPU entry points")
+        .iter()
+        .filter(|entry| entry["stage"] == "vertex")
+    {
+        let name = screaming_snake(required_string(entry, "name"));
+        for parameter in required(entry, "parameters")
+            .as_array()
+            .expect("Slang vertex parameters")
+        {
+            let binding = &parameter["binding"];
+            if binding["kind"] != "varyingInput" {
+                continue;
+            }
+            let fields = parameter["type"]["fields"].as_array();
+            let base = fields.map_or(0, |_| required_usize(binding, "index"));
+            for field in fields.map_or(std::slice::from_ref(parameter), Vec::as_slice) {
+                if field["semanticName"]
+                    .as_str()
+                    .is_some_and(|semantic| semantic.starts_with("SV_"))
+                {
+                    continue;
+                }
+                let location = base + required_usize(&field["binding"], "index");
+                let field_name = screaming_snake(required_string(field, "name"));
+                writeln!(
+                    output,
+                    "pub const {name}_INPUT_{field_name}: u32 = {location};"
+                )
+                .unwrap();
+            }
         }
     }
     output

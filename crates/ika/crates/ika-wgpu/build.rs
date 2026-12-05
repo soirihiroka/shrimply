@@ -43,7 +43,7 @@ fn compile() {
         ) {
             std::fs::write(
                 output.join(format!("{module}_bindings.rs")),
-                generate_webgpu(&artifacts.abi),
+                generate_webgpu(&artifacts.abi, &artifacts.reflection),
             )
             .expect("write Ika shader bindings");
         }
