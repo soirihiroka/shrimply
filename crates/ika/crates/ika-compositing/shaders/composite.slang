@@ -26,8 +26,18 @@ struct AlignedLayer {
 };
 [[vk::binding(5, 0)]] ConstantBuffer<AlignedLayer> aligned_layer;
 [[vk::binding(6, 0)]] RWStructuredBuffer<uint> aligned_output;
+enum PixelEffectKind : uint {
+  ColorCorrection,
+  Invert,
+  Posterize,
+  Duotone,
+  Threshold,
+  ChannelMixer,
+};
 struct PixelParameters {
-  float4 values[4];
+  PixelEffectKind mode;
+  float amount;
+  float4 values[3];
 };
 [[vk::binding(7, 0)]] ConstantBuffer<PixelParameters> pixel_params;
 
@@ -42,22 +52,21 @@ float4 apply_pixel_effect(float4 position : SV_Position) : SV_Target {
   let first = pixel_params.values[0];
   let second = pixel_params.values[1];
   let third = pixel_params.values[2];
-  let fourth = pixel_params.values[3];
-  switch (uint(first.x)) {
-  case 0u: {
-    ColorCorrectionParams grade = {second.x, second.y, second.z, second.w,
-                                   third.x, third.y, third.z, third.w, fourth.x};
+  switch (pixel_params.mode) {
+  case PixelEffectKind::ColorCorrection: {
+    ColorCorrectionParams grade = {first.x, first.y, first.z, first.w,
+                                   second.x, second.y, second.z, second.w, third.x};
     result = color_corrected(result, grade);
     break;
   }
-  case 1u: result = invert_color(result, first.y); break;
-  case 2u: result = posterize_color(result, first.y); break;
-  case 3u: result = duotone_color(result, color(second.x, second.y, second.z, second.w),
-                                         color(third.x, third.y, third.z, third.w)); break;
-  case 4u: result = threshold_color(result, first.y, color(second.x, second.y, second.z, second.w),
-                                                     color(third.x, third.y, third.z, third.w)); break;
-  case 5u: {
-    Mat3 channels = {second.xyz, third.xyz, fourth.xyz};
+  case PixelEffectKind::Invert: result = invert_color(result, pixel_params.amount); break;
+  case PixelEffectKind::Posterize: result = posterize_color(result, pixel_params.amount); break;
+  case PixelEffectKind::Duotone: result = duotone_color(result, color(first.x, first.y, first.z, first.w),
+                                                               color(second.x, second.y, second.z, second.w)); break;
+  case PixelEffectKind::Threshold: result = threshold_color(result, pixel_params.amount,
+      color(first.x, first.y, first.z, first.w), color(second.x, second.y, second.z, second.w)); break;
+  case PixelEffectKind::ChannelMixer: {
+    Mat3 channels = {first.xyz, second.xyz, third.xyz};
     result = mix_channels(result, channels);
     break;
   }

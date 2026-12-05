@@ -179,6 +179,24 @@ const SCENE_BINDINGS: [u32; 3] = [
     geometry_bindings::CLIPS_BINDING,
 ];
 const _: () = {
+    use geometry_bindings::*;
+    use std::mem::{offset_of, size_of};
+    assert!(DRAWS_SIZE == size_of::<Paint>());
+    assert!(DRAWS_AXIS_OPACITY_OFFSET == offset_of!(Paint, axis_opacity));
+    assert!(DRAWS_RADIAL_OFFSET == offset_of!(Paint, radial));
+    assert!(DRAWS_DEPTH_OFFSET == offset_of!(Paint, depth));
+    assert!(DRAWS_NORMAL_OFFSET == offset_of!(Paint, normal));
+    assert!(DRAWS_PROJECTION_OFFSET == offset_of!(Paint, projection));
+    assert!(DRAWS_STOPS_OFFSET == offset_of!(Paint, stops));
+    assert!(DRAWS_CLIPS_OFFSET == offset_of!(Paint, clips));
+    assert!(DRAWS_IMAGE_OFFSET == offset_of!(Paint, image));
+    assert!(STOPS_SIZE == size_of::<Stop>());
+    assert!(STOPS_COLOR_OFFSET == offset_of!(Stop, color));
+    assert!(STOPS_OFFSET_OFFSET == offset_of!(Stop, offset));
+    assert!(CLIPS_SIZE == size_of::<PackedClip>());
+    assert!(CLIPS_BOUNDS_OFFSET == offset_of!(PackedClip, bounds));
+    assert!(CLIPS_X_AXIS_OFFSET == offset_of!(PackedClip, x_axis));
+    assert!(CLIPS_Y_AXIS_OFFSET == offset_of!(PackedClip, y_axis));
     assert!(geometry_bindings::DRAWS_GROUP == 0);
     assert!(geometry_bindings::STOPS_GROUP == geometry_bindings::DRAWS_GROUP);
     assert!(geometry_bindings::CLIPS_GROUP == geometry_bindings::DRAWS_GROUP);

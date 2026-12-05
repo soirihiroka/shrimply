@@ -908,6 +908,17 @@ pub fn generate_webgpu(abi: &[u8]) -> String {
     {
         let fields = line.split('\t').collect::<Vec<_>>();
         match fields.as_slice() {
+            ["enum", name, representation, variant, value] => {
+                let name = screaming_snake(name);
+                let variant = screaming_snake(variant);
+                let ty = match *representation {
+                    "uint32" => "u32",
+                    "int32" => "i32",
+                    "uint8" => "u8",
+                    _ => panic!("Unsupported reflected enum representation {representation}"),
+                };
+                writeln!(output, "pub const {name}_{variant}: {ty} = {value};").unwrap();
+            }
             ["webgpu-binding", name, group, binding] => {
                 let name = screaming_snake(name);
                 writeln!(output, "pub const {name}_GROUP: u32 = {group};").unwrap();

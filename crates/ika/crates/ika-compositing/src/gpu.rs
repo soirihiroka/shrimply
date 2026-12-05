@@ -211,7 +211,9 @@ impl AlignedCompositor {
         layers: impl IntoIterator<Item = AlignedLayer<'a>>,
     ) {
         let [width, height] = size;
-        let layout = self.0.get_bind_group_layout(FOREGROUND_GROUP);
+        const _: () = assert!(PACKED_RGBA_GROUP == ALIGNED_LAYER_GROUP);
+        const _: () = assert!(PACKED_RGBA_GROUP == ALIGNED_OUTPUT_GROUP);
+        let layout = self.0.get_bind_group_layout(PACKED_RGBA_GROUP);
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&self.0);
         for (index, layer) in layers.into_iter().enumerate() {
@@ -245,7 +247,7 @@ impl AlignedCompositor {
                     },
                 ],
             });
-            pass.set_bind_group(FOREGROUND_GROUP, &resources, &[]);
+            pass.set_bind_group(PACKED_RGBA_GROUP, &resources, &[]);
             dispatch(&mut pass, size, COMPOSITE_ALIGNED_WORKGROUP);
         }
     }
@@ -303,38 +305,45 @@ impl PixelPipeline {
     ) {
         use crate::PixelEffect;
 
-        let mut params = [[0.; 4]; 4];
-        match effect {
+        let mut params = [[0.; 4]; 3];
+        let (mode, amount) = match effect {
             PixelEffect::ColorCorrection(value) => {
-                params[1] = [value.exposure, value.gamma, value.temperature, value.tint];
-                params[2] = [
+                params[0] = [value.exposure, value.gamma, value.temperature, value.tint];
+                params[1] = [
                     value.brightness,
                     value.contrast,
                     value.hue_turns,
                     value.saturation,
                 ];
-                params[3][0] = value.value;
+                params[2][0] = value.value;
+                (PIXEL_EFFECT_KIND_COLOR_CORRECTION, 0.)
             }
-            PixelEffect::Invert { amount } => params[0] = [1., amount, 0., 0.],
-            PixelEffect::Posterize { levels } => params[0] = [2., levels as f32, 0., 0.],
+            PixelEffect::Invert { amount } => (PIXEL_EFFECT_KIND_INVERT, amount),
+            PixelEffect::Posterize { levels } => (PIXEL_EFFECT_KIND_POSTERIZE, levels as f32),
             PixelEffect::Duotone { shadow, highlight } => {
-                params[0][0] = 3.;
-                params[1] = shadow.to_array();
-                params[2] = highlight.to_array();
+                params[0] = shadow.to_array();
+                params[1] = highlight.to_array();
+                (PIXEL_EFFECT_KIND_DUOTONE, 0.)
             }
             PixelEffect::Threshold { amount, low, high } => {
-                params[0] = [4., amount, 0., 0.];
-                params[1] = low.to_array();
-                params[2] = high.to_array();
+                params[0] = low.to_array();
+                params[1] = high.to_array();
+                (PIXEL_EFFECT_KIND_THRESHOLD, amount)
             }
             PixelEffect::ChannelMixer { red, green, blue } => {
-                params[0][0] = 5.;
                 for i in 0..3 {
-                    params[i + 1] = [red[i], green[i], blue[i], 0.];
+                    params[i] = [red[i], green[i], blue[i], 0.];
                 }
+                (PIXEL_EFFECT_KIND_CHANNEL_MIXER, 0.)
             }
-        }
+        };
         let mut parameters = [0; PIXEL_PARAMS_SIZE];
+        put_word(&mut parameters, PIXEL_PARAMS_MODE_OFFSET, mode);
+        put_word(
+            &mut parameters,
+            PIXEL_PARAMS_AMOUNT_OFFSET,
+            amount.to_bits(),
+        );
         const FLOATS_PER_ROW: usize = 4;
         let reflected_row_bytes = PIXEL_PARAMS_VALUES_SIZE / params.len();
         for (row, values) in params.into_iter().enumerate() {
@@ -345,7 +354,7 @@ impl PixelPipeline {
                 put_word(&mut parameters, offset, value.to_bits());
             }
         }
-        const _: () = assert!(PIXEL_PARAMS_VALUES_SIZE >= 4 * FLOATS_PER_ROW * size_of::<f32>());
+        const _: () = assert!(PIXEL_PARAMS_VALUES_SIZE >= 3 * FLOATS_PER_ROW * size_of::<f32>());
         let params = uniform(device, &parameters);
         draw(
             device,
