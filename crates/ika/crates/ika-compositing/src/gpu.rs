@@ -339,7 +339,11 @@ impl PixelPipeline {
         };
         let mut parameters = [0; PIXEL_PARAMS_SIZE];
         put_word(&mut parameters, PIXEL_PARAMS_MODE_OFFSET, mode);
-        put_word(&mut parameters, PIXEL_PARAMS_AMOUNT_OFFSET, amount.to_bits());
+        put_word(
+            &mut parameters,
+            PIXEL_PARAMS_AMOUNT_OFFSET,
+            amount.to_bits(),
+        );
         const FLOATS_PER_ROW: usize = 4;
         let reflected_row_bytes = PIXEL_PARAMS_VALUES_SIZE / params.len();
         for (row, values) in params.into_iter().enumerate() {
