@@ -1,5 +1,5 @@
 //! Rust raster codecs preserve orientation, color profiles, and source precision.
-use super::DecodeLimits;
+use super::{COLOR_WORKING_BYTES_PER_PIXEL, DecodeLimits, MAX_SOURCE_COPIES};
 use crate::{PixelData, Raster, RgbProfile};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
 use std::io::Cursor;
@@ -84,7 +84,12 @@ fn open(
 ) -> Result<Opened<'_>, String> {
     let error = |e: image::ImageError| format!("Open {format:?} image: {e}");
     // JPEG copies its encoded stream while opening the decoder.
-    let limits = limits.reserve_source(bytes, if format == ImageFormat::Jpeg { 4 } else { 1 })?;
+    let copies = if format == ImageFormat::Jpeg {
+        MAX_SOURCE_COPIES
+    } else {
+        1
+    };
+    let limits = limits.reserve_source(bytes, copies)?;
     let mut decoder_limits = image::Limits::default();
     const PNG_IHDR: std::ops::Range<usize> = 12..24;
     let png_metadata_budget = if format == ImageFormat::Png {
@@ -128,7 +133,6 @@ pub(super) fn decode(
 ) -> Result<Raster, String> {
     let error = |e: image::ImageError| format!("Decode {format:?} image: {e}");
     const BASIC_WORKING_BYTES: usize = 16;
-    const COLOR_WORKING_BYTES: usize = 48;
     let Opened {
         mut decoder,
         limits,
@@ -185,8 +189,9 @@ pub(super) fn decode(
             .as_deref()
             .and_then(RgbProfile::from_icc)
     };
-    if color_space.is_some() || matches!(format, ImageFormat::Hdr | ImageFormat::OpenExr) {
-        limits.check_size([width, height], COLOR_WORKING_BYTES)?;
+    let source_color = decoder.color_type();
+    if color_space.is_some() || source_color.bytes_per_pixel() > source_color.channel_count() {
+        limits.check_size([width, height], COLOR_WORKING_BYTES_PER_PIXEL)?;
     }
     let orientation = decoder.orientation().map_err(error)?;
     let mut decoded = DynamicImage::from_decoder(decoder).map_err(error)?;

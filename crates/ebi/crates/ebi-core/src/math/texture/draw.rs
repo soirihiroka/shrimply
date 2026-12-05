@@ -6,7 +6,6 @@ const PATH_EXPANSION: usize = 4;
 const BOX_PATH_POINTS: usize = 64;
 const CODE_PATH_POINTS_PER_BYTE: usize = 20;
 const MAX_LAYER_WORK_PER_ELEMENT: usize = 3;
-const ENCODED_IMAGE_WORKING_BYTES_PER_PIXEL: usize = 16;
 const RGBA_BYTES_PER_PIXEL: usize = 4;
 const MAX_PROOF_BYTES: usize = 1024 * 1024;
 const MAX_PROOF_ENTRIES: usize = 1024;
@@ -95,11 +94,11 @@ fn inspect(root: &Element) -> Result<Summary, String> {
                 if asset.kind == crate::media::Kind::Svg {
                     return Err("Texture.draw cannot bound SVG decoding memory; use a bitmap Image or native vector elements instead".into());
                 }
+                let size = [asset.width, asset.height];
                 let pixels = checked_product(asset.width as usize, asset.height as usize)?;
                 let bytes = match asset.source() {
                     crate::media::Source::Encoded(bytes) => {
-                        checked_product(pixels, ENCODED_IMAGE_WORKING_BYTES_PER_PIXEL)?
-                            .checked_add(bytes.len())
+                        ika::image::codecs::estimated_working_bytes(size, bytes.len())
                             .ok_or("Texture.draw image byte overflow")?
                     }
                     crate::media::Source::Texture(_) => {
