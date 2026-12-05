@@ -6,7 +6,7 @@ pub fn denoising_methods() -> Vec<(DenoisingMethod, &'static str)> {
         (DenoisingMethod::Off, "Off"),
     ];
     #[cfg(target_os = "linux")]
-    if super::intel_backend_selected() {
+    if super::vulkan_backend_selected() {
         if shrimply_render_vulkan::device::Device::get()
             .is_ok_and(|device| shrimply_denoise_oidn::vulkan_supported(device.device_uuid()))
         {

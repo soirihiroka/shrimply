@@ -20,10 +20,13 @@ impl Drop for FrameLock {
     }
 }
 
-pub fn decoder_backend() -> Result<shrimply_video_decoder::DecoderBackend, String> {
+pub fn decoder_backend() -> Result<ika_video::DecoderBackend, String> {
     let device = Device::get()?;
-    let retained = unsafe { shrimply_video_decoder::HardwareDevice::retain(device.va) }?;
-    Ok(shrimply_video_decoder::DecoderBackend::Hardware(retained))
+    if let Some(nvdec) = &device.nvdec {
+        return Ok(nvdec.clone());
+    }
+    let retained = unsafe { ika_video::HardwareDevice::retain(device.va) }?;
+    Ok(ika_video::DecoderBackend::Hardware(retained))
 }
 
 #[derive(Clone, Copy)]
@@ -41,17 +44,17 @@ struct Layout {
 
 fn frame_layout(source: &ffmpeg::frame::Video) -> Result<Layout, String> {
     let raw = unsafe { &*source.as_ptr() };
-    if raw.format != sys::AVPixelFormat::AV_PIX_FMT_VAAPI as i32 || raw.hw_frames_ctx.is_null() {
-        return Err("Intel video source is not a VA-API surface".into());
+    if raw.hw_frames_ctx.is_null() {
+        return Err("Video source is not a hardware surface".into());
     }
     if raw.width <= 0 || raw.height <= 0 {
-        return Err("Intel video surface dimensions must be positive".into());
+        return Err("hardware video surface dimensions must be positive".into());
     }
     let context = unsafe { &*(*raw.hw_frames_ctx).data.cast::<sys::AVHWFramesContext>() };
     let component_bytes = match context.sw_format {
         sys::AVPixelFormat::AV_PIX_FMT_NV12 => 1,
         sys::AVPixelFormat::AV_PIX_FMT_P010LE => 2,
-        format => return Err(format!("Unsupported Intel video surface {format:?}")),
+        format => return Err(format!("Unsupported hardware video surface {format:?}")),
     };
     let width = raw.width as usize;
     let height = raw.height as usize;
@@ -139,6 +142,35 @@ impl Renderer {
         self.video_contexts.push_back((key, context.clone()));
         while self.video_contexts.len() > self.video_context_limit {
             self.video_contexts.pop_front();
+        }
+        if source.format() == ffmpeg::format::Pixel::CUDA {
+            let mut frame = ffmpeg::frame::Video::empty();
+            // The CUDA hardware context and Vulkan device share the same adapter.
+            // FFmpeg imports the output planes into CUDA and copies them device to device.
+            let status = unsafe { sys::av_hwframe_get_buffer(context.0, frame.as_mut_ptr(), 0) };
+            if status < 0 {
+                return Err(format!(
+                    "Acquire Vulkan video planes: {}",
+                    ffmpeg::Error::from(status)
+                ));
+            }
+            frame.set_width(source.width());
+            frame.set_height(source.height());
+            if flags & sys::AV_HWFRAME_MAP_WRITE as i32 == 0 {
+                let status = unsafe {
+                    sys::av_hwframe_transfer_data(frame.as_mut_ptr(), source.as_ptr(), 0)
+                };
+                if status < 0 {
+                    return Err(format!(
+                        "Copy NVDEC planes to Vulkan: {}",
+                        ffmpeg::Error::from(status)
+                    ));
+                }
+            }
+            return Ok(MappedVideo {
+                frame,
+                _context: context,
+            });
         }
         // FFmpeg's execution pool retains mapped buffers until its next use. An owning
         // context reference in those buffers would form a cycle. This borrowed handle
@@ -392,7 +424,7 @@ impl Renderer {
         Ok(submission)
     }
 
-    /// Import the VA-API surface through DRM PRIME; pixels stay on the GPU.
+    /// Import native decoder planes without a host readback.
     pub(super) fn import_video(
         &mut self,
         source: &Arc<VideoFrame>,
@@ -467,11 +499,11 @@ impl Renderer {
         Ok((output, converted))
     }
 
-    /// Convert RGBA and write an encoder's VA-API surface entirely on the GPU.
+    /// Convert RGBA and write an encoder surface entirely on the GPU.
     pub fn write_video(
         &mut self,
         rgba: &Buffer,
-        destination: &ffmpeg::frame::Video,
+        destination: &mut ffmpeg::frame::Video,
     ) -> Result<Submission, String> {
         let layout = frame_layout(destination)?;
         let Layout {
@@ -487,7 +519,9 @@ impl Renderer {
             .checked_mul(height)
             .ok_or("Encoder dimensions overflow")?;
         if count.checked_mul(size_of::<u32>()) != Some(rgba.len()) {
-            return Err("RGBA buffer does not match the VA-API encoder surface dimensions".into());
+            return Err(
+                "RGBA buffer does not match the hardware encoder surface dimensions".into(),
+            );
         }
         let planes = self.allocate(layout.length)?;
         let mut prior = Vec::new();
@@ -523,6 +557,33 @@ impl Renderer {
         }
         let mut submission = self.transfer_video(destination, planes, layout, true)?;
         submission._prior = prior;
+        if destination.format() == ffmpeg::format::Pixel::CUDA {
+            let mapped = submission._video.as_ref().expect("Vulkan encoder planes");
+            let status = unsafe {
+                sys::av_hwframe_transfer_data(destination.as_mut_ptr(), mapped.frame.as_ptr(), 0)
+            };
+            if status < 0 {
+                return Err(format!(
+                    "Copy Vulkan planes to NVENC: {}",
+                    ffmpeg::Error::from(status)
+                ));
+            }
+            // FFmpeg appends a Vulkan acquire after the CUDA copy's semaphore signal.
+            // The encoder can consume the CUDA surface once that signal is complete.
+            let image = unsafe { &*(*mapped.frame.as_ptr()).data[0].cast::<sys::AVVkFrame>() };
+            let (semaphores, values): (Vec<_>, Vec<_>) = image
+                .sem
+                .iter()
+                .zip(image.sem_value)
+                .filter(|(semaphore, _)| **semaphore != 0)
+                .map(|(&semaphore, value)| (vk::Semaphore::from_raw(semaphore as _), value))
+                .unzip();
+            let wait = vk::SemaphoreWaitInfo::default()
+                .semaphores(&semaphores)
+                .values(&values);
+            unsafe { self.device.raw.wait_semaphores(&wait, u64::MAX) }
+                .map_err(|error| format!("Wait for NVENC surface transfer: {error:?}"))?;
+        }
         Ok(submission)
     }
 }

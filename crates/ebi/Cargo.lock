@@ -2212,8 +2212,6 @@ version = "0.1.0"
 dependencies = [
  "panko",
  "serde",
- "serde_json",
- "shrimply-gpu-cuda",
  "shrimply-resource-pipeline",
  "shrimply-slang-build",
  "wgpu",
@@ -4856,15 +4854,6 @@ name = "shrimply-cross-ui-theme"
 version = "0.1.0"
 dependencies = [
  "panko",
-]
-
-[[package]]
-name = "shrimply-gpu-cuda"
-version = "0.1.0"
-dependencies = [
- "cc",
- "half",
- "libc",
 ]
 
 [[package]]

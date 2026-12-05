@@ -286,7 +286,7 @@ impl VideoBackend for IntelBackend {
             .as_mut()
             .expect("rendered Intel frame")
             .renderer
-            .write_video(&rendered.buffer, &frame)?;
+            .write_video(&rendered.buffer, &mut frame)?;
         // VA-API's encoder consumes this surface after the Vulkan release. This
         // fence waits for GPU work only; no pixels are downloaded or reuploaded.
         submission.wait()?;

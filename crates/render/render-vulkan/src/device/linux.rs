@@ -3,9 +3,14 @@ use ash::vk::Handle;
 use ffmpeg_next::sys;
 use std::{ffi::CString, ptr};
 
+static NVDEC: OnceLock<()> = OnceLock::new();
 static SELECTED_DEVICE: OnceLock<std::path::PathBuf> = OnceLock::new();
 
 impl Device {
+    pub fn select_nvdec() {
+        let _ = NVDEC.set(());
+    }
+
     pub fn select_render_device(path: std::path::PathBuf) -> Result<(), String> {
         if SELECTED_DEVICE.set(path.clone()).is_err() && SELECTED_DEVICE.get() != Some(&path) {
             return Err("Intel GPU device cannot change after startup".into());
@@ -51,43 +56,14 @@ impl Device {
 
     pub(super) fn new() -> Result<Self, String> {
         ffmpeg_next::init().map_err(|e| e.to_string())?;
-        let drm_path = Self::render_device_path()?;
-        let path = drm_path.to_str().ok_or("Intel DRM path is not UTF-8")?;
-        let path = CString::new(path).map_err(|e| e.to_string())?;
-        let mut va = ptr::null_mut();
-        let result = unsafe {
-            sys::av_hwdevice_ctx_create(
-                &mut va,
-                sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI,
-                path.as_ptr(),
-                ptr::null_mut(),
-                0,
-            )
+        let (mut va, mut vulkan, drm_path, nvdec) = if NVDEC.get().is_some() {
+            let nvdec = ika_video::DecoderBackend::cuda()?;
+            let vulkan = nvdec.derive_vulkan_device()?;
+            (ptr::null_mut(), vulkan, None, Some(nvdec))
+        } else {
+            let (va, vulkan, path) = vaapi_device()?;
+            (va, vulkan, Some(path), None)
         };
-        if result < 0 {
-            return Err(format!(
-                "create Intel VA-API device: {}",
-                ffmpeg_next::Error::from(result)
-            ));
-        }
-        let mut vulkan = ptr::null_mut();
-        let result = unsafe {
-            sys::av_hwdevice_ctx_create_derived(
-                &mut vulkan,
-                sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
-                va,
-                0,
-            )
-        };
-        if result < 0 {
-            unsafe {
-                sys::av_buffer_unref(&mut va);
-            }
-            return Err(format!(
-                "derive Vulkan device from VA-API: {}",
-                ffmpeg_next::Error::from(result)
-            ));
-        }
         let result = (|| {
             let context = unsafe { &*((*vulkan).data.cast::<sys::AVHWDeviceContext>()) };
             let native = unsafe { &*context.hwctx.cast::<sys::AVVulkanDeviceContext>() };
@@ -134,7 +110,7 @@ impl Device {
                             & (vk::QueueFlags::COMPUTE | vk::QueueFlags::GRAPHICS).as_raw()
                             == (vk::QueueFlags::COMPUTE | vk::QueueFlags::GRAPHICS).as_raw()
                 })
-                .ok_or("Intel Vulkan device has no graphics/compute queue")?;
+                .ok_or("Vulkan device has no graphics/compute queue")?;
             let family = family.idx as u32;
             #[cfg(ffmpeg_vulkan_queue_flags)]
             let flags = vk::DeviceQueueCreateFlags::from_raw(native.queue_flags);
@@ -149,7 +125,7 @@ impl Device {
                 )
             };
             if queue == vk::Queue::null() {
-                return Err("FFmpeg's Intel Vulkan queue is unavailable".into());
+                return Err("FFmpeg's Vulkan queue is unavailable".into());
             }
             let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
             let mut subgroups = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
@@ -164,13 +140,10 @@ impl Device {
                 subgroups.min_subgroup_size,
                 subgroups.max_compute_workgroup_subgroups,
             ));
-            if properties.vendor_id != 0x8086 {
-                return Err("VA-API render device is not an Intel GPU".into());
-            }
             tracing::info!(
                 device = %unsafe { std::ffi::CStr::from_ptr(properties.device_name.as_ptr()) }.to_string_lossy(),
                 compute_subgroup_size = compute_subgroup.map(|(size, _)| size),
-                "Intel Vulkan renderer initialized"
+                "Vulkan renderer initialized"
             );
             Ok(Self {
                 instance,
@@ -189,6 +162,7 @@ impl Device {
                 pipeline_cache: Mutex::new(None),
                 va,
                 drm_path,
+                nvdec,
                 vulkan,
                 entry,
             })
@@ -201,4 +175,52 @@ impl Device {
         }
         result
     }
+}
+
+fn vaapi_device() -> Result<
+    (
+        *mut sys::AVBufferRef,
+        *mut sys::AVBufferRef,
+        std::path::PathBuf,
+    ),
+    String,
+> {
+    let drm_path = Device::render_device_path()?;
+    let path = drm_path.to_str().ok_or("Intel DRM path is not UTF-8")?;
+    let path = CString::new(path).map_err(|e| e.to_string())?;
+    let mut va = ptr::null_mut();
+    let result = unsafe {
+        sys::av_hwdevice_ctx_create(
+            &mut va,
+            sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI,
+            path.as_ptr(),
+            ptr::null_mut(),
+            0,
+        )
+    };
+    if result < 0 {
+        return Err(format!(
+            "create Intel VA-API device: {}",
+            ffmpeg_next::Error::from(result)
+        ));
+    }
+    let mut vulkan = ptr::null_mut();
+    let result = unsafe {
+        sys::av_hwdevice_ctx_create_derived(
+            &mut vulkan,
+            sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
+            va,
+            0,
+        )
+    };
+    if result < 0 {
+        unsafe {
+            sys::av_buffer_unref(&mut va);
+        }
+        return Err(format!(
+            "derive Vulkan device from VA-API: {}",
+            ffmpeg_next::Error::from(result)
+        ));
+    }
+    Ok((va, vulkan, drm_path))
 }

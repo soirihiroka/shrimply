@@ -34,7 +34,10 @@ pub use frame::{CompositedFrameStorageKey, CompositedVideoFrame, FrameBuffer};
 #[cfg(target_os = "linux")]
 mod backend;
 #[cfg(target_os = "linux")]
-pub use backend::{configure_gtk_backend, configure_gtk_presentation, intel_backend_selected};
+pub use backend::{
+    configure_gtk_backend, configure_gtk_presentation, intel_backend_selected,
+    vulkan_backend_selected,
+};
 #[cfg(target_os = "linux")]
 mod devices;
 #[cfg(target_os = "linux")]
@@ -70,7 +73,7 @@ const KERNEL_MODULES: &[(&str, &[u8])] = &[
 
 pub fn preflight() -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    if intel_backend_selected() {
+    if vulkan_backend_selected() {
         return shrimply_render_vulkan::Renderer::new()?.warmup();
     }
     configure_primary_context_flags()?;

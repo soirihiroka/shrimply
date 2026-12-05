@@ -23,7 +23,8 @@ fn bake_inner(
         HevcBackend::Vaapi {
             device: shrimply_render_vulkan::device::Device::get()?
                 .drm_path
-                .clone(),
+                .clone()
+                .ok_or("Vulkan VA-API encoder has no DRM device")?,
         }
     } else {
         backend

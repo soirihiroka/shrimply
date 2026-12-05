@@ -62,6 +62,32 @@ impl DecoderBackend {
         Self::device(sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA)
     }
 
+    /// Create an owned Vulkan device reference on the exact decoder adapter.
+    /// The caller releases the reference with `av_buffer_unref`.
+    #[cfg(target_os = "linux")]
+    pub fn derive_vulkan_device(&self) -> Result<*mut sys::AVBufferRef, String> {
+        let Self::Hardware(device) = self else {
+            return Err("Deriving a Vulkan device requires hardware video decoding".into());
+        };
+        let mut vulkan = ptr::null_mut();
+        let status = unsafe {
+            sys::av_hwdevice_ctx_create_derived(
+                &mut vulkan,
+                sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
+                device.0.0,
+                0,
+            )
+        };
+        if status < 0 {
+            return Err(format!(
+                "Derive Vulkan device from {:?}: {}",
+                device.kind(),
+                ffmpeg::Error::from(status)
+            ));
+        }
+        Ok(vulkan)
+    }
+
     fn device(kind: sys::AVHWDeviceType) -> Result<Self, String> {
         let cuda = kind == sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA;
         let mut options = ffmpeg::Dictionary::new();

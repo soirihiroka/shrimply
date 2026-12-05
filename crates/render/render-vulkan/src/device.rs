@@ -33,7 +33,9 @@ pub struct Device {
     #[cfg(target_os = "linux")]
     pub va: *mut sys::AVBufferRef,
     #[cfg(target_os = "linux")]
-    pub drm_path: std::path::PathBuf,
+    pub drm_path: Option<std::path::PathBuf>,
+    #[cfg(target_os = "linux")]
+    pub nvdec: Option<ika_video::DecoderBackend>,
     #[cfg(target_os = "linux")]
     pub vulkan: *mut sys::AVBufferRef,
     pub entry: ash::Entry,

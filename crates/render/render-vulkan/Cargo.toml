@@ -20,7 +20,7 @@ shrimply-asset.workspace = true
 ash.workspace = true
 shrimply-gpu-vulkan.workspace = true
 ffmpeg-next.workspace = true
-shrimply-video-decoder.workspace = true
+ika-video = { workspace = true, features = ["cuda"] }
 shrimply-visual-frame.workspace = true
 libc.workspace = true
 shrimply-render-core = { workspace = true, features = ["shaders"] }

@@ -2,11 +2,16 @@ use shrimply_gpu_cuda::sys;
 use std::os::unix::process::CommandExt;
 use std::sync::OnceLock;
 
-static INTEL: OnceLock<bool> = OnceLock::new();
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    VulkanVaapi,
+    VulkanNvdec,
+    LegacyCuda,
+}
+static BACKEND: OnceLock<Backend> = OnceLock::new();
 const VULKAN_PREFERENCE_BOOTSTRAP: &str = "SHRIMPLY_VULKAN_PREFERENCE_BOOTSTRAP";
 
-/// GTK selects once, before any render worker starts. Existing CUDA hosts keep
-/// their current backend; SHRIMPLY_GPU=intel explicitly selects the Intel GPU.
+/// Select the composition device before any Linux render worker starts.
 pub fn configure_gtk_backend() -> Result<(), String> {
     let preference = if std::env::var_os("SHRIMPLY_GPU").is_none() {
         shrimply_preferences_core::snapshot(&shrimply_preferences_core::open_with_defaults())
@@ -19,7 +24,7 @@ pub fn configure_gtk_backend() -> Result<(), String> {
         .then_some(preference.as_str());
     // Resolving the saved UUID also enumerates Vulkan. Filter before that work,
     // but remember the attempt through CUDA fallback if this device disappeared.
-    if INTEL.get().is_none()
+    if BACKEND.get().is_none()
         && intel_preference.is_some()
         && std::env::var_os(VULKAN_PREFERENCE_BOOTSTRAP).as_deref()
             != intel_preference.map(std::ffi::OsStr::new)
@@ -43,50 +48,56 @@ pub fn configure_gtk_backend() -> Result<(), String> {
             }
         }
     };
-    let preferred_intel = match selected.map(|device| device.selection) {
+    let backend = match selected.map(|device| device.selection) {
         Some(super::devices::Selection::Cuda(ordinal)) => {
             shrimply_gpu_cuda::select_device(ordinal)?;
-            Some(false)
+            Backend::VulkanNvdec
         }
         Some(super::devices::Selection::Intel(path)) => {
             shrimply_render_vulkan::device::Device::select_render_device(path)?;
-            Some(true)
+            Backend::VulkanVaapi
         }
-        None => None,
-    };
-    let intel = if let Some(intel) = preferred_intel {
-        intel
-    } else {
-        match std::env::var("SHRIMPLY_GPU").as_deref() {
-            Ok("intel") => true,
-            Ok("cuda") => {
+        None => match std::env::var("SHRIMPLY_GPU").as_deref() {
+            Ok("intel") => Backend::VulkanVaapi,
+            Ok("cuda" | "nvdec") => {
                 probe_cuda().map_err(cuda_unavailable)?;
-                false
+                Backend::VulkanNvdec
             }
-            Ok("auto") | Err(std::env::VarError::NotPresent) => match probe_cuda() {
-                Ok(()) => false,
+            Ok("legacy-cuda") => {
+                probe_cuda().map_err(cuda_unavailable)?;
+                Backend::LegacyCuda
+            }
+            Ok("auto" | "vulkan") | Err(std::env::VarError::NotPresent) => match probe_cuda() {
+                Ok(()) => Backend::VulkanNvdec,
                 Err(cuda_error) => {
                     shrimply_render_vulkan::device::Device::render_device_path().map_err(
-                        |intel_error| format!("{} {intel_error}.", cuda_unavailable(cuda_error)),
+                        |vulkan_error| format!("{} {vulkan_error}.", cuda_unavailable(cuda_error)),
                     )?;
-                    tracing::debug!(%cuda_error, "CUDA probe failed; using Intel");
-                    true
+                    tracing::debug!(%cuda_error, "NVDEC unavailable; using Vulkan with VA-API");
+                    Backend::VulkanVaapi
                 }
             },
             value => {
                 return Err(format!(
-                    "Invalid SHRIMPLY_GPU value {value:?}; expected auto, cuda or intel"
+                    "Invalid SHRIMPLY_GPU value {value:?}; expected auto, vulkan, nvdec or intel"
                 ));
             }
-        }
+        },
     };
-    if INTEL.set(intel).is_err() && INTEL.get() != Some(&intel) {
+    if BACKEND.set(backend).is_err() && BACKEND.get() != Some(&backend) {
         return Err("GTK GPU backend cannot change after initialization".into());
     }
-    configure_vulkan_loader(intel, intel_preference)?;
+    if backend == Backend::VulkanNvdec {
+        shrimply_render_vulkan::device::Device::select_nvdec();
+    }
+    configure_vulkan_loader(backend == Backend::VulkanVaapi, intel_preference)?;
     tracing::info!(
-        backend = if intel { "intel" } else { "cuda" },
-        "GTK GPU backend selected"
+        backend = match backend {
+            Backend::VulkanVaapi => "vulkan-vaapi",
+            Backend::VulkanNvdec => "vulkan-nvdec",
+            Backend::LegacyCuda => "legacy-cuda",
+        },
+        "Linux GPU backend selected"
     );
     Ok(())
 }
@@ -113,7 +124,14 @@ fn cuda_unavailable(error: shrimply_gpu_cuda::DriverError) -> String {
 }
 
 pub fn intel_backend_selected() -> bool {
-    INTEL.get().copied().unwrap_or(false)
+    BACKEND.get() == Some(&Backend::VulkanVaapi)
+}
+
+pub fn vulkan_backend_selected() -> bool {
+    matches!(
+        BACKEND.get(),
+        Some(Backend::VulkanVaapi | Backend::VulkanNvdec)
+    )
 }
 
 fn restart_command() -> Result<std::process::Command, String> {
@@ -195,7 +213,7 @@ fn configure_vulkan_loader(intel: bool, intel_preference: Option<&str>) -> Resul
 /// Apply native PRIME selection before GTK loads its OpenGL driver. Re-exec
 /// instead of changing the process environment after GPU driver threads exist.
 pub fn configure_gtk_presentation() -> Result<(), String> {
-    if INTEL.get().is_none() {
+    if BACKEND.get().is_none() {
         return Err("Select the GTK GPU backend before configuring presentation".into());
     }
     let intel = intel_backend_selected();

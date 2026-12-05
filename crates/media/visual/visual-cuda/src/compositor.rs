@@ -706,7 +706,7 @@ fn video_compositor_worker(
     channels: VideoWorkerChannels,
 ) {
     #[cfg(target_os = "linux")]
-    if crate::gpu::intel_backend_selected() {
+    if crate::gpu::vulkan_backend_selected() {
         intel::worker(project, resource_config, channels);
         return;
     }

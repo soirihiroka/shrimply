@@ -20,7 +20,7 @@ pub(crate) enum Target<'a> {
 impl Renderer {
     pub fn new(sample_rate: u32) -> Result<Self, String> {
         #[cfg(target_os = "linux")]
-        if crate::gpu::intel_backend_selected() {
+        if crate::gpu::vulkan_backend_selected() {
             return shrimply_preview_render_vulkan::Compositor::new()
                 .map(|renderer| Self::Intel(Box::new(renderer)));
         }

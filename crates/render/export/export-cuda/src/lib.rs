@@ -200,6 +200,8 @@ where
 struct CudaBackend {
     settings: ExportSettings,
     renderer: Option<VideoExportRenderer>,
+    #[cfg(target_os = "linux")]
+    vulkan: Option<shrimply_preview_render_vulkan::Compositor>,
     hardware_frames: Option<HwFrameContext>,
 }
 
@@ -208,6 +210,8 @@ impl CudaBackend {
         Self {
             settings,
             renderer: None,
+            #[cfg(target_os = "linux")]
+            vulkan: None,
             hardware_frames: None,
         }
     }
@@ -240,6 +244,10 @@ impl CudaBackend {
 
 impl VideoBackend for CudaBackend {
     fn name(&self) -> &'static str {
+        #[cfg(target_os = "linux")]
+        if shrimply_visual_cuda::gpu::vulkan_backend_selected() {
+            return "vulkan-nvenc";
+        }
         "cuda"
     }
 
@@ -264,6 +272,13 @@ impl VideoBackend for CudaBackend {
         settings: &core::ExportSettings,
         _cancelled: &AtomicBool,
     ) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if shrimply_visual_cuda::gpu::vulkan_backend_selected() {
+            let mut compositor = shrimply_preview_render_vulkan::Compositor::new()?;
+            compositor.set_decoder_limit(self.settings.maximum_temporal_decoders);
+            self.vulkan = Some(compositor);
+            return Ok(());
+        }
         self.renderer = Some(VideoExportRenderer::new_with_resources(
             settings.audio_sample_rate,
             RenderResourceConfig {
@@ -315,17 +330,32 @@ impl VideoBackend for CudaBackend {
         position: Time,
         cancelled: &AtomicBool,
     ) -> Result<RenderedFrame, String> {
-        let composited = self.render(project, position, cancelled)?;
         let hardware_frames = self
             .hardware_frames
             .as_ref()
             .ok_or("CUDA hardware frames were not prepared")?;
         let mut frame = hardware_frames.frame()?;
+        #[cfg(target_os = "linux")]
+        if let Some(compositor) = &mut self.vulkan {
+            let background = u32::from_le_bytes([0, 0, 0, self.settings.background_alpha]);
+            let rendered = compositor.render_accurate(project, position, background, cancelled)?;
+            compositor
+                .renderer
+                .write_video(&rendered.buffer, &mut frame)?
+                .wait()?;
+            core::set_bt709_frame_metadata(&mut frame);
+            return Ok(RenderedFrame {
+                frame,
+                timing: FrameTiming::default(),
+            });
+        }
+        let pixel_format = hardware_frames.pixel_format();
+        let composited = self.render(project, position, cancelled)?;
         let timing = self
             .renderer
             .as_mut()
             .expect("renderer was checked while rendering")
-            .copy_to_hw_frame(composited, &mut frame, hardware_frames.pixel_format())?;
+            .copy_to_hw_frame(composited, &mut frame, pixel_format)?;
         core::set_bt709_frame_metadata(&mut frame);
         Ok(RenderedFrame {
             frame,
@@ -343,6 +373,17 @@ impl VideoBackend for CudaBackend {
         position: Time,
         cancelled: &AtomicBool,
     ) -> Result<RenderedFrame, String> {
+        #[cfg(target_os = "linux")]
+        if let Some(compositor) = &mut self.vulkan {
+            let background = u32::from_le_bytes([0, 0, 0, self.settings.background_alpha]);
+            let rendered = compositor.render_accurate(project, position, background, cancelled)?;
+            let pixels = compositor.renderer.readback(&rendered.buffer)?;
+            let frame = core::rgba_frame(rendered.width, rendered.height, &pixels)?;
+            return Ok(RenderedFrame {
+                frame,
+                timing: FrameTiming::default(),
+            });
+        }
         let composited = self.render(project, position, cancelled)?;
         let mut frame = ffmpeg::frame::Video::new(
             Pixel::RGBA,

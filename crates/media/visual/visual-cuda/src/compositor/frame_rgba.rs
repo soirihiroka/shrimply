@@ -11,7 +11,7 @@ pub fn render_project_rgba(
     cancelled: &AtomicBool,
 ) -> Result<RgbaVideoFrame, String> {
     #[cfg(target_os = "linux")]
-    if crate::gpu::intel_backend_selected() {
+    if crate::gpu::vulkan_backend_selected() {
         return read_intel_frame(project, position, None, cancelled);
     }
     let mut renderer = super::VideoExportRenderer::new(FRAME_RENDER_AUDIO_SAMPLE_RATE)?;
@@ -41,7 +41,7 @@ pub fn render_items_rgba(
         return Err("Frame render cancelled".into());
     }
     #[cfg(target_os = "linux")]
-    if crate::gpu::intel_backend_selected() {
+    if crate::gpu::vulkan_backend_selected() {
         return read_intel_frame(
             &project,
             position,
