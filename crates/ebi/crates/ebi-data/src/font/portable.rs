@@ -14,12 +14,52 @@ pub fn register_font_faces(faces: &[Arc<Vec<u8>>]) -> Result<(), String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn configure_web_fonts(
-    sans: &str,
-    monospace: &str,
-    faces: &[Arc<Vec<u8>>],
-) -> Result<(), String> {
-    portable::configure_web_fonts(sans, monospace, faces, crate::Limits::default().max_bytes)
+pub fn configure_web_fonts() {
+    portable::configure_web_fonts(WebFont::Fallback.family(), WebFont::Monospace.family());
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WebFont {
+    Sans,
+    Monospace,
+    Fallback,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl WebFont {
+    pub const fn family(self) -> &'static str {
+        match self {
+            Self::Sans => Font::DEFAULT_SANS_SERIF_FAMILY,
+            Self::Monospace => "JetBrains Mono",
+            Self::Fallback => "Noto Sans",
+        }
+    }
+
+    fn requirement(self) -> &'static str {
+        match self {
+            Self::Sans => "Urbanist is required to shape this text",
+            Self::Monospace => "JetBrains Mono is required to shape this text",
+            Self::Fallback => "Noto Sans is required to shape this text",
+        }
+    }
+
+    pub fn required_by(message: &str) -> Option<Self> {
+        let fonts = [Self::Sans, Self::Monospace, Self::Fallback];
+        fonts
+            .into_iter()
+            .find(|font| message.contains(font.requirement()))
+            .or_else(|| {
+                (message.contains("font has a missing glyph")
+                    || message.contains("no font is available to shape this text"))
+                .then(|| {
+                    [Self::Sans, Self::Fallback]
+                        .into_iter()
+                        .find(|font| matches!(family_available(font.family()), Ok(false)))
+                })
+                .flatten()
+            })
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -156,6 +196,28 @@ pub(crate) fn layout(
     recipe: Option<Recipe>,
     style: impl FnOnce(&mut parley::RangedBuilder<'_, ()>),
 ) -> Result<Layout<()>, String> {
+    #[cfg(target_arch = "wasm32")]
+    if !text.trim().is_empty()
+        && let Font::Family(names) = font
+    {
+        for name in names.iter() {
+            let required = match name.to_ascii_lowercase().as_str() {
+                "sans-serif" => Some(WebFont::Sans),
+                "monospace" => Some(WebFont::Monospace),
+                "serif" | "system-ui" => Some(WebFont::Fallback),
+                _ => None,
+            };
+            if let Some(required) = required {
+                if !family_available(required.family())? {
+                    return Err(required.requirement().into());
+                }
+                break;
+            }
+            if family_available(name)? {
+                break;
+            }
+        }
+    }
     let size = to_f64(size).or_else(|error| {
         font.validate()?;
         Err(error)

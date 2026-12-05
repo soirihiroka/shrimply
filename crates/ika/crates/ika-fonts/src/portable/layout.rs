@@ -91,25 +91,13 @@ pub fn register_font_faces(faces: &[Arc<Vec<u8>>], max_bytes: usize) -> Result<(
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn configure_web_fonts(
-    sans: &str,
-    monospace: &str,
-    faces: &[Arc<Vec<u8>>],
-    max_bytes: usize,
-) -> Result<(), String> {
-    register_font_faces(faces, max_bytes)?;
-    for family in [sans, monospace] {
-        if !family_available(family)? {
-            return Err(format!("font files do not contain {family}"));
-        }
-    }
+pub fn configure_web_fonts(sans: &str, monospace: &str) {
     if DEFAULTS
         .set((sans.to_owned(), monospace.to_owned()))
         .is_ok()
     {
         REVISION.fetch_add(1, Ordering::Release);
     }
-    Ok(())
 }
 
 pub fn family_available(family: &str) -> Result<bool, String> {
