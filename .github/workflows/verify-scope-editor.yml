@@ -1,0 +1,47 @@
+name: Scope verification editor
+'on':
+  push:
+    branches:
+    - verify/scoped-builds-20261205230741
+    paths:
+    - .github/workflows/flatpak.yml
+    - .github/actions/setup-flatpak/**
+    - .github/actions/release-cache/**
+    - .github/scripts/**
+    - packaging/flatpak/**
+    - packaging/linux/**
+    - dev.shrimply.Shrimply.yml
+    - .cargo/**
+    - .gitmodules
+    - assets/**
+    - crates/**
+    - external/**
+    - vendor/**
+    - '!vendor/nonfree-codec/**'
+    - vendor/nonfree-codec/worker/**
+    - vendor/nonfree-codec/codec-ipc/**
+    - vendor/nonfree-codec/Makefile
+    - Cargo.lock
+    - Cargo.toml
+    - Makefile
+    - rust-toolchain.toml
+    - '!crates/ebi/crates/ebi-presenter/**'
+    - '!crates/ika/crates/ika-video/src/browser.rs'
+    - '!crates/ebi/crates/ebi-web/**'
+    - '!crates/ebi/editors/**'
+    - '!crates/ebi/web/**'
+    - '!crates/ika/crates/ika-video/web/**'
+    - '!crates/ika/crates/ika-video/Makefile'
+    - '!crates/integrations/project-server/**'
+    - '!vendor/libcodec/shrimply-prores/**'
+    - '!vendor/libcodec/shrimply-video-codec/src/web.c'
+    - '!**/*.md'
+    - '!**/*.rst'
+    - '!**/docs/**'
+permissions:
+  contents: read
+jobs:
+  matched:
+    runs-on: ubuntu-24.04
+    steps:
+    - run: echo matched editor

@@ -1,0 +1,18 @@
+name: Scope verification compute
+'on':
+  push:
+    branches:
+    - verify/scoped-builds-20261205230741
+    paths:
+    - .github/workflows/compute-server.yml
+    - compute-server/**
+    - '!**/*.md'
+    - '!**/*.rst'
+    - '!**/docs/**'
+permissions:
+  contents: read
+jobs:
+  matched:
+    runs-on: ubuntu-24.04
+    steps:
+    - run: echo matched compute

@@ -1,0 +1,34 @@
+name: Scope verification checks
+'on':
+  push:
+    branches:
+    - verify/scoped-builds-20261205230741
+    paths-ignore:
+    - crates/ebi/crates/ebi-presenter/**
+    - crates/ika/crates/ika-video/src/browser.rs
+    - crates/ebi/crates/ebi-web/**
+    - crates/ebi/editors/**
+    - crates/ebi/web/**
+    - crates/ika/crates/ika-video/web/**
+    - crates/ika/crates/ika-video/Makefile
+    - crates/integrations/project-server/**
+    - vendor/libcodec/shrimply-prores/**
+    - vendor/libcodec/shrimply-video-codec/src/web.c
+    - docs/**
+    - compute-server/**
+    - Dockerfile.project-server
+    - .github/workflows/compute-server.yml
+    - .github/workflows/docs.yml
+    - .github/workflows/ebi-presenter.yml
+    - .github/workflows/ebi-extensions.yml
+    - .github/workflows/project-server.yml
+    - '**/*.md'
+    - '**/*.rst'
+    - '**/docs/**'
+permissions:
+  contents: read
+jobs:
+  matched:
+    runs-on: ubuntu-24.04
+    steps:
+    - run: echo matched checks
