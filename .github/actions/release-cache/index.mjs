@@ -44,7 +44,7 @@ async function request(url, options = {}) {
     if (response.ok || (method === 'DELETE' && response.status === 404)) return response;
     const unavailable = method === 'GET' && response.status >= 500;
     if (unavailable && attempt < 2) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       await delay(1000 * (attempt + 1));
       continue;
     }
@@ -263,20 +263,22 @@ async function main() {
   }
   scratch = mkdtempSync(join(env.RUNNER_TEMP, 'release-cache-'));
   let hit = false;
+  let unavailable = false;
   try {
     const draft = await getDraft(saving);
     const assets = draft ? await listAssets(draft) : [];
     if (saving) await save(draft, assets);
     else if (draft) hit = await restore(assets);
   } catch (error) {
-    if (!error.unavailable) throw error;
+    if (saving || !error.unavailable) throw error;
+    unavailable = true;
     console.log(`::warning::Release cache ${scope} is unavailable: ${error.message}`);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
   if (!saving) reportRestore(hit);
   if (!phase) {
-    const saveAfterBuild = !saving && !hit && mode === 'cache';
+    const saveAfterBuild = !saving && !hit && !unavailable && mode === 'cache';
     const state = saveAfterBuild
       ? `cacheInputs=${JSON.stringify(Object.fromEntries(cacheInputs.map((name) => [name, input(name)])))}\n`
       : '';

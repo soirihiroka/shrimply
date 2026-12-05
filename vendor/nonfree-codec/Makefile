@@ -15,7 +15,7 @@ MSVC_BIN := $(patsubst %/,%,$(subst \,/,$(VCToolsInstallDir)))/bin/Host$(MSVC_HO
 BUILD_ENV := PATH="$$(cygpath -u "$(MSVC_BIN)"):$$PATH"
 WORKER_PLATFORM := $(if $(filter arm64,$(MSVC_TARGET)),aarch64,x86_64)-pc-windows-msvc
 WORKER_EXE := shrimply-codec-worker.exe
-RED_IMPORT := $(if $(filter arm64,$(VSCMD_ARG_TGT_ARCH)),winarm64/R3DSDK-2022MD.lib,win64/R3DSDK-2017MD.lib)
+RED_IMPORT := $(if $(filter arm64,$(MSVC_TARGET)),winarm64/R3DSDK-2022MD.lib,win64/R3DSDK-2017MD.lib)
 RED_LINK = "$$(cygpath -m "$(RED_SDK)/Lib/$(RED_IMPORT)")"
 BRAW_LINK := oleaut32.lib
 adapter = $(BUILD_ENV) MSYS2_ARG_CONV_EXCL='*' $(CXX) -nologo -std:c++17 -EHsc -MD -O2 -LD \
