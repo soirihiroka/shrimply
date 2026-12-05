@@ -29,6 +29,13 @@ impl Default for DecodeLimits {
 }
 
 impl DecodeLimits {
+    fn check_source(self, bytes: &[u8]) -> Result<(), String> {
+        if bytes.len() > MAX_SOURCE_BYTES || bytes.len() > self.max_bytes {
+            return Err("image source exceeds its byte budget".into());
+        }
+        Ok(())
+    }
+
     fn pixel_budget(self, working_bytes_per_pixel: usize) -> usize {
         self.max_pixels
             .min(MAX_PIXELS)
@@ -40,8 +47,11 @@ impl DecodeLimits {
             return Err("image dimensions exceed the maximum side length".into());
         }
         validate_size(size, self.max_pixels)?;
-        validate_size(size, self.pixel_budget(working_bytes_per_pixel))
-            .map_err(|_| "decoded image exceeds its byte budget".into())
+        let [width, height] = size.map(|side| side as usize);
+        if width * height > self.max_bytes / working_bytes_per_pixel {
+            return Err("decoded image exceeds the host byte budget".into());
+        }
+        Ok(())
     }
 
     fn reserve_source(self, bytes: &[u8], copies: usize) -> Result<Self, String> {
@@ -80,9 +90,7 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Option<Raster>, String>
 
 /// Decode a still image or the default frame of a supported image sequence.
 pub fn decode_with_limits(bytes: &[u8], limits: DecodeLimits) -> Result<Option<Raster>, String> {
-    if bytes.len() > MAX_SOURCE_BYTES || bytes.len() > limits.max_bytes {
-        return Err("image source exceeds its byte budget".into());
-    }
+    limits.check_source(bytes)?;
     if jxl::recognizes(bytes) {
         return jxl::JpegXl::open(bytes, limits.reserve_source(bytes, 1)?)?
             .frame(0)
@@ -98,6 +106,15 @@ pub fn decode_with_limits(bytes: &[u8], limits: DecodeLimits) -> Result<Option<R
         return heif::decode(bytes, limits.reserve_source(bytes, 2)?).map(Some);
     }
     Ok(None)
+}
+
+/// Read raster dimensions for layout without allocating decoded pixel buffers.
+/// Returns None if the source needs a full decode or is unrecognized.
+pub fn probe_dimensions(bytes: &[u8], limits: DecodeLimits) -> Result<Option<[u32; 2]>, String> {
+    limits.check_source(bytes)?;
+    raster::format(bytes)
+        .map(|format| raster::dimensions(bytes, format, limits))
+        .transpose()
 }
 
 /// Encode tightly packed RGBA as JPEG, preserving RGB channels regardless of alpha.

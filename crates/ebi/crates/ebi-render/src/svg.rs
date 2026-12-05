@@ -90,7 +90,10 @@ fn group(
                             hit.clone(),
                             None,
                         )?,
-                        svg::ImageKind::PNG(bytes) | svg::ImageKind::JPEG(bytes) => {
+                        svg::ImageKind::PNG(bytes)
+                        | svg::ImageKind::JPEG(bytes)
+                        | svg::ImageKind::GIF(bytes)
+                        | svg::ImageKind::WEBP(bytes) => {
                             let image =
                                 ebi_data::texture::decode(bytes, ebi_data::Limits::default())?;
                             drawing.image(
@@ -100,9 +103,6 @@ fn group(
                                 1.,
                                 hit.clone(),
                             )?;
-                        }
-                        svg::ImageKind::GIF(_) | svg::ImageKind::WEBP(_) => {
-                            return Err("SVG embedded still images require PNG or JPEG".into());
                         }
                     }
                 }

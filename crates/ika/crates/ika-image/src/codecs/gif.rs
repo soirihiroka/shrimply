@@ -1,5 +1,8 @@
 //! GIF framing, exact frame delays, and disposal over a bounded RGBA canvas.
-use super::animation::{Animation, Decoder};
+use super::{
+    DecodeLimits,
+    animation::{Animation, Decoder},
+};
 use crate::Raster;
 use panko_core::Time;
 use std::{ops::Range, sync::Arc};
@@ -81,7 +84,7 @@ fn word(bytes: &[u8], offset: usize) -> u16 {
 
 impl Gif {
     pub(super) fn open(bytes: &[u8]) -> Result<Animation, String> {
-        let gif = Self::parse(bytes, super::MAX_PIXELS)?;
+        let gif = Self::parse(bytes, DecodeLimits::default(), true)?;
         let delays = gif
             .frames
             .iter()
@@ -94,18 +97,19 @@ impl Gif {
         Animation::new(Decoder::Gif(gif), delays)
     }
 
-    pub(super) fn first_frame(bytes: &[u8], max_pixels: usize) -> Result<Raster, String> {
-        Self::parse(bytes, max_pixels)?.frame(0)
+    pub(super) fn first_frame(bytes: &[u8], limits: DecodeLimits) -> Result<Raster, String> {
+        Self::parse(bytes, limits, false)?.frame(0)
     }
 
-    fn parse(bytes: &[u8], max_pixels: usize) -> Result<Self, String> {
+    fn parse(bytes: &[u8], limits: DecodeLimits, animated: bool) -> Result<Self, String> {
         if bytes.len() > super::MAX_SOURCE_BYTES || !recognizes(bytes) {
             return Err("Invalid or oversized GIF source".into());
         }
         let mut input = Cursor { bytes, offset: 6 };
         let screen = input.take(7)?;
         let size = [u32::from(word(screen, 0)), u32::from(word(screen, 2))];
-        super::validate_size(size, max_pixels)?;
+        // The canvas, frame indices, and output copy can coexist.
+        limits.check_size(size, 16)?;
         let global = input.palette(screen[4])?;
         let mut frames = Vec::new();
         let mut control = Control::default();
@@ -158,7 +162,7 @@ impl Gif {
                     if !(2..=8).contains(&code_size) {
                         return Err("Invalid GIF LZW code size".into());
                     }
-                    frames.push(Frame {
+                    let frame = Frame {
                         origin,
                         size: dimensions,
                         palette,
@@ -166,7 +170,10 @@ impl Gif {
                         code_size,
                         interlaced: descriptor[8] & 0x40 != 0,
                         control: std::mem::take(&mut control),
-                    });
+                    };
+                    if animated || frames.is_empty() {
+                        frames.push(frame);
+                    }
                 }
                 _ => return Err("Invalid GIF block type".into()),
             }

@@ -15,7 +15,7 @@ Change the two colors, the tile size, or the hue adjustment. Both images come fr
 
 ## Size and style an image
 
-Pass a `Texture` as the source. Set one dimension to size the other from the image aspect ratio. Set both dimensions with `fit="cover"` to fill the frame with a centered crop.
+Pass a `Texture`, an image path, or an HTTP(S) URL as the source. Set one dimension to size the other from the image aspect ratio. Set both dimensions with `fit="cover"` to fill the frame with a centered crop.
 
 ```ebi
 <Image src={texture} width={60%} rounded-lg border-1 border-light4 opacity={0.9}/>
@@ -31,11 +31,17 @@ read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
 ```
 
-`read<Texture>` decodes static PNG or JPEG from a project-relative path or an
-HTTP(S) URL. Remote images use the same in-memory cache as other
-[`read` downloads](charts/functions-and-data.md). Sizes are integer pixels,
-up to 4096 per axis within host budgets. Supply `pixels` in row-major order
-or use `fill` for a solid color. The default fill is transparent.
+`read<Texture>` and `Image` share Ika's bitmap decoder on desktop and in the
+browser. Supported formats include PNG, JPEG, AVIF, WebP, HEIF/HEIC, JPEG XL,
+GIF, BMP, TIFF, ICO, Radiance HDR, OpenEXR, DDS, Netpbm (PBM, PGM, PPM and
+PAM), Farbfeld, and TGA. Animated sources appear
+as stills from their default or first frame. `Image` also accepts SVG paths
+and URLs.
+
+Remote images use the same in-memory cache as other
+[`read` downloads](charts/functions-and-data.md). Texture sizes are integer
+pixels, up to 4096 per axis within host budgets. Supply `pixels` in row-major
+order or use `fill` for a solid color. The default fill is transparent.
 
 Generate procedural textures from a pure Ebi function and animate its inputs on the timeline. [GPU shaders](shaders.md)
 

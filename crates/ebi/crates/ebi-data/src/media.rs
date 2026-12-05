@@ -45,41 +45,25 @@ mod portable {
     }
 
     pub(super) fn decode(bytes: Arc<Vec<u8>>, limits: Limits) -> Result<Arc<Asset>, String> {
-        if bytes.len() > limits.max_bytes || limits.max_values == 0 {
-            return Err("media exceeds its source budget".into());
+        // Layout can defer pixel decoding for bitmap formats with a header probe.
+        if let Some([width, height]) =
+            ika::image::codecs::probe_dimensions(&bytes, crate::texture::codec_limits(limits))?
+        {
+            return Asset::new(Kind::Bitmap, bytes, width, height).map(Arc::new);
         }
-        let (kind, [width, height]) = match image::guess_format(&bytes) {
-            Ok(format @ (image::ImageFormat::Png | image::ImageFormat::Jpeg)) => {
-                // Layout needs intrinsic size. Decode the pixels once, when a renderer uses them.
-                let (width, height) =
-                    image::ImageReader::with_format(std::io::Cursor::new(bytes.as_slice()), format)
-                        .into_dimensions()
-                        .map_err(|error| format!("image dimensions: {error}"))?;
-                let rgba = ebi_core::math::texture::texture_bytes(width, height)?;
-                if rgba > limits.max_bytes || rgba / 4 > limits.max_values {
-                    return Err("decoded bitmap exceeds its byte or pixel budget".into());
-                }
-                (Kind::Bitmap, [width, height])
-            }
-            Ok(format) => {
-                return Err(format!(
-                    "Ebi media supports static PNG, JPEG or SVG, not {format:?}"
-                ));
-            }
-            Err(_) => {
-                let fingerprint = ebi_core::digest(&bytes);
-                (
-                    Kind::Svg,
-                    encoded(&bytes, &fingerprint, limits)?.dimensions(),
-                )
-            }
+        let prepared = encoded(&bytes, None, limits)?;
+        let kind = match prepared.as_ref() {
+            Prepared::Bitmap(_) => Kind::Bitmap,
+            Prepared::Svg(_) => Kind::Svg,
+            Prepared::Shader(_) => unreachable!("encoded media cannot decode as a shader"),
         };
+        let [width, height] = prepared.dimensions();
         Asset::new(kind, bytes, width, height).map(Arc::new)
     }
 
     pub fn prepare(asset: &Asset, limits: Limits) -> Result<Arc<Prepared>, String> {
         match asset.source() {
-            Source::Encoded(bytes) => encoded(bytes, asset.fingerprint(), limits),
+            Source::Encoded(bytes) => encoded(bytes, Some(asset.fingerprint()), limits),
             Source::Icon(icon) => Ok(Arc::new(Prepared::Svg(icon.tree().clone()))),
             Source::Texture(image) => Ok(Arc::new(Prepared::Bitmap(image.clone()))),
             Source::Shader(image) => Ok(Arc::new(Prepared::Shader(image.clone()))),
@@ -87,7 +71,11 @@ mod portable {
         }
     }
 
-    fn encoded(bytes: &[u8], fingerprint: &str, limits: Limits) -> Result<Arc<Prepared>, String> {
+    fn encoded(
+        bytes: &[u8],
+        fingerprint: Option<&str>,
+        limits: Limits,
+    ) -> Result<Arc<Prepared>, String> {
         if bytes.len() > limits.max_bytes || limits.max_values == 0 {
             return Err("media exceeds its source budget".into());
         }
@@ -95,7 +83,7 @@ mod portable {
         static CACHE: OnceLock<Mutex<Cache<Key, Prepared>>> = OnceLock::new();
         let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(Limits::default().max_bytes, 256)));
         let key = (
-            fingerprint.to_owned(),
+            fingerprint.map_or_else(|| ebi_core::digest(bytes), str::to_owned),
             limits.max_bytes,
             limits.max_values,
             limits.max_depth,
@@ -103,12 +91,13 @@ mod portable {
         if let Some(prepared) = cache.lock().expect("media cache poisoned").get(&key) {
             return Ok(prepared);
         }
-        let (value, retained) = if image::guess_format(bytes).is_ok() {
-            let texture = crate::texture::decode(bytes, limits)?;
+        let (value, retained) = if let Some(texture) = crate::texture::decode_bitmap(bytes, limits)?
+        {
             let retained = texture.pixels().len();
             (Prepared::Bitmap(texture), retained)
         } else {
-            let text = std::str::from_utf8(bytes).map_err(|_| "expected PNG, JPEG or UTF-8 SVG")?;
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| "expected a supported bitmap or UTF-8 SVG")?;
             let mut options = svg::Options::default();
             options.image_href_resolver.resolve_string = Box::new(|_, _| None);
             let xml =

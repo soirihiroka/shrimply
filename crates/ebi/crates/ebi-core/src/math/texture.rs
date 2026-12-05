@@ -9,7 +9,7 @@ pub mod shader;
 use crate::code::values::NativeCost as Cost;
 use crate::{ListLength, Type, Unit, Value, math};
 pub use cache::{CacheStats, cache_stats};
-pub use pixels::{Texture, texture_bytes};
+pub use pixels::{MAX_TEXTURE_DIMENSION, Texture, texture_bytes};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 pub const MAX_BYTES: usize = crate::reactive::MAX_REACTIVE_BYTES;

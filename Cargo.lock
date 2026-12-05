@@ -1695,8 +1695,8 @@ version = "0.1.0"
 dependencies = [
  "branches",
  "ebi-core",
+ "ika",
  "ika-fonts",
- "image",
  "imbl",
  "num-traits",
  "parley",
