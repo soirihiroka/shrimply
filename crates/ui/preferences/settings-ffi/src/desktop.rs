@@ -7,6 +7,8 @@ use std::sync::mpsc::{self, Receiver};
 #[derive(Default)]
 pub(super) struct Settings {
     #[cfg(target_os = "linux")]
+    nonfree: super::nonfree::Settings,
+    #[cfg(target_os = "linux")]
     pub(super) acceleration: Option<Result<Vec<(String, String)>, String>>,
     blender_picker: bool,
     copilot_login: Option<u64>,
@@ -18,6 +20,8 @@ pub(super) struct Settings {
 
 impl Settings {
     pub(super) fn close(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.nonfree.close();
         if let Some(login) = self.copilot_login.take() {
             super::copilot::cancel_login(login);
         }
@@ -25,10 +29,16 @@ impl Settings {
     }
 
     pub(super) fn pending(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.nonfree.pending() {
+            return true;
+        }
         self.blender.is_some() || self.cli.is_some()
     }
 
     pub(super) fn decorate(&mut self, store: &SharedPreferences, document: &mut Value) {
+        #[cfg(target_os = "linux")]
+        self.nonfree.decorate(document);
         if let Some(result) = self.blender.as_ref().and_then(poll) {
             self.blender = None;
             match result {
@@ -159,6 +169,10 @@ impl Settings {
     ) -> Result<(), String> {
         match request["action"].as_str() {
             #[cfg(target_os = "linux")]
+            Some(action) if action.starts_with("desktop_codec_") => {
+                self.nonfree.apply(action, request)?;
+            }
+            #[cfg(target_os = "linux")]
             Some("desktop_acceleration_device") => preferences::set_acceleration_device(
                 store,
                 request["device"]
@@ -235,7 +249,7 @@ impl Settings {
     }
 }
 
-fn poll<T>(result: &Receiver<Result<T, String>>) -> Option<Result<T, String>> {
+pub(super) fn poll<T>(result: &Receiver<Result<T, String>>) -> Option<Result<T, String>> {
     match result.try_recv() {
         Ok(result) => Some(result),
         Err(mpsc::TryRecvError::Empty) => None,

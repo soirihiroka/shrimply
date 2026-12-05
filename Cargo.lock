@@ -9785,7 +9785,10 @@ name = "shrimply-settings-ffi"
 version = "0.2.1"
 dependencies = [
  "async-channel",
+ "reqwest",
  "serde_json",
+ "sha2",
+ "shrimply-codec-ipc",
  "shrimply-components-core",
  "shrimply-font-picker-ffi",
  "shrimply-i18n",
@@ -9793,7 +9796,9 @@ dependencies = [
  "shrimply-preferences-core",
  "shrimply-project-service",
  "shrimply-trust-core",
+ "tempfile",
  "uuid",
+ "zip",
 ]
 
 [[package]]

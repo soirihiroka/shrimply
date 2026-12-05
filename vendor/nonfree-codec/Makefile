@@ -1,6 +1,7 @@
 # Optional local builds. No provider is built by the application workspace.
 ROOT := $(abspath ../..)
 BUILD := $(ROOT)/target/nonfree-codec
+WORKER_TARGET_DIR ?= $(BUILD)/cargo
 FFMPEG := $(ROOT)/external/ffmpeg
 BRAW_HEADERS ?= $(BRAW_SDK)/Include
 CARGO ?= cargo
@@ -38,25 +39,34 @@ adapter = $(CXX) -std=c++17 -O2 -fPIC $(SHARED) -I"$(2)" "$(1).cpp" \
 	-pthread $(3) -o "$(BUILD)/libshrimply-$(1).$(SUFFIX)"
 endif
 
-.PHONY: all worker braw red red-cuda fdk package-braw
+.PHONY: all fetch worker braw braw-adapter red red-adapter red-cuda red-cuda-adapter fdk package-braw install-braw-runtime
 all: worker
 
 $(BUILD):
 	mkdir -p "$@"
 
-worker: | $(BUILD)
-	+$(BUILD_ENV) $(CARGO) build --locked --release --manifest-path worker/Cargo.toml --target-dir "$(BUILD)/cargo" $(if $(WORKER_PLATFORM),--target $(WORKER_PLATFORM))
-	install -m755 "$(BUILD)/cargo/$(if $(WORKER_PLATFORM),$(WORKER_PLATFORM)/)release/$(WORKER_EXE)" "$(BUILD)/$(WORKER_EXE)"
+fetch:
+	$(CARGO) fetch --locked --manifest-path worker/Cargo.toml $(if $(WORKER_PLATFORM),--target $(WORKER_PLATFORM))
 
-braw: worker
+worker: | $(BUILD)
+	+$(BUILD_ENV) $(CARGO) build --locked --release --manifest-path worker/Cargo.toml --target-dir "$(WORKER_TARGET_DIR)" $(if $(WORKER_PLATFORM),--target $(WORKER_PLATFORM))
+	install -m755 "$(WORKER_TARGET_DIR)/$(if $(WORKER_PLATFORM),$(WORKER_PLATFORM)/)release/$(WORKER_EXE)" "$(BUILD)/$(WORKER_EXE)"
+
+braw: worker braw-adapter
+
+braw-adapter: | $(BUILD)
 	test -f "$(BRAW_HEADERS)/BlackmagicRawAPI.h"
 	$(call adapter,braw,$(BRAW_HEADERS),$(BRAW_LINK))
 
-red: worker
+red: worker red-adapter
+
+red-adapter: | $(BUILD)
 	test -f "$(RED_SDK)/Include/R3DSDK.h"
 	$(call adapter,red,$(RED_SDK)/Include,$(RED_LINK))
 
-red-cuda: worker
+red-cuda: worker red-cuda-adapter
+
+red-cuda-adapter: | $(BUILD)
 	test -f "$(RED_SDK)/Include/R3DSDKCuda.h"
 	$(NVCC) -x cu -std=c++17 -O2 -arch=compute_75 -Xcompiler=-fPIC,-pthread -shared \
 		-DSHRIMPLY_RED_CUDA -I"$(RED_SDK)/Include" red.cpp \
@@ -64,19 +74,23 @@ red-cuda: worker
 
 # Stage only the runtime libraries designated redistributable by the SDK.
 package-braw: braw
-	test -f "$(BRAW_REDISTRIBUTABLES)/libBlackmagicRawAPI.so"
-	test -f "$(BRAW_LICENSE)"
 	set -eu; stage=$$(mktemp -d "$(BUILD)/braw-package.XXXXXXXX"); \
 	trap 'rm -rf "$$stage"' EXIT; \
-	mkdir "$$stage/BlackmagicRawAPI"; \
 	install -m755 "$(BUILD)/shrimply-codec-worker" "$(BUILD)/libshrimply-braw.so" "$$stage/"; \
 	install -m644 LICENSE README.md "$$stage/"; \
-	install -m644 "$(BRAW_LICENSE)" "$$stage/Blackmagic-RAW-LICENSE"; \
-	find "$(BRAW_REDISTRIBUTABLES)" -maxdepth 1 \( -name '*.so' -o -name '*.so.*' \) \
-		-exec cp -L -t "$$stage/BlackmagicRawAPI" -- {} +; \
-	test -f "$$stage/BlackmagicRawAPI/libBlackmagicRawAPI.so"; \
+	$(MAKE) install-braw-runtime BRAW_DEST="$$stage"; \
 	trap - EXIT; \
 	printf 'Codec package: %s\n' "$$stage"
+
+install-braw-runtime:
+	test -n "$(BRAW_DEST)"
+	test -f "$(BRAW_REDISTRIBUTABLES)/libBlackmagicRawAPI.so"
+	test -f "$(BRAW_LICENSE)"
+	mkdir -p "$(BRAW_DEST)/BlackmagicRawAPI"
+	install -m644 "$(BRAW_LICENSE)" "$(BRAW_DEST)/Blackmagic-RAW-LICENSE"
+	find "$(BRAW_REDISTRIBUTABLES)" -maxdepth 1 \( -name '*.so' -o -name '*.so.*' \) \
+		-exec cp -L -t "$(BRAW_DEST)/BlackmagicRawAPI" -- {} +
+	test -f "$(BRAW_DEST)/BlackmagicRawAPI/libBlackmagicRawAPI.so"
 
 $(BUILD)/ffmpeg-fdk/config.h: $(FFMPEG)/configure Makefile
 	pkg-config --exists fdk-aac

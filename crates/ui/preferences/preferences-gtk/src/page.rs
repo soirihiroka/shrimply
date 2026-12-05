@@ -58,6 +58,9 @@ impl Bridge {
             if document["dialog"].is_object() {
                 self.notice(&document["dialog"]);
             }
+            if document["async_dialog"].is_object() {
+                self.notice(&document["async_dialog"]);
+            }
             if let Some(path) = reveal {
                 desktop_open::show_path_in_folder(dialog.upcast_ref(), path)?;
             }
@@ -316,6 +319,9 @@ pub fn show_settings(
     glib::timeout_add_local(REFRESH_INTERVAL, move || {
         if let Some(dialog) = bridge.dialog().filter(|_| !closed.get()) {
             let next = bridge.snapshot();
+            if next["async_dialog"].is_object() {
+                bridge.notice(&next["async_dialog"]);
+            }
             bridge
                 .copilot
                 .refresh(&dialog, &bridge, &next["copilot_login"]);

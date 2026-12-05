@@ -6,7 +6,7 @@ use panko_core::{Fraction, Time, fraction_new, time_from_frame};
 use shrimply_asset::AssetSnapshot;
 use shrimply_codec_ipc::{
     FRAME_PADDING, Node, NodeBuilder, RGB48_BYTES_PER_PIXEL, Subscriber, VideoInfo, VideoSample,
-    VideoService, provider_library, video_channel,
+    VideoService, provider_path, video_channel,
 };
 use std::{
     ffi::c_void,
@@ -167,10 +167,8 @@ impl VendorSession {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("r3d"))
             && std::env::var_os("SHRIMPLY_CODEC_WORKER")
                 .map(PathBuf::from)
-                .is_some_and(|path| {
-                    path.with_file_name(provider_library("r3d-cuda").expect("Linux CUDA provider"))
-                        .is_file()
-                });
+                .and_then(|path| provider_path(&path, "r3d-cuda"))
+                .is_some_and(|path| path.is_file());
         if !has_cuda_provider {
             return self;
         }
@@ -221,13 +219,10 @@ impl VendorSession {
         } else {
             codec
         };
-        let Some(provider) = provider_library(&codec) else {
+        let Some(provider) = provider_path(&executable, &codec) else {
             return Ok(None);
         };
-        if track != 0
-            || source.asset().has_bound_reader()
-            || !executable.with_file_name(provider).is_file()
-        {
+        if track != 0 || source.asset().has_bound_reader() || !provider.is_file() {
             return Ok(None);
         }
         source.verify_current()?;
@@ -238,6 +233,14 @@ impl VendorSession {
             NEXT_CHANNEL.fetch_add(1, Ordering::Relaxed)
         );
         let mut command = Command::new(executable);
+        #[cfg(target_os = "linux")]
+        if shrimply_codec_ipc::packages::remote().is_some()
+            && let Some(package) = shrimply_codec_ipc::packages::Codec::for_extension(&codec)
+            && let Some(directory) = provider.parent()
+        {
+            let (variable, runtime) = package.runtime();
+            command.env(variable, directory.join(runtime));
+        }
         let shared = || {
             let node = NodeBuilder::new()
                 .create::<VideoService>()

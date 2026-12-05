@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: MIT
 
 use iceoryx2::{prelude::*, sample::Sample, service::port_factory::publish_subscribe::PortFactory};
-use std::io::{self, Read, Write};
+use std::{
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+#[cfg(target_os = "linux")]
+pub mod packages;
 
 pub type VideoService = ipc_threadsafe::Service;
 pub type VideoSample = Sample<VideoService, [u8], ()>;
@@ -10,6 +16,16 @@ pub const CUDA_MEMORY_HANDLE_BYTES: usize = 64;
 pub const CUDA_FRAME_REQUEST_BYTES: usize = 8 + 4 + CUDA_MEMORY_HANDLE_BYTES;
 // FFmpeg readers may touch the bytes immediately after a plane.
 pub const FRAME_PADDING: usize = 64;
+
+pub fn provider_path(worker: &Path, codec: &str) -> Option<PathBuf> {
+    let library = provider_library(codec)?;
+    #[cfg(target_os = "linux")]
+    if packages::remote().is_some() {
+        let package = packages::Codec::for_extension(codec).filter(|codec| codec.enabled())?;
+        return Some(package.directory()?.join(library));
+    }
+    Some(worker.with_file_name(library))
+}
 
 pub fn provider_library(codec: &str) -> Option<String> {
     let name = match codec {

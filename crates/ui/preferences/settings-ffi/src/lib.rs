@@ -3,6 +3,8 @@
 pub mod copilot;
 #[cfg(not(target_os = "android"))]
 mod desktop;
+#[cfg(target_os = "linux")]
+mod nonfree;
 mod project_servers;
 mod trust;
 use serde_json::{Value, json};

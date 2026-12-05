@@ -19,6 +19,10 @@ on:
       - "crates/**"
       - "external/**"
       - "vendor/**"
+      - "!vendor/nonfree-codec/**"
+      - "vendor/nonfree-codec/worker/**"
+      - "vendor/nonfree-codec/codec-ipc/**"
+      - "vendor/nonfree-codec/Makefile"
       - "Cargo.lock"
       - "Cargo.toml"
       - "Makefile"
@@ -100,6 +104,16 @@ jobs:
             grep -Ex "shrimply dev-.+-\\(${GITHUB_SHA:0:7}\\)"
           flatpak run --user --command=/app/bin/ffmpeg "$app" -hide_banner -encoders |
             awk '$2 == "libvpx" { vp8 = 1 } $2 == "libvpx-vp9" { vp9 = 1 } END { exit !(vp8 && vp9) }'
+
+      - name: Verify packaged codec worker
+        run: |
+          flatpak run --user --command=sh dev.shrimply.Shrimply -ec '
+            test -x "$SHRIMPLY_CODEC_WORKER"
+            status=0
+            message=$("$SHRIMPLY_CODEC_WORKER" 2>&1) || status=$?
+            test "$status" = 1
+            printf "%s\n" "$message" | grep -F "Expected channel name, codec and media path"
+          '
 
       - name: Verify on-demand Manim setup
         run: |

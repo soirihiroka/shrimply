@@ -194,7 +194,7 @@ runs:
       env:
         NATIVE_INPUTS: ${{ hashFiles('packaging/flatpak/*.patch') }}
         RUST_INPUTS: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}
-        CARGO_SOURCES: ${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}
+        CARGO_SOURCES: ${{ hashFiles('Cargo.lock', 'vendor/nonfree-codec/worker/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}
       run: |
         sdk="$(flatpak info --user --show-commit "$FLATPAK_SDK")"
         sdk_llvm="$(flatpak info --user --show-commit "$FLATPAK_LLVM_SDK")"
@@ -203,7 +203,8 @@ runs:
           clang-18 libllvm18 libc6-dev linux-libc-dev | LC_ALL=C sort)"
         native=$(
           {
-            sed '/^  - name: shrimply-gtk$/,$d' dev.shrimply.Shrimply.yml
+            sed -e '/^  - name: shrimply-gtk$/,$d' \
+              -e '/^  - --env=SHRIMPLY_CODEC_\(WORKER\|PACKAGES\)=/d' dev.shrimply.Shrimply.yml
             git rev-parse :external/ffmpeg
             printf '%s\n' "$NATIVE_INPUTS" "$sdk" "$sdk_llvm" "$host_cxx" "$host_packages"
           } | sha256sum | cut -d ' ' -f 1
@@ -245,7 +246,9 @@ runs:
           test "$CACHE_HIT" = true
           export CARGO_NET_OFFLINE=true
         fi
-        cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+        target="$(rustc -vV | sed -n 's/^host: //p')"
+        cargo fetch --locked --target "$target"
+        make -C vendor/nonfree-codec fetch WORKER_PLATFORM="$target"
 
     - name: Save Cargo sources in the draft release
       if: steps.sources.outputs.cache-hit != 'true'

@@ -32,8 +32,18 @@ On Linux with the CUDA adapter and a compatible NVIDIA renderer, RED decompresse
 
 ## Distribution
 
-The worker code is [MIT licensed](LICENSE) and provided as is. Each SDK and runtime keeps its own terms. Blackmagic allows redistribution of designated API libraries with SDK-based applications under §1.1(d). FDK’s software license has separate notice, source-availability and patent requirements. Keep reviewed runtime and license bundles separate from the main app release. [Blackmagic SDK agreement](https://www.blackmagicdesign.com/support/modal/download-with-terms-start/bmd-braw-sdk-2) · [FDK AAC license](https://raw.githubusercontent.com/mstorsjo/fdk-aac/master/NOTICE)
+The worker code is [MIT licensed](LICENSE) and provided as is. Each SDK and runtime keeps its own terms. Blackmagic allows redistribution of designated API libraries with SDK-based applications under §1.1(d). FDK’s software license has separate notice, source-availability and patent requirements. [Blackmagic SDK agreement](https://www.blackmagicdesign.com/support/modal/download-with-terms-start/bmd-braw-sdk-2) · [FDK AAC license](https://raw.githubusercontent.com/mstorsjo/fdk-aac/master/NOTICE)
 
 `make -C vendor/nonfree-codec package-braw` stages a Linux worker with the runtime files in `BRAW_REDISTRIBUTABLES` and the SDK agreement in `BRAW_LICENSE`. Point `BRAW_REDISTRIBUTABLES` at a directory containing only the redistributable libraries designated in the SDK. When running the packaged worker, set `BRAW_RUNTIME_DIR` to the absolute path of its `BlackmagicRawAPI` directory.
 
 Keep the RED SDK ZIP, headers, static libraries, documentation, and sample source in the internal build environment. RED permits shipping the designated runtime libraries in their original form alongside a qualifying developer program under a RED-compliant end-user agreement. Install those libraries in a private directory used only by that program. [RED SDK agreement, §§1.4, 1.9, and 2](https://www.reddigitalcinema.com/legal/red-r3d-sdk-license-agreement)
+
+### Downloadable codec binaries
+
+The Flatpak ships the worker. Settings → Integrations → Nonfree Codecs offers separate Blackmagic RAW and RED R3D downloads. Accept the agreement displayed for each codec to install it. Use its switch to enable or disable decoding for new clips. The downloaded archives contain the adapter and the vendor runtime it needs.
+
+The [Nonfree codec binaries workflow](../../.github/workflows/nonfree-codecs.yml) runs on changes to this package. Set the `NONFREE_CODEC_RUNNER` repository variable to a controlled Linux x86-64 runner label. The runner needs GNOME SDK 51, GNU Make, curl, unzip, Python 3, and `gh`. Set `RED_EULA` and/or `BRAW_EULA` on the runner to paths to the approved plain-text end-user terms for the binary packages being published. The workflow publishes the compiled packages to the `nonfree-codecs-v1` release.
+
+The RED build downloads and checks SDK 9.2.1 from RED's official URL. The Blackmagic build can download an authorized SDK archive using the `BRAW_SDK_URL` secret and its `BRAW_SDK_SHA256` checksum. Set `BRAW_HEADERS` and `BRAW_REDISTRIBUTABLES` to directories in that archive or to absolute paths in a local SDK. The private SDK cache is `${XDG_CACHE_HOME:-$HOME/.cache}/shrimply/vendor-sdk`. Keep that directory on the runner.
+
+Run `bash vendor/nonfree-codec/build-release.sh OUTPUT_DIRECTORY` on that machine to build the downloadable archives locally. To include RED's Linux CUDA IPC adapter, set `NVCC` to a CUDA compiler with a host toolchain compatible with the Flatpak runtime, or set `RED_CUDA_ADAPTER` to an adapter already built with that toolchain.

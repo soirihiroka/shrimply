@@ -17,3 +17,10 @@ uuid = { workspace = true, features = ["v4"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 shrimply-components-core = { workspace = true, features = ["copilot"] }
 shrimply-path-core.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+reqwest = { workspace = true, features = ["default", "blocking"] }
+sha2.workspace = true
+shrimply-codec-ipc = { path = "../../../../vendor/nonfree-codec/codec-ipc" }
+tempfile.workspace = true
+zip.workspace = true

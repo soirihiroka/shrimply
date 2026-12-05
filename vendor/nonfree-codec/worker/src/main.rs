@@ -2,7 +2,7 @@
 
 use shrimply_codec_ipc::{
     CUDA_MEMORY_HANDLE_BYTES, FRAME_PADDING, NodeBuilder, RGB48_BYTES_PER_PIXEL, VideoInfo,
-    VideoService, provider_library, video_channel,
+    VideoService, provider_path, video_channel,
 };
 use std::{
     env,
@@ -33,8 +33,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = Path::new(&filename);
     let codec = codec.to_str().ok_or("Invalid codec name")?;
     let cuda = codec == "r3d-cuda";
-    let library_path = env::current_exe()?
-        .with_file_name(provider_library(codec).ok_or("Unsupported vendor video file")?);
+    let library_path =
+        provider_path(&env::current_exe()?, codec).ok_or("Vendor video codec is unavailable")?;
     let library = unsafe { libloading::Library::new(&library_path) }
         .map_err(|error| format!("Could not load {}: {error}", library_path.display()))?;
     let open = unsafe {
