@@ -1,5 +1,5 @@
 use super::{RGBA, Renderer, generated, texture_2d, wgpu};
-use crate::generated::GeneratedFrame;
+use crate::generated::{GeneratedFrame, Source};
 use shrimply_gpu_metal::webgpu;
 use shrimply_render_metal::{Buffer, ImportedFrame, Renderer as MetalRenderer};
 use shrimply_resource_pipeline::cache::Cache;
@@ -29,33 +29,41 @@ impl MetalOutput {
         frame: &GeneratedFrame,
     ) -> Result<(Buffer, usize), String> {
         let size = generated::size(frame.render_size);
-        let visual = frame.visual.ebi().ok_or("expected an Ebi GPU recording")?;
-        for index in (0..self.decoding.len()).rev() {
-            if self.decoding[index].completed()? {
-                self.decoding.swap_remove(index);
+        let pixels = match &frame.visual {
+            Source::Canvas(visual) => {
+                let canvas =
+                    visual.record(frame.render_size, frame.canvas_size, &frame.operations)?;
+                self.renderer.record_canvas(&canvas)?
             }
-        }
-        let mut video = Vec::new();
-        for input in visual.recording.video_frames() {
-            let id = input.frame.id();
-            if let Some(texture) = self.video.get(&id) {
-                video.push((id, texture.as_ref().clone()));
-                continue;
+            Source::Ebi(visual) => {
+                for index in (0..self.decoding.len()).rev() {
+                    if self.decoding[index].completed()? {
+                        self.decoding.swap_remove(index);
+                    }
+                }
+                let mut video = Vec::new();
+                for input in visual.video_frames() {
+                    let id = input.frame.id();
+                    if let Some(texture) = self.video.get(&id) {
+                        video.push((id, texture.as_ref().clone()));
+                        continue;
+                    }
+                    let texture = self.video_texture(metal, input)?;
+                    let dimensions = texture.texture().size();
+                    let bytes = dimensions.width as usize * dimensions.height as usize * 4;
+                    self.video
+                        .insert(id, std::sync::Arc::new(texture.clone()), bytes);
+                    video.push((id, texture));
+                }
+                self.renderer.render_premultiplied(
+                    visual,
+                    frame.render_size,
+                    frame.canvas_size,
+                    &frame.operations,
+                    video,
+                )?
             }
-            let texture = self.video_texture(metal, input)?;
-            let dimensions = texture.texture().size();
-            let bytes = dimensions.width as usize * dimensions.height as usize * 4;
-            self.video
-                .insert(id, std::sync::Arc::new(texture.clone()), bytes);
-            video.push((id, texture));
-        }
-        let pixels = self.renderer.render_premultiplied(
-            visual,
-            frame.render_size,
-            frame.canvas_size,
-            &frame.operations,
-            video,
-        )?;
+        };
         let device = &self.renderer.device;
         let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
         if bytes <= device.limits().max_storage_buffer_binding_size {

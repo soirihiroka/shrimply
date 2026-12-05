@@ -1,4 +1,13 @@
-use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    ops::Range,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use ika::draw::{self, Path, Rect};
 use ika::gpu::canvas::Bitmap;
@@ -12,7 +21,10 @@ use shrimply_project_document::project::{
     Color, FontFamily, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem, VerticalAlign,
 };
 
+static NEXT_LAYOUT: AtomicU64 = AtomicU64::new(1);
+
 pub struct TextLayout {
+    pub(crate) revision: u64,
     pub path: Path,
     pub subpaths: Vec<Path>,
     pub word_subpaths: Vec<Path>,
@@ -474,6 +486,7 @@ fn build(key: &Key) -> TextLayout {
         .collect::<Vec<_>>();
 
     TextLayout {
+        revision: NEXT_LAYOUT.fetch_add(1, Ordering::Relaxed),
         subpaths: if subpaths.is_empty() {
             vec![path.clone()]
         } else {

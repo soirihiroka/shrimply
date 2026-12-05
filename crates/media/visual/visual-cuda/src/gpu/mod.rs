@@ -124,6 +124,11 @@ pub struct CudaVideoCompositor {
     generated_renderer: Option<generated_gpu::GeneratedGpuRenderer>,
     generated_renderer_generation: u64,
     ebi_gpu: Option<ebi::Output>,
+    text_frames: shrimply_resource_pipeline::cache::Cache<
+        shrimply_visual_core::text::RasterKey,
+        VisualFrame,
+        Rc<VisualFrame>,
+    >,
     module: kernels::PreviewModule,
     export_module: Option<kernels::ExportModule>,
     stream: Arc<CudaStream>,
@@ -165,6 +170,7 @@ impl CudaVideoCompositor {
             generated_renderer: None,
             generated_renderer_generation: 0,
             ebi_gpu: None,
+            text_frames: shrimply_resource_pipeline::cache::Cache::new(64 * 1024 * 1024, 32),
             next_serial: 1,
             render_control: None,
             observed_gpu_oom_generation: gpu_oom_generation(),
@@ -277,7 +283,6 @@ impl CudaVideoCompositor {
         scene: &crate::vector_morph::MorphScene,
     ) -> Result<Rc<VisualFrame>, String> {
         self.render_generated_visual(scene.canvas_size, scene.canvas_size, frame, &[])
-            .map(Rc::new)
     }
 
     pub(crate) fn solid_layer(
@@ -635,16 +640,25 @@ impl CudaVideoCompositor {
         canvas_size: CanvasSize,
         visual: &dyn generated_gpu::GeneratedVisual,
         operations: &[crate::layer::VectorOperation],
-    ) -> Result<VisualFrame, String> {
+    ) -> Result<Rc<VisualFrame>, String> {
         self.fail_if_superseded()?;
-        let pixels = visual.rasterize(render_size, canvas_size, operations)?;
-        self.fail_if_superseded()?;
-        let frame = VisualFrame::from_rgba_bytes(
-            render_size.width.max(1),
-            render_size.height.max(1),
-            pixels,
-        )?;
-        self.upload_frame(&frame)
+        let key = visual.text_key(render_size, canvas_size, operations);
+        if let Some(frame) = key.as_ref().and_then(|key| self.text_frames.get(key)) {
+            return Ok(frame);
+        }
+        let canvas = {
+            let _measurement = shrimply_profiling::measure("Video / Record vector layer");
+            visual.record(render_size, canvas_size, operations)?
+        };
+        let frame = Rc::new(
+            self.render_gpu_output(render_size, |_, renderer| renderer.render_canvas(&canvas))?,
+        );
+        if let Some(key) = key {
+            let [width, height] = canvas.size();
+            self.text_frames
+                .insert(key, frame.clone(), width as usize * height as usize * 4);
+        }
+        Ok(frame)
     }
 
     pub(crate) fn render_scene_3d(

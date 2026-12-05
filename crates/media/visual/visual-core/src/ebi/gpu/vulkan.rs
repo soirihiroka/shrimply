@@ -110,7 +110,26 @@ impl<T> VulkanOutput<T> {
         operations: &[VectorOperation],
         video: Vec<(u64, wgpu::TextureView)>,
     ) -> Result<(u64, Option<ExportedFrame>), String> {
-        let size = generated::size(render_size);
+        self.render_target(generated::size(render_size), |renderer, target| {
+            renderer.render_with_inputs(visual, render_size, canvas_size, operations, target, video)
+        })
+    }
+
+    pub fn render_canvas(
+        &mut self,
+        canvas: &ika::gpu::canvas::Canvas,
+    ) -> Result<(u64, Option<ExportedFrame>), String> {
+        self.render_target(canvas.size(), |renderer, target| {
+            let pixels = renderer.record_canvas(canvas)?;
+            renderer.convert(&pixels, target)
+        })
+    }
+
+    fn render_target(
+        &mut self,
+        size: [u32; 2],
+        draw: impl FnOnce(&mut Renderer, &wgpu::TextureView) -> Result<(), String>,
+    ) -> Result<(u64, Option<ExportedFrame>), String> {
         let device = &self.renderer.device;
         let mut exported = None;
         if self
@@ -124,13 +143,9 @@ impl<T> VulkanOutput<T> {
         }
         let target = &self.target.as_ref().expect("Ebi Vulkan target").1;
         acquire_external(target, device, &self.renderer.queue)?;
-        self.renderer.render_with_inputs(
-            visual,
-            render_size,
-            canvas_size,
-            operations,
+        draw(
+            &mut self.renderer,
             &target.output.create_view(&Default::default()),
-            video,
         )?;
         let semaphore = submit_external(target, &self.renderer.device, &self.renderer.queue)?;
         Ok((semaphore, exported))

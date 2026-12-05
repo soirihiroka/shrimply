@@ -419,7 +419,9 @@ impl Scene {
                         vec![Operation::Transform(transform.matrix()).into()]
                     };
                     let generated = shrimply_visual_core::generated::GeneratedFrame {
-                        visual: Box::new(shrimply_visual_core::ebi::RecordedVisual::new(frame)),
+                        visual: shrimply_visual_core::generated::Source::Ebi(
+                            shrimply_visual_core::ebi::RecordedVisual::new(frame),
+                        ),
                         operations,
                         render_size: render_canvas,
                         canvas_size: project.canvas_size,
@@ -999,7 +1001,9 @@ impl Scene {
             parameters,
             transform: shrimply_render_core::math::Mat3::IDENTITY,
             source: Source::Generated(Box::new(shrimply_visual_core::generated::GeneratedFrame {
-                visual: Box::new(morph.frame(progress)),
+                visual: shrimply_visual_core::generated::Source::Canvas(Box::new(
+                    morph.frame(progress),
+                )),
                 operations: Vec::new(),
                 render_size: project.canvas_size,
                 canvas_size: project.canvas_size,

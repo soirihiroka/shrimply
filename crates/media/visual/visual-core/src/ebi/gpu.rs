@@ -141,6 +141,15 @@ impl Renderer {
         Ok(premultiplied)
     }
 
+    fn record_canvas(
+        &mut self,
+        canvas: &ika::gpu::canvas::Canvas,
+    ) -> Result<wgpu::TextureView, String> {
+        let pixels = self.main.view(&self.device, canvas.size());
+        self.renderer.render_canvas(canvas, &pixels)?;
+        Ok(pixels)
+    }
+
     fn convert(&self, input: &wgpu::TextureView, output: &wgpu::TextureView) -> Result<(), String> {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.compositor
