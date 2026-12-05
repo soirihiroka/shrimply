@@ -125,6 +125,7 @@ pub(crate) enum Item {
         Geometry,
         Box<RecordedResource<wgpu::TextureView>>,
         ImageSampling,
+        bool,
     ),
     AlphaPattern(Geometry, AlphaPattern),
     Tile(Geometry, VectorTile, Affine2),
@@ -137,7 +138,7 @@ impl Item {
         match self {
             Self::Geometry(geometry)
             | Self::Image(geometry, _, _)
-            | Self::Texture(geometry, _, _)
+            | Self::Texture(geometry, ..)
             | Self::AlphaPattern(geometry, _)
             | Self::Tile(geometry, ..)
             | Self::Material(geometry, _) => Some(geometry),
@@ -254,12 +255,13 @@ impl DrawCommand for Item {
                     sampling: *sampling,
                 }),
             },
-            Self::Texture(geometry, view, sampling) => Command::Draw {
+            Self::Texture(geometry, view, sampling, premultiplied) => Command::Draw {
                 geometry,
                 projection: None,
                 image: Some(Image::Texture {
                     view: view.as_ref().borrow(),
                     sampling: *sampling,
+                    premultiplied: *premultiplied,
                 }),
             },
             Self::AlphaPattern(geometry, pattern) => Command::Draw {
@@ -857,7 +859,20 @@ impl Canvas {
         sampling: ImageSampling,
     ) {
         self.image_quad(bounds, opacity, |geometry| {
-            Item::Texture(geometry, Box::new(view.clone()), sampling)
+            Item::Texture(geometry, Box::new(view.clone()), sampling, false)
+        });
+    }
+
+    /// Sample a premultiplied texture owned by the device used to render this canvas.
+    pub fn image_view_premultiplied(
+        &self,
+        bounds: Rect,
+        view: &wgpu::TextureView,
+        opacity: f32,
+        sampling: ImageSampling,
+    ) {
+        self.image_quad(bounds, opacity, |geometry| {
+            Item::Texture(geometry, Box::new(view.clone()), sampling, true)
         });
     }
 

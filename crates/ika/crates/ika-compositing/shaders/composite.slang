@@ -1,10 +1,11 @@
 import ika_types;
 import color;
 import pixel_effects;
+import raster;
 
 [shader("vertex")]
 float4 full_screen(uint index : SV_VertexID) : SV_Position {
-  let position = float2(float((index << 1u) & 2u), float(index & 2u));
+  let position = fullscreen_triangle_uv(index);
   return float4(position * 2.0f - 1.0f, 0.0f, 1.0f);
 }
 
