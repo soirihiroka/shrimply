@@ -1,8 +1,8 @@
 use shrimply_components_gtk::tr;
 pub use shrimply_export_core::audio;
 use shrimply_export_core::job::{Job, Outcome, Update};
+pub use shrimply_export_core::vulkan as video;
 use shrimply_export_core::{media::Request, output};
-pub use shrimply_export_cuda as video;
 
 pub use shrimply_components_gtk::desktop_open;
 pub use shrimply_export_core::{caption, project, time_format};

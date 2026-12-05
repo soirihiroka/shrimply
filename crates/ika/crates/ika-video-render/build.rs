@@ -1,8 +1,11 @@
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn main() {
     use std::{collections::HashSet, fmt::Write, path::PathBuf};
     println!("cargo:rustc-check-cfg=cfg(ffmpeg_vulkan_queue_flags)");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+    if matches!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("linux" | "windows")
+    ) {
         let avutil = pkg_config::Config::new()
             .cargo_metadata(false)
             .probe("libavutil")
@@ -381,7 +384,7 @@ fn main() {
     std::fs::write(output.join("kernels.rs"), generated).expect("write Vulkan kernel layouts");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn reflected_abi(reflection: &serde_json::Value, word_storage: bool) -> serde_json::Value {
     let parameters = reflection["entryPoints"][0]["parameters"]
         .as_array()
@@ -429,7 +432,7 @@ fn reflected_abi(reflection: &serde_json::Value, word_storage: bool) -> serde_js
     )
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn write_fields(output: &mut String, parameter: &serde_json::Value, prefix: &str, base: u64) {
     use std::fmt::Write;
     let binding = &parameter["binding"];
@@ -453,10 +456,10 @@ fn write_fields(output: &mut String, parameter: &serde_json::Value, prefix: &str
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn main() {}
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn pack_fields(
     output: &mut String,
     ty: &serde_json::Value,
@@ -512,7 +515,7 @@ fn pack_fields(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn enum_values(abi: &[u8], name: &str) -> std::collections::BTreeMap<String, u32> {
     std::str::from_utf8(abi)
         .expect("shader ABI is UTF-8")
@@ -530,7 +533,7 @@ fn enum_values(abi: &[u8], name: &str) -> std::collections::BTreeMap<String, u32
         .collect()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn prepare_portable_shader(output: &std::path::Path, source: &str) -> String {
     use std::process::Command;
     let filename = format!(
@@ -591,36 +594,41 @@ fn prepare_portable_shader(output: &std::path::Path, source: &str) -> String {
     filename
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn compile_present_shaders(output: &std::path::Path) {
-    println!("cargo:rerun-if-changed=src/surface/present.wgsl");
-    let source = include_str!("src/surface/present.wgsl");
-    let module = naga::front::wgsl::parse_str(source)
-        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
-    let info = naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::IMMEDIATES,
-    )
-    .validate(&module)
-    .expect("validate native presentation shader");
-    let mut options = naga::back::spv::Options::default();
-    // The vertex computes Vulkan's top-left framebuffer convention directly.
-    options
-        .flags
-        .remove(naga::back::spv::WriterFlags::ADJUST_COORDINATE_SPACE);
-    for entry in &module.entry_points {
-        let words = naga::back::spv::write_vec(
-            &module,
-            &info,
-            &options,
-            Some(&naga::back::spv::PipelineOptions {
-                shader_stage: entry.stage,
-                entry_point: entry.name.clone(),
-            }),
-        )
-        .expect("compile native presentation shader");
-        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-        std::fs::write(output.join(format!("present_{}.spv", entry.name)), bytes)
-            .expect("write native presentation shader");
+    use shrimply_slang_build::{Compiler, Target};
+    use std::path::PathBuf;
+    let shaders = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("shaders");
+    let artifacts = Compiler::new(&shaders, output).compile(
+        &shaders.join("present.slang"),
+        Target::VulkanWordStorage,
+        &["vertex", "fragment"],
+    );
+    let reflection: serde_json::Value =
+        serde_json::from_slice(&artifacts.reflection).expect("Slang presentation reflection");
+    let placement = reflection["parameters"]
+        .as_array()
+        .expect("presentation parameters")
+        .iter()
+        .find(|parameter| parameter["name"] == "placement")
+        .expect("presentation placement");
+    let fields = placement["type"]["elementType"]["fields"]
+        .as_array()
+        .expect("presentation placement fields");
+    for (name, offset, size) in [
+        ("rect", 0, 16),
+        ("viewport", 16, 8),
+        ("rotation", 24, 4),
+        ("premultiplied", 28, 4),
+    ] {
+        let field = fields
+            .iter()
+            .find(|field| field["name"] == name)
+            .unwrap_or_else(|| panic!("missing presentation field {name}"));
+        assert_eq!(
+            field["binding"]["offset"].as_u64().unwrap_or_default(),
+            offset
+        );
+        assert_eq!(field["binding"]["size"].as_u64(), Some(size));
     }
 }

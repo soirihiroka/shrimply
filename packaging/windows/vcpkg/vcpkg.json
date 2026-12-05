@@ -19,6 +19,7 @@
         "swscale",
         "vorbis",
         "vpx",
+        "vulkan",
         "x264",
         "x265",
         "zlib"

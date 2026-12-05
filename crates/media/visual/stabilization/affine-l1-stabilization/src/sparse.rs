@@ -1,46 +1,26 @@
 //! Shared source-faithful sparse tracking, with native dispatch of the same Slang kernel.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos"
-))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 use shrimply_vision::gpu::TrackingJob;
 use shrimply_vision::{FlowOptions, GrayImage, Track};
 
-#[cfg(target_os = "macos")]
-use shrimply_render_metal::Renderer as Device;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use ika_video_render::Renderer as Device;
+#[cfg(target_os = "macos")]
+use shrimply_render_metal::Renderer as Device;
 
 /// Reuses the compute context across all pairs in an analysis chunk.
 #[cfg_attr(
-    not(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "macos"
-    )),
+    not(any(target_os = "linux", target_os = "android", target_os = "macos")),
     derive(Default)
 )]
 pub struct Tracker {
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "macos"
-    ))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     device: Option<Device>,
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "macos"
-    ))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     calibrated: bool,
 }
 
-#[cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos"
-))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 impl Default for Tracker {
     fn default() -> Self {
         Self {
@@ -67,11 +47,7 @@ impl Tracker {
         if points.is_empty() || options.window > shrimply_vision::gpu::MAX_WINDOW {
             return shrimply_vision::track(previous, current, points, options);
         }
-        #[cfg(any(
-            target_os = "linux",
-            target_os = "android",
-            target_os = "macos"
-        ))]
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
         if let Some(device) = self.device.as_mut() {
             let packing_started = std::time::Instant::now();
             let job = TrackingJob::new(previous, current, points, options)?;

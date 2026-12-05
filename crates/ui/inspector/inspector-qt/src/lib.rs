@@ -67,15 +67,20 @@ pub fn install(session: &EditorSession) {
         shrimply_editor_state::preferences::snapshot(&session.preferences).default_text_font_family;
     CONTROLLER.with_borrow_mut(|controller| {
         assert!(controller.is_none(), "Qt inspector is already installed");
-        *controller = Some(
-            InspectorController::new(
-                session.project.clone(),
-                session.player_state.clone(),
-                session.selection_state.clone(),
-            )
-            .with_default_text_font(default_font.clone())
-            .with_property_clipboard(session.property_clipboard.clone()),
+        let core = InspectorController::new(
+            session.project.clone(),
+            session.player_state.clone(),
+            session.selection_state.clone(),
+        )
+        .with_default_text_font(default_font.clone())
+        .with_property_clipboard(session.property_clipboard.clone());
+        #[cfg(any(target_os = "linux", windows))]
+        let core = core.with_analysis_backend(
+            shrimply_inspector_core::InspectorAnalysisBackend::default()
+                .camera(shrimply_preview_render_vulkan::analysis::camera)
+                .transparent_fill(shrimply_preview_render_vulkan::analysis::transparent_fill),
         );
+        *controller = Some(core);
     });
     PROPERTY_CLIPBOARD.with_borrow_mut(|clipboard| {
         assert!(

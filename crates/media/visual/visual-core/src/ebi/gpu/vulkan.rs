@@ -75,9 +75,9 @@ impl<T> VulkanOutput<T> {
             bridge
         };
         let target = &bridge.image;
-        let semaphore = submit_external(target, device, queue)?;
+        let semaphore = target.release_after_rendering(device, queue)?;
         transfer(&bridge.native, semaphore)?;
-        acquire_external(target, device, queue)?;
+        target.acquire_for_rendering(device, queue)?;
         let texture = super::texture_2d(
             device,
             "Ika Vulkan video frame",
@@ -150,37 +150,13 @@ impl<T> VulkanOutput<T> {
             self.target = Some((size, target));
         }
         let target = &self.target.as_ref().expect("Ebi Vulkan target").1;
-        acquire_external(target, device, &self.renderer.queue)?;
+        target.acquire_for_rendering(device, &self.renderer.queue)?;
         draw(
             &mut self.renderer,
             &target.output.create_view(&Default::default()),
         )?;
-        let semaphore = submit_external(target, &self.renderer.device, &self.renderer.queue)?;
+        let semaphore = target.release_after_rendering(&self.renderer.device, &self.renderer.queue)?;
         Ok((semaphore, exported))
     }
 }
 
-fn acquire_external(
-    target: &ExternalImage,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-) -> Result<(), String> {
-    let mut acquire = device.create_command_encoder(&Default::default());
-    target.acquire_external(&mut acquire)?;
-    queue
-        .submit([acquire.finish()])
-        .ok_or("acquire Ebi Vulkan texture")?;
-    Ok(())
-}
-
-fn submit_external(
-    target: &ExternalImage,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-) -> Result<u64, String> {
-    let mut layout = device.create_command_encoder(&Default::default());
-    target.prepare_external_layout(&mut layout);
-    let mut release = device.create_command_encoder(&Default::default());
-    target.release_external(&mut release)?;
-    target.submit(queue, [layout.finish(), release.finish()], true)
-}

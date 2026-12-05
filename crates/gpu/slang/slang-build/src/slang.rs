@@ -21,7 +21,6 @@ static DLL_SEARCH_INITIALIZED: Once = Once::new();
 #[repr(C)]
 pub enum Target {
     Spirv,
-    Cuda,
     Metal,
     Host,
     Vulkan,
@@ -151,7 +150,6 @@ impl Compiler {
             | Target::Vulkan
             | Target::VulkanPortable
             | Target::VulkanWordStorage => "spv",
-            Target::Cuda => "cu",
             Target::Metal => "metal",
             Target::Host => "cpp",
             Target::Wgsl => "wgsl",

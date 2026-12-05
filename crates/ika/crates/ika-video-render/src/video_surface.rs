@@ -25,6 +25,9 @@ pub fn decoder_backend() -> Result<ika_video::DecoderBackend, String> {
     if let Some(nvdec) = &device.nvdec {
         return Ok(nvdec.clone());
     }
+    if device.va.is_null() {
+        return Ok(ika_video::DecoderBackend::Software);
+    }
     let retained = unsafe { ika_video::HardwareDevice::retain(device.va) }?;
     Ok(ika_video::DecoderBackend::Hardware(retained))
 }
@@ -315,7 +318,7 @@ impl Renderer {
         let image_count = native.img.iter().take_while(|image| **image != 0).count();
         if !matches!(image_count, 1 | 2) {
             return Err(format!(
-                "Expected one multiplane or two single-plane Intel video images, received {image_count}"
+                "Expected one multiplane or two single-plane Vulkan video images, received {image_count}"
             ));
         }
         let mut barriers = Vec::new();

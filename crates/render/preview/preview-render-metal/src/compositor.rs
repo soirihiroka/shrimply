@@ -686,9 +686,7 @@ impl Compositor {
             };
             let mut parameters = layer.parameters;
             if let Some(region) = generated_region {
-                shrimply_render_core::place_canvas_region(
-                    &mut parameters, region,
-                );
+                shrimply_render_core::place_canvas_region(&mut parameters, region);
             }
             if let Some(rgba_pitch) = rgba_pitch {
                 parameters.rgba_pitch = rgba_pitch;

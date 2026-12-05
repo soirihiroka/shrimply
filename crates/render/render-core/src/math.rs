@@ -4,9 +4,6 @@ use num_traits::Float;
 pub use panko::Color;
 pub use panko_geometry::{Mat3, Vec2, inverse_bilinear_quad, projective_point, transform_point2};
 
-pub type Float3 = [f32; 3];
-pub type Float4 = [f32; 4];
-pub type Float4x4 = [f32; 16];
 pub type CubicControls<T> = [T; 4];
 
 pub fn inverse_affine(matrix: panko::Mat3) -> Option<panko::Mat3> {

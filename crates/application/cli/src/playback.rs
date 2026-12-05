@@ -25,7 +25,12 @@ pub fn benchmark(
     shrimply_process_reporting::diagnostics::init();
     #[cfg(not(target_os = "macos"))]
     let report = benchmark::run(project, frames, |project, observer| {
-        shrimply_preview_render_vulkan::worker::spawn_worker(project, Default::default(), Some(observer), None)
+        shrimply_preview_render_vulkan::worker::spawn_worker(
+            project,
+            Default::default(),
+            Some(observer),
+            None,
+        )
     })?;
     #[cfg(target_os = "macos")]
     let report = benchmark::run(project, frames, |project, observer| {

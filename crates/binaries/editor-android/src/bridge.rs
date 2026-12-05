@@ -3,6 +3,7 @@ pub(crate) mod export;
 mod recording;
 
 use crate::runtime::{Runtime, SharedLifecycle};
+use ika_video_render::surface::Renderer;
 use jni::sys::{JNIEnv, jboolean, jfloat, jfloatArray, jint, jlong, jobject};
 use jni::{
     EnvUnowned,
@@ -14,7 +15,6 @@ use ndk::native_window::NativeWindow;
 use panko_core as math;
 use serde_json::{Value, json};
 use shrimply_player_core as player;
-use ika_video_render::surface::Renderer;
 use std::{
     sync::{
         Arc, Condvar, Mutex, OnceLock,
@@ -1004,8 +1004,7 @@ impl RenderState {
                         .upload_rgba(drawing.size(), &pixels)
                         .expect("transfer Android editor UI")
                 });
-                let mut layer =
-                    ika_video_render::surface::Layer::full(texture, (width, height));
+                let mut layer = ika_video_render::surface::Layer::full(texture, (width, height));
                 layer.premultiplied = true;
                 layer.sampling = ika_video_render::surface::Sampling::Nearest;
                 renderer

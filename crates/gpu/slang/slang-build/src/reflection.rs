@@ -29,7 +29,7 @@ struct AbiReflection<'a> {
 #[derive(Clone, Copy)]
 struct StructOptions {
     alignment_override: Option<usize>,
-    device_copy: bool,
+    native: bool,
 }
 
 pub fn generate_module(
@@ -81,7 +81,7 @@ pub fn generate_module(
                 &abi,
                 StructOptions {
                     alignment_override: Some(CONSTANT_BUFFER_ALIGNMENT),
-                    device_copy: false,
+                    native: false,
                 },
                 &mut generated_structs,
                 &mut output,
@@ -121,7 +121,7 @@ pub fn generate_abi(reflection: &Value, abi_reflection: &[u8]) -> String {
                 &abi,
                 StructOptions {
                     alignment_override: None,
-                    device_copy: true,
+                    native: true,
                 },
                 &mut generated_structs,
                 &mut output,
@@ -536,7 +536,7 @@ fn generate_struct(
     size: usize,
     abi: &AbiReflection<'_>,
     alignment_override: Option<usize>,
-    device_copy: bool,
+    native: bool,
 ) -> String {
     assert_eq!(
         required_string(layout, "kind"),
@@ -549,7 +549,7 @@ fn generate_struct(
         .and_then(Value::as_array)
         .expect("reflected struct has no fields array");
     let alignment = alignment_override.unwrap_or_else(|| reflected_alignment(layout));
-    let derives = if device_copy {
+    let derives = if native {
         "Clone, Copy"
     } else {
         "Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize"
@@ -574,7 +574,7 @@ fn generate_struct(
         if offset > end {
             output.push_str(&format!(
                 "        {}_padding_{padding}: [u8; {}],\n",
-                if device_copy { "pub " } else { "" },
+                if native { "pub " } else { "" },
                 offset - end
             ));
             padding += 1;
@@ -606,7 +606,7 @@ fn generate_struct(
     if size > end {
         output.push_str(&format!(
             "        {}_padding_{padding}: [u8; {}],\n",
-            if device_copy { "pub " } else { "" },
+            if native { "pub " } else { "" },
             size - end
         ));
     }
@@ -695,7 +695,7 @@ fn generate_structs(
         size,
         abi,
         options.alignment_override,
-        options.device_copy,
+        options.native,
     ));
 }
 
