@@ -55,7 +55,7 @@ const { chromium } = require('playwright-core');
       }
       const program = [
         'type Row = { value: Number }',
-        'let rows = read<List<Row>>("' + origin + '/values.csv?version=1.2#chart")',
+        'let rows = read<List<Row, 1>>("' + origin + '/values.csv?version=1.2#chart")',
         'let texture = read<Texture>("' + origin + '/image")',
         'assert(texture.size() == [160, 96])',
         'assert(read<String>("' + origin + '/empty.txt") == "")',

@@ -40,7 +40,7 @@ fn remote_csv_and_png_share_a_session_cache_and_refetch_on_restart() {
     let write_source = |offset| {
         std::fs::write(&entry, format!(r#"
 type Sample = {{ value: Number }}
-let rows = read<List<Sample>>("{origin}/values.csv?version=1.2#chart")
+let rows = read<List<Sample, 1>>("{origin}/values.csv?version=1.2#chart")
 let image = read<Texture>("{origin}/image?raw=1")
 assert(image.size() == [160, 96])
 wait(rows[0].value * 1s + {offset}s)
