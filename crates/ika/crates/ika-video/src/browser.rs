@@ -1,4 +1,4 @@
-use super::{MAX_ACTIVE_CURSORS, Metadata, Mode};
+use super::{Metadata, Mode};
 use futures_channel::oneshot;
 use js_sys::{Object, Reflect, Uint8Array};
 use panko_core::Time;
@@ -311,16 +311,11 @@ impl BrowserDecoder {
         }
         let worker = connection()?;
         let cursor = format!("{}:{consumer}", self.id);
-        if !self.slots.contains_key(&cursor) && self.slots.len() == MAX_ACTIVE_CURSORS {
-            let expired = self.slots.iter().find(|(_, slot)| !slot.seen)
-                .map(|(key, _)| key.clone())
-                .ok_or_else(|| format!("Ika video supports up to {MAX_ACTIVE_CURSORS} simultaneously visible video cursors"))?;
-            self.slots.remove(&expired);
-            cancel(&worker, &expired, true);
-        }
         let slot = self.slots.entry(cursor.clone()).or_default();
         if slot.source != source.0.id {
-            cancel(&worker, &cursor, false);
+            if slot.source != 0 {
+                cancel(&worker, &cursor, false);
+            }
             *slot = Cursor {
                 source: source.0.id,
                 ..Default::default()
@@ -367,9 +362,10 @@ impl BrowserDecoder {
             if let Some((previous, _)) = &slot.current {
                 set(&sample, "previous", &JsValue::from_f64(*previous))?;
             }
+            let pending = worker.send(next_id(), &sample)?;
             slot.target = Some((time, mode));
             slot.last_error = None;
-            slot.queued = Some(worker.send(next_id(), &sample)?);
+            slot.queued = Some(pending);
         }
         if let Some(error) = &slot.last_error {
             return Err(error.clone());

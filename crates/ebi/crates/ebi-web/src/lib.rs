@@ -104,7 +104,6 @@ pub struct Player {
     renderer: Renderer,
     scene: Option<Scene>,
     presented: Option<Arc<Recording>>,
-    _instance: wgpu::Instance,
 }
 
 #[wasm_bindgen]
@@ -133,7 +132,7 @@ impl Player {
         configuration.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         surface.configure(&device, &configuration);
-        let graphics = Graphics::new(device.clone(), queue, configuration.format);
+        let graphics = Graphics::new(instance, device.clone(), queue, configuration.format);
         if let Some(error) = validation.pop().await {
             return Err(JsError::new(&format!(
                 "Configure Ebi WebGPU renderer: {error}"
@@ -147,7 +146,6 @@ impl Player {
             renderer: Renderer::default(),
             scene: None,
             presented: None,
-            _instance: instance,
         })
     }
 
@@ -237,14 +235,15 @@ impl Player {
         } else {
             VideoMode::Scrub
         };
-        self.draw_with_bakes(milliseconds, mode).await
+        self.draw_with_bakes(milliseconds, mode).await.map(|_| ())
     }
 
     pub async fn draw_exact_async(&mut self, milliseconds: f64) -> Result<(), JsError> {
         for _ in 0..1800 {
-            self.draw_with_bakes(milliseconds, VideoMode::Export)
-                .await?;
-            if !self.renderer.video_pending() {
+            if self
+                .draw_with_bakes(milliseconds, VideoMode::Export)
+                .await?
+            {
                 return Ok(());
             }
             let wait = js_sys::Promise::new(&mut |accept, _| {
@@ -262,10 +261,14 @@ impl Player {
                 .await
                 .map_err(|_| JsError::new("video export wait failed"))?;
         }
-        Err(JsError::new("timed out waiting for an exact video frame"))
+        Err(JsError::new("timed out presenting an exact Ebi frame"))
     }
 
-    async fn draw_with_bakes(&mut self, milliseconds: f64, mode: VideoMode) -> Result<(), JsError> {
+    async fn draw_with_bakes(
+        &mut self,
+        milliseconds: f64,
+        mode: VideoMode,
+    ) -> Result<bool, JsError> {
         self.graphics.playback.wait_for_slot().await?;
         for _ in 0..128 {
             let (result, bake) = TextureBake::capture(|| self.draw_mode(milliseconds, mode));
@@ -296,12 +299,12 @@ impl Player {
 
     /// Evaluate and present one sample at an elapsed browser-clock time.
     pub fn draw(&mut self, milliseconds: f64) -> Result<(), JsError> {
-        self.draw_mode(milliseconds, VideoMode::Scrub)
+        self.draw_mode(milliseconds, VideoMode::Scrub).map(|_| ())
     }
 }
 
 impl Player {
-    fn draw_mode(&mut self, milliseconds: f64, mode: VideoMode) -> Result<(), JsError> {
+    fn draw_mode(&mut self, milliseconds: f64, mode: VideoMode) -> Result<bool, JsError> {
         self.graphics.playback.ready()?;
         if !milliseconds.is_finite() || milliseconds < 0. {
             return Err(JsError::new("Playback time must be nonnegative and finite"));
@@ -333,19 +336,19 @@ impl Player {
             .record_gpu_video(scene, time, &options, mode)
             .map_err(|error| JsError::new(&error))?;
         if mode == VideoMode::Export && self.renderer.video_pending() {
-            return Ok(());
+            return Ok(false);
         }
         if self
             .presented
             .as_ref()
             .is_some_and(|previous| Arc::ptr_eq(previous, &recording))
         {
-            return Ok(());
+            return Ok(true);
         }
         self.presented = None;
         let Some(texture) = acquire_frame(&self.surface, &self.graphics, &self.configuration)?
         else {
-            return Ok(());
+            return Ok(false);
         };
         let view = texture.texture.create_view(&Default::default());
         self.graphics
@@ -355,7 +358,7 @@ impl Player {
         self.graphics.queue.present(texture);
         self.graphics.playback.presented(&self.graphics.queue);
         self.presented = Some(recording);
-        Ok(())
+        Ok(true)
     }
 
     fn show_animation(&mut self, animation: Animation) -> Result<f64, JsError> {
@@ -402,6 +405,7 @@ struct Graphics {
     gpu: GpuRenderer,
     texture_gpu: Option<GpuRenderer>,
     playback: playback::Playback,
+    _instance: wgpu::Instance,
 }
 
 impl Drop for Graphics {
@@ -411,20 +415,32 @@ impl Drop for Graphics {
 }
 
 impl Graphics {
-    fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+    fn new(
+        instance: wgpu::Instance,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+    ) -> Self {
         Self {
             playback: playback::Playback::new(&device),
             gpu: GpuRenderer::new(device.clone(), queue.clone(), format),
             device,
             queue,
             texture_gpu: None,
+            _instance: instance,
         }
     }
 
     async fn headless() -> Result<Self, JsError> {
-        let adapter = request_adapter(&browser_instance()).await?;
+        let instance = browser_instance();
+        let adapter = request_adapter(&instance).await?;
         let (device, queue) = request_device(&adapter).await?;
-        Ok(Self::new(device, queue, wgpu::TextureFormat::Rgba8Unorm))
+        Ok(Self::new(
+            instance,
+            device,
+            queue,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ))
     }
 
     async fn bake(&mut self, bake: TextureBake) -> Result<(), JsError> {
