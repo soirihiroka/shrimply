@@ -3348,6 +3348,9 @@ version = "0.1.0"
 dependencies = [
  "panko",
  "serde",
+ "serde_json",
+ "shrimply-gpu-cuda",
+ "shrimply-resource-pipeline",
  "shrimply-slang-build",
  "wgpu",
 ]
@@ -9408,9 +9411,7 @@ dependencies = [
  "num-traits",
  "panko",
  "panko-geometry",
- "serde",
  "serde_json",
- "shrimply-gpu-cuda",
  "shrimply-slang-build",
 ]
 
