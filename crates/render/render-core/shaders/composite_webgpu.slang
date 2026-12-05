@@ -18,7 +18,6 @@ struct BufferParameters {
 struct AlignedLayer {
   uint width;
   uint height;
-  uint pitch;
   uint mode;
   float opacity;
   uint background;
@@ -27,11 +26,24 @@ struct AlignedLayer {
 [[vk::binding(5, 0)]] ConstantBuffer<AlignedLayer> aligned_layer;
 [[vk::binding(6, 0)]] RWStructuredBuffer<uint> aligned_output;
 
+Color straight_color(int2 pixel) {
+  let sample = foreground.Load(int3(pixel, 0));
+  return color_unpremultiply(color(sample.r, sample.g, sample.b, sample.a));
+}
+
 [shader("fragment")]
 float4 straight_alpha(float4 position : SV_Position) : SV_Target {
-  let sample = foreground.Load(int3(int2(position.xy), 0));
-  let result = color_unpremultiply(color(sample.r, sample.g, sample.b, sample.a));
+  let result = straight_color(int2(position.xy));
   return float4(result.r, result.g, result.b, result.a);
+}
+
+[shader("compute")][numthreads(16, 16, 1)]
+void pack_straight_rgba(uint3 id : SV_DispatchThreadID) {
+  uint width, height;
+  foreground.GetDimensions(width, height);
+  if (id.x >= width || id.y >= height)
+    return;
+  aligned_output[id.y * width + id.x] = color_to_rgba(straight_color(int2(id.xy)));
 }
 
 [shader("fragment")]
@@ -46,7 +58,7 @@ void composite_aligned(uint3 id : SV_DispatchThreadID) {
   if (id.x >= aligned_layer.width || id.y >= aligned_layer.height)
     return;
   let index = id.y * aligned_layer.width + id.x;
-  let source = color_from_rgba(packed_rgba.Load(4u * (id.y * aligned_layer.pitch + id.x)));
+  let source = color_from_rgba(packed_rgba.Load(4u * index));
   uint bottom = aligned_layer.background;
   if (aligned_layer.first == 0u) bottom = aligned_output[index];
   let result = blend_over(source, color_from_rgba(bottom), LayerBlendMode(aligned_layer.mode),

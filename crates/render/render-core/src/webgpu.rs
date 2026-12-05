@@ -12,7 +12,10 @@ fn shader(device: &wgpu::Device) -> wgpu::ShaderModule {
 
 pub struct Compositor {
     straight_alpha: wgpu::RenderPipeline,
+    #[cfg(target_os = "macos")]
     buffer_rgba: wgpu::RenderPipeline,
+    #[cfg(target_os = "macos")]
+    pack_rgba: wgpu::ComputePipeline,
 }
 
 impl Compositor {
@@ -47,7 +50,10 @@ impl Compositor {
         };
         Self {
             straight_alpha: pipeline("straight_alpha"),
+            #[cfg(target_os = "macos")]
             buffer_rgba: pipeline("buffer_rgba"),
+            #[cfg(target_os = "macos")]
+            pack_rgba: compute(device, &shader, "pack_straight_rgba"),
         }
     }
 
@@ -70,6 +76,7 @@ impl Compositor {
         );
     }
 
+    #[cfg(target_os = "macos")]
     pub fn unpack_rgba(
         &self,
         device: &wgpu::Device,
@@ -96,6 +103,59 @@ impl Compositor {
             target,
         );
     }
+
+    #[cfg(target_os = "macos")]
+    pub fn pack_rgba(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::TextureView,
+        output: &wgpu::Buffer,
+    ) {
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Shrimply straight RGBA output"),
+            layout: &self.pack_rgba.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: output.as_entire_binding(),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&self.pack_rgba);
+        pass.set_bind_group(0, &bindings, &[]);
+        let size = source.texture().size();
+        dispatch(&mut pass, [size.width, size.height]);
+    }
+}
+
+fn dispatch(pass: &mut wgpu::ComputePass<'_>, [width, height]: [u32; 2]) {
+    const WORKGROUP_SIDE: u32 = 16;
+    pass.dispatch_workgroups(
+        width.div_ceil(WORKGROUP_SIDE),
+        height.div_ceil(WORKGROUP_SIDE),
+        1,
+    );
+}
+
+fn compute(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    entry: &str,
+) -> wgpu::ComputePipeline {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry),
+        layout: None,
+        module: shader,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
 }
 
 fn uniform<const N: usize>(device: &wgpu::Device, words: [u32; N]) -> wgpu::Buffer {
@@ -111,7 +171,6 @@ pub struct AlignedCompositor(wgpu::ComputePipeline);
 
 pub struct AlignedLayer<'a> {
     pub source: &'a wgpu::Buffer,
-    pub pitch: u32,
     pub mode: LayerBlendMode,
     pub opacity: f32,
 }
@@ -119,16 +178,7 @@ pub struct AlignedLayer<'a> {
 impl AlignedCompositor {
     pub fn new(device: &wgpu::Device) -> Self {
         let shader = shader(device);
-        Self(
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("Shrimply aligned compositor"),
-                layout: None,
-                module: &shader,
-                entry_point: Some("composite_aligned"),
-                compilation_options: Default::default(),
-                cache: None,
-            }),
-        )
+        Self(compute(device, &shader, "composite_aligned"))
     }
 
     pub fn render<'a>(
@@ -150,11 +200,11 @@ impl AlignedCompositor {
                 [
                     width,
                     height,
-                    layer.pitch,
                     layer.mode as u32,
                     layer.opacity.to_bits(),
                     background,
                     u32::from(index == 0),
+                    0,
                     0,
                 ],
             );
@@ -177,12 +227,7 @@ impl AlignedCompositor {
                 ],
             });
             pass.set_bind_group(0, &resources, &[]);
-            const WORKGROUP_SIDE: u32 = 16;
-            pass.dispatch_workgroups(
-                width.div_ceil(WORKGROUP_SIDE),
-                height.div_ceil(WORKGROUP_SIDE),
-                1,
-            );
+            dispatch(&mut pass, size);
         }
     }
 }

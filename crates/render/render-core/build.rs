@@ -28,6 +28,7 @@ fn compile_shaders() {
             "full_screen",
             "straight_alpha",
             "buffer_rgba",
+            "pack_straight_rgba",
             "composite_aligned",
         ],
     );

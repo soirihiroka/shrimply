@@ -8227,6 +8227,7 @@ name = "shrimply-gpu-vulkan"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "ndk",
  "pollster",
  "tracing",
  "wgpu",

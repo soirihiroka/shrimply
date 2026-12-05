@@ -54,7 +54,7 @@ tempfile.workspace = true
 ffmpeg-next.workspace = true
 libc.workspace = true
 
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android", windows))'.dependencies]
 shrimply-gpu-vulkan.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

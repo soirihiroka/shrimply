@@ -126,10 +126,6 @@ impl Drop for ExternalImage {
 }
 
 impl Renderer {
-    pub fn device_uuid(&self) -> [u8; vk::UUID_SIZE] {
-        self.device.device_uuid()
-    }
-
     /// Copies GPU storage only. Completing the transfer lets WGPU reuse its target.
     pub fn copy_external(&self, source: &ExternalImage, value: u64) -> Result<Buffer, String> {
         let length = (source.width as usize)

@@ -84,7 +84,6 @@ impl Renderer {
             &target,
             sources.iter().map(|(params, source)| AlignedLayer {
                 source,
-                pitch: width,
                 mode: params.blend_mode,
                 opacity: params.opacity,
             }),
