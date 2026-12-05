@@ -139,9 +139,15 @@ impl VideoDecoderSession {
         max_pixels: Option<i64>,
         allow_software: bool,
     ) -> Result<Self, String> {
-        if let Some(decoder) = Self::open_vendor(source, track, max_pixels, cancellation.as_ref())?
+        #[cfg(target_os = "linux")]
+        if let Some(decoder) =
+            crate::vendor::VendorSession::open(source, track, max_pixels, cancellation.as_ref())?
         {
-            return Ok(decoder);
+            return Ok(Self(Session::Vendor(decoder.prefer_cuda(
+                backend,
+                max_pixels,
+                cancellation.as_ref(),
+            ))));
         }
         FfmpegSession::open_inner(
             source,

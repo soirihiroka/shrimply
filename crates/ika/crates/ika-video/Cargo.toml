@@ -21,6 +21,7 @@ ndk = { version = "0.9", default-features = false }
 ffmpeg-next = { workspace = true, features = ["static"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libloading.workspace = true
 shrimply-codec-ipc = { path = "../../../../vendor/libcodec/codec-ipc" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

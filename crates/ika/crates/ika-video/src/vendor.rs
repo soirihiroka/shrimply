@@ -1,4 +1,5 @@
-use crate::{DecodeControl, DecodeControls, DecodedVisual, NextFrame, VideoFrame};
+use crate::vendor_cuda::CudaFrames;
+use crate::{DecodeControl, DecodeControls, DecodedVisual, DecoderBackend, NextFrame, VideoFrame};
 use ffmpeg_next::{self as ffmpeg, sys};
 use panko_core::{Fraction, Time, fraction_new, time_from_frame};
 use shrimply_asset::AssetSnapshot;
@@ -25,12 +26,25 @@ const CANCELLATION_POLL_MS: i32 = 25;
 
 pub(crate) struct VendorSession {
     source: AssetSnapshot,
+    // Stop GPU writes before dropping the frame retained by an outstanding request.
     process: Worker,
-    subscriber: Subscriber<VideoService, [u8], ()>,
-    _node: Node<VideoService>,
+    transport: Transport,
     info: VideoInfo,
     next: u64,
-    pending: Option<u64>,
+    pending: Option<Pending>,
+}
+
+enum Transport {
+    Shared {
+        subscriber: Subscriber<VideoService, [u8], ()>,
+        _node: Node<VideoService>,
+    },
+    Cuda(CudaFrames),
+}
+
+struct Pending {
+    index: u64,
+    gpu_frame: Option<ffmpeg::frame::Video>,
 }
 
 struct Worker {
@@ -80,16 +94,75 @@ impl VendorSession {
         pixel_limit: Option<i64>,
         cancellation: Option<&DecodeControl>,
     ) -> Result<Option<Self>, String> {
+        Self::open_with_transport(source, track, pixel_limit, cancellation, None)
+    }
+
+    pub(crate) fn prefer_cuda(
+        self,
+        backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
+        pixel_limit: Option<i64>,
+        cancellation: Option<&DecodeControl>,
+    ) -> Self {
+        let has_cuda_provider = self
+            .source
+            .path()
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("r3d"))
+            && std::env::var_os("SHRIMPLY_CODEC_WORKER")
+                .map(PathBuf::from)
+                .is_some_and(|path| path.with_file_name("libshrimply-red-cuda.so").is_file());
+        if !has_cuda_provider {
+            return self;
+        }
+        let mut parameters = ffmpeg::codec::Parameters::new();
+        unsafe {
+            let raw = &mut *parameters.as_mut_ptr();
+            raw.width = self.info.width as i32;
+            raw.height = self.info.height as i32;
+            raw.codec_type = sys::AVMediaType::AVMEDIA_TYPE_VIDEO;
+        }
+        let Ok(DecoderBackend::Hardware(device)) = backend(&parameters) else {
+            return self;
+        };
+        if device.kind() != sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA {
+            return self;
+        }
+        let open = || {
+            let gpu = CudaFrames::new(&device, self.info.width, self.info.height)?;
+            Self::open_with_transport(&self.source, 0, pixel_limit, cancellation, Some(gpu))
+        };
+        match open() {
+            Ok(Some(gpu)) if gpu.info == self.info => gpu,
+            Ok(_) => self,
+            Err(error) => {
+                tracing::debug!(%error, "Using CPU RED decoding");
+                self
+            }
+        }
+    }
+
+    fn open_with_transport(
+        source: &AssetSnapshot,
+        track: u32,
+        pixel_limit: Option<i64>,
+        cancellation: Option<&DecodeControl>,
+        gpu: Option<CudaFrames>,
+    ) -> Result<Option<Self>, String> {
         let Some(executable) = std::env::var_os("SHRIMPLY_CODEC_WORKER").map(PathBuf::from) else {
             return Ok(None);
         };
         let Some(extension) = source.path().extension().and_then(|ext| ext.to_str()) else {
             return Ok(None);
         };
-        let codec = extension.to_ascii_lowercase();
+        let codec = if gpu.is_some() {
+            "r3d-cuda".into()
+        } else {
+            extension.to_ascii_lowercase()
+        };
         let provider = match codec.as_str() {
             "braw" => "libshrimply-braw.so",
             "r3d" => "libshrimply-red.so",
+            "r3d-cuda" => "libshrimply-red-cuda.so",
             _ => return Ok(None),
         };
         if track != 0
@@ -108,15 +181,24 @@ impl VendorSession {
             std::process::id(),
             NEXT_CHANNEL.fetch_add(1, Ordering::Relaxed)
         );
-        let node = NodeBuilder::new()
-            .create::<VideoService>()
-            .map_err(|error| error.to_string())?;
-        let service = video_channel(&node, &name)?;
-        let subscriber = service
-            .subscriber_builder()
-            .create()
-            .map_err(|error| error.to_string())?;
-        let mut child = Command::new(executable)
+        let mut command = Command::new(executable);
+        let transport = if let Some(gpu) = gpu {
+            command.env("SHRIMPLY_CODEC_CUDA_UUID", gpu.device_uuid()?);
+            Transport::Cuda(gpu)
+        } else {
+            let node = NodeBuilder::new()
+                .create::<VideoService>()
+                .map_err(|error| error.to_string())?;
+            let subscriber = video_channel(&node, &name)?
+                .subscriber_builder()
+                .create()
+                .map_err(|error| error.to_string())?;
+            Transport::Shared {
+                subscriber,
+                _node: node,
+            }
+        };
+        let mut child = command
             .arg(&name)
             .arg(codec)
             .arg(path)
@@ -148,8 +230,7 @@ impl VendorSession {
         Ok(Some(Self {
             source: source.clone(),
             process,
-            subscriber,
-            _node: node,
+            transport,
             info,
             next: 0,
             pending: None,
@@ -179,6 +260,21 @@ impl VendorSession {
     }
 
     pub(crate) fn next_frame(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
+        let result = self.read_frame(controls);
+        if let Err(error) = &result
+            && matches!(self.transport, Transport::Cuda(_))
+            && let Some(mut cpu) =
+                Self::open(&self.source, 0, None, controls.into_iter().flatten().next())?
+        {
+            tracing::warn!(%error, "Retrying RED frame on CPU");
+            cpu.next = self.next;
+            *self = cpu;
+            return self.read_frame(controls);
+        }
+        result
+    }
+
+    fn read_frame(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
         let superseded = || {
             controls
                 .iter()
@@ -192,13 +288,26 @@ impl VendorSession {
             return Ok(NextFrame::EndOfStream);
         };
         self.source.verify_current()?;
-        let sample = loop {
+        let frame = loop {
             if self.pending.is_none() {
-                self.process
-                    .input
-                    .write_all(&self.next.to_le_bytes())
-                    .map_err(|error| format!("Request vendor frame: {error}"))?;
-                self.pending = Some(self.next);
+                let result = match &self.transport {
+                    Transport::Shared { .. } => {
+                        self.pending = Some(Pending {
+                            index: self.next,
+                            gpu_frame: None,
+                        });
+                        self.process.input.write_all(&self.next.to_le_bytes())
+                    }
+                    Transport::Cuda(cuda) => {
+                        let (gpu_frame, request) = cuda.frame(self.next)?;
+                        self.pending = Some(Pending {
+                            index: self.next,
+                            gpu_frame: Some(gpu_frame),
+                        });
+                        self.process.input.write_all(&request)
+                    }
+                };
+                result.map_err(|error| format!("Request vendor frame: {error}"))?;
             }
             if !self.process.wait(superseded)? {
                 return Ok(NextFrame::Superseded);
@@ -211,20 +320,35 @@ impl VendorSession {
             if ready != [1] {
                 return Err("Invalid codec worker response".into());
             }
-            let sample = self
-                .subscriber
-                .receive()
-                .map_err(|error| error.to_string())?
-                .ok_or("Codec worker did not publish a frame")?;
-            if self.pending.take() == Some(self.next) {
-                break sample;
+            let pending = self
+                .pending
+                .take()
+                .expect("ready vendor frame was requested");
+            let sample = match &self.transport {
+                Transport::Shared { subscriber, .. } => Some(
+                    subscriber
+                        .receive()
+                        .map_err(|error| error.to_string())?
+                        .ok_or("Codec worker did not publish a frame")?,
+                ),
+                Transport::Cuda(_) => None,
+            };
+            if pending.index == self.next {
+                break (pending.gpu_frame, sample);
             }
         };
         if superseded() {
             return Ok(NextFrame::Superseded);
         }
         self.source.verify_current()?;
-        let frame = self.frame_from_sample(sample)?;
+        let frame = match frame {
+            (Some(mut gpu), _) => {
+                gpu.set_color_range(ffmpeg::color::Range::JPEG);
+                VideoFrame::new(gpu)?
+            }
+            (_, Some(sample)) => self.frame_from_sample(sample)?,
+            _ => return Err("Missing vendor frame".into()),
+        };
         self.next += 1;
         Ok(NextFrame::Frame((time, Arc::new(frame))))
     }

@@ -24,6 +24,10 @@ int shrimply_video_open_v1(const char *path, void **clip, struct shrimply_video_
 int shrimply_video_read_v1(void *clip, uint64_t index, uint8_t *output, size_t capacity);
 void shrimply_video_close_v1(void *clip);
 
+/* Optional CUDA provider. The importer writes RGBA16 to the caller-owned
+   device allocation and closes the import before returning. */
+int shrimply_video_read_cuda_v1(void *clip, uint64_t index, const uint8_t handle[64], uint32_t pitch);
+
 #ifdef __cplusplus
 }
 #endif

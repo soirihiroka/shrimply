@@ -6,6 +6,8 @@ use std::io::{self, Read, Write};
 pub type VideoService = ipc_threadsafe::Service;
 pub type VideoSample = Sample<VideoService, [u8], ()>;
 pub const RGB48_BYTES_PER_PIXEL: u32 = 6;
+pub const CUDA_MEMORY_HANDLE_BYTES: usize = 64;
+pub const CUDA_FRAME_REQUEST_BYTES: usize = 8 + 4 + CUDA_MEMORY_HANDLE_BYTES;
 // FFmpeg readers may touch the bytes immediately after a plane.
 pub const FRAME_PADDING: usize = 64;
 
@@ -33,7 +35,7 @@ pub use iceoryx2::{
 };
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VideoInfo {
     pub width: u32,
     pub height: u32,

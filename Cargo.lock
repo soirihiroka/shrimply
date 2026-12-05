@@ -3747,6 +3747,7 @@ dependencies = [
  "futures-channel",
  "js-sys",
  "libc",
+ "libloading 0.9.1",
  "ndk",
  "panko-core",
  "shrimply-asset",

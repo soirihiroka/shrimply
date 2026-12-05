@@ -3,7 +3,7 @@ ROOT := $(abspath ../..)
 BUILD := $(ROOT)/target/nonfree-codec
 FFMPEG := $(ROOT)/external/ffmpeg
 
-.PHONY: all worker braw red fdk package-braw
+.PHONY: all worker braw red red-cuda fdk package-braw
 all: worker
 
 $(BUILD):
@@ -14,6 +14,7 @@ worker: | $(BUILD)
 	install -m755 "$(BUILD)/cargo/release/shrimply-codec-worker" "$(BUILD)/shrimply-codec-worker"
 
 CARGO ?= cargo
+NVCC ?= nvcc
 
 # BRAW_SDK is the extracted Linux SDK directory containing Include/.
 braw: worker
@@ -25,6 +26,12 @@ red: worker
 	test -f "$(RED_SDK)/Include/R3DSDK.h"
 	$(CXX) -std=c++17 -O2 -fPIC -shared -I"$(RED_SDK)/Include" red.cpp \
 		-L"$(RED_SDK)/Lib/linux64" -lR3DSDKPIC-cpp11 -pthread -ldl -o "$(BUILD)/libshrimply-red.so"
+
+red-cuda: worker
+	test -f "$(RED_SDK)/Include/R3DSDKCuda.h"
+	$(NVCC) -x cu -std=c++17 -O2 -arch=compute_75 -Xcompiler=-fPIC,-pthread -shared \
+		-DSHRIMPLY_RED_CUDA -I"$(RED_SDK)/Include" red.cpp \
+		-L"$(RED_SDK)/Lib/linux64" -lR3DSDKPIC-cpp11 -ldl -o "$(BUILD)/libshrimply-red-cuda.so"
 
 # Stage only the runtime libraries designated redistributable by the SDK.
 package-braw: braw

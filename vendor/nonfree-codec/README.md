@@ -12,6 +12,8 @@ make -C vendor/nonfree-codec red RED_SDK=/path/to/RED-R3D-SDK
 
 For RED R3D SDK 9.2.1, set `RED_SDK` to the extracted `R3DSDKv9_2_1` directory and `R3DSDK_DIR` to its `Redistributable/linux` subdirectory.
 
+With the CUDA toolkit installed, `make -C vendor/nonfree-codec red red-cuda RED_SDK=/path/to/R3DSDKv9_2_1` adds the optional NVIDIA adapter. Set `NVCC` if the toolkit is outside `PATH` or requires a specific host compiler. Keep both RED adapters beside the worker.
+
 Set `SHRIMPLY_CODEC_WORKER` to the absolute path of `target/nonfree-codec/shrimply-codec-worker`. Keep the selected adapter libraries beside that executable. Set `BRAW_RUNTIME_DIR` to the absolute path of the matching installed Blackmagic runtime, or `R3DSDK_DIR` to the absolute path of the RED runtime directory. Video assets go through the regular native decoder. Only the main video track is exposed by these adapters. Audio uses the standard application path when FFmpeg can demux it from the original clip.
 
 `make -C vendor/nonfree-codec fdk` builds a separate LGPL-only FFmpeg library set against the installed FDK AAC development package. The FDK build exposes AAC decoding and encoding via FFmpeg’s FFI. The worker does not yet route AAC packets to that library set.
@@ -20,7 +22,9 @@ Set `SHRIMPLY_CODEC_WORKER` to the absolute path of `target/nonfree-codec/shrimp
 
 The shared video session starts one worker per open vendor clip. The worker publishes decoded RGB48 frames as loaned iceoryx2 samples. The app attaches the sample to its existing reference-counted FFmpeg frame, and releasing that frame returns the loan. The control pipe carries only frame ordinals, metadata and completion signals. Seeking uses the SDK’s frame index and rational source timing.
 
-The consumer reads shared memory without copying the frame. RED’s adapter decodes into the loan directly. The BRAW adapter copies the SDK-rendered image into the loan once. The BRAW manual processing API accepts caller-provided buffers for a future direct path. Cross-process GPU surfaces need a separate platform handle path. [iceoryx2 loaned samples](https://docs.rs/iceoryx2/latest/iceoryx2/port/publisher/struct.Publisher.html) · [Blackmagic RAW SDK](https://documents.blackmagicdesign.com/DeveloperManuals/BlackmagicRAW-SDK.pdf#page=99)
+For CPU output, the consumer reads shared memory without copying the frame. RED decodes into the loan directly. The BRAW adapter copies the SDK-rendered image into the loan once. [iceoryx2 loaned samples](https://docs.rs/iceoryx2/latest/iceoryx2/port/publisher/struct.Publisher.html)
+
+On Linux with the CUDA adapter and a compatible NVIDIA renderer, RED decompresses and debayers on the GPU. The app allocates the destination on the renderer's CUDA device and sends the worker a CUDA IPC handle. The worker matches the adapter UUID, writes RGBA16 on the GPU, and acknowledges completion after synchronizing its stream and closing the imported handle. The app retains the frame through the Vulkan transfer. The preview converts to RGBA8 on the GPU. Unsupported RED clips and software consumers use the iceoryx2 CPU path. Blackmagic RAW currently uses the CPU frame transport. [Chromium SharedImage video transport](https://chromium.googlesource.com/chromium/src/media/+/aa0df145796f4d8c147afa0b7816b5499793bfbd/mojo/mojom/video_frame_mojom_traits.cc) · [CUDA IPC](https://docs.nvidia.com/cuda/cuda-c-programming-guide/#interprocess-communication)
 
 ## Distribution
 

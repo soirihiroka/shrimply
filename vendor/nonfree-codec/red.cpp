@@ -7,6 +7,10 @@
 #include <memory>
 #include <new>
 
+#ifdef SHRIMPLY_RED_CUDA
+#include "red_cuda.hpp"
+#endif
+
 namespace {
 
 struct RedRuntime {
@@ -19,6 +23,9 @@ struct Clip {
     std::unique_ptr<R3DSDK::Clip> source;
     R3DSDK::ImageProcessingSettings settings{};
     shrimply_video_info_v1 info{};
+#ifdef SHRIMPLY_RED_CUDA
+    std::unique_ptr<RedCuda> cuda;
+#endif
 };
 
 } // namespace
@@ -29,8 +36,15 @@ int shrimply_video_open_v1(const char* path, void** out, shrimply_video_info_v1*
     if (!runtime || runtime[0] != '/') return -2;
     auto clip = std::unique_ptr<Clip>(new (std::nothrow) Clip);
     if (!clip) return -2;
+#ifdef SHRIMPLY_RED_CUDA
+    const int device = select_cuda_device(std::getenv("SHRIMPLY_CODEC_CUDA_UUID"));
+    if (device < 0) return -4;
+    constexpr auto options = OPTION_RED_CUDA;
+#else
+    constexpr auto options = OPTION_RED_NONE;
+#endif
     clip->runtime.attempted = true;
-    if (R3DSDK::InitializeSdk(runtime, OPTION_RED_NONE) != R3DSDK::ISInitializeOK) return -2;
+    if (R3DSDK::InitializeSdk(runtime, options) != R3DSDK::ISInitializeOK) return -2;
     try {
         clip->source = std::make_unique<R3DSDK::Clip>(path);
         if (clip->source->Status() != R3DSDK::LSClipLoaded) return -3;
@@ -39,6 +53,11 @@ int shrimply_video_open_v1(const char* path, void** out, shrimply_video_info_v1*
         clip->info.frames = clip->source->VideoFrameCount();
         if (!set_video_rate(clip->info, clip->source->VideoAudioFramerate())) return -3;
         clip->source->GetDefaultImageProcessingSettings(clip->settings);
+#ifdef SHRIMPLY_RED_CUDA
+        clip->cuda = std::make_unique<RedCuda>(device);
+        const uint64_t pixels = uint64_t{clip->info.width} * clip->info.height;
+        if (pixels == 0 || pixels > SIZE_MAX / 6 || !clip->cuda->open(*clip->source, pixels * 6)) return -4;
+#endif
     } catch (...) { return -3; }
     *info = clip->info;
     *out = clip.release();
@@ -67,3 +86,12 @@ int shrimply_video_read_v1(void* handle, uint64_t index, uint8_t* output, size_t
 void shrimply_video_close_v1(void* clip) {
     delete static_cast<Clip*>(clip);
 }
+
+#ifdef SHRIMPLY_RED_CUDA
+int shrimply_video_read_cuda_v1(void* handle, uint64_t index, const uint8_t* frame, uint32_t pitch) {
+    auto* clip = static_cast<Clip*>(handle);
+    if (!clip) return -1;
+    try { return clip->cuda->read(*clip->source, clip->settings, clip->info, index, frame, pitch); }
+    catch (...) { return -3; }
+}
+#endif
