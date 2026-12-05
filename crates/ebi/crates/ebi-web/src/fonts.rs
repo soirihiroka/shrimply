@@ -1,11 +1,12 @@
 use ebi_core::{cache::Cache, digest};
+use ebi_data::font::WebFont;
 use ebi_runtime::ebi_lang::{
     MemorySources, Sources,
     source::{is_google_font_resource, is_remote},
 };
 use js_sys::{Array, Date, Promise, Reflect, Uint8Array};
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -16,14 +17,14 @@ use web_sys::{
     Response, ResponseInit, Window,
 };
 
-const EDITOR_FAMILY: &str = "JetBrains Mono";
-const FALLBACK_SANS_FAMILY: &str = "Noto Sans";
 pub(super) const RESOURCE_CACHE_ENTRIES: usize = 64;
 const FONT_CACHE: &str = "ebi-google-fonts-v1";
 const CATALOG_MISS_MS: f64 = 5.0 * 60.0 * 1000.0;
-const DEFAULT_FACES: [&str; 4] = [
+const MONOSPACE_FACES: [&str; 2] = [
     "https://raw.githubusercontent.com/google/fonts/main/ofl/jetbrainsmono/JetBrainsMono[wght].ttf",
     "https://raw.githubusercontent.com/google/fonts/main/ofl/jetbrainsmono/JetBrainsMono-Italic[wght].ttf",
+];
+const FALLBACK_FACES: [&str; 2] = [
     "https://raw.githubusercontent.com/google/fonts/main/ofl/notosans/NotoSans[wdth,wght].ttf",
     "https://raw.githubusercontent.com/google/fonts/main/ofl/notosans/NotoSans-Italic[wdth,wght].ttf",
 ];
@@ -35,7 +36,7 @@ const URBANIST_FACES: [&str; 2] = [
 type ResourceSnapshot = (Arc<Vec<u8>>, String);
 
 thread_local! {
-    static DEFAULTS: OnceCell<()> = const { OnceCell::new() };
+    static FONTS: RefCell<BTreeMap<WebFont, Promise>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 pub(super) struct WebSources {
@@ -157,29 +158,64 @@ impl Sources for WebSources {
 }
 
 pub(super) async fn load_defaults() -> Result<(), JsError> {
-    if DEFAULTS.with(|fonts| fonts.get().is_some()) {
-        return Ok(());
-    }
+    let fonts: Array = [WebFont::Sans, WebFont::Monospace, WebFont::Fallback]
+        .into_iter()
+        .map(font)
+        .collect();
+    JsFuture::from(Promise::all(&fonts))
+        .await
+        .map_err(|error| js_error("Could not load the Ebi fonts", error))?;
+    Ok(())
+}
+
+pub(super) fn font(face: WebFont) -> Promise {
+    FONTS.with_borrow_mut(|fonts| {
+        fonts
+            .entry(face)
+            .or_insert_with(|| {
+                future_to_promise(async move {
+                    if let Err(error) = load_font(face).await {
+                        let error = if face == WebFont::Sans {
+                            match JsFuture::from(font(WebFont::Fallback)).await {
+                                Ok(_) => {
+                                    WebFont::use_sans_fallback();
+                                    return Ok(JsValue::UNDEFINED);
+                                }
+                                Err(error) => error,
+                            }
+                        } else {
+                            error.into()
+                        };
+                        FONTS.with_borrow_mut(|fonts| fonts.remove(&face));
+                        return Err(error);
+                    }
+                    Ok(JsValue::UNDEFINED)
+                })
+            })
+            .clone()
+    })
+}
+
+async fn load_font(face: WebFont) -> Result<(), JsError> {
+    ebi_data::font::configure_web_fonts();
     let window = web_sys::window()
         .ok_or_else(|| JsError::new("Ebi resource downloads require a browser window"))?;
-    let required = request_faces(&window, &DEFAULT_FACES)?;
-    let urbanist = request_faces(&window, &URBANIST_FACES);
+    let urls = match face {
+        WebFont::Sans => &URBANIST_FACES,
+        WebFont::Monospace => &MONOSPACE_FACES,
+        WebFont::Fallback => &FALLBACK_FACES,
+    };
     let mut budget = ebi_data::Limits::default().max_bytes;
-    let faces = read_faces(&DEFAULT_FACES, required, &mut budget).await?;
-    configure_defaults(&window, &faces).await?;
-    if let Ok(replies) = urbanist
-        && let Ok(faces) = read_faces(&URBANIST_FACES, replies, &mut budget).await
-    {
-        let _ = ebi_data::font::register_font_faces(&faces);
+    let faces = read_faces(urls, request_faces(&window, urls)?, &mut budget).await?;
+    ebi_data::font::register_font_faces(&faces).map_err(|error| JsError::new(&error))?;
+    if face == WebFont::Monospace {
+        register_editor_font(&window, &faces[0]).await?;
     }
     Ok(())
 }
 
-async fn configure_defaults(window: &Window, faces: &[Arc<Vec<u8>>]) -> Result<(), JsError> {
-    if DEFAULTS.with(|fonts| fonts.get().is_some()) {
-        return Ok(());
-    }
-    let editor = FontFace::new_with_u8_array(EDITOR_FAMILY, &faces[0])
+async fn register_editor_font(window: &Window, bytes: &[u8]) -> Result<(), JsError> {
+    let editor = FontFace::new_with_u8_array(WebFont::Monospace.family(), bytes)
         .map_err(|error| js_error("could not create the editor font", error))?;
     JsFuture::from(
         editor
@@ -188,9 +224,6 @@ async fn configure_defaults(window: &Window, faces: &[Arc<Vec<u8>>]) -> Result<(
     )
     .await
     .map_err(|error| js_error("could not load the editor font", error))?;
-    if DEFAULTS.with(|fonts| fonts.get().is_some()) {
-        return Ok(());
-    }
     let document = window
         .document()
         .ok_or_else(|| JsError::new("Ebi needs a browser document"))?;
@@ -198,11 +231,6 @@ async fn configure_defaults(window: &Window, faces: &[Arc<Vec<u8>>]) -> Result<(
         .fonts()
         .add(&editor)
         .map_err(|error| js_error("could not register the editor font", error))?;
-    ebi_data::font::configure_web_fonts(FALLBACK_SANS_FAMILY, EDITOR_FAMILY, faces)
-        .map_err(|error| JsError::new(&error))?;
-    DEFAULTS.with(|fonts| {
-        let _ = fonts.set(());
-    });
     Ok(())
 }
 

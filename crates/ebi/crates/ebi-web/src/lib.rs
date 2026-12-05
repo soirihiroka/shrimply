@@ -179,7 +179,10 @@ impl Player {
 
     /// Prepare the main module and return its duration in seconds.
     pub fn load(&mut self, path: &str) -> Result<f64, JsValue> {
-        let prepared = self.evaluator.prepare(path, &Default::default())?;
+        let prepared = self
+            .evaluator
+            .prepare(path, &Default::default())
+            .map_err(|diagnostic| self.evaluator.diagnostic(path, diagnostic))?;
         self.show_animation(prepared.animation).map_err(Into::into)
     }
 

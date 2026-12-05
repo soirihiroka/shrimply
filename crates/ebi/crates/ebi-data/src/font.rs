@@ -4,7 +4,7 @@ pub(crate) mod portable;
 use ebi_core::{Font, Fraction, Geometry, TextSegment, Unit, Vec2, verify::Bounds};
 pub use ika_fonts::{FontChange, FontEpoch, ShapedText, subscribe};
 #[cfg(target_arch = "wasm32")]
-pub use portable::configure_web_fonts;
+pub use portable::{WebFont, configure_web_fonts};
 #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
 pub use portable::{family_available, register_font_faces};
 use std::sync::Arc;

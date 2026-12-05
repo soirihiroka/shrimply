@@ -12,7 +12,7 @@ type Evaluator = {
 };
 type EbiWeb = {
   default(options: { module_or_path: Response }): Promise<unknown>;
-  load_default_fonts(): Promise<void>;
+  load_editor_font(): Promise<void>;
   configure_video_worker(url: string): void;
   CodeEditor: new (source: string) => EditorModel;
   Evaluator: new (width: number, height: number, frameRate: number, captureResult: boolean) => Evaluator;
@@ -67,13 +67,10 @@ function runtime(base: URL) {
   return loading;
 }
 
-let fonts: Promise<void> | undefined;
-
 function setupExample(
   example: Example,
   ebi: EbiWeb,
   frameRate: Promise<number>,
-  getFonts: () => Promise<void>,
   preview: ReturnType<typeof mountPreview> | undefined,
   createInspector: ((canvas: HTMLCanvasElement) => Promise<Player>) | undefined,
   signal: AbortSignal,
@@ -84,7 +81,7 @@ function setupExample(
   const status = root.querySelector<HTMLOutputElement>(".ebi-evaluation-status")!;
   const result = root.querySelector<HTMLElement>(".ebi-result");
   const paintInspector = result && createInspector
-    ? inspectorTextLayer(result, createInspector, getFonts, signal)
+    ? inspectorTextLayer(result, createInspector, ebi.load_editor_font, signal)
     : undefined;
   const model = new ebi.CodeEditor(source);
   example.model = model;
@@ -112,7 +109,7 @@ function setupExample(
   async function evaluate(request: number, source: string, edits: Map<string, string>) {
     const loaded: { evaluation?: Evaluation } = {};
     try {
-      const rate = preview ? (await Promise.all([frameRate, getFonts()]))[0] : defaultFrameRate;
+      const rate = preview ? await frameRate : defaultFrameRate;
       if (signal.aborted || revision !== request) return;
       evaluator ??= new ebi.Evaluator(previewWidth, previewHeight, rate, !!result);
       const engine = evaluator;
@@ -120,14 +117,7 @@ function setupExample(
         loaded.evaluation?.free();
         loaded.evaluation = undefined;
         const overrides = reflection.encode(values);
-        try {
-          loaded.evaluation = await engine.evaluate(source, overrides);
-        } catch (error) {
-          if (preview || !/no (?:system )?font is available|no usable font family/.test(describe(error))) throw error;
-          await getFonts();
-          if (signal.aborted || revision !== request) throw error;
-          loaded.evaluation = await engine.evaluate(source, overrides);
-        }
+        loaded.evaluation = await engine.evaluate(source, overrides);
         return JSON.parse(loaded.evaluation.metadata);
       }
       let metadata: Metadata;
@@ -221,7 +211,6 @@ async function mountAll(
     : Promise.resolve(defaultFrameRate);
   const ebi = await runtime(base);
   if (signal.aborted) return;
-  const getFonts = () => fonts ??= ebi.load_default_fonts().catch(() => { fonts = undefined; });
   const createPlayer = (canvas: HTMLCanvasElement) => ebi.Player.create(canvas, false);
   const starts = new Map<Element, () => void>();
   const observer = new IntersectionObserver((entries) => {
@@ -239,7 +228,7 @@ async function mountAll(
         if (!hasGpu) throw new Error("This preview needs a browser with WebGPU enabled.");
         return createPlayer(canvas);
       }, frameRate, signal) : undefined;
-      setupExample(example, ebi, frameRate, getFonts, preview,
+      setupExample(example, ebi, frameRate, preview,
         hasGpu ? createPlayer : undefined, signal)();
     });
     observer.observe(example.root);

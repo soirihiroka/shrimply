@@ -1,7 +1,8 @@
 # Quickstart
 
 ```ebi-demo-open
-let sans = Font(["Noto Sans JP", "sans-serif"])
+let google_fonts = reflect(false, label="Google font demo")
+let sans = google_fonts ? Font(["Noto Sans JP", "sans-serif"]) : Font(["sans-serif"])
 let greeting = reflect("Hello World", label="Greeting")
 let title = <Text font={sans} font_size={72pt} font_weight={650} fill="light1">{greeting}</Text>
 
@@ -52,18 +53,22 @@ title.write(duration = 800ms)
 wait(550ms)
 title.edit("Hello Ebi!", animation = "type", duration = 550ms)
 
-let fonts = [
-    Font(["Lobster", "sans-serif"]),
-    Font(["Playfair Display", "serif"]),
-    Font(["Bricolage Grotesque", "sans-serif"]),
-    Font(["Rubik", "sans-serif"])
-]
 wait(100ms)
-for font in fonts {
-    title.edit(font = font)
-    wait(100ms)
+if google_fonts {
+    let fonts = [
+        Font(["Lobster", "sans-serif"]),
+        Font(["Playfair Display", "serif"]),
+        Font(["Bricolage Grotesque", "sans-serif"]),
+        Font(["Rubik", "sans-serif"])
+    ]
+    for font in fonts {
+        title.edit(font = font)
+        wait(100ms)
+    }
+    title.edit(font = sans)
+} else {
+    wait(400ms)
 }
-title.edit(font = sans)
 wait(80ms)
 
 let longest_flight = 880ms
@@ -116,7 +121,7 @@ title.uncreate(duration = 700ms)
 wait(200ms)
 ```
 
-Change the text in `title.edit("Hello Ebi!", ...)` to try a different greeting. The later font edits keep that text. Save the source as `hello.ebi` and drag it onto a Shrimply video track, or render it from the terminal.
+Change the text in `title.edit("Hello Ebi!", ...)` to try a different greeting. Enable **Google font demo** to download those fonts and see the greeting cycle through them. Save the source as `hello.ebi` and drag it onto a Shrimply video track, or render it from the terminal.
 
 Change `seed` to try different tosses. The [random source](functions.md#random-values) gives each shape repeatable directions, heights, and spins.
 
