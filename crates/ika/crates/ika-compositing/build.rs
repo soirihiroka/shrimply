@@ -21,6 +21,9 @@ fn compile() {
             "apply_pixel_effect",
         ],
     );
-    std::fs::write(output.join("bindings.rs"), generate_webgpu(&artifacts.abi))
-        .expect("write Ika compositing bindings");
+    std::fs::write(
+        output.join("bindings.rs"),
+        generate_webgpu(&artifacts.abi, &artifacts.reflection),
+    )
+    .expect("write Ika compositing bindings");
 }

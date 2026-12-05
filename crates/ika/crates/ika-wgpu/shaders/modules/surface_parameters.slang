@@ -48,6 +48,6 @@ IKA_SURFACE_ABI float ika_periodic_coverage(float phase, float width, float foot
 }
 
 IKA_SURFACE_ABI float4 ika_shade_surface(float4 color, float tone) {
-    let range = choose(color.rgb, float3(1.0) - color.rgb, tone > 0.0);
+    let range = tone > 0.0 ? float3(1.0) - color.rgb : color.rgb;
     return float4(color.rgb + tone * range, color.a);
 }

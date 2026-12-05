@@ -1,4 +1,3 @@
-import material_support;
 import material_noise;
 #include "geometry.slang"
 #include "surface_parameters.slang"
@@ -17,7 +16,7 @@ float paper_strands(float2 local, float pixel_size, float spacing, uint seed) {
     for (int y = 0; y < 2; y += 1) {
         for (int x = 0; x < 2; x += 1) {
             let cell = first + int2(x, y);
-            let hash = ika_noise_hash(cell, seed);
+            let hash = noise_hash(cell, seed);
             // An excluded center is at least one cell away. Even at the
             // largest filter radius, jitter, length, and width stay inside that limit.
             let jitter = float2(hash, frac(hash * 251.0)) - 0.5;
@@ -48,7 +47,7 @@ float paper_texture(float2 local, float pixel_size, uint seed) {
     let long = paper_strands(local, pixel_size, 2.7, salt ^ 17u);
     let fine = paper_strands(local, pixel_size, 1.3, salt ^ 43u);
     let cell_size = 1.35;
-    let grain = ika_filtered_gradient_noise(
+    let grain = filtered_gradient_noise(
         local / cell_size + float2(0.29, 0.37), pixel_size / cell_size, salt ^ 83u);
     return 0.33 * long + 0.20 * fine + 0.045 * grain;
 }
