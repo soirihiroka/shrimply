@@ -62,7 +62,6 @@ impl DecodeMode {
     pub const fn realtime(self) -> bool {
         matches!(self, Self::Continuous | Self::LocalScrub)
     }
-
 }
 
 pub type DecodeControls<'a> = [Option<&'a DecodeControl>; 2];
@@ -553,6 +552,82 @@ impl VideoDecoderSession {
         self.active_request = None;
     }
 
+    fn frame_at(
+        &mut self,
+        position: Time,
+        cached: Option<DecodedVisual>,
+        controls: DecodeControls<'_>,
+    ) -> Result<DecodeOutcome, String> {
+        let _measurement = shrimply_profiling::measure("Video decode / Interactive total");
+        if self.cancel_if_superseded(controls) {
+            return Ok(DecodeOutcome::Superseded(cached));
+        }
+        if let Some(frame) = cached_frame(cached.as_ref(), position, self.frame_duration) {
+            shrimply_profiling::increment("Video decoder retained state / Hit");
+            return Ok(DecodeOutcome::Frame(Some(frame)));
+        }
+        if self.decoder_eof && self.position_at_or_after_decoded_end(position) {
+            self.active_request = None;
+            let frame = cached.filter(|frame| frame.0 <= position).ok_or_else(|| {
+                self.missing_frame_error(position, "interactive request started at end-of-stream")
+            })?;
+            return Ok(DecodeOutcome::Frame(Some(frame)));
+        }
+
+        // Random interactive seeks deliberately return the first decoded frame. A later settled
+        // request takes the exact path and decodes from that keyframe to the requested timestamp.
+        let decode_to_target = self.can_decode_forward(
+            position,
+            self.frame_duration,
+            Some(Time::from_seconds(LOCAL_FORWARD_DECODE_SECONDS)),
+        );
+        let continuing_active_seek = self
+            .active_request
+            .as_ref()
+            .is_some_and(|request| request.target == position);
+        if !decode_to_target && !continuing_active_seek {
+            self.seek(position)?;
+        } else {
+            self.active_request = Some(DecodeRequestState {
+                target: position,
+                best_before: cached.clone().filter(|frame| frame.0 <= position),
+            });
+        }
+
+        let target = decode_to_target.then_some(position);
+        let mut progress = cached.clone().filter(|frame| frame.0 <= position);
+        let _packet_loop = shrimply_profiling::measure("Video decode / Interactive packet loop");
+        loop {
+            let frame = match self.next_frame(controls)? {
+                NextFrame::Frame(frame) => frame,
+                NextFrame::EndOfStream => {
+                    self.active_request = None;
+                    let frame = cached.filter(|frame| frame.0 <= position).ok_or_else(|| {
+                        self.missing_frame_error(
+                            position,
+                            "interactive request reached end-of-stream",
+                        )
+                    })?;
+                    return Ok(DecodeOutcome::Frame(Some(frame)));
+                }
+                NextFrame::Superseded => return Ok(DecodeOutcome::Superseded(progress)),
+            };
+            if frame.0 <= position {
+                progress = Some(frame.clone());
+                if let Some(request) = self.active_request.as_mut() {
+                    request.best_before = Some(frame.clone());
+                }
+            }
+            if target.is_some_and(|target| frame.0.saturating_add(self.frame_duration) < target) {
+                shrimply_profiling::increment(
+                    "Video decode / Frames skipped before requested timestamp",
+                );
+            } else {
+                return Ok(DecodeOutcome::Frame(Some(frame)));
+            }
+        }
+    }
+
     fn frame_at_exact(
         &mut self,
         position: Time,
@@ -806,7 +881,6 @@ impl VideoDecoderSession {
                 }
                 continue;
             }
-
 
             if self.eof_sent {
                 shrimply_profiling::increment("Video decode / Fatal receive errors");

@@ -1,0 +1,62 @@
+name: Ika SVG native and browser checks
+on: [push]
+permissions:
+  contents: read
+jobs:
+  ebi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: cachix/install-nix-action@v30
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.35.2/install
+          extra_nix_config: |
+            accept-flake-config = true
+            extra-substituters = https://cache.nixos-cuda.org https://shrimply.cachix.org
+            extra-trusted-public-keys = cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9MBN8oNan9M= shrimply.cachix.org-1:cAgdyBbGPgJZMWUP4PAQPVENeCYtGT7OPPkocvo+uuA=
+      - name: Enable Vulkan on the hosted runner
+        run: |
+          mesa=$(nix build --inputs-from . --no-link --print-out-paths 'nixpkgs#mesa^out')
+          driver=$(find "$mesa/share/vulkan/icd.d" -name 'lvp_icd*.json' -print -quit)
+          test -f "$driver"
+          echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
+          loader=$(nix build --inputs-from . --no-link --print-out-paths 'nixpkgs#vulkan-loader')
+          echo "LD_LIBRARY_PATH=$loader/lib" >> "$GITHUB_ENV"
+      - name: Add the SVG render and clipping probe
+        run: |
+          cat >> crates/ebi/crates/ebi-render/tests/media.rs <<'RUST'
+          #[test]
+          fn ika_svg_clipping_uses_the_same_pixels_for_rendering_and_picking() {
+              let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <defs><clipPath id="c"><rect width="50" height="100"/></clipPath></defs>
+              <g clip-path="url(#c)"><rect width="100" height="100" fill="red"/></g></svg>"#;
+              let mut renderer = Renderer::default();
+              let scene = renderer.prepare(scene("clipped.svg", bytes)).unwrap();
+              let options = Options::for_animation(scene.animation());
+              let frame = renderer.render(&scene, 0.into(), &options).unwrap();
+              for (x, visible) in [(125, true), (190, false)] {
+                  let alpha = frame.rgba[(90 * 320 + x) * 4 + 3];
+                  assert_eq!(alpha == 255, visible);
+                  let hit = renderer.pick(&scene, 0.into(), &options, [x as f32, 90.], 0.).unwrap();
+                  assert_eq!(hit.is_some(), visible);
+              }
+          }
+          RUST
+      - name: Native Ebi SVG and picking
+        env:
+          CARGO_BUILD_JOBS: '3'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          XDG_RUNTIME_DIR: /tmp/ebi-svg-runtime
+        run: |
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          nix develop .#gtk --accept-flake-config --command make -f Makefile -f /dev/stdin ika-svg-native <<'MAKE'
+          .PHONY: ika-svg-native
+          ika-svg-native: linux-ffmpeg
+          	$(FFMPEG_RUNTIME_ENV) $(MAKE) -C crates/ebi media-check picking-check
+          	$(FFMPEG_RUNTIME_ENV) $(CARGO) clippy --manifest-path crates/ebi/Cargo.toml -p ebi-data -p ebi-render --all-targets -- -D warnings
+          MAKE
