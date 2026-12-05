@@ -60,17 +60,10 @@ pub struct ManimItem {
 pub struct EbiItem {
     #[serde(default)]
     pub parameters: std::collections::BTreeMap<String, serde_json::Value>,
-    /// Viewport and time extent supplied by an in-memory Ebi export.
+    /// The immutable scene already validated by the Ebi command.
+    #[cfg(feature = "prepared-ebi-export")]
     #[serde(skip)]
-    pub export_viewport: Option<EbiExportViewport>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct EbiExportViewport {
-    pub size: CanvasSize,
-    pub rate: panko_core::Fraction,
-    pub dpi: u32,
-    pub duration: Option<Time>,
+    pub prepared_export: Option<std::sync::Arc<ebi_lang::Prepared>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

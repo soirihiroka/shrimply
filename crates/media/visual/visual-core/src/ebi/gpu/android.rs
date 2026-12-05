@@ -1,4 +1,4 @@
-use super::{Renderer, generated};
+use super::{RecordedVisual, Renderer, generated};
 use crate::generated::GeneratedFrame;
 use shrimply_gpu_vulkan::{HardwareOutput, device_for_uuid};
 
@@ -16,9 +16,12 @@ impl AndroidOutput {
         })
     }
 
-    pub fn render(&mut self, frame: &GeneratedFrame) -> Result<&HardwareOutput, String> {
+    pub fn render(
+        &mut self,
+        frame: &GeneratedFrame,
+        visual: &RecordedVisual,
+    ) -> Result<&HardwareOutput, String> {
         let size = generated::size(frame.render_size);
-        let visual = frame.visual.ebi().ok_or("expected an Ebi GPU recording")?;
         let renderer = &mut self.renderer;
         if self
             .target
