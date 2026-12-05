@@ -1,14 +1,12 @@
 use super::*;
 use ash::vk::Handle;
 use ffmpeg_next::sys;
-use std::ptr;
+use std::{ffi::CStr, ptr};
 #[cfg(target_os = "linux")]
 use std::{ffi::CString, path::PathBuf};
 
 #[cfg(target_os = "linux")]
-static SELECTED_DEVICE: OnceLock<PathBuf> = OnceLock::new();
-#[cfg(target_os = "linux")]
-static SELECTED_NVDEC: OnceLock<[u8; vk::UUID_SIZE]> = OnceLock::new();
+static SELECTED_ADAPTER: OnceLock<adapters::Adapter> = OnceLock::new();
 
 impl Device {
     /// Return an owned FFmpeg reference on the compositor's physical adapter.
@@ -61,17 +59,11 @@ impl Device {
             );
             return Ok(());
         };
-        if adapter.vendor == adapters::NVIDIA {
-            if SELECTED_NVDEC.set(adapter.uuid).is_err()
-                && SELECTED_NVDEC.get() != Some(&adapter.uuid)
-            {
-                return Err("The Vulkan adapter cannot change after startup".into());
-            }
-        } else if let Some(path) = adapter.render_node
-            && SELECTED_DEVICE.set(path.clone()).is_err()
-            && SELECTED_DEVICE.get() != Some(&path)
+        let uuid = adapter.uuid;
+        if SELECTED_ADAPTER.set(adapter).is_err()
+            && SELECTED_ADAPTER.get().map(|adapter| adapter.uuid) != Some(uuid)
         {
-            return Err("The Vulkan render node cannot change after startup".into());
+            return Err("The Vulkan adapter cannot change after startup".into());
         }
         Ok(())
     }
@@ -94,29 +86,9 @@ impl Device {
             };
             nvdec().or_else(|error| {
                 tracing::debug!(%error, "Using software video decoding with Vulkan composition");
-                Self::standalone()
+                Self::from_ffmpeg(ptr::null_mut(), create_vulkan_device(None)?, None, None)
             })
         }
-    }
-
-    fn standalone() -> Result<Self, String> {
-        let mut vulkan = ptr::null_mut();
-        let status = unsafe {
-            sys::av_hwdevice_ctx_create(
-                &mut vulkan,
-                sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
-                ptr::null(),
-                ptr::null_mut(),
-                0,
-            )
-        };
-        if status < 0 {
-            return Err(format!(
-                "Create Vulkan device: {}",
-                ffmpeg_next::Error::from(status)
-            ));
-        }
-        Self::from_ffmpeg(ptr::null_mut(), vulkan, None, None)
     }
 
     fn from_ffmpeg(
@@ -163,16 +135,20 @@ impl Device {
                     vk::Device::from_raw(native.act_dev as u64),
                 )
             };
+            let properties =
+                unsafe { instance.get_physical_device_queue_family_properties(physical) };
+            let required = vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE;
+            // FFmpeg records its assigned roles, which can omit other supported queue operations.
             let family = native.qf[..native.nb_qf as usize]
                 .iter()
-                .find(|family| {
-                    family.num > 0
-                        && family.flags
-                            & (vk::QueueFlags::COMPUTE | vk::QueueFlags::GRAPHICS).as_raw()
-                            == (vk::QueueFlags::COMPUTE | vk::QueueFlags::GRAPHICS).as_raw()
+                .filter(|family| family.num > 0)
+                .map(|family| family.idx as u32)
+                .find(|&index| {
+                    properties
+                        .get(index as usize)
+                        .is_some_and(|family| family.queue_flags.contains(required))
                 })
                 .ok_or("Vulkan device has no graphics/compute queue")?;
-            let family = family.idx as u32;
             #[cfg(ffmpeg_vulkan_queue_flags)]
             let flags = vk::DeviceQueueCreateFlags::from_raw(native.queue_flags);
             #[cfg(not(ffmpeg_vulkan_queue_flags))]
@@ -238,34 +214,73 @@ impl Device {
     }
 }
 
+fn create_vulkan_device(selector: Option<&CStr>) -> Result<*mut sys::AVBufferRef, String> {
+    let mut vulkan = ptr::null_mut();
+    let status = unsafe {
+        sys::av_hwdevice_ctx_create(
+            &mut vulkan,
+            sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
+            selector.map_or(ptr::null(), CStr::as_ptr),
+            ptr::null_mut(),
+            0,
+        )
+    };
+    if status < 0 {
+        return Err(format!(
+            "Create Vulkan device: {}",
+            ffmpeg_next::Error::from(status)
+        ));
+    }
+    Ok(vulkan)
+}
+
+#[cfg(target_os = "linux")]
+fn adapter_vulkan_device(adapter: &adapters::Adapter) -> Result<*mut sys::AVBufferRef, String> {
+    let selector = CString::new(uuid::Uuid::from_bytes(adapter.uuid).to_string())
+        .expect("Vulkan UUID contains no NUL");
+    create_vulkan_device(Some(&selector))
+}
+
 #[cfg(target_os = "linux")]
 fn linux_device() -> Result<Device, String> {
-    let render_node = SELECTED_DEVICE.get().cloned().or_else(|| {
-        std::env::var_os("SHRIMPLY_GPU_RENDER_NODE")
-            .or_else(|| std::env::var_os("SHRIMPLY_INTEL_DEVICE"))
-            .map(PathBuf::from)
-    });
-    let nvdec = || {
-        let (vulkan, decoder) = nvdec_device(SELECTED_NVDEC.get())?;
+    let render_node = std::env::var_os("SHRIMPLY_GPU_RENDER_NODE")
+        .or_else(|| std::env::var_os("SHRIMPLY_INTEL_DEVICE"))
+        .map(PathBuf::from);
+    let nvdec = |uuid| {
+        let (vulkan, decoder) = nvdec_device(uuid)?;
         Device::from_ffmpeg(ptr::null_mut(), vulkan, None, Some(decoder))
     };
-    let vaapi = || {
-        let (va, vulkan, node) = vaapi_device(render_node.as_deref())?;
-        Device::from_ffmpeg(va, vulkan, Some(node), None)
-    };
     match std::env::var("SHRIMPLY_GPU").as_deref() {
-        Ok("nvdec" | "cuda") => nvdec(),
-        Ok("vaapi" | "intel") => vaapi(),
-        Err(std::env::VarError::NotPresent) if SELECTED_NVDEC.get().is_some() => nvdec(),
-        Ok("auto" | "vulkan") | Err(std::env::VarError::NotPresent) if render_node.is_some() => {
-            vaapi()
-        }
+        Ok("nvdec" | "cuda") => nvdec(None),
+        Ok("vaapi" | "intel") => match render_node.as_deref() {
+            Some(node) => open_vaapi_device(&adapter_for_node(node)?),
+            None => vaapi_device(),
+        },
         Ok("auto" | "vulkan") | Err(std::env::VarError::NotPresent) => {
-            nvdec().or_else(|nvdec_error: String| {
-                vaapi().or_else(|vaapi_error: String| {
+            let pinned = render_node.as_deref().map(adapter_for_node).transpose()?;
+            if let Some(adapter) = pinned.as_ref().or_else(|| SELECTED_ADAPTER.get()) {
+                let hardware = if adapter.vendor == adapters::NVIDIA {
+                    nvdec(Some(&adapter.uuid))
+                } else {
+                    open_vaapi_device(adapter)
+                };
+                return hardware.or_else(|error| {
+                    tracing::debug!(%error, "Using software video decoding on the selected Vulkan adapter");
+                    Device::from_ffmpeg(
+                        ptr::null_mut(),
+                        adapter_vulkan_device(adapter)?,
+                        adapter.render_node.clone(),
+                        None,
+                    )
+                });
+            }
+            nvdec(None).or_else(|nvdec_error: String| {
+                vaapi_device().or_else(|vaapi_error: String| {
                     tracing::debug!(%nvdec_error, %vaapi_error, "Using software video decoding with Vulkan composition");
-                    Device::standalone()
-                        .map_err(|error| format!("{error}. NVDEC: {nvdec_error}. VA-API: {vaapi_error}"))
+                    let vulkan = create_vulkan_device(None).and_then(|vulkan| {
+                        Device::from_ffmpeg(ptr::null_mut(), vulkan, None, None)
+                    });
+                    vulkan.map_err(|error| format!("{error}. NVDEC: {nvdec_error}. VA-API: {vaapi_error}"))
                 })
             })
         }
@@ -330,22 +345,31 @@ pub(super) fn render_nodes() -> Result<Vec<PathBuf>, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn vaapi_device(
-    node: Option<&std::path::Path>,
-) -> Result<
-    (
-        *mut sys::AVBufferRef,
-        *mut sys::AVBufferRef,
-        std::path::PathBuf,
-    ),
-    String,
-> {
-    if let Some(node) = node {
-        return open_vaapi_device(node.to_path_buf());
-    }
+fn adapter_for_node(node: &std::path::Path) -> Result<adapters::Adapter, String> {
+    let node = node
+        .canonicalize()
+        .map_err(|error| format!("Open DRM render node {}: {error}", node.display()))?;
+    adapters()?
+        .into_iter()
+        .find(|adapter| {
+            adapter
+                .render_node
+                .as_ref()
+                .and_then(|path| path.canonicalize().ok())
+                .as_deref()
+                == Some(node.as_path())
+        })
+        .ok_or_else(|| format!("No Vulkan adapter for {}", node.display()))
+}
+
+#[cfg(target_os = "linux")]
+fn vaapi_device() -> Result<Device, String> {
     let mut errors = Vec::new();
-    for node in render_nodes()? {
-        match open_vaapi_device(node) {
+    for adapter in adapters()?
+        .iter()
+        .filter(|adapter| adapter.render_node.is_some())
+    {
+        match open_vaapi_device(adapter) {
             Ok(device) => return Ok(device),
             Err(error) => errors.push(error),
         }
@@ -357,27 +381,12 @@ fn vaapi_device(
 }
 
 #[cfg(target_os = "linux")]
-fn open_vaapi_device(
-    drm_path: PathBuf,
-) -> Result<(*mut sys::AVBufferRef, *mut sys::AVBufferRef, PathBuf), String> {
-    let selected = drm_path.canonicalize().ok().and_then(|node| {
-        adapters().ok()?.into_iter().find(|adapter| {
-            adapter
-                .render_node
-                .as_ref()
-                .and_then(|path| path.canonicalize().ok())
-                .as_deref()
-                == Some(node.as_path())
-        })
-    });
-    let selector = selected
+fn open_vaapi_device(adapter: &adapters::Adapter) -> Result<Device, String> {
+    let drm_path = adapter
+        .render_node
         .as_ref()
-        .and_then(|adapter| adapter.id.strip_prefix("vulkan:"))
-        .map(CString::new)
-        .transpose()
-        .map_err(|error| error.to_string())?;
-    let path = drm_path.to_str().ok_or("DRM path is not UTF-8")?;
-    let path = CString::new(path).map_err(|e| e.to_string())?;
+        .ok_or("Vulkan adapter has no DRM render node")?;
+    let path = CString::new(drm_path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
     let mut va = ptr::null_mut();
     let result = unsafe {
         sys::av_hwdevice_ctx_create(
@@ -395,33 +404,11 @@ fn open_vaapi_device(
             ffmpeg_next::Error::from(result)
         ));
     }
-    let mut vulkan = ptr::null_mut();
-    let result = unsafe {
-        if let Some(selector) = selector.as_ref() {
-            sys::av_hwdevice_ctx_create(
-                &mut vulkan,
-                sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
-                selector.as_ptr(),
-                ptr::null_mut(),
-                0,
-            )
-        } else {
-            sys::av_hwdevice_ctx_create_derived(
-                &mut vulkan,
-                sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
-                va,
-                0,
-            )
+    match adapter_vulkan_device(adapter) {
+        Ok(vulkan) => Device::from_ffmpeg(va, vulkan, Some(drm_path.clone()), None),
+        Err(error) => {
+            unsafe { sys::av_buffer_unref(&mut va) };
+            Err(error)
         }
-    };
-    if result < 0 {
-        unsafe {
-            sys::av_buffer_unref(&mut va);
-        }
-        return Err(format!(
-            "Create Vulkan device for VA-API: {}",
-            ffmpeg_next::Error::from(result)
-        ));
     }
-    Ok((va, vulkan, drm_path))
 }

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
 """Compare AAC-LC encoders at measured payload rates with aligned stereo PCM."""
 
 import argparse
@@ -243,7 +244,7 @@ def matched_rates(rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("encoder", type=Path, help="Optimized Rust ADTS encoder example")
+    parser.add_argument("encoder", type=Path, help="Optimized Shrimply AAC executable")
     parser.add_argument("--corpus", nargs="*", type=Path, default=[])
     parser.add_argument("--bitrates", nargs="+", type=int, default=[64, 96, 128, 192, 256, 320])
     parser.add_argument("--repeat", type=int, default=3)

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
 //! Shrimply AAC, an independent stereo AAC-LC encoder for offline export.
 
 mod bits;

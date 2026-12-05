@@ -516,7 +516,7 @@ struct PendingSubmission<P> {
 
 /// Shared non-blocking GPU preview worker loop used by Vulkan and Metal backends.
 pub fn run_gpu_worker<C, F>(
-    mut compositor: C,
+    backend: C,
     project: Project,
     config: RenderResourceConfig,
     mut channels: VideoWorkerChannels<F>,
@@ -524,6 +524,8 @@ pub fn run_gpu_worker<C, F>(
     C: GpuCompositor,
     F: From<<C::Pending as PendingGpuFrame>::Frame> + Send + 'static,
 {
+    // Event channel closure acknowledges shutdown after the GPU resources are released.
+    let mut compositor = backend;
     let _reset = PendingProjectReset {
         project: channels.pending_project.clone(),
         notification: channels.project_notification_pending.clone(),

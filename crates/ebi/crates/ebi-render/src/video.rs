@@ -121,6 +121,11 @@ impl Playback {
         self.clear();
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_webgpu(&mut self, device: wgpu::Device, queue: wgpu::Queue) {
+        self.decoder.set_webgpu(device, queue);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn notification(&self) -> Wake {
         let ready = self.ready.clone();

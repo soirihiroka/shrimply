@@ -43,6 +43,7 @@ struct Layout {
     y_size: usize,
     uv_size: usize,
     length: usize,
+    plane_count: usize,
 }
 
 fn frame_layout(source: &ffmpeg::frame::Video) -> Result<Layout, String> {
@@ -54,21 +55,26 @@ fn frame_layout(source: &ffmpeg::frame::Video) -> Result<Layout, String> {
         return Err("hardware video surface dimensions must be positive".into());
     }
     let context = unsafe { &*(*raw.hw_frames_ctx).data.cast::<sys::AVHWFramesContext>() };
-    let component_bytes = match context.sw_format {
-        sys::AVPixelFormat::AV_PIX_FMT_NV12 => 1,
-        sys::AVPixelFormat::AV_PIX_FMT_P010LE => 2,
+    let (component_bytes, packed) = match context.sw_format {
+        sys::AVPixelFormat::AV_PIX_FMT_NV12 => (1, false),
+        sys::AVPixelFormat::AV_PIX_FMT_P010LE => (2, false),
+        sys::AVPixelFormat::AV_PIX_FMT_RGBA64LE => (2, true),
         format => return Err(format!("Unsupported hardware video surface {format:?}")),
     };
     let width = raw.width as usize;
     let height = raw.height as usize;
     let pitch = width
-        .checked_mul(component_bytes)
+        .checked_mul(component_bytes * if packed { 4 } else { 1 })
         .ok_or("Video pitch overflow")?;
     let y_bytes = pitch
         .checked_mul(height)
         .ok_or("Video plane size overflow")?;
     let y_size = y_bytes.next_multiple_of(size_of::<u32>());
-    let uv_pitch = width.div_ceil(2) * 2 * component_bytes;
+    let uv_pitch = if packed {
+        0
+    } else {
+        width.div_ceil(2) * 2 * component_bytes
+    };
     let uv_size = uv_pitch
         .checked_mul(height.div_ceil(2))
         .ok_or("Video chroma size overflow")?;
@@ -85,6 +91,7 @@ fn frame_layout(source: &ffmpeg::frame::Video) -> Result<Layout, String> {
         y_size,
         uv_size,
         length,
+        plane_count: if packed { 1 } else { 2 },
     })
 }
 
@@ -287,6 +294,7 @@ impl Renderer {
             width,
             height,
             y_size,
+            plane_count,
             ..
         } = layout;
         let image_layout = if write {
@@ -316,9 +324,9 @@ impl Renderer {
         let mut waits = Vec::new();
         let mut signals = Vec::new();
         let image_count = native.img.iter().take_while(|image| **image != 0).count();
-        if !matches!(image_count, 1 | 2) {
+        if image_count == 0 || image_count > plane_count {
             return Err(format!(
-                "Expected one multiplane or two single-plane Vulkan video images, received {image_count}"
+                "Expected up to {plane_count} Vulkan video images, received {image_count}"
             ));
         }
         let mut barriers = Vec::new();
@@ -373,9 +381,9 @@ impl Renderer {
                         )]),
             );
         }
-        for plane in 0..2 {
+        for plane in 0..plane_count {
             let index = if image_count == 1 { 0 } else { plane };
-            let aspect = if image_count == 1 {
+            let aspect = if image_count == 1 && plane_count == 2 {
                 if plane == 0 {
                     vk::ImageAspectFlags::PLANE_0
                 } else {
@@ -480,9 +488,6 @@ impl Renderer {
         &mut self,
         source: &Arc<VideoFrame>,
     ) -> Result<(Buffer, Submission), String> {
-        let color = shrimply_visual_frame::math::video_color(source.native())?;
-        let coefficients = color.coefficients.map(i32::to_ne_bytes);
-        let chroma_offset = color.chroma_offset.map(f32::to_ne_bytes);
         let layout = frame_layout(source.native())?;
         let Layout {
             width,
@@ -497,6 +502,24 @@ impl Renderer {
         } = layout;
         let planes = self.allocate(layout.length)?;
         let submission = self.transfer_video(source.native(), planes.clone(), layout, false)?;
+        if layout.plane_count == 1 {
+            let count = width * height;
+            let output = self.allocate(count * 4)?;
+            let mut arguments = self.arguments("rgba16_to_rgba8")?;
+            arguments
+                .set("input", &planes.address().to_ne_bytes())?
+                .set("output", &output.address().to_ne_bytes())?
+                .set("width", &(width as u32).to_ne_bytes())?
+                .set("height", &(height as u32).to_ne_bytes())?;
+            let mut converted = unsafe {
+                self.dispatch(arguments, vec![planes, output.clone()], [width, height, 1])
+            }?;
+            converted._prior.push(submission);
+            return Ok((output, converted));
+        }
+        let color = shrimply_visual_frame::math::video_color(source.native())?;
+        let coefficients = color.coefficients.map(i32::to_ne_bytes);
+        let chroma_offset = color.chroma_offset.map(f32::to_ne_bytes);
         let (planes, pitch, uv_pitch, y_size, prior) = if bytes_per_component == 2 {
             let output = self.allocate((y_bytes + uv_size) / bytes_per_component)?;
             let mut arguments = self.arguments("p010_to_nv12")?;
@@ -557,6 +580,9 @@ impl Renderer {
         destination: &mut ffmpeg::frame::Video,
     ) -> Result<Submission, String> {
         let layout = frame_layout(destination)?;
+        if layout.plane_count != 2 {
+            return Err("The encoder requires a two-plane video surface".into());
+        }
         let Layout {
             width,
             height,

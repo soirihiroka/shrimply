@@ -14,7 +14,7 @@ fn main() {
     let precise_compiler = shrimply_slang_build::Compiler::new(&directory, &output).precise_math();
     let device = MTLCreateSystemDefaultDevice().expect("Metal compiler device unavailable");
     let mut generated = String::from("static MODULES: &[Module] = &[\n");
-    // Keep the same module set as render-cuda. Only target compilation differs.
+    // Compile the shared compositor and Metal video kernels.
     for module in include_str!("../render-core/shaders/kernels.txt")
         .lines()
         .chain(["video_metal"])

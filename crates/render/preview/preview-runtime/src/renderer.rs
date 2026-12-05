@@ -2,10 +2,11 @@ use crate::{
     Frame, gl_loader,
     preferences::store::{PreviewDownsampleMethod, PreviewUpsampleMethod},
 };
+use ika::draw::Corners;
 use ika_video_render::opengl::{ImageSampling, Preview};
 use panko::{Affine2, Color, IVec2, Vec2};
 use shrimply_preview_interaction_nori::surface::{BackgroundAppearance, draw_background};
-use shrimply_preview_provider_nori::{PreviewCanvas, Rect};
+use shrimply_preview_provider_nori::{PreviewCanvas, Rect, drawing::path_rect};
 
 #[derive(Clone, Copy)]
 pub struct Appearance {
@@ -64,8 +65,13 @@ impl VideoRenderer {
                         }
                     };
                     canvas.save();
-                    canvas.clip_rect(appearance.clip_rect, Default::default());
-                    canvas.image_view(appearance.content_rect, texture, 1., sampling);
+                    canvas.clip_rect(path_rect(appearance.clip_rect), Corners::Round(0.0));
+                    canvas.image_view_premultiplied(
+                        path_rect(appearance.content_rect),
+                        texture,
+                        1.,
+                        sampling,
+                    );
                     canvas.restore();
                 }
                 draw_overlay(canvas);

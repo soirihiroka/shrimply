@@ -303,9 +303,16 @@ impl render::DrawCommand for Command {
                         sampling: render::ImageSampling::Nearest,
                     },
                     #[cfg(target_arch = "wasm32")]
-                    Image::WebVideo(frame) => render::Image::WebVideo {
-                        frame: frame.raw(),
-                        id: frame.id(),
+                    Image::WebVideo(frame) => match frame.data() {
+                        ika::video::BrowserVideo::External(video) => render::Image::WebVideo {
+                            frame: video,
+                            id: frame.id(),
+                        },
+                        ika::video::BrowserVideo::Texture(view) => render::Image::Texture {
+                            view,
+                            sampling: render::ImageSampling::Linear,
+                            premultiplied: false,
+                        },
                     },
                     #[cfg(not(target_arch = "wasm32"))]
                     Image::NativeVideo(video) => render::Image::Input(video.frame.id()),

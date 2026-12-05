@@ -30,6 +30,10 @@ mod rgb;
 pub use rgb::RgbFrameConverter;
 #[cfg(not(target_arch = "wasm32"))]
 mod session;
+#[cfg(target_os = "linux")]
+mod vendor;
+#[cfg(target_os = "linux")]
+mod vendor_cuda;
 #[cfg(not(target_arch = "wasm32"))]
 pub use session::{
     DecodeControl, DecodeControls, DecodeMode, DecodeOutcome, DecodedVisual, NextFrame,
@@ -76,4 +80,4 @@ pub use shrimply_visual_frame::VideoFrame;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
-pub use browser::{BrowserDecoder, BrowserFrame, BrowserSample, Source, configure_worker};
+pub use browser::{BrowserDecoder, BrowserFrame, BrowserSample, BrowserVideo, Source, configure_worker};

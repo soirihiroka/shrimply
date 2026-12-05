@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
 //! AAC codebooks and scalefactor band offsets from ISO/IEC 13818-7:2004, Annex A and Tables 45–57.
 
 pub const SCALEFACTORS: [u32; 121] = [

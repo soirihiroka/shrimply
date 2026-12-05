@@ -35,7 +35,7 @@ impl Source {
         let key = Arc::from(asset.cache_key());
         let session = open(&asset, DecoderBackend::Software, None)?;
         let (width, height) = session.dimensions();
-        if width == 0 || height == 0 || i64::from(width) * i64::from(height) > MAX_PIXELS {
+        if width == 0 || height == 0 || i64::from(width) * i64::from(height) > pixel_limit(&asset) {
             return Err("video dimensions exceed Ika's decode budget".into());
         }
         let metadata = Metadata {
@@ -329,7 +329,24 @@ fn open(
     backend: DecoderBackend,
     control: Option<DecodeControl>,
 ) -> Result<VideoDecoderSession, String> {
-    VideoDecoderSession::open_with_pixel_limit(asset, 0, |_| Ok(backend), control, Some(MAX_PIXELS))
+    VideoDecoderSession::open_with_pixel_limit(
+        asset,
+        0,
+        |_| Ok(backend),
+        control,
+        Some(pixel_limit(asset)),
+    )
+}
+
+fn pixel_limit(asset: &AssetSnapshot) -> i64 {
+    if cfg!(target_os = "linux")
+        && asset.path().extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("r3d") || extension.eq_ignore_ascii_case("braw")
+        })
+    {
+        return super::FRAME_PIXEL_BUDGET as i64;
+    }
+    MAX_PIXELS
 }
 
 fn sample(
@@ -401,7 +418,12 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, Str
     {
         return Ok(cached.clone());
     }
-    let rgba = if session.software {
+    let native = frame.1.native();
+    let rgba = if session.software
+        || matches!(
+            native.format(),
+            ffmpeg_next::format::Pixel::RGB48LE | ffmpeg_next::format::Pixel::RGB48BE
+        ) {
         if session.converter.is_none() {
             session.converter = Some(RgbFrameConverter::new(ffmpeg_next::format::Pixel::RGBA)?);
         }
@@ -413,7 +435,6 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, Str
         )
     } else {
         use ffmpeg_next::{format::Pixel, sys::AVHWFramesContext};
-        let native = frame.1.native();
         if matches!(
             native.format(),
             Pixel::VIDEOTOOLBOX | Pixel::CUDA | Pixel::VAAPI
@@ -421,8 +442,11 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, Str
             let context = unsafe { (*native.as_ptr()).hw_frames_ctx.as_ref() };
             if let Some(context) = context {
                 let format = unsafe { (*context.data.cast::<AVHWFramesContext>()).sw_format };
-                if !matches!(Pixel::from(format), Pixel::NV12 | Pixel::P010LE) {
-                    return Err("hardware video output requires a two-plane 4:2:0 surface".into());
+                if !matches!(Pixel::from(format), Pixel::NV12 | Pixel::P010LE)
+                    && !(cfg!(target_os = "linux")
+                        && format == ffmpeg_next::sys::AVPixelFormat::AV_PIX_FMT_RGBA64LE)
+                {
+                    return Err("unsupported hardware video surface format".into());
                 }
             }
         }

@@ -1,4 +1,6 @@
 use super::texture::{MEMORY_HANDLE, SEMAPHORE_HANDLE};
+#[cfg(feature = "preview")]
+use super::texture::{Texture, TextureKind};
 use crate::{Buffer, Renderer, device::Device};
 use ash::vk;
 use shrimply_gpu_vulkan::ExportedFrame;
@@ -19,6 +21,26 @@ pub struct ExternalImage {
 }
 
 impl ExternalImage {
+    fn ownership(&self, acquire: bool, access: vk::AccessFlags) -> vk::ImageMemoryBarrier<'static> {
+        let (from, to) = if acquire {
+            (vk::QUEUE_FAMILY_EXTERNAL, self.device.family)
+        } else {
+            (self.device.family, vk::QUEUE_FAMILY_EXTERNAL)
+        };
+        let barrier = vk::ImageMemoryBarrier::default()
+            .image(self.image)
+            .subresource_range(color_range())
+            .old_layout(vk::ImageLayout::GENERAL)
+            .new_layout(vk::ImageLayout::GENERAL)
+            .src_queue_family_index(from)
+            .dst_queue_family_index(to);
+        if acquire {
+            barrier.dst_access_mask(access)
+        } else {
+            barrier.src_access_mask(access)
+        }
+    }
+
     pub fn new(exported: ExportedFrame) -> Result<Self, String> {
         let device = Device::get()?;
         let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(MEMORY_HANDLE);
@@ -150,6 +172,82 @@ impl Drop for ExternalImage {
 }
 
 impl Renderer {
+    #[cfg(feature = "preview")]
+    pub(crate) fn copy_external_to_display(
+        &self,
+        source: &ExternalImage,
+        value: u64,
+    ) -> Result<Texture, String> {
+        let display = Texture::new(
+            self.device.clone(),
+            source.width,
+            source.height,
+            TextureKind::Shared,
+        )?;
+        let command = self.command()?;
+        let target = vk::ImageMemoryBarrier::default()
+            .image(display.image())
+            .subresource_range(color_range());
+        let pixel = vk::ImageSubresourceLayers::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .layer_count(1);
+        unsafe {
+            let gpu = &self.device.raw;
+            gpu.cmd_pipeline_barrier(
+                command,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[
+                    source.ownership(true, vk::AccessFlags::TRANSFER_READ),
+                    target
+                        .old_layout(vk::ImageLayout::UNDEFINED)
+                        .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE),
+                ],
+            );
+            gpu.cmd_copy_image(
+                command,
+                source.image,
+                vk::ImageLayout::GENERAL,
+                display.image(),
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[vk::ImageCopy::default()
+                    .src_subresource(pixel)
+                    .dst_subresource(pixel)
+                    .extent(vk::Extent3D {
+                        width: source.width,
+                        height: source.height,
+                        depth: 1,
+                    })],
+            );
+            gpu.cmd_pipeline_barrier(
+                command,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[
+                    source.ownership(false, vk::AccessFlags::TRANSFER_READ),
+                    target
+                        .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                        .new_layout(vk::ImageLayout::GENERAL)
+                        .src_queue_family_index(self.device.family)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE),
+                ],
+            );
+        }
+        self.submit_with_semaphores(command, Vec::new(), &[(source.semaphore, value)], &[])?
+            .wait()?;
+        Ok(display)
+    }
+
     /// Copies GPU storage only. Completing the transfer lets WGPU reuse its target.
     pub fn copy_external(&self, source: &ExternalImage, value: u64) -> Result<Buffer, String> {
         let length = (source.width as usize)
@@ -187,10 +285,6 @@ impl Renderer {
         } else {
             vk::AccessFlags::TRANSFER_READ
         };
-        let range = vk::ImageSubresourceRange::default()
-            .aspect_mask(vk::ImageAspectFlags::COLOR)
-            .level_count(1)
-            .layer_count(1);
         let source_buffer = [vk::MemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
             .dst_access_mask(vk::AccessFlags::TRANSFER_READ)];
@@ -202,14 +296,7 @@ impl Renderer {
                 vk::DependencyFlags::empty(),
                 if write { &source_buffer } else { &[] },
                 &[],
-                &[vk::ImageMemoryBarrier::default()
-                    .image(source.image)
-                    .subresource_range(range)
-                    .old_layout(vk::ImageLayout::GENERAL)
-                    .new_layout(vk::ImageLayout::GENERAL)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-                    .dst_queue_family_index(self.device.family)
-                    .dst_access_mask(access)],
+                &[source.ownership(true, access)],
             );
             let regions = &[vk::BufferImageCopy::default()
                 .image_subresource(
@@ -248,14 +335,7 @@ impl Renderer {
                     .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
                     .dst_access_mask(vk::AccessFlags::MEMORY_READ)],
                 &[],
-                &[vk::ImageMemoryBarrier::default()
-                    .image(source.image)
-                    .subresource_range(range)
-                    .old_layout(vk::ImageLayout::GENERAL)
-                    .new_layout(vk::ImageLayout::GENERAL)
-                    .src_queue_family_index(self.device.family)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-                    .src_access_mask(access)],
+                &[source.ownership(false, access)],
             );
         }
         self.submit_with_semaphores(
@@ -266,4 +346,11 @@ impl Renderer {
         )?
         .wait()
     }
+}
+
+fn color_range() -> vk::ImageSubresourceRange {
+    vk::ImageSubresourceRange::default()
+        .aspect_mask(vk::ImageAspectFlags::COLOR)
+        .level_count(1)
+        .layer_count(1)
 }

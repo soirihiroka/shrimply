@@ -147,10 +147,10 @@ members = [
     "crates/media/visual/video/video-decoder",
     "crates/media/visual/video/decoder-pool",
     "crates/media/visual/visual-frame",
-    "vendor/aac",
     "vendor/vision",
     "vendor/rubberband",
     "vendor/pocketsphinx",
+    "vendor/libcodec/shrimply-prores",
     "vendor/rhubarb-lip-sync",
     "crates/ui/3d/3d-control-core",
     "crates/media/visual/3d/3dgs/3dgs-core",
@@ -165,7 +165,7 @@ members = [
     "crates/media/visual/3d/transform-3d",
 ]
 default-members = ["crates/binaries/editor-gtk", "crates/binaries/launcher-gtk"]
-exclude = ["external/vtracer", "crates/ebi"]
+exclude = ["external/vtracer", "crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/libcodec/codec-ipc", "vendor/nonfree-codec/worker"]
 
 [workspace.package]
 version = "0.2.1"
@@ -403,7 +403,7 @@ objc2-core-media = "0.3"
 objc2-screen-capture-kit = { version = "0.3", default-features = false }
 objc2-vision = "0.3"
 oklab = "1"
-shrimply-aac = { path = "vendor/aac" }
+shrimply-aac = { path = "vendor/libcodec/shrimply-aac" }
 shrimply-vision = { path = "vendor/vision" }
 shrimply-rubberband = { path = "vendor/rubberband" }
 pango = "0.22"

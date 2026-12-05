@@ -172,6 +172,7 @@ struct OpenSource {
     id: u32,
     key: String,
     metadata: Metadata,
+    prores_depth: u32,
 }
 
 impl Drop for OpenSource {
@@ -220,6 +221,7 @@ impl Source {
                 rotation: integer(&metadata, "rotation")? as i32,
                 duration: Time::from_fraction(duration, 1_000_000),
             },
+            prores_depth: integer(&metadata, "proresDepth")?,
         })))
     }
 
@@ -233,20 +235,27 @@ impl Source {
 }
 
 pub struct BrowserFrame {
-    frame: VideoFrame,
+    data: BrowserVideo,
     id: u32,
     rotation: i32,
 }
 
+pub enum BrowserVideo {
+    External(VideoFrame),
+    Texture(wgpu::TextureView),
+}
+
 impl Drop for BrowserFrame {
     fn drop(&mut self) {
-        self.frame.close();
+        if let BrowserVideo::External(frame) = &self.data {
+            frame.close();
+        }
     }
 }
 
 impl BrowserFrame {
-    pub fn raw(&self) -> &VideoFrame {
-        &self.frame
+    pub fn data(&self) -> &BrowserVideo {
+        &self.data
     }
 
     pub fn id(&self) -> u32 {
@@ -269,6 +278,7 @@ pub struct BrowserDecoder {
     id: u32,
     slots: HashMap<String, Cursor>,
     pixels: u64,
+    prores: Option<shrimply_prores::Decoder>,
 }
 
 #[derive(Default)]
@@ -279,9 +289,15 @@ struct Cursor {
     queued: Option<oneshot::Receiver<Reply>>,
     current: Option<(f64, BrowserSample)>,
     last_error: Option<String>,
+    prores_rejected: bool,
 }
 
 impl BrowserDecoder {
+    pub fn set_webgpu(&mut self, device: wgpu::Device, queue: wgpu::Queue) {
+        self.clear();
+        self.prores = Some(shrimply_prores::Decoder::new(device, queue));
+    }
+
     pub fn begin_frame(&mut self) {
         self.pixels = 0;
         for slot in self.slots.values_mut() {
@@ -336,7 +352,9 @@ impl BrowserDecoder {
             match pending.try_recv() {
                 Ok(Some(reply)) => {
                     slot.queued = None;
-                    slot.last_error = match reply.and_then(|reply| slot.receive(reply)) {
+                    slot.last_error = match reply
+                        .and_then(|reply| slot.receive(reply, source, self.prores.as_mut()))
+                    {
                         Ok(()) => None,
                         Err(error) => Some(error),
                     };
@@ -359,6 +377,13 @@ impl BrowserDecoder {
             let sample = message("sample", slot.source)?;
             set(&sample, "cursor", &cursor.into())?;
             set(&sample, "time", &JsValue::from_f64(micros as f64))?;
+            set(
+                &sample,
+                "prores",
+                &JsValue::from_bool(
+                    self.prores.is_some() && source.0.prores_depth != 0 && !slot.prores_rejected,
+                ),
+            )?;
             set(
                 &sample,
                 "mode",
@@ -416,17 +441,43 @@ fn cancel(worker: &Connection, cursor: &str, release: bool) {
 }
 
 impl Cursor {
-    fn receive(&mut self, reply: JsValue) -> Result<(), String> {
+    fn receive(
+        &mut self,
+        reply: JsValue,
+        source: &Source,
+        decoder: Option<&mut shrimply_prores::Decoder>,
+    ) -> Result<(), String> {
         let time = get(&reply, "time")?
             .as_f64()
-            .ok_or("missing WebCodec frame timestamp")?;
-        if let Ok(frame) = get(&reply, "video")?.dyn_into::<VideoFrame>() {
+            .ok_or("missing video frame timestamp")?;
+        let video = if let Ok(frame) = get(&reply, "video")?.dyn_into::<VideoFrame>() {
+            Some(BrowserVideo::External(frame))
+        } else if let Ok(packet) = get(&reply, "prores")?.dyn_into::<Uint8Array>() {
+            let decoder = decoder.ok_or("ProRes WebGPU device is missing")?;
+            match decoder.decode(
+                &packet.to_vec(),
+                source.0.prores_depth,
+                source.metadata().coded_size,
+            ) {
+                Ok(view) => Some(BrowserVideo::Texture(view)),
+                Err(_) => {
+                    // Retry the same timeline position through the existing FFmpeg decoder.
+                    self.prores_rejected = true;
+                    self.target = None;
+                    self.current = None;
+                    return Ok(());
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(data) = video {
             self.current = Some((
                 time,
                 BrowserSample::Hardware(Rc::new(BrowserFrame {
-                    frame,
+                    data,
                     id: next_id(),
-                    rotation: integer(&reply, "rotation").unwrap_or(0) as i32,
+                    rotation: source.metadata().rotation,
                 })),
             ));
         } else if let Ok(bytes) = get(&reply, "rgba")?.dyn_into::<Uint8Array>() {

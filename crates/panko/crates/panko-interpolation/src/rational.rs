@@ -51,7 +51,7 @@ pub fn lerp(a: Fraction, b: Fraction, t: Fraction) -> Result<Fraction, String> {
             .and_then(|d| d.checked_mul(&t))
             .ok_or("interpolation overflow")?,
     )
-    .ok_or("interpolation overflow".into())
+    .ok_or_else(|| "interpolation overflow".into())
 }
 
 pub fn progress(time: Fraction, start: Fraction, end: Fraction) -> Result<Fraction, String> {
@@ -63,7 +63,7 @@ pub fn progress(time: Fraction, start: Fraction, end: Fraction) -> Result<Fracti
     }
     time.checked_sub(&start)
         .and_then(|v| end.checked_sub(&start).and_then(|d| v.checked_div(&d)))
-        .ok_or("time arithmetic overflow".into())
+        .ok_or_else(|| "time arithmetic overflow".into())
 }
 
 /// The dependency's is_finite accepts NaN; only rational variants are valid here.
@@ -82,7 +82,7 @@ pub fn to_f64(value: Fraction) -> Result<f64, String> {
     value
         .to_f64()
         .filter(|v| v.is_finite())
-        .ok_or("number cannot be represented as finite f64".into())
+        .ok_or_else(|| "number cannot be represented as finite f64".into())
 }
 
 pub fn from_f64(value: f64) -> Result<Fraction, String> {
@@ -342,7 +342,7 @@ pub fn frame_count(duration: Fraction, rate: Fraction) -> Result<u64, String> {
     let count = ratio.numer() / ratio.denom();
     count
         .checked_add(u64::from(ratio.numer() % ratio.denom() != 0))
-        .ok_or("video frame count overflow".into())
+        .ok_or_else(|| "video frame count overflow".into())
 }
 
 pub fn approximate(value: f64) -> Result<Fraction, String> {

@@ -1,0 +1,20 @@
+# libcodec
+
+The codecs in this directory are available under the [GNU Lesser General Public License, version 3 or later](COPYING.LESSER), together with the [GNU GPL terms it incorporates](../../LICENSE). The IPC crate also offers its original MIT license.
+
+## Shrimply AAC
+
+Shrimply AAC is an AAC-LC encoder used by the Shrimply exporter. A standalone build produces `target/libcodec/release/shrimply-aac`.
+
+```sh
+make -C vendor/libcodec
+target/libcodec/release/shrimply-aac stereo.f32 clip.aac 48000 192000
+```
+
+The command takes stereo little-endian 32-bit float PCM, a sample rate in Hz, and a bitrate in bits per second. It writes ADTS AAC-LC.
+
+## WebGPU ProRes
+
+`shrimply-prores` takes demuxed progressive ProRes packets and reconstructs 10-bit or 12-bit 4:2:2 or 4:4:4 color and optional alpha on a WebGPU compute queue. It returns a straight-alpha RGBA texture on the compositor's device. The Ebi browser player uses its FFmpeg decoder for interlaced clips and when a frame exceeds the WebGPU device limits.
+
+The entropy tables and scan order reference SMPTE RDD 36 and FFmpeg's ProRes decoder. See the notices in the shader.

@@ -16,6 +16,7 @@ export async function ebiRuntimeKey() {
     "crates/panko/crates/panko-core",
     "crates/panko/crates/panko-interpolation",
     "crates/resource-pipeline",
+    "vendor/libcodec/shrimply-prores",
   ];
   const files = [
     ".cargo/config.toml",

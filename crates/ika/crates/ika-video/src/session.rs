@@ -76,7 +76,199 @@ struct DecodeRequestState {
     best_before: Option<DecodedVisual>,
 }
 
-pub struct VideoDecoderSession {
+pub struct VideoDecoderSession(Session);
+
+enum Session {
+    Ffmpeg(Box<FfmpegSession>),
+    #[cfg(target_os = "linux")]
+    Vendor(crate::vendor::VendorSession),
+}
+
+impl VideoDecoderSession {
+    pub fn open_vendor(
+        source: &AssetSnapshot,
+        track: u32,
+        max_pixels: Option<i64>,
+        cancellation: Option<&DecodeControl>,
+    ) -> Result<Option<Self>, String> {
+        #[cfg(target_os = "linux")]
+        {
+            crate::vendor::VendorSession::open(source, track, max_pixels, cancellation)
+                .map(|decoder| decoder.map(|decoder| Self(Session::Vendor(decoder))))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (source, track, max_pixels, cancellation);
+            Ok(None)
+        }
+    }
+
+    pub fn open(
+        source: &AssetSnapshot,
+        track: u32,
+        backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
+        cancellation: Option<DecodeControl>,
+    ) -> Result<Self, String> {
+        Self::open_inner(source, track, backend, cancellation, None, false)
+    }
+
+    pub fn open_preferred(
+        source: &AssetSnapshot,
+        track: u32,
+        backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
+        cancellation: Option<DecodeControl>,
+    ) -> Result<Self, String> {
+        Self::open_inner(source, track, backend, cancellation, None, true)
+    }
+
+    pub fn open_with_pixel_limit(
+        source: &AssetSnapshot,
+        track: u32,
+        backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
+        cancellation: Option<DecodeControl>,
+        max_pixels: Option<i64>,
+    ) -> Result<Self, String> {
+        Self::open_inner(source, track, backend, cancellation, max_pixels, false)
+    }
+
+    fn open_inner(
+        source: &AssetSnapshot,
+        track: u32,
+        backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
+        cancellation: Option<DecodeControl>,
+        max_pixels: Option<i64>,
+        allow_software: bool,
+    ) -> Result<Self, String> {
+        #[cfg(target_os = "linux")]
+        if let Some(decoder) =
+            crate::vendor::VendorSession::open(source, track, max_pixels, cancellation.as_ref())?
+        {
+            return Ok(Self(Session::Vendor(decoder.prefer_cuda(
+                backend,
+                max_pixels,
+                cancellation.as_ref(),
+            ))));
+        }
+        FfmpegSession::open_inner(
+            source,
+            track,
+            backend,
+            cancellation,
+            max_pixels,
+            allow_software,
+        )
+        .map(|decoder| Self(Session::Ffmpeg(Box::new(decoder))))
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        match &self.0 {
+            Session::Ffmpeg(decoder) => decoder.dimensions(),
+            #[cfg(target_os = "linux")]
+            Session::Vendor(decoder) => decoder.dimensions(),
+        }
+    }
+
+    pub fn rotation_degrees(&self) -> i32 {
+        match &self.0 {
+            Session::Ffmpeg(decoder) => decoder.rotation_degrees(),
+            #[cfg(target_os = "linux")]
+            Session::Vendor(_) => 0,
+        }
+    }
+
+    pub fn frame_rate(&self) -> panko_core::Fraction {
+        match &self.0 {
+            Session::Ffmpeg(decoder) => decoder.frame_rate(),
+            #[cfg(target_os = "linux")]
+            Session::Vendor(decoder) => decoder.frame_rate(),
+        }
+    }
+
+    pub fn next_frame_time(&self) -> Option<Time> {
+        match &self.0 {
+            Session::Ffmpeg(decoder) => decoder.next_frame_time(),
+            #[cfg(target_os = "linux")]
+            Session::Vendor(decoder) => decoder.next_frame_time(),
+        }
+    }
+
+    pub fn duration(&self) -> Option<Time> {
+        match &self.0 {
+            Session::Ffmpeg(decoder) => decoder.duration(),
+            #[cfg(target_os = "linux")]
+            Session::Vendor(decoder) => decoder.duration(),
+        }
+    }
+
+    pub fn update_io_control(&mut self, control: DecodeControl) {
+        match &mut self.0 {
+            Session::Ffmpeg(decoder) => decoder.update_io_control(control),
+            #[cfg(target_os = "linux")]
+            Session::Vendor(_) => {}
+        }
+    }
+
+    pub fn frame_by_index(
+        &mut self,
+        index: u64,
+        controls: DecodeControls<'_>,
+    ) -> Result<DecodeOutcome, String> {
+        match &mut self.0 {
+            Session::Ffmpeg(decoder) => decoder.frame_by_index(index, controls),
+            #[cfg(target_os = "linux")]
+            Session::Vendor(decoder) => decoder.frame_at(index, None, controls).map(vendor_outcome),
+        }
+    }
+
+    pub fn frame(
+        &mut self,
+        position: Time,
+        cached: Option<DecodedVisual>,
+        controls: DecodeControls<'_>,
+        mode: DecodeMode,
+    ) -> Result<DecodeOutcome, String> {
+        match &mut self.0 {
+            Session::Ffmpeg(decoder) => decoder.frame(position, cached, controls, mode),
+            #[cfg(target_os = "linux")]
+            Session::Vendor(decoder) => {
+                let index = position.as_frame(decoder.frame_rate());
+                decoder
+                    .frame_at(index, cached, controls)
+                    .map(vendor_outcome)
+            }
+        }
+    }
+
+    pub fn seek(&mut self, position: Time) -> Result<(), String> {
+        match &mut self.0 {
+            Session::Ffmpeg(decoder) => decoder.seek(position),
+            #[cfg(target_os = "linux")]
+            Session::Vendor(decoder) => {
+                decoder.seek(position);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn next_frame(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
+        match &mut self.0 {
+            Session::Ffmpeg(decoder) => decoder.next_frame(controls),
+            #[cfg(target_os = "linux")]
+            Session::Vendor(decoder) => decoder.next_frame(controls),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn vendor_outcome(frame: NextFrame) -> DecodeOutcome {
+    match frame {
+        NextFrame::Frame(frame) => DecodeOutcome::Frame(Some(frame)),
+        NextFrame::EndOfStream => DecodeOutcome::Frame(None),
+        NextFrame::Superseded => DecodeOutcome::Superseded(None),
+    }
+}
+
+struct FfmpegSession {
     source: AssetSnapshot,
     media_track_id: u32,
     input: ffmpeg::format::context::Input,
@@ -109,7 +301,7 @@ pub struct VideoDecoderSession {
     nonadvancing_frames: usize,
 }
 
-impl VideoDecoderSession {
+impl FfmpegSession {
     pub fn dimensions(&self) -> (u32, u32) {
         (self.decoder.width(), self.decoder.height())
     }
@@ -187,32 +379,6 @@ impl VideoDecoderSession {
         cancellation: Option<DecodeControl>,
     ) -> Result<Self, String> {
         Self::open_inner(source, media_track_id, backend, cancellation, None, false)
-    }
-
-    pub fn open_preferred(
-        source: &AssetSnapshot,
-        media_track_id: u32,
-        backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
-        cancellation: Option<DecodeControl>,
-    ) -> Result<Self, String> {
-        Self::open_inner(source, media_track_id, backend, cancellation, None, true)
-    }
-
-    pub fn open_with_pixel_limit(
-        source: &AssetSnapshot,
-        media_track_id: u32,
-        backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
-        cancellation: Option<DecodeControl>,
-        max_pixels: Option<i64>,
-    ) -> Result<Self, String> {
-        Self::open_inner(
-            source,
-            media_track_id,
-            backend,
-            cancellation,
-            max_pixels,
-            false,
-        )
     }
 
     fn open_inner(

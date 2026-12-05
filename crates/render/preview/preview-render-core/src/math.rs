@@ -1,5 +1,5 @@
 /// An opaque native video already covers the canvas without compositing changes.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", windows, target_os = "android"))]
 pub fn unmodified_video(
     plan: &crate::FramePlan,
 ) -> Option<&std::sync::Arc<shrimply_visual_frame::VideoFrame>> {

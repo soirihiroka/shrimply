@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
 use std::{f32::consts::PI, sync::Arc};
 
 use rustfft::{Fft, FftPlanner, num_complex::Complex32};

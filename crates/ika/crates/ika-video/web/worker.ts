@@ -13,13 +13,14 @@ type Source = {
   validator?: string;
   metadata?: Metadata;
 };
-type Metadata = { width: number; height: number; rotation: number; duration: number };
-type Frame = { time: number; decoded: number | VideoFrame };
+type Metadata = { width: number; height: number; rotation: number; duration: number; proresDepth: number };
+type Frame = { time: number; decoded: number | VideoFrame | Uint8Array };
 type ReadBlock = { offset: number; bytes: Uint8Array };
 type Session = {
   source: number;
   context: number;
   frames: Frame[];
+  prores: boolean;
   codec?: VideoDecoder;
   failure?: string;
   target: number;
@@ -29,7 +30,7 @@ type Session = {
 type Request =
   | { type: "open"; request: number; source: number; input: Blob | string }
   | { type: "drop"; source: number }
-  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: "scrub" | "playback" | "export"; previous?: number }
+  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: "scrub" | "playback" | "export"; previous?: number; prores: boolean }
   | { type: "release"; cursor: string }
   | { type: "cancel"; cursor: string };
 
@@ -129,7 +130,7 @@ function check(result: number, message: string) {
 
 function release(ffmpeg: Module, frame: Frame) {
   if (typeof frame.decoded === "number") call(ffmpeg, "ika_frame_release", frame.decoded);
-  else frame.decoded.close();
+  else if (!(frame.decoded instanceof Uint8Array)) frame.decoded.close();
 }
 
 function reset(ffmpeg: Module, session: Session) {
@@ -227,6 +228,7 @@ async function openSource(ffmpeg: Module, id: number, input: Blob | string) {
       height: call(ffmpeg, "ika_video_height", ref),
       rotation: call(ffmpeg, "ika_video_rotation", ref),
       duration: call(ffmpeg, "ika_video_duration", ref),
+      proresDepth: call(ffmpeg, "ika_video_prores_depth", ref),
     };
     source.metadata = metadata;
     call(ffmpeg, "ika_video_close", ref);
@@ -252,21 +254,27 @@ async function fill(ffmpeg: Module, session: Session) {
   while (!closest(session) && !session.eof) {
     abortIfSuperseded();
     const decoder = session.codec;
-    if (decoder) {
+    if (decoder || session.prores) {
       if (session.failure) throw new Error(session.failure);
-      if (decoder.decodeQueueSize >= 4) {
+      if (decoder && decoder.decodeQueueSize >= 4) {
         await new Promise((resolve) => setTimeout(resolve, 1));
         continue;
       }
       if (!check(await io(ffmpeg, "ika_video_packet", session.context), "read video packet")) {
-        await decoder.flush();
+        if (decoder) await decoder.flush();
         session.eof = true;
         continue;
       }
       const pointer = call(ffmpeg, "ika_packet_data", session.context);
       const size = call(ffmpeg, "ika_packet_size", session.context);
       const time = call(ffmpeg, "ika_packet_time", session.context);
-      if (!Number.isFinite(time)) throw new Error("Missing WebCodecs packet timestamp");
+      if (!Number.isFinite(time)) throw new Error("Missing video packet timestamp");
+      if (!decoder) {
+        // ProRes frames are intra-coded. Keep compressed packets for timeline
+        // lookahead and let the compositor's device decode only the selected frame.
+        storeFrame(ffmpeg, session, { time, decoded: ffmpeg.HEAPU8.slice(pointer, pointer + size) });
+        continue;
+      }
       decoder.decode(new EncodedVideoChunk({
         type: call(ffmpeg, "ika_packet_key", session.context) ? "key" : "delta",
         timestamp: time,
@@ -317,8 +325,10 @@ function softwarePixels(ffmpeg: Module, session: Session, decoded: number, metad
 async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample" }>) {
   const source = sources.get(request.source);
   if (!source?.metadata) throw new Error("Video is no longer open");
+  const prores = request.prores && source.metadata.proresDepth !== 0;
   let session = sessions.get(request.cursor);
-  if (session && session.source !== request.source) {
+  const fallback = session?.prores && !prores && session.source === request.source;
+  if (session && (session.source !== request.source || session.prores !== prores)) {
     close(ffmpeg, session);
     sessions.delete(request.cursor);
     session = undefined;
@@ -334,6 +344,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       source: request.source,
       context: await openVideo(ffmpeg, request.source, source.length),
       frames: [],
+      prores,
       target: -Infinity,
       eof: false,
       lastBlock: active?.lastBlock,
@@ -344,13 +355,13 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     active.session = session;
     active.lastBlock = undefined;
   }
-  const seek = request.time < session.target ||
+  const seek = fallback || request.time < session.target ||
     request.time - Math.max(0, session.target) > (request.mode === "scrub" ? scrubSeek : smallForwardSeek);
   session.target = request.time;
   try {
     const configureDecoder = fresh || seek && Boolean(session.codec);
     if (seek) reset(ffmpeg, session);
-    if (configureDecoder) {
+    if (configureDecoder && !session.prores) {
       await configure(ffmpeg, session, source.metadata);
       if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open software video decoder");
     }
@@ -377,6 +388,8 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     if (typeof selected.decoded === "number") {
       const bytes = softwarePixels(ffmpeg, session, selected.decoded, source.metadata);
       context.postMessage({ request: request.request, time: selected.time, rgba: bytes }, [bytes.buffer]);
+    } else if (selected.decoded instanceof Uint8Array) {
+      context.postMessage({ request: request.request, time: selected.time, prores: selected.decoded });
     } else {
       const frame = selected.decoded.clone();
       context.postMessage({ request: request.request, time: selected.time, video: frame, rotation: source.metadata.rotation }, [frame]);

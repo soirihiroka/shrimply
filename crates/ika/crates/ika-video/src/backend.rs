@@ -60,7 +60,7 @@ impl HardwareDevice {
         Ok(device)
     }
 
-    fn kind(&self) -> sys::AVHWDeviceType {
+    pub(crate) fn kind(&self) -> sys::AVHWDeviceType {
         unsafe { (*(*self.0.0).data.cast::<sys::AVHWDeviceContext>()).type_ }
     }
 }

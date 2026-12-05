@@ -126,6 +126,11 @@ jobs:
       - name: Check
         run: ${{ matrix.command }}
 
+      - name: Remove temporary WebAssembly build outputs before caching
+        if: matrix.platform == 'linux'
+        run: |
+          rm -rf -- "${CARGO_TARGET_DIR:?}/wasm32-unknown-unknown" target/ika-video-wasm crates/ebi/target/docs-web
+
       - name: Upload build diagnostics
         if: always() && matrix.platform == 'windows'
         uses: actions/upload-artifact@v7

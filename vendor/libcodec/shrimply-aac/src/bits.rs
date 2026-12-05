@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
 use crate::tables::SPECTRUM;
 
 /// Standard ISO/IEC 13818-7 spectral Huffman codebooks (Table 4.4 / Annex A).

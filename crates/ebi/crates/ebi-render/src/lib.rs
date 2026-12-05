@@ -493,6 +493,11 @@ impl Renderer {
         self.video.set_backend(backend);
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_video_webgpu(&mut self, device: wgpu::Device, queue: wgpu::Queue) {
+        self.video.set_webgpu(device, queue);
+    }
+
     pub fn video_changed(&self) -> bool {
         self.video.changed()
     }

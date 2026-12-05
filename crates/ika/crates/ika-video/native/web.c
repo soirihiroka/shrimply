@@ -180,6 +180,18 @@ EMSCRIPTEN_KEEPALIVE double ika_video_duration(const IkaVideo *v) { return (doub
 EMSCRIPTEN_KEEPALIVE const char *ika_video_codec(const IkaVideo *v) {
     return avcodec_get_name(v->stream->codecpar->codec_id);
 }
+EMSCRIPTEN_KEEPALIVE int ika_video_prores_depth(const IkaVideo *v) {
+    const AVCodecParameters *parameters = v->stream->codecpar;
+    if (parameters->codec_id != AV_CODEC_ID_PRORES)
+        return 0;
+    switch (parameters->codec_tag) {
+    case MKTAG('a', 'p', '4', 'h'):
+    case MKTAG('a', 'p', '4', 'x'):
+        return 12;
+    default:
+        return 10;
+    }
+}
 EMSCRIPTEN_KEEPALIVE const uint8_t *ika_video_config(const IkaVideo *v) { return v->stream->codecpar->extradata; }
 EMSCRIPTEN_KEEPALIVE int ika_video_config_size(const IkaVideo *v) { return v->stream->codecpar->extradata_size; }
 

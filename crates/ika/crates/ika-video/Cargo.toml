@@ -20,8 +20,14 @@ tracing.workspace = true
 ndk = { version = "0.9", default-features = false }
 ffmpeg-next = { workspace = true, features = ["static"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading.workspace = true
+shrimply-codec-ipc = { path = "../../../../vendor/libcodec/codec-ipc" }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-channel = "0.3"
 js-sys = "0.3"
+shrimply-prores = { path = "../../../../vendor/libcodec/shrimply-prores" }
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["Blob", "ErrorEvent", "MessageEvent", "VideoFrame", "Worker", "WorkerOptions", "WorkerType"] }
+wgpu.workspace = true

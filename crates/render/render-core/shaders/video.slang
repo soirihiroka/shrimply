@@ -45,6 +45,21 @@ void p010_to_nv12(uint3 id : SV_DispatchThreadID,
     store_byte(output, id.x, load_half(input, id.x < y_count ? id.x : uv_offset + id.x - y_count) >> 8u);
 }
 
+[shader("compute")][numthreads(16, 16, 1)]
+void rgba16_to_rgba8(uint3 id : SV_DispatchThreadID,
+                     uniform HalfStorage *input, uniform uint *output,
+                     uniform uint width, uniform uint height) {
+  if (id.x >= width || id.y >= height)
+    return;
+  BufferIndex index = BufferIndex(id.y) * width + id.x;
+  BufferIndex offset = index * 4u;
+  uint red = (load_half(input, offset) + 128u) / 257u;
+  uint green = (load_half(input, offset + 1u) + 128u) / 257u;
+  uint blue = (load_half(input, offset + 2u) + 128u) / 257u;
+  uint alpha = (load_half(input, offset + 3u) + 128u) / 257u;
+  output[index] = red | (green << 8u) | (blue << 16u) | (alpha << 24u);
+}
+
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
 void unpremultiply_rgba(uint3 id : SV_DispatchThreadID,
                         uniform uint *input, uniform uint *output,
