@@ -78,12 +78,16 @@ enum Output {
 }
 
 impl Output {
-    fn surface(backdrop: Option<Backdrop>) -> Self {
-        if backdrop.is_some() {
+    fn for_surface(material: Material<'_>) -> Self {
+        if material.backdrop.is_some() {
             Self::Replace
         } else {
             Self::Over
         }
+    }
+
+    fn pipeline_key(self, source: &str, layer: bool) -> (String, Self, bool) {
+        (digest(source.as_bytes()), self, layer)
     }
 
     fn blend(self) -> Option<wgpu::BlendState> {
@@ -225,6 +229,13 @@ impl Renderer {
         self.input_bytes.clear();
     }
 
+    pub(super) fn needs_preparation(&mut self, material: Material<'_>) -> bool {
+        let key = Output::for_surface(material).pipeline_key(material.wgsl, false);
+        self.pipelines.get(&key).is_none()
+            || matches!(material.backdrop, Some(Backdrop::Gaussian { sigma, .. }) if sigma > 0.)
+                && self.gaussian.get().is_none()
+    }
+
     pub(super) fn upload_inputs(
         &mut self,
         device: &wgpu::Device,
@@ -275,7 +286,7 @@ impl Renderer {
             region.size,
             Program {
                 source: material.wgsl,
-                output: Output::surface(material.backdrop),
+                output: Output::for_surface(material),
                 inputs: std::array::from_fn(|row| {
                     material.inputs.get(row).copied().unwrap_or_default()
                 }),
@@ -575,11 +586,56 @@ impl Renderer {
             layer,
             values,
         } = program;
-        if !blur_sigma.is_finite() || inputs.iter().flatten().any(|v| !v.is_finite()) {
+        if source.len() > SHADER_LIMIT
+            || !blur_sigma.is_finite()
+            || inputs.iter().flatten().any(|v| !v.is_finite())
+        {
             return Err("surface shader source or inputs exceed their limits".into());
         }
         let backdrop = output == Output::Replace;
-        let (pipeline, _) = self.pipeline(device, format, source, output, layer.is_some())?;
+        let key = output.pipeline_key(source, layer.is_some());
+        let pipeline = match self.pipelines.get(&key) {
+            Some(pipeline) => pipeline,
+            None => {
+                let builtin = matches!(
+                    source,
+                    GLASS | HATCHES | MARBLE | PAPER | EGGSHELL | RIPPLE | LAYER
+                );
+                let source = if builtin {
+                    std::borrow::Cow::Borrowed(source.trim_end_matches('\0'))
+                } else {
+                    let source = format!("{SURFACE_ADAPTER}\n{source}");
+                    validate(&source)?;
+                    std::borrow::Cow::Owned(source)
+                };
+                let code_bytes = source.len();
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Ika surface shader"),
+                    source: wgpu::ShaderSource::Wgsl(source),
+                });
+                let targets = [Some(wgpu::ColorTargetState {
+                    format,
+                    blend: output.blend(),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })];
+                let entry = if backdrop {
+                    bindings::SURFACE_BACKDROP_ENTRY
+                } else {
+                    bindings::SURFACE_OVERLAY_ENTRY
+                };
+                let pipeline = Arc::new(geometry_pipeline(
+                    device,
+                    &self.pipeline_layout,
+                    &module,
+                    (bindings::VERTEX_ENTRY, entry),
+                    Vertex::LAYOUT,
+                    None,
+                    &targets,
+                ));
+                self.pipelines.insert(key, pipeline.clone(), code_bytes);
+                pipeline
+            }
+        };
         let [width, height] = size.map(|value| value as f32);
         let uniforms = Uniforms {
             inputs,
@@ -608,85 +664,6 @@ impl Renderer {
             layer,
             values,
         })
-    }
-
-    fn pipeline(
-        &mut self,
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        source: &str,
-        output: Output,
-        layer: bool,
-    ) -> Result<(Arc<wgpu::RenderPipeline>, bool), String> {
-        let key = (digest(source.as_bytes()), output, layer);
-        if let Some(pipeline) = self.pipelines.get(&key) {
-            return Ok((pipeline, false));
-        }
-        if source.len() > SHADER_LIMIT {
-            return Err("surface shader source or inputs exceed their limits".into());
-        }
-        let source = if matches!(
-            source,
-            GLASS | HATCHES | MARBLE | PAPER | EGGSHELL | RIPPLE | LAYER
-        ) {
-            std::borrow::Cow::Borrowed(source.trim_end_matches('\0'))
-        } else {
-            let source = format!("{SURFACE_ADAPTER}\n{source}");
-            validate(&source)?;
-            std::borrow::Cow::Owned(source)
-        };
-        let code_bytes = source.len();
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Ika surface shader"),
-            source: wgpu::ShaderSource::Wgsl(source),
-        });
-        let targets = [Some(wgpu::ColorTargetState {
-            format,
-            blend: output.blend(),
-            write_mask: wgpu::ColorWrites::ALL,
-        })];
-        let entry = if output == Output::Replace {
-            bindings::SURFACE_BACKDROP_ENTRY
-        } else {
-            bindings::SURFACE_OVERLAY_ENTRY
-        };
-        let pipeline = Arc::new(geometry_pipeline(
-            device,
-            &self.pipeline_layout,
-            &module,
-            (bindings::VERTEX_ENTRY, entry),
-            Vertex::LAYOUT,
-            None,
-            &targets,
-        ));
-        self.pipelines.insert(key, pipeline.clone(), code_bytes);
-        Ok((pipeline, true))
-    }
-
-    pub(super) fn prepare_pipeline(
-        &mut self,
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        material: Material<'_>,
-    ) -> Result<bool, String> {
-        let (_, created) = self.pipeline(
-            device,
-            format,
-            material.wgsl,
-            Output::surface(material.backdrop),
-            false,
-        )?;
-        let blur = matches!(material.backdrop, Some(Backdrop::Gaussian { sigma, .. }) if sigma > 0.)
-            && self.gaussian.get().is_none();
-        if blur {
-            self.gaussian(device, format);
-        }
-        Ok(created || blur)
-    }
-
-    fn gaussian(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> &blur::Pass {
-        self.gaussian
-            .get_or_init(|| blur::Pass::new(device, format, &self.bindings))
     }
 
     fn bind(
@@ -840,7 +817,9 @@ impl<'a> FlatFrame<'a> {
                                 gpu.materials
                                     .bind(&gpu.device, Some(source), None, material)
                             });
-                        let blur = gpu.materials.gaussian(&gpu.device, gpu.format);
+                        let blur = gpu.materials.gaussian.get_or_init(|| {
+                            blur::Pass::new(&gpu.device, gpu.format, &gpu.materials.bindings)
+                        });
                         blur.encode(
                             encoder,
                             area,

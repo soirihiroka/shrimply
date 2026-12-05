@@ -141,9 +141,10 @@ export function mountPreview(
       renderer = await preparePlayer();
       if (signal.aborted || requested !== evaluation) return;
       if (applied !== evaluation) {
-        duration = 1000 * renderer.show(evaluation);
+        const nextDuration = 1000 * renderer.show(evaluation);
         await renderer.prepare_playback();
         if (signal.aborted || requested !== evaluation) return;
+        duration = nextDuration;
         now = performance.now();
         indefinite = renderer.indefinite;
         playback.hidden = !indefinite && duration <= 0;

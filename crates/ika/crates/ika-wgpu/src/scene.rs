@@ -1280,10 +1280,38 @@ impl GpuRenderer {
         Ok(path)
     }
 
-    /// Compile a material ahead of its first visible draw.
-    pub fn prepare_material_pipeline(&mut self, material: Material<'_>) -> Result<bool, String> {
-        self.materials
-            .prepare_pipeline(&self.device, self.format, material)
+    /// Submit a small offscreen draw for any material the device has not used.
+    pub fn prepare_material_pipelines(
+        &mut self,
+        materials: impl IntoIterator<Item = Material<'static>>,
+    ) -> Result<bool, String> {
+        let size = [1, 1];
+        let bounds = ika_2d::rect([0., 0., 1., 1.]);
+        let mut canvas = None;
+        for material in materials {
+            if self.materials.needs_preparation(material) {
+                canvas
+                    .get_or_insert_with(|| crate::canvas::Canvas::new(size))
+                    .material(bounds, ika_2d::Corners::Round(0.), material);
+            }
+        }
+        let Some(canvas) = canvas else {
+            return Ok(false);
+        };
+        let target = texture_2d(
+            &self.device,
+            "Ika material preparation",
+            size,
+            self.format,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        canvas.render(
+            self,
+            &target.create_view(&Default::default()),
+            panko::Color::TRANSPARENT,
+        )?;
+        Ok(true)
     }
 
     fn prepare_strokes(&mut self) {

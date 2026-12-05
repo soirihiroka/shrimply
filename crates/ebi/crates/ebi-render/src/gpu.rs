@@ -41,11 +41,7 @@ impl GpuRenderer {
                 }
             }
         });
-        let mut created = false;
-        for material in materials {
-            created |= self.0.prepare_material_pipeline(material)?;
-        }
-        Ok(created)
+        self.0.prepare_material_pipelines(materials)
     }
 
     pub fn render(
