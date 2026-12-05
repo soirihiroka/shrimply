@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::mpsc};
 use panko_core::{Fraction, fraction_is_finite, fraction_new, fraction_scaled_integer};
 use serde_json::{Value, json};
 use shrimply_components_core::presentation::normalize_control;
-use shrimply_i18n::{text, text_args};
+use shrimply_i18n::text;
 
 use super::{PreferenceId as Id, PreferenceValue as StoredValue, *};
 
@@ -13,8 +13,9 @@ type ServerResult = Result<ComputeServerPresentation, String>;
 pub struct PreferencesUi {
     sender: mpsc::Sender<(String, u64, ServerResult)>,
     receiver: mpsc::Receiver<(String, u64, ServerResult)>,
-    servers: HashMap<String, Option<ServerResult>>,
-    requests: HashMap<String, u64>,
+    servers: HashMap<String, ServerResult>,
+    requests: HashMap<String, (u64, bool)>,
+    device_errors: HashMap<String, String>,
     next_request: u64,
 }
 
@@ -26,6 +27,7 @@ impl Default for PreferencesUi {
             receiver,
             servers: HashMap::new(),
             requests: HashMap::new(),
+            device_errors: HashMap::new(),
             next_request: 0,
         }
     }
@@ -118,7 +120,8 @@ fn preference(store: &SharedPreferences, id: Id) -> Value {
             );
             widget["display"] = json!(formatted);
             widget["number"] = json!({"value":value,"minimum":range.minimum,
-                "maximum":range.maximum,"step":range.step,"scale":range.scale});
+                "maximum":range.maximum,"step":range.step,"scale":range.scale,
+                "digits":match range.scale { 1 => 0, 10 => 1, _ => 2 }});
             widget
         }
         StoredValue::Text(value) => {
@@ -155,13 +158,24 @@ impl PreferencesUi {
     /// schema while the dialog is visible; no host interprets server responses.
     pub fn snapshot(&mut self, store: &SharedPreferences) -> Value {
         while let Ok((url, request, status)) = self.receiver.try_recv() {
-            if self.requests.get(&url) == Some(&request) {
-                self.servers.insert(url, Some(status));
+            if let Some(&(active, device)) = self.requests.get(&url)
+                && active == request
+            {
+                self.requests.remove(&url);
+                match status {
+                    Err(error) if device => {
+                        self.device_errors.insert(url, error);
+                    }
+                    result => {
+                        self.servers.insert(url, result);
+                    }
+                }
             }
         }
-        let selected = snapshot(store).compute_server_url;
-        if !self.servers.contains_key(&selected) {
-            self.request_server(selected, None);
+        for endpoint in snapshot(store).compute_server_urls {
+            if !self.servers.contains_key(&endpoint) && !self.requests.contains_key(&endpoint) {
+                self.request_server(endpoint, None);
+            }
         }
         let mut groups = HashMap::<_, Vec<_>>::new();
         for id in Id::ALL {
@@ -198,15 +212,17 @@ impl PreferencesUi {
         let settings = snapshot(store);
         let url = &settings.compute_server_url;
         let status = self.servers.get(url);
-        let server = status
-            .and_then(Option::as_ref)
-            .and_then(|result| result.as_ref().ok());
+        let server = status.and_then(|result| result.as_ref().ok());
+        let checking = self.requests.contains_key(url);
         let rows = settings.compute_server_urls.iter().map(|endpoint| {
-            let subtitle = match self.servers.get(endpoint) {
-                Some(None) => text("Connecting…").into_owned(),
-                Some(Some(Ok(status))) => text_args("Version %{version}", &[("version", status.version.clone())]),
-                Some(Some(Err(_))) => text("Could not reach a Shrimply server at this URL").into_owned(),
-                None => String::new(),
+            let subtitle = if self.requests.contains_key(endpoint) {
+                text("Connecting…").into_owned()
+            } else {
+                match self.servers.get(endpoint) {
+                    Some(Ok(status)) => status.summary.clone(),
+                    Some(Err(_)) => text("Could not reach a Shrimply server at this URL").into_owned(),
+                    None => String::new(),
+                }
             };
             json!({
                 "label":endpoint, "subtitle":subtitle, "selected":endpoint == url,
@@ -230,12 +246,12 @@ impl PreferencesUi {
                 "Protocol",
                 server.map_or("—", |server| server.protocol.as_str()),
             ),
-            json!({"widget":"button","label":text("Check Connection"),"enabled":!matches!(status,Some(None)),"command":{"action":"server_check","url":url}}),
+            json!({"widget":"button","label":text("Check Connection"),"enabled":!checking,"command":{"action":"server_check","url":url}}),
         ];
-        match status {
-            Some(None) => selected.push(json!({"widget":"loading","label":text("Connecting…")})),
-            Some(Some(Err(error))) => selected.push(row("Status", error)),
-            _ => {}
+        if checking {
+            selected.push(json!({"widget":"loading","label":text("Connecting…")}));
+        } else if let Some(Err(error)) = status {
+            selected.push(row("Status", error));
         }
         let mut compute = vec![
             row(
@@ -244,7 +260,10 @@ impl PreferencesUi {
             ),
             row("CUDA", server.map_or("—", |server| server.cuda.as_str())),
         ];
-        compute.push(json!({"widget":"choice","choice_style":"row","label":text("Device"),"display":server.and_then(|server|server.selected_device.and_then(|index|server.devices.get(index))).map_or("—",|device|device.label.as_str()),"selected_index":server.and_then(|server|server.selected_device),"enabled":server.is_some_and(|server|!server.devices.is_empty()),"choices":server.map(|server|server.devices.iter().map(|device|json!({"label":device.label,"command":{"action":"server_device","url":url,"device":device.id}})).collect::<Vec<_>>()).unwrap_or_default()}));
+        compute.push(json!({"widget":"choice","choice_style":"row","label":text("Device"),"display":server.and_then(|server|server.selected_device.and_then(|index|server.devices.get(index))).map_or("—",|device|device.label.as_str()),"selected_index":server.and_then(|server|server.selected_device),"enabled":!checking && server.is_some_and(|server|server.selected_device.is_some() && !server.devices.is_empty()),"choices":server.map(|server|server.devices.iter().map(|device|json!({"label":device.label,"command":{"action":"server_device","url":url,"device":device.id}})).collect::<Vec<_>>()).unwrap_or_default()}));
+        if let Some(error) = self.device_errors.get(url) {
+            compute.push(row("Status", error));
+        }
         compute.extend([
             row("Jobs", server.map_or("—", |server| server.jobs.as_str())),
             row(
@@ -276,8 +295,9 @@ impl PreferencesUi {
             .checked_add(1)
             .expect("Preference server request overflow");
         let request = self.next_request;
-        self.requests.insert(url.clone(), request);
-        self.servers.insert(url.clone(), None);
+        self.requests
+            .insert(url.clone(), (request, device.is_some()));
+        self.device_errors.remove(&url);
         let sender = self.sender.clone();
         std::thread::spawn(move || {
             let status = match device {
@@ -304,6 +324,7 @@ impl PreferencesUi {
                     .map_err(str::to_owned)?;
                 self.servers.remove(url);
                 self.requests.remove(url);
+                self.device_errors.remove(url);
             }
             "server_remove" | "server_select" | "server_check" | "server_device" => {
                 let url = request["url"]
@@ -320,14 +341,18 @@ impl PreferencesUi {
                         remove_compute_server(store, url);
                         self.servers.remove(url);
                         self.requests.remove(url);
+                        self.device_errors.remove(url);
                     }
                     "server_select" => {
                         if !select_compute_server(store, url) {
                             return Err("Server selection is no longer available".into());
                         }
+                        if !self.requests.contains_key(url) {
+                            self.request_server(url.to_owned(), None);
+                        }
                     }
                     "server_check" | "server_device" => {
-                        if self.servers.get(url).is_some_and(Option::is_none) {
+                        if self.requests.contains_key(url) {
                             return Err("Server request is already running".into());
                         }
                         let device = if action == "server_device" {
@@ -337,10 +362,10 @@ impl PreferencesUi {
                             let available = self
                                 .servers
                                 .get(url)
-                                .and_then(Option::as_ref)
                                 .and_then(|result| result.as_ref().ok())
                                 .is_some_and(|status| {
-                                    status.devices.iter().any(|item| item.id == device)
+                                    status.selected_device.is_some()
+                                        && status.devices.iter().any(|item| item.id == device)
                                 });
                             if !available {
                                 return Err("Compute device is no longer available".into());

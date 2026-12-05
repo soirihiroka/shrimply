@@ -7,6 +7,7 @@ mod project_servers;
 mod trust;
 use serde_json::{Value, json};
 use shrimply_preferences_core::{self as preferences, SharedPreferences};
+use std::path::{Path, PathBuf};
 
 pub fn probe_compute_server(
     input: &str,
@@ -27,6 +28,7 @@ pub struct Preferences {
     fonts: shrimply_font_picker_ffi::Picker,
     trust: trust::Sources,
     servers: project_servers::Settings,
+    reveal: Option<PathBuf>,
     #[cfg(not(target_os = "android"))]
     desktop: desktop::Settings,
 }
@@ -81,6 +83,21 @@ impl Preferences {
     }
 
     pub fn apply(&mut self, store: &SharedPreferences, request: &Value) -> Result<Value, String> {
+        self.apply_with_path(store, request, None)
+    }
+
+    pub fn take_reveal(&mut self) -> Option<PathBuf> {
+        self.reveal.take()
+    }
+
+    pub fn apply_with_path(
+        &mut self,
+        store: &SharedPreferences,
+        request: &Value,
+        path: Option<&Path>,
+    ) -> Result<Value, String> {
+        self.reveal = None;
+        let path = path.or_else(|| request["path"].as_str().map(Path::new));
         self.poll_fonts(store);
         let action = request["action"]
             .as_str()
@@ -88,6 +105,8 @@ impl Preferences {
         match action {
             "preferences_close" => {
                 self.fonts.close();
+                #[cfg(not(target_os = "android"))]
+                self.desktop.close();
                 self.trust = Default::default();
             }
             action if action.starts_with("project_server_") => {
@@ -95,7 +114,7 @@ impl Preferences {
             }
             #[cfg(not(target_os = "android"))]
             action if action.starts_with("desktop_") => {
-                self.desktop.apply(store, request)?;
+                self.desktop.apply(store, request, path)?;
             }
             "font_select_native" => {
                 let family =
@@ -110,9 +129,9 @@ impl Preferences {
                 self.fonts.apply(request)?;
             }
             action if action.starts_with("trust_") || action == "dialog_close" => {
-                let reveal = self.trust.apply(request)?;
+                self.reveal = self.trust.apply(request, path)?;
                 let mut document = self.snapshot(store);
-                if let Some(path) = reveal {
+                if let Some(path) = self.reveal.as_deref().and_then(Path::to_str) {
                     document["show_in_files"] = json!(path);
                 }
                 return Ok(document);

@@ -87,14 +87,13 @@ pub(super) fn section(
         }
     });
     let commit: Rc<dyn Fn()> = Rc::new(shrimply_project_document::project::finish_coalesced_edit);
-    let copilot = property_expression(kind);
     let editor_view = move || {
         code_editor_surface(
             model.clone(),
             changed.clone(),
             commit.clone(),
             EDITOR_HEIGHT,
-            copilot.clone(),
+            property_expression(kind),
         )
     };
     let view = editor_view();

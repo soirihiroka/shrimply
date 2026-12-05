@@ -298,24 +298,13 @@ ApplicationWindow {
         id: preferencesWindow
         backend: backend
         owner: window
-        copilot: copilotPoll.state
     }
 
     Timer {
-        id: copilotPoll
-        property var state: ({})
         interval: 150
-        running: backend.ready || preferencesWindow.visible
+        running: backend.ready
         repeat: true
-        onTriggered: refresh()
-        function refresh() {
-            let next = JSON.parse(backend.copilotState())
-            if (next.browser) {
-                backend.copilotBrowserOpened(Qt.openUrlExternally(next.browser))
-                next = JSON.parse(backend.copilotState())
-            }
-            state = next
-        }
+        onTriggered: backend.pollCopilot()
     }
 
     Pane {
