@@ -144,80 +144,11 @@ impl Runtime<'_, '_> {
         if matches!(builtin.execute, prelude::Execution::Font) {
             return self.font(&args["source"], span);
         }
-        if matches!(builtin.execute, prelude::Execution::Read) {
-            let ty = self
-                .loaded
-                .iter()
-                .find(|v| v.id == self.module)
-                .and_then(|v| v.checked.result_types.get(&(span.start, span.end)))
-                .ok_or_else(|| self.error("S301", "missing read schema", span))?
-                .substitute(&self.type_bindings);
-            let path = args
-                .get("path")
-                .ok_or_else(|| self.error("S305", "missing path", span))?
-                .string()
-                .map_err(|e| self.error("S305", e, span))?;
-            return self.read_resource(path, &ty, span);
-        }
         if matches!(
             builtin.execute,
-            prelude::Execution::Decode | prelude::Execution::Query
+            prelude::Execution::Read | prelude::Execution::Decode | prelude::Execution::Query
         ) {
-            let ty = self
-                .loaded
-                .iter()
-                .find(|v| v.id == self.module)
-                .and_then(|v| v.checked.result_types.get(&(span.start, span.end)))
-                .ok_or_else(|| self.error("S301", "missing prepared data schema", span))?
-                .substitute(&self.type_bindings);
-            return if matches!(builtin.execute, prelude::Execution::Decode) {
-                let resource = format!("{}:{}", self.module, span.line);
-                self.progress
-                    .emit(Phase::Decoding, None, None, Some(&resource));
-                let data =
-                    ebi_data::to_json(&args["value"]).map_err(|e| self.error("S306", e, span))?;
-                let value = ebi_data::validate(&data, &ty, self.limits.data)
-                    .map_err(|e| self.error("S306", format!("decode as {ty}: {e}"), span))?;
-                self.report_evaluation(Some(span));
-                Ok(value)
-            } else {
-                let sql = self.sql(&args["sql"], span)?;
-                if !args.contains_key("tables")
-                    || matches!(args.get("tables"),Some(Value::Dict(tables)) if tables.is_empty())
-                {
-                    args.insert("tables".into(), Value::Record(Default::default()));
-                }
-                let key = digest(
-                    &serde_json::to_vec(&(
-                        "sqlite",
-                        SEMANTICS_VERSION,
-                        &ty,
-                        self.limits.data,
-                        &sql.text,
-                        &sql.parameters,
-                        ebi_core::value_key::ValueKey(&args["tables"]),
-                    ))
-                    .map_err(|e| self.error("S301", e.to_string(), span))?,
-                );
-                self.query_cached(
-                    key,
-                    digest(
-                        &serde_json::to_vec(&(
-                            ebi_core::value_key::ValueKey(&args["tables"]),
-                            self.limits.data,
-                        ))
-                        .map_err(|error| self.error("S301", error.to_string(), span))?,
-                    ),
-                    ebi_data::sqlite::Request {
-                        result: &ty,
-                        sql: &sql.text,
-                        tables: &args["tables"],
-                        parameters: Some(&sql.parameters),
-                        limits: self.limits.data,
-                    },
-                    span,
-                )
-            };
+            return self.native_data(builtin.execute, args, span);
         }
         if let prelude::Execution::Assertion { required } = builtin.execute {
             let condition = args
@@ -404,5 +335,87 @@ impl Runtime<'_, '_> {
             self.report_evaluation(Some(span));
         }
         result
+    }
+
+    fn native_data(
+        &mut self,
+        execution: prelude::Execution,
+        mut args: Values,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        use prelude::Execution::*;
+        let ty = self
+            .loaded
+            .iter()
+            .find(|module| module.id == self.module)
+            .and_then(|module| module.checked.result_types.get(&(span.start, span.end)))
+            .ok_or_else(|| {
+                let message = if matches!(execution, Read) {
+                    "missing read schema"
+                } else {
+                    "missing prepared data schema"
+                };
+                self.error("S301", message, span)
+            })?
+            .substitute(&self.type_bindings);
+        match execution {
+            Read => {
+                let path = args
+                    .get("path")
+                    .ok_or_else(|| self.error("S305", "missing path", span))?
+                    .string()
+                    .map_err(|e| self.error("S305", e, span))?;
+                self.read_resource(path, &ty, span)
+            }
+            Decode => {
+                let resource = format!("{}:{}", self.module, span.line);
+                self.progress
+                    .emit(Phase::Decoding, None, None, Some(&resource));
+                let data =
+                    ebi_data::to_json(&args["value"]).map_err(|e| self.error("S306", e, span))?;
+                let value = ebi_data::validate(&data, &ty, self.limits.data)
+                    .map_err(|e| self.error("S306", format!("decode as {ty}: {e}"), span))?;
+                self.report_evaluation(Some(span));
+                Ok(value)
+            }
+            Query => {
+                let sql = self.sql(&args["sql"], span)?;
+                if !args.contains_key("tables")
+                    || matches!(args.get("tables"),Some(Value::Dict(tables)) if tables.is_empty())
+                {
+                    args.insert("tables".into(), Value::Record(Default::default()));
+                }
+                let key = digest(
+                    &serde_json::to_vec(&(
+                        "sqlite",
+                        SEMANTICS_VERSION,
+                        &ty,
+                        self.limits.data,
+                        &sql.text,
+                        &sql.parameters,
+                        ebi_core::value_key::ValueKey(&args["tables"]),
+                    ))
+                    .map_err(|e| self.error("S301", e.to_string(), span))?,
+                );
+                self.query_cached(
+                    key,
+                    digest(
+                        &serde_json::to_vec(&(
+                            ebi_core::value_key::ValueKey(&args["tables"]),
+                            self.limits.data,
+                        ))
+                        .map_err(|error| self.error("S301", error.to_string(), span))?,
+                    ),
+                    ebi_data::sqlite::Request {
+                        result: &ty,
+                        sql: &sql.text,
+                        tables: Some(&args["tables"]),
+                        limits: self.limits.data,
+                    },
+                    span,
+                )
+            }
+            _ => unreachable!("native data operation"),
+        }
     }
 }
