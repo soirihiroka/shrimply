@@ -321,7 +321,7 @@ fn horizontal_ranges_expand_about_their_anchor_without_changing_vertical_extent(
 }
 
 #[test]
-fn transparent_and_opaque_exports_cache_distinct_pixels_and_reuse_holds() {
+fn transparent_and_opaque_exports_draw_fresh_pixels_from_shared_commands() {
     let mut renderer = Renderer::default();
     let scene = renderer
         .prepare(animation("Animation(children=[Box(opacity=0, width=2*(32pt), height=2*(32pt), radius=\"full\", fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)])\nwait(2s)\n"))
@@ -352,13 +352,13 @@ fn transparent_and_opaque_exports_cache_distinct_pixels_and_reuse_holds() {
             .iter()
             .all(|pixel| *pixel == [0, 0, 0, 255])
     );
-    assert!(Arc::ptr_eq(
-        &opaque,
-        &renderer
-            .render_opaque(&scene, Fraction::from(1), &options)
-            .unwrap()
-    ));
+    let hold = renderer
+        .render_opaque(&scene, Fraction::from(1), &options)
+        .unwrap();
+    assert!(!Arc::ptr_eq(&opaque, &hold));
+    assert_eq!(opaque.rgba, hold.rgba);
     assert_eq!(renderer.states_computed, 1);
+    assert_eq!(renderer.cache_hits, 2);
 }
 
 #[test]

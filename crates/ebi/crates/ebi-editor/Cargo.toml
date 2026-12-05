@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 ebi-lang.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 unicode-segmentation = "1"

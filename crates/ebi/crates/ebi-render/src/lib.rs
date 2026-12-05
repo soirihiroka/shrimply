@@ -87,7 +87,6 @@ pub struct Recording {
     pub width: u32,
     pub height: u32,
     pub record_micros: u64,
-    id: u64,
     work: usize,
     bytes: usize,
     pub(crate) backdrop: bool,
@@ -101,11 +100,6 @@ impl Recording {
         work: usize,
         commands: Vec<draw::Command>,
     ) -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = NEXT
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .expect("recording identity overflow");
         let bytes =
             std::mem::size_of::<Self>() + commands.iter().map(draw::Command::bytes).sum::<usize>();
         let backdrop = commands
@@ -115,7 +109,6 @@ impl Recording {
             width,
             height,
             record_micros: started.elapsed().as_micros().try_into().unwrap_or(u64::MAX),
-            id,
             work,
             bytes,
             backdrop,
@@ -140,9 +133,6 @@ impl Recording {
         ))
     }
 
-    pub fn id(&self) -> u64 {
-        self.id
-    }
     pub fn bytes(&self) -> usize {
         self.bytes
     }
@@ -158,13 +148,12 @@ impl Recording {
     }
 }
 
-/// Independent bounds for calculated states, GPU command recordings and optional CPU pixels.
+/// Independent bounds for calculated states and GPU command recordings.
 #[derive(Clone, Copy, Debug)]
 pub struct CacheLimits {
     pub entries: usize,
     pub state_bytes: usize,
     pub recording_bytes: usize,
-    pub raster_bytes: usize,
 }
 impl Default for CacheLimits {
     fn default() -> Self {
@@ -173,7 +162,6 @@ impl Default for CacheLimits {
             entries: 256,
             state_bytes: 64 * MIB,
             recording_bytes: 64 * MIB,
-            raster_bytes: 128 * MIB,
         }
     }
 }
@@ -210,20 +198,10 @@ struct RecordKey {
     max_work: usize,
     max_pixels: usize,
 }
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum RasterKind {
-    Rgba,
-    Png,
-    Opaque,
-}
-
 pub struct Renderer {
     marker_mesh: Option<draw::MarkerMesh>,
     states: Cache<StateKey, FrameState>,
     recordings: Cache<RecordKey, Recording>,
-    #[cfg(not(target_arch = "wasm32"))]
-    frames: Cache<(RecordKey, RasterKind), Frame>,
     previous: Option<(String, Arc<Animation>)>,
     pub cache_hits: u64,
     pub state_cache_hits: u64,
@@ -282,8 +260,6 @@ impl Renderer {
             states: Cache::new(limits.state_bytes, limits.entries),
             marker_mesh: None,
             recordings: Cache::new(limits.recording_bytes, limits.entries),
-            #[cfg(not(target_arch = "wasm32"))]
-            frames: Cache::new(limits.raster_bytes, limits.entries),
             previous: None,
             cache_hits: 0,
             state_cache_hits: 0,
@@ -342,11 +318,6 @@ impl Renderer {
                 record.state = update(record.state)?;
                 Some(record)
             });
-            #[cfg(not(target_arch = "wasm32"))]
-            self.frames.rekey(|(mut record, png)| {
-                record.state = update(record.state)?;
-                Some((record, png))
-            });
         }
         let animation = Arc::new(animation);
         self.previous = Some((key.clone(), animation.clone()));
@@ -398,8 +369,6 @@ impl Renderer {
         self.marker_mesh = None;
         self.recordings.clear();
         self.states.clear();
-        #[cfg(not(target_arch = "wasm32"))]
-        self.frames.clear();
         self.geometry_cache.clear();
         self.geometry_hints.clear();
         self.previous = None;
@@ -488,16 +457,7 @@ impl Renderer {
         time: Fraction,
         options: &Options,
     ) -> Result<Arc<Frame>, String> {
-        self.render_kind(
-            scene,
-            time,
-            options,
-            if options.encode_png {
-                RasterKind::Png
-            } else {
-                RasterKind::Rgba
-            },
-        )
+        self.render_frame(scene, time, options, false)
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn render_opaque(
@@ -506,33 +466,21 @@ impl Renderer {
         time: Fraction,
         options: &Options,
     ) -> Result<Arc<Frame>, String> {
-        self.render_kind(scene, time, options, RasterKind::Opaque)
+        self.render_frame(scene, time, options, true)
     }
     #[cfg(not(target_arch = "wasm32"))]
-    fn render_kind(
+    fn render_frame(
         &mut self,
         scene: &Scene,
         time: Fraction,
         options: &Options,
-        kind: RasterKind,
+        opaque: bool,
     ) -> Result<Arc<Frame>, String> {
         let started = Instant::now();
-        // Limits are part of the key: a cached raster already passed these exact checks.
-        let key = (record_key(scene, time, options, true)?, kind);
-        if let Some(frame) = self.frames.get(&key) {
-            self.cache_hits += 1;
-            return Ok(frame);
-        }
         let recording = self.record_gpu(scene, time, options)?;
-        let mut frame = match kind {
-            RasterKind::Opaque => recording.rasterize_opaque()?,
-            _ => recording.rasterize(kind == RasterKind::Png)?,
-        };
+        let mut frame = gpu::read_frame(&recording, options.encode_png && !opaque, opaque)?;
         frame.render_micros = started.elapsed().as_micros().try_into().unwrap_or(u64::MAX);
-        let frame = Arc::new(frame);
-        let bytes = frame.rgba.capacity() + frame.png.capacity() + std::mem::size_of::<Frame>();
-        self.frames.insert(key, frame.clone(), bytes);
-        Ok(frame)
+        Ok(Arc::new(frame))
     }
 }
 fn state_key(

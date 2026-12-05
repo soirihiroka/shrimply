@@ -16,6 +16,15 @@ type Hit = { row: number; offset: number; visual?: number };
 type Severity = "error" | "warning" | "unused";
 type Diagnostic = [start: number, end: number, kind: Severity];
 type TextRange = { start: number; end: number };
+type FindOption = "case_sensitive" | "whole_word" | "regex";
+type FindState = Record<FindOption, boolean> & {
+  visible: boolean;
+  query: string;
+  count: number;
+  invalid_pattern: boolean;
+  status: string;
+};
+type FindUpdate = FindState & { focus: "unchanged" | "query" | "editor" };
 type CaretHighlights = {
   guides: { indent: TextRange; body: TextRange }[];
   active_guide: number | null;
@@ -45,6 +54,9 @@ export type EditorModel = {
   inlay_color(dark: boolean): string;
   scrollbars(json: string): string;
   caret_highlights(): string;
+  find_action(json: string): string;
+  find_state(): string;
+  find_marks(start: number, end: number): Uint32Array;
   visual_line_ends(width: number, measure: (text: string) => number): Uint32Array;
   focus(focused: boolean): void;
   selection(): Uint32Array;
@@ -91,6 +103,42 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   const editor = scroller.parentElement!;
   const popup = editor.querySelector<HTMLElement>(".ebi-hover")!;
   const options = { signal };
+  const findBar = editor.querySelector<HTMLElement>(".ebi-find")!;
+  const query = findBar.querySelector("input")!;
+  const findOutput = findBar.querySelector("output")!;
+  const findOptions = [...findBar.querySelectorAll<HTMLButtonElement>("[data-option]")];
+  const findControls = [...findBar.querySelectorAll<HTMLButtonElement>("[data-find]")];
+  function showFind(state: FindState) {
+    findBar.hidden = !state.visible;
+    if (query.value !== state.query) query.value = state.query;
+    query.setAttribute("aria-invalid", String(state.invalid_pattern));
+    if (findOutput.textContent !== state.status) findOutput.textContent = state.status;
+    for (const button of findOptions) button.setAttribute("aria-pressed", String(state[button.dataset.option as FindOption]));
+    for (const button of findControls) button.disabled = button.dataset.find !== "close" && !state.count;
+  }
+  function find(action: object): boolean {
+    const update = JSON.parse(model.find_action(JSON.stringify(action))) as FindUpdate | null;
+    if (!update) return false;
+    hideHover();
+    caretHit = undefined;
+    showFind(update);
+    if (update.focus === "query") { query.focus({preventScroll: true}); query.select(); }
+    if (update.focus === "editor") canvas.focus({preventScroll: true});
+    draw(true);
+    return true;
+  }
+  for (const button of findOptions) {
+    button.addEventListener("click", () => find({action: "toggle", option: button.dataset.option}), options);
+  }
+  for (const button of findControls) {
+    button.addEventListener("click", () => find({action: button.dataset.find}), options);
+  }
+  query.addEventListener("input", () => find({action: "query", query: query.value}), options);
+  findBar.addEventListener("keydown", event => {
+    if (!event.isComposing && find({action: "key", key: event.key, ...modifiers(event), in_field: event.target === query})) {
+      event.preventDefault();
+    }
+  }, options);
   const scrollOffsets = ["scrollLeft", "scrollTop"] as const;
   let restoreFocus: { id: number; input: HTMLInputElement } | undefined;
   const scrollbars = Array.from(viewport.querySelectorAll<HTMLElement>(".ebi-scrollbar"), (track, axis) => {
@@ -339,6 +387,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     if (signal.aborted || !width) return;
     context.font = editorFont;
     syncText(width);
+    if (!findBar.hidden) showFind(JSON.parse(model.find_state()) as FindState);
     const height = scroller.clientHeight;
     if (!height) return;
     const ratio = devicePixelRatio;
@@ -393,6 +442,13 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       start: model.display_offset(start, true), end: model.display_offset(end, false),
     });
     const selection = first === last ? undefined : visibleRange({ start: first, end: last });
+    const marks = !findBar.hidden && firstRow < lastRow
+      ? model.find_marks(model.source_offset(rows[firstRow].start), model.source_offset(rows[lastRow - 1].end))
+      : [];
+    const matches = [];
+    for (let i = 0; i < marks.length; i += 3) {
+      matches.push({ ...visibleRange({start: marks[i], end: marks[i + 1]}), active: marks[i + 2] !== 0 });
+    }
     const highlights = [
       [caretHighlights.occurrences.map(visibleRange), false],
       [(caretHighlights.brackets ?? []).map(visibleRange), true],
@@ -428,10 +484,18 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
           else context.fillRect(x, y, right - left, rowHeight);
         }
       }
-      if (selection && selection.end > start && (selection.start < end || hardBreak && selection.start === end)) {
+      if (selection && !matches.some(match => match.active && match.start === selection.start && match.end === selection.end) &&
+          selection.end > start && (selection.start < end || hardBreak && selection.start === end)) {
         const from = textWidth(displayed.slice(start, Math.max(selection.start, start)));
         const to = textWidth(displayed.slice(start, Math.min(selection.end, end)));
         context.fillStyle = syntaxColor("selection");
+        context.fillRect(inset + from - scrollLeft, y, Math.max(2, to - from), rowHeight);
+      }
+      for (const match of matches) {
+        if (match.start > end || match.end < start) continue;
+        const from = textWidth(displayed.slice(start, Math.max(match.start, start)));
+        const to = textWidth(displayed.slice(start, Math.min(match.end, end)));
+        context.fillStyle = syntaxColor(match.active ? "active-find" : "find");
         context.fillRect(inset + from - scrollLeft, y, Math.max(2, to - from), rowHeight);
       }
       let x = inset - scrollLeft;
@@ -539,6 +603,10 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     const format = control && !event.altKey && !event.shiftKey && key.toLowerCase() === "s";
     if (format) event.preventDefault();
     if (event.isComposing || composing) return;
+    if (find({action: "key", key, ...modifiers(event)})) {
+      event.preventDefault();
+      return;
+    }
     if (model.shortcut(JSON.stringify({ key, ...modifiers(event) }))) {
       event.preventDefault();
       draw(true);

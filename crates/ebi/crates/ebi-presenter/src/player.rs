@@ -1,6 +1,6 @@
 use ebi_core::{Fraction, math};
 use ebi_lang::{Engine, FileSources, PageStop, Preparation};
-use ebi_render::{Frame, Options, Renderer, Scene};
+use ebi_render::{Frame, Options, Recording, Renderer, Scene};
 use panko_core::{Time, nonnegative_frame_index};
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
@@ -18,7 +18,7 @@ pub struct Player {
     reached: Option<usize>,
     playback: Option<Playback>,
     position: Fraction,
-    displayed: Option<(Fraction, Arc<Frame>)>,
+    displayed: Option<(Fraction, Arc<Recording>)>,
 }
 
 impl Player {
@@ -117,14 +117,19 @@ impl Player {
         {
             return Ok(None);
         }
-        let frame = self
+        let recording = self
             .renderer
-            .render_opaque(&self.scene, self.position, &self.options)?;
-        let changed = self
+            .record_gpu(&self.scene, self.position, &self.options)?;
+        let unchanged = self
             .displayed
             .as_ref()
-            .is_none_or(|(_, old)| !Arc::ptr_eq(old, &frame));
-        self.displayed = Some((self.position, frame.clone()));
-        Ok(changed.then_some(frame))
+            .is_some_and(|(_, previous)| Arc::ptr_eq(previous, &recording));
+        let frame = if unchanged {
+            None
+        } else {
+            Some(Arc::new(recording.rasterize_opaque()?))
+        };
+        self.displayed = Some((self.position, recording));
+        Ok(frame)
     }
 }

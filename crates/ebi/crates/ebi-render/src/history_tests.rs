@@ -113,7 +113,6 @@ fn cached_pictures_preserve_work_limits_and_nested_memory_accounting() {
         entries: 8,
         state_bytes: 200_000,
         recording_bytes: 50_000,
-        raster_bytes: 0,
     };
     let mut renderer = Renderer::with_cache_limits(limits);
     let scene = scene(&mut renderer, MOVING_FOREGROUND);

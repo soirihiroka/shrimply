@@ -37,6 +37,16 @@ export function playgroundMarkup(source: string, mode: PlaygroundMode, highlight
   ${preview ? `<div class="ebi-preview-slot" data-loading>${previewMarkup()}</div>` : ""}
   <div class="ebi-editor" style="--ebi-editor-height:${height}px">
     ${highlighted === undefined ? "" : `<pre class="ebi-editor-fallback" tabindex="0"><code>${highlighted}</code></pre>`}
+    <div class="ebi-find" role="search" aria-label="Find in editor" hidden>
+      <input type="search" aria-label="Find in editor" placeholder="Find" spellcheck="false">
+      <button type="button" data-option="case_sensitive" aria-label="Match case" aria-pressed="false" title="Match case">Aa</button>
+      <button type="button" data-option="whole_word" aria-label="Match whole word" aria-pressed="false" title="Match whole word">Ab</button>
+      <button type="button" data-option="regex" aria-label="Use regular expression" aria-pressed="false" title="Use regular expression">.*</button>
+      <output aria-live="polite"></output>
+      <button type="button" data-find="previous" aria-label="Previous match" title="Previous match">↑</button>
+      <button type="button" data-find="next" aria-label="Next match" title="Next match">↓</button>
+      <button type="button" data-find="close" aria-label="Close find" title="Close find">×</button>
+    </div>
     <div class="ebi-editor-scroll" tabindex="-1"${highlighted === undefined ? "" : " hidden"}>
       <div class="ebi-editor-viewport">
         <canvas tabindex="0" role="textbox" aria-label="Source" aria-multiline="true" inert></canvas>

@@ -292,9 +292,6 @@ impl RecordedVisual {
     }
 }
 impl crate::generated::GeneratedVisual for RecordedVisual {
-    fn cache_key(&self) -> Option<(std::any::TypeId, u64)> {
-        Some((std::any::TypeId::of::<Self>(), self.recording.id()))
-    }
     fn rasterize(
         &self,
         render_size: CanvasSize,

@@ -20,11 +20,6 @@ pub fn sampling(
 }
 
 pub trait GeneratedVisual {
-    /// Stable identity for native raster caching when independent of evaluation time.
-    fn cache_key(&self) -> Option<(std::any::TypeId, u64)> {
-        None
-    }
-
     fn rasterize(
         &self,
         render_size: CanvasSize,

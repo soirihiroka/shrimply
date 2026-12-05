@@ -32,7 +32,7 @@ wait(1s)
     assert_eq!(pixel(150, 60), [0, 255, 0, 255]);
     assert_eq!(pixel(20, 60), [0; 4]);
     let replay = renderer.render(&scene, 0.into(), &options).unwrap();
-    assert!(std::sync::Arc::ptr_eq(&first, &replay));
+    assert_eq!(first.rgba, replay.rgba);
 }
 
 fn scene(file: &str, bytes: &[u8]) -> ebi_core::Animation {
@@ -50,7 +50,7 @@ fn scene(file: &str, bytes: &[u8]) -> ebi_core::Animation {
     .animation
 }
 #[test]
-fn bitmap_and_svg_render_directly_and_share_layout_signals_and_frame_caches() {
+fn bitmap_and_svg_render_directly_and_share_layout_signals() {
     for (name, bytes) in [
         (
             "sample.png",
@@ -79,6 +79,6 @@ fn bitmap_and_svg_render_directly_and_share_layout_signals_and_frame_caches() {
         };
         assert_eq!((*width, *height), (160.into(), 96.into()));
         let replay = renderer.render(&scene, 0.into(), &options).unwrap();
-        assert!(std::sync::Arc::ptr_eq(&first, &replay));
+        assert_eq!(first.rgba, replay.rgba);
     }
 }

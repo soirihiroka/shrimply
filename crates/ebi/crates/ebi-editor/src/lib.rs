@@ -16,6 +16,8 @@ use unicode_segmentation::UnicodeSegmentation;
 mod context;
 mod display;
 pub use display::DisplayText;
+mod find;
+pub use find::{FindAction, FindFocus, FindOption, FindState, FindUpdate};
 mod pointer;
 pub use context::{CaretHighlights, ScopeGuide};
 pub use pointer::{Modifiers, Pointer, PointerMove};
@@ -176,6 +178,7 @@ pub struct EditorBuffer {
     presentation: Option<Presentation>,
     display: Option<DisplayText>,
     folds: Vec<Range<usize>>,
+    find: find::Find,
     preview_error: Option<DiagnosticMark>,
     dirty: bool,
     pending_source: Option<String>,
@@ -207,6 +210,7 @@ impl EditorBuffer {
             presentation: None,
             display: None,
             folds: Vec::new(),
+            find: find::Find::default(),
             preview_error: None,
             dirty: false,
             pending_source: None,
@@ -1013,6 +1017,7 @@ impl EditorBuffer {
         self.presentation = None;
         self.display = None;
         self.folds.clear();
+        self.find.refresh(&self.text);
         self.preview_error = None;
         self.press = None;
     }

@@ -360,6 +360,12 @@ impl Editor {
         let [scroll_x, scroll_y] = self.scroll;
         let origin = Vec2::new(INSET - scroll_x, INSET - scroll_y);
         let (viewport, _) = self.scroll_extents();
+        let find_visible = self.find_state().visible;
+        let find_viewport = if find_visible {
+            self.offset_at_utf16(origin.x, 0.)..self.offset_at_utf16(f32::MAX, viewport[1])
+        } else {
+            0..0
+        };
         let caret = self.focused().then(|| self.caret_rect());
         let definition = self
             .hover_pointer
@@ -394,10 +400,19 @@ impl Editor {
             })
             .collect::<Vec<_>>();
         let layout = self.layout.as_ref().expect("editor layout");
+        let matches = self.buffer.find_marks(find_viewport).collect::<Vec<_>>();
         let (display, highlights) = self.buffer.display_context();
         draw_context(canvas, layout, display, highlights, theme);
-        for rect in range_boxes(layout, display, selection) {
-            fill(canvas, rect, theme.accent_bg.alpha_multiply(0.32));
+        if !matches.iter().any(|(range, active)| *active && range == &selection) {
+            for rect in range_boxes(layout, display, selection) {
+                fill(canvas, rect, theme.accent_bg.alpha_multiply(0.32));
+            }
+        }
+        for (range, active) in matches {
+            let alpha = if active { 0.55 } else { 0.26 };
+            for rect in range_boxes(layout, display, range) {
+                fill(canvas, rect, theme.accent_orange_standalone.alpha_multiply(alpha));
+            }
         }
         let drawn = draw_layout(
             canvas,

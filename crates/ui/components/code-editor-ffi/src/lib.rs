@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-pub use ebi_editor::{Command, KeyInput, Modifiers, Pointer};
+pub use ebi_editor::{Command, FindAction, FindFocus, FindOption, FindUpdate, KeyInput, Modifiers, Pointer};
 #[derive(Clone, Copy)]
 pub enum PixelOrder {
     Rgba,
@@ -35,6 +35,7 @@ impl InlineSnapshot {
         let caret = editor.caret_byte();
         let after = &editor.source()[caret..];
         (editor.focused()
+            && !editor.find_state().visible
             && editor.selection_utf16().is_empty()
             && editor.composition_utf16().is_none()
             && editor.source().len() <= 16 * 1024
@@ -193,6 +194,12 @@ impl Editor {
             self.reveal_caret();
         }
         handled
+    }
+
+    pub fn find_action(&mut self, action: FindAction) -> Option<FindUpdate<'_>> {
+        let focus = self.buffer.find_action(action)?;
+        self.reveal_caret();
+        Some(FindUpdate { state: self.find_state(), focus })
     }
 
     pub fn pointer_press_at(&mut self, x: f32, y: f32, time: Duration, extend: bool) {

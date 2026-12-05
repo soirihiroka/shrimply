@@ -3,9 +3,9 @@
 use ebi_core::code::{Document, Highlight, Language, normalize_highlights};
 use ebi_core::{Animation, math::to_f64};
 use ebi_lang::editing::parse_source;
-use ebi_render::{GpuRenderer, Options, Renderer, Scene, TextureBake, wgpu};
+use ebi_render::{GpuRenderer, Options, Recording, Renderer, Scene, TextureBake, wgpu};
 use panko_core::{Time, nonnegative_frame_index};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use wasm_bindgen::prelude::*;
 mod editor;
 mod evaluation;
@@ -98,6 +98,7 @@ pub struct Player {
     evaluator: Evaluator,
     renderer: Renderer,
     scene: Option<Scene>,
+    presented: Option<Arc<Recording>>,
     _instance: wgpu::Instance,
 }
 
@@ -140,6 +141,7 @@ impl Player {
             evaluator,
             renderer: Renderer::default(),
             scene: None,
+            presented: None,
             _instance: instance,
         })
     }
@@ -153,6 +155,7 @@ impl Player {
         validate_surface_size(&self.graphics.device, width, height)?;
         self.configuration.width = width;
         self.configuration.height = height;
+        self.presented = None;
         self.surface
             .configure(&self.graphics.device, &self.configuration);
         Ok(())
@@ -198,6 +201,7 @@ impl Player {
                 color,
             })
             .collect();
+        self.presented = None;
         let Some(texture) = acquire_frame(&self.surface, &self.graphics, &self.configuration)?
         else {
             return Ok(Vec::new());
@@ -270,6 +274,14 @@ impl Player {
             .renderer
             .record_gpu(scene, time, &options)
             .map_err(|error| JsError::new(&error))?;
+        if self
+            .presented
+            .as_ref()
+            .is_some_and(|previous| Arc::ptr_eq(previous, &recording))
+        {
+            return Ok(());
+        }
+        self.presented = None;
         let Some(texture) = acquire_frame(&self.surface, &self.graphics, &self.configuration)?
         else {
             return Ok(());
@@ -281,6 +293,7 @@ impl Player {
             .map_err(|error| JsError::new(&error))?;
         self.graphics.queue.present(texture);
         self.graphics.playback.presented(&self.graphics.queue);
+        self.presented = Some(recording);
         Ok(())
     }
 }

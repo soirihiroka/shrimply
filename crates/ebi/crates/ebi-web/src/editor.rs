@@ -1,4 +1,4 @@
-use ebi_editor::{Command, EditorBuffer, KeyInput, Pointer, PointerMove};
+use ebi_editor::{Command, EditorBuffer, FindUpdate, KeyInput, Pointer, PointerMove};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -243,6 +243,25 @@ impl CodeEditor {
     pub fn shortcut(&mut self, json: &str) -> Result<bool, JsError> {
         let input: KeyInput = serde_json::from_str(json).map_err(json_error)?;
         Ok(self.0.shortcut(&input))
+    }
+
+    pub fn find_action(&mut self, json: &str) -> Result<String, JsError> {
+        let action = serde_json::from_str(json).map_err(json_error)?;
+        let update = self.0.find_action(action).map(|focus| FindUpdate {
+            state: self.0.find_state(),
+            focus,
+        });
+        serde_json::to_string(&update).map_err(json_error)
+    }
+
+    pub fn find_state(&self) -> Result<String, JsError> {
+        serde_json::to_string(&self.0.find_state()).map_err(json_error)
+    }
+
+    pub fn find_marks(&self, start: usize, end: usize) -> Vec<u32> {
+        self.0.find_marks(start..end)
+            .flat_map(|(range, active)| [range.start as u32, range.end as u32, u32::from(active)])
+            .collect()
     }
 
     pub fn completions(&self) -> js_sys::Array {

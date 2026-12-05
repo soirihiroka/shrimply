@@ -100,14 +100,14 @@ fn future_items_prepare_paths_on_demand_then_removed_items_disappear() {
     let removed = renderer.render(&scene, 4.into(), &options).unwrap();
     assert_ne!(filled.rgba, removed.rgba);
     let at_two = renderer.render(&scene, 2.into(), &options).unwrap();
-    assert!(Arc::ptr_eq(&filled, &at_two));
+    assert_eq!(filled.rgba, at_two.rgba);
     let hold = renderer
         .render(&scene, Fraction::new(5u64, 2u64), &options)
         .unwrap();
-    assert!(Arc::ptr_eq(&filled, &hold));
+    assert_eq!(filled.rgba, hold.rgba);
 }
 #[test]
-fn late_list_edits_preserve_cached_frames_before_the_change() {
+fn late_list_edits_preserve_recordings_before_the_change() {
     let old = animation();
     let mut changed = old.clone();
     changed
@@ -117,9 +117,9 @@ fn late_list_edits_preserve_cached_frames_before_the_change() {
     let first = renderer.prepare(old).unwrap();
     let mut options = Options::for_animation(first.animation());
     options.encode_png = false;
-    let frame = renderer.render(&first, 2.into(), &options).unwrap();
+    let frame = renderer.record_gpu(&first, 2.into(), &options).unwrap();
     let second = renderer.prepare(changed).unwrap();
-    let reused = renderer.render(&second, 2.into(), &options).unwrap();
+    let reused = renderer.record_gpu(&second, 2.into(), &options).unwrap();
     assert!(Arc::ptr_eq(&frame, &reused));
 }
 

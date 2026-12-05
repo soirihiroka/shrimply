@@ -224,7 +224,7 @@ fn output_resizing_preserves_relative_position() {
     );
 }
 #[test]
-fn same_frame_reuses_cache() {
+fn repeated_render_reuses_commands_and_releases_pixels() {
     let scene = scene(
         "Animation(children=[Box(width=64pt, height=64pt, fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)])\n",
     );
@@ -236,8 +236,13 @@ fn same_frame_reuses_cache() {
     let second = renderer
         .render(&scene, Fraction::from(0), &options)
         .unwrap();
-    assert!(std::sync::Arc::ptr_eq(&first, &second));
+    assert!(!std::sync::Arc::ptr_eq(&first, &second));
+    assert_eq!(first.rgba, second.rgba);
+    assert_eq!(first.png, second.png);
     assert_eq!(renderer.cache_hits, 1);
+    let pixels = std::sync::Arc::downgrade(&second);
+    drop(second);
+    assert!(pixels.upgrade().is_none());
 }
 
 #[test]
@@ -257,7 +262,7 @@ fn render_work_limits_apply_to_compositing() {
     );
 }
 #[test]
-fn cached_frames_respect_changed_work_limits() {
+fn cached_recordings_respect_changed_work_limits() {
     let scene = scene_in(
         "Animation(children=[Box(children= [Box(width=2*(2pt), height=2*(2pt), radius=\"full\", fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)], opacity= 0.5)])\n",
         16,
@@ -660,7 +665,7 @@ fn retained_dimension_samples_draw_their_current_paths_and_allow_reverse_seeks()
     let repeated = renderer
         .render(&scene, Fraction::from(2), &options)
         .unwrap();
-    assert!(std::sync::Arc::ptr_eq(&expanded, &repeated));
+    assert_eq!(expanded.rgba, repeated.rgba);
 }
 
 #[test]
@@ -683,10 +688,8 @@ fn animated_rectangle_corner_radius_changes_real_corner_pixels_and_reverse_seeks
     assert_eq!(&sharp.rgba[corner..corner + 4], &[255, 0, 0, 255]);
     assert_eq!(rounded.rgba[corner + 3], 0);
     assert_eq!(&rounded.rgba[center..center + 4], &[255, 0, 0, 255]);
-    assert!(std::sync::Arc::ptr_eq(
-        &rounded,
-        &renderer
-            .render(&scene, Fraction::from(2), &options)
-            .unwrap()
-    ));
+    let replay = renderer
+        .render(&scene, Fraction::from(2), &options)
+        .unwrap();
+    assert_eq!(rounded.rgba, replay.rgba);
 }
