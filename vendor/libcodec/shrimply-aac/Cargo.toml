@@ -1,8 +1,10 @@
 [package]
 name = "shrimply-aac"
-version.workspace = true
+version = "0.2.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
+[workspace]
+
 [dependencies]
-rustfft.workspace = true
+rustfft = "6"

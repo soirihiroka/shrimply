@@ -13,27 +13,49 @@ jobs:
         with:
           submodules: false
           persist-credentials: false
-      - name: Install codec build dependencies
+      - name: Build Shrimply AAC without editor submodules
+        run: make -C vendor/libcodec -j4
+      - name: Install FDK build dependencies
         run: |
           git submodule update --init --depth 1 external/ffmpeg
           sudo apt-get update -qq
           sudo apt-get install -y libfdk-aac-dev nasm ffmpeg
-      - name: Build Shrimply AAC and FDK AAC
+      - name: Build separate FDK helper
         run: |
-          make -C vendor/codecs -j4 aac fdk
-          ldd target/vendor-codecs/bin/shrimply-ffmpeg-fdk | grep libfdk-aac
-      - name: Exercise both AAC encoders
+          make -C vendor/nonfree-codec -j4 fdk
+          ldd target/nonfree-codec/bin/shrimply-ffmpeg-fdk | grep libfdk-aac
+      - name: Exercise the decode and encode commands
         run: |
           output="$RUNNER_TEMP/codec test"
           mkdir "$output"
           ffmpeg -hide_banner -loglevel error -f lavfi -i sine=frequency=997:sample_rate=48000 -t 0.125 -ac 2 "$output/input.wav"
           ffmpeg -hide_banner -loglevel error -i "$output/input.wav" -f f32le "$output/input.f32"
-          target/vendor-codecs/bin/shrimply-codecs shrimply-aac "$output/input.f32" "$output/shrimply.aac" 48000 192000
-          target/vendor-codecs/bin/shrimply-codecs fdk-aac "$output/input.wav" "$output/fdk.m4a" 192000
+          target/libcodec/release/shrimply-aac "$output/input.f32" "$output/shrimply.aac" 48000 192000
+          codec="$PWD/target/nonfree-codec/bin/shrimply-codecs"
+          "$codec" fdk-aac "$output/input.wav" "$output/fdk.m4a" 192000
+          "$codec" fdk-aac-decode "$output/fdk.m4a" "$output/fdk.wav"
+          "$codec" fdk-aac-decode "$output/shrimply.aac" "$output/shrimply.wav"
           for audio in "$output/shrimply.aac" "$output/fdk.m4a"; do
             ffmpeg -hide_banner -loglevel error -xerror -i "$audio" -f null -
             ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,profile,channels,sample_rate -of compact "$audio" | grep -F 'codec_name=aac|profile=LC|sample_rate=48000|channels=2'
           done
-          if target/vendor-codecs/bin/shrimply-codecs fdk-aac "$output/input.wav" "$output/fdk.m4a"; then
+          for audio in "$output/fdk.wav" "$output/shrimply.wav"; do
+            ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,channels,sample_rate -of compact "$audio" | grep -F 'codec_name=pcm_f32le|sample_rate=48000|channels=2'
+          done
+          if "$codec" fdk-aac-decode "$output/fdk.m4a" "$output/fdk.wav"; then
             exit 1
           fi
+      - name: Check REDline argument and file handoff
+        run: |
+          output="$RUNNER_TEMP/codec test"
+          cat > "$output/REDline" <<'RED'
+          #!/usr/bin/env bash
+          set -eu
+          test "$1" = --i
+          test "$3" = --o
+          test "$5 $6 $7 $8" = '--format 201 --PRcodec 4'
+          ffmpeg -hide_banner -loglevel error -f lavfi -i color=s=16x16:d=0.04 -c:v prores_ks -profile:v 4 "$4-4444.mov"
+          RED
+          chmod +x "$output/REDline"
+          REDLINE="$output/REDline" target/nonfree-codec/bin/shrimply-codecs red "$output/input.wav" "$output/take.mov"
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$output/take.mov" | grep -Fx prores

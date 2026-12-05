@@ -47,23 +47,21 @@ public:
         return count;
     }
 
-    void ReadComplete(IBlackmagicRawJob* job, HRESULT status, IBlackmagicRawFrame* frame) override {
-        SdkPtr<IBlackmagicRawJob> read(job);
-        IBlackmagicRawJob* decode_job = nullptr;
+    void ReadComplete(IBlackmagicRawJob*, HRESULT status, IBlackmagicRawFrame* frame) override {
         if (status != S_OK || !frame ||
             frame->SetResourceFormat(blackmagicRawResourceFormatRGBU16) != S_OK ||
-            frame->SetResolutionScale(blackmagicRawResolutionScaleFull) != S_OK ||
-            frame->CreateJobDecodeAndProcessFrame(nullptr, nullptr, &decode_job) != S_OK ||
-            !decode_job) {
+            frame->SetResolutionScale(blackmagicRawResolutionScaleFull) != S_OK) {
             return;
         }
-        if (decode_job->Submit() != S_OK) {
-            decode_job->Release();
+        IBlackmagicRawJob* job = nullptr;
+        const HRESULT created = frame->CreateJobDecodeAndProcessFrame(nullptr, nullptr, &job);
+        SdkPtr<IBlackmagicRawJob> decode(job);
+        if (created == S_OK && decode) {
+            decode->Submit();
         }
     }
 
-    void ProcessComplete(IBlackmagicRawJob* job, HRESULT status, IBlackmagicRawProcessedImage* image) override {
-        SdkPtr<IBlackmagicRawJob> decode(job);
+    void ProcessComplete(IBlackmagicRawJob*, HRESULT status, IBlackmagicRawProcessedImage* image) override {
         uint32_t width = 0;
         uint32_t height = 0;
         uint32_t capacity = 0;
@@ -145,6 +143,7 @@ int main(int argc, char** argv) {
     }
     SdkPtr<FrameWriter> writer(new FrameWriter);
     SdkPtr<IBlackmagicRaw> codec(static_cast<IBlackmagicRaw*>(decoder));
+    created.reset();
     IBlackmagicRawClip* source = nullptr;
     if (codec->OpenClip(argv[1], &source) != S_OK || !source) {
         return fail("Could not open the BRAW clip");
@@ -157,11 +156,12 @@ int main(int argc, char** argv) {
     }
     for (uint64_t index = 0; index < frames; ++index) {
         IBlackmagicRawJob* job = nullptr;
-        if (clip->CreateJobReadFrame(index, &job) != S_OK || !job) {
+        const HRESULT status = clip->CreateJobReadFrame(index, &job);
+        SdkPtr<IBlackmagicRawJob> read(job);
+        if (status != S_OK || !read) {
             return fail("Could not start a BRAW read job");
         }
-        if (job->Submit() != S_OK) {
-            job->Release();
+        if (read->Submit() != S_OK) {
             return fail("Could not submit a BRAW read job");
         }
         if (codec->FlushJobs() != S_OK || writer->written != index + 1) {

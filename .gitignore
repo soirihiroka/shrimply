@@ -31,6 +31,7 @@ __pycache__/
 *.lock
 !/Cargo.lock
 !/crates/ebi/Cargo.lock
+!/vendor/libcodec/shrimply-aac/Cargo.lock
 !/flake.lock
 !/compute-server/uv.lock
 !/docs/bun.lock

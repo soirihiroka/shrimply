@@ -8,9 +8,9 @@ use std::{
 
 const USAGE: &str = "Usage: shrimply-codecs <command>\n\
     \n  braw INPUT.braw OUTPUT.mkv              Decode BRAW to 16-bit lossless video\n\
-      fdk-aac INPUT OUTPUT.m4a [BITRATE]      Encode AAC-LC (default 192000 bit/s)\n\
-      shrimply-aac INPUT.f32 OUTPUT.aac RATE BITRATE\n\
-                                               Encode stereo f32le to ADTS AAC-LC";
+      red INPUT.R3D OUTPUT.mov               Convert RED footage to ProRes 4444\n\
+      fdk-aac-decode INPUT OUTPUT.wav         Decode AAC to PCM with FDK\n\
+      fdk-aac INPUT OUTPUT.m4a [BITRATE]       Encode AAC-LC (default 192000 bit/s)";
 
 fn main() -> std::process::ExitCode {
     match run(&env::args_os().skip(1).collect::<Vec<_>>()) {
@@ -42,6 +42,8 @@ fn run(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error
     let output = Path::new(output);
     let (extension, encode) = match command.to_str() {
         Some("braw") if options.is_empty() => ("mkv", Encoding::Braw),
+        Some("red") if options.is_empty() => ("mov", Encoding::Red),
+        Some("fdk-aac-decode") if options.is_empty() => ("wav", Encoding::FdkDecode),
         Some("fdk-aac") if options.len() <= 1 => {
             let bitrate = options
                 .first()
@@ -52,7 +54,6 @@ fn run(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error
                 .ok_or("BITRATE must be positive bits per second")?;
             ("m4a", Encoding::Fdk(bitrate))
         }
-        Some("shrimply-aac") if options.len() == 2 => ("aac", Encoding::Shrimply(options)),
         _ => return Err(USAGE.into()),
     };
     if !output
@@ -60,7 +61,7 @@ fn run(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
     {
-        return Err(format!("This encoder requires a .{extension} output").into());
+        return Err(format!("This command requires a .{extension} output").into());
     }
     if output.try_exists()? {
         return Err(format!("Output already exists: {}", output.display()).into());
@@ -70,53 +71,32 @@ fn run(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let name = format!(".shrimply-codecs-{}", std::process::id());
-    let work = parent.join(name);
+    let work = parent.canonicalize()?.join(name);
     fs::create_dir(&work)?;
     let work = WorkDirectory(work);
-    let temporary = work.0.join(format!("output.{extension}"));
+    let mut temporary = work.0.join(format!("output.{extension}"));
     match encode {
         Encoding::Braw => braw(directory, &input, &temporary)?,
-        Encoding::Fdk(bitrate) => checked(
-            Command::new(tool(directory, "shrimply-ffmpeg-fdk"))
-                .args([
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-nostdin",
-                    "-xerror",
-                    "-i",
-                ])
-                .arg(&input)
-                .args([
-                    "-map",
-                    "0:a:0",
-                    "-c:a",
-                    "libfdk_aac",
-                    "-profile:a",
-                    "aac_low",
-                    "-b:a",
-                ])
-                .arg(bitrate.to_string())
-                .arg(&temporary),
-        )?,
-        Encoding::Shrimply(options) => checked(
-            Command::new(tool(directory, "shrimply-aac"))
-                .arg(&input)
-                .arg(&temporary)
-                .args(options),
-        )?,
+        Encoding::Red => temporary = red(&input, &temporary)?,
+        Encoding::Fdk(bitrate) => fdk(directory, &input, &temporary, Some(bitrate))?,
+        Encoding::FdkDecode => fdk(directory, &input, &temporary, None)?,
     }
-    // Publish only after both processes have succeeded, and never replace an existing file.
+    let metadata = temporary.metadata()?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err("The codec did not produce an output file".into());
+    }
+    // Publish completed output without replacing an existing file.
     fs::hard_link(&temporary, output).map_err(|error| {
         format!("Could not publish {}: {error}. Use an output directory on a filesystem that supports hard links.", output.display())
     })?;
     Ok(())
 }
 
-enum Encoding<'a> {
+enum Encoding {
     Braw,
+    Red,
     Fdk(u32),
-    Shrimply(&'a [std::ffi::OsString]),
+    FdkDecode,
 }
 
 struct WorkDirectory(PathBuf);
@@ -140,6 +120,67 @@ fn checked(command: &mut Command) -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("{name} failed ({status})").into());
     }
     Ok(())
+}
+
+fn fdk(
+    directory: &Path,
+    input: &Path,
+    output: &Path,
+    bitrate: Option<u32>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut command = Command::new(tool(directory, "shrimply-ffmpeg-fdk"));
+    command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-xerror"]);
+    if bitrate.is_none() {
+        command.args(["-c:a", "libfdk_aac"]);
+    }
+    command.arg("-i").arg(input).args(["-map", "0:a:0", "-c:a"]);
+    if let Some(bitrate) = bitrate {
+        command
+            .args(["libfdk_aac", "-profile:a", "aac_low", "-b:a"])
+            .arg(bitrate.to_string());
+    } else {
+        command.arg("pcm_f32le");
+    }
+    checked(command.arg(output))
+}
+
+fn red(input: &Path, output: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let directory = output.parent().ok_or("Missing RED output directory")?;
+    let redline = env::var_os("REDLINE").unwrap_or_else(|| "REDline".into());
+    // REDline can append a ProRes suffix, so collect its movie from the private directory.
+    checked(
+        Command::new(redline)
+            .arg("--i")
+            .arg(input)
+            .arg("--o")
+            .arg(output.with_extension(""))
+            .args([
+                "--format",
+                "201",
+                "--PRcodec",
+                "4",
+                "--useMeta",
+                "--metaIgnoreFrameGuide",
+                "--useRMD",
+                "2",
+            ]),
+    )?;
+    let mut movie = None;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !entry.file_type()?.is_file()
+            || !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mov"))
+        {
+            continue;
+        }
+        if movie.replace(path).is_some() {
+            return Err("REDline returned more than one MOV".into());
+        }
+    }
+    movie.ok_or_else(|| "REDline did not write a MOV".into())
 }
 
 fn braw(directory: &Path, input: &Path, output: &Path) -> Result<(), Box<dyn std::error::Error>> {
