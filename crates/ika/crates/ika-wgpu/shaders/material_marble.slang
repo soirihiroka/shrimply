@@ -17,13 +17,13 @@ float4 material(SurfaceInput input) {
 
     // Broad folding sets the course of the veins. The smaller octaves add
     // irregular width and convergence without introducing a tile edge.
-    let broad = ika_gradient_noise(point * float2(0.62, 0.95) + float2(1.7, 3.2), 23u, true);
+    let broad = gradient_noise(point * float2(0.62, 0.95) + float2(1.7, 3.2), 23u, true);
     let folded = point + float2(0.9, -0.65) * broad;
-    let fold = ika_gradient_noise(folded * float2(1.7, 2.4), 47u, true);
+    let fold = gradient_noise(folded * float2(1.7, 2.4), 47u, true);
     let fine_detail = 1.0 - smoothstep(0.09, 0.21, pixel);
     float fine = 0.0;
     if (fine_detail > 0.0) {
-        fine = ika_gradient_noise(folded * float2(4.4, 5.8), 71u, true) * fine_detail;
+        fine = gradient_noise(folded * float2(4.4, 5.8), 71u, true) * fine_detail;
     }
     let phase = point.y + 0.88 * broad + 0.41 * fold + 0.11 * fine;
     let branch = phase + 0.042 + 0.21 * fold + 0.075 * fine;

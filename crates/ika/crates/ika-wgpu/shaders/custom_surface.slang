@@ -3,6 +3,27 @@ import material_noise;
 #define IKA_CUSTOM_SURFACE
 #include "surface_parameters.slang"
 
+// These functions have stable names in the authored WGSL material API.
+[noinline]
+float ika_noise_hash(int2 point, uint channel) {
+    return noise_hash(point, channel);
+}
+
+[noinline]
+float2 ika_noise_gradient(int2 point, uint channel, bool discrete) {
+    return noise_gradient(point, channel, discrete);
+}
+
+[noinline]
+float ika_gradient_noise(float2 point, uint channel, bool discrete) {
+    return gradient_noise(point, channel, discrete);
+}
+
+[noinline]
+float ika_filtered_gradient_noise(float2 point, float footprint, uint channel) {
+    return filtered_gradient_noise(point, footprint, channel);
+}
+
 // Keep the callable interface in the emitted module. The build replaces this
 // function with the authored material before WebGPU compiles the shader.
 [noinline]

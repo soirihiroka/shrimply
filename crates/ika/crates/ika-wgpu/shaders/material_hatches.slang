@@ -13,10 +13,10 @@ struct HatchPattern {
 
 float hatch_bundle(int2 cell, float2 point, float2 offset, HatchPattern pattern) {
     let turn = pattern.cross && (cell.x & 1) != (cell.y & 1);
-    let base = (turn ? float2(-pattern.normal.y, pattern.normal.x) : pattern.normal);
-    let bend = (2.0 * ika_noise_hash(cell, 37u) - 1.0) * 1.45 * pattern.roughness;
+    let base = turn ? float2(-pattern.normal.y, pattern.normal.x) : pattern.normal;
+    let bend = (2.0 * noise_hash(cell, 37u) - 1.0) * 1.45 * pattern.roughness;
     let normal = normalize(base + bend * float2(-base.y, base.x));
-    let shift = ika_noise_hash(cell, 71u);
+    let shift = noise_hash(cell, 71u);
 
     // The envelope reaches zero before a corner leaves the neighborhood.
     // Warping this envelope separately keeps the ink strokes straight.
@@ -41,8 +41,8 @@ float4 material(SurfaceInput input) {
     let point = mul(input.local - input.bounds.xy, axes) / span;
     let noise_point = 0.81 * point + float2(7.4, 13.1);
     let drift = float2(
-        ika_gradient_noise(noise_point, 11u, true),
-        ika_gradient_noise(noise_point, 29u, true));
+        gradient_noise(noise_point, 11u, true),
+        gradient_noise(noise_point, 29u, true));
     let lattice = point + (0.32 + 0.76 * roughness) * drift + float2(0.37, 0.61);
     let corner = floor(lattice);
     HatchPattern pattern = {
