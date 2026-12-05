@@ -3,6 +3,7 @@
 mod agent;
 mod catalog;
 mod lsp;
+mod playback;
 mod render;
 mod render_options;
 mod search;

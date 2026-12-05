@@ -301,7 +301,7 @@ pub fn publish_render_event<F>(
     event: VideoEvent<F>,
     accuracy: CompositeAccuracy,
 ) {
-    if accuracy.continuous_playback() {
+    if accuracy.continuous_playback() && !accuracy.content_accurate() {
         let _ = event_tx.try_send(event);
     } else {
         let _ = event_tx.send(event);

@@ -250,6 +250,11 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
             json!({"success":true,"command":"shrimply render","project":path,"result":result}),
         );
     }
+    if definition.name == "player_benchmark" {
+        let request: PlayerBenchmarkRequest = serde_json::from_value(arguments)
+            .map_err(|error| format!("invalid arguments: {error}"))?;
+        return crate::playback::benchmark(&path, request, dry_run, if_revision.as_deref());
+    }
     normalize_media_paths(definition.name, &mut arguments)?;
     resolve_addresses(leaf, definition, &path, &mut arguments, force_version)?;
     arguments =

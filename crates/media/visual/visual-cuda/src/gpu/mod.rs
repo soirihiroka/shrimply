@@ -894,6 +894,8 @@ impl CudaVideoCompositor {
         released |= self.export_output.take().is_some();
         released |= !self.preview_outputs.is_empty();
         self.preview_outputs.clear();
+        released |= self.text_frames.usage().0 != 0;
+        self.text_frames.clear();
         released |= self.solid_layer.take().is_some();
         released |= self.modifier_workspace.clear_cached_gpu_resources();
         if let Some(renderer) = self.generated_renderer.as_mut() {
