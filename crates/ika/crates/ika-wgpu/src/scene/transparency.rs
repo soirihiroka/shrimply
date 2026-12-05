@@ -94,8 +94,10 @@ impl Composite {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let shader =
-            device.create_shader_module(wgpu::include_wgsl!("composite_transparency.wgsl"));
+        let shader = device.create_shader_module(wgpu::include_wgsl!(concat!(
+            env!("OUT_DIR"),
+            "/transparency.wgsl"
+        )));
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("Ika translucent layer composite"),
             layout: Some(&pipeline_layout),

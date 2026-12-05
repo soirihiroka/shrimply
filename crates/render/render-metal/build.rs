@@ -83,8 +83,10 @@ fn main() {
             }
             generated.push_str("], textures: &[\n");
             for parameter in entry["parameters"].as_array().expect("kernel parameters") {
-                if parameter["binding"]["kind"] == "shaderResource"
-                    && parameter["type"]["baseShape"] == "texture2D"
+                if matches!(
+                    parameter["binding"]["kind"].as_str(),
+                    Some("shaderResource" | "unorderedAccess")
+                ) && parameter["type"]["baseShape"] == "texture2D"
                 {
                     let name = parameter["name"].as_str().expect("texture name");
                     let index = parameter["binding"]["index"]
@@ -128,15 +130,21 @@ fn cached_artifacts(
         inputs.push(directory.join("../../../../vendor/vision/shaders/tracking.slang"));
     }
     inputs.extend(
-        directory
-            .join("modules")
-            .read_dir()
-            .ok()?
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "slang")
-            }),
+        [
+            directory.join("modules"),
+            std::path::PathBuf::from(shrimply_slang_build::SHARED_SHADER_MODULES),
+        ]
+        .into_iter()
+        .map(std::fs::read_dir)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "slang")
+        }),
     );
     let slang_build =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gpu/slang/slang-build");

@@ -161,6 +161,7 @@ struct Pass {
     size: [u32; 2],
     draws: Vec<Draw>,
     target: wgpu::TextureView,
+    filter: Option<(ika_compositing::PixelEffect, wgpu::TextureView)>,
 }
 
 #[derive(Default)]
@@ -218,6 +219,7 @@ pub struct GpuRenderer {
     translucent_pipeline: wgpu::RenderPipeline,
     transparency: transparency::Composite,
     materials: materials::Renderer,
+    pixel_pipeline: std::cell::OnceCell<ika_compositing::PixelPipeline>,
     scene_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     scene_bindings: Option<([wgpu::Buffer; 3], wgpu::BindGroup)>,
@@ -284,7 +286,10 @@ impl GpuRenderer {
             bind_group_layouts: &[Some(&scene_layout), Some(&image_layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
+        let shader = device.create_shader_module(wgpu::include_wgsl!(concat!(
+            env!("OUT_DIR"),
+            "/geometry.wgsl"
+        )));
         let color_target = [Some(color_target(format))];
         let scene_pipeline = |entry, depth, targets: &[Option<wgpu::ColorTargetState>]| {
             geometry_pipeline(
@@ -361,6 +366,7 @@ impl GpuRenderer {
             translucent_pipeline,
             transparency,
             materials,
+            pixel_pipeline: std::cell::OnceCell::new(),
             scene_layout,
             pipeline_layout: layout,
             scene_bindings: None,
@@ -517,6 +523,7 @@ impl GpuRenderer {
             size,
             draws: root,
             target: target.clone(),
+            filter: None,
         });
         self.materials.upload_inputs(&self.device, &self.queue)?;
         let [vertices, indices, paints, stops, clips] = &mut self.uploads;
@@ -711,6 +718,7 @@ impl GpuRenderer {
                     [width, height],
                 );
             }
+            self.apply_filter(&mut encoder, pass);
         }
         Ok(encoder)
     }
@@ -723,6 +731,14 @@ impl GpuRenderer {
             ));
         }
         Ok(())
+    }
+
+    fn apply_filter(&self, encoder: &mut wgpu::CommandEncoder, pass: &Pass) {
+        if let Some((effect, output)) = &pass.filter {
+            self.pixel_pipeline
+                .get_or_init(|| ika_compositing::PixelPipeline::new(&self.device, self.format))
+                .apply(&self.device, encoder, *effect, &pass.target, output);
+        }
     }
 
     pub fn copy_frame(
@@ -935,7 +951,7 @@ impl GpuRenderer {
                     region: child_region,
                     effect,
                 } => {
-                    let inherited = effect.is_normal()
+                    let inherited = (effect.is_normal() || matches!(effect, LayerEffect::Pixel(_)))
                         && uses_backdrop
                         && commands.iter().any(DrawCommand::reads_backdrop);
                     // Preserve the entire parent sampling domain, including
@@ -958,7 +974,7 @@ impl GpuRenderer {
                     } else {
                         child_region
                     };
-                    let (pass, view) = self.collect_layer(
+                    let (pass, mut view) = self.collect_layer(
                         commands,
                         child_target,
                         inherited,
@@ -966,7 +982,21 @@ impl GpuRenderer {
                         frame,
                         encoder,
                     )?;
-                    if !effect.is_normal() {
+                    if let LayerEffect::Pixel(effect) = effect {
+                        effect.validate()?;
+                        view = self
+                            .scratch
+                            .target(
+                                &self.device,
+                                self.format,
+                                scratch::Kind::FilteredLayer,
+                                child_target.size,
+                                pass,
+                            )
+                            .view
+                            .clone();
+                        frame.passes[pass].filter = Some((effect, view.clone()));
+                    } else if !effect.is_normal() {
                         let prepared = self.materials.prepare_layer(
                             &self.device,
                             self.format,
@@ -1051,6 +1081,7 @@ impl GpuRenderer {
             size: target.size,
             draws,
             target: view.clone(),
+            filter: None,
         });
         Ok((pass, view))
     }
@@ -1192,12 +1223,9 @@ impl GpuRenderer {
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Ika retained strokes"),
                     source: wgpu::ShaderSource::Wgsl(
-                        concat!(
-                            include_str!("scene.wgsl"),
-                            "\n",
-                            include_str!("scene/stroke.wgsl")
-                        )
-                        .into(),
+                        include_str!(concat!(env!("OUT_DIR"), "/stroke.wgsl"))
+                            .trim_end_matches('\0')
+                            .into(),
                     ),
                 });
             geometry_pipeline(

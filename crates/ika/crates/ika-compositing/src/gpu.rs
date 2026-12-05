@@ -1,11 +1,11 @@
 //! Texture compositor backed by the shared Slang color and blend functions.
-use crate::LayerBlendMode;
+use panko::LayerBlendMode;
 use wgpu::util::DeviceExt;
 
 fn shader(device: &wgpu::Device) -> wgpu::ShaderModule {
-    const KERNELS: &str = include_str!(concat!(env!("OUT_DIR"), "/composite_webgpu.wgsl"));
+    const KERNELS: &str = include_str!(concat!(env!("OUT_DIR"), "/composite.wgsl"));
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("Shrimply texture compositing"),
+        label: Some("Ika texture compositing"),
         source: wgpu::ShaderSource::Wgsl(KERNELS.trim_end_matches('\0').into()),
     })
 }
@@ -21,37 +21,10 @@ pub struct Compositor {
 impl Compositor {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = shader(device);
-        let pipeline = |entry| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("full_screen"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
         Self {
-            straight_alpha: pipeline("straight_alpha"),
+            straight_alpha: render_pipeline(device, &shader, format, "straight_alpha"),
             #[cfg(target_os = "macos")]
-            buffer_rgba: pipeline("buffer_rgba"),
+            buffer_rgba: render_pipeline(device, &shader, format, "buffer_rgba"),
             #[cfg(target_os = "macos")]
             pack_rgba: compute(device, &shader, "pack_straight_rgba"),
         }
@@ -113,7 +86,7 @@ impl Compositor {
         output: &wgpu::Buffer,
     ) {
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Shrimply straight RGBA output"),
+            label: Some("Ika straight RGBA output"),
             layout: &self.pack_rgba.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {
@@ -132,6 +105,39 @@ impl Compositor {
         let size = source.texture().size();
         dispatch(&mut pass, [size.width, size.height]);
     }
+}
+
+fn render_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    entry: &str,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("full_screen"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn dispatch(pass: &mut wgpu::ComputePass<'_>, [width, height]: [u32; 2]) {
@@ -161,7 +167,7 @@ fn compute(
 fn uniform<const N: usize>(device: &wgpu::Device, words: [u32; N]) -> wgpu::Buffer {
     let bytes = words.map(u32::to_ne_bytes);
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Shrimply compositor parameters"),
+        label: Some("Ika compositor parameters"),
         contents: bytes.as_flattened(),
         usage: wgpu::BufferUsages::UNIFORM,
     })
@@ -209,7 +215,7 @@ impl AlignedCompositor {
                 ],
             );
             let resources = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Shrimply aligned layer"),
+                label: Some("Ika aligned layer"),
                 layout: &layout,
                 entries: &[
                     wgpu::BindGroupEntry {
@@ -240,12 +246,12 @@ fn draw(
     target: &wgpu::TextureView,
 ) {
     let input = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Shrimply compositor input"),
+        label: Some("Ika compositor input"),
         layout: &pipeline.get_bind_group_layout(0),
         entries: resources,
     });
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Shrimply texture compositor"),
+        label: Some("Ika texture compositor"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: target,
             depth_slice: None,
@@ -260,4 +266,80 @@ fn draw(
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, &input, &[]);
     pass.draw(0..3, 0..1);
+}
+
+pub struct PixelPipeline(wgpu::RenderPipeline);
+
+impl PixelPipeline {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        Self(render_pipeline(
+            device,
+            &shader(device),
+            format,
+            "apply_pixel_effect",
+        ))
+    }
+
+    pub fn apply(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        effect: crate::PixelEffect,
+        source: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+    ) {
+        use crate::PixelEffect;
+
+        let mut params = [[0.; 4]; 4];
+        match effect {
+            PixelEffect::ColorCorrection(value) => {
+                params[1] = [value.exposure, value.gamma, value.temperature, value.tint];
+                params[2] = [
+                    value.brightness,
+                    value.contrast,
+                    value.hue_turns,
+                    value.saturation,
+                ];
+                params[3][0] = value.value;
+            }
+            PixelEffect::Invert { amount } => params[0] = [1., amount, 0., 0.],
+            PixelEffect::Posterize { levels } => params[0] = [2., levels as f32, 0., 0.],
+            PixelEffect::Duotone { shadow, highlight } => {
+                params[0][0] = 3.;
+                params[1] = shadow.to_array();
+                params[2] = highlight.to_array();
+            }
+            PixelEffect::Threshold { amount, low, high } => {
+                params[0] = [4., amount, 0., 0.];
+                params[1] = low.to_array();
+                params[2] = high.to_array();
+            }
+            PixelEffect::ChannelMixer { red, green, blue } => {
+                params[0][0] = 5.;
+                for i in 0..3 {
+                    params[i + 1] = [red[i], green[i], blue[i], 0.];
+                }
+            }
+        }
+        let params = uniform(
+            device,
+            std::array::from_fn::<_, 16, _>(|index| params[index / 4][index % 4].to_bits()),
+        );
+        draw(
+            device,
+            encoder,
+            &self.0,
+            &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+            target,
+        );
+    }
 }

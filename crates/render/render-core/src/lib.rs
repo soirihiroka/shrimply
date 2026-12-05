@@ -37,4 +37,4 @@ unsafe impl shrimply_gpu_cuda::DeviceCopy for VideoSampleMethod {}
 #[cfg(all(feature = "cuda", windows))]
 unsafe impl shrimply_gpu_cuda::DeviceCopy for ConvolutionTerm {}
 #[cfg(feature = "webgpu")]
-pub mod webgpu;
+pub use ika_compositing as webgpu;

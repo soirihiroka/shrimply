@@ -270,6 +270,7 @@ impl Renderer {
         let mut inputs = [[0.; 4]; 6];
         let mut buffer = None;
         let output = match effect {
+            LayerEffect::Pixel(_) => unreachable!("pixel filters resolve with the Ika compositor"),
             LayerEffect::Blend(mode) | LayerEffect::BlendLinear(mode) => {
                 let linear = matches!(effect, LayerEffect::BlendLinear(_));
                 inputs[0] = [
@@ -874,6 +875,8 @@ impl<'a> FlatFrame<'a> {
             wgpu::StoreOp::Discard,
         );
         self.draw_segment(&mut last, seed.as_ref(), &pass.draws[start..]);
+        drop(last);
+        gpu.apply_filter(encoder, pass);
     }
 
     fn draw_segment(&self, pass: &mut wgpu::RenderPass<'_>, seed: Option<&Draw>, draws: &[Draw]) {

@@ -271,6 +271,7 @@ pub struct LayerLight {
 pub enum LayerEffect {
     #[default]
     Normal,
+    Pixel(ika_compositing::PixelEffect),
     Blend(LayerBlendMode),
     BlendLinear(LayerBlendMode),
     Composite {
@@ -385,7 +386,10 @@ pub trait DrawCommand: Sized {
             Command::Material { material, .. } => material.backdrop.is_some(),
             Command::Layer {
                 commands, effect, ..
-            } => effect.is_normal() && commands.iter().any(Self::reads_backdrop),
+            } => {
+                (effect.is_normal() || matches!(effect, LayerEffect::Pixel(_)))
+                    && commands.iter().any(Self::reads_backdrop)
+            }
             Command::Replay(commands) => commands.iter().any(Self::reads_backdrop),
             Command::Draw { .. } | Command::Stroke { .. } | Command::Tile { .. } => false,
         }

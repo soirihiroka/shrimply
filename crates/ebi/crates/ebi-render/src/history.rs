@@ -115,6 +115,7 @@ impl Renderer {
             started,
             options.max_work - drawing.work,
             drawing.commands,
+            false,
         ));
         self.recordings
             .insert(key, recording.clone(), recording.bytes());

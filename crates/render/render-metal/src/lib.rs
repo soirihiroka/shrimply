@@ -447,7 +447,8 @@ impl Renderer {
                     .any(|(_, index)| !textures.contains(index))
             {
                 return Err(format!(
-                    "Slang and Metal disagree about {name} texture bindings"
+                    "Slang and Metal disagree about {name} texture bindings: {:?} and {textures:?}",
+                    layout.textures
                 ));
             }
             let buffers: Vec<_> = bindings

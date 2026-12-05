@@ -3295,6 +3295,7 @@ version = "0.1.0"
 dependencies = [
  "ika-2d",
  "ika-animation",
+ "ika-compositing",
  "ika-fonts",
  "ika-icons",
  "ika-image",
@@ -3335,6 +3336,16 @@ dependencies = [
  "panko-core",
  "panko-interpolation",
  "serde",
+]
+
+[[package]]
+name = "ika-compositing"
+version = "0.1.0"
+dependencies = [
+ "panko",
+ "serde",
+ "shrimply-slang-build",
+ "wgpu",
 ]
 
 [[package]]
@@ -3416,10 +3427,12 @@ dependencies = [
  "bytemuck",
  "futures-channel",
  "ika-2d",
+ "ika-compositing",
  "naga",
  "panko",
  "pollster",
  "shrimply-resource-pipeline",
+ "shrimply-slang-build",
  "web-sys",
  "wgpu",
 ]
@@ -9382,6 +9395,7 @@ name = "shrimply-render-core"
 version = "0.1.0"
 dependencies = [
  "autodiff",
+ "ika-compositing",
  "num-traits",
  "panko",
  "panko-geometry",
@@ -9389,7 +9403,6 @@ dependencies = [
  "serde_json",
  "shrimply-gpu-cuda",
  "shrimply-slang-build",
- "wgpu",
 ]
 
 [[package]]
