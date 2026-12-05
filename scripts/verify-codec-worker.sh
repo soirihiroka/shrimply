@@ -18,6 +18,9 @@ int shrimply_video_read_v1(void *clip, uint64_t index, uint8_t *output, size_t c
 }
 void shrimply_video_close_v1(void *clip) { free(clip); }
 PROVIDER
+if [[ "$RUNNER_OS" == Windows ]]; then
+    export PATH="$(cygpath -u "$VCToolsInstallDir")/bin/Hostx64/x64:$PATH"
+fi
 make -C vendor/nonfree-codec worker
 case "$RUNNER_OS" in
     Windows)

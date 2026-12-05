@@ -8,12 +8,17 @@ NVCC ?= nvcc
 
 ifeq ($(OS),Windows_NT)
 CXX := cl.exe
-WORKER_PLATFORM := $(if $(filter arm64,$(VSCMD_ARG_TGT_ARCH)),aarch64,x86_64)-pc-windows-msvc
+MSVC_HOST := $(if $(filter arm64,$(VSCMD_ARG_HOST_ARCH)),arm64,x64)
+MSVC_TARGET := $(if $(filter arm64,$(VSCMD_ARG_TGT_ARCH)),arm64,x64)
+MSVC_BIN := $(patsubst %/,%,$(subst \,/,$(VCToolsInstallDir)))/bin/Host$(MSVC_HOST)/$(MSVC_TARGET)
+# Git Bash places its own link.exe ahead of the Visual Studio linker.
+BUILD_ENV := PATH="$$(cygpath -u "$(MSVC_BIN)"):$$PATH"
+WORKER_PLATFORM := $(if $(filter arm64,$(MSVC_TARGET)),aarch64,x86_64)-pc-windows-msvc
 WORKER_EXE := shrimply-codec-worker.exe
 RED_IMPORT := $(if $(filter arm64,$(VSCMD_ARG_TGT_ARCH)),winarm64/R3DSDK-2022MD.lib,win64/R3DSDK-2017MD.lib)
 RED_LINK := "$(RED_SDK)/Lib/$(RED_IMPORT)"
 BRAW_LINK := oleaut32.lib
-adapter = $(CXX) -nologo -std:c++17 -EHsc -MD -O2 -LD -I"$(2)" "$(1).cpp" \
+adapter = $(BUILD_ENV) $(CXX) -nologo -std:c++17 -EHsc -MD -O2 -LD -I"$(2)" "$(1).cpp" \
 	-Fo"$(BUILD)/$(1).obj" -Fe"$(BUILD)/shrimply-$(1).dll" $(3)
 else
 WORKER_EXE := shrimply-codec-worker
@@ -39,7 +44,7 @@ $(BUILD):
 	mkdir -p "$@"
 
 worker: | $(BUILD)
-	+$(CARGO) build --locked --release --manifest-path worker/Cargo.toml --target-dir "$(BUILD)/cargo" $(if $(WORKER_PLATFORM),--target $(WORKER_PLATFORM))
+	+$(BUILD_ENV) $(CARGO) build --locked --release --manifest-path worker/Cargo.toml --target-dir "$(BUILD)/cargo" $(if $(WORKER_PLATFORM),--target $(WORKER_PLATFORM))
 	install -m755 "$(BUILD)/cargo/$(if $(WORKER_PLATFORM),$(WORKER_PLATFORM)/)release/$(WORKER_EXE)" "$(BUILD)/$(WORKER_EXE)"
 
 braw: worker
