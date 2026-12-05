@@ -1,0 +1,60 @@
+name: Verify desktop codec workers
+on:
+  push:
+    branches: ['verify/nonfree-desktop-*']
+permissions:
+  contents: read
+jobs:
+  codecs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y libclang-dev
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $env:LIBCLANG_PATH = "$env:ProgramFiles\LLVM\bin"
+          & "$env:ProgramFiles\Git\bin\bash.exe" scripts/verify-codec-worker.sh
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - if: runner.os != 'Windows'
+        shell: bash
+        run: bash scripts/verify-codec-worker.sh
+      - if: runner.os == 'Windows'
+        uses: ./.github/actions/setup-windows
+      - if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          git submodule update --init --depth 1 external/ffmpeg external/vtracer external/adwaita-icon-theme external/icon-development-kit
+          mkdir -p "$RUNNER_TEMP/ffmpeg-codec-host"
+          source="$PWD/external/ffmpeg/configure"
+          prefix="$RUNNER_TEMP/ffmpeg-codec-host/install"
+          cd "$RUNNER_TEMP/ffmpeg-codec-host"
+          "$source" --prefix="$prefix" --disable-everything --enable-swscale --enable-shared --disable-static --disable-programs --disable-doc --disable-x86asm
+          make -j4 install
+          echo "FFMPEG_DIR=$prefix" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$prefix/lib" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=$prefix/lib" >> "$GITHUB_ENV"
+      - name: Verify the real Ika session with the fixture
+        shell: bash
+        run: |
+          worker="$PWD/target/nonfree-codec/shrimply-codec-worker"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            worker="$(cygpath -m "$worker.exe")"
+            PATH="$(cygpath -u "$FFMPEG_DIR")/bin:$PATH"
+          fi
+          export SHRIMPLY_CODEC_WORKER="$worker"
+          touch synthetic.braw
+          make -f - smoke <<'MAKE'
+          smoke:
+          	cargo run --locked -p ika-video --example codec-host-smoke -- synthetic.braw
+          MAKE
