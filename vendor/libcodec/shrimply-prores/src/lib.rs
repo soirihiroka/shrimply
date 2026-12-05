@@ -143,9 +143,6 @@ impl Decoder {
                 label: Some("Decode ProRes"),
             });
         commands.clear_buffer(color, 0, Some(color_size));
-        if picture.alpha {
-            commands.clear_buffer(alpha, 0, Some(alpha_size));
-        }
         let pipelines = self.pipelines.get_or_insert_with(|| {
             let shader = self
                 .device

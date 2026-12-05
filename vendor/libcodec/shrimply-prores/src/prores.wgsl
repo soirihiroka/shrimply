@@ -150,20 +150,23 @@ fn decode_alpha(bits: ptr<function, Bits>, mb: vec2<u32>, count: u32) {
     let small = select(4u, 7u, picture.alpha_bits == 16u);
     var opacity = mask;
     var position = 0u;
-    while position < length && (*bits).position < (*bits).end {
-        if read_bits(bits, 1u) == 1u {
-            opacity = (opacity + read_bits(bits, picture.alpha_bits)) & mask;
-        } else {
-            let delta = read_bits(bits, small);
-            let sign = -i32(delta & 1u);
-            opacity = (opacity + u32((i32((delta + 2u) >> 1u) ^ sign) - sign)) & mask;
+    while position < length {
+        var end = length;
+        if (*bits).position < (*bits).end {
+            if read_bits(bits, 1u) == 1u {
+                opacity = (opacity + read_bits(bits, picture.alpha_bits)) & mask;
+            } else {
+                let delta = read_bits(bits, small);
+                let sign = -i32(delta & 1u);
+                opacity = (opacity + u32((i32((delta + 2u) >> 1u) ^ sign) - sign)) & mask;
+            }
+            var repeat = 0u;
+            if position + 1u < length && read_bits(bits, 1u) == 0u {
+                repeat = read_bits(bits, 4u);
+                if repeat == 0u { repeat = read_bits(bits, 11u); }
+            }
+            end = min(position + 1u + repeat, length);
         }
-        var repeat = 0u;
-        if position + 1u < length && read_bits(bits, 1u) == 0u {
-            repeat = read_bits(bits, 4u);
-            if repeat == 0u { repeat = read_bits(bits, 11u); }
-        }
-        let end = min(position + 1u + repeat, length);
         for (; position < end; position++) {
             alpha[base + (position >> column_bits) * picture.pitch + (position & (width - 1u))] = opacity;
         }
@@ -208,7 +211,7 @@ fn inverse_1d(even: vec4<f32>, odd: vec4<f32>) -> array<f32, 8> {
     return array(first.x, first.y, first.z, first.w, last.w, last.z, last.y, last.x);
 }
 
-// Each subgroup of eight lanes transforms one 8×8 block. A lane owns a
+// Each set of eight lanes transforms one 8×8 block. A lane owns a
 // column first, then a row, so each coefficient is fetched once.
 var<workgroup> columns: array<f32, 256>;
 
