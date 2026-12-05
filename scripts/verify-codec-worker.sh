@@ -25,7 +25,7 @@ make -C vendor/nonfree-codec worker
 case "$RUNNER_OS" in
     Windows)
         mkdir -p target/nonfree-codec/fixture
-        cl.exe -nologo -std:c11 -LD -I"$(cygpath -m "$PWD/vendor/nonfree-codec")" \
+        MSYS2_ARG_CONV_EXCL="*" cl.exe -nologo -std:c11 -LD -I"$(cygpath -m "$PWD/vendor/nonfree-codec")" \
             "$(cygpath -m "$RUNNER_TEMP/codec-provider.c")" -Fo"$(cygpath -m "$PWD/target/nonfree-codec/fixture/provider.obj")" \
             -Fe"$(cygpath -m "$PWD/target/nonfree-codec/shrimply-braw.dll")"
         export WORKER_PATH="$(cygpath -m "$PWD/target/nonfree-codec/shrimply-codec-worker.exe")"
