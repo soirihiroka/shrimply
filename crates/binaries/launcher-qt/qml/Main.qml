@@ -121,6 +121,7 @@ DesktopWindow {
                 }
             }
             ToolButton {
+                Layout.bottomMargin: 4
                 text: backend.text("Settings")
                 display: AbstractButton.IconOnly
                 icon.source: "qrc:/shrimply/icons/applications-system-symbolic.svg"
