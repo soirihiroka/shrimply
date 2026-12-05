@@ -2,7 +2,7 @@
 
 use shrimply_codec_ipc::{
     CUDA_MEMORY_HANDLE_BYTES, FRAME_PADDING, NodeBuilder, RGB48_BYTES_PER_PIXEL, VideoInfo,
-    VideoService, video_channel,
+    VideoService, provider_library, video_channel,
 };
 use std::{
     env,
@@ -31,13 +31,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|_| "Expected channel name, codec and media path")?;
     let name = name.to_str().ok_or("Invalid codec channel name")?;
     let path = Path::new(&filename);
-    let (codec, cuda) = match codec.to_str() {
-        Some("braw") => ("libshrimply-braw.so", false),
-        Some("r3d") => ("libshrimply-red.so", false),
-        Some("r3d-cuda") => ("libshrimply-red-cuda.so", true),
-        _ => return Err("Unsupported vendor video file".into()),
-    };
-    let library_path = env::current_exe()?.with_file_name(codec);
+    let codec = codec.to_str().ok_or("Invalid codec name")?;
+    let cuda = codec == "r3d-cuda";
+    let library_path = env::current_exe()?
+        .with_file_name(provider_library(codec).ok_or("Unsupported vendor video file")?);
     let library = unsafe { libloading::Library::new(&library_path) }
         .map_err(|error| format!("Could not load {}: {error}", library_path.display()))?;
     let open = unsafe {

@@ -11,6 +11,20 @@ pub const CUDA_FRAME_REQUEST_BYTES: usize = 8 + 4 + CUDA_MEMORY_HANDLE_BYTES;
 // FFmpeg readers may touch the bytes immediately after a plane.
 pub const FRAME_PADDING: usize = 64;
 
+pub fn provider_library(codec: &str) -> Option<String> {
+    let name = match codec {
+        "braw" => "shrimply-braw",
+        "r3d" => "shrimply-red",
+        "r3d-cuda" if cfg!(target_os = "linux") => "shrimply-red-cuda",
+        _ => return None,
+    };
+    Some(format!(
+        "{}{name}{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    ))
+}
+
 // Packed RGB48 has no per-frame header. Some SDKs require an aligned output buffer.
 pub fn video_channel(
     node: &Node<VideoService>,

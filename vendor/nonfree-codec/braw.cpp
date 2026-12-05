@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: MIT
 
 #include "video_rate.hpp"
+#include "runtime_path.hpp"
 #include "BlackmagicRawAPI.h"
-#include "BlackmagicRawAPIDispatch.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#include <oleauto.h>
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
+#else
+#include <dlfcn.h>
+#endif
 
 #include <atomic>
 #include <cstdlib>
@@ -11,6 +21,65 @@
 #include <new>
 
 namespace {
+
+#ifdef _WIN32
+using BrawString = BSTR;
+#elif defined(__APPLE__)
+using BrawString = CFStringRef;
+#else
+using BrawString = const char*;
+#endif
+
+struct BrawRuntime {
+#ifdef _WIN32
+    HMODULE library = nullptr;
+    ~BrawRuntime() { if (library) FreeLibrary(library); }
+#else
+    void* library = nullptr;
+    ~BrawRuntime() { if (library) dlclose(library); }
+#endif
+
+    IBlackmagicRawFactory* factory() {
+        using Create = IBlackmagicRawFactory* (*)();
+#ifdef _WIN32
+        const auto root = runtime_path(L"BRAW_RUNTIME_DIR");
+        if (root.empty()) return nullptr;
+        const auto file = root / L"BlackmagicRawAPI.dll";
+        library = LoadLibraryExW(file.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        auto create = library ? reinterpret_cast<Create>(GetProcAddress(library, "CreateBlackmagicRawFactoryInstance")) : nullptr;
+#else
+        const auto root = runtime_path("BRAW_RUNTIME_DIR");
+        if (root.empty()) return nullptr;
+#ifdef __APPLE__
+        const auto file = root / "BlackmagicRawAPI.framework/BlackmagicRawAPI";
+#else
+        const auto file = root / "libBlackmagicRawAPI.so";
+#endif
+        library = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
+        auto create = library ? reinterpret_cast<Create>(dlsym(library, "CreateBlackmagicRawFactoryInstance")) : nullptr;
+#endif
+        return create ? create() : nullptr;
+    }
+};
+
+HRESULT open_clip(IBlackmagicRaw& decoder, const char* path, IBlackmagicRawClip** clip) {
+#ifdef _WIN32
+    const auto wide = std::filesystem::u8path(path).wstring();
+    const BSTR name = SysAllocString(wide.c_str());
+    if (!name) return E_OUTOFMEMORY;
+    const auto status = decoder.OpenClip(name, clip);
+    SysFreeString(name);
+    return status;
+#elif defined(__APPLE__)
+    const auto name = CFStringCreateWithCString(nullptr, path, kCFStringEncodingUTF8);
+    if (!name) return E_OUTOFMEMORY;
+    const auto status = decoder.OpenClip(name, clip);
+    CFRelease(name);
+    return status;
+#else
+    return decoder.OpenClip(path, clip);
+#endif
+}
 
 struct ReleaseSdkObject {
     void operator()(IUnknown* object) const { object->Release(); }
@@ -26,10 +95,14 @@ public:
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, LPVOID* out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
+#ifdef _WIN32
+        if (!IsEqualIID(iid, __uuidof(IUnknown)) && !IsEqualIID(iid, __uuidof(IBlackmagicRawCallback))) return E_NOINTERFACE;
+#else
         const REFIID unknown = IID_IUnknown;
         const REFIID callback = IID_IBlackmagicRawCallback;
         if (std::memcmp(&iid, &unknown, sizeof(iid)) != 0 &&
             std::memcmp(&iid, &callback, sizeof(iid)) != 0) return E_NOINTERFACE;
+#endif
         *out = static_cast<IBlackmagicRawCallback*>(this);
         AddRef();
         return S_OK;
@@ -62,8 +135,8 @@ public:
     void DecodeComplete(IBlackmagicRawJob*, HRESULT) override {}
     void TrimProgress(IBlackmagicRawJob*, float) override {}
     void TrimComplete(IBlackmagicRawJob*, HRESULT) override {}
-    void SidecarMetadataParseWarning(IBlackmagicRawClip*, const char*, uint32_t, const char*) override {}
-    void SidecarMetadataParseError(IBlackmagicRawClip*, const char*, uint32_t, const char*) override {}
+    void SidecarMetadataParseWarning(IBlackmagicRawClip*, BrawString, uint32_t, BrawString) override {}
+    void SidecarMetadataParseError(IBlackmagicRawClip*, BrawString, uint32_t, BrawString) override {}
     void PreparePipelineComplete(void*, HRESULT) override {}
 
     std::atomic<IBlackmagicRawProcessedImage*> result{nullptr};
@@ -72,6 +145,7 @@ private:
 };
 
 struct Clip {
+    BrawRuntime runtime;
     SdkPtr<IBlackmagicRawFactory> factory;
     SdkPtr<FrameSink> sink;
     SdkPtr<IBlackmagicRaw> decoder;
@@ -81,25 +155,28 @@ struct Clip {
 
 } // namespace
 
-int shrimply_video_open_v1(const char* path, void** out, shrimply_video_info_v1* info) {
+int shrimply_video_open_v1(const char* path, void** out, shrimply_video_info_v1* info) try {
     if (!path || !out || !info) return -1;
     auto clip = std::unique_ptr<Clip>(new (std::nothrow) Clip);
     if (!clip) return -1;
-    const char* runtime = std::getenv("BRAW_RUNTIME_DIR");
-    if (!runtime || runtime[0] != '/') return -2;
-    clip->factory.reset(CreateBlackmagicRawFactoryInstanceFromPath(runtime));
+    clip->factory.reset(clip->runtime.factory());
     if (!clip->factory) return -2;
     IBlackmagicRaw* raw_decoder = nullptr;
     const HRESULT status = clip->factory->CreateCodec(&raw_decoder);
     SdkPtr<IBlackmagicRaw> created(raw_decoder);
     if (status != S_OK || !created) return -2;
     void* decoder = nullptr;
-    if (created->QueryInterface(IID_IBlackmagicRaw, &decoder) != S_OK || !decoder) return -2;
+#ifdef _WIN32
+    const auto iid = __uuidof(IBlackmagicRaw);
+#else
+    const auto iid = IID_IBlackmagicRaw;
+#endif
+    if (created->QueryInterface(iid, &decoder) != S_OK || !decoder) return -2;
     clip->decoder.reset(static_cast<IBlackmagicRaw*>(decoder));
     clip->sink.reset(new (std::nothrow) FrameSink);
     if (!clip->sink || clip->decoder->SetCallback(clip->sink.get()) != S_OK) return -2;
     IBlackmagicRawClip* source = nullptr;
-    const HRESULT opened = clip->decoder->OpenClip(path, &source);
+    const HRESULT opened = open_clip(*clip->decoder, path, &source);
     clip->source.reset(source);
     if (opened != S_OK || !clip->source) return -3;
     float rate = 0;
@@ -109,7 +186,7 @@ int shrimply_video_open_v1(const char* path, void** out, shrimply_video_info_v1*
     *info = clip->info;
     *out = clip.release();
     return 0;
-}
+} catch (...) { return -3; }
 
 int shrimply_video_read_v1(void* handle, uint64_t index, uint8_t* output, size_t size) {
     auto* clip = static_cast<Clip*>(handle);

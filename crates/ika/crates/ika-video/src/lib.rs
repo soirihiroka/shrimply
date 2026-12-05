@@ -30,7 +30,7 @@ mod rgb;
 pub use rgb::RgbFrameConverter;
 #[cfg(not(target_arch = "wasm32"))]
 mod session;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod vendor;
 #[cfg(target_os = "linux")]
 mod vendor_cuda;
@@ -80,4 +80,6 @@ pub use shrimply_visual_frame::VideoFrame;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
-pub use browser::{BrowserDecoder, BrowserFrame, BrowserSample, BrowserVideo, Source, configure_worker};
+pub use browser::{
+    BrowserDecoder, BrowserFrame, BrowserSample, BrowserVideo, Source, configure_worker,
+};
