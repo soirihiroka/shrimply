@@ -20,7 +20,7 @@ jobs:
   smoke:
     name: Portable Qt launcher and Settings
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,6 +36,24 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $commit -ne $env:PACKAGE_COMMIT) {
               throw "Expected package from $env:PACKAGE_COMMIT, found $commit"
           }
+      - name: Wait for the portable ZIP
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN: ${{ inputs.package_run }}
+        run: |
+          for ($attempt = 0; $attempt -lt 120; $attempt++) {
+              $artifacts = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:PACKAGE_RUN/artifacts" --jq '.artifacts[].name'
+              if ($LASTEXITCODE -ne 0) { throw 'Could not query package artifacts' }
+              if ($artifacts -contains 'shrimply-windows-x86_64') { exit 0 }
+              $status = gh run view $env:PACKAGE_RUN --repo $env:GITHUB_REPOSITORY --json status,conclusion | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0) { throw 'Could not query the package run' }
+              if ($status.status -eq 'completed') {
+                  throw "Package build finished with $($status.conclusion) and produced no portable ZIP"
+              }
+              Start-Sleep -Seconds 30
+          }
+          throw 'The source build did not upload its package within one hour'
       - name: Download the exact portable package
         uses: actions/download-artifact@v8
         with:
