@@ -22,7 +22,7 @@ pub fn open_with_interrupt(
         .to_str()
         .filter(|name| !name.as_bytes().contains(&0))
         .ok_or(ffmpeg::Error::InvalidData)?;
-    ffmpeg::format::input_with_interrupt(path, cancelled).map(finish_probe)
+    ffmpeg::format::input_with_interrupt(path, cancelled).and_then(finish_probe)
 }
 
 pub fn open_asset_with_interrupt(
@@ -55,11 +55,11 @@ fn open_reader(
     let mut options = ffmpeg::Dictionary::new();
     options.set("protocol_whitelist", "none");
     ffmpeg::format::input_from_stream_with_interrupt(stream, None, Some(options), cancelled)
-        .map(finish_probe)
+        .and_then(finish_probe)
         .map_err(|error| error.to_string())
 }
 
-fn finish_probe(input: Input) -> Input {
+fn finish_probe(mut input: Input) -> Result<Input, ffmpeg::Error> {
     for stream in input.streams() {
         // The parser can still have dimensions or pixel format that the probe left unset.
         unsafe {
@@ -78,7 +78,30 @@ fn finish_probe(input: Input) -> Input {
             }
         }
     }
-    input
+    if input.format().name() == "apng" && input.duration() <= 0 {
+        const MAX_ANIMATION_PACKETS: usize = 65_536;
+        let mut duration = 0;
+        let mut packet = ffmpeg::Packet::empty();
+        for index in 0..=MAX_ANIMATION_PACKETS {
+            match packet.read(&mut input) {
+                Ok(()) if index < MAX_ANIMATION_PACKETS => {
+                    let pts = packet.pts().unwrap_or(duration);
+                    duration = duration.max(pts.saturating_add(packet.duration()));
+                }
+                Err(ffmpeg::Error::Eof) => break,
+                Err(error) => return Err(error),
+                Ok(()) => return Err(ffmpeg::Error::InvalidData),
+            }
+        }
+        if duration == 0 {
+            return Err(ffmpeg::Error::InvalidData);
+        }
+        input.seek(0, ..)?;
+        // APNG packets carry frame delays, while the container only declares a count.
+        let stream = input.stream(0).ok_or(ffmpeg::Error::StreamNotFound)?;
+        unsafe { (*stream.as_ptr().cast_mut()).duration = duration };
+    }
+    Ok(input)
 }
 
 /// Stream order in the container, including cover pictures which some interchange formats

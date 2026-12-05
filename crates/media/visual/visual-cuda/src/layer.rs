@@ -60,6 +60,7 @@ impl VisualState {
     }
 }
 
+#[derive(Clone)]
 pub enum GpuFrame {
     Nv12(VisualFrame),
     Rgba(Rc<VisualFrame>),
@@ -406,7 +407,7 @@ impl LazyVisual {
                         .materialize(compositor, canvas, cache_scope, cache)?
                         .into_materialized();
                     alpha_mask_branch = Some(AlphaMaskBranch {
-                        original: clone_gpu_frame(&frame),
+                        original: frame.clone(),
                         state,
                         mask,
                     });
@@ -442,13 +443,6 @@ struct AlphaMaskBranch {
     original: GpuFrame,
     state: VisualState,
     mask: crate::alpha_mask::ResolvedShapeAlphaMask,
-}
-
-fn clone_gpu_frame(frame: &GpuFrame) -> GpuFrame {
-    match frame {
-        GpuFrame::Nv12(frame) => GpuFrame::Nv12(frame.clone()),
-        GpuFrame::Rgba(frame) => GpuFrame::Rgba(frame.clone()),
-    }
 }
 
 fn apply_alpha_mask_branch(

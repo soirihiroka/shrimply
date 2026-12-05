@@ -280,7 +280,7 @@ impl PooledVideoDecoder {
                                 return Ok(DecodeOutcome::Superseded(cached));
                             }
                             if decoder.is_none() {
-                                match VideoDecoderSession::open(
+                                match VideoDecoderSession::open_preferred(
                                     &worker_source.asset,
                                     worker_source.media_track_id,
                                     |_| crate::DecoderBackend::cuda(),

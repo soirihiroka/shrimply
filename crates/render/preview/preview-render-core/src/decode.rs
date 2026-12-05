@@ -3,7 +3,6 @@ use ika::image::Raster;
 use panko_core::Time;
 use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
 use shrimply_project_document::project::Asset;
-#[cfg(windows)]
 use shrimply_video_decoder::RgbFrameConverter;
 use shrimply_video_decoder::{
     DecodeControl, DecodeMode, DecodeOutcome, DecodedVisual, DecoderBackend, VideoDecoderSession,
@@ -59,8 +58,7 @@ struct CachedFrame {
 
 pub struct Decoder {
     session: VideoDecoderSession,
-    #[cfg(windows)]
-    scaler: RgbFrameConverter,
+    scaler: Option<RgbFrameConverter>,
     current: Option<(DecodedVisual, DecodedImage)>,
     cancellation: DecodeControl,
     history: VecDeque<CachedFrame>,
@@ -75,7 +73,7 @@ impl Decoder {
         epoch: u64,
     ) -> Result<Self, String> {
         let cancellation = DecodeControl::new(epoch, cancellation);
-        let session = VideoDecoderSession::open(
+        let session = VideoDecoderSession::open_preferred(
             &file.snapshot()?,
             track,
             select_backend,
@@ -83,8 +81,7 @@ impl Decoder {
         )?;
         Ok(Self {
             session,
-            #[cfg(windows)]
-            scaler: RgbFrameConverter::new(Pixel::RGBA)?,
+            scaler: None,
             current: None,
             cancellation,
             history: VecDeque::new(),
@@ -179,36 +176,21 @@ impl Decoder {
         Ok(Some((position, image)))
     }
 
-    #[cfg(not(windows))]
-    fn image_for_frame(&self, source: &Arc<VideoFrame>) -> Result<DecodedImage, String> {
-        if !matches!(
+    fn image_for_frame(&mut self, source: &Arc<VideoFrame>) -> Result<DecodedImage, String> {
+        #[cfg(not(windows))]
+        if matches!(
             source.native().format(),
             Pixel::VAAPI | Pixel::VIDEOTOOLBOX | Pixel::MEDIACODEC
         ) {
-            return Err(format!(
-                "Expected a hardware compositor frame, received {:?}",
-                source.native().format()
-            ));
+            return Ok(DecodedImage::Video(source.clone()));
         }
-        Ok(DecodedImage::Video(source.clone()))
-    }
-
-    #[cfg(windows)]
-    fn image_for_frame(&mut self, source: &Arc<VideoFrame>) -> Result<DecodedImage, String> {
-        let decoded = source
-            .download()?
-            .ok_or("Expected a hardware frame for readback")?;
-        let rgba = self.scaler.convert(&decoded)?;
-        let row_bytes = rgba.width() as usize * RGBA_CHANNELS;
-        let mut pixels = Vec::with_capacity(row_bytes * rgba.height() as usize);
-        for row in rgba
-            .data(0)
-            .chunks(rgba.stride(0))
-            .take(rgba.height() as usize)
-        {
-            pixels.extend_from_slice(&row[..row_bytes]);
-        }
-        Raster::from_rgba8([rgba.width(), rgba.height()], pixels).map(DecodedImage::Raster)
+        let frame = source.native();
+        let scaler = match &mut self.scaler {
+            Some(scaler) => scaler,
+            empty @ None => empty.insert(RgbFrameConverter::new(Pixel::RGBA)?),
+        };
+        let pixels = scaler.rgba(frame, 0)?;
+        Raster::from_rgba8([frame.width(), frame.height()], pixels).map(DecodedImage::Raster)
     }
 }
 
@@ -237,6 +219,6 @@ fn select_backend(_parameters: &ffmpeg::codec::Parameters) -> Result<DecoderBack
     }
     #[cfg(windows)]
     {
-        DecoderBackend::hardware_for_readback(_parameters)
+        Ok(DecoderBackend::Software)
     }
 }

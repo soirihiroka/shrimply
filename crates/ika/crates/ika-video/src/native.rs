@@ -406,8 +406,11 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, Str
             session.converter = Some(RgbFrameConverter::new(ffmpeg_next::format::Pixel::RGBA)?);
         }
         let converter = session.converter.as_mut().expect("open video converter");
-        let rgba = converter.convert(frame.1.native())?;
-        Some(pack_rgba(&rgba, request.source.metadata.rotation)?.into())
+        Some(
+            converter
+                .rgba(frame.1.native(), request.source.metadata.rotation)?
+                .into(),
+        )
     } else {
         use ffmpeg_next::{format::Pixel, sys::AVHWFramesContext};
         let native = frame.1.native();
@@ -432,33 +435,4 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, Str
     };
     session.cached = Some(sample.clone());
     Ok(sample)
-}
-
-fn pack_rgba(frame: &ffmpeg_next::frame::Video, rotation: i32) -> Result<Vec<u8>, String> {
-    let width = frame.width() as usize;
-    let height = frame.height() as usize;
-    let length = width * height * 4;
-    let stride = frame.stride(0);
-    let rows = frame.data(0).chunks_exact(stride).take(height);
-    let mut output = Vec::with_capacity(length);
-    let rotation = rotation.rem_euclid(360);
-    if rotation == 0 {
-        for row in rows {
-            output.extend_from_slice(&row[..width * 4]);
-        }
-        return Ok(output);
-    }
-    output.resize(length, 0);
-    for (y, row) in rows.enumerate() {
-        for x in 0..width {
-            let pixel = match rotation {
-                90 => x * height + height - 1 - y,
-                180 => (height - 1 - y) * width + width - 1 - x,
-                270 => (width - 1 - x) * height + y,
-                _ => return Err("video display rotation must be a right angle".into()),
-            };
-            output[pixel * 4..][..4].copy_from_slice(&row[x * 4..][..4]);
-        }
-    }
-    Ok(output)
 }
