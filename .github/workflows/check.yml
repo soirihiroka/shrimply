@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      focused:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -16,6 +20,7 @@ env:
 
 jobs:
   check:
+    if: ${{ !inputs.focused }}
     name: ${{ matrix.platform }}
     concurrency:
       group: ci-checks-${{ github.ref }}-${{ matrix.platform }}
@@ -143,3 +148,53 @@ jobs:
           name: android-lint
           path: android/app/build/reports/lint-results-release.html
           if-no-files-found: error
+
+  terminal:
+    name: Ebi terminal smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libvulkan1 mesa-vulkan-drivers
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            crates/ebi/target
+            ~/.cargo/registry
+            ${{ runner.temp }}/ffmpeg
+          key: ebi-terminal-probe-${{ github.sha }}
+          restore-keys: ebi-terminal-probe-
+      - name: Set up FFmpeg for the focused probe
+        run: |
+          mkdir -p "$RUNNER_TEMP/ffmpeg-build"
+          root=$PWD
+          cd "$RUNNER_TEMP/ffmpeg-build"
+          if [ ! -f "$RUNNER_TEMP/ffmpeg/lib/libavcodec.so" ]; then
+            "$root/external/ffmpeg/configure" --prefix="$RUNNER_TEMP/ffmpeg" --disable-programs --disable-doc --disable-autodetect --disable-everything --disable-debug --disable-x86asm --enable-shared --disable-static
+            make -j4 install > "$RUNNER_TEMP/ffmpeg-build.log"
+          fi
+          echo "FFMPEG_DIR=$RUNNER_TEMP/ffmpeg" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/ffmpeg/lib" >> "$GITHUB_ENV"
+      - name: Build and lint the standalone CLI using Make
+        run: |
+          printf 'include Makefile\nterminal-probe:\n\t$(CARGO) clippy --locked -p ebi-cli --all-targets -- -D warnings\n\t$(CARGO) build --locked -p ebi-cli --bin ebi\n' > "$RUNNER_TEMP/terminal.mk"
+          make -C crates/ebi -f "$RUNNER_TEMP/terminal.mk" terminal-probe
+      - name: Exercise file, stdin, and terminal entry points
+        run: python3 .github/ebi-terminal-probe.py
+      - name: Existing Ebi integration tests
+        run: |
+          printf 'include Makefile\nterminal-regressions:\n\t$(CARGO) test --locked -p ebi-lang --test list_functions --test data_features --test pure_functions\n' > "$RUNNER_TEMP/terminal-regressions.mk"
+          make -C crates/ebi -f "$RUNNER_TEMP/terminal-regressions.mk" terminal-regressions
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: |
+            crates/ebi/target
+            ~/.cargo/registry
+            ${{ runner.temp }}/ffmpeg
+          key: ebi-terminal-probe-${{ github.sha }}

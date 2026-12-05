@@ -1,7 +1,9 @@
 //! One declaration registry for typed persistent-list methods and their callback effects.
 use crate::prelude::{Builtin, Execution, Parameter};
-use ebi_core::{Type, Unit};
+use ebi_core::{Number, Type, Unit, math};
 use std::sync::OnceLock;
+
+pub(crate) const SLICE_NAME: &str = "List.slice";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operation {
@@ -130,9 +132,9 @@ pub(crate) fn definitions() -> &'static [Definition] {
             ("List.take", "Keep up to the requested number of leading items.", Take, &[("count", true)], None),
             ("List.drop", "Skip the requested number of leading items.", Drop, &[("count", true)], None),
             (
-                "List.slice", "Take items from the start index up to the exclusive end index.",
+                SLICE_NAME, "Slice a List or the leading axis of an Array with an exclusive end and optional signed step.",
                 Slice,
-                &[("start", false), ("end", false)],
+                &[("start", false), ("end", false), ("step", false)],
                 None,
             ),
             ("List.reverse", "Return the items in reverse order.", Reverse, &[], None),
@@ -166,7 +168,11 @@ pub(crate) fn definitions() -> &'static [Definition] {
             .map(|(name, documentation, operation, arguments, callback)| {
                 let mut parameters = vec![Parameter {
                     name: "items",
-                    ty: Type::List(Box::new(Type::Unknown), ebi_core::ListLength::Unknown),
+                    ty: if *operation == Slice {
+                        Type::Unknown
+                    } else {
+                        Type::List(Box::new(Type::Unknown), ebi_core::ListLength::Unknown)
+                    },
                     required: true,
                 }];
                 parameters.extend(arguments.iter().map(|(name, required)| Parameter {
@@ -175,7 +181,7 @@ pub(crate) fn definitions() -> &'static [Definition] {
                         "other" => {
                             Type::List(Box::new(Type::Unknown), ebi_core::ListLength::Unknown)
                         }
-                        "count" | "start" | "end" | "lo" | "hi" => Type::Numeric(Unit::Number),
+                        "count" | "start" | "end" | "step" | "lo" | "hi" => Type::Numeric(Unit::Number),
                         "reverse" => Type::Bool,
                         _ => Type::Unknown,
                     },
@@ -208,10 +214,11 @@ pub(crate) fn definition(name: &str) -> Option<&'static Definition> {
         .find(|definition| definition.builtin.name == name)
 }
 pub(crate) fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
-    let supported = matches!(receiver, Type::List(_, _));
+    let list = matches!(receiver, Type::List(..));
+    let array = matches!(receiver, Type::Array(_));
     definitions()
         .iter()
-        .filter(move |_| supported)
+        .filter(move |definition| list || array && definition.operation == Operation::Slice)
         .map(|definition| &definition.builtin)
 }
 pub(crate) fn callback_argument<'a>(
@@ -244,6 +251,14 @@ pub(crate) fn constant_count(
     let Some(expression) = expression else {
         return default;
     };
+    constant_number(expression)?.usize().ok()
+}
+
+pub(crate) fn constant_slice_bound(expression: &crate::ast::Expr) -> Option<i128> {
+    math::slice::integer(constant_number(expression)?)
+}
+
+fn constant_number(expression: &crate::ast::Expr) -> Option<Number> {
     let value = crate::analysis::constant(expression, &std::collections::BTreeMap::new())?;
     ebi_core::math::cast::coerce_value(
         &Type::Numeric(Unit::Number),
@@ -252,7 +267,5 @@ pub(crate) fn constant_count(
     )
     .ok()?
     .number()
-    .ok()?
-    .usize()
     .ok()
 }

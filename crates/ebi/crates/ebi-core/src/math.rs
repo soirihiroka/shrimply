@@ -17,6 +17,7 @@ pub mod operations;
 pub mod paint;
 pub mod projection;
 pub mod scroll;
+pub mod slice;
 pub mod spatial;
 pub mod string;
 pub mod temporal;
@@ -320,9 +321,13 @@ pub fn arithmetic(op: &str, a: Fraction, b: Fraction) -> Result<Fraction, String
 }
 
 pub fn integer_i64(value: Fraction) -> Option<i64> {
+    integer_i128(value).and_then(|value| i64::try_from(value).ok())
+}
+
+fn integer_i128(value: Fraction) -> Option<i128> {
     let (numerator, denominator) = panko_core::fraction_ratio_i128(value)?;
     if numerator.checked_rem(denominator)? != 0 {
         return None;
     }
-    i64::try_from(numerator / denominator).ok()
+    Some(numerator / denominator)
 }

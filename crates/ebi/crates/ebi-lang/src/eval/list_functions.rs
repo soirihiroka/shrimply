@@ -1,7 +1,17 @@
 //! Persistent list algorithms; callbacks use the same checked invocation path as ordinary calls.
 use super::*;
 use crate::list_functions::Operation;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Range};
+
+fn shared_window(values: &ebi_core::Values, range: Range<usize>) -> ebi_core::Values {
+    if range.start == 0 && range.end == values.len() {
+        values.clone()
+    } else if range.is_empty() {
+        ebi_core::Values::new()
+    } else {
+        values.clone().slice(range)
+    }
+}
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
@@ -28,6 +38,73 @@ impl Key {
     }
 }
 impl Runtime<'_, '_> {
+    fn slice_collection(&mut self, args: &Values, span: Span) -> Result<Value, Diagnostic> {
+        let input = args.get("items").expect("checked slice receiver");
+        let (values, length, width) = match input {
+            Value::List(items) => (&items.values, items.len(), 1),
+            Value::Array { shape, values, .. } => {
+                let length = shape.first().copied().ok_or_else(|| {
+                    self.error("S305", "slicing an Array requires at least one axis", span)
+                })?;
+                (
+                    values,
+                    length,
+                    values.len().checked_div(length).unwrap_or(0),
+                )
+            }
+            _ => unreachable!("checked slice collection type"),
+        };
+        let bound = |name| {
+            args.get(name)
+                .map(|value| {
+                    value
+                        .number()
+                        .ok()
+                        .and_then(math::slice::integer)
+                        .ok_or_else(|| {
+                            self.error("S305", format!("slice {name} must be an integer"), span)
+                        })
+                })
+                .transpose()
+        };
+        let slice =
+            math::slice::Slice::new(length, [bound("start")?, bound("end")?, bound("step")?])
+                .map_err(|reason| self.error("S305", reason, span))?;
+        let selected = if let Some(range) = slice.contiguous() {
+            self.charge_work(values.len().max(1).ilog2() as u64 + 1, span)?;
+            shared_window(values, range.start * width..range.end * width)
+        } else if width == 0 {
+            values.clone()
+        } else {
+            self.charge_work((slice.count() * width) as u64, span)?;
+            let mut focus = values.focus();
+            slice
+                .indices()
+                .flat_map(|index| index * width..(index + 1) * width)
+                .map(|index| focus.get(index).expect("normalized slice index").clone())
+                .collect()
+        };
+        Ok(match input {
+            Value::List(items) => {
+                Value::List(List::from_values(items.element_type.clone(), selected))
+            }
+            Value::Array {
+                element_type,
+                shape,
+                ..
+            } => {
+                let mut shape = shape.clone();
+                shape[0] = slice.count();
+                Value::Array {
+                    element_type: element_type.clone(),
+                    shape,
+                    values: selected,
+                }
+            }
+            _ => unreachable!("checked slice collection type"),
+        })
+    }
+
     fn list_callback(
         &mut self,
         key: &str,
@@ -56,6 +133,9 @@ impl Runtime<'_, '_> {
     ) -> Result<Value, Diagnostic> {
         let definition =
             crate::list_functions::definition(builtin.name).expect("registered list method");
+        if definition.operation == Operation::Slice {
+            return self.slice_collection(args, span);
+        }
         let Some(Value::List(items)) = args.get("items") else {
             return Err(self.error("S305", "List method requires List<T>", span));
         };
@@ -104,31 +184,18 @@ impl Runtime<'_, '_> {
                     )
                 })
         };
-        let empty = || {
-            List::from_values(
-                list_type.clone().expect("list output schema"),
-                ebi_core::Values::new(),
-            )
-        };
         use Operation::*;
-        if matches!(definition.operation, Take | Drop | Slice) {
+        if matches!(definition.operation, Take | Drop) {
             let (start, end) = match definition.operation {
                 Take => (0, index("count", items.len())?.min(items.len())),
                 Drop => (index("count", items.len())?.min(items.len()), items.len()),
-                _ => (
-                    index("start", 0)?.min(items.len()),
-                    index("end", items.len())?.min(items.len()),
-                ),
+                _ => unreachable!("checked structural list operation"),
             };
             self.charge_work(items.len().max(1).ilog2() as u64 + 1, span)?;
-            return Ok(Value::List(if start == 0 && end == items.len() {
-                items.clone()
-            } else if start >= end {
-                empty()
-            } else {
-                let mut shared = items.values.clone();
-                List::from_values(items.element_type.clone(), shared.slice(start..end))
-            }));
+            return Ok(Value::List(List::from_values(
+                items.element_type.clone(),
+                shared_window(&items.values, start..end),
+            )));
         }
         if matches!(definition.operation, BisectLeft | BisectRight) {
             let mut lo = index("lo", 0)?;

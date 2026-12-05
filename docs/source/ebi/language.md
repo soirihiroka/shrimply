@@ -77,6 +77,27 @@ decode<String>(settings["presentation"]["title"])
 List edits such as `items.append(value)`, `items.pop()`, and
 `items.replace_at(index, value)` return the updated list. For example,
 `[1, 2].append(3).len()` returns `3`.
+Use `items.sort()` for ascending order, `items.sort(reverse=true)` for
+descending order, or `items.reverse()` to flip the existing order. Pass
+`key=some_function` to sort by a value computed for each item.
+
+### Slicing
+
+Use `items[start:end:step]` to take a slice. The end is exclusive. Any bound
+can be omitted, negative bounds count from the end, and a negative step
+walks backward. The default step is 1, and a zero step is an error.
+
+```ebi
+let items = [0, 1, 2, 3, 4]
+let middle = items[1:4]     # [1, 2, 3]
+let tail = items[-2:]       # [3, 4]
+let every_other = items[::2] # [0, 2, 4]
+let reversed = items[::-1]  # [4, 3, 2, 1]
+```
+
+A slice leaves its source intact. Contiguous slices share collection storage.
+For `Array<T>`, slicing selects along the first axis and preserves the
+remaining dimensions. `items.slice(start=1, end=4)` uses the same rules.
 
 ## Functional collections
 
