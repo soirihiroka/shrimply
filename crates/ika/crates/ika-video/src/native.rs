@@ -106,6 +106,7 @@ struct Work {
     wake: Option<Wake>,
     stopped: bool,
     epoch: u64,
+    pixels: u64,
 }
 
 type Shared = (Mutex<Work>, Condvar);
@@ -144,12 +145,14 @@ impl Decoder {
             .any(|slot| slot.running || slot.pending.is_some())
     }
 
+    /// Bracket visible cursor requests with this method and `end_frame`.
     pub fn begin_frame(&self) {
         let mut work = self.shared.0.lock().expect("Ika video work");
         work.epoch = work
             .epoch
             .checked_add(1)
             .expect("Ika video epoch exhausted");
+        work.pixels = 0;
     }
 
     pub fn end_frame(&self) {
@@ -186,6 +189,9 @@ impl Decoder {
         let key = (source.key.clone(), cursor.to_owned());
         let target = Target { time, mode };
         let epoch = work.epoch;
+        if work.cursors.get(&key).is_none_or(|slot| slot.seen != epoch) {
+            super::reserve_frame(&mut work.pixels, source.metadata)?;
+        }
         if !work.cursors.contains_key(&key) {
             work.order.push_back(key.clone());
         }
@@ -209,7 +215,7 @@ impl Decoder {
                 target,
                 control: DecodeControl::new(generation, slot.generation.clone()),
             });
-            changed.notify_one();
+            changed.notify_all();
         }
         loop {
             let slot = work
@@ -239,7 +245,7 @@ impl Drop for Decoder {
 
 fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
     let (lock, changed) = &*shared;
-    let mut sessions: VecDeque<(CursorKey, Session)> = VecDeque::new();
+    let mut sessions: Vec<(CursorKey, Session)> = Vec::new();
     loop {
         let (key, request) = {
             let mut work = lock.lock().expect("Ika video work");
@@ -327,17 +333,20 @@ fn open(
 }
 
 fn sample(
-    sessions: &mut VecDeque<(CursorKey, Session)>,
+    sessions: &mut Vec<(CursorKey, Session)>,
     key: CursorKey,
     request: &Request,
     backend: &DecoderBackend,
 ) -> Result<Sample, String> {
-    let mut session = if let Some(index) = sessions.iter().position(|(cached, _)| *cached == key) {
-        sessions.remove(index).expect("warm video cursor").1
+    // Use the last slot for overflow so stable layers keep their decoders warm.
+    let index = sessions
+        .iter()
+        .position(|(cached, _)| *cached == key)
+        .unwrap_or_else(|| sessions.len().min(MAX_WARM_SESSIONS - 1));
+    let cached = (index < sessions.len()).then(|| sessions.remove(index));
+    let mut session = if let Some((_, session)) = cached.filter(|(cached, _)| *cached == key) {
+        session
     } else {
-        if sessions.len() == MAX_WARM_SESSIONS {
-            sessions.pop_front();
-        }
         Session::open(request, backend.clone()).or_else(|error| {
             if matches!(backend, DecoderBackend::Software) || request.control.superseded() {
                 return Err(error);
@@ -353,7 +362,7 @@ fn sample(
         result => result,
     };
     if result.is_ok() || request.control.superseded() {
-        sessions.push_back((key, session));
+        sessions.insert(index, (key, session));
     }
     result
 }

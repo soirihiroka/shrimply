@@ -7,7 +7,6 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Arc,
 };
 
 const MAX_VIDEO_FRAMES: u64 = 1_000_000;
@@ -19,11 +18,11 @@ pub struct VideoExport<'a> {
     pub source: &'a Path,
     pub output: &'a Path,
     pub frames: u64,
-    pub prepared: Arc<Prepared>,
+    pub prepared: Prepared,
 }
 
 pub(super) fn render(
-    prepared: Arc<Prepared>,
+    prepared: Prepared,
     args: &Args,
     lint: &ebi_lang::LintReport,
     native: Option<NativeExport>,
@@ -59,6 +58,9 @@ pub(super) fn render(
         .duration
         .or_else(|| (!animation.indefinite).then_some(animation.duration))
         .ok_or("this timeline waits forever; provide --duration 10s to render a finite video")?;
+    let statistics = serde_json::to_value(&prepared.statistics).map_err(|e| e.to_string())?;
+    let performance = serde_json::to_value(crate::performance_diagnostics(&prepared.performance))
+        .map_err(|e| e.to_string())?;
     let mut result = if let Some(export) = native {
         if args.ffmpeg.is_some() {
             return Err("--ffmpeg is available in the standalone ebi executable".into());
@@ -69,7 +71,7 @@ pub(super) fn render(
             source: &args.path,
             output,
             frames,
-            prepared: prepared.clone(),
+            prepared,
         })?;
         video_result(
             output,
@@ -105,10 +107,8 @@ pub(super) fn render(
             },
         )?
     };
-    result["statistics"] = serde_json::to_value(&prepared.statistics).map_err(|e| e.to_string())?;
-    result["performance"] =
-        serde_json::to_value(crate::performance_diagnostics(&prepared.performance))
-            .map_err(|e| e.to_string())?;
+    result["statistics"] = statistics;
+    result["performance"] = performance;
     result["diagnostics"] = serde_json::to_value(&lint.diagnostics).map_err(|e| e.to_string())?;
     println!("{result}");
     Ok(())
