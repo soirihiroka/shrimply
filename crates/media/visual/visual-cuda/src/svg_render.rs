@@ -1,4 +1,3 @@
-
 use shrimply_asset::{Asset, AssetSnapshot};
 use shrimply_gpu_cuda_memory::{ResidentResource, ResourceKey, global as gpu_memory};
 pub(crate) use shrimply_visual_core::svg::PreparedSvg;

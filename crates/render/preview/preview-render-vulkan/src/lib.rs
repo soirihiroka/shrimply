@@ -493,9 +493,7 @@ impl Compositor {
             };
             if let Some(region) = generated_region {
                 let mut parameters = layer.parameters;
-                shrimply_render_core::place_canvas_region(
-                    &mut parameters, region,
-                );
+                shrimply_render_core::place_canvas_region(&mut parameters, region);
                 parameters.rgba_pitch = parameters.source_width as usize * size_of::<u32>();
                 result.push((parameters, buffer));
                 continue;

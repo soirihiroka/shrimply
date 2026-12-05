@@ -774,9 +774,7 @@ impl Canvas {
         region: Region,
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
         let texture = target.texture();
-        if !region.fits(self.size)
-            || region.size != [texture.width(), texture.height()]
-        {
+        if !region.fits(self.size) || region.size != [texture.width(), texture.height()] {
             return Err("Ika recording region and render target dimensions do not match".into());
         }
         let recording = self.recorded()?;

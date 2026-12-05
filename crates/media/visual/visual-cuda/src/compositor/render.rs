@@ -948,9 +948,7 @@ impl FrameItemRenderer<'_> {
             return Ok(None);
         };
         let _measurement = shrimply_profiling::measure("Video item / Build layer");
-        visual
-            .into_layer(self.compositor, render_canvas)
-            .map(Some)
+        visual.into_layer(self.compositor, render_canvas).map(Some)
     }
 
     fn render_item_visual(

@@ -75,7 +75,8 @@ impl MetalOutput {
         };
         let output = (self.pack_canvas(metal, &pixels, region.size)?, region);
         let ((_, pitch), _) = &output;
-        self.canvases.insert(key, &output, pitch * region.size[1] as usize);
+        self.canvases
+            .insert(key, &output, pitch * region.size[1] as usize);
         Ok(output)
     }
 
