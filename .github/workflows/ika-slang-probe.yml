@@ -1,0 +1,35 @@
+name: Ika Slang target probe
+on: [push]
+jobs:
+  shaders:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          set -eu
+          version=2026.17
+          mkdir "$RUNNER_TEMP/slang"
+          curl -fsSL "https://github.com/shader-slang/slang/releases/download/v$version/slang-$version-linux-x86_64-glibc-2.28.tar.gz" | tar -xz -C "$RUNNER_TEMP/slang"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/slang/lib"
+          slang="$RUNNER_TEMP/slang/bin/slangc"
+          shared="$GITHUB_WORKSPACE/crates/ika/crates/ika-compositing/shaders"
+          shaders="$GITHUB_WORKSPACE/crates/ika/crates/ika-wgpu/shaders"
+          status=0
+          cd "$shaders"
+          for source in "$shaders"/*.slang "$shared/composite.slang"; do
+            base=$(basename "$source" .slang)
+            echo "::group::$base"
+            "$slang" "$source" -I "$shaders/modules" -I "$shared/modules" -DSHRIMPLY_WEBGPU=1 -target wgsl -O3 -reflection-json "$RUNNER_TEMP/$base.json" -o "$RUNNER_TEMP/$base.wgsl" || status=1
+            if [ "$base" = custom_surface ] && [ -e "$RUNNER_TEMP/$base.wgsl" ]; then
+              rg -n 'fn.*(material|noise|backdrop|param|shade_surface|periodic)' "$RUNNER_TEMP/$base.wgsl"
+            fi
+            echo "::endgroup::"
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: generated-shaders
+          path: |
+            ${{ runner.temp }}/*.wgsl
+            ${{ runner.temp }}/*.json

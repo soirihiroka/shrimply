@@ -106,6 +106,7 @@ impl Renderer {
             renderer: self,
             work: options.max_work,
             commands: Vec::new(),
+            video: None,
         };
         drawing.element(context, element, Reveal::default())?;
         let recording = Arc::new(Recording::new(
@@ -114,6 +115,7 @@ impl Renderer {
             started,
             options.max_work - drawing.work,
             drawing.commands,
+            false,
         ));
         self.recordings
             .insert(key, recording.clone(), recording.bytes());
@@ -127,6 +129,8 @@ impl Renderer {
         state: &FrameState,
         key: &RecordKey,
         options: &Options,
+        time: ebi_core::Fraction,
+        mode: crate::VideoMode,
     ) -> Result<(usize, Vec<draw::Command>), String> {
         let context = draw::Context::new(
             options.width,
@@ -138,6 +142,7 @@ impl Renderer {
             renderer: self,
             work: options.max_work,
             commands: Vec::new(),
+            video: None,
         };
         let bounds = crate::geometry::rect([
             0.,
@@ -148,7 +153,17 @@ impl Renderer {
         let background = scene.animation.sample_background(key.state.time)?;
         drawing.background(&context, bounds, &background)?;
         for (&root, element) in state.roots.iter().zip(&state.elements) {
-            if let Some(layer_key) = Self::layer_key(scene, &key.state, root)? {
+            if scene.has_video && crate::video::contains(element) {
+                let layer = &scene.animation.layers[root];
+                let time = layer.cycle.map_or(Ok(time), |cycle| cycle.time(time))?;
+                drawing.video = Some(crate::video::SampleTime {
+                    elapsed: ebi_core::math::arithmetic("-", time, layer.birth)?,
+                    root,
+                    mode,
+                });
+                drawing.element(&context, element, Reveal::default())?;
+                drawing.video = None;
+            } else if let Some(layer_key) = Self::layer_key(scene, &key.state, root)? {
                 let mut record_key = key.clone();
                 record_key.state = layer_key;
                 let recording = drawing

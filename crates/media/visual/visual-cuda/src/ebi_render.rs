@@ -11,16 +11,20 @@ pub struct EbiElement {
 }
 impl EbiElement {
     pub fn new(item: &VideoItem, canvas: CanvasSize) -> Result<Self, String> {
-        Ok(Self {
-            source: shrimply_visual_core::ebi::Source::with_viewport(
-                item,
-                shrimply_visual_core::ebi::Viewport {
-                    width: canvas.width,
-                    height: canvas.height,
-                    ..Default::default()
-                },
-            )?,
-        })
+        use shrimply_visual_core::ebi::{Source, VideoBackend, Viewport};
+
+        let mut source = Source::with_viewport(
+            item,
+            Viewport {
+                width: canvas.width,
+                height: canvas.height,
+                ..Default::default()
+            },
+        )?;
+        if let Ok(backend) = VideoBackend::cuda() {
+            source.set_video_backend(backend);
+        }
+        Ok(Self { source })
     }
 }
 impl VisualElement for EbiElement {
@@ -44,6 +48,13 @@ impl VisualElement for EbiElement {
         _track: uuid::Uuid,
         _cache: &mut VisualSourceCache,
     ) -> Result<VisualRender, String> {
+        use shrimply_visual_core::ebi::VideoMode;
+        self.source
+            .set_video_mode(if request.accuracy.continuous_playback() {
+                VideoMode::Playback
+            } else {
+                VideoMode::Scrub
+            });
         let status = self.source.poll(
             request.item,
             request.position,
@@ -83,7 +94,7 @@ impl VisualData for DeferredEbi {
         operations: &[crate::layer::VectorOperation],
     ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
         compositor
-            .render_generated_visual(
+            .render_ebi(
                 self.canvas,
                 self.canvas,
                 &shrimply_visual_core::ebi::RecordedVisual::new(self.recording.clone()),

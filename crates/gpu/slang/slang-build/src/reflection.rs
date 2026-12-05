@@ -895,3 +895,59 @@ fn screaming_snake(identifier: &str) -> String {
     }
     output
 }
+
+/// Generate host binding indices, uniform offsets, and group sizes from Slang's
+/// WebGPU target layout. The emitted constants track the compiled program.
+pub fn generate_webgpu(abi: &[u8]) -> String {
+    use std::fmt::Write;
+
+    let mut output = String::new();
+    for line in std::str::from_utf8(abi)
+        .expect("Slang WebGPU ABI must be UTF-8")
+        .lines()
+    {
+        let fields = line.split('\t').collect::<Vec<_>>();
+        match fields.as_slice() {
+            ["enum", name, representation, variant, value] => {
+                let name = screaming_snake(name);
+                let variant = screaming_snake(variant);
+                let ty = match *representation {
+                    "uint32" => "u32",
+                    "int32" => "i32",
+                    "uint8" => "u8",
+                    _ => panic!("Unsupported reflected enum representation {representation}"),
+                };
+                writeln!(output, "pub const {name}_{variant}: {ty} = {value};").unwrap();
+            }
+            ["webgpu-binding", name, group, binding] => {
+                let name = screaming_snake(name);
+                writeln!(output, "pub const {name}_GROUP: u32 = {group};").unwrap();
+                writeln!(output, "pub const {name}_BINDING: u32 = {binding};").unwrap();
+            }
+            ["webgpu-layout", name, size] => {
+                let name = screaming_snake(name);
+                writeln!(output, "pub const {name}_SIZE: usize = {size};").unwrap();
+            }
+            ["webgpu-field", name, field, offset, size] => {
+                let name = screaming_snake(name);
+                let field = screaming_snake(field);
+                writeln!(output, "pub const {name}_{field}_OFFSET: usize = {offset};").unwrap();
+                writeln!(output, "pub const {name}_{field}_SIZE: usize = {size};").unwrap();
+            }
+            ["webgpu-entry", name] => {
+                let symbol = screaming_snake(name);
+                writeln!(output, "pub const {symbol}_ENTRY: &str = {name:?};").unwrap();
+            }
+            ["webgpu-workgroup", name, x, y, z] => {
+                let symbol = screaming_snake(name);
+                writeln!(
+                    output,
+                    "pub const {symbol}_WORKGROUP: [u32; 3] = [{x}, {y}, {z}];"
+                )
+                .unwrap();
+            }
+            _ => {}
+        }
+    }
+    output
+}

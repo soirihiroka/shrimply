@@ -20,11 +20,13 @@ enum class Target
     VulkanPortable,
     VulkanWordStorage,
     SpirvPortable,
+    Wgsl,
 };
 
 struct CompileRequest
 {
     const char* directory;
+    const char* shared_modules;
     const char* module;
     Target target;
     const char* code_path;
@@ -232,7 +234,7 @@ static int compile(const CompileRequest& request)
         return 1;
 
     const std::string module_path = std::string(request.directory) + "/modules";
-    const char* search_paths[] = {request.directory, module_path.c_str()};
+    const char* search_paths[] = {request.directory, module_path.c_str(), request.shared_modules};
     std::vector<slang::CompilerOptionEntry> options;
     const auto option = [&](slang::CompilerOptionName name, int value) {
         slang::CompilerOptionEntry entry = {};
@@ -269,6 +271,7 @@ static int compile(const CompileRequest& request)
     case Target::Cuda: target.format = SLANG_CUDA_SOURCE; break;
     case Target::Metal: target.format = SLANG_METAL; break;
     case Target::Host: target.format = SLANG_CPP_SOURCE; break;
+    case Target::Wgsl: target.format = SLANG_WGSL; break;
     }
     target.flags = SLANG_TARGET_FLAG_GENERATE_WHOLE_PROGRAM;
     target.compilerOptionEntries = options.data();
@@ -293,6 +296,12 @@ static int compile(const CompileRequest& request)
     {
         description.preprocessorMacros = vulkan_macros;
         description.preprocessorMacroCount = word_storage ? 3 : request.target == Target::VulkanPortable ? 2 : 1;
+    }
+    const slang::PreprocessorMacroDesc webgpu_macros[] = {{"SHRIMPLY_WEBGPU", "1"}};
+    if (request.target == Target::Wgsl)
+    {
+        description.preprocessorMacros = webgpu_macros;
+        description.preprocessorMacroCount = std::size(webgpu_macros);
     }
     Slang::ComPtr<slang::ISession> session;
     if (SLANG_FAILED(global_session->createSession(description, session.writeRef())))
@@ -392,6 +401,32 @@ static int compile(const CompileRequest& request)
          ++parameter_index)
     {
         auto parameter = layout->getParameterByIndex(parameter_index);
+        if (request.target == Target::Wgsl)
+        {
+            auto type = parameter->getTypeLayout();
+            const char* name = parameter->getVariable()->getName();
+            output << "webgpu-binding\t" << name << '\t'
+                   << parameter->getBindingSpace() << '\t' << parameter->getBindingIndex() << '\n';
+            const auto kind = type->getType()->getKind();
+            auto elements = kind == slang::TypeReflection::Kind::ConstantBuffer
+                || (kind == slang::TypeReflection::Kind::Resource
+                    && (type->getType()->getResourceShape() & SLANG_RESOURCE_BASE_SHAPE_MASK)
+                        == SLANG_STRUCTURED_BUFFER)
+                ? type->getElementTypeLayout() : nullptr;
+            if (elements && elements->getType()->getKind() == slang::TypeReflection::Kind::Struct)
+            {
+                const auto uniform = slang::ParameterCategory::Uniform;
+                const auto size = elements->getSize(uniform);
+                output << "webgpu-layout\t" << name << '\t' << size << '\n';
+                for (unsigned int i = 0; i < elements->getFieldCount(); ++i)
+                {
+                    auto field = elements->getFieldByIndex(i);
+                    output << "webgpu-field\t" << name << '\t'
+                           << field->getVariable()->getName() << '\t' << field->getOffset(uniform) << '\t'
+                           << field->getTypeLayout()->getSize(uniform) << '\n';
+                }
+            }
+        }
         if (!reflect_type(
                 parameter->getTypeLayout(), output, reflected_structs, reflected_enums))
             return 1;
@@ -399,12 +434,31 @@ static int compile(const CompileRequest& request)
     for (unsigned int entry_index = 0; entry_index < layout->getEntryPointCount(); ++entry_index)
     {
         auto entry = layout->getEntryPointByIndex(entry_index);
+        if (request.target == Target::Wgsl)
+        {
+            output << "webgpu-entry\t" << entry->getName() << '\n';
+            if (entry->getStage() == SLANG_STAGE_COMPUTE)
+            {
+                SlangUInt group[3];
+                entry->getComputeThreadGroupSize(3, group);
+                output << "webgpu-workgroup\t" << entry->getName() << '\t'
+                       << group[0] << '\t' << group[1] << '\t' << group[2] << '\n';
+            }
+        }
         for (unsigned int parameter_index = 0;
              parameter_index < entry->getParameterCount();
              ++parameter_index)
         {
             auto parameter_layout = entry->getParameterByIndex(parameter_index);
             auto parameter = parameter_layout->getVariable();
+            if (request.target == Target::Metal
+                && parameter->getType()->getKind() == slang::TypeReflection::Kind::Resource
+                && (parameter->getType()->getResourceShape() & SLANG_RESOURCE_BASE_SHAPE_MASK)
+                    == SLANG_TEXTURE_2D)
+            {
+                output << "metal-texture\t" << entry->getName() << '\t' << parameter->getName()
+                       << '\t' << parameter_layout->getBindingIndex() << '\n';
+            }
             if (!reflect_variable_rust_type(parameter, output))
                 return 1;
             if (!reflect_type(

@@ -2,6 +2,8 @@
 
 #[cfg(feature = "draw")]
 pub use ika_2d as draw;
+#[cfg(feature = "compositing")]
+pub use ika_compositing as compositing;
 #[cfg(feature = "fonts")]
 pub use ika_fonts as fonts;
 #[cfg(feature = "image")]
@@ -29,3 +31,6 @@ pub mod svg;
 
 #[cfg(feature = "svg-paint")]
 pub mod svg_brush;
+
+#[cfg(feature = "video")]
+pub use ika_video as video;

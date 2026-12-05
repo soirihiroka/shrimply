@@ -1,0 +1,372 @@
+//! Texture compositor backed by the shared Slang color and blend functions.
+use panko::LayerBlendMode;
+use wgpu::util::DeviceExt;
+
+#[allow(dead_code)]
+mod bindings {
+    include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+}
+use bindings::*;
+
+fn shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+    const KERNELS: &str = include_str!(concat!(env!("OUT_DIR"), "/composite.wgsl"));
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Ika texture compositing"),
+        source: wgpu::ShaderSource::Wgsl(KERNELS.trim_end_matches('\0').into()),
+    })
+}
+
+pub struct Compositor {
+    straight_alpha: wgpu::RenderPipeline,
+    #[cfg(target_os = "macos")]
+    buffer_rgba: wgpu::RenderPipeline,
+    #[cfg(target_os = "macos")]
+    pack_rgba: wgpu::ComputePipeline,
+}
+
+impl Compositor {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let shader = shader(device);
+        Self {
+            straight_alpha: render_pipeline(device, &shader, format, STRAIGHT_ALPHA_ENTRY),
+            #[cfg(target_os = "macos")]
+            buffer_rgba: render_pipeline(device, &shader, format, BUFFER_RGBA_ENTRY),
+            #[cfg(target_os = "macos")]
+            pack_rgba: compute(device, &shader, PACK_STRAIGHT_RGBA_ENTRY),
+        }
+    }
+
+    pub fn straight_alpha(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+    ) {
+        draw(
+            device,
+            encoder,
+            &self.straight_alpha,
+            &[wgpu::BindGroupEntry {
+                binding: FOREGROUND_BINDING,
+                resource: wgpu::BindingResource::TextureView(source),
+            }],
+            target,
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn unpack_rgba(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        buffer: &wgpu::Buffer,
+        width: u32,
+        target: &wgpu::TextureView,
+    ) {
+        let mut parameters = [0; BUFFER_PARAMS_SIZE];
+        put_word(&mut parameters, BUFFER_PARAMS_WIDTH_OFFSET, width);
+        let uniforms = uniform(device, &parameters);
+        draw(
+            device,
+            encoder,
+            &self.buffer_rgba,
+            &[
+                wgpu::BindGroupEntry {
+                    binding: PACKED_RGBA_BINDING,
+                    resource: buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: BUFFER_PARAMS_BINDING,
+                    resource: uniforms.as_entire_binding(),
+                },
+            ],
+            target,
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn pack_rgba(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::TextureView,
+        output: &wgpu::Buffer,
+    ) {
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Ika straight RGBA output"),
+            layout: &self.pack_rgba.get_bind_group_layout(FOREGROUND_GROUP),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: FOREGROUND_BINDING,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: ALIGNED_OUTPUT_BINDING,
+                    resource: output.as_entire_binding(),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&self.pack_rgba);
+        pass.set_bind_group(FOREGROUND_GROUP, &bindings, &[]);
+        let size = source.texture().size();
+        dispatch(
+            &mut pass,
+            [size.width, size.height],
+            PACK_STRAIGHT_RGBA_WORKGROUP,
+        );
+    }
+}
+
+fn render_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    entry: &str,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(FULL_SCREEN_ENTRY),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn dispatch(
+    pass: &mut wgpu::ComputePass<'_>,
+    [width, height]: [u32; 2],
+    [columns, rows, _]: [u32; 3],
+) {
+    pass.dispatch_workgroups(width.div_ceil(columns), height.div_ceil(rows), 1);
+}
+
+fn compute(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    entry: &str,
+) -> wgpu::ComputePipeline {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry),
+        layout: None,
+        module: shader,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+fn put_word(parameters: &mut [u8], offset: usize, word: u32) {
+    parameters[offset..][..size_of::<u32>()].copy_from_slice(&word.to_ne_bytes());
+}
+
+fn uniform(device: &wgpu::Device, bytes: &[u8]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Ika compositor parameters"),
+        contents: bytes,
+        usage: wgpu::BufferUsages::UNIFORM,
+    })
+}
+
+pub struct AlignedCompositor(wgpu::ComputePipeline);
+
+pub struct AlignedLayer<'a> {
+    pub source: &'a wgpu::Buffer,
+    pub mode: LayerBlendMode,
+    pub opacity: f32,
+}
+
+impl AlignedCompositor {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let shader = shader(device);
+        Self(compute(device, &shader, COMPOSITE_ALIGNED_ENTRY))
+    }
+
+    pub fn render<'a>(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        size: [u32; 2],
+        background: u32,
+        output: &wgpu::Buffer,
+        layers: impl IntoIterator<Item = AlignedLayer<'a>>,
+    ) {
+        let [width, height] = size;
+        const _: () = assert!(PACKED_RGBA_GROUP == ALIGNED_LAYER_GROUP);
+        const _: () = assert!(PACKED_RGBA_GROUP == ALIGNED_OUTPUT_GROUP);
+        let layout = self.0.get_bind_group_layout(PACKED_RGBA_GROUP);
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&self.0);
+        for (index, layer) in layers.into_iter().enumerate() {
+            let mut parameters = [0; ALIGNED_LAYER_SIZE];
+            for (offset, value) in [
+                (ALIGNED_LAYER_WIDTH_OFFSET, width),
+                (ALIGNED_LAYER_HEIGHT_OFFSET, height),
+                (ALIGNED_LAYER_MODE_OFFSET, layer.mode as u32),
+                (ALIGNED_LAYER_OPACITY_OFFSET, layer.opacity.to_bits()),
+                (ALIGNED_LAYER_BACKGROUND_OFFSET, background),
+                (ALIGNED_LAYER_FIRST_OFFSET, u32::from(index == 0)),
+            ] {
+                put_word(&mut parameters, offset, value);
+            }
+            let params = uniform(device, &parameters);
+            let resources = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Ika aligned layer"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: PACKED_RGBA_BINDING,
+                        resource: layer.source.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: ALIGNED_LAYER_BINDING,
+                        resource: params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: ALIGNED_OUTPUT_BINDING,
+                        resource: output.as_entire_binding(),
+                    },
+                ],
+            });
+            pass.set_bind_group(PACKED_RGBA_GROUP, &resources, &[]);
+            dispatch(&mut pass, size, COMPOSITE_ALIGNED_WORKGROUP);
+        }
+    }
+}
+
+fn draw(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::RenderPipeline,
+    resources: &[wgpu::BindGroupEntry<'_>],
+    target: &wgpu::TextureView,
+) {
+    let input = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Ika compositor input"),
+        layout: &pipeline.get_bind_group_layout(FOREGROUND_GROUP),
+        entries: resources,
+    });
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Ika texture compositor"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(FOREGROUND_GROUP, &input, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+pub struct PixelPipeline(wgpu::RenderPipeline);
+
+impl PixelPipeline {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        Self(render_pipeline(
+            device,
+            &shader(device),
+            format,
+            APPLY_PIXEL_EFFECT_ENTRY,
+        ))
+    }
+
+    pub fn apply(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        effect: crate::PixelEffect,
+        source: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+    ) {
+        use crate::PixelEffect;
+
+        let mut params = [[0.; 4]; 3];
+        let (mode, amount) = match effect {
+            PixelEffect::ColorCorrection(value) => {
+                params[0] = [value.exposure, value.gamma, value.temperature, value.tint];
+                params[1] = [
+                    value.brightness,
+                    value.contrast,
+                    value.hue_turns,
+                    value.saturation,
+                ];
+                params[2][0] = value.value;
+                (PIXEL_EFFECT_KIND_COLOR_CORRECTION, 0.)
+            }
+            PixelEffect::Invert { amount } => (PIXEL_EFFECT_KIND_INVERT, amount),
+            PixelEffect::Posterize { levels } => (PIXEL_EFFECT_KIND_POSTERIZE, levels as f32),
+            PixelEffect::Duotone { shadow, highlight } => {
+                params[0] = shadow.to_array();
+                params[1] = highlight.to_array();
+                (PIXEL_EFFECT_KIND_DUOTONE, 0.)
+            }
+            PixelEffect::Threshold { amount, low, high } => {
+                params[0] = low.to_array();
+                params[1] = high.to_array();
+                (PIXEL_EFFECT_KIND_THRESHOLD, amount)
+            }
+            PixelEffect::ChannelMixer { red, green, blue } => {
+                for i in 0..3 {
+                    params[i] = [red[i], green[i], blue[i], 0.];
+                }
+                (PIXEL_EFFECT_KIND_CHANNEL_MIXER, 0.)
+            }
+        };
+        let mut parameters = [0; PIXEL_PARAMS_SIZE];
+        put_word(&mut parameters, PIXEL_PARAMS_MODE_OFFSET, mode);
+        put_word(&mut parameters, PIXEL_PARAMS_AMOUNT_OFFSET, amount.to_bits());
+        const FLOATS_PER_ROW: usize = 4;
+        let reflected_row_bytes = PIXEL_PARAMS_VALUES_SIZE / params.len();
+        for (row, values) in params.into_iter().enumerate() {
+            for (column, value) in values.into_iter().enumerate() {
+                let offset = PIXEL_PARAMS_VALUES_OFFSET
+                    + row * reflected_row_bytes
+                    + column * size_of::<f32>();
+                put_word(&mut parameters, offset, value.to_bits());
+            }
+        }
+        const _: () = assert!(PIXEL_PARAMS_VALUES_SIZE >= 3 * FLOATS_PER_ROW * size_of::<f32>());
+        let params = uniform(device, &parameters);
+        draw(
+            device,
+            encoder,
+            &self.0,
+            &[
+                wgpu::BindGroupEntry {
+                    binding: FOREGROUND_BINDING,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: PIXEL_PARAMS_BINDING,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+            target,
+        );
+    }
+}

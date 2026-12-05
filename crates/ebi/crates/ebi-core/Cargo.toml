@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-ika = { workspace = true, features = ["animation", "fonts", "icons", "image-codecs", "layout"] }
+ika = { workspace = true, features = ["animation", "compositing", "fonts", "icons", "image-codecs", "layout", "video"] }
 nori.workspace = true
 shrimply-resource-pipeline.workspace = true
 imbl.workspace = true

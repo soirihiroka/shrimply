@@ -3,8 +3,11 @@ name = "shrimply-gpu-vulkan"
 version = "0.1.0"
 edition = "2024"
 
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android", windows))'.dependencies]
 ash-wgpu = { package = "ash", version = "0.38" }
 pollster = "1"
 tracing.workspace = true
 wgpu = { workspace = true, features = ["vulkan"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk = { version = "0.9", default-features = false, features = ["api-level-26"] }

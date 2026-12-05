@@ -1,5 +1,6 @@
 //! Shared native Ebi source for all preview/export backends.
 pub use ebi_core::Viewport;
+pub use ebi_runtime::ebi_render::{VideoBackend, VideoFrame, VideoMode};
 use ebi_runtime::{
     Runtime,
     ebi_render::{Options, Recording, Renderer, Scene},
@@ -20,6 +21,7 @@ pub enum Status {
 
 mod events;
 mod feedback;
+pub mod gpu;
 pub mod inspection;
 #[cfg(test)]
 mod project_open_tests;
@@ -37,6 +39,8 @@ pub struct Source {
     time_extent: ebi_core::Fraction,
     waker: Option<crate::generated::SourceWake>,
     renderer: Renderer,
+    video_mode: VideoMode,
+    video_backend: Option<VideoBackend>,
     scene: Option<(String, Scene)>,
     generation: u64,
     warned_revision: u64,
@@ -71,6 +75,8 @@ impl Source {
             time_extent,
             waker: None,
             renderer: Renderer::default(),
+            video_mode: VideoMode::Scrub,
+            video_backend: None,
             scene: None,
             generation: 0,
             warned_revision: 0,
@@ -93,10 +99,19 @@ impl Source {
             }
         })));
         self.waker = wake;
+        self.renderer.set_video_waker(self.waker.clone());
+    }
+    pub fn set_video_mode(&mut self, mode: VideoMode) {
+        self.video_mode = mode;
+    }
+
+    pub fn set_video_backend(&mut self, backend: VideoBackend) {
+        self.renderer.set_video_backend(backend.clone());
+        self.video_backend = Some(backend);
     }
     pub fn needs_update(&self) -> bool {
         let state = self.runtime.snapshot();
-        state.generation != self.generation
+        state.generation != self.generation || self.renderer.video_changed()
     }
     pub fn take_error(&mut self) -> Option<String> {
         self.error.take()
@@ -115,7 +130,11 @@ impl Source {
         }
         if self.file != item.file {
             let wake = self.waker.clone();
+            let video_backend = self.video_backend.clone();
             *self = Self::with_viewport(item, self.viewport.clone())?;
+            if let Some(backend) = video_backend {
+                self.set_video_backend(backend);
+            }
             self.set_waker(wake);
         }
         let viewport = ebi_core::Viewport {
@@ -230,7 +249,14 @@ impl Source {
         options.width = canvas.width;
         options.height = canvas.height;
         (options.logical_width, options.logical_height) = scene.animation().logical_size();
-        let frame = self.renderer.record(scene, time, &options)?;
+        let mode = if strict {
+            VideoMode::Export
+        } else {
+            self.video_mode
+        };
+        let frame = self
+            .renderer
+            .record_gpu_video(scene, time, &options, mode)?;
         if !strict {
             let state = self.runtime.snapshot();
             if !state.preparing && state.diagnostic.is_some() {
@@ -290,8 +316,16 @@ impl RecordedVisual {
     pub fn new(recording: Arc<Recording>) -> Self {
         Self { recording }
     }
+
+    pub fn video_frames(&self) -> Vec<&VideoFrame> {
+        self.recording.video_frames()
+    }
 }
 impl crate::generated::GeneratedVisual for RecordedVisual {
+    fn ebi(&self) -> Option<&RecordedVisual> {
+        Some(self)
+    }
+
     fn rasterize(
         &self,
         render_size: CanvasSize,

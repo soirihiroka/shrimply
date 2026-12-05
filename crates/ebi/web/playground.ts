@@ -13,6 +13,7 @@ type Evaluator = {
 type EbiWeb = {
   default(options: { module_or_path: Response }): Promise<unknown>;
   load_default_fonts(): Promise<void>;
+  configure_video_worker(url: string): void;
   CodeEditor: new (source: string) => EditorModel;
   Evaluator: new (width: number, height: number, frameRate: number, captureResult: boolean) => Evaluator;
   Player: { create(canvas: HTMLCanvasElement, loadDefaultFonts: boolean): Promise<Player> };
@@ -55,6 +56,9 @@ function runtime(base: URL) {
         headers: { "Content-Type": "application/wasm" },
       }),
     });
+    if (base.protocol !== "file:") {
+      ebi.configure_video_worker(new URL("./pkg/ika-video-worker.js", base).href);
+    }
     return ebi;
   })().catch((error) => {
     loading = undefined;

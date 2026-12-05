@@ -4,9 +4,11 @@ members = [
     "crates/ika",
     "crates/ika/crates/ika-2d",
     "crates/ika/crates/ika-animation",
+    "crates/ika/crates/ika-compositing",
     "crates/ika/crates/ika-icons",
     "crates/ika/crates/ika-image",
     "crates/ika/crates/ika-layout",
+    "crates/ika/crates/ika-video",
     "crates/ika/crates/ika-wgpu",
     "crates/nori",
     "crates/dependency-queue",
@@ -203,6 +205,8 @@ imgalifier-avif = "0.1.0"
 ebi-cli = { path = "crates/ebi/crates/ebi-cli" }
 ebi-lsp = { path = "crates/ebi/crates/ebi-lsp" }
 ika-fonts = { path = "crates/ika/crates/ika-fonts" }
+ika-compositing = { path = "crates/ika/crates/ika-compositing" }
+ika-video = { path = "crates/ika/crates/ika-video" }
 ebi-core = { path = "crates/ebi/crates/ebi-core" }
 ebi-data = { path = "crates/ebi/crates/ebi-data", default-features = false }
 ebi-editor = { path = "crates/ebi/crates/ebi-editor" }

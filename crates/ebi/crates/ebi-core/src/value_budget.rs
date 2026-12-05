@@ -540,6 +540,11 @@ pub fn charge_with_budget(
                             std::mem::size_of_val(shader.as_ref()) + shader.kernel.bytes(),
                         )?,
                         crate::media::Source::Kernel(kernel) => take(bytes, items, kernel.bytes())?,
+                        crate::media::Source::Video(video) => take(
+                            bytes,
+                            items,
+                            std::mem::size_of_val(video) + video.revision.len(),
+                        )?,
                     }
                     fonts.media.insert(id, Arc::downgrade(asset));
                 }
