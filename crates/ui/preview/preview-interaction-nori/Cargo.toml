@@ -8,7 +8,7 @@ shrimply-paint-edit-nori.workspace = true
 shrimply-process-reporting.workspace = true
 ika = { workspace = true, features = ["draw", "fonts", "scene"] }
 ika-fonts = { workspace = true, features = ["system"] }
-parley = { version = "0.12", default-features = false, features = ["std"] }
+parley.workspace = true
 uuid.workspace = true
 shrimply-property-model = { workspace = true }
 shrimply-project-evaluation = { workspace = true }

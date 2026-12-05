@@ -18,5 +18,5 @@ pangocairo = { workspace = true, optional = true }
 cairo = { workspace = true, optional = true }
 ttf-parser = { version = "0.25.1", optional = true }
 tempfile = { workspace = true, optional = true }
-parley = { version = "0.12", default-features = false, features = ["std"], optional = true }
-skrifa = { version = "0.44", optional = true }
+parley = { workspace = true, optional = true }
+skrifa = { version = "0.50", optional = true }

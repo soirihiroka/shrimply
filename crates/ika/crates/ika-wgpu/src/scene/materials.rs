@@ -703,7 +703,7 @@ fn validate(source: &str, expected_resources: usize) -> Result<(), String> {
     }
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
+        naga::valid::Capabilities::LINEAR_INTERPOLATION,
     )
     .validate(&module)
     .map_err(|error| format!("invalid surface shader: {}", error.emit_to_string(source)))?;

@@ -207,7 +207,7 @@ fn read_frame_inner(
     }
     unsafe { readback.context.Unmap(&staging, 0) };
     let timestamp = frame.SystemRelativeTime().ok().map(|time| {
-        time.Duration
+        time.duration
             .saturating_mul(HUNDRED_NANOSECONDS_TO_NANOSECONDS)
     });
     Ok(CapturedFrame {
@@ -224,9 +224,8 @@ fn windows_error(error: windows::core::Error) -> String {
 }
 
 fn picker_cancelled(error: &windows::core::Error) -> bool {
-    error.code().is_ok()
-        || error.code() == E_ABORT
-        || error.code() == windows::core::HRESULT::from_win32(ERROR_CANCELLED.0)
+    let code = error.code();
+    code.is_ok() || code == E_ABORT || code == ERROR_CANCELLED.to_hresult()
 }
 
 struct WinrtApartment(std::marker::PhantomData<Rc<()>>);
