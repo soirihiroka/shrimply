@@ -961,9 +961,11 @@ impl From<[Fraction; 4]> for Color {
 
 impl Color {
     pub(crate) fn has_valid_channels(&self) -> bool {
-        self.0.to_array().iter().all(|channel| {
-            crate::math::finite(channel)
-                && (Fraction::from(0)..=Fraction::from(1)).contains(channel)
+        self.0.to_array().into_iter().all(|channel| {
+            matches!(channel, Fraction::Rational(sign, ratio)
+                if *ratio.denom() != 0
+                    && ratio.numer() <= ratio.denom()
+                    && (sign == fraction::Sign::Plus || *ratio.numer() == 0))
         })
     }
 
