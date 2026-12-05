@@ -13,8 +13,9 @@ let points = days.map(fn (day: WeatherDay): List<Number, 2> {
 let ax = NumberPlane(x_range=[-10, 20, 5], y_range=[-5, 40, 5], x_length=330pt, y_length=200pt)
 <Plot axes={ax}>
     {ax.scatter(points, radius=1.5pt, fill=Color("blue2"))}
-    {ax.get_axis_labels(x_label="Daily low (°C)", y_label="Daily high (°C)", font_size=12pt)}
 </Plot>
+<Text text="Daily high (°C)" position={[-55pt, -113pt]} font_size={12pt}/>
+<Text text="Daily low (°C)" position={[0pt, 112pt]} font_size={12pt}/>
 wait(1s)
 ```
 
@@ -22,8 +23,9 @@ Each dot pairs the daily low and high from one of Seattle’s 1,461 weather
 observations between 2012 and 2015. [NOAA data via Vega Datasets](https://vega.github.io/vega-datasets/datasets/seattle_weather/)
 
 `read<List<WeatherDay>>` accepts a project-relative path or an HTTP(S) URL.
-Ebi uses the URL’s path extension to select the data format. Downloads stay
-in memory across hot reloads and are fetched again when the session restarts.
+Ebi uses the URL’s path extension to select the data format. A bounded
+in-memory cache reuses downloads across hot reloads. Restarting the session
+fetches them again.
 In a browser, the server must allow cross-origin fetches when it’s on a
 different origin.
 

@@ -11,11 +11,13 @@ let highs = days.map(fn (day: WeatherDay): Number { return day.temp_max })
 let bins = reflect(18)
 let bandwidth = reflect(2)
 let xs = LinearScale(domain=[-5, 40], range=[-180pt, 180pt])
-let ys = LinearScale(domain=[0, 0.08], range=[92pt, -92pt])
+let ys = LinearScale(domain=[0, 0.08], range=[80pt, -80pt])
 let bars = <Histogram values={highs} bins={bins} normalization="density" x_scale={xs} y_scale={ys} fill="blue4"/>
 let estimate = <DensityPlot values={highs} bandwidth={bandwidth} x_scale={xs} y_scale={ys} fill="orange3"/>
-<Axis scale={xs} ticks={[-5, 0, 5, 10, 15, 20, 25, 30, 35, 40]} position={[0pt,92pt]}/>
-<Text text="Daily high (°C)" position={[0pt,120pt]} font_size={12pt}/>
+let ax = NumberPlane(x_range=[-5, 40, 5], y_range=[0, 0.08, 0.02], x_length=360pt, y_length=160pt)
+<Plot axes={ax} font_size={10pt}/>
+<Text text="Density" position={[-140pt, -100pt]} font_size={12pt}/>
+<Text text="Daily high (°C)" position={[0pt, 112pt]} font_size={12pt}/>
 bars
 estimate.create(duration=1s)
 wait(500ms)

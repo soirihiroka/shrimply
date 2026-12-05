@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit
       - name: Check snapshots, restarts and texture reads
         run: |
           printf 'include Makefile\nhttp-probe:\n\t$(CARGO) test --locked -p ebi-lang --no-default-features --test http_probe --test hot_reload_io --test hot_reload_data --test texture_operations\n\t$(CARGO) check --locked -p ebi-runtime\n' > "$RUNNER_TEMP/http-probe.mk"
