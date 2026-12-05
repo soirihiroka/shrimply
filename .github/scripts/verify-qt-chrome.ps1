@@ -50,6 +50,12 @@ TestCase {
         compare(settings.contentItem.mapToItem(settings.header, 0, 0).y, settings.header.height)
         verify(launcher.width - launcher.headerWidth >= 144)
         verify(settings.width - settings.headerWidth >= 48)
+        launcher.extendContentIntoHeader = true
+        tryCompare(launcher, "topPadding", 0)
+        compare(launcher.contentItem.mapToItem(launcher.header, 0, 0).y, 0)
+        compare(settings.contentItem.mapToItem(settings.header, 0, 0).y, settings.header.height)
+        launcher.extendContentIntoHeader = false
+        tryCompare(launcher, "topPadding", launcher.header.height)
     }
 }
 '@ | Set-Content (Join-Path $probe 'tst_chrome.qml')
