@@ -33,6 +33,23 @@ pub fn open_asset_with_interrupt(
     let Some(reader) = reader else {
         return open_with_interrupt(asset.path(), cancelled).map_err(|error| error.to_string());
     };
+    open_reader(reader, cancelled)
+}
+
+pub fn open_isolated_asset_with_interrupt(
+    asset: &AssetSnapshot,
+    cancelled: impl FnMut() -> bool + Send + 'static,
+) -> Result<Input, String> {
+    open_reader(
+        asset.open_reader().map_err(|error| error.to_string())?,
+        cancelled,
+    )
+}
+
+fn open_reader(
+    reader: Box<dyn shrimply_asset::ReadSeek>,
+    cancelled: impl FnMut() -> bool + Send + 'static,
+) -> Result<Input, String> {
     let stream = StreamIo::from_read_seek(reader).map_err(|error| error.to_string())?;
     // A bound asset supplies all of its bytes through the reader.
     let mut options = ffmpeg::Dictionary::new();

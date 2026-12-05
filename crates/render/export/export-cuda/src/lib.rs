@@ -78,6 +78,7 @@ pub fn configure(
     ExportSettings {
         path: common.path,
         overwrite: common.overwrite,
+        benchmark: common.benchmark,
         video_encoder: common.video_encoder,
         container: common.container,
         fps: common.fps,
@@ -113,6 +114,7 @@ pub fn configure(
 pub struct ExportSettings {
     pub path: PathBuf,
     pub overwrite: bool,
+    pub benchmark: bool,
     pub video_encoder: VideoEncoder,
     pub container: ExportContainer,
     pub fps: Fraction,
@@ -155,6 +157,7 @@ where
     let core_settings = core::ExportSettings {
         path: settings.path.clone(),
         overwrite: settings.overwrite,
+        benchmark: settings.benchmark,
         video_encoder: settings.video_encoder,
         container: settings.container,
         fps: settings.fps,

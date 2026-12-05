@@ -1,0 +1,40 @@
+REPO_ROOT := $(abspath ../../../..)
+FFMPEG := $(REPO_ROOT)/external/ffmpeg
+BUILD ?= $(REPO_ROOT)/target/ika-video-wasm
+OUTPUT ?= $(BUILD)/pkg
+EMCC ?= emcc
+BUN ?= bun
+FFMPEG_INPUTS := $(FFMPEG)/configure $(FFMPEG)/RELEASE
+ARCHIVES := libavformat/libavformat.a libavcodec/libavcodec.a libswscale/libswscale.a libavutil/libavutil.a
+
+.PHONY: web
+web: $(OUTPUT)/ika-video-worker.js $(OUTPUT)/ika-ffmpeg.js
+
+$(BUILD)/config.h: $(FFMPEG_INPUTS) Makefile
+	mkdir -p "$(BUILD)"
+	cd "$(BUILD)" && "$(FFMPEG)/configure" \
+		--arch=wasm32 --target-os=none --enable-cross-compile --cc="$(EMCC)" \
+		--ar=emar --ranlib=emranlib --nm=emnm --disable-asm --disable-inline-asm \
+		--disable-everything --disable-autodetect --disable-programs --disable-doc \
+		--disable-avfilter --disable-avdevice --disable-swresample \
+		--disable-pthreads --disable-network --disable-runtime-cpudetect \
+		--enable-small --enable-demuxer=mov,matroska \
+		--enable-decoder=h264,hevc,vp8,vp9,av1 --enable-parser=h264,hevc,vp8,vp9,av1 \
+		--extra-cflags=-msimd128
+
+$(BUILD)/archives: $(BUILD)/config.h
+	$(MAKE) -C "$(BUILD)" $(ARCHIVES)
+	touch "$@"
+
+$(OUTPUT)/ika-ffmpeg.js: native/web.c Makefile $(BUILD)/archives
+	mkdir -p "$(OUTPUT)"
+	$(EMCC) -O3 -msimd128 -I"$(BUILD)" -I"$(FFMPEG)" native/web.c \
+		$(addprefix $(BUILD)/,$(ARCHIVES)) -sMODULARIZE=1 -sEXPORT_ES6=1 \
+		-sENVIRONMENT=worker -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=65536 \
+		-sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=268435456 \
+		-sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString,HEAPU8 -sEXPORTED_FUNCTIONS=_malloc,_free \
+		-o "$@"
+
+$(OUTPUT)/ika-video-worker.js: web/worker.ts
+	mkdir -p "$(OUTPUT)"
+	$(BUN) build web/worker.ts --target browser --format esm --outfile "$@"

@@ -14,6 +14,7 @@ ebi-editor.workspace = true
 ebi-lang.workspace = true
 ebi-runtime.workspace = true
 ebi-render.workspace = true
+ika = { workspace = true, features = ["video"] }
 serde.workspace = true
 serde_json.workspace = true
 panko-core.workspace = true
@@ -21,6 +22,6 @@ wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys = "0.3"
 web-sys = { workspace = true, features = [
-    "ClipboardEvent", "DataTransfer", "Document", "FontFace", "FontFaceSet", "HtmlCanvasElement", "PointerEvent", "ReadableStream",
+    "Blob", "ClipboardEvent", "DataTransfer", "Document", "FontFace", "FontFaceSet", "HtmlCanvasElement", "PointerEvent", "ReadableStream",
     "ReadableStreamDefaultReader", "Request", "RequestCache", "RequestInit", "RequestRedirect", "Response", "Window",
 ] }

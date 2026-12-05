@@ -38,7 +38,7 @@ pub(super) struct Pending {
     loading: bool,
     audio_analysis: shrimply_preview_render_core::FrameAudioAnalysis,
     frame: shrimply_render_metal::Frame,
-    texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     width: u32,
     height: u32,
     revision: u64,
@@ -76,7 +76,7 @@ impl Pending {
         (
             super::Frame {
                 buffer,
-                texture: self.texture,
+                texture: self.texture.expect("Metal preview frame texture"),
                 size: (self.width, self.height),
             },
             self.audio_analysis,
@@ -122,6 +122,7 @@ pub(super) struct Compositor {
     pub(super) scene: Scene,
     manim_updates: Vec<shrimply_manim_state::Update>,
     compute: Option<shrimply_render_metal::Renderer>,
+    ebi_gpu: Option<shrimply_visual_core::ebi::gpu::MetalOutput>,
     pending: Option<Pending>,
     queued: Option<(u64, FramePlan)>,
     presented: Option<Presented>,
@@ -171,6 +172,17 @@ impl Compositor {
         time: Time,
         expected_size: CanvasSize,
     ) -> Result<Option<RgbaFrame>, String> {
+        self.poll_accurate_frame(project, time, expected_size)?
+            .map(|frame| super::capture::rgba(&frame.buffer, frame.size))
+            .transpose()
+    }
+
+    fn poll_accurate_frame(
+        &mut self,
+        project: &Project,
+        time: Time,
+        expected_size: CanvasSize,
+    ) -> Result<Option<Presented>, String> {
         self.scene.set_strict_sources(true);
         self.update(project, time, 0)?;
         shrimply_manim_state::validate_render_updates(self.take_manim_updates())?;
@@ -182,7 +194,7 @@ impl Compositor {
                 if frame.size != (expected_size.width, expected_size.height) {
                     return Err("Captured image does not match the requested canvas size".into());
                 }
-                super::capture::rgba(&frame.buffer, frame.size)
+                Ok(frame)
             })
             .transpose()
     }
@@ -194,12 +206,37 @@ impl Compositor {
         cancelled: &AtomicBool,
         cancellation_message: &str,
     ) -> Result<RgbaFrame, String> {
+        let frame = self.render_accurate_frame(project, time, cancelled, cancellation_message)?;
+        super::capture::rgba(&frame.buffer, frame.size)
+    }
+
+    pub(super) fn render_to_video_frame(
+        &mut self,
+        project: &Project,
+        time: Time,
+        cancelled: &AtomicBool,
+        output: &ffmpeg_next::frame::Video,
+    ) -> Result<(), String> {
+        let frame = self.render_accurate_frame(project, time, cancelled, "Export cancelled")?;
+        self.compute
+            .as_mut()
+            .ok_or("Metal export renderer is unavailable")?
+            .write_video(&frame.buffer, output)
+    }
+
+    fn render_accurate_frame(
+        &mut self,
+        project: &Project,
+        time: Time,
+        cancelled: &AtomicBool,
+        cancellation_message: &str,
+    ) -> Result<Presented, String> {
         loop {
             if cancelled.load(Ordering::Acquire) {
                 return Err(cancellation_message.into());
             }
             if let Some(frame) = objc2::rc::autoreleasepool(|_| {
-                self.poll_accurate_rgba(project, time, project.canvas_size)
+                self.poll_accurate_frame(project, time, project.canvas_size)
             })? {
                 return Ok(frame);
             }
@@ -292,7 +329,7 @@ impl Compositor {
             let Some((_, plan)) = self.queued.take() else {
                 return Ok(None);
             };
-            self.render_plan(0, plan)
+            self.render_plan(0, plan, true)
         })
     }
 
@@ -332,13 +369,18 @@ impl Compositor {
         let Some((request_id, plan)) = self.queued.take() else {
             return Ok(());
         };
-        if let Some(pending) = self.render_plan(request_id, plan)? {
+        if let Some(pending) = self.render_plan(request_id, plan, false)? {
             self.pending = Some(pending);
         }
         Ok(())
     }
 
-    fn render_plan(&mut self, request_id: u64, plan: FramePlan) -> Result<Option<Pending>, String> {
+    fn render_plan(
+        &mut self,
+        request_id: u64,
+        plan: FramePlan,
+        display: bool,
+    ) -> Result<Option<Pending>, String> {
         if self.compute.is_none() {
             self.compute = Some(shrimply_render_metal::Renderer::new()?);
         }
@@ -401,12 +443,17 @@ impl Compositor {
                 plan.height,
                 u32::from(self.background_alpha) << 24,
             )?;
-        let (texture, presentation) = self
-            .compute
-            .as_ref()
-            .expect("initialized Metal compositor")
-            .presentation_texture(&frame, (plan.width, plan.height))?;
-        effect_submissions.push(presentation);
+        let texture = if display {
+            let (texture, presentation) = self
+                .compute
+                .as_ref()
+                .expect("initialized Metal compositor")
+                .presentation_texture(&frame, (plan.width, plan.height))?;
+            effect_submissions.push(presentation);
+            Some(texture)
+        } else {
+            None
+        };
         Ok(Some(Pending {
             request_id,
             time: plan.time,
@@ -456,7 +503,20 @@ impl Compositor {
             let (mut buffer, rgba_pitch) = match &layer.source {
                 Source::Generated(frame) => {
                     let compute = self.compute.as_mut().expect("initialized Metal compositor");
-                    (compute.upload(&frame.rasterize()?)?, None)
+                    if frame.visual.ebi().is_some() {
+                        if self.ebi_gpu.is_none() {
+                            self.ebi_gpu =
+                                Some(shrimply_visual_core::ebi::gpu::MetalOutput::new(compute)?);
+                        }
+                        let (buffer, pitch) = self
+                            .ebi_gpu
+                            .as_mut()
+                            .expect("Ebi Metal renderer")
+                            .render(compute, frame)?;
+                        (buffer, Some(pitch))
+                    } else {
+                        (compute.upload(&frame.rasterize()?)?, None)
+                    }
                 }
                 Source::Group(children) => {
                     let Some(children) = self.render_layers(

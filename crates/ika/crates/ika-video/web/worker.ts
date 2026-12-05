@@ -1,0 +1,432 @@
+type Module = {
+  HEAPU8: Uint8Array;
+  ccall(name: string, result: string, types: string[], args: number[], options?: { async: true }): any;
+  _malloc(length: number): number;
+  _free(pointer: number): void;
+  UTF8ToString(pointer: number): string;
+  ikaRead: (source: number, offset: number, length: number) => Promise<Uint8Array>;
+  ikaReadFailure?: string;
+};
+type Source = {
+  input: Blob | string;
+  length: number;
+  validator?: string;
+  metadata?: Metadata;
+};
+type Metadata = { width: number; height: number; rotation: number; duration: number };
+type Frame = { time: number; decoded: number | VideoFrame };
+type ReadBlock = { offset: number; bytes: Uint8Array };
+type Session = {
+  source: number;
+  context: number;
+  frames: Frame[];
+  codec?: VideoDecoder;
+  failure?: string;
+  target: number;
+  eof: boolean;
+  lastBlock?: ReadBlock;
+};
+type Request =
+  | { type: "open"; request: number; source: number; input: Blob | string }
+  | { type: "drop"; source: number }
+  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: "scrub" | "playback" | "export"; previous?: number }
+  | { type: "release"; cursor: string }
+  | { type: "cancel"; cursor: string };
+
+const context: DedicatedWorkerGlobalScope = self as unknown as DedicatedWorkerGlobalScope;
+const sources = new Map<number, Source>();
+const sessions = new Map<string, Session>();
+const queued = new Map<string, number>();
+const readAhead = 2 * 1024 * 1024;
+const scrubSeek = 250_000;
+const smallForwardSeek = 1_000_000;
+const maximumSessions = 4;
+let loaded: Promise<Module> | undefined;
+let active: { cursor?: string; session?: Session; lastBlock?: ReadBlock; controller: AbortController } | undefined;
+let queue = Promise.resolve();
+
+function module() {
+  return loaded ??= (async () => {
+    const url = new URL("./ika-ffmpeg.js", import.meta.url);
+    const { default: open } = await import(url.href);
+    return await open({ ikaRead: read }) as Module;
+  })();
+}
+
+async function range(input: string, start: number, end: number, source?: Source) {
+  const headers = new Headers({ Range: `bytes=${start}-${end}` });
+  if (source?.validator) headers.set("If-Range", source.validator);
+  const signal = active ? AbortSignal.any([active.controller.signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000);
+  const response = await fetch(input, { headers, signal, redirect: "follow" });
+  const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") ?? "");
+  const total = Number(range?.[3]);
+  if (response.status !== 206 || !range || Number(range[1]) !== start || Number(range[2]) !== end ||
+      !Number.isSafeInteger(total) || total <= end || (source && source.length !== total)) {
+    await response.body?.cancel();
+    throw new Error("Video URL must expose a valid Content-Range on a seekable HTTP response");
+  }
+  const etag = response.headers.get("ETag");
+  const validator = (etag?.startsWith('"') && etag) || response.headers.get("Last-Modified") || undefined;
+  if (source?.validator && validator !== source.validator) {
+    await response.body?.cancel();
+    throw new Error("Video source changed during byte-range read");
+  }
+  const buffer = new Uint8Array(end - start + 1);
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Video byte-range response has no body");
+  let offset = 0;
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      if (chunk.value.byteLength > buffer.byteLength - offset) throw new Error("Unexpected video range size");
+      buffer.set(chunk.value, offset);
+      offset += chunk.value.byteLength;
+    }
+  } finally {
+    if (offset !== buffer.byteLength) await reader.cancel();
+    reader.releaseLock();
+  }
+  if (offset !== buffer.byteLength) throw new Error("Incomplete video byte range");
+  return { buffer, validator, total };
+}
+
+async function read(id: number, offset: number, length: number) {
+  const source = sources.get(id);
+  if (!source) throw new Error("Video source was released");
+  const start = Math.floor(offset / readAhead) * readAhead;
+  const end = Math.min(start + readAhead, source.length);
+  if (offset + length > end) length = end - offset;
+  const reader = active?.session ?? active;
+  let cached = reader?.lastBlock;
+  if (cached?.offset !== start) {
+    cached = {
+      offset: start,
+      bytes: source.input instanceof Blob
+        ? new Uint8Array(await source.input.slice(start, end).arrayBuffer())
+        : (await range(source.input, start, end - 1, source)).buffer,
+    };
+    if (reader) reader.lastBlock = cached;
+  }
+  return cached.bytes.subarray(offset - start, offset - start + length);
+}
+
+function call(ffmpeg: Module, name: string, ...args: number[]): number {
+  return ffmpeg.ccall(name, "number", args.map(() => "number"), args);
+}
+
+async function io(ffmpeg: Module, name: string, ...args: number[]): Promise<number> {
+  ffmpeg.ikaReadFailure = undefined;
+  const result = await ffmpeg.ccall(name, "number", args.map(() => "number"), args, { async: true });
+  if (ffmpeg.ikaReadFailure) throw new Error(ffmpeg.ikaReadFailure);
+  return result;
+}
+
+function check(result: number, message: string) {
+  if (result < 0) throw new Error(`${message} (FFmpeg ${result})`);
+  return result;
+}
+
+function release(ffmpeg: Module, frame: Frame) {
+  if (typeof frame.decoded === "number") call(ffmpeg, "ika_frame_release", frame.decoded);
+  else frame.decoded.close();
+}
+
+function close(ffmpeg: Module, session: Session) {
+  if (session.codec && session.codec.state !== "closed") session.codec.close();
+  for (const frame of session.frames) release(ffmpeg, frame);
+  call(ffmpeg, "ika_video_close", session.context);
+}
+
+function storeFrame(ffmpeg: Module, session: Session, frame: Frame) {
+  if (!Number.isFinite(frame.time)) {
+    release(ffmpeg, frame);
+    session.failure = "Decoded video frame has no presentation timestamp";
+    return;
+  }
+  const frames = session.frames;
+  frames.push(frame);
+  frames.sort((a, b) => a.time - b.time);
+  while (frames.length > 2 && frames[1].time <= session.target) release(ffmpeg, frames.shift()!);
+  while (frames.length > 4) release(ffmpeg, frames.pop()!);
+}
+
+async function configure(ffmpeg: Module, session: Session, metadata: Metadata) {
+  if (typeof VideoDecoder === "undefined") return;
+  const ref = session.context;
+  const name = ffmpeg.UTF8ToString(call(ffmpeg, "ika_video_codec", ref));
+  const pointer = call(ffmpeg, "ika_video_config", ref);
+  const length = call(ffmpeg, "ika_video_config_size", ref);
+  if (length > 1024 * 1024) return;
+  const description = ffmpeg.HEAPU8.slice(pointer, pointer + length);
+  const hex = (offset: number) => description[offset].toString(16).padStart(2, "0");
+  const codec = name === "h264" && length >= 4 && description[0] === 1
+    ? `avc1.${hex(1)}${hex(2)}${hex(3)}`
+    : name === "vp8" ? "vp8"
+    : name === "vp9" ? "vp09.00.10.08"
+    : name === "av1" ? "av01.0.08M.08" : undefined;
+  if (!codec) return;
+  const info: VideoDecoderConfig = {
+    codec,
+    codedWidth: metadata.width,
+    codedHeight: metadata.height,
+    hardwareAcceleration: "prefer-hardware",
+    optimizeForLatency: true,
+    ...(name === "h264" && { description }),
+  };
+  try {
+    if (!(await VideoDecoder.isConfigSupported(info)).supported) {
+      info.hardwareAcceleration = "no-preference";
+      if (!(await VideoDecoder.isConfigSupported(info)).supported) return;
+    }
+  } catch {
+    return;
+  }
+  const decoder = new VideoDecoder({
+    output(frame) {
+      if (session.codec === decoder) storeFrame(ffmpeg, session, { time: frame.timestamp, decoded: frame });
+      else frame.close();
+    },
+    error(error) {
+      if (session.codec === decoder) session.failure = String(error);
+    },
+  });
+  try {
+    decoder.configure(info);
+    session.failure = undefined;
+    session.codec = decoder;
+  } catch {
+    decoder.close();
+  }
+}
+
+async function openVideo(ffmpeg: Module, source: number, length: number) {
+  const ref = await io(ffmpeg, "ika_video_open", source, length);
+  if (!ref) throw new Error("FFmpeg could not open a finite MP4, MOV or WebM video");
+  return ref;
+}
+
+async function openSource(ffmpeg: Module, id: number, input: Blob | string) {
+  const remote = typeof input === "string" ? await range(input, 0, 0) : undefined;
+  const length = typeof input === "string" ? remote!.total : input.size;
+  if (!length) throw new Error("Video source is empty");
+  const source: Source = { input, length, validator: remote?.validator };
+  sources.set(id, source);
+  try {
+    const ref = await openVideo(ffmpeg, id, length);
+    const metadata = {
+      width: call(ffmpeg, "ika_video_width", ref),
+      height: call(ffmpeg, "ika_video_height", ref),
+      rotation: call(ffmpeg, "ika_video_rotation", ref),
+      duration: call(ffmpeg, "ika_video_duration", ref),
+    };
+    source.metadata = metadata;
+    call(ffmpeg, "ika_video_close", ref);
+    return metadata;
+  } catch (error) {
+    sources.delete(id);
+    throw error;
+  }
+}
+
+function closest(session: Session) {
+  const frames = session.frames;
+  if (session.eof) return frames.findLast((frame) => frame.time <= session.target) ?? frames[0];
+  const after = frames.findIndex((frame) => frame.time > session.target);
+  if (after >= 0) return frames[Math.max(0, after - 1)];
+}
+
+function abortIfSuperseded() {
+  active?.controller.signal.throwIfAborted();
+}
+
+async function fill(ffmpeg: Module, session: Session) {
+  while (!closest(session) && !session.eof) {
+    abortIfSuperseded();
+    const decoder = session.codec;
+    if (decoder) {
+      if (session.failure) throw new Error(session.failure);
+      if (decoder.decodeQueueSize >= 4) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        continue;
+      }
+      if (!check(await io(ffmpeg, "ika_video_packet", session.context), "read video packet")) {
+        await decoder.flush();
+        session.eof = true;
+        continue;
+      }
+      const pointer = call(ffmpeg, "ika_packet_data", session.context);
+      const size = call(ffmpeg, "ika_packet_size", session.context);
+      const time = call(ffmpeg, "ika_packet_time", session.context);
+      if (!Number.isFinite(time)) throw new Error("Missing WebCodecs packet timestamp");
+      decoder.decode(new EncodedVideoChunk({
+        type: call(ffmpeg, "ika_packet_key", session.context) ? "key" : "delta",
+        timestamp: time,
+        data: ffmpeg.HEAPU8.subarray(pointer, pointer + size),
+      }));
+      // Deliver decoder output and cancellation events before submitting more packets.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } else {
+      if (!check(await io(ffmpeg, "ika_video_decode", session.context), "decode video frame")) {
+        session.eof = true;
+        continue;
+      }
+      const decoded = call(ffmpeg, "ika_frame_retain", session.context);
+      if (!decoded) throw new Error("FFmpeg WASM video heap exhausted");
+      storeFrame(ffmpeg, session, { time: call(ffmpeg, "ika_frame_time", session.context, decoded), decoded });
+      if (session.failure) throw new Error(session.failure);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+}
+
+function softwarePixels(ffmpeg: Module, session: Session, decoded: number, metadata: Metadata) {
+  const { width, height, rotation } = metadata;
+  const length = width * height * 4;
+  const output = ffmpeg._malloc(length);
+  if (!output) throw new Error("FFmpeg WASM video heap exhausted");
+  try {
+    check(call(ffmpeg, "ika_frame_rgba", session.context, decoded, output, length), "convert video frame");
+    const view = ffmpeg.HEAPU8.subarray(output, output + length);
+    if (!rotation) return view.slice();
+    const pixels = new Uint8Array(length);
+    const input = new Uint32Array(view.buffer, view.byteOffset, length / 4);
+    const rotated = new Uint32Array(pixels.buffer);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const target = rotation === 90 ? x * height + height - 1 - y
+          : rotation === 180 ? (height - 1 - y) * width + width - 1 - x
+          : (width - 1 - x) * height + y;
+        rotated[target] = input[y * width + x];
+      }
+    }
+    return pixels;
+  } finally {
+    ffmpeg._free(output);
+  }
+}
+
+async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample" }>) {
+  const source = sources.get(request.source);
+  if (!source?.metadata) throw new Error("Video is no longer open");
+  let session = sessions.get(request.cursor);
+  if (session && session.source !== request.source) {
+    close(ffmpeg, session);
+    sessions.delete(request.cursor);
+    session = undefined;
+  }
+  if (!session) {
+    if (sessions.size >= maximumSessions) {
+      const key = [...sessions.keys()].pop()!;
+      close(ffmpeg, sessions.get(key)!);
+      sessions.delete(key);
+    }
+    session = {
+      source: request.source,
+      context: await openVideo(ffmpeg, request.source, source.length),
+      frames: [],
+      target: -Infinity,
+      eof: false,
+      lastBlock: active?.lastBlock,
+    };
+    sessions.set(request.cursor, session);
+    await configure(ffmpeg, session, source.metadata);
+    if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open software video decoder");
+  }
+  if (active) {
+    active.session = session;
+    active.lastBlock = undefined;
+  }
+  const seek = request.time < session.target ||
+    request.time - Math.max(0, session.target) > (request.mode === "scrub" ? scrubSeek : smallForwardSeek);
+  session.target = request.time;
+  try {
+    if (seek) {
+      for (const frame of session.frames) release(ffmpeg, frame);
+      session.frames.length = 0;
+      session.eof = false;
+      if (session.codec) {
+        if (session.codec.state !== "closed") session.codec.close();
+        session.codec = undefined;
+        await configure(ffmpeg, session, source.metadata);
+        if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open software video decoder");
+      }
+      check(await io(ffmpeg, "ika_video_seek", session.context, request.time), "seek video");
+    }
+    try {
+      await fill(ffmpeg, session);
+    } catch (error) {
+      abortIfSuperseded();
+      if (!session.codec) throw error;
+      if (session.codec.state !== "closed") session.codec.close();
+      session.codec = undefined;
+      session.failure = undefined;
+      session.eof = false;
+      for (const frame of session.frames) release(ffmpeg, frame);
+      session.frames.length = 0;
+      check(call(ffmpeg, "ika_video_software", session.context), "open fallback video decoder");
+      check(await io(ffmpeg, "ika_video_seek", session.context, request.time), "seek fallback video decoder");
+      await fill(ffmpeg, session);
+    }
+    abortIfSuperseded();
+    const selected = closest(session);
+    if (!selected) throw new Error("No video frame covers the requested time");
+    if (request.previous === selected.time) {
+      context.postMessage({ request: request.request, time: selected.time });
+      return;
+    }
+    if (typeof selected.decoded === "number") {
+      const bytes = softwarePixels(ffmpeg, session, selected.decoded, source.metadata);
+      context.postMessage({ request: request.request, time: selected.time, rgba: bytes }, [bytes.buffer]);
+    } else {
+      const frame = selected.decoded.clone();
+      context.postMessage({ request: request.request, time: selected.time, video: frame, rotation: source.metadata.rotation }, [frame]);
+    }
+  } catch (error) {
+    sessions.delete(request.cursor);
+    close(ffmpeg, session);
+    throw error;
+  }
+}
+
+context.onmessage = (event: MessageEvent<Request>) => {
+  const request = event.data;
+  if (request.type === "cancel" || request.type === "release") {
+    queued.delete(request.cursor);
+    if (active?.cursor === request.cursor) active.controller.abort();
+    if (request.type === "cancel") return;
+  }
+  if (request.type === "sample") queued.set(request.cursor, request.request);
+  queue = queue.then(async () => {
+    try {
+      const ffmpeg = await module();
+      if (request.type === "release") {
+        const session = sessions.get(request.cursor);
+        if (session) close(ffmpeg, session);
+        sessions.delete(request.cursor);
+      } else if (request.type === "drop") {
+        sources.delete(request.source);
+        for (const [key, session] of sessions) {
+          if (session.source !== request.source) continue;
+          close(ffmpeg, session);
+          sessions.delete(key);
+        }
+      } else if (request.type === "open") {
+        active = { controller: new AbortController() };
+        context.postMessage({
+          request: request.request,
+          metadata: await openSource(ffmpeg, request.source, request.input),
+        });
+      } else {
+        if (queued.get(request.cursor) !== request.request) throw new Error("Video request superseded");
+        queued.delete(request.cursor);
+        active = { cursor: request.cursor, controller: new AbortController() };
+        await sample(ffmpeg, request);
+      }
+    } catch (error) {
+      if ("request" in request) context.postMessage({ request: request.request, error: String(error) });
+    } finally {
+      active = undefined;
+    }
+  });
+};

@@ -97,6 +97,7 @@ fn main() -> Result<(), String> {
         video_encoder: shrimply_export_cuda::settings_backend().preferred(video_codec),
         path,
         overwrite: false,
+        benchmark: true,
         container: if video_codec == ExportVideoCodec::Gif {
             ExportContainer::Gif
         } else {

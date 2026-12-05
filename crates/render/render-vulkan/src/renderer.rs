@@ -185,6 +185,10 @@ pub struct Renderer {
     textures: RefCell<VecDeque<Texture>>,
 }
 impl Renderer {
+    pub fn device_uuid(&self) -> [u8; vk::UUID_SIZE] {
+        self.device.device_uuid()
+    }
+
     pub fn new() -> Result<Self, String> {
         let device = Device::get()?;
         let pool = unsafe {
