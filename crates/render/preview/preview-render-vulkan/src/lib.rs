@@ -1,5 +1,5 @@
 #![recursion_limit = "256"]
-#![cfg(any(target_os = "linux", target_os = "android"))]
+#![cfg(any(target_os = "linux", windows, target_os = "android"))]
 
 use ika_video_render as gpu;
 #[path = "../../preview-render-core/src/gpu_alpha_mask.rs"]
@@ -10,7 +10,7 @@ mod ebi;
 mod effects;
 #[path = "../../preview-render-core/src/gpu_layered_image.rs"]
 mod layered_image;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod manim;
 pub mod modifier_cache;
 mod morph;
@@ -92,13 +92,13 @@ pub struct Compositor {
     sam2_proxy: Option<Buffer>,
     sam2_target: Option<shrimply_visual_core::sam2::analysis::AnalysisTarget>,
     ebi_gpu: Option<ebi::Output>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     manim: Option<shrimply_manim_wgpu::vulkan::Renderer>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     manim_slots: HashMap<uuid::Uuid, manim::Slot>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     used_manim: HashSet<uuid::Uuid>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     next_manim_slot: usize,
     manim_updates: Vec<shrimply_manim_state::Update>,
 }
@@ -122,20 +122,20 @@ impl Compositor {
             sam2_proxy: None,
             sam2_target: None,
             ebi_gpu: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             manim: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             manim_slots: HashMap::new(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             used_manim: HashSet::new(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             next_manim_slot: 0,
             manim_updates: Vec::new(),
         })
     }
     pub fn set_decoder_limit(&mut self, maximum: usize) {
         self.scene.set_decoder_limit(maximum);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         self.renderer.set_video_context_limit(
             maximum
                 .checked_add(1)
@@ -165,7 +165,7 @@ impl Compositor {
             self.used_live_native = false;
         }
         self.layered_sources.clear();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             self.manim_slots.clear();
             if let Some(manim) = &mut self.manim {
@@ -203,11 +203,9 @@ impl Compositor {
             );
             (display.clone(), submitted.clone())
         } else {
-            let (display, submitted) = self.renderer.presentation_texture(
-                &rendered.buffer,
-                rendered.width,
-                rendered.height,
-            )?;
+            let (display, submitted) =
+                self.renderer
+                    .display_texture(&rendered.buffer, rendered.width, rendered.height)?;
             let submitted = Rc::new(submitted);
             self.presentation = rendered
                 .source_frame
@@ -328,7 +326,7 @@ impl Compositor {
         }
         self.used_morphs.clear();
         self.used_layered_sources.clear();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         self.used_manim.clear();
         let mut external_masks = Vec::new();
         let size = (plan.width, plan.height);
@@ -362,7 +360,7 @@ impl Compositor {
         }
         self.layered_sources
             .retain(|key, _| self.used_layered_sources.contains(key));
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         self.manim_slots.retain(|key, slot| {
             if self.used_manim.contains(key) {
                 return true;
@@ -483,7 +481,7 @@ impl Compositor {
                         submissions,
                     )?
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 Source::Manim(frame) => self.manim_frame(frame)?,
                 #[cfg(target_os = "android")]
                 Source::Manim(_) => {
@@ -493,9 +491,7 @@ impl Compositor {
             };
             if let Some(region) = generated_region {
                 let mut parameters = layer.parameters;
-                shrimply_render_core::place_canvas_region(
-                    &mut parameters, region,
-                );
+                shrimply_render_core::place_canvas_region(&mut parameters, region);
                 parameters.rgba_pitch = parameters.source_width as usize * size_of::<u32>();
                 result.push((parameters, buffer));
                 continue;

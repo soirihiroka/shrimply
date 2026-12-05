@@ -1,8 +1,8 @@
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), String> {
+    use ika_video_render::{ImportedFrame, Renderer};
     use shrimply_asset::Asset;
     use shrimply_render_core::{LayerKind, Nv12LayerParams, TextureAddressMode, VideoSampleMethod};
-    use ika_video_render::{ImportedFrame, Renderer};
     use shrimply_video_decoder::{NextFrame, VideoDecoderSession};
     use shrimply_visual_frame::{GpuFrame, VideoFrame};
     use std::{sync::Arc, time::Instant};
@@ -58,8 +58,7 @@ fn main() -> Result<(), String> {
             _padding_0: [0; 4],
         };
         let composite = renderer.composite_buffers(&[(parameters, rgba)], width, height, 0)?;
-        let (texture, presentation) =
-            renderer.presentation_texture(&composite.output, width, height)?;
+        let (texture, presentation) = renderer.display_texture(&composite.output, width, height)?;
         presentation.wait()?;
         // Exercise external-memory/semaphore export without downloading playback pixels.
         drop(texture.export()?);

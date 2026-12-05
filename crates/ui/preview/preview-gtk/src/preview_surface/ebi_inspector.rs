@@ -1,7 +1,7 @@
 //! Inspect the renderer's current cached Ebi scene without evaluating source on GTK.
 use super::*;
-use shrimply_visual_core::ebi::inspection as inspection;
 use shrimply_components_gtk::tr;
+use shrimply_visual_core::ebi::inspection;
 use std::path::PathBuf;
 
 const HIT_RADIUS_PX: f32 = 4.0;

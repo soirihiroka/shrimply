@@ -1,15 +1,15 @@
 //! Ebi's WebGPU output handed off to the native Vulkan renderer.
 use super::{Buffer, Compositor, Renderer, Scene};
-use shrimply_visual_core::generated::{CanvasCache, GeneratedFrame, Region};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use shrimply_visual_core::generated::Source;
+use shrimply_visual_core::generated::{CanvasCache, GeneratedFrame, Region};
 
 pub(super) fn scene() -> Scene {
     #[cfg(target_os = "android")]
     {
         Scene::default()
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         let mut scene = Scene::default();
         if let Ok(backend) = super::gpu::decoder_backend() {
@@ -83,13 +83,13 @@ fn render_native(
     Ok((native.import_rgba_hardware(&output.buffer)?, region))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 struct NativeOutput {
     renderer: shrimply_visual_core::ebi::gpu::VulkanOutput<super::gpu::ExternalImage>,
     image: Option<super::gpu::ExternalImage>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl NativeOutput {
     fn new(uuid: [u8; 16]) -> Result<Self, String> {
         Ok(Self {
@@ -97,53 +97,58 @@ impl NativeOutput {
             image: None,
         })
     }
-
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn render_native(
     output: &mut NativeOutput,
     native: &mut Renderer,
     frame: &GeneratedFrame,
     bounded: bool,
 ) -> Result<(Buffer, Region), String> {
-        use super::gpu::{ExternalImage, ImportedFrame};
-        use shrimply_visual_frame::GpuFrame;
+    use super::gpu::{ExternalImage, ImportedFrame};
+    use shrimply_visual_frame::GpuFrame;
 
-        let ((semaphore, exported), region) = match &frame.visual {
-            Source::Canvas(_) => {
-                let (canvas, region) = frame.record_canvas(bounded)?.expect("generated canvas");
-                (output.renderer.render_canvas_region(&canvas, region)?, region)
-            }
-            Source::Ebi(visual) => {
-                let mut video = Vec::new();
-                for input in visual.video_frames() {
-                    video.push(output.renderer.import_video(
-                        input,
-                        ExternalImage::new,
-                        |target, semaphore| {
-                            let source = ImportedFrame::import(native, input.frame.clone())?;
-                            native.copy_to_external(target, &source.output, semaphore)
-                        },
-                    )?);
-                }
-                let exported = output.renderer.render(
-                    visual,
-                    frame.render_size,
-                    frame.canvas_size,
-                    &frame.operations,
-                    video,
-                )?;
-                let size = frame.render_size;
-                (exported, Region::full([size.width.max(1), size.height.max(1)]))
-            }
-        };
-        if let Some(exported) = exported {
-            output.image = Some(ExternalImage::new(exported)?);
+    let ((semaphore, exported), region) = match &frame.visual {
+        Source::Canvas(_) => {
+            let (canvas, region) = frame.record_canvas(bounded)?.expect("generated canvas");
+            (
+                output.renderer.render_canvas_region(&canvas, region)?,
+                region,
+            )
         }
-        let buffer = native.copy_external(
-            output.image.as_ref().ok_or("missing Ebi Vulkan image")?,
-            semaphore,
-        )?;
-        Ok((buffer, region))
+        Source::Ebi(visual) => {
+            let mut video = Vec::new();
+            for input in visual.video_frames() {
+                video.push(output.renderer.import_video(
+                    input,
+                    ExternalImage::new,
+                    |target, semaphore| {
+                        let source = ImportedFrame::import(native, input.frame.clone())?;
+                        native.copy_to_external(target, &source.output, semaphore)
+                    },
+                )?);
+            }
+            let exported = output.renderer.render(
+                visual,
+                frame.render_size,
+                frame.canvas_size,
+                &frame.operations,
+                video,
+            )?;
+            let size = frame.render_size;
+            (
+                exported,
+                Region::full([size.width.max(1), size.height.max(1)]),
+            )
+        }
+    };
+    if let Some(exported) = exported {
+        output.image = Some(ExternalImage::new(exported)?);
+    }
+    let buffer = native.copy_external(
+        output.image.as_ref().ok_or("missing Ebi Vulkan image")?,
+        semaphore,
+    )?;
+    Ok((buffer, region))
 }

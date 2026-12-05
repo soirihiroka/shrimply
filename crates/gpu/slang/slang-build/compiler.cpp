@@ -13,7 +13,6 @@
 enum class Target
 {
     Spirv,
-    Cuda,
     Metal,
     Host,
     Vulkan,
@@ -37,7 +36,6 @@ struct CompileRequest
     uint32_t precise_math;
 };
 
-static constexpr const char* CUDA_CAPABILITY = "cuda_sm_8_0";
 static constexpr const char* SPIRV_PROFILE = "spirv_1_5";
 
 static const char* scalar_name(slang::TypeReflection::ScalarType scalar)
@@ -223,7 +221,6 @@ static bool reflect_type(
 
 static int compile(const CompileRequest& request)
 {
-    const bool cuda = request.target == Target::Cuda;
     const bool word_storage = request.target == Target::VulkanWordStorage;
     const bool vulkan = request.target == Target::Vulkan || request.target == Target::VulkanPortable || word_storage;
     const bool portable_spirv = request.target == Target::SpirvPortable;
@@ -252,8 +249,6 @@ static int compile(const CompileRequest& request)
         option(slang::CompilerOptionName::GLSLForceScalarLayout, 1);
         option(slang::CompilerOptionName::VulkanUseEntryPointName, 1);
     }
-    if (cuda)
-        option(slang::CompilerOptionName::Capability, global_session->findCapability(CUDA_CAPABILITY));
     if (spirv)
     {
         option(slang::CompilerOptionName::Capability, global_session->findCapability("spvGroupNonUniform"));
@@ -268,7 +263,6 @@ static int compile(const CompileRequest& request)
     case Target::Vulkan:
     case Target::VulkanPortable:
     case Target::VulkanWordStorage: target.format = SLANG_SPIRV; break;
-    case Target::Cuda: target.format = SLANG_CUDA_SOURCE; break;
     case Target::Metal: target.format = SLANG_METAL; break;
     case Target::Host: target.format = SLANG_CPP_SOURCE; break;
     case Target::Wgsl: target.format = SLANG_WGSL; break;
@@ -276,12 +270,12 @@ static int compile(const CompileRequest& request)
     target.flags = SLANG_TARGET_FLAG_GENERATE_WHOLE_PROGRAM;
     target.compilerOptionEntries = options.data();
     target.compilerOptionEntryCount = static_cast<uint32_t>(options.size());
-    if (cuda || request.precise_math)
+    if (request.precise_math)
         target.floatingPointMode = SLANG_FLOATING_POINT_MODE_PRECISE;
     if (spirv)
         target.profile = global_session->findProfile(word_storage || portable_spirv ? "spirv_1_3" : SPIRV_PROFILE);
     slang::SessionDesc description = {};
-    description.defaultMatrixLayoutMode = cuda || request.target == Target::Host
+    description.defaultMatrixLayoutMode = request.target == Target::Host
         ? SLANG_MATRIX_LAYOUT_ROW_MAJOR : SLANG_MATRIX_LAYOUT_COLUMN_MAJOR;
     description.searchPathCount = std::size(search_paths);
     description.searchPaths = search_paths;
@@ -324,26 +318,14 @@ static int compile(const CompileRequest& request)
 
     std::vector<Slang::ComPtr<slang::IEntryPoint>> entries;
     const bool explicit_entries = request.entry_count != 0;
-    std::vector<const char*> cuda_entries;
-    if (cuda && !explicit_entries && module->getDefinedEntryPointCount() == 0)
-    {
-        for (auto declaration : module->getModuleReflection()->getChildren())
-        {
-            auto function = declaration->asFunction();
-            if (function && function->findAttributeByName(global_session, "CudaKernel"))
-                cuda_entries.push_back(function->getName());
-        }
-    }
     const auto entry_count = explicit_entries ? request.entry_count
-        : !cuda_entries.empty() ? cuda_entries.size() : static_cast<size_t>(module->getDefinedEntryPointCount());
+        : static_cast<size_t>(module->getDefinedEntryPointCount());
     for (size_t index = 0; index < entry_count; ++index)
     {
         Slang::ComPtr<slang::IEntryPoint> entry;
-        // CUDA exports need an explicit compute stage to lower dispatch-thread
-        // semantics to CUDA builtins instead of adding a host kernel argument.
-        const auto result = !cuda_entries.empty() || (explicit_entries && (cuda || request.target == Target::Metal))
+        const auto result = explicit_entries && request.target == Target::Metal
             ? module->findAndCheckEntryPoint(
-                explicit_entries ? request.entries[index] : cuda_entries[index],
+                request.entries[index],
                 SLANG_STAGE_COMPUTE, entry.writeRef(), diagnostics.writeRef())
             : explicit_entries
             ? module->findEntryPointByName(request.entries[index], entry.writeRef())

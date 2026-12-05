@@ -159,7 +159,8 @@ impl Renderer {
             return self.record_canvas(canvas);
         }
         let pixels = self.main.view(&self.device, region.size);
-        self.renderer.render_canvas_region(canvas, &pixels, region)?;
+        self.renderer
+            .render_canvas_region(canvas, &pixels, region)?;
         Ok(pixels)
     }
 

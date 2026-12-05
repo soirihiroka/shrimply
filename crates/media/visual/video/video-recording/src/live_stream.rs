@@ -254,8 +254,7 @@ mod codec_impl {
                 let (texture, submitted) = uploader.presentation_texture(&buffer, width, height)?;
                 submitted.wait()?;
                 let timestamp = (pts as u64).saturating_mul(1_000_000_000) / self.fps;
-                let mut layer =
-                    ika_video_render::surface::Layer::full(&texture, surface.size());
+                let mut layer = ika_video_render::surface::Layer::full(&texture, surface.size());
                 layer.sampling = ika_video_render::surface::Sampling::Nearest;
                 layer.turns = match rotation {
                     90 => 1,

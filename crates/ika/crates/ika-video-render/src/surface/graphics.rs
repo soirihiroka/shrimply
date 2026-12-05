@@ -236,33 +236,22 @@ impl Graphics {
 
     fn make_pipeline(&self) -> Result<vk::Pipeline, vk::Result> {
         let gpu = &self.shared.raw;
-        let shaders = [
-            (
-                vk::ShaderStageFlags::VERTEX,
-                c"vertex",
-                include_bytes!(concat!(env!("OUT_DIR"), "/present_vertex.spv")).as_slice(),
-            ),
-            (
-                vk::ShaderStageFlags::FRAGMENT,
-                c"fragment",
-                include_bytes!(concat!(env!("OUT_DIR"), "/present_fragment.spv")).as_slice(),
-            ),
-        ];
-        let mut modules = Vec::with_capacity(shaders.len());
-        let result = (|| unsafe {
-            for &(stage, entry, code) in &shaders {
-                let words = ash::util::read_spv(&mut Cursor::new(code)).expect("built SPIR-V");
-                let module = gpu.create_shader_module(
-                    &vk::ShaderModuleCreateInfo::default().code(&words),
-                    None,
-                )?;
-                modules.push(
-                    vk::PipelineShaderStageCreateInfo::default()
-                        .stage(stage)
-                        .name(entry)
-                        .module(module),
-                );
-            }
+        let code = include_bytes!(concat!(env!("OUT_DIR"), "/present.spv"));
+        let words = ash::util::read_spv(&mut Cursor::new(code)).expect("built SPIR-V");
+        let module = unsafe {
+            gpu.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)?
+        };
+        let stages = [
+            (vk::ShaderStageFlags::VERTEX, c"vertex"),
+            (vk::ShaderStageFlags::FRAGMENT, c"fragment"),
+        ]
+        .map(|(stage, name)| {
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(stage)
+                .name(name)
+                .module(module)
+        });
+        let result = unsafe {
             let blend = [vk::PipelineColorBlendAttachmentState::default()
                 .blend_enable(true)
                 .src_color_blend_factor(vk::BlendFactor::ONE)
@@ -273,7 +262,7 @@ impl Graphics {
             let result = gpu.create_graphics_pipelines(
                 vk::PipelineCache::null(),
                 &[vk::GraphicsPipelineCreateInfo::default()
-                    .stages(&modules)
+                    .stages(&stages)
                     .vertex_input_state(&vk::PipelineVertexInputStateCreateInfo::default())
                     .input_assembly_state(
                         &vk::PipelineInputAssemblyStateCreateInfo::default()
@@ -313,10 +302,8 @@ impl Graphics {
                     Err(error)
                 }
             }
-        })();
-        for module in modules {
-            unsafe { gpu.destroy_shader_module(module.module, None) };
-        }
+        };
+        unsafe { gpu.destroy_shader_module(module, None) };
         result
     }
 
@@ -510,7 +497,12 @@ impl Capture {
         let mut graphics =
             Graphics::new(Arc::clone(&shared), vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
                 .map_err(|error| format!("Initialize native preview capture ({error})"))?;
-        let texture = Texture::new(Arc::clone(&shared), extent.width, extent.height, false)?;
+        let texture = Texture::new(
+            Arc::clone(&shared),
+            extent.width,
+            extent.height,
+            crate::TextureKind::Local,
+        )?;
         graphics
             .set_targets(&[texture.image()], vk::Format::R8G8B8A8_UNORM, extent)
             .map_err(|error| format!("Prepare native preview capture ({error})"))?;

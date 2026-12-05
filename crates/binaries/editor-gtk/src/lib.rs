@@ -95,9 +95,9 @@ thread_local! {
 pub fn run(project_path: PathBuf) -> glib::ExitCode {
     crash::install();
     #[cfg(target_os = "linux")]
-    if let Err(error) = shrimply_visual_cuda::gpu::configure_gtk_backend()
-        .and_then(|()| shrimply_visual_cuda::gpu::configure_gtk_presentation())
-    {
+    if let Err(error) = shrimply_preview_runtime::gtk::configure_display(
+        &preferences::snapshot(&preferences::open_with_defaults()).acceleration_device,
+    ) {
         tracing::error!(%error, "Could not select GTK GPU backend");
         return glib::ExitCode::FAILURE;
     }
@@ -536,7 +536,8 @@ fn begin_project_load(app: &adw::Application, path: PathBuf) {
 
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let _ = sender.send(shrimply_visual_cuda::gpu::preflight());
+        let _ = sender
+            .send(ika_video_render::Renderer::new().and_then(|mut renderer| renderer.warmup()));
     });
     let app = app.clone();
     let poll_window = window.clone();

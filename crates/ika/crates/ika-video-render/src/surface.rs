@@ -417,7 +417,8 @@ impl Renderer {
         }
         let renderer = self.upload.as_ref().expect("native surface uploader");
         let buffer = renderer.upload(pixels)?;
-        let (texture, submission) = renderer.upload_texture(&buffer, (size[0], size[1]), false)?;
+        let (texture, submission) =
+            renderer.upload_texture(&buffer, (size[0], size[1]), crate::TextureKind::Local)?;
         submission.wait()?;
         Ok(texture)
     }

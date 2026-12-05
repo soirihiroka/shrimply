@@ -10,6 +10,7 @@ use shrimply_editor_state::{
 use shrimply_playback_performance as playback_performance;
 #[cfg(target_os = "linux")]
 use shrimply_pointer_lock_wayland::WaylandPointerLock;
+pub use shrimply_preview_render_core::capture::RgbaFrame as RenderedVideoFrame;
 use shrimply_project_document::project::Project;
 use shrimply_surface_gl::TimelineRenderer;
 use shrimply_timeline_edit::selection_state::SharedSelectionState;
@@ -26,7 +27,6 @@ use shrimply_timeline_nori::{
 };
 #[cfg(any(target_os = "linux", windows))]
 use shrimply_video_recording as video_recording;
-pub use shrimply_preview_render_core::capture::RgbaFrame as RenderedVideoFrame;
 #[cfg(target_os = "linux")]
 use std::ffi::c_void;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};

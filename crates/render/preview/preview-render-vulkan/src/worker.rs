@@ -1,7 +1,7 @@
 use super::{Compositor, Presented};
+use ika_video_render::{Buffer, Texture};
 use shrimply_preview_render_core::{CompositeAccuracy, FrameAudioAnalysis, Scene, worker::*};
 use shrimply_project_document::project::{Project, Time};
-use ika_video_render::{Buffer, Texture};
 use std::sync::{Arc, mpsc::Receiver};
 
 #[derive(Clone)]

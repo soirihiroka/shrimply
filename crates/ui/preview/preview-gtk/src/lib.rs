@@ -46,12 +46,12 @@ use crate::preview_surface::PreviewController;
 use crate::project::{Project, Time};
 use crate::selection_state::SharedSelectionState;
 use crate::timeline::renderer::vec2;
-use shrimply_preview_runtime::VideoEvent;
 use adw::prelude::AdwDialogExt;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use shrimply_paint_edit_nori::{PAINT_PREVIEW_STATE, PaintPreviewState};
 use shrimply_playback_performance as playback_performance;
+use shrimply_preview_runtime::VideoEvent;
 
 use shrimply_preview_provider_nori::playback::STEP_REPEAT_TICK;
 const LOADING_SPINNER_SIZE: i32 = 16;

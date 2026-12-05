@@ -3433,7 +3433,6 @@ dependencies = [
  "glow",
  "ika-video",
  "libc",
- "naga",
  "ndk",
  "panko",
  "panko-geometry",
@@ -3452,6 +3451,7 @@ dependencies = [
  "shrimply-video-decoder",
  "shrimply-visual-frame",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -7990,6 +7990,7 @@ dependencies = [
  "shrimply-preferences-core",
  "shrimply-preferences-gtk",
  "shrimply-preview-gtk",
+ "shrimply-preview-render-core",
  "shrimply-preview-runtime",
  "shrimply-process-reporting",
  "shrimply-project-document",
@@ -8087,6 +8088,7 @@ dependencies = [
  "shrimply-caption-export-core",
  "shrimply-dependency-queue",
  "shrimply-i18n",
+ "shrimply-preview-render-core",
  "shrimply-preview-render-vulkan",
  "shrimply-project-document",
  "shrimply-visual-core",
@@ -8336,6 +8338,7 @@ dependencies = [
  "shrimply-editor-state",
  "shrimply-inspector-core",
  "shrimply-inspector-ffi",
+ "shrimply-preview-render-vulkan",
  "shrimply-project-document",
  "shrimply-project-evaluation",
  "shrimply-property-transfer",
@@ -8370,6 +8373,7 @@ dependencies = [
  "shrimply-inspector-ffi",
  "shrimply-media-info",
  "shrimply-preview-provider-nori",
+ "shrimply-preview-render-vulkan",
  "shrimply-project-document",
  "shrimply-property-model",
  "shrimply-property-transfer",
@@ -8848,6 +8852,7 @@ name = "shrimply-preferences-gtk"
 version = "0.1.0"
 dependencies = [
  "gtk4",
+ "ika-video-render",
  "libadwaita",
  "serde_json",
  "shrimply-components-gtk",

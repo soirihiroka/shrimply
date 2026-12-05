@@ -3,7 +3,7 @@ name = "shrimply-preview-render-vulkan"
 version = "0.1.0"
 edition = "2024"
 
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+[target.'cfg(any(target_os = "linux", windows, target_os = "android"))'.dependencies]
 ika-video-render = { workspace = true, default-features = true }
 shrimply-visual-frame.workspace = true
 shrimply-render-core = { workspace = true, features = ["shaders"] }
@@ -19,7 +19,7 @@ shrimply-manim-state.workspace = true
 shrimply-manim-wgpu.workspace = true
 uuid.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 shrimply-manim-wgpu = { workspace = true, features = ["vulkan"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
