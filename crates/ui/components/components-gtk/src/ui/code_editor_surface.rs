@@ -9,7 +9,8 @@ use std::{
     rc::Rc,
 };
 
-use super::copilot::{Context, Inline, Snapshot};
+use shrimply_code_editor_ffi::copilot::{Inline, PropertyExpression};
+use std::time::Duration;
 
 fn modifiers(state: gdk::ModifierType) -> Modifiers {
     Modifiers {
@@ -40,9 +41,9 @@ pub fn code_editor_surface(
     changed: Rc<dyn Fn(String)>,
     committed: Rc<dyn Fn()>,
     height: i32,
-    copilot: Option<Context>,
+    copilot: Option<PropertyExpression>,
 ) -> gtk::GLArea {
-    let inline = copilot.map(Inline::new);
+    let inline = copilot.map(|context| Rc::new(RefCell::new(Inline::new(context))));
     let area = gtk::GLArea::builder()
         .auto_render(false)
         .focusable(true)
@@ -76,16 +77,13 @@ pub fn code_editor_surface(
             canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
             let mut model = model.borrow_mut();
             model.viewport(width, height, dark);
-            let ghost = inline
-                .as_ref()
-                .and_then(|inline| inline.ghost(area, &mut model));
-            let result = model
-                .draw_with_inline(&canvas, ghost.as_deref())
-                .and_then(|()| {
-                    renderer
-                        .borrow_mut()
-                        .present(&canvas, Color::TRANSPARENT, false)
-                });
+            let mut inline = inline.as_ref().map(|inline| inline.borrow_mut());
+            let ghost = inline.as_mut().and_then(|inline| inline.ghost(&mut model));
+            let result = model.draw_with_inline(&canvas, ghost).and_then(|()| {
+                renderer
+                    .borrow_mut()
+                    .present(&canvas, Color::TRANSPARENT, false)
+            });
             if let Err(error) = result {
                 tracing::error!(%error, "Could not render expression editor");
             }
@@ -96,7 +94,7 @@ pub fn code_editor_surface(
         let inline = inline.clone();
         move |area| {
             if let Some(inline) = &inline {
-                inline.close();
+                inline.borrow_mut().close();
             }
             area.make_current();
             renderer.borrow_mut().destroy();
@@ -124,15 +122,13 @@ pub fn code_editor_surface(
             let mut model = update_model.borrow_mut();
             let dark = adw::StyleManager::for_display(&area.display()).is_dark();
             model.viewport(area.width() as f32, area.height() as f32, dark);
-            let before = inline.as_ref().and_then(|_| Snapshot::capture(&model));
             action(&mut model);
-            let after = inline.as_ref().and_then(|_| Snapshot::capture(&model));
             let caret = model.focused().then(|| model.caret_rect());
             let source = model.changed().then(|| model.source().to_owned());
-            drop(model);
             if let Some(inline) = &inline {
-                inline.model_updated(area, &update_model, before, after);
+                inline.borrow_mut().tick(&model);
             }
+            drop(model);
             if let (Some(input), Some(rect)) = (caret_input.upgrade(), caret) {
                 input.set_cursor_location(&gdk::Rectangle::new(
                     rect.left().round() as i32,
@@ -213,14 +209,15 @@ pub fn code_editor_surface(
             let extend = flags.contains(gdk::ModifierType::SHIFT_MASK);
             let control = flags.contains(gdk::ModifierType::CONTROL_MASK);
             let key_modifiers = modifiers(flags);
-            if key == gdk::Key::space
+            let inline_requested = key == gdk::Key::space
                 && control
                 && extend
                 && !key_modifiers.alt
                 && !key_modifiers.meta
-                && let Some(inline) = &inline
-                && inline.schedule(&area, &model, true)
-            {
+                && inline
+                    .as_ref()
+                    .is_some_and(|inline| inline.borrow_mut().request(&model.borrow()));
+            if inline_requested {
                 update(&area, &mut |editor| {
                     editor.command(Command::Dismiss, false, false);
                 });
@@ -298,6 +295,7 @@ pub fn code_editor_surface(
             let mut handled = false;
             update(&area, &mut |editor| {
                 if let Some(inline) = &inline {
+                    let mut inline = inline.borrow_mut();
                     if key == gdk::Key::Tab
                         && !extend
                         && !control
@@ -336,6 +334,46 @@ pub fn code_editor_surface(
     ));
     area.add_controller(keys);
     let focus = gtk::EventControllerFocus::new();
+    let copilot_timer = Rc::new(Cell::new(None::<glib::SourceId>));
+    if let Some(inline) = inline {
+        focus.connect_enter({
+            let timer = copilot_timer.clone();
+            let area = area.downgrade();
+            let model = model.clone();
+            let inline = inline.clone();
+            move |_| {
+                let area = area.clone();
+                let model = model.clone();
+                let inline = inline.clone();
+                timer.set(Some(glib::timeout_add_local(
+                    Duration::from_millis(50),
+                    move || {
+                        let Some(area) = area.upgrade() else {
+                            return glib::ControlFlow::Break;
+                        };
+                        if inline.borrow_mut().tick(&model.borrow()) {
+                            area.queue_render();
+                        }
+                        glib::ControlFlow::Continue
+                    },
+                )));
+            }
+        });
+        focus.connect_leave({
+            let timer = copilot_timer.clone();
+            move |_| {
+                if let Some(timer) = timer.take() {
+                    timer.remove();
+                }
+                inline.borrow_mut().close();
+            }
+        });
+        area.connect_unrealize(move |_| {
+            if let Some(timer) = copilot_timer.take() {
+                timer.remove();
+            }
+        });
+    }
     focus.connect_enter(glib::clone!(
         #[weak]
         area,

@@ -2,10 +2,7 @@ use crate::{InspectorContext, player_state};
 use adw::prelude::*;
 use gtk::{glib, pango};
 use shrimply_code_editor_ffi::Editor;
-use shrimply_components_gtk::{
-    tr,
-    ui::{code_editor_surface, copilot},
-};
+use shrimply_components_gtk::{tr, ui::code_editor_surface};
 use shrimply_inspector_core::{
     InspectorControl, InspectorTarget,
     expression_editor::{EDITOR_HEIGHT, completion_words, property_expression, syntax_diagnostic},
@@ -90,16 +87,7 @@ pub(super) fn section(
         }
     });
     let commit: Rc<dyn Fn()> = Rc::new(shrimply_project_document::project::finish_coalesced_edit);
-    let copilot = property_expression(kind).map(|expression| {
-        let expression = Rc::new(expression);
-        copilot::Context::new(
-            {
-                let expression = expression.clone();
-                move |source| expression.reference(source)
-            },
-            move |source| expression.accepts(source),
-        )
-    });
+    let copilot = property_expression(kind);
     let editor_view = move || {
         code_editor_surface(
             model.clone(),

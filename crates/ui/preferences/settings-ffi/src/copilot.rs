@@ -61,6 +61,7 @@ pub(super) fn settings_group() -> Value {
         };
         let mut controls = vec![json!({
             "widget":"button","label":text(account.label()),"enabled":account != Account::LoggingOut,
+            "subtitle":text("Account"),
             "command":{"action":action}
         })];
         if account == Account::LoggedIn {

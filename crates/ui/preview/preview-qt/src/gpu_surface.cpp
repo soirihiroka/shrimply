@@ -144,18 +144,6 @@ extern "C" std::size_t shrimply_qt_timeline_clipboard_marker(std::uint8_t *outpu
                                                               std::size_t capacity);
 extern "C" void shrimply_qt_timeline_paste_clipboard_text(const std::uint8_t *text,
                                                            std::size_t length);
-extern "C" bool shrimply_qt_timeline_magnet();
-extern "C" void shrimply_qt_timeline_set_magnet(bool enabled);
-extern "C" bool shrimply_qt_timeline_beat_grid();
-extern "C" void shrimply_qt_timeline_set_beat_grid(bool enabled);
-extern "C" bool shrimply_qt_timeline_cut_enabled();
-extern "C" void shrimply_qt_timeline_set_cut_enabled(bool enabled);
-extern "C" bool shrimply_qt_timeline_overwrite_mode();
-extern "C" bool shrimply_qt_timeline_block_mode();
-extern "C" bool shrimply_qt_timeline_new_track_mode();
-extern "C" void shrimply_qt_timeline_select_overwrite_mode();
-extern "C" void shrimply_qt_timeline_select_block_mode();
-extern "C" void shrimply_qt_timeline_select_new_track_mode();
 #if defined(Q_OS_WINDOWS)
 extern "C" bool shrimply_qt_timeline_begin_pointer_lock(float scale);
 #else
@@ -552,84 +540,6 @@ void TimelineSurface::setTimelineLayoutProgress(qreal tools, qreal monitor) {
     tools_progress_ = tools;
     audio_monitor_progress_ = monitor;
     emit timelineLayoutChanged();
-}
-
-bool TimelineSurface::magnetEnabled() const {
-    return shrimply_qt_timeline_magnet();
-}
-
-void TimelineSurface::setMagnetEnabled(bool enabled) {
-    if (magnetEnabled() == enabled) {
-        return;
-    }
-    shrimply_qt_timeline_set_magnet(enabled);
-    emit magnetEnabledChanged();
-    update();
-}
-
-bool TimelineSurface::beatGridEnabled() const {
-    return shrimply_qt_timeline_beat_grid();
-}
-
-void TimelineSurface::setBeatGridEnabled(bool enabled) {
-    if (beatGridEnabled() == enabled) {
-        return;
-    }
-    shrimply_qt_timeline_set_beat_grid(enabled);
-    emit beatGridEnabledChanged();
-    update();
-}
-
-bool TimelineSurface::cutEnabled() const {
-    return shrimply_qt_timeline_cut_enabled();
-}
-
-void TimelineSurface::setCutEnabled(bool enabled) {
-    if (cutEnabled() == enabled) {
-        return;
-    }
-    shrimply_qt_timeline_set_cut_enabled(enabled);
-    emit cursorToolChanged();
-    update();
-}
-
-bool TimelineSurface::overwriteMode() const {
-    return shrimply_qt_timeline_overwrite_mode();
-}
-
-bool TimelineSurface::blockMode() const {
-    return shrimply_qt_timeline_block_mode();
-}
-
-bool TimelineSurface::newTrackMode() const {
-    return shrimply_qt_timeline_new_track_mode();
-}
-
-void TimelineSurface::selectOverwriteMode() {
-    if (overwriteMode()) {
-        return;
-    }
-    shrimply_qt_timeline_select_overwrite_mode();
-    emit dragCollisionModeChanged();
-    update();
-}
-
-void TimelineSurface::selectBlockMode() {
-    if (blockMode()) {
-        return;
-    }
-    shrimply_qt_timeline_select_block_mode();
-    emit dragCollisionModeChanged();
-    update();
-}
-
-void TimelineSurface::selectNewTrackMode() {
-    if (newTrackMode()) {
-        return;
-    }
-    shrimply_qt_timeline_select_new_track_mode();
-    emit dragCollisionModeChanged();
-    update();
 }
 
 QVariantList TimelineSurface::contextMenuItems() const {

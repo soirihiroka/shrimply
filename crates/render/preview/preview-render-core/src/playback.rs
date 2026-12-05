@@ -10,8 +10,9 @@ use shrimply_editor_state::player_state::{self, SharedPlayerState};
 use shrimply_playback_performance as playback_performance;
 use shrimply_preferences_core as preferences_store;
 use shrimply_preview_interaction_nori::surface::Surface;
+use shrimply_preview_provider_nori::playback::playback_lagging;
 use shrimply_preview_provider_nori::{PreviewRefresh, PreviewResponse};
-use shrimply_project_document::project::{Project, Time};
+use shrimply_project_document::project::{Project, Time, scaled_time_delta};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::{
     cell::{Cell, RefCell},
@@ -53,8 +54,7 @@ pub fn apply_interaction_edit(
 
 pub struct PreviewMediaUpdate<F> {
     pub visual: Option<VideoEvent<F>>,
-    pub render_loading: Option<bool>,
-    pub render_elapsed: Option<Duration>,
+    pub toolbar_changed: bool,
     pub running: bool,
     pub errors: Vec<String>,
 }
@@ -68,6 +68,8 @@ struct State<F> {
     video_rx: RefCell<Receiver<VideoEvent<F>>>,
     project: Rc<RefCell<Project>>,
     player_state: SharedPlayerState,
+    displayed_position: Cell<Option<Time>>,
+    toolbar: RefCell<toolbar::Toolbar>,
     expected_revision: Cell<u64>,
     latest_revision: Cell<u64>,
     settled: RefCell<Option<SettledRender>>,
@@ -124,6 +126,8 @@ impl<F: 'static> PreviewMedia<F> {
                 video_rx: RefCell::new(video_rx),
                 project: project.clone(),
                 player_state: player_state.clone(),
+                displayed_position: Cell::new(None),
+                toolbar: RefCell::default(),
                 expected_revision: Cell::new(snapshot.revision),
                 latest_revision: Cell::new(snapshot.revision),
                 settled: RefCell::new(None),
@@ -247,7 +251,7 @@ impl<F: 'static> PreviewMedia<F> {
         &self,
         mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
     ) -> PreviewMediaUpdate<F> {
-        let mut update = self.poll();
+        let (mut update, render_loading, render_elapsed) = self.poll();
         if let Some(event) = &update.visual {
             let mut accepted = false;
             with_surface(&mut |surface| {
@@ -265,7 +269,14 @@ impl<F: 'static> PreviewMedia<F> {
                         revision,
                         excluded_item_id,
                         ..
-                    } => surface.presented(*revision, *position, *excluded_item_id, audio_analysis),
+                    } => {
+                        let accepted =
+                            surface.presented(*revision, *position, *excluded_item_id, audio_analysis);
+                        if accepted {
+                            self.inner.displayed_position.set(Some(*position));
+                        }
+                        accepted
+                    }
                     _ => false,
                 };
             });
@@ -274,18 +285,40 @@ impl<F: 'static> PreviewMedia<F> {
             }
         }
         self.flush_live_base(with_surface);
+        let player = player_state::snapshot(&self.inner.player_state);
+        let lagging = player.playing
+            && playback_lagging(
+                true,
+                player.position,
+                self.inner.displayed_position.get(),
+                scaled_time_delta(self.inner.project.borrow().frame_step(), player.playback_speed),
+            );
+        update.toolbar_changed = self.inner.toolbar.borrow_mut().update(
+            render_loading,
+            render_elapsed,
+            lagging,
+        );
         update
     }
 
-    fn poll(&self) -> PreviewMediaUpdate<F> {
+    pub fn toolbar(&self, speed: panko_core::Fraction) -> toolbar::Presentation {
+        self.inner.toolbar.borrow().presentation(speed)
+    }
+
+    pub fn render_loading(&self) -> bool {
+        self.inner.toolbar.borrow().render_loading
+    }
+
+    fn poll(&self) -> (PreviewMediaUpdate<F>, Option<bool>, Option<Duration>) {
         self.poll_deferred_renders();
         let mut update = PreviewMediaUpdate {
             visual: None,
-            render_loading: None,
-            render_elapsed: None,
+            toolbar_changed: false,
             running: true,
             errors: Vec::new(),
         };
+        let mut render_loading = None;
+        let mut elapsed = None;
         loop {
             let event = match self.inner.video_rx.borrow().try_recv() {
                 Ok(event) => event,
@@ -306,8 +339,8 @@ impl<F: 'static> PreviewMedia<F> {
                     .video_tx
                     .render_generation_is_current(render_generation) =>
                 {
-                    update.render_loading = Some(show_spinner);
-                    update.render_elapsed = Some(render_elapsed);
+                    render_loading = Some(show_spinner);
+                    elapsed = Some(render_elapsed);
                     let mut retry = self.inner.retry.borrow_mut();
                     if retry.is_none() {
                         *retry = Some((Instant::now() + SETTLED_RENDER_RETRY_DELAY, position));
@@ -330,8 +363,8 @@ impl<F: 'static> PreviewMedia<F> {
                     if settled {
                         self.inner.retry.borrow_mut().take();
                     }
-                    update.render_loading = Some(!settled);
-                    update.render_elapsed = Some(render_elapsed);
+                    render_loading = Some(!settled);
+                    elapsed = Some(render_elapsed);
                     if self.accepts_revision(revision) {
                         update.visual = Some(event);
                     } else {
@@ -352,8 +385,8 @@ impl<F: 'static> PreviewMedia<F> {
                         self.inner.generation_completed.set(true);
                     }
                     self.inner.retry.borrow_mut().take();
-                    update.render_loading = Some(false);
-                    update.render_elapsed = Some(render_elapsed);
+                    render_loading = Some(false);
+                    elapsed = Some(render_elapsed);
                     if self.accepts_revision(revision) {
                         update.visual = Some(event);
                     }
@@ -366,13 +399,13 @@ impl<F: 'static> PreviewMedia<F> {
                 VideoEvent::Error(error) => {
                     tracing::error!(%error, "video compositor error");
                     self.inner.generation_completed.set(true);
-                    update.render_loading = Some(false);
+                    render_loading = Some(false);
                     update.errors.push(error);
                 }
                 _ => {}
             }
         }
-        update
+        (update, render_loading, elapsed)
     }
 
     pub fn stop(&self) {

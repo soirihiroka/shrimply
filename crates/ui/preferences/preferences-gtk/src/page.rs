@@ -1,26 +1,209 @@
-use crate::{server, store};
+use crate::{copilot, editor, render, store::SharedPreferences};
 use adw::prelude::*;
-use shrimply_components_gtk::tr;
-use shrimply_components_gtk::ui::{ColorPicker, copilot};
-use store::{PreferenceId, PreferencePage, PreferenceValue, SharedPreferences};
+use gtk::{gio, glib};
+use serde_json::{Value, json};
+use shrimply_components_gtk::{desktop_open, file_picker, tr};
+use shrimply_settings_ffi::Preferences;
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
+
+const REFRESH_INTERVAL: Duration = Duration::from_millis(200);
+
+pub(crate) fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
+}
+
+pub(crate) fn items(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+pub(crate) struct Bridge {
+    settings: RefCell<Preferences>,
+    store: SharedPreferences,
+    dialog: glib::WeakRef<adw::Dialog>,
+    copilot: copilot::Login,
+}
+
+impl Bridge {
+    pub(crate) fn dialog(&self) -> Option<adw::Dialog> {
+        self.dialog.upgrade()
+    }
+
+    pub(crate) fn snapshot(&self) -> Value {
+        self.settings.borrow_mut().snapshot(&self.store)
+    }
+
+    pub(crate) fn apply(self: &Rc<Self>, command: &Value) -> Result<Value, String> {
+        let document = self.settings.borrow_mut().apply(&self.store, command)?;
+        if command["action"] == "desktop_copilot_login" {
+            self.copilot.start();
+        }
+        if let Some(dialog) = self.dialog() {
+            self.copilot.refresh(&dialog);
+            if document["source_picker"].is_object() {
+                self.pick_file(&dialog, &document["source_picker"]);
+            }
+            if document["dialog"].is_object() {
+                self.notice(&document["dialog"]);
+            }
+            if let Some(path) = document["show_in_files"].as_str() {
+                desktop_open::show_path_in_folder(dialog.upcast_ref(), PathBuf::from(path))?;
+            }
+        }
+        Ok(document)
+    }
+
+    pub(crate) fn send(self: &Rc<Self>, command: &Value) -> bool {
+        match self.apply(command) {
+            Ok(_) => true,
+            Err(error) => {
+                self.error(&error);
+                false
+            }
+        }
+    }
+
+    pub(crate) fn activate(self: &Rc<Self>, action: &Value) {
+        if action["editor"].is_object() {
+            editor::show(self, &action["editor"]);
+        } else if action["choices"].is_array() {
+            self.notice(action);
+        } else {
+            self.send(&action["command"]);
+        }
+    }
+
+    pub(crate) fn error(&self, error: &str) {
+        if let Some(parent) = self.dialog() {
+            alert(
+                &parent,
+                tr!("Settings").as_ref(),
+                error,
+                tr!("Close").as_ref(),
+            );
+        }
+    }
+
+    fn notice(self: &Rc<Self>, notice: &Value) {
+        let Some(parent) = self.dialog() else { return };
+        let dialog = adw::AlertDialog::builder()
+            .heading(text(&notice["title"]))
+            .body(text(&notice["body"]))
+            .body_use_markup(false)
+            .build();
+        let choices = items(&notice["choices"]).to_vec();
+        let close = notice["close_label"]
+            .as_str()
+            .unwrap_or(tr!("Cancel").as_ref())
+            .to_owned();
+        dialog.add_response("close", &close);
+        dialog.set_close_response("close");
+        for (index, choice) in choices.iter().enumerate() {
+            dialog.add_response(&index.to_string(), text(&choice["label"]));
+        }
+        let bridge = Rc::downgrade(self);
+        let close_command = notice["command"].clone();
+        dialog.choose(Some(&parent), None::<&gio::Cancellable>, move |answer| {
+            if let Some(bridge) = bridge.upgrade() {
+                if let Some(command) = answer
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| choices.get(index))
+                {
+                    bridge.activate(command);
+                } else if close_command.is_object() {
+                    bridge.send(&close_command);
+                }
+            }
+        });
+    }
+
+    fn pick_file(self: &Rc<Self>, parent: &adw::Dialog, request: &Value) {
+        let title = text(&request["title"]);
+        let dialog = gtk::FileDialog::builder().title(title).modal(true).build();
+        let window = parent.root().and_downcast::<gtk::Window>();
+        let complete = request["complete"].clone();
+        let cancel = request["cancel"].clone();
+        let bridge = Rc::downgrade(self);
+        let finished = move |result: Result<gio::File, glib::Error>| {
+            let Some(bridge) = bridge.upgrade().filter(|bridge| bridge.dialog().is_some()) else {
+                return;
+            };
+            match result {
+                Ok(file) => {
+                    if let Some(path) = file.path() {
+                        let mut command = complete;
+                        command["path"] = json!(path.to_string_lossy());
+                        bridge.send(&command);
+                    } else {
+                        bridge.send(&cancel);
+                        bridge.error(tr!("Choose a local file").as_ref());
+                    }
+                }
+                Err(error) => {
+                    bridge.send(&cancel);
+                    if !error.matches(gtk::DialogError::Dismissed) {
+                        bridge.error(error.message());
+                    }
+                }
+            }
+        };
+        if request["folder"] == true {
+            dialog.select_folder(window.as_ref(), None::<&gio::Cancellable>, finished);
+        } else {
+            file_picker::open(title, &dialog, window.as_ref(), finished);
+        }
+    }
+}
+
+pub(crate) fn alert(parent: &adw::Dialog, title: &str, body: &str, close: &str) {
+    let alert = adw::AlertDialog::builder()
+        .heading(title)
+        .body(body)
+        .body_use_markup(false)
+        .build();
+    alert.add_response("close", close);
+    alert.present(Some(parent));
+}
 
 pub fn show_settings(
     window: &adw::ApplicationWindow,
     preferences: SharedPreferences,
 ) -> adw::Dialog {
-    copilot::restore_account(window.upcast_ref());
+    let mut state = Preferences::default();
+    #[cfg(target_os = "linux")]
+    state.set_acceleration_devices(shrimply_visual_cuda::gpu::acceleration_devices().map(
+        |devices| {
+            devices
+                .into_iter()
+                .map(|device| (device.id, device.name))
+                .collect()
+        },
+    ));
+    let document = state.snapshot(&preferences);
     let settings = adw::Dialog::builder()
-        .title(tr!(store::SETTINGS_TITLE).as_ref())
+        .title(text(&document["title"]))
         .content_width(880)
         .content_height(620)
         .build();
+    let bridge = Rc::new(Bridge {
+        settings: RefCell::new(state),
+        store: preferences,
+        dialog: settings.downgrade(),
+        copilot: Default::default(),
+    });
     let categories = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::Single)
         .css_classes(["navigation-sidebar"])
         .build();
     let pages = gtk::Stack::new();
-    let content_header = adw::HeaderBar::new();
-    for id in PreferencePage::ALL {
+    let page_models = items(&document["controls"]);
+    let mut sections = Vec::new();
+    for model in page_models {
         let item = gtk::Box::builder()
             .spacing(12)
             .margin_top(8)
@@ -28,55 +211,27 @@ pub fn show_settings(
             .margin_start(6)
             .margin_end(6)
             .build();
-        item.append(&gtk::Image::from_icon_name(id.icon()));
+        item.append(&gtk::Image::from_icon_name(text(&model["icon"])));
         item.append(
             &gtk::Label::builder()
-                .label(tr!(id.title()).as_ref())
+                .label(text(&model["label"]))
                 .wrap(true)
                 .build(),
         );
         categories.append(&gtk::ListBoxRow::builder().child(&item).build());
-        let page = match id {
-            PreferencePage::Trust => crate::trust::page(),
-            PreferencePage::Servers => server::page(preferences.clone()),
-            _ => {
-                let page = adw::PreferencesPage::new();
-                for group in id.groups() {
-                    let section = adw::PreferencesGroup::builder()
-                        .title(tr!(*group).as_ref())
-                        .build();
-                    match *group {
-                        "Command Line" => section.add(&crate::cli::row()),
-                        #[cfg(target_os = "linux")]
-                        "Acceleration Device" => {
-                            section.add(&crate::acceleration::row(preferences.clone()))
-                        }
-                        _ => {
-                            let mut options = id.options(group).peekable();
-                            if options.peek().is_none() {
-                                continue;
-                            }
-                            for option in options {
-                                section.add(&preference_row(option, &preferences));
-                            }
-                        }
-                    }
-                    page.add(&section);
-                }
-                if id == PreferencePage::Integrations {
-                    let controls = copilot::account_controls();
-                    controls.set_valign(gtk::Align::Center);
-                    let row = adw::ActionRow::builder().title("GitHub Copilot").build();
-                    row.add_suffix(&controls);
-                    let section = adw::PreferencesGroup::new();
-                    section.add(&row);
-                    section.add(&copilot::completion_switch());
-                    page.add(&section);
-                }
-                page
-            }
-        };
-        pages.add_named(&page, Some(id.id()));
+
+        let page = adw::PreferencesPage::new();
+        let groups = items(&model["controls"])
+            .iter()
+            .map(|model| {
+                let mut group = render::Section::new();
+                group.update(model, &bridge);
+                page.add(&group.widget);
+                group
+            })
+            .collect::<Vec<_>>();
+        sections.push(groups);
+        pages.add_named(&page, model["id"].as_str());
     }
 
     let sidebar = adw::ToolbarView::new();
@@ -88,14 +243,14 @@ pub fn show_settings(
             .build(),
     ));
     let sidebar = adw::NavigationPage::builder()
-        .title(tr!(store::SETTINGS_TITLE).as_ref())
+        .title(text(&document["title"]))
         .child(&sidebar)
         .build();
     let content = adw::ToolbarView::new();
-    content.add_top_bar(&content_header);
+    content.add_top_bar(&adw::HeaderBar::new());
     content.set_content(Some(&pages));
     let page = adw::NavigationPage::builder()
-        .title(tr!(PreferencePage::Appearance.title()).as_ref())
+        .title(text(&page_models[0]["label"]))
         .child(&content)
         .build();
     let split = adw::NavigationSplitView::builder()
@@ -107,10 +262,19 @@ pub fn show_settings(
     categories.select_row(categories.row_at_index(0).as_ref());
     categories.connect_row_activated({
         let split = split.downgrade();
+        let models = page_models
+            .iter()
+            .map(|model| {
+                (
+                    text(&model["id"]).to_owned(),
+                    text(&model["label"]).to_owned(),
+                )
+            })
+            .collect::<Vec<_>>();
         move |_, row| {
-            let id = PreferencePage::ALL[row.index() as usize];
-            pages.set_visible_child_name(id.id());
-            page.set_title(tr!(id.title()).as_ref());
+            let (id, title) = &models[row.index() as usize];
+            pages.set_visible_child_name(id);
+            page.set_title(title);
             if let Some(split) = split.upgrade() {
                 split.set_show_content(true);
             }
@@ -124,164 +288,39 @@ pub fn show_settings(
     narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
     settings.add_breakpoint(narrow);
     settings.set_child(Some(&split));
-    settings.present(Some(window));
-    settings
-}
 
-fn preference_row(id: PreferenceId, preferences: &SharedPreferences) -> gtk::Widget {
-    let presentation = id.presentation();
-    let title = tr!(presentation.label);
-    let subtitle = tr!(presentation.subtitle);
-    let current = store::value(preferences, id);
-    let set = {
-        let preferences = preferences.clone();
-        move |value| store::set_value(&preferences, id, value).expect("settings control value")
-    };
-    match current {
-        PreferenceValue::Boolean(active) => {
-            let row = adw::SwitchRow::builder()
-                .title(title.as_ref())
-                .subtitle(subtitle.as_ref())
-                .active(active)
-                .build();
-            row.connect_active_notify(move |row| set(PreferenceValue::Boolean(row.is_active())));
-            row.upcast()
-        }
-        PreferenceValue::Integer(value) if !presentation.choices.is_empty() => {
-            let labels = presentation
-                .choices
-                .iter()
-                .map(|label| tr!(*label))
-                .collect::<Vec<_>>();
-            let labels = labels.iter().map(AsRef::as_ref).collect::<Vec<_>>();
-            let row = adw::ComboRow::builder()
-                .title(title.as_ref())
-                .subtitle(subtitle.as_ref())
-                .model(&gtk::StringList::new(&labels))
-                .selected(value as u32)
-                .build();
-            shrimply_components_gtk::ui::adaptive_choice(&row);
-            row.connect_selected_notify(move |row| {
-                set(PreferenceValue::Integer(i64::from(row.selected())))
-            });
-            row.upcast()
-        }
-        PreferenceValue::Integer(value) => {
-            let range = store::integer_range(id).expect("numeric settings range");
-            let scale = range.scale as f64;
-            let row = adw::SpinRow::with_range(
-                range.minimum as f64 / scale,
-                range.maximum as f64 / scale,
-                range.step as f64 / scale,
-            );
-            row.set_title(title.as_ref());
-            row.set_subtitle(subtitle.as_ref());
-            row.set_digits(match range.scale {
-                1 => 0,
-                10 => 1,
-                _ => 2,
-            });
-            row.set_value(value as f64 / scale);
-            row.connect_value_notify(move |row| {
-                set(PreferenceValue::Integer(
-                    (row.value() * scale).round() as i64
-                ))
-            });
-            row.upcast()
-        }
-        PreferenceValue::Color(color) => {
-            let row = adw::ActionRow::builder().title(title.as_ref()).build();
-            let picker = ColorPicker::builder(color)
-                .title(title.as_ref())
-                .on_change(move |color| set(PreferenceValue::Color(color)))
-                .build();
-            picker.set_valign(gtk::Align::Center);
-            row.add_suffix(&picker);
-            row.upcast()
-        }
-        PreferenceValue::FontFamily(family) => {
-            let row = adw::ActionRow::builder().title(title.as_ref()).build();
-            let picker = shrimply_inspector_gtk::font_family_selector(&family, move |family| {
-                set(PreferenceValue::FontFamily(family))
-            });
-            picker.set_valign(gtk::Align::Center);
-            row.add_suffix(&picker);
-            row.upcast()
-        }
-        PreferenceValue::Text(_) => blender_row(preferences.clone(), &title).upcast(),
-    }
-}
-
-fn blender_row(preferences: SharedPreferences, title: &str) -> adw::ActionRow {
-    let row = adw::ActionRow::builder()
-        .title(title)
-        .subtitle(shrimply_blender_core::binary_label(
-            store::snapshot(&preferences).blender_binary.as_deref(),
-        ))
-        .build();
-    let clear = gtk::Button::builder()
-        .icon_name("edit-clear-symbolic")
-        .tooltip_text(tr!("Clear Blender binary").as_ref())
-        .valign(gtk::Align::Center)
-        .build();
-    let choose = gtk::Button::builder()
-        .label(tr!("Choose…").as_ref())
-        .valign(gtk::Align::Center)
-        .build();
-    clear.connect_clicked({
-        let preferences = preferences.clone();
-        let row = row.downgrade();
+    let closed = Rc::new(Cell::new(false));
+    settings.connect_closed({
+        let bridge = Rc::downgrade(&bridge);
+        let closed = closed.clone();
         move |_| {
-            store::apply_blender_binary(&preferences, None);
-            if let Some(row) = row.upgrade() {
-                row.set_subtitle(tr!("Not configured").as_ref());
+            closed.set(true);
+            if let Some(bridge) = bridge.upgrade() {
+                bridge.copilot.cancel();
+                let _ = bridge
+                    .settings
+                    .borrow_mut()
+                    .apply(&bridge.store, &json!({"action":"preferences_close"}));
             }
         }
     });
-    choose.connect_clicked({
-        let row = row.downgrade();
-        move |button| {
-            let picker = gtk::FileDialog::builder()
-                .title(tr!("Choose Blender Binary").as_ref())
-                .build();
-            let preferences = preferences.clone();
-            let row = row.clone();
-            shrimply_components_gtk::file_picker::open(
-                "Choose Blender Binary",
-                &picker,
-                button.root().and_downcast::<gtk::Window>().as_ref(),
-                move |result| {
-                    if let Some(path) = result.ok().and_then(|file| file.path()) {
-                        gtk::glib::spawn_future_local(async move {
-                            let result = gtk::gio::spawn_blocking(move || {
-                                store::validate_blender_binary(&path)
-                            })
-                            .await
-                            .expect("Blender probe");
-                            let Some(row) = row.upgrade() else {
-                                return;
-                            };
-                            match result {
-                                Ok(path) => {
-                                    row.set_subtitle(&path.display().to_string());
-                                    store::apply_blender_binary(&preferences, Some(path));
-                                }
-                                Err(error) => {
-                                    let alert = adw::AlertDialog::new(
-                                        Some(tr!("Incompatible Blender Binary").as_ref()),
-                                        Some(&error),
-                                    );
-                                    alert.add_response("close", tr!("Close").as_ref());
-                                    alert.present(Some(&row));
-                                }
-                            }
-                        });
-                    }
-                },
-            );
+    glib::timeout_add_local(REFRESH_INTERVAL, move || {
+        if let Some(dialog) = bridge.dialog().filter(|_| !closed.get()) {
+            bridge.copilot.refresh(&dialog);
+            let next = bridge.snapshot();
+            for (groups, page) in sections.iter_mut().zip(items(&next["controls"])) {
+                for (group, model) in groups.iter_mut().zip(items(&page["controls"])) {
+                    group.update(model, &bridge);
+                }
+            }
+        } else {
+            let next = bridge.snapshot();
+            if next["pending"] != true {
+                return glib::ControlFlow::Break;
+            }
         }
+        glib::ControlFlow::Continue
     });
-    row.add_suffix(&clear);
-    row.add_suffix(&choose);
-    row
+    settings.present(Some(window));
+    settings
 }

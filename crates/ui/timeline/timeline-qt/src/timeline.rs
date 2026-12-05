@@ -15,8 +15,8 @@ use shrimply_surface_gl::TimelineRenderer;
 use shrimply_timeline_edit::selection_state::SharedSelectionState;
 pub use shrimply_timeline_nori::scene::PointerButton as ToolkitPointerButton;
 use shrimply_timeline_nori::{
-    ContextMenu, ContextMenuAction, ContextMenuControl, ContextMenuRequest, CursorTool,
-    DragCollisionMode, TimelineTools, ToolState, TrackAddAction, TrackAddOutcome,
+    ContextMenu, ContextMenuAction, ContextMenuControl, ContextMenuRequest, TrackAddAction,
+    TrackAddOutcome,
     VideoFrameSelection,
     metrics::*,
     scene::{
@@ -51,7 +51,6 @@ pub struct ToolkitTimeline {
     project: Rc<RefCell<Project>>,
     player: SharedPlayerState,
     selection: SharedSelectionState,
-    tools: TimelineTools,
     context_menu: ContextMenu,
     context_menu_request: Option<(Vec2, bool)>,
     track_add_request: Option<TrackAddMenuRequest>,
@@ -92,7 +91,6 @@ impl ToolkitTimeline {
             project,
             player,
             selection,
-            tools: TimelineTools::new(preferences),
             context_menu: ContextMenu::default(),
             context_menu_request: None,
             track_add_request: None,
@@ -478,21 +476,6 @@ impl ToolkitTimeline {
     }
     pub fn audio_monitor_progress(&self) -> f64 {
         self.scene.audio_monitor_progress()
-    }
-    pub fn tool_state(&self) -> ToolState {
-        self.tools.state()
-    }
-    pub fn set_magnet(&self, enabled: bool) {
-        self.tools.set_magnet(enabled);
-    }
-    pub fn set_beat_grid(&self, enabled: bool) {
-        self.tools.set_beat_grid(enabled);
-    }
-    pub fn set_cursor_tool(&self, cursor: CursorTool) {
-        self.tools.set_cursor(cursor);
-    }
-    pub fn set_drag_collision_mode(&self, mode: DragCollisionMode) {
-        self.tools.set_drag_collision(mode);
     }
     pub fn prepare_context_menu(&mut self, x: f32, y: f32) {
         self.prepare_context_menu_for_input(vec2(x, y), false);

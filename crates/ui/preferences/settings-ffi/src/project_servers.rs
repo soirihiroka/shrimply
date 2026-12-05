@@ -11,7 +11,7 @@ type VersionResult = Result<String, String>;
 type DiscoveryResult = Result<Vec<DiscoveredServer>, String>;
 const VERSION_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
-pub fn check_project_server_version(url: String) -> async_channel::Receiver<VersionResult> {
+fn check_project_server_version(url: String) -> async_channel::Receiver<VersionResult> {
     let (sender, receiver) = async_channel::bounded(1);
     std::thread::spawn(move || {
         let result = ProjectClient::new(&url)
@@ -22,7 +22,7 @@ pub fn check_project_server_version(url: String) -> async_channel::Receiver<Vers
     receiver
 }
 
-pub fn discover_project_servers() -> async_channel::Receiver<DiscoveryResult> {
+fn discover_project_servers() -> async_channel::Receiver<DiscoveryResult> {
     let (sender, receiver) = async_channel::bounded(1);
     std::thread::spawn(move || {
         let _ = sender.send_blocking(service::discovery::discover());
@@ -213,6 +213,7 @@ fn editor(label: &str, url: Option<&str>, enabled: bool) -> Value {
             {"label":text("Username"),"value":"","keyboard":"text","multiline":false},
             {"label":text("Password"),"value":"","keyboard":"password","multiline":false}
         ],"command":{"action":"project_server_sign_in","url":url},"confirm_label":text("Sign In"),"cancel_label":text("Cancel"),
+        "pending_label":text("Signing In…"),"status":"project_server_sign_in",
         "discovery":url.is_none().then(|| json!({"action":"project_server_discover"}))}
     })
 }

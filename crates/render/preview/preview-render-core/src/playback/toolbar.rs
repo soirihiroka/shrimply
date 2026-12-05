@@ -2,10 +2,16 @@
 use std::time::Duration;
 
 use panko_core::Fraction;
-use shrimply_preview_provider_nori::playback::{playback_speed_label, rendered_frame_rate_label};
+use shrimply_preview_provider_nori::playback::{
+    LoadingIndicator, playback_speed_label, rendered_frame_rate_label,
+};
+
+pub const READY_ICON: &str = "check-plain-symbolic";
 
 #[derive(Default)]
-pub struct Toolbar {
+pub(super) struct Toolbar {
+    indicator: LoadingIndicator,
+    pub(super) render_loading: bool,
     loading: bool,
     frame_rate: Option<String>,
 }
@@ -22,13 +28,17 @@ pub struct Presentation {
 }
 
 impl Toolbar {
-    /// Observe completed compositor work using the same throughput display as GTK.
-    pub fn update(&mut self, loading: Option<bool>, elapsed: Option<Duration>) -> bool {
-        let mut changed = false;
+    pub(super) fn update(
+        &mut self,
+        loading: Option<bool>,
+        elapsed: Option<Duration>,
+        lagging: bool,
+    ) -> bool {
         if let Some(loading) = loading {
-            changed |= self.loading != loading;
-            self.loading = loading;
+            self.render_loading = loading;
         }
+        let loading = self.indicator.update(self.render_loading || lagging);
+        let mut changed = std::mem::replace(&mut self.loading, loading) != loading;
         if let Some(rate) = elapsed.and_then(rendered_frame_rate_label) {
             changed |= self.frame_rate.as_ref() != Some(&rate);
             self.frame_rate = Some(rate);
@@ -36,7 +46,7 @@ impl Toolbar {
         changed
     }
 
-    pub fn presentation(&self, speed: Fraction) -> Presentation {
+    pub(super) fn presentation(&self, speed: Fraction) -> Presentation {
         let loading_status = shrimply_i18n::text("Loading preview").into_owned();
         Presentation {
             loading: self.loading,
@@ -55,6 +65,12 @@ impl Toolbar {
             speed_tooltip: shrimply_i18n::text("Playback speed").into_owned(),
             guides: shrimply_i18n::text("Guide").into_owned(),
         }
+    }
+}
+
+impl Presentation {
+    pub fn idle(speed: Fraction) -> Self {
+        Toolbar::default().presentation(speed)
     }
 }
 

@@ -6,6 +6,8 @@ use std::sync::mpsc::{self, Receiver};
 
 #[derive(Default)]
 pub(super) struct Settings {
+    #[cfg(target_os = "linux")]
+    pub(super) acceleration: Option<Result<Vec<(String, String)>, String>>,
     blender_picker: bool,
     blender: Option<Receiver<Result<PathBuf, String>>>,
     cli: Option<Receiver<Result<Option<String>, String>>>,
@@ -39,6 +41,43 @@ impl Settings {
                 "complete":{"action":"desktop_blender_set"},"cancel":{"action":"desktop_blender_cancel"}
             });
         }
+        #[cfg(target_os = "linux")]
+        if let Some(devices) = &self.acceleration
+            && let Some(groups) = document["controls"]
+                .as_array_mut()
+                .and_then(|pages| {
+                    pages
+                        .iter_mut()
+                        .find(|page| page["id"] == "preferences:performance")
+                })
+                .and_then(|page| page["controls"].as_array_mut())
+        {
+            let saved = preferences::snapshot(store).acceleration_device;
+            let mut choices = vec![(String::new(), text("Automatic").into_owned())];
+            if let Ok(devices) = devices {
+                choices.extend(devices.iter().cloned());
+            }
+            if !choices.iter().any(|(id, _)| id == &saved) {
+                choices.push((saved.clone(), format!("{} ({saved})", text("Unavailable"))));
+            }
+            let selected = choices
+                .iter()
+                .position(|(id, _)| id == &saved)
+                .expect("saved acceleration device");
+            let display = &choices[selected].1;
+            let mut group = json!({"widget":"group","label":text("Acceleration Device"),"controls":[
+                {"widget":"choice","label":text("Preferred device"),"name":"acceleration-device",
+                 "subtitle":text("Restart required after changing the device"),"tooltip":devices.as_ref().err(),
+                 "selected_index":selected,"display":display,"choices":choices.iter().map(|(id, label)| json!({
+                     "label":label,"command":{"action":"desktop_acceleration_device","device":id}
+                 })).collect::<Vec<_>>()}
+            ]});
+            shrimply_components_core::presentation::normalize_control(
+                &mut group,
+                "settings:acceleration-device",
+            );
+            groups.insert(0, group);
+        }
         let Some(groups) = document["controls"]
             .as_array_mut()
             .and_then(|pages| {
@@ -55,10 +94,11 @@ impl Settings {
             .iter_mut()
             .find(|group| group["label"] == text("Blender").as_ref())
         {
+            group["inline_actions"] = json!(true);
             group["controls"] = json!([
                 {"widget":"text","label":text("Blender Binary"),"display":binary.as_ref().map(|path| path.display().to_string()).unwrap_or_else(||text("Not configured").into_owned())},
-                {"widget":"button","label":text("Choose…"),"enabled":self.blender.is_none(),"command":{"action":"desktop_blender_pick"}},
-                {"widget":"button","label":text("Clear"),"enabled":binary.is_some() && self.blender.is_none(),"command":{"action":"desktop_blender_clear"}}
+                {"widget":"button","label":text("Clear"),"icon":"edit-clear-symbolic","enabled":binary.is_some() && self.blender.is_none(),"command":{"action":"desktop_blender_clear"}},
+                {"widget":"button","label":text("Choose…"),"enabled":self.blender.is_none(),"command":{"action":"desktop_blender_pick"}}
             ]);
             if self.blender.is_some() {
                 group["controls"]
@@ -84,8 +124,8 @@ impl Settings {
             Some(Err(error)) => error,
             _ => installed.unwrap_or("shrimply"),
         };
-        let mut group = json!({"widget":"group","label":text("Command Line"),"controls":[
-            {"widget":"text","label":text("Command Line Tool"),"display":status},
+        let mut group = json!({"widget":"group","label":text("Command Line"),"inline_actions":true,"controls":[
+            {"widget":"text","label":text("CLI"),"display":status},
             {"widget":"button","label":text(label),"enabled":self.cli.is_none(),"command":{"action":"desktop_cli_install"}}
         ]});
         shrimply_components_core::presentation::normalize_control(
@@ -102,6 +142,13 @@ impl Settings {
         request: &Value,
     ) -> Result<(), String> {
         match request["action"].as_str() {
+            #[cfg(target_os = "linux")]
+            Some("desktop_acceleration_device") => preferences::set_acceleration_device(
+                store,
+                request["device"]
+                    .as_str()
+                    .ok_or("Acceleration device is required")?,
+            )?,
             Some("desktop_copilot_login") => super::copilot::log_in()?,
             Some("desktop_copilot_cancel") => super::copilot::cancel_login(),
             Some("desktop_copilot_logout") => super::copilot::log_out()?,

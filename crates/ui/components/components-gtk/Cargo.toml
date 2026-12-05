@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 ika = { workspace = true, features = ["icons", "scene"] }
-shrimply-code-editor-ffi.workspace = true
+shrimply-code-editor-ffi = { workspace = true, features = ["copilot"] }
 shrimply-trust-core.workspace = true
 shrimply-surface-gl = { workspace = true }
 async-channel.workspace = true
@@ -16,7 +16,7 @@ glow.workspace = true
 gtk.workspace = true
 num-traits.workspace = true
 shrimply-project-types = { workspace = true }
-shrimply-components-core = { workspace = true, features = ["copilot"] }
+shrimply-components-core.workspace = true
 shrimply-cross-ui-core = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-framegraph-nori = { workspace = true }
