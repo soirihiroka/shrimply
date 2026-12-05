@@ -184,6 +184,10 @@ DesktopWindow {
                     id: project
                     required property var modelData
                     width: projects.width - (projects.contentHeight > projects.height ? projectScrollBar.width : 0)
+                    leftInset: 4
+                    rightInset: 4
+                    topInset: 3
+                    bottomInset: 3
                     leftPadding: 16
                     rightPadding: options.width + 16
                     verticalPadding: 10
@@ -194,22 +198,21 @@ DesktopWindow {
                                                   : "qrc:/shrimply/icons/folder-symbolic.svg"
                     onClicked: backend.openListedProject(modelData.key)
 
-                    RectangularShadow {
-                        anchors.fill: surface
-                        visible: Application.styleHints.accessibility.contrastPreference !== Qt.HighContrast
-                        z: -3
-                        radius: surface.radius
-                        offset.y: 1
-                        blur: 4
-                        color: Qt.rgba(0, 0, 0, 0.14)
-                    }
-                    Rectangle {
-                        id: surface
-                        anchors.fill: parent
-                        anchors.margins: 4
-                        z: -2
+                    background: Rectangle {
+                        readonly property color face: Qt.tint(project.palette.window, project.palette.button)
+                        readonly property color ink: project.palette.text
                         radius: 6
-                        color: project.palette.button
+                        color: Qt.tint(face, Qt.rgba(ink.r, ink.g, ink.b,
+                            project.down ? 0.08 : project.hovered ? 0.04 : 0))
+                        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
+                            && Application.styleHints.accessibility.contrastPreference !== Qt.HighContrast
+                        layer.effect: MultiEffect {
+                            shadowEnabled: true
+                            shadowColor: "#20000000"
+                            shadowVerticalOffset: 1
+                            shadowBlur: 0.65
+                            blurMax: 4
+                        }
                     }
                     contentItem: RowLayout {
                         spacing: project.spacing
