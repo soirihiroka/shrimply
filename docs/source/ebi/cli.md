@@ -32,6 +32,10 @@ $ shrimply ebi video scene.ebi --output animation.mp4
 * `profile`: measures preparation and cold/warm frame passes without
   rasterizing or encoding PNGs.
 
+`shrimply ebi video` sends GPU frames to the platform's H.264 encoder.
+The standalone `ebi video` command accepts `--ffmpeg PATH` and streams
+RGBA to the selected FFmpeg executable.
+
 ## Reflected input overrides
 
 Pass typed JSON values to `reflect(...)` inputs with `--set`. Save this example as `scene.ebi`.

@@ -617,6 +617,7 @@ pub fn parse_configuration(
     let settings = ExportSettings {
         path,
         overwrite: false,
+        benchmark: true,
         video_encoder,
         container: if codec == ExportVideoCodec::Gif {
             ExportContainer::Gif

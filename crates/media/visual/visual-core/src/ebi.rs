@@ -3,11 +3,12 @@ pub use ebi_core::Viewport;
 pub use ebi_runtime::ebi_render::{VideoBackend, VideoFrame, VideoMode};
 use ebi_runtime::{
     Runtime,
+    ebi_lang::Prepared,
     ebi_render::{Options, Recording, Renderer, Scene},
 };
 use shrimply_asset::Asset;
 use shrimply_project_document::project::{
-    CanvasSize, EbiItem, RepeatStrategy, Time, VideoItem, VideoItemContent,
+    CanvasSize, RepeatStrategy, Time, VideoItem, VideoItemContent,
     generated_source_time_with_extent, generated_time_viewport,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -36,7 +37,7 @@ pub struct Source {
     published: bool,
     event_publication: Arc<events::Publication>,
     viewport: ebi_core::Viewport,
-    time_extent: Option<ebi_core::Fraction>,
+    time_extent: ebi_core::Fraction,
     waker: Option<crate::generated::SourceWake>,
     renderer: Renderer,
     video_mode: VideoMode,
@@ -45,7 +46,7 @@ pub struct Source {
     generation: u64,
     warned_revision: u64,
     error: Option<String>,
-    export: Option<Arc<ebi_runtime::ebi_lang::Prepared>>,
+    export: Option<Arc<Prepared>>,
     feedback: Option<feedback::Feedback>,
     inspection: Option<Arc<inspection::FrameSource>>,
 }
@@ -57,13 +58,18 @@ impl Source {
         let VideoItemContent::Ebi(settings) = &item.content else {
             return Err("Ebi source received another clip type".into());
         };
-        let (viewport, time_extent) = source_viewport(item, settings, viewport);
-        let runtime =
-            Runtime::with_viewport(item.file.path(), viewport.clone(), Default::default())?;
-        runtime.set_time_extent(time_extent)?;
-        if !settings.parameters.is_empty() {
-            runtime.set_inputs(settings.parameters.clone())?;
-        }
+        let time_extent = generated_time_viewport(item).seconds;
+        let runtime = if let Some(prepared) = &settings.prepared_export {
+            Runtime::from_prepared(prepared.clone())
+        } else {
+            let runtime =
+                Runtime::with_viewport(item.file.path(), viewport.clone(), Default::default())?;
+            runtime.set_time_extent(Some(time_extent))?;
+            if !settings.parameters.is_empty() {
+                runtime.set_inputs(settings.parameters.clone())?;
+            }
+            runtime
+        };
         let mut source = Self {
             file: item.file.clone(),
             parameters: settings.parameters.clone(),
@@ -140,24 +146,26 @@ impl Source {
         let VideoItemContent::Ebi(settings) = &item.content else {
             return Err("Ebi source received another clip type".into());
         };
-        let (viewport, time_extent) = source_viewport(
-            item,
-            settings,
-            ebi_core::Viewport {
-                width: canvas.width,
-                height: canvas.height,
-                rate,
-                ..ebi_core::Viewport::default()
-            },
-        );
+        if let Some(prepared) = &settings.prepared_export {
+            return self
+                .record_frame(prepared, position.seconds, canvas, VideoMode::Export)
+                .map(Status::Ready);
+        }
+        let viewport = Viewport {
+            width: canvas.width,
+            height: canvas.height,
+            rate,
+            ..Viewport::default()
+        };
         if self.viewport != viewport {
             self.export = None;
             self.runtime.set_viewport(viewport.clone())?;
             self.viewport = viewport;
         }
+        let time_extent = generated_time_viewport(item).seconds;
         if self.time_extent != time_extent {
             self.export = None;
-            self.runtime.set_time_extent(time_extent)?;
+            self.runtime.set_time_extent(Some(time_extent))?;
             self.time_extent = time_extent;
         }
         if self.parameters != settings.parameters {
@@ -228,6 +236,34 @@ impl Source {
         let Some(time) = sample_time(item, position, &prepared) else {
             return Ok(Status::Empty);
         };
+        let mode = if strict {
+            VideoMode::Export
+        } else {
+            self.video_mode
+        };
+        let frame = self.record_frame(&prepared, time, canvas, mode)?;
+        if !strict {
+            let state = self.runtime.snapshot();
+            if !state.preparing && state.diagnostic.is_some() {
+                return Ok(Status::Ready(self.feedback(canvas, &state, Some(frame))?));
+            }
+        }
+        self.inspection = Some(inspection::FrameSource::new(
+            item,
+            prepared.clone(),
+            time,
+            self.viewport.clone(),
+            &self.observation,
+        ));
+        Ok(Status::Ready(frame))
+    }
+    fn record_frame(
+        &mut self,
+        prepared: &Prepared,
+        time: ebi_core::Fraction,
+        canvas: CanvasSize,
+        mode: VideoMode,
+    ) -> Result<Arc<Recording>, String> {
         let key = format!(
             "{}:{}:{}",
             prepared.fingerprint, canvas.width, canvas.height
@@ -252,28 +288,7 @@ impl Source {
         options.width = canvas.width;
         options.height = canvas.height;
         (options.logical_width, options.logical_height) = scene.animation().logical_size();
-        let mode = if strict {
-            VideoMode::Export
-        } else {
-            self.video_mode
-        };
-        let frame = self
-            .renderer
-            .record_gpu_video(scene, time, &options, mode)?;
-        if !strict {
-            let state = self.runtime.snapshot();
-            if !state.preparing && state.diagnostic.is_some() {
-                return Ok(Status::Ready(self.feedback(canvas, &state, Some(frame))?));
-            }
-        }
-        self.inspection = Some(inspection::FrameSource::new(
-            item,
-            prepared.clone(),
-            time,
-            self.viewport.clone(),
-            &self.observation,
-        ));
-        Ok(Status::Ready(frame))
+        self.renderer.record_gpu_video(scene, time, &options, mode)
     }
     pub fn inspection(&self) -> Option<Arc<inspection::FrameSource>> {
         self.inspection.clone()
@@ -308,25 +323,6 @@ impl Source {
             recording: recording.clone(),
         });
         Ok(recording)
-    }
-}
-
-fn source_viewport(
-    item: &VideoItem,
-    settings: &EbiItem,
-    viewport: Viewport,
-) -> (Viewport, Option<ebi_core::Fraction>) {
-    match settings.export_viewport {
-        Some(export) => (
-            Viewport {
-                width: export.size.width,
-                height: export.size.height,
-                rate: export.rate,
-                dpi: export.dpi,
-            },
-            export.duration.map(|duration| duration.seconds),
-        ),
-        None => (viewport, Some(generated_time_viewport(item).seconds)),
     }
 }
 

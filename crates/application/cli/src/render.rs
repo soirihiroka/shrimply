@@ -15,11 +15,9 @@ const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 
 pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
     use project::{
-        Asset, CanvasSize, EbiExportViewport, EbiItem, Project, Time, VideoItem, VisualSource,
-        VisualTrack,
+        Asset, CanvasSize, EbiItem, Project, Time, VideoItem, VisualSource, VisualTrack,
     };
     use shrimply_export_core::video::settings::parse_configuration;
-    use std::path::Path;
 
     #[cfg(target_os = "linux")]
     shrimply_export_cuda::configure_gtk_backend()?;
@@ -30,33 +28,24 @@ pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
         .map(|encoder| encoder.format())
         .find(|format| format.codec == ExportVideoCodec::H264 && format.hardware)
         .ok_or("No usable hardware H.264 encoder")?;
-    let source = job
-        .source
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
+    let source = std::path::absolute(job.source).map_err(|error| error.to_string())?;
+    let animation = &job.prepared.animation;
+    let rate = animation.rate;
     let canvas_size = CanvasSize {
-        width: job.size[0],
-        height: job.size[1],
+        width: animation.width,
+        height: animation.height,
     };
-    let end = panko_core::time_from_frame(job.frames, job.rate)
+    let end = panko_core::time_from_frame(job.frames, rate)
         .ok_or("Ebi export timeline exceeds the exact time range")?;
     let mut item = VideoItem::background_item(canvas_size, Time::ZERO, end);
     item.file = Asset::new(source);
     item.source_duration = end;
     item.content = VisualSource::Ebi(Box::new(EbiItem {
-        parameters: job.inputs.clone(),
-        export_viewport: Some(EbiExportViewport {
-            size: CanvasSize {
-                width: job.viewport.width,
-                height: job.viewport.height,
-            },
-            rate: job.viewport.rate,
-            dpi: job.viewport.dpi,
-            duration: job.time_extent.map(|seconds| Time { seconds }),
-        }),
+        prepared_export: Some(job.prepared),
+        ..Default::default()
     }));
     let project = Project {
-        fps: job.rate,
+        fps: rate,
         canvas_size,
         video_tracks: vec![VisualTrack {
             items: vec![item],
@@ -64,22 +53,16 @@ pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
         }],
         ..Default::default()
     };
-    let parent = job
-        .output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let temporary =
-        tempfile::tempdir_in(parent).map_err(|error| format!("Prepare Ebi export: {error}"))?;
-    let staged = temporary.path().join("video.mp4");
-    let configuration = parse_configuration(
+    let mut configuration = parse_configuration(
         &project,
-        staged.clone(),
+        job.output.to_owned(),
         &serde_json::json!({
             "container":"mp4", "video_codec":format.value, "include_audio":false, "include_subtitles":false
         }),
         encoders,
     )?;
+    configuration.common.overwrite = true;
+    configuration.common.benchmark = false;
     let preferences = preferences::snapshot(&preferences::open_with_defaults());
     #[cfg(target_os = "macos")]
     shrimply_export_metal::export_configured(
@@ -100,7 +83,6 @@ pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
         );
         shrimply_export_cuda::export_project(project, settings, Default::default(), |_| {})?;
     }
-    std::fs::rename(&staged, job.output).map_err(|error| format!("Publish Ebi video: {error}"))?;
     Ok(format.ffmpeg.to_owned())
 }
 
@@ -175,6 +157,7 @@ fn settings(
     ExportSettings {
         path: options.output.clone(),
         overwrite: options.overwrite,
+        benchmark: true,
         video_encoder: encoder,
         container: options.container,
         fps,
@@ -223,6 +206,7 @@ fn settings(
     ExportSettings {
         path: options.output.clone(),
         overwrite: options.overwrite,
+        benchmark: true,
         video_encoder: encoder,
         container: options.container,
         fps,
