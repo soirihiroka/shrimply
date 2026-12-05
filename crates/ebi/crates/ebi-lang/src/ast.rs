@@ -118,6 +118,7 @@ pub enum TypeExpr {
     Intersection(Vec<TypeExpr>),
     Union(Vec<TypeExpr>),
     Difference(Box<TypeExpr>, Box<TypeExpr>),
+    NumericRange(Box<TypeExpr>, Box<[ebi_core::Number; 3]>),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

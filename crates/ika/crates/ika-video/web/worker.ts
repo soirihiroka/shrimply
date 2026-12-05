@@ -37,6 +37,7 @@ type Request =
 const context: DedicatedWorkerGlobalScope = self as unknown as DedicatedWorkerGlobalScope;
 const sources = new Map<number, Source>();
 const sessions = new Map<string, Session>();
+const smallFiles = new Map<number, Uint8Array>();
 const queued = new Map<string, number>();
 const readAhead = 2 * 1024 * 1024;
 const scrubSeek = 250_000;
@@ -61,8 +62,9 @@ async function range(input: string, start: number, end: number, source?: Source)
   const response = await fetch(input, { headers, signal, redirect: "follow" });
   const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") ?? "");
   const total = Number(range?.[3]);
-  if (response.status !== 206 || !range || Number(range[1]) !== start || Number(range[2]) !== end ||
-      !Number.isSafeInteger(total) || total <= end || (source && source.length !== total)) {
+  const last = Math.min(end, total - 1);
+  if (response.status !== 206 || !range || !Number.isSafeInteger(total) || last < start ||
+      Number(range[1]) !== start || Number(range[2]) !== last || (source && source.length !== total)) {
     await response.body?.cancel();
     throw new Error("Video URL must expose a valid Content-Range on a seekable HTTP response");
   }
@@ -72,7 +74,7 @@ async function range(input: string, start: number, end: number, source?: Source)
     await response.body?.cancel();
     throw new Error("Video source changed during byte-range read");
   }
-  const buffer = new Uint8Array(end - start + 1);
+  const buffer = new Uint8Array(last - start + 1);
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Video byte-range response has no body");
   let offset = 0;
@@ -95,6 +97,8 @@ async function range(input: string, start: number, end: number, source?: Source)
 async function read(id: number, offset: number, length: number) {
   const source = sources.get(id);
   if (!source) throw new Error("Video source was released");
+  const smallFile = smallFiles.get(id);
+  if (smallFile) return smallFile.subarray(offset, offset + length);
   const start = Math.floor(offset / readAhead) * readAhead;
   const end = Math.min(start + readAhead, source.length);
   if (offset + length > end) length = end - offset;
@@ -216,10 +220,11 @@ async function openVideo(ffmpeg: Module, source: number, length: number) {
 }
 
 async function openSource(ffmpeg: Module, id: number, input: Blob | string) {
-  const remote = typeof input === "string" ? await range(input, 0, 0) : undefined;
+  const remote = typeof input === "string" ? await range(input, 0, readAhead - 1) : undefined;
   const length = typeof input === "string" ? remote!.total : input.size;
   if (!length) throw new Error("Video source is empty");
   const source: Source = { input, length, validator: remote?.validator };
+  if (remote && active) active.lastBlock = { offset: 0, bytes: remote.buffer };
   sources.set(id, source);
   try {
     const ref = await openVideo(ffmpeg, id, length);
@@ -233,6 +238,11 @@ async function openSource(ffmpeg: Module, id: number, input: Blob | string) {
     };
     source.metadata = metadata;
     call(ffmpeg, "ika_video_close", ref);
+    // Reuse complete small clips across decoder sessions with a worker-wide limit.
+    if (remote && length <= readAhead) {
+      if (smallFiles.size === maximumSessions) smallFiles.delete(smallFiles.keys().next().value!);
+      smallFiles.set(id, remote.buffer);
+    }
     return metadata;
   } catch (error) {
     sources.delete(id);
@@ -420,6 +430,7 @@ context.onmessage = (event: MessageEvent<Request>) => {
         sessions.delete(request.cursor);
       } else if (request.type === "drop") {
         sources.delete(request.source);
+        smallFiles.delete(request.source);
         for (const [key, session] of sessions) {
           if (session.source !== request.source) continue;
           close(ffmpeg, session);
