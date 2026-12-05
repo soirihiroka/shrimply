@@ -39,6 +39,47 @@ impl Checker<'_> {
                 ty
             } else { Type::Unit });
         }
+        if definition.operation == Operation::Slice {
+            let bounds = std::array::from_fn(|index| {
+                ordered_args[index + 1].map_or(Some(None), |argument| {
+                    crate::list_functions::constant_slice_bound(argument).map(Some)
+                })
+            });
+            if bounds[2] == Some(Some(0)) {
+                return Err(self.error("S106", "slice step must be nonzero", expr.span));
+            }
+            return match &actuals[0] {
+                ty @ Type::Array(_) => Ok(ty.clone()),
+                Type::List(inner, length) => {
+                    let output = match (*length, bounds) {
+                        (_, [Some(None), Some(None), Some(None | Some(-1 | 1))]) => *length,
+                        (ListLength::Exact(length), [Some(start), Some(end), Some(step)]) => {
+                            let slice =
+                                ebi_core::math::slice::Slice::new(length, [start, end, step])
+                                    .map_err(|reason| self.error("S106", reason, expr.span))?;
+                            ListLength::Exact(slice.count())
+                        }
+                        (ListLength::Exact(0), _) => ListLength::Exact(0),
+                        (_, [_, Some(Some(0)), Some(step)]) if step.unwrap_or(1) > 0 => {
+                            ListLength::Exact(0)
+                        }
+                        (_, [Some(Some(start)), Some(Some(end)), Some(step)])
+                            if start == end
+                                || start >= end && end >= 0 && step.unwrap_or(1) > 0 =>
+                        {
+                            ListLength::Exact(0)
+                        }
+                        _ => ListLength::Unknown,
+                    };
+                    Ok(Type::List(inner.clone(), output))
+                }
+                ty => Err(self.error(
+                    "S106",
+                    format!("slicing requires List or Array, found {ty}"),
+                    expr.span,
+                )),
+            };
+        }
         let Type::List(inner, input_length) = &actuals[0] else {
             return Err(self.error("S106", "List method receiver must be List<T>", expr.span));
         };
@@ -313,21 +354,6 @@ impl Checker<'_> {
                 (ListLength::Exact(0), _) => ListLength::Exact(0),
                 _ => ListLength::Unknown,
             },
-            Slice => {
-                let input = if let ListLength::Exact(length) = input_length {
-                    Some(length)
-                } else {
-                    None
-                };
-                match (input, count("start", Some(0)), count("end", input)) {
-                    (Some(length), Some(start), Some(end)) => {
-                        ListLength::Exact(end.min(length).saturating_sub(start.min(length)))
-                    }
-                    (Some(0), _, _) | (_, _, Some(0)) => ListLength::Exact(0),
-                    (_, Some(start), Some(end)) if start >= end => ListLength::Exact(0),
-                    _ => ListLength::Unknown,
-                }
-            }
             _ => ListLength::Unknown,
         };
         let list = |ty| Type::List(Box::new(ty), length);
@@ -389,7 +415,8 @@ impl Checker<'_> {
                         .map_err(|reason| self.error("S106", reason, expr.span))?,
                 )
             }
-            Filter | Take | Drop | Slice | Reverse => list(inner.clone()),
+            Filter | Take | Drop | Reverse => list(inner.clone()),
+            Slice => unreachable!("checked above"),
             Reduce => accumulator,
             Fold => {
                 if input_length == ListLength::Exact(0) {

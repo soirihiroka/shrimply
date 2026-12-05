@@ -10,6 +10,7 @@ enum Kind {
     Close(u8),
     Comma,
     Colon,
+    SliceColon,
     Semicolon,
     Dot,
     Binary,
@@ -22,6 +23,7 @@ pub(crate) enum Role {
     Unary,
     Binary,
     Continuation,
+    SliceColon,
 }
 #[derive(Clone, Copy)]
 struct Delimiter {
@@ -219,6 +221,7 @@ impl Sink {
             (_, Some(Role::Binary | Role::Continuation)) => Kind::Binary,
             ("not", Some(Role::Unary)) => Kind::UnaryWord,
             (_, Some(Role::Unary)) => Kind::Unary,
+            (":", Some(Role::SliceColon)) => Kind::SliceColon,
             ("(", _) => Kind::Open(b'('),
             ("[", _) => Kind::Open(b'['),
             ("{", _) => Kind::Open(b'{'),
@@ -295,6 +298,7 @@ impl Sink {
             Kind::Close(_)
             | Kind::Comma
             | Kind::Colon
+            | Kind::SliceColon
             | Kind::Semicolon
             | Kind::Dot
             | Kind::Open(b'<') => false,

@@ -264,6 +264,7 @@ let last=items.drop(2)
 let middle=items.slice(start=1,end=3)
 let empty=items.slice(start=3,end=1)
 let unchanged=items.slice()
+let bracket=items[:]
 let reversed=items.reverse()
 let indexed=items.enumerate()
 let zipped=items.zip(["a","b"])
@@ -272,17 +273,21 @@ assert(last==[3,4])
 assert(middle==[2,3])
 assert(len(empty)==0)
 assert(reversed==[4,3,2,1])
+assert(items[::-1]==reversed)
 assert(items==[1,2,3,4])
 assert(indexed==[{index=0,value=1},{index=1,value=2},{index=2,value=3},{index=3,value=4}])
 assert(zipped==[{left=1,right="a"},{left=2,right="b"}])
 wait(1s)"#,
     );
-    let (Value::List(unchanged), Value::List(items)) =
-        (&prepared.bindings["unchanged"], &prepared.bindings["items"])
-    else {
+    let Value::List(items) = &prepared.bindings["items"] else {
         panic!("typed lists")
     };
-    assert!(unchanged.shares_values(items));
+    for name in ["unchanged", "bracket"] {
+        let Value::List(slice) = &prepared.bindings[name] else {
+            panic!("typed slices")
+        };
+        assert!(slice.shares_values(items));
+    }
 }
 
 #[test]

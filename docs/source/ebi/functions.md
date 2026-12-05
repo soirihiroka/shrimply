@@ -209,7 +209,7 @@ let insertion = distinct.bisect_right(3)
 | `scan(initial, callback)` | Return the accumulator after each item; output length equals input length. |
 | `any` / `all` / `find` / `position` | Short-circuit a predicate. `find` and `position` return `Option`. |
 | `enumerate()` / `zip(other)` | Return records `{index, value}` or `{left, right}`; `zip` stops at the shorter input. |
-| `take(count)` / `drop(count)` / `slice(start=..., end=...)` | Select sublists; `end` is exclusive. |
+| `take(count)` / `drop(count)` / `slice(start=..., end=..., step=...)` | Select sublists. Slicing uses the same bounds as `items[start:end:step]`. |
 | `reverse()` | Return reversed values without mutating the input. |
 | `sort(key=..., reverse=false)` | Stable sort; optional scalar keys are evaluated once per item. |
 | `unique(key=...)` | Keep each scalar key's first occurrence in input order. |

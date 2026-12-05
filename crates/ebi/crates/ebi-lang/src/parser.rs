@@ -1678,6 +1678,55 @@ impl Parser<'_> {
         Ok((types, end))
     }
 
+    fn subscript(&mut self, left: Expr, span: Span) -> Result<Expr, Diagnostic> {
+        let bracket = self.span();
+        self.expect("[")?;
+        let start = if self.is(":") {
+            None
+        } else {
+            Some(self.expr(0)?)
+        };
+        let kind = if self.is(":") {
+            // A slice uses the same checked operation as an explicit List.slice call.
+            let callee = Expr::new(
+                ExprKind::Name(crate::list_functions::SLICE_NAME.into()),
+                bracket,
+            );
+            let mut args = vec![(None, left)];
+            if let Some(start) = start {
+                args.push((Some("start".into()), start));
+            }
+            for name in ["end", "step"] {
+                if !self.is(":") {
+                    break;
+                }
+                if let Some(sink) = &mut self.formatting {
+                    sink.role(crate::formatter::Role::SliceColon);
+                }
+                self.expect(":")?;
+                if !self.is(":") && !self.is("]") {
+                    args.push((Some(name.into()), self.expr(0)?));
+                }
+            }
+            ExprKind::Call {
+                callee: Box::new(callee),
+                types: vec![],
+                args: args.into(),
+                markup: None,
+            }
+        } else {
+            ExprKind::Index(Box::new(left), Box::new(start.expect("parsed index")))
+        };
+        self.expect("]")?;
+        Ok(Expr::new(
+            kind,
+            Span {
+                end: self.offset,
+                ..span
+            },
+        ))
+    }
+
     fn expr_tail(&mut self, mut left: Expr, min: u8, span: Span) -> Result<Expr, Diagnostic> {
         let mut steps = 0usize;
         let mut links = Vec::new();
@@ -1750,17 +1799,8 @@ impl Parser<'_> {
                 };
                 continue;
             }
-            if self.eat("[") {
-                let index = self.expr(0)?;
-                self.expect("]")?;
-                left = Expr {
-                    cache_id: crate::ast::next_expr_identity(),
-                    kind: ExprKind::Index(Box::new(left), Box::new(index)),
-                    span: Span {
-                        end: self.offset,
-                        ..span
-                    },
-                };
+            if self.is("[") {
+                left = self.subscript(left, span)?;
                 continue;
             }
             let types =
