@@ -45,9 +45,19 @@ fn paint_stop(offset: Fraction, color: &Color) -> Result<[f32; 5], String> {
     Ok([r, g, b, a, to_f64(offset)? as f32])
 }
 
+#[derive(Clone)]
 pub(crate) enum Image {
     Bitmap(Arc<ebi_core::math::texture::Texture>),
     Shader(Arc<ebi_core::math::texture::shader::Image>),
+    #[cfg(target_arch = "wasm32")]
+    WebVideo(std::rc::Rc<ika::video::BrowserFrame>),
+    #[cfg(not(target_arch = "wasm32"))]
+    NativeVideo(crate::video::Frame),
+}
+
+enum MediaImage {
+    Raster(Image),
+    Svg(Arc<ebi_data::media::svg::Tree>),
 }
 
 enum Surface {
@@ -243,6 +253,7 @@ pub(crate) enum Command {
         opacity: f32,
         region: Region,
         backdrop: bool,
+        filter: Option<ika::compositing::PixelEffect>,
     },
     Replay(Arc<Recording>),
 }
@@ -284,6 +295,13 @@ impl render::DrawCommand for Command {
                         pixels: image.pixels(),
                         sampling: render::ImageSampling::Nearest,
                     },
+                    #[cfg(target_arch = "wasm32")]
+                    Image::WebVideo(frame) => render::Image::WebVideo {
+                        frame: frame.raw(),
+                        id: frame.id(),
+                    },
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Image::NativeVideo(video) => render::Image::Input(video.frame.id()),
                     Image::Shader(image) => render::Image::Shader {
                         identity: Arc::as_ptr(image) as usize,
                         shader: render::Shader {
@@ -300,13 +318,14 @@ impl render::DrawCommand for Command {
                 commands,
                 opacity,
                 region,
+                filter,
                 ..
             } => render::Command::Layer {
                 depth: *depth,
                 commands,
                 opacity: *opacity,
                 region: *region,
-                effect: Default::default(),
+                effect: filter.map_or(render::LayerEffect::Normal, render::LayerEffect::Pixel),
             },
             Self::Replay(recording) => render::Command::Replay(&recording.commands),
         }
@@ -386,6 +405,10 @@ impl Command {
                         + draw.image.as_ref().map_or(0, |image| match image {
                             Image::Bitmap(image) => image.pixels().len(),
                             Image::Shader(image) => image.kernel.bytes(),
+                            #[cfg(target_arch = "wasm32")]
+                            Image::WebVideo(_) => 0,
+                            #[cfg(not(target_arch = "wasm32"))]
+                            Image::NativeVideo(_) => 0,
                         })
                         + match &draw.surface {
                             Some(Surface::Shader { source, .. }) => source.len(),
@@ -405,6 +428,7 @@ impl Command {
 pub(crate) struct Context {
     pub(crate) transform: Affine2,
     depth: Option<[f32; 3]>,
+    in_depth_group: bool,
     normal: Option<[f32; 3]>,
     clips: Arc<Vec<Clip>>,
     ancestors: Vec<String>,
@@ -430,6 +454,7 @@ impl Context {
         Ok(Self {
             transform,
             depth: None,
+            in_depth_group: false,
             normal: None,
             clips: Arc::default(),
             ancestors: Vec::new(),
@@ -490,6 +515,7 @@ impl Context {
                 (_, media::Source::Icon(_)) => "Icon",
                 (media::Kind::Bitmap, _) => "Image",
                 (media::Kind::Svg, _) => "SVG",
+                (media::Kind::Video, _) => "Video",
             },
             Geometry::Code { .. } => "Code",
         };
@@ -519,6 +545,7 @@ pub(crate) struct Drawing<'a> {
     pub renderer: &'a mut Renderer,
     pub work: usize,
     pub commands: Vec<Command>,
+    pub video: Option<crate::video::SampleTime>,
 }
 
 struct Shape<'a> {
@@ -732,6 +759,17 @@ impl Drawing<'_> {
         }
         let start = self.commands.len();
         draw(self)?;
+        self.finish_group(context, start, opacity, depth, None)
+    }
+
+    fn finish_group(
+        &mut self,
+        context: &Context,
+        start: usize,
+        opacity: f32,
+        depth: bool,
+        filter: Option<ika::compositing::PixelEffect>,
+    ) -> Result<(), String> {
         if let Some(bounds) = self.commands[start..]
             .iter()
             .map(Command::pixel_bounds)
@@ -752,7 +790,7 @@ impl Drawing<'_> {
             } else {
                 raster_area(bounds).saturating_mul(if depth { 3 } else { 1 })
             };
-            self.charge(work)?;
+            self.charge(work.saturating_mul(if filter.is_some() { 2 } else { 1 }))?;
             let commands = self.commands.split_off(start);
             self.commands.push(Command::Layer {
                 depth,
@@ -760,6 +798,7 @@ impl Drawing<'_> {
                 opacity,
                 region: Region { origin, size },
                 backdrop,
+                filter,
             });
         }
         Ok(())
@@ -1113,13 +1152,23 @@ impl Drawing<'_> {
             .map(|length| length.round().max(1.) as u32);
             let image = kernel.image(size)?;
             self.charge(image.work())?;
-            Arc::new(Prepared::Shader(Arc::new(image)))
+            MediaImage::Raster(Image::Shader(Arc::new(image)))
+        } else if let media::Source::Video(video) = asset.source() {
+            let time = self.video.ok_or("Video requires an Ebi timeline")?;
+            let Some(image) = self.renderer.video.sample(&element.id, video, time)? else {
+                return Ok(());
+            };
+            MediaImage::Raster(image)
         } else {
-            ebi_data::media::prepare(asset, ebi_data::Limits::default())?
+            match ebi_data::media::prepare(asset, ebi_data::Limits::default())?.as_ref() {
+                Prepared::Bitmap(image) => MediaImage::Raster(Image::Bitmap(image.clone())),
+                Prepared::Shader(image) => MediaImage::Raster(Image::Shader(image.clone())),
+                Prepared::Svg(tree) => MediaImage::Svg(tree.clone()),
+            }
         };
         let fitted = if *fit != media::Fit::Fill && kernel.is_none() {
-            let source = match image.as_ref() {
-                Prepared::Svg(tree) => [tree.size().width(), tree.size().height()],
+            let source = match &image {
+                MediaImage::Svg(tree) => [tree.size().width(), tree.size().height()],
                 _ => [asset.width as f32, asset.height as f32],
             };
             let [width, height] =
@@ -1128,20 +1177,16 @@ impl Drawing<'_> {
         } else {
             bounds
         };
-        let content =
-            if radius > 0. || fitted != bounds || matches!(image.as_ref(), Prepared::Svg(_)) {
-                context.clipped_box(bounds, Corners::Round(radius))
-            } else {
-                context.clone()
-            };
-        let draw = |drawing: &mut Self, opacity, hit| match image.as_ref() {
-            Prepared::Bitmap(image) => {
-                drawing.image(&content, Image::Bitmap(image.clone()), fitted, opacity, hit)
+        let content = if radius > 0. || fitted != bounds || matches!(&image, MediaImage::Svg(_)) {
+            context.clipped_box(bounds, Corners::Round(radius))
+        } else {
+            context.clone()
+        };
+        let draw = |drawing: &mut Self, opacity, hit| match &image {
+            MediaImage::Raster(image) => {
+                drawing.image(&content, image.clone(), fitted, opacity, hit)
             }
-            Prepared::Shader(image) => {
-                drawing.image(&content, Image::Shader(image.clone()), fitted, opacity, hit)
-            }
-            Prepared::Svg(svg) => crate::svg::draw(
+            MediaImage::Svg(svg) => crate::svg::draw(
                 drawing,
                 &content,
                 svg,
@@ -1179,6 +1224,25 @@ impl Drawing<'_> {
         hit: Arc<crate::Hit>,
     ) -> Result<(), String> {
         self.charge(6)?;
+        let rotation = match &image {
+            #[cfg(not(target_arch = "wasm32"))]
+            Image::NativeVideo(frame) => frame.rotation,
+            #[cfg(target_arch = "wasm32")]
+            Image::WebVideo(frame) => frame.rotation(),
+            _ => 0,
+        };
+        let (bounds, transform) = if rotation.rem_euclid(360) == 0 {
+            (bounds, context.transform)
+        } else {
+            let center = Point::new(bounds.min.x + bounds.max.x, bounds.min.y + bounds.max.y) * 0.5;
+            let size = Point::new(bounds.width(), bounds.height());
+            let (orientation, size) = math::media::orient_video(rotation, size)?;
+            let half = size * 0.5;
+            (
+                rect([-half.x, -half.y, half.x, half.y]),
+                context.transform * Affine2::from_translation(center) * orientation,
+            )
+        };
         self.commands.push(Command::Draw(Box::new(Primitive {
             geometry: render::Geometry {
                 mesh: Mesh {
@@ -1187,7 +1251,7 @@ impl Drawing<'_> {
                 },
                 depth: None,
                 normal: None,
-                transform: context.transform,
+                transform,
                 clips: context.clips.clone(),
                 brush: Brush::solid(panko::Color::WHITE),
                 opacity,
@@ -1204,6 +1268,30 @@ impl Drawing<'_> {
     }
 
     pub(crate) fn element(
+        &mut self,
+        context: &Context,
+        element: &Element,
+        inherited: Reveal,
+    ) -> Result<(), String> {
+        let effects = element
+            .layout
+            .effects
+            .as_deref()
+            .map_or(&[][..], Vec::as_slice);
+        if context.in_depth_group && !effects.is_empty() {
+            return Err(
+                "Apply pixel effects to the whole 3D scene to preserve depth ordering".into(),
+            );
+        }
+        let start = self.commands.len();
+        self.element_body(context, element, inherited)?;
+        for &effect in effects {
+            self.finish_group(context, start, 1.0, false, Some(effect))?;
+        }
+        Ok(())
+    }
+
+    fn element_body(
         &mut self,
         context: &Context,
         element: &Element,
@@ -1306,6 +1394,7 @@ impl Drawing<'_> {
                         element.layout.plot.as_deref(),
                         Some(math::projection::Plot::Scene(_))
                     );
+                    content.in_depth_group |= spatial;
                     drawing.group(&content, 1., spatial, |drawing| {
                         for child in children {
                             drawing.element(&content, child, reveal)?;

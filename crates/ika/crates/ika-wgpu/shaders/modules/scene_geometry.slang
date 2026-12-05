@@ -1,0 +1,101 @@
+struct Vertex {
+    float4 position : SV_Position;
+    [[vk::location(0)]] noperspective float2 local : TEXCOORD0;
+    [[vk::location(1)]] float2 uv : TEXCOORD1;
+    [[vk::location(2)]] nointerpolation uint draw : TEXCOORD2;
+    [[vk::location(3)]] float3 normal : TEXCOORD3;
+};
+
+struct Paint {
+    float4 axis_opacity;
+    float4 radial[2];
+    float4 depth;
+    float4 normal;
+    float4 projection[4];
+    uint2 stops;
+    uint2 clips;
+    uint4 image;
+};
+
+struct Stop {
+    float4 color;
+    float offset;
+    float padding[3];
+};
+
+struct Clip {
+    float4 bounds;
+    float4 x_axis;
+    float4 y_axis;
+};
+
+[[vk::binding(0, 0)]] StructuredBuffer<Paint> draws;
+[[vk::binding(1, 0)]] StructuredBuffer<Stop> stops;
+[[vk::binding(2, 0)]] StructuredBuffer<Clip> clips;
+[[vk::binding(0, 1)]] Texture2D<float4> image;
+[[vk::binding(1, 1)]] SamplerState image_sampler;
+
+struct GeometryVertexInput {
+    [[vk::location(0)]] float3 position : POSITION0;
+    [[vk::location(1)]] float2 local : TEXCOORD1;
+    [[vk::location(2)]] float2 uv : TEXCOORD2;
+    [[vk::location(3)]] uint draw : TEXCOORD3;
+    [[vk::location(4)]] float4 normal : TEXCOORD4;
+};
+
+Vertex project_vertex(GeometryVertexInput input) {
+    let paint = draws[input.draw];
+    let depth = clamp(dot(paint.depth.xyz, float3(input.local, 1.0)), 0.0, 1.0);
+    float4 clip_position = float4(input.position.xy, depth, 1.0);
+    if (paint.projection[3].w != 0.0) {
+        let pos = float4(input.position, 1.0);
+        let w = dot(paint.projection[3], pos);
+        let z = clamp(dot(paint.projection[2], pos), 0.0, w);
+        clip_position = float4(dot(paint.projection[0], pos), dot(paint.projection[1], pos), z, w);
+    }
+    Vertex result = {clip_position, input.local, input.uv, input.draw, input.normal.xyz};
+    return result;
+}
+
+float box_edge(float2 local, float4 bounds, float radius, bool continuous) {
+    let half_size = (bounds.zw - bounds.xy) * 0.5;
+    let corner = clamp(radius, 0.0, max(0.0, min(half_size.x, half_size.y)));
+    let inset = float2(corner);
+    let offset = max(bounds.xy + inset - local, local - (bounds.zw - inset));
+    let outer = max(offset, float2(0.0));
+    float corner_length = 0.0;
+    if (continuous) {
+        let scale = max(outer.x, outer.y);
+        if (scale > 0.0) {
+            let unit = outer / scale;
+            corner_length = scale * sqrt(length(unit * unit));
+        }
+    } else {
+        corner_length = length(outer);
+    }
+    return min(max(offset.x, offset.y), 0.0) + corner_length - corner;
+}
+
+float geometry_opacity(Vertex input) {
+    let draw = draws[input.draw];
+    float opacity = draw.axis_opacity.w;
+    for (uint i = draw.clips.x; i < draw.clips.y; i++) {
+        let clip = clips[i];
+        let device = float3(input.position.xy, 1.0);
+        let local = float2(dot(clip.x_axis.xyz, device), dot(clip.y_axis.xyz, device));
+        if (any(local < clip.bounds.xy) || any(local > clip.bounds.zw)) {
+            discard;
+        }
+        let radius = clip.x_axis.w;
+        if (radius > 0.0) {
+            let edge = max(box_edge(local, clip.bounds, radius, clip.y_axis.w > 0.5), -radius);
+            let local_per_pixel = max(length(clip.x_axis.xy), length(clip.y_axis.xy));
+            opacity *= clamp(0.5 - edge / local_per_pixel, 0.0, 1.0);
+            if (opacity <= 0.0) {
+                discard;
+            }
+        }
+    }
+    return opacity;
+}
+

@@ -94,6 +94,10 @@ impl Runtime<'_, '_> {
             let value = self.read_media_resource(src, span)?;
             args.insert("asset".into(), value);
         }
+        if name == "Video" {
+            let value = self.read_video_resource(&args, span)?;
+            args.insert("asset".into(), value);
+        }
         let is_code = name == crate::code_view::NAME;
         if matches!(
             name,

@@ -359,6 +359,11 @@ impl Scene {
                 }
                 VideoItemContent::Ebi(_) => {
                     self.ebi_active.insert(item.id);
+                    #[cfg(target_os = "macos")]
+                    self.ebi_video_backend.get_or_insert_with(|| {
+                        use shrimply_visual_core::ebi::VideoBackend;
+                        VideoBackend::videotoolbox().unwrap_or(VideoBackend::Software)
+                    });
                     if let std::collections::hash_map::Entry::Vacant(entry) =
                         self.ebi.entry(item.id)
                     {
@@ -371,10 +376,19 @@ impl Scene {
                                 ..Default::default()
                             },
                         )?;
+                        if let Some(backend) = &self.ebi_video_backend {
+                            source.set_video_backend(backend.clone());
+                        }
                         source.set_waker(self.source_waker.clone());
                         entry.insert(source);
                     }
                     let source = self.ebi.get_mut(&item.id).expect("initialized Ebi source");
+                    use shrimply_visual_core::ebi::VideoMode;
+                    source.set_video_mode(if self.requested_accuracy.continuous_playback() {
+                        VideoMode::Playback
+                    } else {
+                        VideoMode::Scrub
+                    });
                     let status = source.poll(
                         item,
                         time,

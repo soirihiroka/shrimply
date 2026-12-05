@@ -1,0 +1,439 @@
+use super::{Metadata, Mode};
+use futures_channel::oneshot;
+use js_sys::{Object, Reflect, Uint8Array};
+use panko_core::Time;
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    sync::Arc,
+};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use web_sys::{MessageEvent, VideoFrame, Worker, WorkerOptions, WorkerType};
+
+type Reply = Result<JsValue, String>;
+type Requests = Rc<RefCell<HashMap<u32, oneshot::Sender<Reply>>>>;
+
+thread_local! {
+    static URL: RefCell<Option<String>> = const { RefCell::new(None) };
+    static WORKER: RefCell<Option<Rc<Connection>>> = const { RefCell::new(None) };
+    static NEXT: Cell<u32> = const { Cell::new(1) };
+}
+
+fn next_id() -> u32 {
+    NEXT.with(|next| {
+        let id = next.get();
+        next.set(id.checked_add(1).expect("Ika browser video ID exhausted"));
+        id
+    })
+}
+
+pub fn configure_worker(url: String) -> Result<(), String> {
+    URL.with_borrow_mut(|current| {
+        if current.as_ref().is_some_and(|old| *old != url) {
+            return Err("Ika video worker URL was already configured".into());
+        }
+        *current = Some(url);
+        Ok(())
+    })
+}
+
+struct Connection {
+    worker: Worker,
+    pending: Requests,
+    failure: Rc<RefCell<Option<String>>>,
+    _message: Closure<dyn FnMut(MessageEvent)>,
+    _error: Closure<dyn FnMut(web_sys::ErrorEvent)>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.worker.terminate();
+    }
+}
+
+fn connection() -> Result<Rc<Connection>, String> {
+    WORKER.with_borrow_mut(|stored| {
+        if let Some(connection) = stored {
+            return Ok(connection.clone());
+        }
+        let url = URL
+            .with_borrow(Clone::clone)
+            .ok_or("Ika browser video worker URL is missing")?;
+        let options = WorkerOptions::new();
+        options.set_type(WorkerType::Module);
+        let worker = Worker::new_with_options(&url, &options).map_err(js_error)?;
+        let pending = Requests::default();
+        let message = {
+            let pending = pending.clone();
+            Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+                let reply = event.data();
+                if let Ok(id) = integer(&reply, "request")
+                    && let Some(sender) = pending.borrow_mut().remove(&id)
+                {
+                    let reply = match get(&reply, "error")
+                        .ok()
+                        .and_then(|error| error.as_string())
+                    {
+                        Some(error) => Err(error),
+                        None => Ok(reply),
+                    };
+                    if let Err(Ok(reply)) = sender.send(reply) {
+                        close_reply_frame(&reply);
+                    }
+                } else {
+                    close_reply_frame(&reply);
+                }
+            })
+        };
+        let failure = Rc::new(RefCell::new(None));
+        let error = {
+            let pending = pending.clone();
+            let failure = failure.clone();
+            Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(move |event: web_sys::ErrorEvent| {
+                let message = format!("Ika browser video worker failed: {}", event.message());
+                *failure.borrow_mut() = Some(message.clone());
+                for (_, sender) in pending.borrow_mut().drain() {
+                    let _ = sender.send(Err(message.clone()));
+                }
+            })
+        };
+        worker.set_onmessage(Some(message.as_ref().unchecked_ref()));
+        worker.set_onerror(Some(error.as_ref().unchecked_ref()));
+        let connection = Rc::new(Connection {
+            worker,
+            pending,
+            failure,
+            _message: message,
+            _error: error,
+        });
+        *stored = Some(connection.clone());
+        Ok(connection)
+    })
+}
+
+fn js_error(error: JsValue) -> String {
+    error.as_string().unwrap_or_else(|| format!("{error:?}"))
+}
+
+fn get(value: &JsValue, key: &str) -> Result<JsValue, String> {
+    Reflect::get(value, &key.into()).map_err(js_error)
+}
+
+fn integer(value: &JsValue, key: &str) -> Result<u32, String> {
+    get(value, key)?
+        .as_f64()
+        .filter(|number| number.fract() == 0. && *number >= 0. && *number <= f64::from(u32::MAX))
+        .map(|number| number as u32)
+        .ok_or_else(|| format!("invalid video response field '{key}'"))
+}
+
+fn set(object: &Object, key: &str, value: &JsValue) -> Result<(), String> {
+    Reflect::set(object, &key.into(), value).map_err(js_error)?;
+    Ok(())
+}
+
+fn close_reply_frame(reply: &JsValue) {
+    if let Ok(frame) = get(reply, "video")
+        && let Ok(frame) = frame.dyn_into::<VideoFrame>()
+    {
+        frame.close();
+    }
+}
+
+impl Connection {
+    fn send(&self, id: u32, message: &Object) -> Result<oneshot::Receiver<Reply>, String> {
+        if let Some(error) = self.failure.borrow().as_ref() {
+            return Err(error.clone());
+        }
+        set(message, "request", &id.into())?;
+        let (tx, rx) = oneshot::channel();
+        self.pending.borrow_mut().insert(id, tx);
+        if let Err(error) = self.worker.post_message(message) {
+            self.pending.borrow_mut().remove(&id);
+            return Err(js_error(error));
+        }
+        Ok(rx)
+    }
+}
+
+fn message(kind: &str, source: u32) -> Result<Object, String> {
+    let message = Object::new();
+    set(&message, "type", &kind.into())?;
+    set(&message, "source", &source.into())?;
+    Ok(message)
+}
+
+#[derive(Clone, Debug)]
+pub struct Source(Arc<OpenSource>);
+
+#[derive(Debug)]
+struct OpenSource {
+    id: u32,
+    key: String,
+    metadata: Metadata,
+}
+
+impl Drop for OpenSource {
+    fn drop(&mut self) {
+        let _ = WORKER.try_with(|worker| {
+            if let Some(worker) = worker.borrow().as_ref()
+                && let Ok(message) = message("drop", self.id)
+            {
+                let _ = worker.worker.post_message(&message);
+            }
+        });
+    }
+}
+
+impl PartialEq for Source {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.id == other.0.id
+    }
+}
+
+impl Source {
+    pub async fn probe(input: JsValue) -> Result<Self, String> {
+        let worker = connection()?;
+        let id = next_id();
+        let open = message("open", id)?;
+        set(&open, "input", &input)?;
+        let reply = match worker.send(id, &open)?.await {
+            Ok(result) => result?,
+            Err(_) => return Err("Ika stopped while probing video".into()),
+        };
+        let metadata = get(&reply, "metadata")?;
+        let duration = get(&metadata, "duration")?
+            .as_f64()
+            .filter(|time| {
+                time.is_finite()
+                    && time.fract() == 0.
+                    && *time > 0.
+                    && *time <= f64::from(u32::MAX) * 1_000_000.
+            })
+            .ok_or("invalid video duration")? as i64;
+        Ok(Self(Arc::new(OpenSource {
+            id,
+            key: format!("browser-video:{id}"),
+            metadata: Metadata {
+                coded_size: [integer(&metadata, "width")?, integer(&metadata, "height")?],
+                rotation: integer(&metadata, "rotation")? as i32,
+                duration: Time::from_fraction(duration, 1_000_000),
+            },
+        })))
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.0.key
+    }
+
+    pub fn metadata(&self) -> Metadata {
+        self.0.metadata
+    }
+}
+
+pub struct BrowserFrame {
+    frame: VideoFrame,
+    id: u32,
+    rotation: i32,
+}
+
+impl Drop for BrowserFrame {
+    fn drop(&mut self) {
+        self.frame.close();
+    }
+}
+
+impl BrowserFrame {
+    pub fn raw(&self) -> &VideoFrame {
+        &self.frame
+    }
+
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn rotation(&self) -> i32 {
+        self.rotation
+    }
+}
+
+#[derive(Clone)]
+pub enum BrowserSample {
+    Hardware(Rc<BrowserFrame>),
+    Software { id: u32, rgba: Arc<[u8]> },
+}
+
+#[derive(Default)]
+pub struct BrowserDecoder {
+    id: u32,
+    slots: HashMap<String, Cursor>,
+}
+
+#[derive(Default)]
+struct Cursor {
+    seen: bool,
+    source: u32,
+    target: Option<(Time, Mode)>,
+    queued: Option<oneshot::Receiver<Reply>>,
+    current: Option<(f64, BrowserSample)>,
+    last_error: Option<String>,
+}
+
+impl BrowserDecoder {
+    pub fn begin_frame(&mut self) {
+        for slot in self.slots.values_mut() {
+            slot.seen = false;
+        }
+    }
+
+    pub fn end_frame(&mut self) {
+        self.retain(|slot| slot.seen);
+    }
+
+    pub fn clear(&mut self) {
+        self.retain(|_| false);
+    }
+
+    pub fn pending(&self) -> bool {
+        self.slots.values().any(|slot| slot.queued.is_some())
+    }
+
+    pub fn sample(
+        &mut self,
+        source: &Source,
+        consumer: &str,
+        time: Time,
+        mode: Mode,
+    ) -> Result<Option<BrowserSample>, String> {
+        if self.id == 0 {
+            self.id = next_id();
+        }
+        let worker = connection()?;
+        let cursor = format!("{}:{consumer}", self.id);
+        let slot = self.slots.entry(cursor.clone()).or_default();
+        if slot.source != source.0.id {
+            if slot.source != 0 {
+                cancel(&worker, &cursor, false);
+            }
+            *slot = Cursor {
+                source: source.0.id,
+                ..Default::default()
+            };
+        }
+        slot.seen = true;
+        if let Some(pending) = slot.queued.as_mut() {
+            match pending.try_recv() {
+                Ok(Some(reply)) => {
+                    slot.queued = None;
+                    slot.last_error = match reply.and_then(|reply| slot.receive(reply)) {
+                        Ok(()) => None,
+                        Err(error) => Some(error),
+                    };
+                }
+                Ok(None) => {}
+                Err(_) => return Err("Ika video worker disconnected".into()),
+            }
+        }
+        if slot.target != Some((time, mode)) && (mode != Mode::Playback || slot.queued.is_none()) {
+            if slot.queued.is_some() {
+                cancel(&worker, &cursor, false);
+            }
+            let seconds =
+                panko_core::fraction_ratio_i128(time.seconds).ok_or("invalid source time")?;
+            let micros = seconds
+                .0
+                .checked_mul(1_000_000)
+                .ok_or("video time overflow")?
+                / seconds.1;
+            let sample = message("sample", slot.source)?;
+            set(&sample, "cursor", &cursor.into())?;
+            set(&sample, "time", &JsValue::from_f64(micros as f64))?;
+            set(
+                &sample,
+                "mode",
+                &match mode {
+                    Mode::Scrub => "scrub",
+                    Mode::Playback => "playback",
+                    Mode::Export => "export",
+                }
+                .into(),
+            )?;
+            if let Some((previous, _)) = &slot.current {
+                set(&sample, "previous", &JsValue::from_f64(*previous))?;
+            }
+            let pending = worker.send(next_id(), &sample)?;
+            slot.target = Some((time, mode));
+            slot.last_error = None;
+            slot.queued = Some(pending);
+        }
+        if let Some(error) = &slot.last_error {
+            return Err(error.clone());
+        }
+        if mode == Mode::Export && slot.queued.is_some() {
+            return Ok(None);
+        }
+        Ok(slot.current.as_ref().map(|(_, frame)| frame.clone()))
+    }
+
+    fn retain(&mut self, keep: impl Fn(&Cursor) -> bool) {
+        if self.slots.is_empty() {
+            return;
+        }
+        let Ok(worker) = connection() else { return };
+        self.slots.retain(|key, slot| {
+            let keep = keep(slot);
+            if !keep {
+                cancel(&worker, key, true);
+            }
+            keep
+        });
+    }
+}
+
+impl Drop for BrowserDecoder {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+fn cancel(worker: &Connection, cursor: &str, release: bool) {
+    let result = message(if release { "release" } else { "cancel" }, 0).and_then(|cancel| {
+        set(&cancel, "cursor", &cursor.into())?;
+        worker.worker.post_message(&cancel).map_err(js_error)
+    });
+    let _ = result;
+}
+
+impl Cursor {
+    fn receive(&mut self, reply: JsValue) -> Result<(), String> {
+        let time = get(&reply, "time")?
+            .as_f64()
+            .ok_or("missing WebCodec frame timestamp")?;
+        if let Ok(frame) = get(&reply, "video")?.dyn_into::<VideoFrame>() {
+            self.current = Some((
+                time,
+                BrowserSample::Hardware(Rc::new(BrowserFrame {
+                    frame,
+                    id: next_id(),
+                    rotation: integer(&reply, "rotation").unwrap_or(0) as i32,
+                })),
+            ));
+        } else if let Ok(bytes) = get(&reply, "rgba")?.dyn_into::<Uint8Array>() {
+            self.current = Some((
+                time,
+                BrowserSample::Software {
+                    id: next_id(),
+                    rgba: bytes.to_vec().into(),
+                },
+            ));
+        } else if self
+            .current
+            .as_ref()
+            .is_none_or(|(previous, _)| *previous != time)
+        {
+            return Err("Ika video worker did not return the requested frame".into());
+        }
+        Ok(())
+    }
+}

@@ -110,6 +110,9 @@ fn inspect(root: &Element) -> Result<Summary, String> {
                         );
                     }
                     crate::media::Source::Icon(_) => unreachable!("bounded icon source"),
+                    crate::media::Source::Video(_) => {
+                        return Err("Video requires an Ebi timeline".into());
+                    }
                 };
                 media_bytes = media_bytes
                     .checked_add(bytes)

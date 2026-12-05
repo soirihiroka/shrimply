@@ -254,6 +254,8 @@ pub struct Layout {
     pub corner_style: crate::CornerStyle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<Arc<crate::Material>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<Arc<Vec<ika::compositing::PixelEffect>>>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

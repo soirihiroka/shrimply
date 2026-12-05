@@ -62,15 +62,15 @@ async function buildRuntime() {
     await run(["rustup", "target", "add", target], "Could not install the Ebi WebAssembly target");
   }
   await run(
-    ["make", "web-bindings", "WEB_OUTPUT=" + output, "WASM_BINDGEN=" + await findBindgen()],
+    ["make", "web-bindings", "web-video", "WEB_OUTPUT=" + output, "WASM_BINDGEN=" + await findBindgen()],
     "Could not build the Ebi WebAssembly runtime",
   );
 
   // Browsers block module imports and fetch() from file pages. Pack a classic script for those pages.
   const local = join(pkg, "local-runtime.entry.js");
   const gzip = Buffer.from(await Bun.file(join(pkg, "ebi_web_bg.wasm.gz")).bytes()).toString("base64");
-  await Bun.write(local, `import init, { CodeEditor, Evaluator, Player, load_default_fonts } from "./ebi_web.js";
-window.ebiLocal = { default: init, CodeEditor, Evaluator, Player, load_default_fonts, gzip: ${JSON.stringify(gzip)} };`);
+  await Bun.write(local, `import init, { CodeEditor, Evaluator, Player, configure_video_worker, load_default_fonts } from "./ebi_web.js";
+window.ebiLocal = { default: init, CodeEditor, Evaluator, Player, configure_video_worker, load_default_fonts, gzip: ${JSON.stringify(gzip)} };`);
   try {
     const localBuild = await Bun.build({
       entrypoints: [local],
@@ -90,7 +90,8 @@ window.ebiLocal = { default: init, CodeEditor, Evaluator, Player, load_default_f
 const stampPath = join(pkg, "runtime-key");
 const stamp = Bun.file(stampPath);
 const key = await ebiRuntimeKey();
-const bindings = ["ebi_web.js", "ebi_web_bg.wasm", "ebi_web_bg.wasm.gz", "ebi_web_local.js"];
+export const bindings = ["ebi_web.js", "ebi_web_bg.wasm", "ebi_web_bg.wasm.gz", "ebi_web_local.js",
+  "ika-video-worker.js", "ika-ffmpeg.js", "ika-ffmpeg.wasm"];
 const ready = await stamp.exists() && (await stamp.text()) === key &&
   (await Promise.all(bindings.map((file) => Bun.file(join(pkg, file)).exists()))).every(Boolean);
 if (ready) {

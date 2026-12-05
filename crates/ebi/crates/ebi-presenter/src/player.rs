@@ -1,6 +1,6 @@
 use ebi_core::{Fraction, math};
 use ebi_lang::{Engine, FileSources, PageStop, Preparation};
-use ebi_render::{Frame, Options, Recording, Renderer, Scene};
+use ebi_render::{Frame, Options, Recording, Renderer, Scene, VideoMode};
 use panko_core::{Time, nonnegative_frame_index};
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
@@ -60,6 +60,10 @@ impl Player {
         self.playback.is_some()
     }
 
+    pub fn needs_frames(&self) -> bool {
+        self.playing() || self.renderer.video_pending() || self.renderer.video_changed()
+    }
+
     #[cfg(target_os = "macos")]
     pub fn frame_period(&self) -> Result<std::time::Duration, String> {
         Ok(Time {
@@ -110,16 +114,23 @@ impl Player {
                 self.position = math::temporal::end(playback.from, animation.frame_time(frame)?)?;
             }
         }
-        if self
-            .displayed
-            .as_ref()
-            .is_some_and(|(time, _)| *time == self.position)
+        if !self.renderer.video_pending()
+            && !self.renderer.video_changed()
+            && self
+                .displayed
+                .as_ref()
+                .is_some_and(|(time, _)| *time == self.position)
         {
             return Ok(None);
         }
-        let recording = self
-            .renderer
-            .record_gpu(&self.scene, self.position, &self.options)?;
+        let mode = if self.playing() {
+            VideoMode::Playback
+        } else {
+            VideoMode::Scrub
+        };
+        let recording =
+            self.renderer
+                .record_gpu_video(&self.scene, self.position, &self.options, mode)?;
         let unchanged = self
             .displayed
             .as_ref()

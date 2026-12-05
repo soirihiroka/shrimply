@@ -7,6 +7,8 @@ use objc2_metal::{
 };
 use std::ptr::NonNull;
 
+pub mod webgpu;
+
 #[derive(Clone)]
 pub struct Buffer(Retained<ProtocolObject<dyn MTLBuffer>>);
 impl Buffer {

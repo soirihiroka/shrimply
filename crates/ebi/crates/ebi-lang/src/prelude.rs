@@ -177,6 +177,13 @@ pub(crate) fn element_parameters() -> Vec<Parameter> {
         p("y_align", ebi_core::Align::ty()),
         p("fill", ebi_core::Paint::ty()),
         p("opacity", Numeric(Dimension::Number)),
+        p(
+            "effects",
+            List(
+                Box::new(ebi_core::effect::ty().as_ref().clone()),
+                ebi_core::ListLength::Unknown,
+            ),
+        ),
         p("rotation", Numeric(Dimension::Angle)),
         p("scale", Numeric(Dimension::Number)),
         p("width", ebi_core::Layout::dimension_type()),
@@ -225,6 +232,21 @@ fn build_builtins() -> Vec<Builtin> {
     crate::math::random::register(&mut out);
     crate::curves::register(&mut out);
     crate::textures::register(&mut out);
+    out.extend(
+        ebi_core::effect::signatures().map(|(name, documentation, fields)| {
+            let parameters = fields
+                .into_iter()
+                .map(|(name, ty, required)| parameter(name, ty, required))
+                .collect();
+            Builtin::pure(
+                name,
+                documentation,
+                parameters,
+                ebi_core::effect::ty().as_ref().clone(),
+                native::effect,
+            )
+        }),
+    );
     out.extend(
         ebi_core::material::Op::ALL
             .into_iter()
@@ -808,11 +830,20 @@ pub(crate) fn qualified_builtin_member(namespace: &str, name: &str) -> Option<&'
 }
 
 pub(crate) fn qualified_builtins(namespace: &str) -> impl Iterator<Item = &'static Builtin> {
-    (namespace == "Material")
-        .then_some(ebi_core::material::Op::ALL)
-        .into_iter()
-        .flatten()
-        .filter_map(|operation| builtin(operation.declaration().0))
+    static QUALIFIED: std::sync::OnceLock<Vec<(&'static str, &'static Builtin)>> =
+        std::sync::OnceLock::new();
+    QUALIFIED
+        .get_or_init(|| {
+            builtins()
+                .iter()
+                .filter_map(|builtin| {
+                    let (owner, _) = builtin.name.rsplit_once('.')?;
+                    Some((owner, builtin))
+                })
+                .collect()
+        })
+        .iter()
+        .filter_map(move |(owner, builtin)| (*owner == namespace).then_some(*builtin))
 }
 
 // These methods use the same registry entries as the free functions. Method
@@ -957,6 +988,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
         }
         out.insert("Object3D", TypeDeclaration::new(Plain(ebi_core::math::projection::Series::ty()), "An object in a Scene3D, such as a solid, mesh, or plotted surface."));
         out.insert("Material", TypeDeclaration::new(Plain(ebi_core::Material::ty()), "A surface or visual effect drawn on a Box."));
+        out.insert("Effect", TypeDeclaration::new(Plain(ebi_core::effect::ty().as_ref().clone()), "A GPU filter applied to the resolved pixels of an element."));
         out.insert("Shader", TypeDeclaration::new(
             Plain(Type::Shader),
             "A shader whose texture resolution is set by the Image that displays it.",
