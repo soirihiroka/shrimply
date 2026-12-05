@@ -18,6 +18,7 @@ ApplicationWindow {
     property int selected: 0
     property bool finishWhenIdle: false
     readonly property var copilot: document.copilot_login || ({})
+    property string copilotNoticeId: ""
     readonly property var pages: document.controls || []
     readonly property var page: pages[selected]
     readonly property bool wide: width >= (document.wide_width || 780)
@@ -108,7 +109,14 @@ ApplicationWindow {
             settingsClosed()
     }
     onCopilotChanged: {
-        if (copilot.code && visible && !copilotLogin.opened)
+        const id = copilot.notice ? JSON.stringify(copilot.notice.id) : ""
+        if (visible && id && id !== copilotNoticeId) {
+            copilotNoticeId = id
+            notice.showMessage(copilot.notice)
+        }
+        if (!id)
+            copilotNoticeId = ""
+        if (copilot.code && !id && visible && !copilotLogin.opened)
             copilotLogin.open()
         else if (!copilot.code && copilotLogin.opened)
             copilotLogin.close()
@@ -518,8 +526,10 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     text: modelData.label
                     onClicked: {
+                        const action = modelData
+                        notice.message = ({})
                         notice.close()
-                        root.activateSetting(modelData)
+                        root.activateSetting(action)
                     }
                 }
             }
@@ -540,6 +550,6 @@ ApplicationWindow {
     }
     FontDialog {
         id: fontDialog
-        onAccepted: root.send({action: "desktop_font", name: selectedFont.family})
+        onAccepted: root.send({action: "font_select_native", family: {local: {name: selectedFont.family}}})
     }
 }

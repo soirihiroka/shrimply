@@ -96,7 +96,7 @@ impl Bridge {
         }
     }
 
-    fn notice(self: &Rc<Self>, notice: &Value) {
+    pub(crate) fn notice(self: &Rc<Self>, notice: &Value) {
         let Some(parent) = self.dialog() else { return };
         let dialog = adw::AlertDialog::builder()
             .heading(text(&notice["title"]))

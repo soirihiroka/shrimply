@@ -123,7 +123,12 @@ impl Preferences {
                 if family.name().trim().is_empty() {
                     return Err("Font family is required".into());
                 }
-                preferences::set_default_text_font_family(store, family);
+                preferences::set_default_text_font_family(store, family.clone());
+                if preferences::snapshot(store).default_text_font_family != family {
+                    return Err(
+                        shrimply_i18n::text("Could not save the default text font").into_owned()
+                    );
+                }
             }
             action if action.starts_with("font_") => {
                 self.fonts.apply(request)?;

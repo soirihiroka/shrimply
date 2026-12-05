@@ -9,7 +9,7 @@ pub(super) struct Settings {
     #[cfg(target_os = "linux")]
     pub(super) acceleration: Option<Result<Vec<(String, String)>, String>>,
     blender_picker: bool,
-    copilot_login: bool,
+    copilot_login: Option<u64>,
     blender: Option<Receiver<Result<PathBuf, String>>>,
     cli: Option<Receiver<Result<Option<String>, String>>>,
     cli_status: Option<Result<Option<String>, String>>,
@@ -18,8 +18,8 @@ pub(super) struct Settings {
 
 impl Settings {
     pub(super) fn close(&mut self) {
-        if std::mem::take(&mut self.copilot_login) {
-            super::copilot::cancel_login();
+        if let Some(login) = self.copilot_login.take() {
+            super::copilot::cancel_login(login);
         }
         self.blender_picker = false;
     }
@@ -86,10 +86,12 @@ impl Settings {
             );
             groups.insert(0, group);
         }
-        if self.copilot_login {
-            let login = super::copilot::state();
-            self.copilot_login = login["loggingIn"] == true;
-            document["copilot_login"] = login;
+        if let Some(login) = self.copilot_login {
+            if let Some(state) = super::copilot::state(login) {
+                document["copilot_login"] = state;
+            } else {
+                self.copilot_login = None;
+            }
         }
         let Some(groups) = document["controls"]
             .as_array_mut()
@@ -164,12 +166,33 @@ impl Settings {
                     .ok_or("Acceleration device is required")?,
             )?,
             Some("desktop_copilot_login") => {
-                self.copilot_login = super::copilot::log_in()? || self.copilot_login;
+                self.copilot_login = super::copilot::log_in()?.or(self.copilot_login);
             }
-            Some("desktop_copilot_browser_opened") if self.copilot_login => {
-                super::copilot::browser_opened(request["success"] == true);
+            Some("desktop_copilot_browser_opened") => {
+                let login = request["login"]
+                    .as_u64()
+                    .ok_or("Copilot login is required")?;
+                if self.copilot_login == Some(login) {
+                    super::copilot::browser_opened(login, request["success"] == true);
+                }
             }
-            Some("desktop_copilot_cancel") => super::copilot::cancel_login(),
+            Some("desktop_copilot_message") => {
+                let login = request["login"]
+                    .as_u64()
+                    .ok_or("Copilot login is required")?;
+                if self.copilot_login == Some(login) {
+                    let choice = request["choice"]
+                        .as_u64()
+                        .and_then(|value| usize::try_from(value).ok());
+                    super::copilot::answer_message(login, &request["id"], choice)?;
+                }
+            }
+            Some("desktop_copilot_cancel") => {
+                let login = request["login"]
+                    .as_u64()
+                    .ok_or("Copilot login is required")?;
+                super::copilot::cancel_login(login);
+            }
             Some("desktop_copilot_logout") => super::copilot::log_out()?,
             Some("desktop_copilot_set_inline") => super::copilot::set_inline_enabled(
                 request["value"]
@@ -192,16 +215,6 @@ impl Settings {
                     let _ = send.send(preferences::validate_blender_binary(&path));
                 });
                 self.blender = Some(receive);
-            }
-            Some("desktop_font") => {
-                let name = request["name"]
-                    .as_str()
-                    .filter(|name| !name.is_empty())
-                    .ok_or("Font family is required")?;
-                preferences::set_default_text_font_family(
-                    store,
-                    preferences::FontFamily::Local { name: name.into() },
-                );
             }
             _ => return Err("Settings action is unavailable".into()),
         }

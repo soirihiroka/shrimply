@@ -4,17 +4,17 @@ use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAutoresizingMaskOptions, NSBezelStyle, NSButton,
-    NSCellImagePosition, NSColor, NSControl, NSControlSize, NSControlTextEditingDelegate, NSFont,
-    NSImage, NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel,
-    NSPasteboard, NSPasteboardTypeString, NSPopUpButton, NSScrollView, NSSplitViewController,
-    NSSplitViewDividerStyle, NSSplitViewItem, NSSplitViewItemCollapseBehavior, NSStackView,
-    NSStepper, NSTableColumn, NSTableColumnResizingOptions, NSTableView,
-    NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
-    NSTableViewGridLineStyle, NSTableViewRowSizeStyle, NSTableViewStyle, NSTextAlignment,
-    NSTextField, NSTextFieldBezelStyle, NSToolbar, NSToolbarDelegate, NSToolbarItem,
-    NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView, NSViewController, NSWindow,
-    NSWindowDelegate, NSWindowTitleVisibility, NSWorkspace,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBezelStyle,
+    NSButton, NSCellImagePosition, NSColor, NSControl, NSControlSize, NSControlTextEditingDelegate,
+    NSFont, NSImage, NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK,
+    NSOpenPanel, NSPasteboard, NSPasteboardTypeString, NSPopUpButton, NSScrollView,
+    NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
+    NSSplitViewItemCollapseBehavior, NSStackView, NSStepper, NSTableColumn,
+    NSTableColumnResizingOptions, NSTableView, NSTableViewColumnAutoresizingStyle,
+    NSTableViewDataSource, NSTableViewDelegate, NSTableViewGridLineStyle, NSTableViewRowSizeStyle,
+    NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldBezelStyle, NSToolbar,
+    NSToolbarDelegate, NSToolbarItem, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView,
+    NSViewController, NSWindow, NSWindowDelegate, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_core_graphics::CGPath;
 use objc2_foundation::{
@@ -23,15 +23,12 @@ use objc2_foundation::{
     NSURL, ns_string,
 };
 use objc2_quartz_core::{CAGradientLayer, kCACornerCurveContinuous};
-use panko_core::fraction_new;
 use serde_json::{Value, json};
 use shrimply_components_appkit::{
     ActionButton, ColorPicker, StringChoice, StringSelector, Switch, bundled_symbol, column_append,
     column_stack, row_stack, table_cell,
 };
-use shrimply_editor_state::preferences::{
-    self, PreferenceId, PreferencePage, PreferenceValue, SharedPreferences,
-};
+use shrimply_editor_state::preferences::{self, PreferenceId, PreferencePage, SharedPreferences};
 use shrimply_i18n::text;
 use shrimply_settings_ffi::Preferences;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -129,6 +126,7 @@ pub struct PreferencesIvars {
     editor_command: RefCell<Option<Value>>,
     signing_in: Cell<bool>,
     copilot_alert: RefCell<Option<Retained<NSAlert>>>,
+    copilot_notice: RefCell<Value>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     on_close: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -149,6 +147,9 @@ define_class!(
 
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _event: &NSNotification) {
+            let _ = self.ivars().settings.borrow_mut().apply(
+                &self.ivars().store, &json!({"action":"preferences_close"}),
+            );
             if !self.ivars().settings.borrow().has_pending_changes() {
                 self.finish_closing();
             }
@@ -257,28 +258,14 @@ define_class!(
             }
         }
 
-        #[unsafe(method(chooseSettingsFont:))]
-        fn choose_settings_font(&self, _sender: &NSButton) {
-            self.choose_font();
-        }
-
         #[unsafe(method(setSettingsNumber:))]
         fn set_settings_number(&self, sender: &NSControl) {
             let id = PreferenceId::ALL[sender.tag() as usize];
-            let range = preferences::integer_range(id).expect("numeric preference");
-            let scaled = sender.doubleValue() * range.scale as f64;
-            if !scaled.is_finite() {
-                return;
-            }
-            let value = scaled.round() as i64;
-            let value = value.clamp(range.minimum, range.maximum);
-            if preferences::value(&self.ivars().store, id) != PreferenceValue::Integer(value) {
-                self.apply(&json!({
-                    "action": "set",
-                    "key": id.key(),
-                    "values": [fraction_new(value, range.scale).to_string()],
-                }));
-            }
+            self.apply(&json!({
+                "action": "set",
+                "key": id.key(),
+                "values": [sender.doubleValue().to_string()],
+            }));
         }
 
         #[unsafe(method(changeSettingsList:))]
@@ -332,6 +319,7 @@ impl SettingsWindow {
             editor_command: RefCell::new(None),
             signing_in: Cell::new(false),
             copilot_alert: RefCell::new(None),
+            copilot_notice: RefCell::new(Value::Null),
             timer: RefCell::new(None),
             on_close: RefCell::new(None),
         });
@@ -366,11 +354,6 @@ impl SettingsWindow {
     }
 
     fn finish_closing(&self) {
-        let _ = self
-            .ivars()
-            .settings
-            .borrow_mut()
-            .apply(&self.ivars().store, &json!({"action":"preferences_close"}));
         if let Some(alert) = self.ivars().copilot_alert.take() {
             self.ivars()
                 .layout
@@ -525,6 +508,26 @@ impl SettingsWindow {
             return;
         }
         let window = &self.ivars().layout.get().expect("settings layout").window;
+        let notice = &state["notice"];
+        if window.isVisible()
+            && self.ivars().copilot_notice.replace(notice["id"].clone()) != notice["id"]
+            && notice.is_object()
+        {
+            let alert = NSAlert::new(self.mtm());
+            alert.setMessageText(&NSString::from_str(string(&notice["title"])));
+            alert.setInformativeText(&NSString::from_str(string(&notice["body"])));
+            let choices = items(&notice["choices"]);
+            for choice in choices {
+                alert.addButtonWithTitle(&NSString::from_str(string(&choice["label"])));
+            }
+            alert.addButtonWithTitle(&NSString::from_str(string(&notice["close_label"])));
+            let index = usize::try_from(alert.runModal() - NSAlertFirstButtonReturn).ok();
+            let command = index
+                .and_then(|index| choices.get(index))
+                .map_or(&notice["command"], |choice| &choice["command"]);
+            self.apply(command);
+            return;
+        }
         if let Some(code) = state["code"].as_str() {
             if !window.isVisible() || self.ivars().copilot_alert.borrow().is_some() {
                 return;
@@ -896,14 +899,19 @@ impl SettingsWindow {
                 } else {
                     display.into()
                 };
-                let button = unsafe {
-                    NSButton::buttonWithTitle_target_action(
-                        &NSString::from_str(&caption),
-                        Some(self),
-                        Some(sel!(chooseSettingsFont:)),
-                        mtm,
-                    )
-                };
+                let family: preferences::FontFamily =
+                    serde_json::from_value(control["family"].clone()).expect("settings font");
+                let weak = Weak::new(self);
+                let action = ActionButton::new(
+                    &caption,
+                    move || {
+                        if let Some(settings) = weak.load() {
+                            settings.choose_font(family.clone());
+                        }
+                    },
+                    mtm,
+                );
+                let button = action.view();
                 button.setBezelStyle(NSBezelStyle::Push);
                 button.setEnabled(enabled);
                 button.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
@@ -960,29 +968,27 @@ impl SettingsWindow {
             .as_str()
             .and_then(PreferenceId::from_key);
         let weak = Weak::new(self);
-        if let Some(id) = id {
-            let value = preferences::value(&self.ivars().store, id);
-            if let PreferenceValue::Integer(value) = value {
-                let picker = self.number_picker(id, value, enabled);
-                return settings_row(title, subtitle, Some((*picker).as_ref()));
-            }
-            if let PreferenceValue::Color(color) = value {
-                let command = editor["command"].clone();
-                let picker = ColorPicker::new(
-                    color,
-                    move |color| {
-                        if let Some(settings) = weak.load() {
-                            let mut command = command.clone();
-                            command["values"] =
-                                json!(color.to_array().map(|channel| channel.to_string()));
-                            settings.apply(&command);
-                        }
-                    },
-                    mtm,
-                );
-                picker.view().setEnabled(enabled);
-                return settings_row(title, subtitle, Some(picker.view().as_ref()));
-            }
+        if let Some(id) = id.filter(|_| control["number"].is_object()) {
+            let picker = self.number_picker(id, control, enabled);
+            return settings_row(title, subtitle, Some((*picker).as_ref()));
+        }
+        if control["color"].is_object() {
+            let color = serde_json::from_value(control["color"].clone()).expect("settings color");
+            let command = editor["command"].clone();
+            let picker = ColorPicker::new(
+                color,
+                move |color| {
+                    if let Some(settings) = weak.load() {
+                        let mut command = command.clone();
+                        command["values"] =
+                            json!(color.to_array().map(|channel| channel.to_string()));
+                        settings.apply(&command);
+                    }
+                },
+                mtm,
+            );
+            picker.view().setEnabled(enabled);
+            return settings_row(title, subtitle, Some(picker.view().as_ref()));
         }
         let button_title = if id.is_none() {
             title.into()
@@ -1019,20 +1025,23 @@ impl SettingsWindow {
         settings_row(label, subtitle, Some(button.view().as_ref()))
     }
 
-    fn number_picker(&self, id: PreferenceId, value: i64, enabled: bool) -> Retained<NSStackView> {
+    fn number_picker(
+        &self,
+        id: PreferenceId,
+        control: &Value,
+        enabled: bool,
+    ) -> Retained<NSStackView> {
         let mtm = self.mtm();
-        let range = preferences::integer_range(id).expect("numeric preference");
-        let scaled = |ticks: i64| ticks as f64 / range.scale as f64;
-        let minimum = scaled(range.minimum);
-        let maximum = scaled(range.maximum);
+        let data = &control["number"];
+        let scale = data["scale"].as_i64().expect("numeric preference scale") as f64;
+        let scaled = |key: &str| data[key].as_i64().expect("numeric preference") as f64 / scale;
+        let minimum = scaled("minimum");
+        let maximum = scaled("maximum");
         let formatter = NSNumberFormatter::new();
         formatter.setNumberStyle(NSNumberFormatterStyle::DecimalStyle);
         formatter.setUsesGroupingSeparator(false);
-        formatter.setMaximumFractionDigits(match range.scale {
-            1 => 0,
-            10 => 1,
-            _ => 2,
-        });
+        formatter
+            .setMaximumFractionDigits(data["digits"].as_u64().expect("numeric precision") as usize);
         formatter.setMinimum(Some(&NSNumber::new_f64(minimum)));
         formatter.setMaximum(Some(&NSNumber::new_f64(maximum)));
 
@@ -1051,20 +1060,20 @@ impl SettingsWindow {
         let stepper = NSStepper::new(mtm);
         stepper.setMinValue(minimum);
         stepper.setMaxValue(maximum);
-        stepper.setIncrement(scaled(range.step));
+        stepper.setIncrement(scaled("step"));
         stepper.setValueWraps(false);
 
         let tag = PreferenceId::ALL
             .iter()
             .position(|candidate| *candidate == id)
             .expect("numeric preference ID");
-        let label = NSString::from_str(&text(id.presentation().label));
+        let label = NSString::from_str(string(&control["label"]));
         let row = row_stack(4.0, mtm);
         let controls: [&NSControl; 2] = [&field, &stepper];
         for control in controls {
             control.setTag(tag as isize);
             control.setControlSize(NSControlSize::Small);
-            control.setDoubleValue(scaled(value));
+            control.setDoubleValue(scaled("value"));
             control.setEnabled(enabled);
             control.setAccessibilityLabel(Some(&label));
             unsafe {
@@ -1108,20 +1117,18 @@ impl SettingsWindow {
         }
     }
 
-    fn choose_font(&self) {
+    fn choose_font(&self, current: preferences::FontFamily) {
         let window = &self.ivars().layout.get().expect("settings layout").window;
-        let current = preferences::snapshot(&self.ivars().store).default_text_font_family;
         let weak = Weak::new(self);
         shrimply_inspector_appkit::font_picker::show(
             window,
             Some(current),
             move |family| {
                 if let Some(settings) = weak.load() {
-                    let store = &settings.ivars().store;
-                    preferences::set_default_text_font_family(store, family.clone());
-                    if preferences::snapshot(store).default_text_font_family != family {
-                        return Err(text("Could not save the default text font").into_owned());
-                    }
+                    settings.ivars().settings.borrow_mut().apply(
+                        &settings.ivars().store,
+                        &json!({"action":"font_select_native","family":family}),
+                    )?;
                     settings.refresh();
                 }
                 Ok(())

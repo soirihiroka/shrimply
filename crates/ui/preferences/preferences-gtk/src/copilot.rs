@@ -3,11 +3,12 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{Value, json};
 use shrimply_components_gtk::toast;
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Default)]
 pub(crate) struct Login {
     prompt: glib::WeakRef<adw::AlertDialog>,
+    notice: RefCell<Value>,
 }
 
 impl Login {
@@ -18,7 +19,17 @@ impl Login {
             let mut command = state["browser_reply"].clone();
             command["success"] = json!(opened);
             bridge.send(&command);
-        } else if let Some(code) = state["code"].as_str() {
+            return;
+        }
+        let notice = &state["notice"];
+        let new_notice = self.notice.replace(notice["id"].clone()) != notice["id"];
+        if notice.is_object() {
+            if new_notice {
+                bridge.notice(notice);
+            }
+            return;
+        }
+        if let Some(code) = state["code"].as_str() {
             if self.prompt.upgrade().is_none() {
                 let prompt = prompt(bridge, code.to_owned(), state);
                 self.prompt.set(Some(&prompt));
