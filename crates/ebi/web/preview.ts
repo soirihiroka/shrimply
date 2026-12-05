@@ -4,6 +4,7 @@ export type Evaluation = { readonly metadata: string; free(): void };
 export type Player = {
   resize(width: number, height: number): void;
   show(evaluation: Evaluation): number;
+  prepare_playback(): Promise<void>;
   draw_async(milliseconds: number, playing?: boolean): Promise<void>;
   draw_inspector(runs: string): Uint32Array;
   readonly indefinite: boolean;
@@ -140,7 +141,10 @@ export function mountPreview(
       renderer = await preparePlayer();
       if (signal.aborted || requested !== evaluation) return;
       if (applied !== evaluation) {
-        duration = 1000 * renderer.show(evaluation);
+        const nextDuration = 1000 * renderer.show(evaluation);
+        await renderer.prepare_playback();
+        if (signal.aborted || requested !== evaluation) return;
+        duration = nextDuration;
         now = performance.now();
         indefinite = renderer.indefinite;
         playback.hidden = !indefinite && duration <= 0;

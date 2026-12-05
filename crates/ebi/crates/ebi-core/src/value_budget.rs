@@ -119,13 +119,24 @@ pub fn charge(
     items: &mut usize,
     max_depth: usize,
 ) -> Result<(), String> {
-    if matches!(
+    charge_inline(value, bytes, items, max_depth).unwrap_or_else(|| {
+        charge_with_budget(value, bytes, items, max_depth, &mut Budget::default())
+    })
+}
+
+/// Inline values need just the root charge, without a traversal or shared-resource budget.
+#[inline]
+pub fn charge_inline(
+    value: &Value,
+    bytes: &mut usize,
+    items: &mut usize,
+    max_depth: usize,
+) -> Option<Result<(), String>> {
+    matches!(
         value,
-        Value::Number(_) | Value::Fraction(_) | Value::Bool(_) | Value::None
-    ) {
-        return take_value(value, bytes, items, max_depth);
-    }
-    charge_with_budget(value, bytes, items, max_depth, &mut Budget::default())
+        Value::Number(_) | Value::Fraction(_) | Value::Bool(_) | Value::None | Value::Unit
+    )
+    .then(|| take_value(value, bytes, items, max_depth))
 }
 
 fn take(bytes: &mut usize, items: &mut usize, size: usize) -> Result<(), String> {

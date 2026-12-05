@@ -76,12 +76,12 @@ float box_edge(float2 local, float4 bounds, float radius, bool continuous) {
     return min(max(offset.x, offset.y), 0.0) + corner_length - corner;
 }
 
-float geometry_opacity(Vertex input) {
-    let draw = draws[input.draw];
+float geometry_opacity(float2 position, uint draw_index) {
+    let draw = draws[draw_index];
     float opacity = draw.axis_opacity.w;
+    let device = float3(position, 1.0);
     for (uint i = draw.clips.x; i < draw.clips.y; i++) {
         let clip = clips[i];
-        let device = float3(input.position.xy, 1.0);
         let local = float2(dot(clip.x_axis.xyz, device), dot(clip.y_axis.xyz, device));
         if (any(local < clip.bounds.xy) || any(local > clip.bounds.zw)) {
             discard;

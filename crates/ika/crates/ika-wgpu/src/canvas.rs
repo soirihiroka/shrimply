@@ -297,10 +297,7 @@ impl Canvas {
         // A standalone mask samples transparent coverage across its parent wherever
         // the caller did not provide a content region.
         if matches!(effect, LayerEffect::Mask { .. }) {
-            return Some(Region {
-                origin: [0; 2],
-                size: self.size,
-            });
+            return Some(Region::full(self.size));
         }
         let bounds = children
             .iter()
@@ -759,6 +756,36 @@ impl Canvas {
         renderer.render(self.size, &self.recorded()?.items, target, gpu_color(clear))
     }
 
+    /// The coverage of a transparent recording in device coordinates.
+    /// Backdrop-dependent recordings keep their original sampling domain.
+    pub fn content_region(&self) -> Result<Option<Region>, String> {
+        let recording = self.recorded()?;
+        if reads_backdrop(&recording.items) {
+            return Ok(Some(Region::full(self.size)));
+        }
+        Ok(self.layer_region(&recording.items, &LayerEffect::Normal))
+    }
+
+    /// Draw a transparent crop at its original device coordinates into a tight texture.
+    pub fn render_region(
+        &self,
+        renderer: &mut GpuRenderer,
+        target: &wgpu::TextureView,
+        region: Region,
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
+        let texture = target.texture();
+        if !region.fits(self.size)
+            || region.size != [texture.width(), texture.height()]
+        {
+            return Err("Ika recording region and render target dimensions do not match".into());
+        }
+        let recording = self.recorded()?;
+        if region != Region::full(self.size) && reads_backdrop(&recording.items) {
+            return Err("Backdrop-dependent Ika recordings require a full target".into());
+        }
+        renderer.render_region(region, &recording.items, target, wgpu::Color::TRANSPARENT)
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_rgba(&self, clear: Color) -> Result<Vec<u8>, String> {
         self.readback(clear, None)?.into_pixels()
@@ -772,10 +799,7 @@ impl Canvas {
 
     /// Whether the recording will change its result when drawn over a native frame.
     pub fn reads_backdrop(&self) -> bool {
-        self.recording.borrow().items.iter().any(|item| {
-            matches!(item, Item::Layer(_, _, _, effect) if effect.uses_parent())
-                || item.reads_backdrop()
-        })
+        reads_backdrop(&self.recording.borrow().items)
     }
 
     /// Composite over tightly packed premultiplied RGBA pixels in Ika color order.
@@ -807,6 +831,13 @@ impl Canvas {
             None => Ok(recording),
         }
     }
+}
+
+fn reads_backdrop(items: &[Item]) -> bool {
+    items.iter().any(|item| {
+        matches!(item, Item::Layer(_, _, _, effect) if effect.uses_parent())
+            || item.reads_backdrop()
+    })
 }
 
 pub fn flat_geometry(

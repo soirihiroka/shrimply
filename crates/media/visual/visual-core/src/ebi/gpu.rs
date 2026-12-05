@@ -150,6 +150,19 @@ impl Renderer {
         Ok(pixels)
     }
 
+    fn record_canvas_region(
+        &mut self,
+        canvas: &ika::gpu::canvas::Canvas,
+        region: ika::gpu::scene::Region,
+    ) -> Result<wgpu::TextureView, String> {
+        if region == ika::gpu::scene::Region::full(canvas.size()) {
+            return self.record_canvas(canvas);
+        }
+        let pixels = self.main.view(&self.device, region.size);
+        self.renderer.render_canvas_region(canvas, &pixels, region)?;
+        Ok(pixels)
+    }
+
     fn convert(&self, input: &wgpu::TextureView, output: &wgpu::TextureView) -> Result<(), String> {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.compositor

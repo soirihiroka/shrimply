@@ -116,6 +116,21 @@ pub fn intel_backend_selected() -> bool {
     INTEL.get().copied().unwrap_or(false)
 }
 
+fn restart_command() -> Result<std::process::Command, String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut arguments = std::env::args_os();
+    let mut command = std::process::Command::new(&executable);
+    // The executable path resolves symlinks. Preserve the invoked name for Ebi dispatch.
+    command
+        .arg0(
+            arguments
+                .next()
+                .unwrap_or_else(|| executable.into_os_string()),
+        )
+        .args(arguments);
+    Ok(command)
+}
+
 /// Intel rendering does not use NVIDIA's Vulkan ICD. Avoid loading it unless
 /// the user selected their own loader configuration, and undo only our filter
 /// when restarting with CUDA. Re-exec keeps driver thread environments intact.
@@ -163,9 +178,7 @@ fn configure_vulkan_loader(intel: bool, intel_preference: Option<&str>) -> Resul
     {
         return Ok(());
     }
-    let mut command =
-        std::process::Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
-    command.args(std::env::args_os().skip(1));
+    let mut command = restart_command()?;
     for (key, value) in environment {
         if let Some(value) = value {
             command.env(key, value);
@@ -204,9 +217,7 @@ pub fn configure_gtk_presentation() -> Result<(), String> {
     } else {
         None
     };
-    let mut command =
-        std::process::Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
-    command.args(std::env::args_os().skip(1));
+    let mut command = restart_command()?;
     let mut restart = false;
     let provider = std::env::var("__NV_PRIME_RENDER_OFFLOAD_PROVIDER").ok();
     for (key, value) in [

@@ -16,11 +16,27 @@ try {
         throw "Shrimply launcher not found: $launcher"
     }
     $directory = [IO.Path]::GetDirectoryName($launcher)
+    $ebi = Join-Path $directory 'ebi.exe'
     $env:Path = $machinePath
-    $systemCommand = Get-Command shrimply -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($systemCommand -and $systemCommand.Source -ine $launcher) {
-        throw "The system PATH already provides $($systemCommand.Source). Remove that command from the system PATH before installing this copy for your user."
+    foreach ($executable in @($launcher, $ebi)) {
+        $name = [IO.Path]::GetFileNameWithoutExtension($executable)
+        $systemCommand = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($systemCommand -and $systemCommand.Source -ine $executable) {
+            throw "The system PATH already provides $($systemCommand.Source). Remove that command from the system PATH before installing this copy for your user."
+        }
+    }
+    $alias = Get-Item -LiteralPath $ebi -Force -ErrorAction SilentlyContinue
+    if (!$alias) {
+        # Windows PowerShell resolves the link target as a wildcard path.
+        Push-Location -LiteralPath $directory
+        try {
+            New-Item -ItemType HardLink -Path 'ebi.exe' -Target 'shrimply.exe' | Out-Null
+        } finally {
+            Pop-Location
+        }
+    } elseif ($alias.LinkType -ne 'HardLink' -or $alias.Target -notcontains $launcher) {
+        throw "$ebi already exists and does not link to Shrimply"
     }
     $entries = @($userPath -split ';' | Where-Object {
         $_ -and $_.Trim('"').TrimEnd('\') -ine $directory.TrimEnd('\')

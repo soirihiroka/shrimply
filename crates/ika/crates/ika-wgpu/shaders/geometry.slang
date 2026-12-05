@@ -37,7 +37,7 @@ float4 shade(Vertex input) {
     let uv_dx = ddx(input.uv);
     let uv_dy = ddy(input.uv);
     let draw = draws[input.draw];
-    let opacity = geometry_opacity(input);
+    let opacity = geometry_opacity(input.position.xy, input.draw);
 
     if (draw.image.x == 5u) {
         return bicubic(input.uv) * opacity;

@@ -1,5 +1,6 @@
 use super::{RGBA, Renderer, generated, texture_2d, wgpu};
-use crate::generated::{GeneratedFrame, Source};
+use crate::generated::{CanvasCache, GeneratedFrame, Source};
+use ika::gpu::scene::Region;
 use shrimply_gpu_metal::webgpu;
 use shrimply_render_metal::{Buffer, ImportedFrame, Renderer as MetalRenderer};
 use shrimply_resource_pipeline::cache::Cache;
@@ -9,6 +10,7 @@ pub struct MetalOutput {
     renderer: Renderer,
     target: Option<([u32; 2], wgpu::Texture)>,
     video: Cache<u64, wgpu::TextureView>,
+    canvases: CanvasCache<(Buffer, usize)>,
     decoding: Vec<ImportedFrame>,
 }
 
@@ -19,6 +21,7 @@ impl MetalOutput {
             renderer: Renderer::new(device, queue),
             target: None,
             video: Cache::new(128 * 1024 * 1024, 4),
+            canvases: CanvasCache::default(),
             decoding: Vec::new(),
         })
     }
@@ -27,13 +30,16 @@ impl MetalOutput {
         &mut self,
         metal: &mut MetalRenderer,
         frame: &GeneratedFrame,
-    ) -> Result<(Buffer, usize), String> {
-        let size = generated::size(frame.render_size);
-        let pixels = match &frame.visual {
-            Source::Canvas(visual) => {
-                let canvas =
-                    visual.record(frame.render_size, frame.canvas_size, &frame.operations)?;
-                self.renderer.record_canvas(&canvas)?
+        bounded: bool,
+    ) -> Result<((Buffer, usize), Region), String> {
+        let key = frame.canvas_key(bounded);
+        if let Some(output) = self.canvases.get(key.as_ref()) {
+            return Ok(output);
+        }
+        let (pixels, region) = match &frame.visual {
+            Source::Canvas(_) => {
+                let (canvas, region) = frame.record_canvas(bounded)?.expect("generated canvas");
+                (self.renderer.record_canvas_region(&canvas, region)?, region)
             }
             Source::Ebi(visual) => {
                 for index in (0..self.decoding.len()).rev() {
@@ -55,15 +61,30 @@ impl MetalOutput {
                         .insert(id, std::sync::Arc::new(texture.clone()), bytes);
                     video.push((id, texture));
                 }
-                self.renderer.render_premultiplied(
-                    visual,
-                    frame.render_size,
-                    frame.canvas_size,
-                    &frame.operations,
-                    video,
-                )?
+                (
+                    self.renderer.render_premultiplied(
+                        visual,
+                        frame.render_size,
+                        frame.canvas_size,
+                        &frame.operations,
+                        video,
+                    )?,
+                    Region::full(generated::size(frame.render_size)),
+                )
             }
         };
+        let output = (self.pack_canvas(metal, &pixels, region.size)?, region);
+        let ((_, pitch), _) = &output;
+        self.canvases.insert(key, &output, pitch * region.size[1] as usize);
+        Ok(output)
+    }
+
+    fn pack_canvas(
+        &mut self,
+        metal: &mut MetalRenderer,
+        pixels: &wgpu::TextureView,
+        size: [u32; 2],
+    ) -> Result<(Buffer, usize), String> {
         let device = &self.renderer.device;
         let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
         if bytes <= device.limits().max_storage_buffer_binding_size {
@@ -73,7 +94,7 @@ impl MetalOutput {
             let mut encoder = device.create_command_encoder(&Default::default());
             self.renderer
                 .compositor
-                .pack_rgba(device, &mut encoder, &pixels, &output);
+                .pack_rgba(device, &mut encoder, pixels, &output);
             self.submit(encoder)?;
             return Ok((buffer, size[0] as usize * 4));
         }
@@ -96,7 +117,7 @@ impl MetalOutput {
         }
         let texture = &self.target.as_ref().expect("Ebi Metal target").1;
         self.renderer
-            .convert(&pixels, &texture.create_view(&Default::default()))?;
+            .convert(pixels, &texture.create_view(&Default::default()))?;
         let row_bytes = webgpu::rgba_row_bytes(size[0])? as usize;
         let length = row_bytes
             .checked_mul(size[1] as usize)

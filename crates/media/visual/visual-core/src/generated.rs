@@ -1,5 +1,6 @@
 //! Rasterization of retained native vectors through the Ika canvas.
-use ika::gpu::canvas::Operation;
+use ika::gpu::canvas::{Canvas, Operation};
+pub use ika::gpu::scene::Region;
 use shrimply_project_document::project::CanvasSize;
 use shrimply_project_evaluation::TransformExpressionCache;
 use shrimply_visual_modifiers::text_mask::{TextMaskDirection, TextMaskPartialMode};
@@ -47,6 +48,69 @@ pub struct GeneratedFrame {
     pub operations: Vec<VectorOperation>,
     pub render_size: CanvasSize,
     pub canvas_size: CanvasSize,
+}
+
+pub type CanvasKey = (crate::text::RasterKey, bool);
+
+/// Retain immutable generated layers, bounded by their actual GPU allocation.
+pub struct CanvasCache<T>(
+    shrimply_resource_pipeline::cache::Cache<CanvasKey, T, (T, Region)>,
+);
+
+impl<T: Clone> Default for CanvasCache<T> {
+    fn default() -> Self {
+        Self(shrimply_resource_pipeline::cache::Cache::new(64 * 1024 * 1024, 32))
+    }
+}
+
+impl<T: Clone> CanvasCache<T> {
+    pub fn get(&mut self, key: Option<&CanvasKey>) -> Option<(T, Region)> {
+        self.0.get(key?)
+    }
+
+    pub fn insert(&mut self, key: Option<CanvasKey>, output: &(T, Region), bytes: usize) {
+        if let Some(key) = key {
+            self.0.insert(key, output.clone(), bytes);
+        }
+    }
+
+    pub fn clear(&mut self) -> bool {
+        let used = self.0.usage().1 != 0;
+        self.0.clear();
+        used
+    }
+}
+
+impl GeneratedFrame {
+    pub fn canvas_bounds_supported(&self) -> bool {
+        matches!(self.visual, Source::Canvas(_))
+    }
+
+    pub fn canvas_key(&self, bounded: bool) -> Option<CanvasKey> {
+        let Source::Canvas(visual) = &self.visual else {
+            return None;
+        };
+        visual.text_key(self.render_size, self.canvas_size, &self.operations)
+            .map(|key| (key, bounded))
+    }
+
+    pub fn record_canvas(&self, bounded: bool) -> Result<Option<(Canvas, Region)>, String> {
+        let Source::Canvas(visual) = &self.visual else {
+            return Ok(None);
+        };
+        let canvas = visual.record(self.render_size, self.canvas_size, &self.operations)?;
+        let region = canvas_region(&canvas, bounded)?;
+        Ok(Some((canvas, region)))
+    }
+}
+
+pub fn canvas_region(canvas: &Canvas, bounded: bool) -> Result<Region, String> {
+    Ok(if bounded {
+        // Empty, transparent recordings have no native surface of their own.
+        canvas.content_region()?.unwrap_or(Region::full([1, 1]))
+    } else {
+        Region::full(canvas.size())
+    })
 }
 
 #[derive(Clone, PartialEq)]

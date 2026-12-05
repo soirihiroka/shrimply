@@ -399,6 +399,7 @@ impl Compositor {
                 result.extend(self.raster_morph(morph, size, external_masks, submissions)?);
                 continue;
             }
+            let mut generated_region = None;
             let buffer = match &layer.source {
                 Source::Image(image) => self.sources.image(&self.renderer, image)?,
                 Source::LivePreview(frame) => match &frame.pixels {
@@ -433,7 +434,12 @@ impl Compositor {
                     }
                 },
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
-                Source::Generated(frame) => self.render_generated(frame)?,
+                Source::Generated(frame) => {
+                    let bounded = frame.canvas_bounds_supported() && layer.accepts_bounded_canvas();
+                    let (buffer, region) = self.render_generated(frame, bounded)?;
+                    generated_region = bounded.then_some(region);
+                    buffer
+                }
                 Source::Background(uniforms) => {
                     let (buffer, submission) = self.renderer.background(uniforms)?;
                     submissions.push(submission);
@@ -485,6 +491,15 @@ impl Compositor {
                 }
                 Source::RasterMorph(_) => unreachable!("handled before source rendering"),
             };
+            if let Some(region) = generated_region {
+                let mut parameters = layer.parameters;
+                shrimply_render_core::place_canvas_region(
+                    &mut parameters, region,
+                );
+                parameters.rgba_pitch = parameters.source_width as usize * size_of::<u32>();
+                result.push((parameters, buffer));
+                continue;
+            }
             let (mut parameters, buffer) = effects::apply_layer(
                 &mut self.renderer,
                 layer,

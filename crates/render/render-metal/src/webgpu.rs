@@ -2,9 +2,7 @@ use crate::{Buffer, Frame, Renderer, Submission};
 use objc2_metal::{MTLBuffer, MTLCommandBuffer, MTLCommandQueue};
 use shrimply_gpu_metal::webgpu;
 use shrimply_render_core::{
-    LayerKind, Nv12LayerParams, VideoSampleMethod,
-    math::aligned_rgba_layer,
-    webgpu::{AlignedCompositor, AlignedLayer},
+    Nv12LayerParams, aligned_rgba_region, webgpu::{AlignedCompositor, AlignedLayer},
 };
 
 pub(crate) struct Compositor {
@@ -20,38 +18,30 @@ impl Renderer {
         size: [u32; 2],
         background: u32,
     ) -> Result<Option<Frame>, String> {
-        let [width, height] = size;
         let layers = layers
             .iter()
             .filter(|(params, _)| params.opacity.clamp(0.0, 1.0) > 0.0);
-        if width == 0
-            || height == 0
-            || layers.clone().next().is_none()
-            || !layers.clone().all(|(params, _)| {
-                let mut params = *params;
-                if matches!(
-                    params.sample_method,
-                    VideoSampleMethod::Bilinear | VideoSampleMethod::Bicubic
-                ) {
-                    params.sample_method = VideoSampleMethod::Nearest;
-                }
-                params.kind == LayerKind::Rgba
-                    && params.motion_transform_offset == 0
-                    && aligned_rgba_layer(&params, width, height)
-            })
-        {
+        let mut planned = Vec::new();
+        for (params, source) in layers {
+            if params.motion_transform_offset != 0
+                || params.rgba_pitch != params.source_width as usize * size_of::<u32>()
+            {
+                return Ok(None);
+            }
+            let Some(region) = aligned_rgba_region(params, size)
+            else {
+                return Ok(None);
+            };
+            let bytes = rgba_bytes(region.size)?;
+            if (source.metal().length() as u64) < bytes {
+                return Err("Invalid RGBA layer buffer for Metal composition".into());
+            }
+            planned.push((params, source, region, bytes));
+        }
+        if planned.is_empty() {
             return Ok(None);
         }
-        let bytes = u64::from(width)
-            .checked_mul(u64::from(height))
-            .and_then(|pixels| pixels.checked_mul(4))
-            .ok_or("Metal canvas size overflow")?;
-        if layers
-            .clone()
-            .any(|(_, buffer)| (buffer.metal().length() as u64) < bytes)
-        {
-            return Err("Invalid RGBA layer buffer for Metal composition".into());
-        }
+        let bytes = rgba_bytes(size)?;
         if self.compositor.is_none() {
             let (device, queue) = webgpu::for_queue(self.device(), self.queue())?;
             let aligned = AlignedCompositor::new(&device);
@@ -70,9 +60,10 @@ impl Renderer {
             .allocate(usize::try_from(bytes).map_err(|_| "Metal canvas exceeds address space")?)?;
         let usage = wgpu::BufferUsages::STORAGE;
         let target = webgpu::buffer(device, &output, bytes, usage)?;
-        let sources = layers
-            .map(|(params, source)| {
-                webgpu::buffer(device, source, bytes, usage).map(|source| (*params, source))
+        let sources = planned
+            .into_iter()
+            .map(|(params, source, region, bytes)| {
+                webgpu::buffer(device, source, bytes, usage).map(|source| (params, source, region))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -82,8 +73,9 @@ impl Renderer {
             size,
             background,
             &target,
-            sources.iter().map(|(params, source)| AlignedLayer {
+            sources.iter().map(|(params, source, region)| AlignedLayer {
                 source,
+                region: *region,
                 mode: params.blend_mode,
                 opacity: params.opacity,
             }),
@@ -106,4 +98,10 @@ impl Renderer {
             output,
         }))
     }
+}
+
+fn rgba_bytes([width, height]: [u32; 2]) -> Result<u64, String> {
+    (u64::from(width) * u64::from(height))
+        .checked_mul(4)
+        .ok_or_else(|| "Metal canvas size overflow".into())
 }

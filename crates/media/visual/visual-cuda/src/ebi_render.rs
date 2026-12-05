@@ -92,7 +92,8 @@ impl VisualData for DeferredEbi {
         &self,
         compositor: &mut CudaVideoCompositor,
         operations: &[crate::layer::VectorOperation],
-    ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
+        _bounded: bool,
+    ) -> Result<crate::layer::RasterizedVisual, String> {
         compositor
             .render_ebi(
                 self.canvas,
@@ -100,6 +101,6 @@ impl VisualData for DeferredEbi {
                 &shrimply_visual_core::ebi::RecordedVisual::new(self.recording.clone()),
                 operations,
             )
-            .map(Rc::new)
+            .map(|frame| (Rc::new(frame), [0; 2]))
     }
 }

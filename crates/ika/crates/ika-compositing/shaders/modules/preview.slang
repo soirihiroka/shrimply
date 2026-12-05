@@ -919,20 +919,109 @@ uint composite_pixel(Nv12LayerParams *layers, BufferIndex layer_count,
   }
   return pixel;
 }
+uint aligned_rgba(Nv12LayerParams p, uint2 pixel) {
+  uint2 texel = uint2(int2(pixel) + int2(p.inverse.z_axis.xy));
+  if (any(texel >= uint2(p.source_width, p.source_height)))
+    return 0u;
+  BufferIndex row = BufferIndex(texel.y) * (buffer_pitch(p.rgba_pitch) / 4u);
+  return p.rgba[row + texel.x];
+}
+
+Color finish_aligned_rgba(uint rgba) {
+  Color p = color_premultiply(color_from_rgba(rgba));
+  return finish_rgba_sample(float4(p.r, p.g, p.b, p.a));
+}
+
 #if defined(SHRIMPLY_VULKAN)
-// The host verifies packed, canvas-sized, identity-mapped normal RGBA layers.
-// Keep the generic sampler's premultiplication, clamping and per-layer rounding.
 uint composite_aligned_rgba_pixel(uint i, Nv12LayerParams *layers,
     BufferIndex layer_count, uint background) {
   uint pixel = background;
+  uint width = layers[0].canvas_width;
+  uint2 point = uint2(i % width, i / width);
   for (BufferIndex index = 0; index < layer_count; ++index) {
     Nv12LayerParams layer = layers[index];
-    Color p = color_premultiply(color_from_rgba(layer.rgba[i]));
-    Color source = finish_rgba_sample(float4(p.r, p.g, p.b, p.a));
+    Color source = finish_aligned_rgba(aligned_rgba(layer, point));
     pixel = color_to_rgba(blend_over(source, color_from_rgba(pixel),
         LayerBlendMode::Normal, source.a * layer.opacity, true));
   }
   return pixel;
+}
+#else
+float2 load_chroma_pair(Nv12LayerParams p, int2 position, uint2 size) {
+  // Transparent addressing in the general sampler substitutes neutral chroma.
+  if (any(uint2(position) >= size))
+    return float2(0.5f);
+  BufferIndex offset = BufferIndex(position.y) * buffer_pitch(p.uv_pitch) +
+                       BufferIndex(position.x) * 2u;
+  return float2(load_byte(p.uv_plane, offset),
+                load_byte(p.uv_plane, offset + 1u)) / 255.0f;
+}
+
+float2 aligned_chroma(Nv12LayerParams p, uint2 pixel) {
+  uint2 size = (uint2(p.source_width, p.source_height) + 1u) / 2u;
+  VideoSampleMethod method = layer_sample_method(p);
+  if (method == VideoSampleMethod::Nearest)
+    return load_chroma_pair(p, int2(pixel / 2u), size);
+
+  // At 1:1, the two chroma phases are 1/4 and 3/4. Luma is on a texel center.
+  float2 position = float2(pixel) * 0.5f - 0.25f;
+  int2 base = int2(floor(position));
+  float2 fraction = position - float2(base);
+  if (method == VideoSampleMethod::Bilinear) {
+    float2 a = load_chroma_pair(p, base, size),
+           b = load_chroma_pair(p, base + int2(1, 0), size),
+           c = load_chroma_pair(p, base + int2(0, 1), size),
+           d = load_chroma_pair(p, base + int2(1, 1), size);
+    return lerp(lerp(a, b, fraction.x), lerp(c, d, fraction.x), fraction.y);
+  }
+
+  float2 value = float2(0.0f);
+  float total = 0.0f;
+  [unroll]
+  for (int y = -1; y <= 2; ++y) {
+    float wy = filter_weight(fraction.y - float(y), VideoSampleMethod::Bicubic);
+    [unroll]
+    for (int x = -1; x <= 2; ++x) {
+      float weight = filter_weight(fraction.x - float(x), VideoSampleMethod::Bicubic) * wy;
+      value += load_chroma_pair(p, base + int2(x, y), size) * weight;
+      total += weight;
+    }
+  }
+  return clamp(value / total, 0.0f, 1.0f);
+}
+
+// The host verifies full-size video and pixel-aligned RGBA rectangles.
+// Use a small kernel so the general sampler's filters and blend modes do not
+// consume registers for the common case.
+[shader("compute")][numthreads(32, 8, 1)] void
+composite_aligned_layers(uint3 id : SV_DispatchThreadID,
+                         uniform Nv12LayerParams *layers,
+                         uniform BufferIndex layer_count, uniform uint *output,
+                         uniform uint width, uniform uint height, uniform uint background) {
+  if (id.x >= width || id.y >= height)
+    return;
+  uint pixel = background;
+  for (BufferIndex index = 0; index < layer_count; ++index) {
+    Nv12LayerParams p = layers[index];
+    Color source;
+    if (layer_kind(p) == LayerKind::Nv12) {
+      BufferIndex row = BufferIndex(id.y) * buffer_pitch(p.y_pitch);
+      float luma = float(load_byte(p.y_plane, row + id.x)) / 255.0f;
+      float2 chroma = aligned_chroma(p, id.xy) - 0.5f;
+      source = from_bt709_ycbcr(luma, chroma.x, chroma.y, 1.0f);
+    } else {
+      uint rgba = aligned_rgba(p, id.xy);
+      if ((rgba >> 24u) == 0u) {
+        if ((pixel >> 24u) == 0u)
+          pixel = 0u;
+        continue;
+      }
+      source = finish_aligned_rgba(rgba);
+    }
+    pixel = color_to_rgba(blend_over(source, color_from_rgba(pixel),
+        LayerBlendMode::Normal, source.a * p.opacity, true));
+  }
+  output[BufferIndex(id.y) * width + id.x] = pixel;
 }
 #endif
 
@@ -946,7 +1035,7 @@ composite_nv12_layers(uint3 id : SV_DispatchThreadID,
   if (i >= output_count)
     return;
 #if defined(SHRIMPLY_VULKAN)
-  if ((COMPOSITE_OPTIONS & ALIGNED_RGBA) != 0u) {
+  if (layer_count != 0u && (COMPOSITE_OPTIONS & ALIGNED_RGBA) != 0u) {
     output[i] = composite_aligned_rgba_pixel(i, layers, layer_count, background);
     return;
   }

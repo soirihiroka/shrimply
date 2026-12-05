@@ -768,7 +768,7 @@ impl Renderer {
         }
         let aligned = parameters
             .iter()
-            .all(|p| shrimply_render_core::math::aligned_rgba_layer(p, width, height));
+            .all(|p| shrimply_render_core::aligned_rgba_region(p, [width, height]).is_some());
         if aligned {
             shrimply_profiling::increment("Vulkan rendering / Aligned RGBA compositions");
         }

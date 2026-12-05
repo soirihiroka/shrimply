@@ -2,9 +2,8 @@ import scene_geometry;
 
 struct StrokeVertex {
     float4 position : SV_Position;
-    [[vk::location(0)]] noperspective float2 local : TEXCOORD0;
-    [[vk::location(1)]] sample float2 radial : TEXCOORD1;
-    [[vk::location(2)]] nointerpolation uint draw : TEXCOORD2;
+    [[vk::location(0)]] sample float2 radial : TEXCOORD0;
+    [[vk::location(1)]] nointerpolation uint draw : TEXCOORD1;
 };
 
 float3 stroke_project(float3 world, Paint paint) {
@@ -44,7 +43,7 @@ StrokeVertex stroke_vertex(
     let xy = float3(local, 1.0);
     let position = float4(dot(paint.radial[0].xyz, xy), dot(paint.radial[1].xyz, xy),
                            clamp(center.z, 0.0, 1.0), 1.0);
-    StrokeVertex result = {position, local, radial, draw};
+    StrokeVertex result = {position, radial, draw};
     return result;
 }
 
@@ -53,10 +52,9 @@ float4 stroke_fragment(StrokeVertex input) : SV_Target {
     if (dot(input.radial, input.radial) > 1.0) {
         discard;
     }
-    let paint = draws[input.draw];
-    Vertex vertex_input = {input.position, input.local, float2(0.), input.draw, float3(0.)};
-    if (geometry_opacity(vertex_input) < 1.0) {
+    if (geometry_opacity(input.position.xy, input.draw) < 1.0) {
         discard;
     }
+    let paint = draws[input.draw];
     return stops[paint.stops.x].color;
 }

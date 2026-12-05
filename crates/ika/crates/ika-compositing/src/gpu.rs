@@ -195,6 +195,7 @@ pub struct AlignedCompositor(wgpu::ComputePipeline);
 
 pub struct AlignedLayer<'a> {
     pub source: &'a wgpu::Buffer,
+    pub region: crate::Region,
     pub mode: LayerBlendMode,
     pub opacity: f32,
 }
@@ -221,6 +222,9 @@ impl AlignedCompositor {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&self.0);
         for (index, layer) in layers.into_iter().enumerate() {
+            let first = index == 0;
+            let [left, top] = layer.region.origin;
+            let [source_width, source_height] = layer.region.size;
             let mut parameters = [0; ALIGNED_LAYER_SIZE];
             for (offset, value) in [
                 (ALIGNED_LAYER_WIDTH_OFFSET, width),
@@ -228,7 +232,11 @@ impl AlignedCompositor {
                 (ALIGNED_LAYER_MODE_OFFSET, layer.mode as u32),
                 (ALIGNED_LAYER_OPACITY_OFFSET, layer.opacity.to_bits()),
                 (ALIGNED_LAYER_BACKGROUND_OFFSET, background),
-                (ALIGNED_LAYER_FIRST_OFFSET, u32::from(index == 0)),
+                (ALIGNED_LAYER_FIRST_OFFSET, u32::from(first)),
+                (ALIGNED_LAYER_LEFT_OFFSET, left),
+                (ALIGNED_LAYER_TOP_OFFSET, top),
+                (ALIGNED_LAYER_SOURCE_WIDTH_OFFSET, source_width),
+                (ALIGNED_LAYER_SOURCE_HEIGHT_OFFSET, source_height),
             ] {
                 put_word(&mut parameters, offset, value);
             }
@@ -252,7 +260,9 @@ impl AlignedCompositor {
                 ],
             });
             pass.set_bind_group(PACKED_RGBA_GROUP, &resources, &[]);
-            dispatch(&mut pass, size, COMPOSITE_ALIGNED_WORKGROUP);
+            // The first layer also initializes the uncovered output.
+            let extent = if first { size } else { layer.region.size };
+            dispatch(&mut pass, extent, COMPOSITE_ALIGNED_WORKGROUP);
         }
     }
 }

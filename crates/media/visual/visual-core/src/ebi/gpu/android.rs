@@ -1,6 +1,7 @@
 use super::{Renderer, generated, wgpu};
 use crate::generated::GeneratedFrame;
 use crate::generated::Source;
+use ika::gpu::scene::Region;
 use shrimply_gpu_vulkan::{HardwareOutput, device_for_uuid};
 
 pub struct AndroidOutput {
@@ -17,8 +18,17 @@ impl AndroidOutput {
         })
     }
 
-    pub fn render(&mut self, frame: &GeneratedFrame) -> Result<&HardwareOutput, String> {
-        let size = generated::size(frame.render_size);
+    pub fn render(
+        &mut self,
+        frame: &GeneratedFrame,
+        bounded: bool,
+    ) -> Result<(&HardwareOutput, Region), String> {
+        let recording = frame.record_canvas(bounded)?;
+        let region = recording.as_ref().map_or_else(
+            || Region::full(generated::size(frame.render_size)),
+            |(_, region)| *region,
+        );
+        let size = region.size;
         let renderer = &mut self.renderer;
         if self
             .target
@@ -40,14 +50,13 @@ impl AndroidOutput {
                 &frame.operations,
                 &view,
             )?,
-            Source::Canvas(visual) => {
-                let canvas =
-                    visual.record(frame.render_size, frame.canvas_size, &frame.operations)?;
-                let pixels = renderer.record_canvas(&canvas)?;
+            Source::Canvas(_) => {
+                let (canvas, region) = recording.expect("generated canvas");
+                let pixels = renderer.record_canvas_region(&canvas, region)?;
                 renderer.convert(&pixels, &view)?;
             }
         }
         target.transfer(&renderer.device, &renderer.queue, false)?;
-        Ok(target)
+        Ok((target, region))
     }
 }

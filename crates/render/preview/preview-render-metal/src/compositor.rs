@@ -500,18 +500,21 @@ impl Compositor {
                 layers.append(&mut rendered);
                 continue;
             }
+            let mut generated_region = None;
             let (mut buffer, rgba_pitch) = match &layer.source {
                 Source::Generated(frame) => {
+                    let bounded = frame.canvas_bounds_supported() && layer.accepts_bounded_canvas();
                     let compute = self.compute.as_mut().expect("initialized Metal compositor");
                     if self.ebi_gpu.is_none() {
                         self.ebi_gpu =
                             Some(shrimply_visual_core::ebi::gpu::MetalOutput::new(compute)?);
                     }
-                    let (buffer, pitch) = self
+                    let ((buffer, pitch), region) = self
                         .ebi_gpu
                         .as_mut()
                         .expect("Metal canvas renderer")
-                        .render(compute, frame)?;
+                        .render(compute, frame, bounded)?;
+                    generated_region = bounded.then_some(region);
                     (buffer, Some(pitch))
                 }
                 Source::Group(children) => {
@@ -682,6 +685,11 @@ impl Compositor {
                 Source::RasterMorph(_) => unreachable!("handled before source rendering"),
             };
             let mut parameters = layer.parameters;
+            if let Some(region) = generated_region {
+                shrimply_render_core::place_canvas_region(
+                    &mut parameters, region,
+                );
+            }
             if let Some(rgba_pitch) = rgba_pitch {
                 parameters.rgba_pitch = rgba_pitch;
                 let packed_pitch = parameters.source_width as usize * size_of::<u32>();
@@ -706,6 +714,10 @@ impl Compositor {
                     buffer = packed;
                     parameters.rgba_pitch = packed_pitch;
                 }
+            }
+            if generated_region.is_some() {
+                layers.push((parameters, buffer));
+                continue;
             }
             let renderer = self.compute.as_mut().expect("initialized Metal compositor");
             layers.push(super::effects::apply_layer(

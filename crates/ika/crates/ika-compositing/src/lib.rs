@@ -6,8 +6,88 @@ mod gpu;
 pub use gpu::{AlignedCompositor, AlignedLayer, Compositor, PixelPipeline};
 
 use panko::Color;
+
+extern crate self as ika_compositing;
+
+#[cfg(feature = "native")]
+pub mod native;
+
+#[repr(u8)]
+#[derive(
+    Clone, Copy, Debug, Default, Eq, Hash, PartialEq, serde::Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoSampleMethod {
+    #[default]
+    Bicubic = 2,
+    Nearest = 0,
+    Bilinear = 1,
+    Mitchell = 3,
+    Lanczos2 = 4,
+    Fsr1Easu = 5,
+    NvidiaImageScaling = 6,
+    Anime4k = 7,
+    Anime4kSrgan = 8,
+    Xbrz = 9,
+    Lanczos3 = 10,
+}
+
+impl VideoSampleMethod {
+    pub fn samples_texel_centers_exactly(self) -> bool {
+        matches!(self, Self::Nearest | Self::Bilinear | Self::Bicubic)
+    }
+}
+
+#[cfg(all(feature = "cuda", target_os = "linux"))]
+unsafe impl shrimply_gpu_cuda::DeviceCopy for VideoSampleMethod {}
+
+
 pub use panko::ColorCorrectionParams;
 use serde::{Deserialize, Serialize};
+
+/// A device-space rectangle with a pixel-aligned origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    pub origin: [u32; 2],
+    pub size: [u32; 2],
+}
+
+impl Region {
+    pub fn full(size: [u32; 2]) -> Self {
+        Self { origin: [0; 2], size }
+    }
+
+    pub fn fits(self, size: [u32; 2]) -> bool {
+        (0..2).all(|axis| {
+            self.size[axis] > 0
+                && self.origin[axis]
+                    .checked_add(self.size[axis])
+                    .is_some_and(|end| end <= size[axis])
+        })
+    }
+
+    /// A texture placed by an integer translation, with no resampling.
+    pub fn from_inverse_translation(
+        inverse: panko::Mat3,
+        source: [u32; 2],
+        target: [u32; 2],
+    ) -> Option<Self> {
+        if inverse.x_axis != panko::Vec3::X || inverse.y_axis != panko::Vec3::Y
+            || inverse.z_axis.z != 1.
+        {
+            return None;
+        }
+        let offset = [-inverse.z_axis.x, -inverse.z_axis.y];
+        if !offset.iter().all(|&pixel| pixel >= 0. && pixel == pixel.floor()) {
+            return None;
+        }
+        let region = Self {
+            origin: offset.map(|pixel| pixel as u32),
+            size: source,
+        };
+        region.fits(target).then_some(region)
+    }
+}
 
 /// An ordered, alpha-preserving effect on straight RGBA.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

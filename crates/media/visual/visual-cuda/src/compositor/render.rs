@@ -949,12 +949,7 @@ impl FrameItemRenderer<'_> {
         };
         let _measurement = shrimply_profiling::measure("Video item / Build layer");
         visual
-            .into_layer(
-                self.compositor,
-                render_canvas,
-                (&self.sequence_path, track_id, item.id),
-                &mut self.sessions.sources,
-            )
+            .into_layer(self.compositor, render_canvas)
             .map(Some)
     }
 
@@ -1496,9 +1491,9 @@ impl FrameItemRenderer<'_> {
                     }));
                 }
                 let (source, source_compositing) =
-                    self.materialize_morph_endpoint(source, source_canvas, track_id, outgoing.id)?;
+                    self.materialize_morph_endpoint(source, source_canvas)?;
                 let (target, target_compositing) =
-                    self.materialize_morph_endpoint(target, target_canvas, track_id, incoming.id)?;
+                    self.materialize_morph_endpoint(target, target_canvas)?;
                 let flow = self.compositor.estimate_optical_flow(&source, &target)?;
                 Ok(Some(CachedMorph::OpticalFlow {
                     source,
@@ -1531,15 +1526,8 @@ impl FrameItemRenderer<'_> {
         &mut self,
         visual: Visual,
         render_canvas: shrimply_project_document::project::CanvasSize,
-        track_id: Uuid,
-        item_id: Uuid,
     ) -> Result<(Rc<crate::gpu::VisualFrame>, ResolvedCompositing), String> {
-        let mut layer = visual.into_layer(
-            self.compositor,
-            render_canvas,
-            (&self.sequence_path, track_id, item_id),
-            &mut self.sessions.sources,
-        )?;
+        let mut layer = visual.into_layer(self.compositor, render_canvas)?;
         let compositing = match &mut layer {
             VideoLayer::Nv12 { compositing, .. } | VideoLayer::Rgba { compositing, .. } => {
                 let original = *compositing;
@@ -1783,12 +1771,7 @@ impl FrameItemRenderer<'_> {
                 return Ok(None);
             }
         };
-        let layer = visual.into_layer(
-            self.compositor,
-            render_canvas,
-            (&self.sequence_path, track_id, alpha_item.id),
-            &mut self.sessions.sources,
-        )?;
+        let layer = visual.into_layer(self.compositor, render_canvas)?;
         let layer = self
             .compositor
             .render_layer_to_rgba(render_canvas, &layer)

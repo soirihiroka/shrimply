@@ -23,6 +23,10 @@ struct AlignedLayer {
   float opacity;
   uint background;
   uint first;
+  uint left;
+  uint top;
+  uint source_width;
+  uint source_height;
 };
 [[vk::binding(5, 0)]] ConstantBuffer<AlignedLayer> aligned_layer;
 [[vk::binding(6, 0)]] RWStructuredBuffer<uint> aligned_output;
@@ -99,12 +103,23 @@ float4 buffer_rgba(float4 position : SV_Position) : SV_Target {
 
 [shader("compute")][numthreads(16, 16, 1)]
 void composite_aligned(uint3 id : SV_DispatchThreadID) {
-  if (id.x >= aligned_layer.width || id.y >= aligned_layer.height)
+  let origin = uint2(aligned_layer.left, aligned_layer.top);
+  let extent = uint2(aligned_layer.source_width, aligned_layer.source_height);
+  bool first = aligned_layer.first != 0u;
+  let pixel = first ? id.xy : origin + id.xy;
+  if (pixel.x >= aligned_layer.width || pixel.y >= aligned_layer.height)
     return;
-  let index = id.y * aligned_layer.width + id.x;
-  let source = color_from_rgba(packed_rgba.Load(4u * index));
+  let local = pixel - origin;
+  let index = pixel.y * aligned_layer.width + pixel.x;
+  if (any(local >= extent)) {
+    if (first)
+      aligned_output[index] = aligned_layer.background;
+    return;
+  }
+  let source_index = local.y * aligned_layer.source_width + local.x;
+  let source = color_from_rgba(packed_rgba.Load(4u * source_index));
   uint bottom = aligned_layer.background;
-  if (aligned_layer.first == 0u) bottom = aligned_output[index];
+  if (!first) bottom = aligned_output[index];
   let result = blend_over(source, color_from_rgba(bottom), LayerBlendMode(aligned_layer.mode),
                           source.a * aligned_layer.opacity, true);
   aligned_output[index] = color_to_rgba(result);

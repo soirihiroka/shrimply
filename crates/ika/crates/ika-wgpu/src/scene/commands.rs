@@ -1,4 +1,5 @@
 use ika_2d::{Corners, Mesh, Rect, box_contains};
+pub use ika_compositing::Region;
 use panko::{Affine2, Color, LayerBlendMode, Vec2, Vec3};
 use std::sync::Arc;
 
@@ -92,12 +93,6 @@ impl Brush {
             a[3]
         }
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Region {
-    pub origin: [u32; 2],
-    pub size: [u32; 2],
 }
 
 /// Tessellated 2D geometry with optional depth and lighting.

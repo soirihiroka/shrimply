@@ -4,6 +4,7 @@ set -eu
 case "$HOME" in /*) ;; *) echo 'The host HOME directory must be absolute' >&2; exit 1 ;; esac
 bin="$HOME/.local/bin"
 target="$bin/shrimply"
+ebi="$bin/ebi"
 
 if [ "$1" = status ]; then
     if [ -e "$target" ] || [ -L "$target" ]; then
@@ -14,23 +15,27 @@ if [ "$1" = status ]; then
     exit 0
 fi
 
-[ "$1" = install ] && [ -n "$2" ] || exit 1
+[ "$1" = install ] && { [ -n "$2" ] || [ -n "$3" ]; } || exit 1
 [ ! -d "$target" ] || { echo "$target is a directory; it cannot be replaced" >&2; exit 1; }
+if [ -e "$ebi" ] || [ -L "$ebi" ]; then
+    [ -L "$ebi" ] && [ "$(readlink "$ebi")" = shrimply ] ||
+        { echo "$ebi already exists and does not link to shrimply" >&2; exit 1; }
+fi
 mkdir -p "$bin"
 
-# Prepare the launcher in the same directory, then replace the directory entry.
-# Never follow an existing symlink and overwrite its executable.
-temporary=$(mktemp "$bin/.shrimply-cli.XXXXXX")
-trap 'rm -f "$temporary"' EXIT HUP INT TERM
-printf '#!/bin/sh\n# Shrimply CLI launcher\n%s\n' "$2" > "$temporary"
-chmod 755 "$temporary"
-
 # If Shrimply itself is already installed here, keep the actual application.
-if [ -n "$3" ] && [ "$target" -ef "$3" ]; then
-    rm -f "$temporary"
-else
-    mv -f "$temporary" "$target"
+if [ -z "$3" ] || [ ! "$target" -ef "$3" ]; then
+    temporary=$(mktemp -d "$bin/.shrimply-cli.XXXXXX")
+    trap 'rm -f "$temporary/shrimply"; rmdir "$temporary"' EXIT HUP INT TERM
+    if [ -n "$3" ]; then
+        ln -s "$3" "$temporary/shrimply"
+    else
+        printf '#!/bin/sh\n# Shrimply CLI launcher\n%s\n' "$2" > "$temporary/shrimply"
+        chmod 755 "$temporary/shrimply"
+    fi
+    mv -f "$temporary/shrimply" "$target"
 fi
+[ -L "$ebi" ] || ln -s shrimply "$ebi"
 
 # Put our command first, including when another Shrimply distribution is installed.
 setup='\n# Shrimply CLI PATH\ncase "$PATH" in "$HOME/.local/bin"|"$HOME/.local/bin":*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac\n'

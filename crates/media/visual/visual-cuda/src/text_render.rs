@@ -4,7 +4,6 @@ use crate::visual_source::{VisualElement, VisualRender, VisualRenderRequest, Vis
 use shrimply_project_document::project::{CanvasSize, VideoItem};
 use shrimply_project_evaluation::TransformExpressionCache;
 pub use shrimply_visual_core::text::decoration_outset;
-use std::rc::Rc;
 use uuid::Uuid;
 
 pub struct TextElement {
@@ -78,7 +77,8 @@ impl VisualData for DeferredTextFrame {
         &self,
         compositor: &mut CudaVideoCompositor,
         operations: &[crate::layer::VectorOperation],
-    ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
+        bounded: bool,
+    ) -> Result<crate::layer::RasterizedVisual, String> {
         let mut operations = operations.to_vec();
         let masks = shrimply_visual_core::text::take_masks(&mut operations);
         compositor.render_generated_visual(
@@ -89,6 +89,7 @@ impl VisualData for DeferredTextFrame {
                 masks: &masks,
             },
             &operations,
+            bounded,
         )
     }
 }

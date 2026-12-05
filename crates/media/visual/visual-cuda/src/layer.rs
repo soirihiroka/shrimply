@@ -6,11 +6,9 @@ use panko_geometry::ComposedTransform2D;
 use crate::gpu::modifiers::GpuModifier;
 use crate::gpu::{CudaVideoCompositor, VisualFrame};
 use crate::visual_bounds::ResolvedVisualBounds;
-use crate::visual_source::VisualSourceCache;
 use shrimply_project_document::project::{
     CanvasSize, LayerBlendMode, TextureAddressMode, VideoSampleMethod,
 };
-use uuid::Uuid;
 
 #[derive(Clone)]
 pub enum VideoLayer {
@@ -66,12 +64,14 @@ pub enum GpuFrame {
     Rgba(Rc<VisualFrame>),
 }
 
+pub(crate) type RasterizedVisual = (Rc<VisualFrame>, [u32; 2]);
+
 pub(crate) trait VisualData {
     fn morph_scene(&self) -> Option<crate::vector_morph::MorphScene> {
         None
     }
 
-    /// Draws this source and every queued vector operation into a project-sized Ika canvas.
+    /// Draws this source and every queued vector operation before rasterization.
     ///
     /// `operations` are part of vector rendering, not post-raster layer state. In particular,
     /// transforms (including shear), opacity, repeats, and vector transitions are retained by Ika so
@@ -81,7 +81,8 @@ pub(crate) trait VisualData {
         &self,
         compositor: &mut CudaVideoCompositor,
         operations: &[VectorOperation],
-    ) -> Result<Rc<VisualFrame>, String>;
+        bounded: bool,
+    ) -> Result<RasterizedVisual, String>;
 }
 
 pub use shrimply_visual_core::generated::{TextMaskOperation, VectorOperation};
@@ -321,12 +322,10 @@ impl Visual {
         self,
         compositor: &mut CudaVideoCompositor,
         canvas: CanvasSize,
-        cache_scope: (&[Uuid], Uuid, Uuid),
-        cache: &mut VisualSourceCache,
     ) -> Result<VideoLayer, String> {
         match self {
-            Self::Vector(value) => value.0.into_layer(compositor, canvas, cache_scope, cache),
-            Self::Raster(value) => value.0.into_layer(compositor, canvas, cache_scope, cache),
+            Self::Vector(value) => value.0.into_layer(compositor, canvas),
+            Self::Raster(value) => value.0.into_layer(compositor, canvas),
         }
     }
 }
@@ -336,8 +335,6 @@ impl LazyVisual {
         self,
         compositor: &mut CudaVideoCompositor,
         canvas: CanvasSize,
-        cache_scope: (&[Uuid], Uuid, Uuid),
-        cache: &mut VisualSourceCache,
     ) -> Result<VideoLayer, String> {
         let mut execution = ExecutionState::Prepared {
             source: self.source,
@@ -351,14 +348,14 @@ impl LazyVisual {
                 PlannedOperation::Spatial(operation) => operation(execution.state_mut()),
                 PlannedOperation::Pixel(modifier) => {
                     let (frame, state) = execution
-                        .materialize(compositor, canvas, cache_scope, cache)?
+                        .materialize(compositor, false)?
                         .into_materialized();
                     let (frame, state) = apply_pixel(compositor, canvas, frame, state, &*modifier)?;
                     execution = ExecutionState::Materialized { frame, state };
                 }
                 PlannedOperation::PreservingPixel(modifier) => {
                     let (frame, state) = execution
-                        .materialize(compositor, canvas, cache_scope, cache)?
+                        .materialize(compositor, false)?
                         .into_materialized();
                     let frame = apply_preserving_pixel(
                         compositor,
@@ -370,7 +367,7 @@ impl LazyVisual {
                 }
                 PlannedOperation::Rasterize(sample_method) => {
                     execution.state_mut().sampling = sample_method;
-                    execution = execution.materialize(compositor, canvas, cache_scope, cache)?;
+                    execution = execution.materialize(compositor, false)?;
                 }
                 PlannedOperation::MeshFlow {
                     grid_width,
@@ -378,7 +375,7 @@ impl LazyVisual {
                     source_offsets,
                 } => {
                     let (frame, state) = execution
-                        .materialize(compositor, canvas, cache_scope, cache)?
+                        .materialize(compositor, false)?
                         .into_materialized();
                     let frame = apply_mesh_flow(
                         compositor,
@@ -392,7 +389,7 @@ impl LazyVisual {
                 }
                 PlannedOperation::MotionBlur(transforms) => {
                     let (frame, state) = execution
-                        .materialize(compositor, canvas, cache_scope, cache)?
+                        .materialize(compositor, false)?
                         .into_materialized();
                     let (frame, state) =
                         apply_motion_blur(compositor, canvas, frame, state, transforms)?;
@@ -404,7 +401,7 @@ impl LazyVisual {
                         "alpha mask branches cannot be nested"
                     );
                     let (frame, state) = execution
-                        .materialize(compositor, canvas, cache_scope, cache)?
+                        .materialize(compositor, false)?
                         .into_materialized();
                     alpha_mask_branch = Some(AlphaMaskBranch {
                         original: frame.clone(),
@@ -418,7 +415,7 @@ impl LazyVisual {
                         .take()
                         .expect("alpha mask branch ended before it began");
                     let (affected, state) = execution
-                        .materialize(compositor, canvas, cache_scope, cache)?
+                        .materialize(compositor, false)?
                         .into_materialized();
                     let (frame, state) =
                         apply_alpha_mask_branch(compositor, canvas, branch, affected, state)?;
@@ -433,7 +430,7 @@ impl LazyVisual {
         );
 
         let (frame, state) = execution
-            .materialize(compositor, canvas, cache_scope, cache)?
+            .materialize(compositor, true)?
             .into_materialized();
         Ok(frame_layer(frame, state))
     }
@@ -528,9 +525,7 @@ impl ExecutionState {
     fn materialize(
         self,
         compositor: &mut CudaVideoCompositor,
-        _canvas: CanvasSize,
-        _cache_scope: (&[Uuid], Uuid, Uuid),
-        _cache: &mut VisualSourceCache,
+        bounded: bool,
     ) -> Result<Self, String> {
         match self {
             Self::Prepared {
@@ -540,8 +535,16 @@ impl ExecutionState {
             } => {
                 let (frame, state) = match source {
                     LazySource::Data(data) => {
-                        let layer = data.rasterize(compositor, &vector_operations)?;
-                        (GpuFrame::Rgba(layer), state.baked())
+                        let mut state = state.baked();
+                        let bounded = bounded && state.sampling.samples_texel_centers_exactly()
+                            && matches!(state.compositing.blend_mode, LayerBlendMode::Normal | LayerBlendMode::PassThrough);
+                        let (layer, origin) = data.rasterize(compositor, &vector_operations, bounded)?;
+                        if origin != [0; 2] {
+                            state.transform.matrix = panko::Mat3::from_translation(
+                                panko::Vec2::from_array(origin.map(|pixel| pixel as f32)),
+                            );
+                        }
+                        (GpuFrame::Rgba(layer), state)
                     }
                     LazySource::Frame(frame) => {
                         debug_assert!(vector_operations.is_empty());

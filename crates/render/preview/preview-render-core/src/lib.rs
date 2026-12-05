@@ -51,6 +51,15 @@ impl Layer {
             || self.video_mask.is_some()
             || self.stabilization.is_some()
     }
+
+    pub fn accepts_bounded_canvas(&self) -> bool {
+        use shrimply_render_core::{math::Mat3, normal_texel_layer};
+        !self.has_effects()
+            && self.transform == Mat3::IDENTITY
+            && self.output_transform == Mat3::IDENTITY
+            && normal_texel_layer(&self.parameters)
+            && self.parameters.sample_method.samples_texel_centers_exactly()
+    }
 }
 
 pub struct VideoMask {

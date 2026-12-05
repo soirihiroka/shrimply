@@ -293,6 +293,10 @@ impl ReactiveGraph {
     }
     pub fn sample_cell(&self, id: CellId, time: Fraction) -> Result<Value, String> {
         check_time(time)?;
+        self.sample_cell_at(id, time)
+    }
+
+    fn sample_cell_at(&self, id: CellId, time: Fraction) -> Result<Value, String> {
         let cell = self
             .cells
             .get(&id)
@@ -1413,7 +1417,7 @@ impl Sampler<'_> {
                     .map(|(name, id)| self.value(*id).map(|value| (name.clone(), value)))
                     .collect::<Result<_, _>>()?,
             ),
-            Node::Cell(cell) => self.graph.sample_cell(*cell, self.time)?,
+            Node::Cell(cell) => self.graph.sample_cell_at(*cell, self.time)?,
             Node::Unary { op, value } => math::operations::unary(op, self.value(*value)?)?,
             Node::Binary { op, left, right } => {
                 let left = self.value(*left)?;

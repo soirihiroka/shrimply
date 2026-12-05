@@ -14,28 +14,6 @@ pub fn inverse_affine(matrix: panko::Mat3) -> Option<panko::Mat3> {
     (determinant.is_finite() && determinant.abs() > f32::EPSILON).then(|| matrix.inverse())
 }
 
-/// The generic sampler reduces exactly to one source texel for these layers.
-#[cfg(feature = "shaders")]
-pub fn aligned_rgba_layer(p: &crate::Nv12LayerParams, width: u32, height: u32) -> bool {
-    matches!(
-        p.kind,
-        crate::LayerKind::Rgba | crate::LayerKind::RgbaOpaque
-    ) && p.inverse == Mat3::IDENTITY
-        && p.crop == [0.0; 4]
-        && p.padding == [0.0; 4]
-        && p.source_width == width
-        && p.source_height == height
-        && (width as usize).checked_mul(size_of::<u32>()) == Some(p.rgba_pitch)
-        && p.motion_sample_count == 0
-        && p.motion_transform_count == 0
-        && p.address_mode == crate::TextureAddressMode::Transparent
-        && p.sample_method == crate::VideoSampleMethod::Nearest
-        && matches!(
-            p.blend_mode,
-            crate::LayerBlendMode::Normal | crate::LayerBlendMode::PassThrough
-        )
-}
-
 /// Ordinary image quads; custom addressing, filters and motion keep the general sampler.
 #[cfg(feature = "shaders")]
 pub fn rgba_quad(p: &crate::Nv12LayerParams) -> Option<(Mat3, [f32; 4])> {

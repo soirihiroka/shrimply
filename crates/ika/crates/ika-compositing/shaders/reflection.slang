@@ -26,7 +26,7 @@ import abi;
     // These parameters register Rust types for host ABI generation.
     [RustType("panko::LayerBlendMode")]
     uniform LayerBlendMode layer_blend_mode,
-    [RustType("shrimply_render_core::VideoSampleMethod")]
+    [RustType("ika_compositing::VideoSampleMethod")]
     uniform VideoSampleMethod video_sample_method,
 #endif
     uniform ImageDescriptor image, uniform ConvolutionTerm convolution_term,

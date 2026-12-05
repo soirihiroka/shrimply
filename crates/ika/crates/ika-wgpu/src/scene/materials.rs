@@ -78,6 +78,18 @@ enum Output {
 }
 
 impl Output {
+    fn for_surface(material: Material<'_>) -> Self {
+        if material.backdrop.is_some() {
+            Self::Replace
+        } else {
+            Self::Over
+        }
+    }
+
+    fn pipeline_key(self, source: &str, layer: bool) -> (String, Self, bool) {
+        (digest(source.as_bytes()), self, layer)
+    }
+
     fn blend(self) -> Option<wgpu::BlendState> {
         match self {
             Self::Over => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
@@ -217,6 +229,13 @@ impl Renderer {
         self.input_bytes.clear();
     }
 
+    pub(super) fn needs_preparation(&mut self, material: Material<'_>) -> bool {
+        let key = Output::for_surface(material).pipeline_key(material.wgsl, false);
+        self.pipelines.get(&key).is_none()
+            || matches!(material.backdrop, Some(Backdrop::Gaussian { sigma, .. }) if sigma > 0.)
+                && self.gaussian.get().is_none()
+    }
+
     pub(super) fn upload_inputs(
         &mut self,
         device: &wgpu::Device,
@@ -267,11 +286,7 @@ impl Renderer {
             region.size,
             Program {
                 source: material.wgsl,
-                output: if material.backdrop.is_some() {
-                    Output::Replace
-                } else {
-                    Output::Over
-                },
+                output: Output::for_surface(material),
                 inputs: std::array::from_fn(|row| {
                     material.inputs.get(row).copied().unwrap_or_default()
                 }),
@@ -578,7 +593,7 @@ impl Renderer {
             return Err("surface shader source or inputs exceed their limits".into());
         }
         let backdrop = output == Output::Replace;
-        let key = (digest(source.as_bytes()), output, layer.is_some());
+        let key = output.pipeline_key(source, layer.is_some());
         let pipeline = match self.pipelines.get(&key) {
             Some(pipeline) => pipeline,
             None => {

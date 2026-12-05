@@ -160,8 +160,10 @@ pub struct Statistics {
     pub reused_databases: u64,
     pub sql_instructions: u64,
     pub query_micros: u64,
+    /// Time spent constructing eligible expression and function cache keys.
     pub cache_key_micros: u64,
     pub native_micros: u64,
+    /// Time spent validating values that need more than a fixed-size budget charge.
     pub value_validation_micros: u64,
 }
 #[derive(Clone, Debug, Serialize)]

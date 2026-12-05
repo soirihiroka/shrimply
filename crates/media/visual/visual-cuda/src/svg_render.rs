@@ -1,4 +1,3 @@
-use std::rc::Rc;
 
 use shrimply_asset::{Asset, AssetSnapshot};
 use shrimply_gpu_cuda_memory::{ResidentResource, ResourceKey, global as gpu_memory};
@@ -161,7 +160,8 @@ impl VisualData for DeferredSvgFrame {
         &self,
         compositor: &mut CudaVideoCompositor,
         operations: &[crate::layer::VectorOperation],
-    ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
+        bounded: bool,
+    ) -> Result<crate::layer::RasterizedVisual, String> {
         compositor.render_generated_visual(
             CanvasSize {
                 width: self.surface_width,
@@ -170,6 +170,7 @@ impl VisualData for DeferredSvgFrame {
             self.canvas_size,
             self,
             operations,
+            bounded,
         )
     }
 }

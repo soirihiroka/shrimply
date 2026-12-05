@@ -4,7 +4,6 @@ use crate::visual_source::{VisualElement, VisualRender, VisualRenderRequest, Vis
 use shrimply_project_document::project::{CanvasSize, VideoItem};
 use shrimply_project_evaluation::TransformExpressionCache;
 pub use shrimply_visual_core::shape::decoration_outset;
-use std::rc::Rc;
 use uuid::Uuid;
 
 pub struct ShapeElement {
@@ -85,12 +84,14 @@ impl VisualData for DeferredShapeFrame {
         &self,
         compositor: &mut CudaVideoCompositor,
         operations: &[crate::layer::VectorOperation],
-    ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
+        bounded: bool,
+    ) -> Result<crate::layer::RasterizedVisual, String> {
         compositor.render_generated_visual(
             self.0.surface_size,
             self.0.canvas_size,
             &self.0,
             operations,
+            bounded,
         )
     }
 }

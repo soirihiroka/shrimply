@@ -119,8 +119,16 @@ impl<T> VulkanOutput<T> {
         &mut self,
         canvas: &ika::gpu::canvas::Canvas,
     ) -> Result<(u64, Option<ExportedFrame>), String> {
-        self.render_target(canvas.size(), |renderer, target| {
-            let pixels = renderer.record_canvas(canvas)?;
+        self.render_canvas_region(canvas, ika::gpu::scene::Region::full(canvas.size()))
+    }
+
+    pub fn render_canvas_region(
+        &mut self,
+        canvas: &ika::gpu::canvas::Canvas,
+        region: ika::gpu::scene::Region,
+    ) -> Result<(u64, Option<ExportedFrame>), String> {
+        self.render_target(region.size, |renderer, target| {
+            let pixels = renderer.record_canvas_region(canvas, region)?;
             renderer.convert(&pixels, target)
         })
     }

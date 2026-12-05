@@ -125,9 +125,9 @@ pub struct CudaVideoCompositor {
     generated_renderer_generation: u64,
     ebi_gpu: Option<ebi::Output>,
     text_frames: shrimply_resource_pipeline::cache::Cache<
-        shrimply_visual_core::text::RasterKey,
+        (shrimply_visual_core::text::RasterKey, bool),
         VisualFrame,
-        Rc<VisualFrame>,
+        crate::layer::RasterizedVisual,
     >,
     module: kernels::PreviewModule,
     export_module: Option<kernels::ExportModule>,
@@ -282,7 +282,8 @@ impl CudaVideoCompositor {
         frame: &crate::vector_morph::MorphFrame,
         scene: &crate::vector_morph::MorphScene,
     ) -> Result<Rc<VisualFrame>, String> {
-        self.render_generated_visual(scene.canvas_size, scene.canvas_size, frame, &[])
+        self.render_generated_visual(scene.canvas_size, scene.canvas_size, frame, &[], false)
+            .map(|(pixels, _)| pixels)
     }
 
     pub(crate) fn solid_layer(
@@ -559,17 +560,41 @@ impl CudaVideoCompositor {
         {
             let _measurement = shrimply_profiling::measure("CUDA compositor / Launch");
             if let Some(params) = params.as_ref() {
-                let result = unsafe {
-                    self.module.composite_nv12_layers(
-                        &self.stream,
-                        LaunchConfig::for_num_elems(launch_count),
-                        params,
-                        &motion_transforms,
-                        &mut buffer,
-                        background,
-                    )
+                let aligned = prepared.params.iter().all(|layer| {
+                    if !shrimply_render_core::normal_texel_layer(layer)
+                        || !layer.sample_method.samples_texel_centers_exactly()
+                    {
+                        return false;
+                    }
+                    let size = [width, height];
+                    let source = [layer.source_width, layer.source_height];
+                    if layer.kind == kernels::LayerKind::Nv12 {
+                        layer.inverse == panko::Mat3::IDENTITY && source == size
+                    } else {
+                        ika::gpu::scene::Region::from_inverse_translation(layer.inverse, source, size).is_some()
+                    }
+                });
+                let launch = |compositor: &Self, buffer: &mut DeviceBuffer<u32>| unsafe {
+                    if aligned {
+                        compositor.module.composite_aligned_layers(
+                            &compositor.stream,
+                            params,
+                            buffer,
+                            CanvasSize { width, height },
+                            background,
+                        )
+                    } else {
+                        compositor.module.composite_nv12_layers(
+                            &compositor.stream,
+                            LaunchConfig::for_num_elems(launch_count),
+                            params,
+                            &motion_transforms,
+                            buffer,
+                            background,
+                        )
+                    }
                 };
-                if let Err(error) = result {
+                if let Err(error) = launch(self, &mut buffer) {
                     let output_bytes = u64::try_from(pixel_count)
                         .unwrap_or(u64::MAX)
                         .saturating_mul(size_of::<u32>() as u64);
@@ -577,22 +602,11 @@ impl CudaVideoCompositor {
                         return Err(format!("launch CUDA compositor kernel: {error:?}"));
                     }
                     self.relieve_gpu_pressure(output_bytes, "CUDA compositor kernel output")?;
-                    unsafe {
-                        self.module
-                            .composite_nv12_layers(
-                                &self.stream,
-                                LaunchConfig::for_num_elems(launch_count),
-                                params,
-                                &motion_transforms,
-                                &mut buffer,
-                                background,
-                            )
-                            .map_err(|retry| {
-                                format!(
-                                    "launch CUDA compositor kernel after GPU pressure relief: {retry:?}"
-                                )
-                            })?;
-                    }
+                    launch(self, &mut buffer).map_err(|retry| {
+                        format!(
+                            "launch CUDA compositor kernel after GPU pressure relief: {retry:?}"
+                        )
+                    })?;
                 }
             } else if background != 0 {
                 buffer
@@ -640,9 +654,11 @@ impl CudaVideoCompositor {
         canvas_size: CanvasSize,
         visual: &dyn generated_gpu::GeneratedVisual,
         operations: &[crate::layer::VectorOperation],
-    ) -> Result<Rc<VisualFrame>, String> {
+        bounded: bool,
+    ) -> Result<crate::layer::RasterizedVisual, String> {
         self.fail_if_superseded()?;
-        let key = visual.text_key(render_size, canvas_size, operations);
+        let key = visual.text_key(render_size, canvas_size, operations)
+            .map(|key| (key, bounded));
         if let Some(frame) = key.as_ref().and_then(|key| self.text_frames.get(key)) {
             return Ok(frame);
         }
@@ -650,11 +666,14 @@ impl CudaVideoCompositor {
             let _measurement = shrimply_profiling::measure("Video / Record vector layer");
             visual.record(render_size, canvas_size, operations)?
         };
-        let frame = Rc::new(
-            self.render_gpu_output(render_size, |_, renderer| renderer.render_canvas(&canvas))?,
-        );
+        let full = ika::gpu::scene::Region::full(canvas.size());
+        let region = if bounded { canvas.content_region()?.unwrap_or(full) } else { full };
+        let [width, height] = region.size;
+        let rgba = self.render_gpu_output(CanvasSize { width, height }, |_, renderer| {
+            renderer.render_canvas_region(&canvas, region)
+        })?;
+        let frame = (Rc::new(rgba), region.origin);
         if let Some(key) = key {
-            let [width, height] = canvas.size();
             self.text_frames
                 .insert(key, frame.clone(), width as usize * height as usize * 4);
         }

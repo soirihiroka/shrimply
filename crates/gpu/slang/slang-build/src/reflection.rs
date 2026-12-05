@@ -745,11 +745,7 @@ fn reflected_rust_type(ty: &Value, size: usize, rust_types: &HashMap<&str, &str>
             let scalar = reflected_scalar(required(ty, "elementType"));
             let count = required_usize(ty, "elementCount");
             assert_eq!(size, scalar.1 * count, "padded vectors are not supported");
-            match (scalar.0, count) {
-                ("f32", 3) => "shrimply_render_core::math::Float3".to_owned(),
-                ("f32", 4) => "shrimply_render_core::math::Float4".to_owned(),
-                _ => format!("[{}; {count}]", scalar.0),
-            }
+            format!("[{}; {count}]", scalar.0)
         }
         "matrix" => {
             let scalar = reflected_scalar(required(ty, "elementType"));
@@ -760,11 +756,7 @@ fn reflected_rust_type(ty: &Value, size: usize, rust_types: &HashMap<&str, &str>
                 scalar.1 * rows * columns,
                 "padded matrices are not supported"
             );
-            if scalar.0 == "f32" && rows == 4 && columns == 4 {
-                "shrimply_render_core::math::Float4x4".to_owned()
-            } else {
-                format!("[{}; {}]", scalar.0, rows * columns)
-            }
+            format!("[{}; {}]", scalar.0, rows * columns)
         }
         "struct" => {
             let name = rust_identifier(required_string(ty, "name"));

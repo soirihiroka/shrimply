@@ -1,6 +1,6 @@
 //! Ebi's WebGPU output handed off to the native Vulkan renderer.
 use super::{Buffer, Compositor, Renderer, Scene};
-use shrimply_visual_core::generated::GeneratedFrame;
+use shrimply_visual_core::generated::{CanvasCache, GeneratedFrame, Region};
 #[cfg(target_os = "linux")]
 use shrimply_visual_core::generated::Source;
 
@@ -20,7 +20,11 @@ pub(super) fn scene() -> Scene {
 }
 
 impl Compositor {
-    pub(super) fn render_generated(&mut self, frame: &GeneratedFrame) -> Result<Buffer, String> {
+    pub(super) fn render_generated(
+        &mut self,
+        frame: &GeneratedFrame,
+        bounded: bool,
+    ) -> Result<(Buffer, Region), String> {
         if self.ebi_gpu.is_none() {
             self.ebi_gpu = Some(Output::new(self.renderer.device_uuid())?);
         }
@@ -28,7 +32,7 @@ impl Compositor {
             .ebi_gpu
             .as_mut()
             .expect("initialized Ebi GPU output")
-            .render(&mut self.renderer, frame);
+            .render(&mut self.renderer, frame, bounded);
         if result.is_err() {
             self.ebi_gpu = None;
         }
@@ -36,31 +40,57 @@ impl Compositor {
     }
 }
 
-#[cfg(target_os = "android")]
-pub(super) struct Output(shrimply_visual_core::ebi::gpu::AndroidOutput);
+pub(super) struct Output {
+    native: NativeOutput,
+    canvases: CanvasCache<Buffer>,
+}
 
-#[cfg(target_os = "android")]
 impl Output {
     fn new(uuid: [u8; 16]) -> Result<Self, String> {
-        Ok(Self(shrimply_visual_core::ebi::gpu::AndroidOutput::new(
-            uuid,
-        )?))
+        Ok(Self {
+            native: NativeOutput::new(uuid)?,
+            canvases: CanvasCache::default(),
+        })
     }
 
-    fn render(&mut self, native: &mut Renderer, frame: &GeneratedFrame) -> Result<Buffer, String> {
-        let output = self.0.render(frame)?;
-        native.import_rgba_hardware(&output.buffer)
+    fn render(
+        &mut self,
+        renderer: &mut Renderer,
+        frame: &GeneratedFrame,
+        bounded: bool,
+    ) -> Result<(Buffer, Region), String> {
+        let key = frame.canvas_key(bounded);
+        if let Some(output) = self.canvases.get(key.as_ref()) {
+            return Ok(output);
+        }
+        let output = render_native(&mut self.native, renderer, frame, bounded)?;
+        self.canvases.insert(key, &output, output.0.len());
+        Ok(output)
     }
 }
 
+#[cfg(target_os = "android")]
+type NativeOutput = shrimply_visual_core::ebi::gpu::AndroidOutput;
+
+#[cfg(target_os = "android")]
+fn render_native(
+    output: &mut NativeOutput,
+    native: &mut Renderer,
+    frame: &GeneratedFrame,
+    bounded: bool,
+) -> Result<(Buffer, Region), String> {
+    let (output, region) = output.render(frame, bounded)?;
+    Ok((native.import_rgba_hardware(&output.buffer)?, region))
+}
+
 #[cfg(target_os = "linux")]
-pub(super) struct Output {
+struct NativeOutput {
     renderer: shrimply_visual_core::ebi::gpu::VulkanOutput<super::gpu::ExternalImage>,
     image: Option<super::gpu::ExternalImage>,
 }
 
 #[cfg(target_os = "linux")]
-impl Output {
+impl NativeOutput {
     fn new(uuid: [u8; 16]) -> Result<Self, String> {
         Ok(Self {
             renderer: shrimply_visual_core::ebi::gpu::VulkanOutput::new(uuid)?,
@@ -68,20 +98,27 @@ impl Output {
         })
     }
 
-    fn render(&mut self, native: &mut Renderer, frame: &GeneratedFrame) -> Result<Buffer, String> {
+}
+
+#[cfg(target_os = "linux")]
+fn render_native(
+    output: &mut NativeOutput,
+    native: &mut Renderer,
+    frame: &GeneratedFrame,
+    bounded: bool,
+) -> Result<(Buffer, Region), String> {
         use super::gpu::{ExternalImage, ImportedFrame};
         use shrimply_visual_frame::GpuFrame;
 
-        let (semaphore, exported) = match &frame.visual {
-            Source::Canvas(visual) => {
-                let canvas =
-                    visual.record(frame.render_size, frame.canvas_size, &frame.operations)?;
-                self.renderer.render_canvas(&canvas)?
+        let ((semaphore, exported), region) = match &frame.visual {
+            Source::Canvas(_) => {
+                let (canvas, region) = frame.record_canvas(bounded)?.expect("generated canvas");
+                (output.renderer.render_canvas_region(&canvas, region)?, region)
             }
             Source::Ebi(visual) => {
                 let mut video = Vec::new();
                 for input in visual.video_frames() {
-                    video.push(self.renderer.import_video(
+                    video.push(output.renderer.import_video(
                         input,
                         ExternalImage::new,
                         |target, semaphore| {
@@ -90,21 +127,23 @@ impl Output {
                         },
                     )?);
                 }
-                self.renderer.render(
+                let exported = output.renderer.render(
                     visual,
                     frame.render_size,
                     frame.canvas_size,
                     &frame.operations,
                     video,
-                )?
+                )?;
+                let size = frame.render_size;
+                (exported, Region::full([size.width.max(1), size.height.max(1)]))
             }
         };
         if let Some(exported) = exported {
-            self.image = Some(ExternalImage::new(exported)?);
+            output.image = Some(ExternalImage::new(exported)?);
         }
-        native.copy_external(
-            self.image.as_ref().ok_or("missing Ebi Vulkan image")?,
+        let buffer = native.copy_external(
+            output.image.as_ref().ok_or("missing Ebi Vulkan image")?,
             semaphore,
-        )
-    }
+        )?;
+        Ok((buffer, region))
 }

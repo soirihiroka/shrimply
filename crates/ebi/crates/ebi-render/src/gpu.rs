@@ -13,6 +13,37 @@ impl GpuRenderer {
         Self(scene::GpuRenderer::new(device, queue, format))
     }
 
+    /// Compile the built-in materials that can appear in a scene before playback.
+    pub fn prepare_material_pipelines(
+        &mut self,
+        animation: &ebi_core::Animation,
+    ) -> Result<bool, String> {
+        use ebi_core::Material;
+        let roots = animation
+            .layers
+            .iter()
+            .map(|layer| (&layer.element, layer.birth));
+        let mut materials = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        animation.list_views.visit_reachable(roots, |reachable| {
+            let element = reachable.element;
+            if let Some(material) = element.layout.material.as_deref()
+                && !matches!(material, Material::Shader { .. })
+                && let Ok(Some(crate::draw::Surface::BuiltIn(material))) =
+                    crate::draw::Surface::new(material, element, panko::Affine2::IDENTITY)
+            {
+                let blur = matches!(
+                    material.backdrop,
+                    Some(scene::Backdrop::Gaussian { sigma, .. }) if sigma > 0.
+                );
+                if seen.insert((material.wgsl, blur)) {
+                    materials.push(material);
+                }
+            }
+        });
+        self.0.prepare_material_pipelines(materials)
+    }
+
     pub fn render(
         &mut self,
         recording: &Recording,
@@ -32,6 +63,15 @@ impl GpuRenderer {
         target: &wgpu::TextureView,
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
         canvas.render(&mut self.0, target, panko::Color::TRANSPARENT)
+    }
+
+    pub fn render_canvas_region(
+        &mut self,
+        canvas: &Canvas,
+        target: &wgpu::TextureView,
+        region: ika::gpu::scene::Region,
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
+        canvas.render_region(&mut self.0, target, region)
     }
 
     pub fn render_with_inputs(

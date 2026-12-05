@@ -125,16 +125,6 @@ pub(super) fn prepare(
                 let uv_plane = frame
                     .plane(1)
                     .ok_or_else(|| "CUDA video frame is missing the UV plane".to_string())?;
-                let sample_method = if crate::math::is_pixel_aligned_translation(transform.matrix)
-                    && crop.iter().all(|value| *value == 0.0)
-                    && padding.iter().all(|value| *value == 0.0)
-                    && matches!(sample_method, VideoSampleMethod::Nearest)
-                {
-                    VideoSampleMethod::Nearest
-                } else {
-                    sample_method
-                };
-
                 frame_streams.push(std::ptr::null_mut());
                 params.push(Nv12LayerParams {
                     kind: LayerKind::Nv12,

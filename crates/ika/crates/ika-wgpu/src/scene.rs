@@ -464,7 +464,17 @@ impl GpuRenderer {
         target: &wgpu::TextureView,
         clear: wgpu::Color,
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
-        let encoder = self.encode(size, commands, target, clear, None)?;
+        self.render_region(Region::full(size), commands, target, clear)
+    }
+
+    pub(crate) fn render_region(
+        &mut self,
+        region: Region,
+        commands: &[impl DrawCommand],
+        target: &wgpu::TextureView,
+        clear: wgpu::Color,
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
+        let encoder = self.encode(region, commands, target, clear, None)?;
         self.submit(encoder)
     }
 
@@ -506,7 +516,7 @@ impl GpuRenderer {
 
     fn encode(
         &mut self,
-        size: [u32; 2],
+        region: Region,
         commands: &[impl DrawCommand],
         target: &wgpu::TextureView,
         clear: wgpu::Color,
@@ -514,7 +524,7 @@ impl GpuRenderer {
     ) -> Result<wgpu::CommandEncoder, String> {
         let mut frame = std::mem::take(&mut self.frame);
         let result = self.encode_frame(
-            size,
+            region,
             commands,
             FrameTarget {
                 view: target,
@@ -534,7 +544,7 @@ impl GpuRenderer {
 
     fn encode_frame(
         &mut self,
-        size: [u32; 2],
+        region: Region,
         commands: &[impl DrawCommand],
         target: FrameTarget<'_>,
         frame: &mut FrameData,
@@ -544,14 +554,11 @@ impl GpuRenderer {
             clear,
             background,
         } = target;
+        let size = region.size;
         self.check_dimensions(size)?;
         self.materials.begin_frame();
         // Child render passes resolve before the parent draws their textures.
         let mut root = Vec::new();
-        let region = Region {
-            origin: [0; 2],
-            size,
-        };
         if let Some(background) = background {
             let image = bind_image(&self.device, &self.image_layout, &self.sampler, background);
             append_draw(
@@ -840,7 +847,13 @@ impl GpuRenderer {
                 Ok(image_view(&self.device, &self.queue, size, pixels, false))
             })
             .transpose()?;
-        let mut encoder = self.encode(size, commands, &target.view, clear, background.as_ref())?;
+        let mut encoder = self.encode(
+            Region::full(size),
+            commands,
+            &target.view,
+            clear,
+            background.as_ref(),
+        )?;
         let readback = match RgbaReadback::copy(&self.device, &mut encoder, &target.texture) {
             Ok(readback) => readback,
             Err(error) => {
@@ -1278,6 +1291,40 @@ impl GpuRenderer {
         });
         self.strokes.insert(key, path.clone(), bytes);
         Ok(path)
+    }
+
+    /// Submit a small offscreen draw for any material the device has not used.
+    pub fn prepare_material_pipelines(
+        &mut self,
+        materials: impl IntoIterator<Item = Material<'static>>,
+    ) -> Result<bool, String> {
+        let size = [1, 1];
+        let bounds = ika_2d::rect([0., 0., 1., 1.]);
+        let mut canvas = None;
+        for material in materials {
+            if self.materials.needs_preparation(material) {
+                canvas
+                    .get_or_insert_with(|| crate::canvas::Canvas::new(size))
+                    .material(bounds, ika_2d::Corners::Round(0.), material);
+            }
+        }
+        let Some(canvas) = canvas else {
+            return Ok(false);
+        };
+        let target = texture_2d(
+            &self.device,
+            "Ika material preparation",
+            size,
+            self.format,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        canvas.render(
+            self,
+            &target.create_view(&Default::default()),
+            panko::Color::TRANSPARENT,
+        )?;
+        Ok(true)
     }
 
     fn prepare_strokes(&mut self) {
