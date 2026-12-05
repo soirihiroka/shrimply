@@ -272,14 +272,14 @@ pub fn run<F: Send + 'static>(
     // Stop on errors as well; never leave a benchmark renderer running in the app.
     let _ = commands.send(VideoCommand::Stop);
     drop(commands);
-    let result = result?;
+    let mut result = result;
     let deadline = Instant::now() + WORKER_TIMEOUT;
     loop {
         let timeout = deadline
             .checked_duration_since(Instant::now())
             .ok_or("GPU worker shutdown timed out")?;
         match events.recv_timeout(timeout) {
-            Ok(Event::Render(VideoEvent::Error(error))) => return Err(error),
+            Ok(Event::Render(VideoEvent::Error(error))) if result.is_ok() => result = Err(error),
             Ok(_) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             Err(error) => return Err(format!("GPU worker shutdown: {error}")),
@@ -288,5 +288,5 @@ pub fn run<F: Send + 'static>(
     forwarding
         .join()
         .expect("benchmark event forwarding panicked");
-    Ok(result)
+    result
 }
