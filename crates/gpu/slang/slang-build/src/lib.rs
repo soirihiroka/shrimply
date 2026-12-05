@@ -8,6 +8,6 @@ pub const SHARED_SHADER_MODULES: &str = concat!(
     "/../../../ika/crates/ika-compositing/shaders/modules"
 );
 
-pub use reflection::{generate_abi, generate_metal_module, generate_module};
+pub use reflection::{generate_abi, generate_metal_module, generate_module, generate_webgpu};
 pub use slang::{Artifacts, Compiler, Target, shader_sources};
 pub use spirv::order_declarations;

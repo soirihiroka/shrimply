@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 enum Input {
     Number(i64),
+    Threshold,
     Angle,
     Color,
     Channels,
@@ -14,7 +15,7 @@ enum Input {
 impl Input {
     fn ty(&self) -> Type {
         match self {
-            Self::Number(_) => Type::Numeric(Unit::Number),
+            Self::Number(_) | Self::Threshold => Type::Numeric(Unit::Number),
             Self::Angle => Type::Numeric(Unit::Angle),
             Self::Color => Type::Color,
             Self::Channels => {
@@ -24,10 +25,16 @@ impl Input {
     }
 
     fn default_value(&self) -> Option<Value> {
+        if matches!(self, Self::Threshold) {
+            return Some(Value::Number(Number {
+                value: Fraction::new(1u64, 2u64),
+                unit: Unit::Number,
+            }));
+        }
         let (value, unit) = match self {
             Self::Number(value) => (*value, Unit::Number),
             Self::Angle => (0, Unit::Angle),
-            Self::Color | Self::Channels => return None,
+            Self::Color | Self::Channels | Self::Threshold => return None,
         };
         Some(Value::Number(Number {
             value: Fraction::from(value),
@@ -77,7 +84,11 @@ const CONSTRUCTORS: &[Constructor] = &[
     Constructor {
         name: "Effect.threshold",
         documentation: "Choose the low or high color by comparing luminance with the threshold.",
-        inputs: &[("threshold", Scalar(1)), ("low", Color), ("high", Color)],
+        inputs: &[
+            ("threshold", Input::Threshold),
+            ("low", Color),
+            ("high", Color),
+        ],
     },
     Constructor {
         name: "Effect.channel_mixer",
@@ -164,7 +175,7 @@ fn from_value(value: &Value) -> Result<PixelEffect, String> {
         let Value::Color(color) = value else {
             return Err("expected an effect color".into());
         };
-        Ok::<_, String>(panko::Color::from(color.srgba()?.map(|value| value as f32)))
+        Ok::<_, String>(panko::Color::from(color.srgba()?))
     };
     let channels = |value: &Value| {
         let list = value.list()?;

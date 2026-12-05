@@ -5,11 +5,12 @@ fn main() {
 
 #[cfg(feature = "scene")]
 fn compile() {
-    use shrimply_slang_build::{Compiler, Target};
+    use shrimply_slang_build::{Compiler, Target, generate_webgpu};
     use std::path::PathBuf;
     let shaders = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("shaders");
     let output = PathBuf::from(std::env::var_os("OUT_DIR").expect("Ika shader output"));
     let compiler = Compiler::new(&shaders, &output);
+    let material_entries = &["vertex", "surface_overlay", "surface_backdrop"][..];
     for (module, entries) in [
         (
             "geometry",
@@ -17,11 +18,24 @@ fn compile() {
         ),
         ("stroke", &["stroke_vertex", "stroke_fragment"][..]),
         ("transparency", &["vertex", "fragment"][..]),
+        ("backdrop_blur", &["vertex", "fragment"][..]),
+        ("material_glass", material_entries),
+        ("material_hatches", material_entries),
+        ("material_marble", material_entries),
+        ("material_paper", material_entries),
+        ("material_eggshell", material_entries),
+        ("material_ripple", material_entries),
+        ("material_layer", material_entries),
     ] {
-        compiler.compile(
+        let artifacts = compiler.compile(
             &shaders.join(format!("{module}.slang")),
             Target::Wgsl,
             entries,
         );
+        std::fs::write(
+            output.join(format!("{module}_bindings.rs")),
+            generate_webgpu(&artifacts.abi),
+        )
+        .expect("write Ika shader bindings");
     }
 }

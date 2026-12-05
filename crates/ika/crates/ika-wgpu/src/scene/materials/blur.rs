@@ -58,17 +58,11 @@ impl Pass {
             bind_group_layouts: &[Some(bindings)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Ika separable Gaussian backdrop"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("gaussian.wgsl"),
-                    "\n",
-                    include_str!("blur.wgsl")
-                )
-                .into(),
-            ),
-        });
+        let shader = slang_shader(
+            device,
+            "Ika separable Gaussian backdrop",
+            include_str!(concat!(env!("OUT_DIR"), "/backdrop_blur.wgsl")),
+        );
         Self(
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Ika Gaussian backdrop"),

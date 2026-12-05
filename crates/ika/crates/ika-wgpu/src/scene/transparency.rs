@@ -7,6 +7,13 @@ use super::{
 use std::sync::Arc;
 use wgpu::*;
 
+#[allow(dead_code)]
+mod bindings {
+    include!(concat!(env!("OUT_DIR"), "/transparency_bindings.rs"));
+}
+const BINDINGS: [u32; 2] = [bindings::ACCUMULATED_BINDING, bindings::REVEALAGE_BINDING];
+const _: () = assert!(bindings::ACCUMULATED_GROUP == 0 && bindings::REVEALAGE_GROUP == 0);
+
 pub(super) const ACCUMULATED: TextureFormat = TextureFormat::Rgba16Float;
 pub(super) const REVEALAGE: TextureFormat = TextureFormat::R16Float;
 
@@ -78,7 +85,7 @@ impl Composite {
     pub(super) fn new(device: &Device, format: TextureFormat) -> Self {
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Ika translucent layer layout"),
-            entries: &[0, 1].map(|binding| BindGroupLayoutEntry {
+            entries: &BINDINGS.map(|binding| BindGroupLayoutEntry {
                 binding,
                 visibility: ShaderStages::FRAGMENT,
                 ty: BindingType::Texture {
@@ -94,22 +101,23 @@ impl Composite {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::include_wgsl!(concat!(
-            env!("OUT_DIR"),
-            "/transparency.wgsl"
-        )));
+        let shader = super::slang_shader(
+            device,
+            "Ika transparency",
+            include_str!(concat!(env!("OUT_DIR"), "/transparency.wgsl")),
+        );
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("Ika translucent layer composite"),
             layout: Some(&pipeline_layout),
             vertex: VertexState {
                 module: &shader,
-                entry_point: Some("vertex"),
+                entry_point: Some(bindings::VERTEX_ENTRY),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
             fragment: Some(FragmentState {
                 module: &shader,
-                entry_point: Some("fragment"),
+                entry_point: Some(bindings::FRAGMENT_ENTRY),
                 compilation_options: Default::default(),
                 targets: &[Some(ColorTargetState {
                     format,
@@ -141,8 +149,8 @@ impl Composite {
         let bindings = device.create_bind_group(&BindGroupDescriptor {
             label: Some("Ika translucent layer textures"),
             layout: &self.layout,
-            entries: &[0, 1].map(|i| BindGroupEntry {
-                binding: i as u32,
+            entries: &std::array::from_fn::<_, 2, _>(|i| BindGroupEntry {
+                binding: BINDINGS[i],
                 resource: BindingResource::TextureView(&layer.msaa[i].view),
             }),
         });

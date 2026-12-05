@@ -3,7 +3,7 @@ import geometry;
 struct StrokeVertex {
     float4 position : SV_Position;
     [[vk::location(0)]] noperspective float2 local : TEXCOORD0;
-    [[vk::location(1)]] noperspective sample float2 radial : TEXCOORD1;
+    [[vk::location(1)]] sample float2 radial : TEXCOORD1;
     [[vk::location(2)]] nointerpolation uint draw : TEXCOORD2;
 };
 
