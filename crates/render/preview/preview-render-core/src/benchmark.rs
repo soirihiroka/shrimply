@@ -6,6 +6,7 @@ use crate::{
     },
 };
 use panko_core::{Fraction, frame_rate_from_duration, percentile, time_from_frame};
+use serde::Serialize;
 use shrimply_project_document::Project;
 use std::{
     collections::VecDeque,
@@ -18,10 +19,39 @@ use std::{
 };
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(180);
+const DEFAULT_FRAMES: u64 = 120;
 
 pub struct Report<F> {
     pub text: String,
+    pub passes: Vec<Pass>,
     pub frame: F,
+}
+
+#[derive(Serialize)]
+pub struct Pass {
+    pub pass: &'static str,
+    pub frames: u64,
+    pub elapsed_ns: u128,
+    pub fps: String,
+    pub steady_fps: String,
+    pub first_frame_ns: u128,
+    pub p50_ns: u128,
+    pub p95_ns: u128,
+    pub max_ns: u128,
+    pub profile: serde_json::Value,
+}
+
+pub fn frame_count(project: &Project, requested: Option<u64>) -> Result<u64, String> {
+    let available = panko_core::frame_count(project.duration(), project.fps)
+        .ok_or("Invalid project duration or frame rate")?;
+    let count = requested.unwrap_or(available.min(DEFAULT_FRAMES));
+    if count < 2 {
+        return Err("Benchmark needs at least two frames".into());
+    }
+    if count > available {
+        return Err("Benchmark exceeds project duration".into());
+    }
+    Ok(count)
 }
 
 enum Event<F> {
@@ -106,14 +136,8 @@ pub fn run<F: Send + 'static>(
     spawn: impl FnOnce(Project, PlaybackRenderObserver) -> (VideoCommandSender, Receiver<VideoEvent<F>>),
     complete: impl Fn(&F) -> Result<(), String>,
 ) -> Result<Report<F>, String> {
-    if count < 2 {
-        return Err("Benchmark needs at least two frames".into());
-    }
+    frame_count(&project, Some(count))?;
     let fps = project.fps;
-    let last = time_from_frame(count - 1, fps).ok_or("Invalid frame position")?;
-    if last >= project.duration() {
-        return Err("Benchmark exceeds project duration".into());
-    }
     let (sender, events) = mpsc::channel();
     let submitted_tx = sender.clone();
     let observer = Arc::new(move |event| {
@@ -131,6 +155,7 @@ pub fn run<F: Send + 'static>(
     });
     let result = (|| {
         let mut report = String::new();
+        let mut passes = Vec::new();
         let mut completed_frame = None;
         let mut submitted = VecDeque::new();
         for pass in ["Cold", "Warm"] {
@@ -221,17 +246,27 @@ pub fn run<F: Send + 'static>(
                 * Fraction::from(count);
             let steady_rate = frame_rate_from_duration(steady).ok_or("Empty steady duration")?
                 * Fraction::from(count - 1);
+            let profile = shrimply_profiling::report_json();
+            let measurement = Pass {
+                pass,
+                frames: count,
+                elapsed_ns: elapsed.as_nanos(),
+                fps: rate.to_string(),
+                steady_fps: steady_rate.to_string(),
+                first_frame_ns: first_frame.as_nanos(),
+                p50_ns: percentile(&samples, 50),
+                p95_ns: percentile(&samples, 95),
+                max_ns: *samples.last().expect("frame samples"),
+                profile: serde_json::from_str(&profile).expect("serialized profiling report"),
+            };
             writeln!(report, "pipeline pass={pass} frames={count} elapsed_ns={} fps={rate} steady_fps={steady_rate} first_frame_ns={} p50_ns={} p95_ns={} max_ns={}",
-                elapsed.as_nanos(), first_frame.as_nanos(), percentile(&samples, 50), percentile(&samples, 95), samples.last().expect("frame samples")).expect("write benchmark report");
-            writeln!(
-                report,
-                "profile pass={pass} {}",
-                shrimply_profiling::report_json()
-            )
-            .expect("write profile");
+                measurement.elapsed_ns, measurement.first_frame_ns, measurement.p50_ns, measurement.p95_ns, measurement.max_ns).expect("write benchmark report");
+            writeln!(report, "profile pass={pass} {profile}").expect("write profile");
+            passes.push(measurement);
         }
         Ok(Report {
             text: report,
+            passes,
             frame: completed_frame.expect("completed benchmark frame"),
         })
     })();

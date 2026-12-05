@@ -31,13 +31,21 @@ jobs:
           extra_nix_config: |
             accept-flake-config = true
             extra-substituters = https://cache.nixos-cuda.org https://shrimply.cachix.org
-            extra-trusted-public-keys = cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9M= shrimply.cachix.org-1:cAgdyBbGPgJZMWUP4PAQPVENeCYtGT7OPPkocvo+uuA=
+            extra-trusted-public-keys = cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9MBN8oNan9M= shrimply.cachix.org-1:cAgdyBbGPgJZMWUP4PAQPVENeCYtGT7OPPkocvo+uuA=
       - name: Build the native playback benchmark
         env:
           CARGO_BUILD_JOBS: '3'
           CARGO_PROFILE_RELEASE_DEBUG: '0'
           CARGO_PROFILE_RELEASE_LTO: 'off'
         run: |
+          if [[ "${{ matrix.name }}" == candidate ]]; then
+            mkdir -p crates/application/cli/src/bin
+            cat > crates/application/cli/src/bin/preview_probe.rs <<'RUST'
+          fn main() {
+              std::process::exit(shrimply_cli::run_if_requested().unwrap_or(2).into());
+          }
+          RUST
+          fi
           python3 - <<'PY'
           import pathlib
           path = pathlib.Path('crates/media/visual/visual-cuda/examples/gpu_playback.rs')
@@ -54,6 +62,7 @@ jobs:
           	$(BUILD_ENV) $(CARGO) build --release -p shrimply-visual-cuda --example gpu_playback
           	mkdir -p "$(RUNNER_TEMP)/preview-probe"
           	cp target/release/examples/gpu_playback "$(RUNNER_TEMP)/preview-probe/"
+          	if test -f crates/application/cli/src/bin/preview_probe.rs; then $(BUILD_ENV) $(CARGO) build --release -p shrimply-cli --bin preview_probe && cp target/release/preview_probe "$(RUNNER_TEMP)/preview-probe/"; fi
           	$(HOST_MEDIA_ENV) ldd "$(RUNNER_TEMP)/preview-probe/gpu_playback" > "$(RUNNER_TEMP)/preview-probe/libraries.txt"
           MAKE
       - uses: actions/upload-artifact@v7

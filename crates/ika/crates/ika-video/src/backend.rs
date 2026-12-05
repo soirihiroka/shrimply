@@ -305,7 +305,7 @@ unsafe extern "C" fn preferred_format(
         let format = unsafe { *cursor };
         let description = unsafe { sys::av_pix_fmt_desc_get(format).as_ref() };
         if description.is_some_and(|description| {
-            description.flags & u64::from(sys::AV_PIX_FMT_FLAG_HWACCEL) == 0
+            description.flags & (sys::AV_PIX_FMT_FLAG_HWACCEL as u64) == 0
         }) {
             return format;
         }
