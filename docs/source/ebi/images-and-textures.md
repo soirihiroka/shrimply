@@ -31,9 +31,11 @@ read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
 ```
 
-`read<Texture>` decodes static PNG/JPEG. Sizes are integer pixels, up to
-4096 per axis within host budgets. Supply `pixels` in row-major order or
-use `fill` for a solid color. The default fill is transparent.
+`read<Texture>` decodes static PNG or JPEG from a project-relative path or an
+HTTP(S) URL. Remote images use the same in-memory cache as other
+[`read` downloads](charts/functions-and-data.md). Sizes are integer pixels,
+up to 4096 per axis within host budgets. Supply `pixels` in row-major order
+or use `fill` for a solid color. The default fill is transparent.
 
 Generate procedural textures from a pure Ebi function and animate its inputs on the timeline. [GPU shaders](shaders.md)
 

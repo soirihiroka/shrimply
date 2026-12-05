@@ -571,20 +571,10 @@ pub(crate) fn evaluate(
                     .width
                     .expect("measured chart composition")
                     .value;
-                let center = math::arithmetic(
-                    "+",
-                    math::from_f64(element.layout.position_offset[0])?,
-                    math::arithmetic(
-                        "*",
-                        width,
-                        math::arithmetic(
-                            "-",
-                            Fraction::new(1u64, 2u64),
-                            element.layout.x_align.fraction(),
-                        )?,
-                    )?,
-                )?;
-                element.horizontal.offset = math::arithmetic("-", math::from_f64(middle)?, center)?;
+                let alignment = math::to_f64(element.layout.x_align.fraction())?;
+                let center =
+                    element.layout.position_offset[0] + math::to_f64(width)? * (0.5 - alignment);
+                element.horizontal.offset = math::from_visual_f64(middle - center)?;
             }
             return Ok(value);
         }

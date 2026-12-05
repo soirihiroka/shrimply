@@ -1,21 +1,32 @@
 # Distributions
 
 ```ebi-demo-open
-let xs = LinearScale(domain=[-4, 4], range=[-180pt, 180pt])
-let ys = LinearScale(domain=[0, 0.7], range=[92pt, -92pt])
-let measured = [-2, -1.5, -1, -0.4, 0, 0.2, 0.7, 1, 1.7, 2]
-let bars = <Histogram values={measured} bins={12} normalization="density" x_scale={xs} y_scale={ys} fill="blue4"/>
-let estimate = <DensityPlot values={measured} bandwidth={0.5} x_scale={xs} y_scale={ys} fill="orange3"/>
-let model = <NormalCurve mean={0} std_dev={1} x_scale={xs} y_scale={ys} shade={false} fill="light3"/>
+type WeatherDay = {
+    date: String, precipitation: Number, temp_max: Number,
+    temp_min: Number, wind: Number, weather: String
+}
+let url = "https://raw.githubusercontent.com/vega/vega/main/docs/data/seattle-weather.csv"
+let days = read<List<WeatherDay>>(url)
+let highs = days.map(fn (day: WeatherDay): Number { return day.temp_max })
+let bins = reflect(18)
+let bandwidth = reflect(2)
+let xs = LinearScale(domain=[-5, 40], range=[-180pt, 180pt])
+let ys = LinearScale(domain=[0, 0.08], range=[80pt, -80pt])
+let bars = <Histogram values={highs} bins={bins} normalization="density" x_scale={xs} y_scale={ys} fill="blue4"/>
+let estimate = <DensityPlot values={highs} bandwidth={bandwidth} x_scale={xs} y_scale={ys} fill="orange3"/>
+let ax = NumberPlane(x_range=[-5, 40, 5], y_range=[0, 0.08, 0.02], x_length=360pt, y_length=160pt)
+<Plot axes={ax} font_size={10pt}/>
+<Text text="Density" position={[-140pt, -100pt]} font_size={12pt}/>
+<Text text="Daily high (°C)" position={[0pt, 112pt]} font_size={12pt}/>
 bars
-<Animation>{estimate.create(duration=1s)}{model.create(duration=1s)}</Animation>
+estimate.create(duration=1s)
 wait(500ms)
-<Animation>{estimate.uncreate(duration=1s)}{model.uncreate(duration=1s)}</Animation>
+estimate.uncreate(duration=1s)
 ```
 
-Try fewer bins or a different bandwidth. The bars show the estimated density
-in each bin, the orange curve smooths the estimate, and the light curve shows
-the reference model.
+The bars group Seattle’s 1,461 daily high temperatures from 2012 through
+2015. Adjust **Bins** to change the groups or **Bandwidth** to change how
+much the orange density curve smooths the observations. [NOAA data via Vega Datasets](https://vega.github.io/vega-datasets/datasets/seattle_weather/)
 
 ## Choose a plot
 

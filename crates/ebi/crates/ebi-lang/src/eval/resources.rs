@@ -71,10 +71,7 @@ impl Runtime<'_, '_> {
                 ResourceKind::Font => {
                     Err("Font expects a project file path or a list of font families".into())
                 }
-                ResourceKind::Data(Type::Texture) | ResourceKind::Media => {
-                    source::canonical_url(path)
-                }
-                ResourceKind::Data(_) => source::resolve(&self.module, path),
+                ResourceKind::Data(_) | ResourceKind::Media => source::canonical_url(path),
             }
         } else if matches!(kind, ResourceKind::Font)
             && (path.starts_with('/') || std::path::Path::new(path).is_absolute())
@@ -116,7 +113,12 @@ impl Runtime<'_, '_> {
             ResourceKind::Font => {
                 ebi_data::font::validate(&bytes).map(|()| Value::Font(ebi_core::Font::Asset(bytes)))
             }
-            ResourceKind::Data(ty) => ebi_data::decode(&path, &bytes, ty, self.limits.data),
+            ResourceKind::Data(ty) => {
+                let url = source::is_remote(&path)
+                    .then(|| url::Url::parse(&path).expect("canonical resource URL"));
+                let filename = url.as_ref().map_or(path.as_str(), url::Url::path);
+                ebi_data::decode(filename, &bytes, ty, self.limits.data)
+            }
             ResourceKind::Media => ebi_data::media::decode(bytes, self.limits.data)
                 .and_then(|asset| crate::media::resource(&path, asset)),
         }

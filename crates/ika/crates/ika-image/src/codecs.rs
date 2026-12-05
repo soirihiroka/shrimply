@@ -1,4 +1,4 @@
-//! Native image decoding, independent of presentation or GPU state.
+//! Portable image decoding, independent of presentation or GPU state.
 
 use crate::Raster;
 
@@ -10,6 +10,50 @@ mod raster;
 
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PIXELS: usize = 67_108_864;
+
+#[derive(Clone, Copy)]
+pub struct DecodeLimits {
+    pub max_pixels: usize,
+    pub max_dimension: u32,
+    pub max_bytes: usize,
+}
+
+impl Default for DecodeLimits {
+    fn default() -> Self {
+        Self {
+            max_pixels: MAX_PIXELS,
+            max_dimension: u32::MAX,
+            max_bytes: usize::MAX,
+        }
+    }
+}
+
+impl DecodeLimits {
+    fn pixel_budget(self, working_bytes_per_pixel: usize) -> usize {
+        self.max_pixels
+            .min(MAX_PIXELS)
+            .min(self.max_bytes / working_bytes_per_pixel)
+    }
+
+    fn check_size(self, size: [u32; 2], working_bytes_per_pixel: usize) -> Result<(), String> {
+        if size.into_iter().any(|side| side > self.max_dimension) {
+            return Err("image dimensions exceed the maximum side length".into());
+        }
+        validate_size(size, self.max_pixels)?;
+        validate_size(size, self.pixel_budget(working_bytes_per_pixel))
+            .map_err(|_| "decoded image exceeds its byte budget".into())
+    }
+
+    fn reserve_source(self, bytes: &[u8], copies: usize) -> Result<Self, String> {
+        let max_bytes = bytes
+            .len()
+            .checked_mul(copies)
+            .and_then(|encoded| self.max_bytes.checked_sub(encoded))
+            .filter(|remaining| *remaining > 0)
+            .ok_or("image encoded decoder buffers exceed the host byte budget")?;
+        Ok(Self { max_bytes, ..self })
+    }
+}
 
 pub fn validate_size([width, height]: [u32; 2], max_pixels: usize) -> Result<(), String> {
     if width == 0
@@ -25,20 +69,33 @@ pub fn validate_size([width, height]: [u32; 2], max_pixels: usize) -> Result<(),
 
 /// Decode recognized bitmap formats. Unknown sources can be passed to a vector decoder.
 pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Option<Raster>, String> {
-    if bytes.len() > MAX_SOURCE_BYTES {
+    decode_with_limits(
+        bytes,
+        DecodeLimits {
+            max_pixels,
+            ..Default::default()
+        },
+    )
+}
+
+/// Decode a still image or the default frame of a supported image sequence.
+pub fn decode_with_limits(bytes: &[u8], limits: DecodeLimits) -> Result<Option<Raster>, String> {
+    if bytes.len() > MAX_SOURCE_BYTES || bytes.len() > limits.max_bytes {
         return Err("image source exceeds its byte budget".into());
     }
     if jxl::recognizes(bytes) {
-        return jxl::JpegXl::open(bytes, max_pixels)?.frame(0).map(Some);
+        return jxl::JpegXl::open(bytes, limits.reserve_source(bytes, 1)?)?
+            .frame(0)
+            .map(Some);
     }
     if let Some(format) = raster::format(bytes) {
-        return raster::decode(bytes, format, max_pixels).map(Some);
+        return raster::decode(bytes, format, limits).map(Some);
     }
     if gif::recognizes(bytes) {
-        return gif::Gif::first_frame(bytes, max_pixels).map(Some);
+        return gif::Gif::first_frame(bytes, limits.reserve_source(bytes, 3)?).map(Some);
     }
     if bytes.get(4..8) == Some(b"ftyp") {
-        return heif::decode(bytes, max_pixels).map(Some);
+        return heif::decode(bytes, limits.reserve_source(bytes, 2)?).map(Some);
     }
     Ok(None)
 }

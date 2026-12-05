@@ -8,6 +8,8 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use {ebi_core::cache::Cache, shrimply_asset::remote, std::sync::Mutex};
 
 pub use ebi_core::SourceLocation;
 
@@ -17,9 +19,9 @@ pub fn is_remote(path: &str) -> bool {
 }
 #[cfg(target_arch = "wasm32")]
 pub fn canonical_url(path: &str) -> Result<String, String> {
-    let mut url = url::Url::parse(path).map_err(|error| format!("invalid image URL: {error}"))?;
+    let mut url = url::Url::parse(path).map_err(|error| format!("invalid asset URL: {error}"))?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err("remote images require http:// or https:// URLs".into());
+        return Err("remote assets require http:// or https:// URLs".into());
     }
     url.set_fragment(None);
     Ok(url.into())
@@ -141,10 +143,21 @@ impl Sources for MemorySources {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct FileSources {
     root: PathBuf,
     pub max_bytes: usize,
+    downloads: Arc<Mutex<Cache<String, remote::Download>>>,
+}
+#[cfg(not(target_arch = "wasm32"))]
+impl std::fmt::Debug for FileSources {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FileSources")
+            .field("root", &self.root)
+            .field("max_bytes", &self.max_bytes)
+            .finish_non_exhaustive()
+    }
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl FileSources {
@@ -156,12 +169,44 @@ impl FileSources {
         Ok(Self {
             root: root.as_ref().canonicalize().map_err(|e| e.to_string())?,
             max_bytes: 64 * 1024 * 1024,
+            downloads: Arc::new(Mutex::new(Cache::new(128 * 1024 * 1024, 128))),
         })
+    }
+
+    pub fn clear_downloads(&self) {
+        self.downloads
+            .lock()
+            .expect("Ebi download cache poisoned")
+            .clear();
+    }
+
+    fn download(&self, path: &str) -> Result<Arc<remote::Download>, String> {
+        let url = canonical_url(path)?;
+        let mut downloads = self.downloads.lock().expect("Ebi download cache poisoned");
+        if let Some(download) = downloads.get(&url) {
+            if download.bytes.len() > self.max_bytes {
+                return Err("remote asset exceeds its byte budget".into());
+            }
+            return Ok(download);
+        }
+        // Revalidate on first use in this source session, then pin the bytes across edits.
+        let download = remote::refresh(&url, self.max_bytes)?;
+        let size = std::mem::size_of::<remote::Download>()
+            + url.len()
+            + download.bytes.len()
+            + download.fingerprint.len();
+        downloads.insert(url, download.clone(), size);
+        Ok(download)
     }
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl Sources for FileSources {
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        if is_remote(path) {
+            return self
+                .download(path)
+                .map(|download| download.bytes.as_ref().clone());
+        }
         use std::io::Read;
         let resolved = self
             .root
@@ -189,7 +234,7 @@ impl Sources for FileSources {
     }
     fn read_snapshot(&self, path: &str) -> Result<(Arc<Vec<u8>>, String), String> {
         if is_remote(path) {
-            let download = shrimply_asset::remote::load(path, self.max_bytes)?;
+            let download = self.download(path)?;
             return Ok((download.bytes.clone(), download.fingerprint.clone()));
         }
         let bytes = Arc::new(self.read(path)?);

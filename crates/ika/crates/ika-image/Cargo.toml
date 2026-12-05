@@ -8,7 +8,7 @@ license = "GPL-3.0-or-later"
 codecs = ["dep:image", "dep:imgalifier-avif", "dep:imgalifier-heif", "dep:jxl-oxide", "dep:panko-core", "dep:weezl"]
 
 [dependencies]
-image = { workspace = true, features = ["bmp", "exr", "hdr", "ico", "tiff", "webp"], optional = true }
+image = { workspace = true, features = ["bmp", "dds", "exr", "ff", "hdr", "ico", "pnm", "tga", "tiff", "webp"], optional = true }
 imgalifier-avif = { workspace = true, optional = true }
 imgalifier-heif = { workspace = true, optional = true }
 jxl-oxide = { workspace = true, optional = true }

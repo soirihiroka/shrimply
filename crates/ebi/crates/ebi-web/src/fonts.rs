@@ -12,7 +12,8 @@ use std::{
 use wasm_bindgen::{JsCast, JsError, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    FontFace, ReadableStreamDefaultReader, Request, RequestInit, RequestRedirect, Response, Window,
+    FontFace, ReadableStreamDefaultReader, Request, RequestCache, RequestInit, RequestRedirect,
+    Response, Window,
 };
 
 const EDITOR_FAMILY: &str = "JetBrains Mono";
@@ -66,13 +67,13 @@ impl WebSources {
         let remaining = budget
             .checked_sub(overhead)
             .ok_or_else(|| JsError::new("Ebi resources exceed the browser download budget"))?;
-        let reply = JsFuture::from(request(&window, &path)?)
+        let reply = JsFuture::from(request(&window, &path, RequestCache::NoStore)?)
             .await
             .map_err(|error| js_error(&format!("could not fetch '{path}'"), error))?;
         let reply = reply
             .dyn_into::<Response>()
             .map_err(|error| js_error("invalid Ebi resource response", error))?;
-        if reply.status() == 404 {
+        if reply.status() == 404 && is_google_font_resource(&path) {
             self.downloaded.get_mut().insert(
                 path,
                 Arc::new(Err("remote resource returned HTTP 404".into())),
@@ -80,7 +81,7 @@ impl WebSources {
             );
             return Ok(overhead);
         }
-        let bytes = response(&path, reply.into(), remaining).await?;
+        let bytes = response(&path, reply, remaining).await?;
         let size = bytes.len() + overhead;
         let fingerprint = digest(&bytes);
         self.downloaded
@@ -163,7 +164,7 @@ async fn configure_defaults(window: &Window, faces: &[Arc<Vec<u8>>]) -> Result<(
 fn request_faces(window: &Window, urls: &[&str]) -> Result<JsFuture, JsError> {
     let requests = urls
         .iter()
-        .map(|url| request(window, url))
+        .map(|url| request(window, url, RequestCache::Default))
         .collect::<Result<Array, _>>()?;
     Ok(JsFuture::from(Promise::all(&requests)))
 }
@@ -178,6 +179,9 @@ async fn read_faces(
         .map_err(|error| js_error("could not fetch the default Google Fonts", error))?;
     let mut faces = Vec::with_capacity(urls.len());
     for (url, reply) in urls.iter().zip(Array::from(&replies).iter()) {
+        let reply = reply
+            .dyn_into::<Response>()
+            .map_err(|error| js_error("invalid Ebi font response", error))?;
         let bytes = response(url, reply, *budget).await?;
         *budget -= bytes.len();
         faces.push(Arc::new(bytes));
@@ -185,8 +189,9 @@ async fn read_faces(
     Ok(faces)
 }
 
-fn request(window: &Window, url: &str) -> Result<Promise, JsError> {
+fn request(window: &Window, url: &str, cache: RequestCache) -> Result<Promise, JsError> {
     let options = RequestInit::new();
+    options.set_cache(cache);
     if is_google_font_resource(url) {
         options.set_redirect(RequestRedirect::Error);
     }
@@ -195,20 +200,18 @@ fn request(window: &Window, url: &str) -> Result<Promise, JsError> {
     Ok(window.fetch_with_request(&request))
 }
 
-async fn response(url: &str, reply: JsValue, budget: usize) -> Result<Vec<u8>, JsError> {
+async fn response(url: &str, response: Response, budget: usize) -> Result<Vec<u8>, JsError> {
     let context = format!("could not load resource '{url}'");
-    let response = reply
-        .dyn_into::<Response>()
-        .map_err(|error| js_error(&context, error))?;
     if !response.ok() {
         return Err(JsError::new(&format!(
             "{context}: HTTP {}",
             response.status()
         )));
     }
-    let reader = response
-        .body()
-        .ok_or_else(|| JsError::new(&format!("{context}: empty response")))?
+    let Some(body) = response.body() else {
+        return Ok(Vec::new());
+    };
+    let reader = body
         .get_reader()
         .dyn_into::<ReadableStreamDefaultReader>()
         .map_err(|error| js_error(&context, error))?;
