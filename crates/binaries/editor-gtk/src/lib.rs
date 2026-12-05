@@ -152,7 +152,7 @@ fn build_ui(
     project: project::Project,
     forced: &[VersionMismatch],
 ) {
-    shrimply_components_gtk::ui::copilot::restore_account(window.upcast_ref());
+    shrimply_preferences_gtk::poll_copilot();
     // Finish GDK's lazy Vulkan initialization before the video worker can initialize Vulkan too.
     drop(gtk::prelude::WidgetExt::display(window).dmabuf_formats());
     let session = Rc::new(
@@ -286,6 +286,7 @@ fn build_ui(
         let Some(polling_window) = polling_window.upgrade() else {
             return glib::ControlFlow::Break;
         };
+        shrimply_preferences_gtk::poll_copilot();
         let update = polling_session.poll();
         connection_indicator.set_visible(update.has_collaborators);
         if let Some(error) = update.audio_playback_stopped {

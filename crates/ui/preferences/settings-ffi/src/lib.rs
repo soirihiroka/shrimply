@@ -5,9 +5,21 @@ pub mod copilot;
 mod desktop;
 mod project_servers;
 mod trust;
-pub use project_servers::{check_project_server_version, discover_project_servers};
 use serde_json::{Value, json};
 use shrimply_preferences_core::{self as preferences, SharedPreferences};
+
+pub fn probe_compute_server(
+    input: &str,
+) -> Result<async_channel::Receiver<Result<String, String>>, String> {
+    let url = preferences::normalize_server_url(input).map_err(str::to_owned)?;
+    let (sender, receiver) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let result = preferences::compute_server_status(&url)
+            .map(|status| preferences::present_compute_server(&status).summary);
+        let _ = sender.send_blocking(result);
+    });
+    Ok(receiver)
+}
 
 #[derive(Default)]
 pub struct Preferences {
@@ -20,6 +32,11 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    #[cfg(target_os = "linux")]
+    pub fn set_acceleration_devices(&mut self, devices: Result<Vec<(String, String)>, String>) {
+        self.desktop.acceleration = Some(devices);
+    }
+
     pub fn has_pending_changes(&self) -> bool {
         #[cfg(not(target_os = "android"))]
         if self.desktop.pending() {
@@ -79,6 +96,15 @@ impl Preferences {
             #[cfg(not(target_os = "android"))]
             action if action.starts_with("desktop_") => {
                 self.desktop.apply(store, request)?;
+            }
+            "font_select_native" => {
+                let family =
+                    serde_json::from_value::<preferences::FontFamily>(request["family"].clone())
+                        .map_err(|error| error.to_string())?;
+                if family.name().trim().is_empty() {
+                    return Err("Font family is required".into());
+                }
+                preferences::set_default_text_font_family(store, family);
             }
             action if action.starts_with("font_") => {
                 self.fonts.apply(request)?;

@@ -8874,17 +8874,13 @@ dependencies = [
 name = "shrimply-preferences-gtk"
 version = "0.1.0"
 dependencies = [
- "async-channel",
  "gtk4",
  "libadwaita",
- "pango",
- "shrimply-blender-core",
+ "serde_json",
  "shrimply-components-gtk",
  "shrimply-inspector-gtk",
  "shrimply-preferences-core",
- "shrimply-project-service",
  "shrimply-settings-ffi",
- "shrimply-trust-core",
  "shrimply-visual-cuda",
 ]
 

@@ -35,6 +35,29 @@ fn editor(label: &str, fields: Vec<Value>, command: Value) -> Value {
     json!({"widget":"editor","label":text(label),"enabled":true,"editable":true,"editor":{"title":text(label),"fields":fields,"command":command,"confirm_label":text("Apply"),"cancel_label":text("Cancel")}})
 }
 
+fn compute_server_editor(label: &str, endpoint: Option<&str>) -> Value {
+    let mut editor = if let Some(endpoint) = endpoint {
+        editor(
+            label,
+            vec![text_field("Server URL", endpoint)],
+            json!({"action":"server_edit","url":endpoint}),
+        )
+    } else {
+        editor(
+            label,
+            vec![text_field("Server URL", "")],
+            json!({"action":"server_add"}),
+        )
+    };
+    editor["editor"]["probe_server"] = json!(true);
+    editor["editor"]["confirm_label"] = json!(text(if endpoint.is_some() {
+        "Save"
+    } else {
+        "Add Server"
+    }));
+    editor
+}
+
 fn text_field(label: &str, value: &str) -> Value {
     json!({"label":text(label),"value":value,"keyboard":"text","multiline":false})
 }
@@ -77,7 +100,7 @@ fn preference(store: &SharedPreferences, id: Id) -> Value {
                 .ok()
                 .and_then(|index| presentation.choices.get(index))
                 .map_or_else(String::new, |label| text(label).into_owned());
-            json!({"widget":"choice","choice_style":"row","label":text(presentation.label),"display":selected,"choices":presentation.choices.iter().enumerate().map(|(index,label)| {
+            json!({"widget":"choice","choice_style":"row","label":text(presentation.label),"display":selected,"selected_index":value,"choices":presentation.choices.iter().enumerate().map(|(index,label)| {
                 let mut command = command.clone();
                 command["value"] = json!(index);
                 json!({"label":text(label),"command":command})
@@ -94,6 +117,8 @@ fn preference(store: &SharedPreferences, id: Id) -> Value {
                 command,
             );
             widget["display"] = json!(formatted);
+            widget["number"] = json!({"value":value,"minimum":range.minimum,
+                "maximum":range.maximum,"step":range.step,"scale":range.scale});
             widget
         }
         StoredValue::Text(value) => {
@@ -108,10 +133,12 @@ fn preference(store: &SharedPreferences, id: Id) -> Value {
                 "#{:02X}{:02X}{:02X}{:02X}",
                 color.r, color.g, color.b, color.a
             ));
+            widget["color"] = json!(color);
             widget
         }
         StoredValue::FontFamily(family) => {
             json!({"widget":"font","label":text(presentation.label),"display":family.name(),
+                "family":family,
                 "google":matches!(family, crate::FontFamily::GoogleFonts { .. }),"command":{"action":"font_open"}})
         }
     };
@@ -184,14 +211,14 @@ impl PreferencesUi {
             json!({
                 "label":endpoint, "subtitle":subtitle, "selected":endpoint == url,
                 "select":{"action":"server_select","url":endpoint},
-                "details":editor("Edit Server", vec![text_field("URL", endpoint)], json!({"action":"server_edit","url":endpoint})),
+                "details":compute_server_editor("Edit Server", Some(endpoint)),
                 "remove":{"label":text("Delete Server"),"enabled":settings.compute_server_urls.len()>1,
                     "command":{"action":"server_remove","url":endpoint}},
             })
         }).collect::<Vec<_>>();
         let endpoints = vec![
             json!({"widget":"settings_list","label":"","kind":"inference","rows":rows,"actions_label":text("Server actions"),
-                "add":editor("Add Server", vec![text_field("URL", "")], json!({"action":"server_add"}))}),
+                "add":compute_server_editor("Add Server", None)}),
         ];
         let row = |label: &str, display: &str| json!({"widget":"text","label":text(label),"display":display,"editable":false});
         let mut selected = vec![
@@ -217,7 +244,7 @@ impl PreferencesUi {
             ),
             row("CUDA", server.map_or("—", |server| server.cuda.as_str())),
         ];
-        compute.push(json!({"widget":"choice","choice_style":"row","label":text("Device"),"display":server.and_then(|server|server.selected_device.and_then(|index|server.devices.get(index))).map_or("—",|device|device.label.as_str()),"enabled":server.is_some_and(|server|!server.devices.is_empty()),"choices":server.map(|server|server.devices.iter().map(|device|json!({"label":device.label,"command":{"action":"server_device","url":url,"device":device.id}})).collect::<Vec<_>>()).unwrap_or_default()}));
+        compute.push(json!({"widget":"choice","choice_style":"row","label":text("Device"),"display":server.and_then(|server|server.selected_device.and_then(|index|server.devices.get(index))).map_or("—",|device|device.label.as_str()),"selected_index":server.and_then(|server|server.selected_device),"enabled":server.is_some_and(|server|!server.devices.is_empty()),"choices":server.map(|server|server.devices.iter().map(|device|json!({"label":device.label,"command":{"action":"server_device","url":url,"device":device.id}})).collect::<Vec<_>>()).unwrap_or_default()}));
         compute.extend([
             row("Jobs", server.map_or("—", |server| server.jobs.as_str())),
             row(

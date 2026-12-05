@@ -5,7 +5,7 @@ use shrimply_components_core::copilot::{
     Expression,
     client::{close_editor, with_client},
 };
-use shrimply_project_evaluation::PropertyExpression;
+pub use shrimply_project_evaluation::PropertyExpression;
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
