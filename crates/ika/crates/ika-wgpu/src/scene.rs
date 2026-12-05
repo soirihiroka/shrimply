@@ -33,14 +33,23 @@ impl Vertex {
     const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Self>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Uint32, 4 => Snorm16x4],
+        attributes: &wgpu::vertex_attr_array![
+            geometry_bindings::VERTEX_INPUT_POSITION => Float32x3,
+            geometry_bindings::VERTEX_INPUT_LOCAL => Float32x2,
+            geometry_bindings::VERTEX_INPUT_UV => Float32x2,
+            geometry_bindings::VERTEX_INPUT_DRAW => Uint32,
+            geometry_bindings::VERTEX_INPUT_NORMAL => Snorm16x4,
+        ],
     };
 }
 
 const STROKE_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     array_stride: std::mem::size_of::<[[f32; 3]; 2]>() as u64,
     step_mode: wgpu::VertexStepMode::Instance,
-    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+    attributes: &wgpu::vertex_attr_array![
+        stroke_bindings::STROKE_VERTEX_INPUT_START => Float32x3,
+        stroke_bindings::STROKE_VERTEX_INPUT_END => Float32x3,
+    ],
 };
 
 struct CachedStroke {

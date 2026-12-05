@@ -1,3 +1,5 @@
+#include "scene_vertex.slang"
+
 float4 material_color(Vertex input) {
     SurfaceInput surface_input = {input.uv, input.local, surface.bounds, input.position.xy};
     let color = clamp(material(surface_input), float4(0.), float4(1.));

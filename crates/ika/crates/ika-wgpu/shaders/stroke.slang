@@ -1,4 +1,4 @@
-import geometry;
+import scene_geometry;
 
 struct StrokeVertex {
     float4 position : SV_Position;
