@@ -78,3 +78,18 @@ pub fn fit_size(fit: crate::media::Fit, source: [f32; 2], frame: [f32; 2]) -> [f
         crate::media::Fit::Contain => [width.min(height * aspect), height.min(width / aspect)],
     }
 }
+pub fn video_time(
+    elapsed: crate::Fraction,
+    video: &crate::media::Video,
+) -> Result<crate::Fraction, String> {
+    let time = super::arithmetic(
+        "+",
+        video.offset,
+        super::arithmetic("*", elapsed, video.rate)?,
+    )?;
+    if video.repeat {
+        super::arithmetic("%", time, video.duration)
+    } else {
+        Ok(time.min(video.duration))
+    }
+}

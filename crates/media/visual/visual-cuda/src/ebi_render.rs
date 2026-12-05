@@ -44,6 +44,13 @@ impl VisualElement for EbiElement {
         _track: uuid::Uuid,
         _cache: &mut VisualSourceCache,
     ) -> Result<VisualRender, String> {
+        use shrimply_visual_core::ebi::VideoMode;
+        self.source
+            .set_video_mode(if request.accuracy.continuous_playback() {
+                VideoMode::Playback
+            } else {
+                VideoMode::Scrub
+            });
         let status = self.source.poll(
             request.item,
             request.position,
@@ -83,7 +90,7 @@ impl VisualData for DeferredEbi {
         operations: &[crate::layer::VectorOperation],
     ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
         compositor
-            .render_generated_visual(
+            .render_ebi(
                 self.canvas,
                 self.canvas,
                 &shrimply_visual_core::ebi::RecordedVisual::new(self.recording.clone()),

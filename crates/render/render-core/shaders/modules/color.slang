@@ -330,6 +330,21 @@ Color blend_rgb(Color source, Color destination, LayerBlendMode mode,
   }
   return result;
 }
+float layer_opacity(float alpha, float opacity, LayerBlendMode mode,
+                    uint seed, uint index) {
+  alpha *= clamp(opacity, 0.0f, 1.0f);
+  if (mode == LayerBlendMode::Dissolve) {
+    uint noise = seed ^ index * 0x9e3779b9u;
+    noise ^= noise >> 16;
+    noise *= 0x7feb352du;
+    noise ^= noise >> 15;
+    noise *= 0x846ca68bu;
+    noise ^= noise >> 16;
+    return float(noise) <= alpha * 4294967295.0f ? 1.0f : 0.0f;
+  }
+  return alpha;
+}
+
 Color blend_over(Color source, Color destination, LayerBlendMode mode,
                  float source_alpha, bool clamp_rgb) {
   source_alpha = clamp(source_alpha, 0.0f, 1.0f);

@@ -13,21 +13,35 @@ pub(crate) fn register(output: &mut Vec<Builtin>) {
         parameters.push(crate::prelude::corner_radius_parameter());
         parameters
     };
+    let fit = || crate::prelude::parameter("fit", Type::string_choices(["fill", "cover"]), false);
     let mut image_parameters = parameters(crate::prelude::parameter(
         "src",
         Type::union([Type::String, Type::Texture, Type::Shader]).expect("image source types"),
         true,
     ));
-    image_parameters.push(crate::prelude::parameter(
-        "fit",
-        Type::union(["fill", "cover"].map(|name| Type::StringLiteral(name.into())))
-            .expect("image fit choices"),
-        false,
-    ));
+    image_parameters.push(fit());
     output.push(Builtin {
         name: "Image",
         documentation: r#"Render an image or texture. Use fit="cover" to fill its frame with a centered crop."#,
         parameters: image_parameters,
+        result: Type::Element,
+        state_effect: false,
+        timing: Default::default(),
+        content: Default::default(),
+        execute: Execution::Source(image),
+        check: native_types::fixed,
+    });
+    let mut video_parameters = parameters(crate::prelude::parameter("src", Type::String, true));
+    video_parameters.extend([
+        fit(),
+        crate::prelude::parameter("offset", Type::Numeric(Unit::Duration), false),
+        crate::prelude::parameter("rate", Type::Numeric(Unit::Number), false),
+        crate::prelude::parameter("loop", Type::Bool, false),
+    ]);
+    output.push(Builtin {
+        name: "Video",
+        documentation: "Play a seekable video on the scene timeline. Offset is the starting source time, rate defaults to 1, and loop defaults to false.",
+        parameters: video_parameters,
         result: Type::Element,
         state_effect: false,
         timing: Default::default(),
@@ -68,7 +82,11 @@ pub(crate) fn resource(path: &str, asset: Arc<media::Asset>) -> Result<Value, St
     );
     let [width, height] = math::media::intrinsic_size([asset.width, asset.height])?;
     native::make_element_with_geometry(
-        "Image",
+        if asset.kind == media::Kind::Video {
+            "Video"
+        } else {
+            "Image"
+        },
         &args,
         Geometry::Media {
             asset,
@@ -92,12 +110,10 @@ fn image(
         Some(Value::Shader(kernel)) => Arc::new(media::Asset::from_kernel(kernel.clone())),
         _ => {
             let Some(Value::Element(source)) = args.get("asset") else {
-                return Err(
-                    "Image requires a Texture value or a supported bitmap/SVG source path".into(),
-                );
+                return Err(format!("{name} requires a supported media source"));
             };
             let Geometry::Media { asset, .. } = source.geometry.as_ref() else {
-                return Err("Image requires a supported bitmap or SVG source".into());
+                return Err(format!("{name} requires a supported media source"));
             };
             asset.clone()
         }
@@ -105,7 +121,7 @@ fn image(
     let fit = match args.get("fit").map(Value::string).transpose()? {
         None | Some("fill") => media::Fit::Fill,
         Some("cover") => media::Fit::Cover,
-        Some(fit) => return Err(format!("unknown Image fit '{fit}'")),
+        Some(fit) => return Err(format!("unknown {name} fit '{fit}'")),
     };
     sized_element(name, args, context, asset, fit)
 }

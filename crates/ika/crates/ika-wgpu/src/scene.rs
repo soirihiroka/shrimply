@@ -228,6 +228,8 @@ pub struct GpuRenderer {
     repeat_sampler: wgpu::Sampler,
     white: Arc<wgpu::BindGroup>,
     images: Cache<(u64, bool), CachedImage>,
+    #[cfg(target_arch = "wasm32")]
+    video_images: Cache<u32, wgpu::BindGroup>,
     strokes: Cache<usize, CachedStroke>,
     shaders: Cache<String, wgpu::ComputePipeline>,
     shader_targets: Cache<shader::TargetKey, shader::Target>,
@@ -368,6 +370,8 @@ impl GpuRenderer {
             repeat_sampler,
             white,
             images: Cache::new(128 * 1024 * 1024, 256),
+            #[cfg(target_arch = "wasm32")]
+            video_images: Cache::new(128 * 1024 * 1024, 4),
             strokes: Cache::new(32 * 1024 * 1024, 128),
             shaders: Cache::new(4 * 1024 * 1024, 32),
             shader_targets: Cache::new(64 * 1024 * 1024, 256),
@@ -784,6 +788,12 @@ impl GpuRenderer {
                             sampling.mode(),
                             None,
                         ),
+                        #[cfg(target_arch = "wasm32")]
+                        Some(Image::WebVideo { frame, id }) => (
+                            self.web_video(frame, id)?,
+                            ImageSampling::Linear.mode(),
+                            None,
+                        ),
                         Some(Image::AlphaPattern {
                             revision,
                             size,
@@ -1018,6 +1028,55 @@ impl GpuRenderer {
             ImageSampling::Linear => &self.linear_sampler,
             ImageSampling::Trilinear => &self.mip_sampler,
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn web_video(
+        &mut self,
+        frame: &web_sys::VideoFrame,
+        id: u32,
+    ) -> Result<Arc<wgpu::BindGroup>, String> {
+        if let Some(binding) = self.video_images.get(&id) {
+            return Ok(binding);
+        }
+        let size = [frame.display_width(), frame.display_height()];
+        self.check_dimensions(size)?;
+        let texture = texture_2d(
+            &self.device,
+            "Ika WebCodecs video",
+            size,
+            RGBA,
+            1,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        self.queue.copy_external_image_to_texture(
+            &wgpu::CopyExternalImageSourceInfo {
+                source: wgpu::ExternalImageSource::VideoFrame(frame.clone()),
+                origin: wgpu::Origin2d::ZERO,
+                flip_y: false,
+            },
+            wgpu::CopyExternalImageDestInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+                color_space: wgpu::PredefinedColorSpace::Srgb,
+                premultiplied_alpha: false,
+            },
+            texture.size(),
+        );
+        let view = texture.create_view(&Default::default());
+        let binding = Arc::new(bind_image(
+            &self.device,
+            &self.image_layout,
+            &self.linear_sampler,
+            &view,
+        ));
+        self.video_images
+            .insert(id, binding.clone(), size[0] as usize * size[1] as usize * 4);
+        Ok(binding)
     }
 
     fn image(

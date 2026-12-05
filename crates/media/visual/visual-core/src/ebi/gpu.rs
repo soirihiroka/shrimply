@@ -1,0 +1,109 @@
+//! Ika retargeting through GPU textures for the native compositors.
+use super::RecordedVisual;
+use crate::generated::{self, VectorOperation};
+use ebi_runtime::ebi_render::GpuRenderer;
+pub use ika::gpu::wgpu;
+use ika::gpu::{scene, texture_2d};
+use shrimply_project_document::project::CanvasSize;
+
+const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+#[cfg(any(target_os = "linux", windows))]
+mod vulkan;
+#[cfg(any(target_os = "linux", windows))]
+pub use vulkan::VulkanOutput;
+#[cfg(target_os = "macos")]
+mod metal;
+#[cfg(target_os = "macos")]
+pub use metal::MetalOutput;
+
+pub struct Renderer {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    renderer: GpuRenderer,
+    compositor: shrimply_render_core::webgpu::Compositor,
+    main: Target,
+    effected: Target,
+    straight: Target,
+}
+
+#[derive(Default)]
+struct Target(Option<([u32; 2], wgpu::TextureView)>);
+
+impl Target {
+    fn view(&mut self, device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
+        if let Some((current, view)) = &self.0
+            && *current == size
+        {
+            return view.clone();
+        }
+        let view = texture_2d(
+            device,
+            "Ika Ebi compositor texture",
+            size,
+            RGBA,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default());
+        self.0 = Some((size, view.clone()));
+        view
+    }
+}
+
+impl Renderer {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        Self {
+            renderer: GpuRenderer::new(device.clone(), queue.clone(), RGBA),
+            compositor: shrimply_render_core::webgpu::Compositor::new(&device, RGBA),
+            device,
+            queue,
+            main: Target::default(),
+            effected: Target::default(),
+            straight: Target::default(),
+        }
+    }
+
+    pub fn render(
+        &mut self,
+        visual: &RecordedVisual,
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
+        output: &wgpu::TextureView,
+    ) -> Result<(), String> {
+        let recording = &visual.recording;
+        let size = [recording.width, recording.height];
+        let mut premultiplied = self.main.view(&self.device, size);
+        self.renderer.render(recording, &premultiplied)?;
+        if !operations.is_empty()
+            || size != generated::size(render_size)
+            || render_size != canvas_size
+        {
+            let straight = self.straight.view(&self.device, size);
+            self.convert(&premultiplied, &straight)?;
+            let canvas = generated::ika_canvas(render_size, canvas_size);
+            let [width, height] = size.map(|side| side as f32);
+            let bounds = ika::draw::rect([0., 0., width, height]);
+            generated::draw_ika_operations(&canvas, operations, &mut || {
+                canvas.image_view(bounds, &straight, 1., scene::ImageSampling::Nearest);
+                Ok(())
+            })?;
+            premultiplied = self
+                .effected
+                .view(&self.device, generated::size(render_size));
+            self.renderer.render_canvas(&canvas, &premultiplied)?;
+        }
+        self.convert(&premultiplied, output)
+    }
+
+    fn convert(&self, input: &wgpu::TextureView, output: &wgpu::TextureView) -> Result<(), String> {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.compositor
+            .straight_alpha(&self.device, &mut encoder, input, output);
+        self.queue
+            .submit([encoder.finish()])
+            .ok_or("submit Ebi straight-alpha output")?;
+        Ok(())
+    }
+}

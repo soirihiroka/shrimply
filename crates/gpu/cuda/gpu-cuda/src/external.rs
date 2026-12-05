@@ -27,6 +27,13 @@ pub struct ImportedImage {
     external_semaphore: usize,
     array: sys::CUarray,
     stream: Arc<CudaStream>,
+    size: [u32; 2],
+}
+
+pub struct ImageDestination {
+    pub address: sys::CUdeviceptr,
+    pub pitch_bytes: usize,
+    pub memory_type: sys::CUmemorytype,
 }
 
 fn bind_context(context: &CudaContext, operation: &str) -> Result<(), String> {
@@ -186,6 +193,7 @@ impl ImportedImage {
             external_semaphore: external_semaphore as usize,
             array,
             stream,
+            size: [exported.width, exported.height],
         })
     }
 
@@ -214,6 +222,37 @@ impl ImportedImage {
                 )
             },
             "wait for external image timeline semaphore",
+        )
+    }
+
+    pub fn copy_rgba_to(
+        &self,
+        stream: &CudaStream,
+        semaphore_value: u64,
+        destination: ImageDestination,
+    ) -> Result<(), String> {
+        self.wait(stream, semaphore_value)?;
+        let copy = sys::CUDA_MEMCPY2D {
+            srcXInBytes: 0,
+            srcY: 0,
+            srcMemoryType: sys::CUmemorytype_enum_CU_MEMORYTYPE_ARRAY,
+            srcHost: ptr::null(),
+            srcDevice: 0,
+            srcArray: self.array,
+            srcPitch: 0,
+            dstXInBytes: 0,
+            dstY: 0,
+            dstMemoryType: destination.memory_type,
+            dstHost: ptr::null_mut(),
+            dstDevice: destination.address,
+            dstArray: ptr::null_mut(),
+            dstPitch: destination.pitch_bytes,
+            WidthInBytes: self.size[0] as usize * 4,
+            Height: self.size[1] as usize,
+        };
+        cuda_check(
+            unsafe { sys::cuMemcpy2DAsync_v2(&copy, stream.cu_stream()) },
+            "copy external RGBA image to CUDA frame",
         )
     }
 }

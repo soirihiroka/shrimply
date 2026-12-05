@@ -20,6 +20,7 @@ enum class Target
     VulkanPortable,
     VulkanWordStorage,
     SpirvPortable,
+    Wgsl,
 };
 
 struct CompileRequest
@@ -269,6 +270,7 @@ static int compile(const CompileRequest& request)
     case Target::Cuda: target.format = SLANG_CUDA_SOURCE; break;
     case Target::Metal: target.format = SLANG_METAL; break;
     case Target::Host: target.format = SLANG_CPP_SOURCE; break;
+    case Target::Wgsl: target.format = SLANG_WGSL; break;
     }
     target.flags = SLANG_TARGET_FLAG_GENERATE_WHOLE_PROGRAM;
     target.compilerOptionEntries = options.data();
@@ -293,6 +295,12 @@ static int compile(const CompileRequest& request)
     {
         description.preprocessorMacros = vulkan_macros;
         description.preprocessorMacroCount = word_storage ? 3 : request.target == Target::VulkanPortable ? 2 : 1;
+    }
+    const slang::PreprocessorMacroDesc webgpu_macros[] = {{"SHRIMPLY_WEBGPU", "1"}};
+    if (request.target == Target::Wgsl)
+    {
+        description.preprocessorMacros = webgpu_macros;
+        description.preprocessorMacroCount = std::size(webgpu_macros);
     }
     Slang::ComPtr<slang::ISession> session;
     if (SLANG_FAILED(global_session->createSession(description, session.writeRef())))

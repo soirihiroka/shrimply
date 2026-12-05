@@ -29,3 +29,6 @@ pub mod svg;
 
 #[cfg(feature = "svg-paint")]
 pub mod svg_brush;
+
+#[cfg(feature = "video")]
+pub use ika_video as video;

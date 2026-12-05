@@ -10,10 +10,12 @@ num-traits.workspace = true
 serde = { workspace = true, features = ["derive"] }
 panko = { workspace = true }
 panko-geometry = { workspace = true }
+wgpu = { workspace = true, optional = true }
 
 [features]
 shaders = ["dep:serde_json", "dep:shrimply-slang-build"]
 cuda = ["shaders", "dep:shrimply-gpu-cuda"]
+webgpu = ["shaders", "dep:wgpu"]
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 shrimply-gpu-cuda = { workspace = true, optional = true }
