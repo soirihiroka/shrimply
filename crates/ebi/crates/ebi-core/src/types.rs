@@ -847,6 +847,18 @@ impl std::fmt::Display for Type {
             },
             Self::Fraction => write!(f, "Fraction"),
             Self::RefinedNumeric(domain) => {
+                if let Some(([min, max, step], suffix)) = domain.display_range() {
+                    let name = match domain.unit {
+                        Unit::Number if domain.integer => "Int",
+                        Unit::Number => "Number",
+                        Unit::Length => "Length",
+                        Unit::Duration => "Duration",
+                        Unit::Angle => "Angle",
+                        Unit::Rate => "Rate",
+                        Unit::Percent => "Percent",
+                    };
+                    return write!(f, "{name}<{min}{suffix}, {max}{suffix}, {step}{suffix}>");
+                }
                 if domain.integer && domain.unit == Unit::Number {
                     write!(f, "Int")?;
                 } else {

@@ -252,22 +252,20 @@ impl InspectorController {
         let key = parameter_key(path)?;
         Some((|| {
             let (prepared, declaration) = self.ebi_definition(target, key)?;
-            let value = match declaration.ty.as_ref() {
-                source::Type::Numeric(unit) => {
-                    let (_, suffix) = source::math::Number {
-                        value: 0.into(),
-                        unit: *unit,
-                    }
-                    .display_parts()?;
-                    source::Value::Number(source::math::Number::parse(&format!("{value}{suffix}"))?)
+            let value = if let Some(unit) = declaration.ty.numeric_unit() {
+                let (_, suffix) = source::math::Number {
+                    value: 0.into(),
+                    unit,
                 }
-                source::Type::Fraction => source::Value::Fraction(value),
-                _ => {
-                    return Err(format!(
-                        "{} requires {}; it is not a scalar numeric control",
-                        declaration.label, declaration.ty
-                    ));
-                }
+                .display_parts()?;
+                source::Value::Number(source::math::Number::parse(&format!("{value}{suffix}"))?)
+            } else if declaration.ty.as_ref() == &source::Type::Fraction {
+                source::Value::Fraction(value)
+            } else {
+                return Err(format!(
+                    "{} requires {}; it is not a scalar numeric control",
+                    declaration.label, declaration.ty
+                ));
             };
             self.store_ebi_parameter(
                 target,
@@ -370,33 +368,62 @@ fn control(input: &source::ReflectedInput) -> Result<InspectorControl, String> {
         source::Value::String(value) => base(ControlKind::Text).value(value.to_string()),
         source::Value::Number(value) => {
             let (display, suffix) = value.display_parts()?;
-            numeric_control(base, display, &input.value, suffix)?
+            let mut spec = fraction_spec(suffix);
+            if let source::Type::RefinedNumeric(domain) = input.ty.as_ref()
+                && let Some(([min, max, step], _)) = domain.display_range()
+            {
+                spec.minimum = source::math::to_f64(min)?;
+                spec.maximum = source::math::to_f64(max)?;
+                spec.drag_step = source::math::to_f64(step)?;
+                spec.digits = [
+                    spec.minimum,
+                    spec.maximum,
+                    spec.drag_step,
+                    source::math::to_f64(display)?,
+                ]
+                .map(|value| {
+                    value
+                        .to_string()
+                        .split_once('.')
+                        .map_or(0, |(_, tail)| tail.len() as i32)
+                })
+                .into_iter()
+                .max()
+                .unwrap_or_default();
+            }
+            numeric_control(base, display, &input.value, spec)?
         }
-        source::Value::Fraction(value) => numeric_control(base, *value, &input.value, "")?,
+        source::Value::Fraction(value) => {
+            numeric_control(base, *value, &input.value, fraction_spec(""))?
+        }
         _ => base(ControlKind::Text).value(
             serde_json::to_string(&source::to_json(&input.value)?).map_err(|e| e.to_string())?,
         ),
     })
 }
+fn fraction_spec(unit: &'static str) -> NumberSpec {
+    NumberSpec {
+        minimum: i64::MIN as f64,
+        maximum: i64::MAX as f64,
+        drag_step: 0.1,
+        digits: 3,
+        unit,
+    }
+}
+
 fn numeric_control(
     base: impl Fn(ControlKind) -> InspectorControl,
     value: panko_core::Fraction,
     original: &source::Value,
-    suffix: &'static str,
+    spec: NumberSpec,
 ) -> Result<InspectorControl, String> {
     let text = value.to_string();
     let (numerator, denominator) = text.split_once('/').unwrap_or((&text, "1"));
     if numerator.parse::<i64>().is_ok() && denominator.parse::<i64>().is_ok() {
         Ok(base(ControlKind::Fraction)
             .components(vec![numerator.into(), denominator.into()])
-            .suffix(suffix)
-            .number(NumberSpec {
-                minimum: i64::MIN as f64,
-                maximum: i64::MAX as f64,
-                drag_step: 0.1,
-                digits: 3,
-                unit: suffix,
-            }))
+            .suffix(spec.unit)
+            .number(spec))
     } else {
         let json = source::to_json(original)?;
         Ok(base(ControlKind::Text).value(

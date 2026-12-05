@@ -82,6 +82,20 @@ impl Evaluator {
                     "type": input.ty.to_string(),
                     "editor": editor,
                     "default": ebi_data::to_json(&input.default).ok().map(|value| value.to_string()),
+                    "range": match (input.ty.as_ref(), &input.default) {
+                        (Type::RefinedNumeric(domain), Value::Number(default)) => {
+                            domain.display_range().and_then(|([min, max, step], suffix)| {
+                                use ebi_core::math::to_f64;
+                                let default = default.display_parts().ok()?.0;
+                                Some(json!({
+                                    "min": to_f64(min).ok()?, "max": to_f64(max).ok()?,
+                                    "step": to_f64(step).ok()?, "default": to_f64(default).ok()?,
+                                    "suffix": suffix,
+                                }))
+                            })
+                        }
+                        _ => None,
+                    },
                     "color": match &input.value {
                         Value::Color(color) => inspect::color_hex(color).ok(),
                         _ => None,
