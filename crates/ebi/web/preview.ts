@@ -167,7 +167,7 @@ export function mountPreview(
       const sample = now + 500 / frameRate;
       seek = seekTime;
       seekTime = undefined;
-      if (seek !== undefined || startTime === undefined) startTime = sample - (seek ?? position);
+      if (seek !== undefined || startTime === undefined) startTime = now - (seek ?? position);
       const elapsed = Math.max(0, sample - startTime);
       const time = seek ?? (paused || playback.hidden ? position : indefinite ? elapsed : elapsed % duration);
       await renderer.draw_async(time, seek === undefined && !paused && !playback.hidden, firstFrame);
