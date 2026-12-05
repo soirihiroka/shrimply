@@ -4,6 +4,8 @@ import dev.shrimply.preferences
 import QtCore
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
+import QtQuick.Effects
 import QtQuick.Layouts
 import dev.shrimply.launcher
 
@@ -170,9 +172,11 @@ DesktopWindow {
                 id: projects
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.leftMargin: -4
+                Layout.rightMargin: -4
                 clip: true
                 model: backend.projects
-                spacing: 6
+                spacing: 4
                 onModelChanged: positionViewAtBeginning()
                 ScrollBar.vertical: ScrollBar { id: projectScrollBar }
 
@@ -180,17 +184,62 @@ DesktopWindow {
                     id: project
                     required property var modelData
                     width: projects.width - (projects.contentHeight > projects.height ? projectScrollBar.width : 0)
-                    leftPadding: 12
+                    leftPadding: 16
                     rightPadding: options.width + 16
                     verticalPadding: 10
                     spacing: 12
-                    text: modelData.subtitle ? modelData.name + "\n" + modelData.subtitle : modelData.name
+                    text: modelData.name
+                    Accessible.description: modelData.subtitle
                     icon.source: modelData.remote ? "qrc:/shrimply/icons/folder-remote-symbolic.svg"
                                                   : "qrc:/shrimply/icons/folder-symbolic.svg"
-                    icon.width: 16
-                    icon.height: 16
-                    background: SurfaceCard { emphasized: project.hovered || project.visualFocus }
                     onClicked: backend.openListedProject(modelData.key)
+
+                    RectangularShadow {
+                        anchors.fill: surface
+                        visible: Application.styleHints.accessibility.contrastPreference !== Qt.HighContrast
+                        z: -3
+                        radius: surface.radius
+                        offset.y: 1
+                        blur: 4
+                        color: Qt.rgba(0, 0, 0, 0.14)
+                    }
+                    Rectangle {
+                        id: surface
+                        anchors.fill: parent
+                        anchors.margins: 4
+                        z: -2
+                        radius: 6
+                        color: project.palette.button
+                    }
+                    contentItem: RowLayout {
+                        spacing: project.spacing
+                        ControlsImpl.IconImage {
+                            source: project.icon.source
+                            color: project.palette.text
+                            Layout.preferredWidth: 16
+                            Layout.preferredHeight: 16
+                            fillMode: Image.PreserveAspectFit
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label {
+                                Layout.fillWidth: true
+                                text: project.text
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                font.weight: Font.DemiBold
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: text.length > 0
+                                text: project.modelData.subtitle
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: project.palette.placeholderText
+                            }
+                        }
+                    }
 
                     ToolButton {
                         id: options

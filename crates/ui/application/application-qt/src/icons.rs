@@ -5,17 +5,32 @@ use std::sync::OnceLock;
 pub(crate) fn register_bundled() {
     static RCC: OnceLock<Vec<u8>> = OnceLock::new();
     let _ = RCC.get_or_init(|| {
-        let rcc = build_rcc(ika::icons::ALL);
+        let icons = ika::icons::ALL.iter().copied();
+        #[cfg(target_os = "linux")]
+        let icons = icons.chain(
+            [
+                ("caption-minimize", "subtract"),
+                ("caption-maximize", "maximize"),
+                ("caption-restore", "square_multiple"),
+                ("caption-close", "dismiss"),
+            ]
+            .into_iter()
+            .map(|(name, glyph)| {
+                let svg =
+                    ika::icons::fluent_svg(glyph, "regular").expect("bundled Fluent caption glyph");
+                (name, svg)
+            }),
+        );
+        let rcc = build_rcc(icons);
         let registered = unsafe { crate::ffi::register_rcc_resource(rcc.as_ptr()) };
         assert!(registered, "bundled Qt icon RCC must register");
         rcc
     });
 }
 
-fn build_rcc<'a>(icons: &[(&'a str, &'a str)]) -> Vec<u8> {
+fn build_rcc<'a>(icons: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<u8> {
     let mut files: Vec<(&'a str, u32, Cow<'a, [u8]>)> = icons
-        .iter()
-        .map(|&(name, svg)| {
+        .map(|(name, svg)| {
             // Strip GTK4 GPA url() fallback prefix that Qt's SVG renderer rejects.
             let bytes = if svg.contains("gpa:foreground") {
                 Cow::Owned(

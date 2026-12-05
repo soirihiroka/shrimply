@@ -288,22 +288,24 @@ DesktopWindow {
         }
     }
 
-    component SettingRow: Pane {
+    component SettingRow: Frame {
         id: row
         required property var modelData
         property var actions: []
         readonly property string kind: modelData.widget
         Layout.fillWidth: true
         Layout.minimumHeight: 56
-        horizontalPadding: 16
-        verticalPadding: 10
+        leftPadding: 16
+        rightPadding: 16
+        topPadding: 10
+        bottomPadding: 10
         enabled: modelData.enabled !== false
-        background: SurfaceCard {}
 
         contentItem: RowLayout {
             spacing: 12
             ColumnLayout {
                 Layout.fillWidth: true
+                spacing: 2
                 visible: row.kind !== "settings_list" && (row.kind !== "button" || !!row.modelData.subtitle)
                 Label {
                     text: row.kind === "button" ? row.modelData.subtitle : row.modelData.label
@@ -337,6 +339,7 @@ DesktopWindow {
                         }
                         ColumnLayout {
                             Layout.fillWidth: true
+                            spacing: 2
                             Label {
                                 Layout.fillWidth: true
                                 text: entry.modelData.label
@@ -393,7 +396,7 @@ DesktopWindow {
                 visible: row.kind === "choice"
                 Layout.maximumWidth: row.availableWidth * 0.48
                 model: (row.modelData.choices || []).map(choice => choice.label)
-                currentIndex: (row.modelData.choices || []).findIndex(choice => choice.label === row.modelData.display)
+                currentIndex: row.modelData.selected_index ?? -1
                 displayText: row.modelData.display || ""
                 Accessible.name: row.modelData.label
                 onActivated: index => root.send(row.modelData.choices[index].command)

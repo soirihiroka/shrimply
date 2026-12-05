@@ -55,11 +55,9 @@ std::unique_ptr<QGuiApplication> new_widget_application()
   argument_data->setParent(application.get());
   // Widget themes such as Kvantum are not Qt Quick Controls styles.
   const auto quick_style = qEnvironmentVariable("QT_QUICK_CONTROLS_STYLE");
-#ifdef Q_OS_WIN
   QQuickStyle::setStyle(quick_style.isEmpty() ? QStringLiteral("FluentWinUI3") : quick_style);
+#ifdef Q_OS_WIN
   new WindowBorder(*application);
-#else
-  QQuickStyle::setStyle(quick_style.isEmpty() ? QStringLiteral("Fusion") : quick_style);
 #endif
   QApplication::setWindowIcon(QIcon(QStringLiteral(
     ":/shrimply/icons/dev.shrimply.Shrimply-symbolic.svg")));
