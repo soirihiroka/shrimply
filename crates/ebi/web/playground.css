@@ -360,21 +360,22 @@
   border-radius: 12px;
   background: var(--ebi-card);
 }
-.ebi-input-list { padding: .25rem .75rem; }
+.ebi-input-list {
+  display: grid;
+  gap: .75rem;
+  padding: .6rem;
+}
 .ebi-input-row {
   display: grid;
   grid-template-columns: minmax(6.5rem, 1fr) minmax(0, 1.25fr);
   align-items: center;
   gap: .5rem 1rem;
-  min-block-size: 44px;
-  padding-block: .35rem;
   font: .88rem system-ui, sans-serif;
 }
 .ebi-input-row > label { overflow-wrap: anywhere; }
 .ebi-input-control {
   min-inline-size: 0;
   display: flex;
-  align-items: center;
   justify-content: flex-end;
   gap: .4rem;
 }
@@ -395,7 +396,8 @@
   appearance: none;
   flex: none;
   inline-size: 32px;
-  block-size: 30px;
+  block-size: auto;
+  min-block-size: 30px;
   padding: 3px;
   border: 0;
   border-radius: var(--ebi-row-radius);
