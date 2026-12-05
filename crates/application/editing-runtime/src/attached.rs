@@ -170,22 +170,20 @@ pub fn load_snapshot(path: &Path, bridge: Bridge) -> Result<Project, String> {
             .map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
-    bind_snapshot_media(path, &mut snapshot.project)?;
+    if let Some(media) = Media::open(path)? {
+        media.bind(&mut snapshot.project)?;
+    }
     project::restore_editor_view(path, &mut snapshot.project);
     Ok(snapshot.project)
 }
 
 pub fn load_saved_snapshot(path: &Path) -> Result<Project, String> {
-    let mut project = project::load_project_snapshot(path)?;
-    bind_snapshot_media(path, &mut project)?;
+    let Some(media) = Media::open(path)? else {
+        return project::load_project_snapshot(path);
+    };
+    let mut project = media.workspace.draft()?;
+    media.bind(&mut project)?;
     Ok(project)
-}
-
-fn bind_snapshot_media(path: &Path, project: &mut Project) -> Result<(), String> {
-    if let Some(media) = Media::open(path)? {
-        media.bind(project)?;
-    }
-    Ok(())
 }
 
 pub fn flush_checkpoint(path: &Path) -> Result<(), String> {

@@ -4,6 +4,7 @@ BUILD ?= $(REPO_ROOT)/target/ika-video-wasm
 OUTPUT ?= $(BUILD)/pkg
 EMCC ?= emcc
 BUN ?= bun
+ZLIB_FLAGS := -sUSE_ZLIB=1
 FFMPEG_INPUTS := $(FFMPEG)/configure $(FFMPEG)/RELEASE
 ARCHIVES := libavformat/libavformat.a libavcodec/libavcodec.a libswscale/libswscale.a libavutil/libavutil.a
 
@@ -17,11 +18,12 @@ $(BUILD)/config.h: $(FFMPEG_INPUTS) Makefile
 		--ar=emar --ranlib=emranlib --nm=emnm --disable-asm --disable-inline-asm \
 		--disable-everything --disable-autodetect --disable-programs --disable-doc \
 		--disable-avfilter --disable-avdevice --disable-swresample \
-		--disable-pthreads --disable-network --disable-runtime-cpudetect \
+		--disable-pthreads --disable-network --disable-runtime-cpudetect --enable-zlib \
 		--enable-small --enable-demuxer=mov,matroska,avi,mpegts,mpegps,flv,ogg,asf,ivf,gif,apng,mxf,nut,dv \
 		--enable-decoder=h264,hevc,vp8,vp9,av1,ffv1,prores,apng,gif,png,mpeg1video,mpeg2video,mpeg4,theora,dvvideo,mjpeg,wmv1,wmv2,wmv3,vc1,huffyuv,lagarith,utvideo,dnxhd,cfhd,rawvideo \
 		--enable-parser=h264,hevc,vp8,vp9,av1,mpegvideo,mpeg4video,mjpeg,vc1 \
-		--extra-cflags=-msimd128
+		--extra-cflags="-msimd128 $(ZLIB_FLAGS)" --extra-ldflags="$(ZLIB_FLAGS)"
+	grep -qx '#define CONFIG_APNG_DECODER 1' "$(BUILD)/config_components.h"
 
 $(BUILD)/archives: $(BUILD)/config.h
 	$(MAKE) -C "$(BUILD)" $(ARCHIVES)
@@ -29,7 +31,7 @@ $(BUILD)/archives: $(BUILD)/config.h
 
 $(OUTPUT)/ika-ffmpeg.js: native/web.c Makefile $(BUILD)/archives
 	mkdir -p "$(OUTPUT)"
-	$(EMCC) -O3 -msimd128 -I"$(BUILD)" -I"$(FFMPEG)" native/web.c \
+	$(EMCC) -O3 -msimd128 $(ZLIB_FLAGS) -I"$(BUILD)" -I"$(FFMPEG)" native/web.c \
 		$(addprefix $(BUILD)/,$(ARCHIVES)) -sMODULARIZE=1 -sEXPORT_ES6=1 \
 		-sENVIRONMENT=worker -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=65536 \
 		-sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=268435456 \
