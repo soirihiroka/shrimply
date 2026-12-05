@@ -3,9 +3,8 @@
 ## Requirements
 
 * **OS & display**: x86_64 Linux (Fedora 44 or equivalent) running **Wayland**.
-* **GPU**: a compatible NVIDIA GPU (Turing through Blackwell; GTX 900+ may
-  work) with NVIDIA drivers, **or** an Intel GPU with Mesa's Intel
-  Vulkan/OpenGL drivers and Intel's VA-API media driver.
+* **GPU**: a Vulkan 1.3 driver and an OpenGL driver that can share textures
+  with it. FFmpeg can use NVIDIA NVDEC or VA-API for hardware video decoding.
 * **Audio**: **PipeWire** or **PulseAudio** (ALSA alone is not supported).
 
 ## Install
@@ -19,12 +18,12 @@ also include `shrimply-gtk-x86_64.flatpak` for manual installation.
 
 ## GPU selection
 
-Shrimply uses NVIDIA automatically when available, and Intel otherwise. To
-choose a specific GPU, open
-Settings → Performance → Acceleration Device and restart
-the editor, or set `SHRIMPLY_GPU=intel` / `SHRIMPLY_GPU=cuda` (and
-`SHRIMPLY_INTEL_DEVICE=/dev/dri/renderD128` if you have multiple Intel
-devices).
+Shrimply renders with Vulkan. Automatic selection tries NVDEC, then VA-API,
+then software video decoding. To choose a specific Vulkan adapter, open
+Settings → Performance → Acceleration Device and restart the editor, or set
+`SHRIMPLY_GPU_RENDER_NODE=/dev/dri/renderD128` to the adapter's DRM render
+node. To require a hardware video backend, set `SHRIMPLY_GPU=nvdec` or
+`SHRIMPLY_GPU=vaapi`.
 
 For 3D ray-tracing denoising on Intel Xe and newer GPUs, install Intel's Level
 Zero GPU driver to use Open Image Denoise; older Intel GPUs use the built-in

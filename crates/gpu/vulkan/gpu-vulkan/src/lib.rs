@@ -198,7 +198,9 @@ impl ExternalImage {
         if self.external_owner.get() {
             let mut encoder = device.create_command_encoder(&Default::default());
             self.acquire_external(&mut encoder)?;
-            queue.submit([encoder.finish()]).ok_or("Acquire shared Vulkan image")?;
+            queue
+                .submit([encoder.finish()])
+                .ok_or("Acquire shared Vulkan image")?;
         }
         Ok(())
     }

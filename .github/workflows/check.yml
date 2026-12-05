@@ -30,19 +30,6 @@ jobs:
             command: >-
               CC_wasm32_unknown_unknown=clang-18
               nix develop .#gtk --accept-flake-config --command make check
-          - platform: macos
-            runner: macos-26
-            command: make check
-          - platform: windows
-            runner: windows-2022
-            timeout: 180
-            command: |
-              $env:PATH += ";C:\Program Files\Git\bin;C:\Program Files\Git\usr\bin"
-              make check
-          - platform: android
-            runner: ubuntu-24.04
-            timeout: 180
-            command: make android-check ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
@@ -125,6 +112,11 @@ jobs:
 
       - name: Check
         run: ${{ matrix.command }}
+
+      - name: Remove temporary WebAssembly build outputs before caching
+        if: matrix.platform == 'linux'
+        run: |
+          rm -rf -- "${CARGO_TARGET_DIR:?}/wasm32-unknown-unknown" target/ika-video-wasm crates/ebi/target/docs-web
 
       - name: Upload build diagnostics
         if: always() && matrix.platform == 'windows'

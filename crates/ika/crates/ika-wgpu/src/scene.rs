@@ -899,14 +899,18 @@ impl GpuRenderer {
                             sampling.mode(),
                             None,
                         ),
-                        Some(Image::Texture { view, sampling }) => (
+                        Some(Image::Texture {
+                            view,
+                            sampling,
+                            premultiplied,
+                        }) => (
                             Arc::new(bind_image(
                                 &self.device,
                                 &self.image_layout,
                                 self.image_sampler(sampling),
                                 view,
                             )),
-                            sampling.mode(),
+                            sampling.mode() | (u32::from(premultiplied) << 8),
                             None,
                         ),
                         Some(Image::Input(id)) => (

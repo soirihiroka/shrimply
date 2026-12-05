@@ -19,7 +19,7 @@ const DEVICE_UUID_EXT: u32 = 0x9597;
 const DRIVER_UUID_EXT: u32 = 0x9598;
 
 struct ImportedTexture {
-    pub source: Texture,
+    _source: Texture,
     memory: u32,
     semaphore: u32,
     pub texture: glow::NativeTexture,
@@ -129,7 +129,7 @@ impl ImportedTexture {
         let (memory, allocation_size, semaphore) = source.export()?;
         let texture = unsafe { gl.create_texture() }?;
         let mut imported = Self {
-            source: source.clone(),
+            _source: source.clone(),
             memory: 0,
             semaphore: 0,
             texture,
@@ -164,17 +164,8 @@ impl ImportedTexture {
                 imported.destroy(gl);
                 return Err(format!("Import Vulkan semaphore into OpenGL: 0x{error:x}"));
             }
+            let previous_texture = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_WRAP_S,
-                glow::CLAMP_TO_EDGE as i32,
-            );
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_WRAP_T,
-                glow::CLAMP_TO_EDGE as i32,
-            );
             gl.tex_parameter_i32(glow::TEXTURE_2D, TEXTURE_TILING_EXT, OPTIMAL_TILING_EXT);
             texture_storage(
                 glow::TEXTURE_2D,
@@ -193,6 +184,7 @@ impl ImportedTexture {
                 &texture.0.get(),
                 &LAYOUT_GENERAL_EXT,
             );
+            gl.bind_texture(glow::TEXTURE_2D, previous_texture);
             let error = gl.get_error();
             if error != glow::NO_ERROR {
                 imported.destroy(gl);
@@ -217,8 +209,7 @@ pub struct Preview {
     gl: glow::Context,
     composition: crate::preview::Composition,
     loader: fn(&str) -> *const std::ffi::c_void,
-    program: glow::NativeProgram,
-    vao: glow::NativeVertexArray,
+    read_framebuffer: glow::NativeFramebuffer,
     frame: Option<ImportedTexture>,
 }
 
@@ -228,15 +219,12 @@ impl Preview {
         loader: fn(&str) -> *const std::ffi::c_void,
     ) -> Result<Self, String> {
         let composition = crate::preview::Composition::new()?;
-        let program = display_program(&gl)?;
-        let vao = unsafe { gl.create_vertex_array() }
-            .inspect_err(|_| unsafe { gl.delete_program(program) })?;
+        let read_framebuffer = unsafe { gl.create_framebuffer() }?;
         Ok(Self {
             gl,
             composition,
             loader,
-            program,
-            vao,
+            read_framebuffer,
             frame: None,
         })
     }
@@ -250,38 +238,60 @@ impl Preview {
     ) -> Result<(), String> {
         let texture = self.composition.compose(size, video, draw_canvas)?;
         let imported = ImportedTexture::new(&self.gl, &texture, self.loader)?;
-        if let Some(previous) = self.frame.replace(imported) {
-            previous.destroy(&self.gl);
-        }
-        let frame = self.frame.as_ref().expect("imported Ika preview image");
         let gl = &self.gl;
-        unsafe {
-            gl.viewport(0, 0, size[0] as i32, size[1] as i32);
-            gl.disable(glow::BLEND);
-            gl.disable(glow::CULL_FACE);
-            gl.disable(glow::DEPTH_TEST);
-            gl.disable(glow::SCISSOR_TEST);
-            gl.disable(glow::STENCIL_TEST);
-            gl.color_mask(true, true, true, true);
-            gl.active_texture(glow::TEXTURE0);
-            gl.bind_sampler(0, None);
-            gl.bind_texture(glow::TEXTURE_2D, Some(frame.texture));
-            gl.tex_parameter_i32(
+        let [width, height] = size.map(|value| value as i32);
+        let status = unsafe {
+            let previous = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.read_framebuffer));
+            gl.framebuffer_texture_2d(
+                glow::READ_FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
                 glow::TEXTURE_2D,
-                glow::TEXTURE_MIN_FILTER,
-                glow::NEAREST as i32,
+                Some(imported.texture),
+                0,
             );
-            gl.tex_parameter_i32(
+            let status = gl.check_framebuffer_status(glow::READ_FRAMEBUFFER);
+            if status == glow::FRAMEBUFFER_COMPLETE {
+                let scissor = gl.is_enabled(glow::SCISSOR_TEST);
+                gl.disable(glow::SCISSOR_TEST);
+                // Vulkan rows start at the top of the preview.
+                gl.blit_framebuffer(
+                    0,
+                    height,
+                    width,
+                    0,
+                    0,
+                    0,
+                    width,
+                    height,
+                    glow::COLOR_BUFFER_BIT,
+                    glow::NEAREST,
+                );
+                if scissor {
+                    gl.enable(glow::SCISSOR_TEST);
+                }
+            }
+            gl.framebuffer_texture_2d(
+                glow::READ_FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
                 glow::TEXTURE_2D,
-                glow::TEXTURE_MAG_FILTER,
-                glow::NEAREST as i32,
+                None,
+                0,
             );
-            gl.use_program(Some(self.program));
-            gl.bind_vertex_array(Some(self.vao));
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
-            gl.bind_vertex_array(None);
-            gl.use_program(None);
-            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, previous);
+            status
+        };
+        if status != glow::FRAMEBUFFER_COMPLETE {
+            imported.destroy(gl);
+            return Err(format!("Vulkan preview read framebuffer: 0x{status:x}"));
+        }
+        let error = unsafe { gl.get_error() };
+        if error != glow::NO_ERROR {
+            imported.destroy(gl);
+            return Err(format!("Blit Vulkan preview to OpenGL: 0x{error:x}"));
+        }
+        if let Some(previous) = self.frame.replace(imported) {
+            previous.destroy(gl);
         }
         Ok(())
     }
@@ -291,59 +301,7 @@ impl Preview {
             frame.destroy(&self.gl);
         }
         unsafe {
-            self.gl.delete_vertex_array(self.vao);
-            self.gl.delete_program(self.program);
+            self.gl.delete_framebuffer(self.read_framebuffer);
         }
-    }
-}
-
-fn display_program(gl: &glow::Context) -> Result<glow::NativeProgram, String> {
-    const VERTEX: &str = concat!(
-        "#version 330 core\n",
-        r#"
-        out vec2 uv;
-        void main() {
-            uv = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-            gl_Position = vec4(uv * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0);
-        }
-    "#
-    );
-    const FRAGMENT: &str = concat!(
-        "#version 330 core\n",
-        r#"
-        in vec2 uv;
-        uniform sampler2D pixels;
-        out vec4 color;
-        void main() { color = texture(pixels, uv); }
-    "#
-    );
-    unsafe {
-        let program = gl.create_program()?;
-        let result = (|| {
-            for (kind, source) in [
-                (glow::VERTEX_SHADER, VERTEX),
-                (glow::FRAGMENT_SHADER, FRAGMENT),
-            ] {
-                let shader = gl.create_shader(kind)?;
-                gl.shader_source(shader, source);
-                gl.compile_shader(shader);
-                if !gl.get_shader_compile_status(shader) {
-                    let error = gl.get_shader_info_log(shader);
-                    gl.delete_shader(shader);
-                    return Err(error);
-                }
-                gl.attach_shader(program, shader);
-                gl.delete_shader(shader);
-            }
-            gl.link_program(program);
-            if !gl.get_program_link_status(program) {
-                return Err(gl.get_program_info_log(program));
-            }
-            Ok(program)
-        })();
-        if result.is_err() {
-            gl.delete_program(program);
-        }
-        result
     }
 }
