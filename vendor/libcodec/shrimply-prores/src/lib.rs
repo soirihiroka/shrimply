@@ -36,7 +36,7 @@ impl Decoder {
         let storage_limit = limits
             .max_buffer_size
             .min(limits.max_storage_buffer_binding_size.into());
-        if packet.len() as u64 > storage_limit
+        if packet.len() as u64 > storage_limit.min(u64::from(u32::MAX / 8))
             || size
                 .iter()
                 .any(|&axis| axis > limits.max_texture_dimension_2d)
@@ -143,6 +143,9 @@ impl Decoder {
                 label: Some("Decode ProRes"),
             });
         commands.clear_buffer(color, 0, Some(color_size));
+        if picture.alpha {
+            commands.clear_buffer(alpha, 0, Some(alpha_size));
+        }
         let pipelines = self.pipelines.get_or_insert_with(|| {
             let shader = self
                 .device
