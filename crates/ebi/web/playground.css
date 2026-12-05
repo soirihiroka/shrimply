@@ -304,6 +304,19 @@
   text-align: center;
 }
 [data-loading] .ebi-loading { display: grid; }
+[data-preview-ready] .ebi-loading {
+  inset-block-start: .6rem;
+  inset-inline-start: .6rem;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: .4rem;
+  border-radius: .4rem;
+  padding: .3rem .5rem;
+  background: #1d1d20e8;
+  font-size: .75rem;
+  pointer-events: none;
+}
+[data-preview-ready] .ebi-spinner { width: .9rem; height: .9rem; }
 .ebi-spinner {
   fill: none;
   stroke: currentColor;
