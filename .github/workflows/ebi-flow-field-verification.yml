@@ -1,0 +1,30 @@
+name: Ebi Flow Fields web verification
+on:
+  push:
+    branches: ['verify/ebi-flow-field-*']
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CC_wasm32_unknown_unknown: clang-18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: docs/package.json
+      - uses: emscripten-core/setup-emsdk@v15
+        with:
+          version: '4.0.23'
+      - run: make docs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flow-field-web
+          path: docs/build/
+          if-no-files-found: error
+          retention-days: 1

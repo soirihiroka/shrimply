@@ -9,13 +9,13 @@ float4 material_color(Vertex input) {
 [shader("fragment")]
 float4 surface_overlay(Vertex input) : SV_Target {
     let color = material_color(input);
-    return color * geometry_opacity(input);
+    return color * geometry_opacity(input.position.xy, input.draw);
 }
 
 [shader("fragment")]
 float4 surface_backdrop(Vertex input) : SV_Target {
     let color = material_color(input);
-    let opacity = geometry_opacity(input);
+    let opacity = geometry_opacity(input.position.xy, input.draw);
     let original = backdrop(input.position.xy);
     if (opacity <= 0.0 || all(abs(color - original) < float4(1e-6))) {
         discard;
