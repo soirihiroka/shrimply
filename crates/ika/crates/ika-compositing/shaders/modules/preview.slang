@@ -934,6 +934,86 @@ uint composite_aligned_rgba_pixel(uint i, Nv12LayerParams *layers,
   }
   return pixel;
 }
+#else
+float2 load_chroma_pair(Nv12LayerParams p, int2 position, uint2 size) {
+  // Transparent addressing in the general sampler substitutes neutral chroma.
+  if (any(uint2(position) >= size))
+    return float2(0.5f);
+  BufferIndex offset = BufferIndex(position.y) * buffer_pitch(p.uv_pitch) +
+                       BufferIndex(position.x) * 2u;
+  return float2(load_byte(p.uv_plane, offset),
+                load_byte(p.uv_plane, offset + 1u)) / 255.0f;
+}
+
+float2 aligned_chroma(Nv12LayerParams p, uint2 pixel) {
+  uint2 size = (uint2(p.source_width, p.source_height) + 1u) / 2u;
+  VideoSampleMethod method = layer_sample_method(p);
+  if (method == VideoSampleMethod::Nearest)
+    return load_chroma_pair(p, int2(pixel / 2u), size);
+
+  // At 1:1, the two chroma phases are 1/4 and 3/4. Luma is on a texel center.
+  float2 position = float2(pixel) * 0.5f - 0.25f;
+  int2 base = int2(floor(position));
+  float2 fraction = position - float2(base);
+  if (method == VideoSampleMethod::Bilinear) {
+    float2 a = load_chroma_pair(p, base, size),
+           b = load_chroma_pair(p, base + int2(1, 0), size),
+           c = load_chroma_pair(p, base + int2(0, 1), size),
+           d = load_chroma_pair(p, base + int2(1, 1), size);
+    return lerp(lerp(a, b, fraction.x), lerp(c, d, fraction.x), fraction.y);
+  }
+
+  float2 value = float2(0.0f);
+  float total = 0.0f;
+  [unroll]
+  for (int y = -1; y <= 2; ++y) {
+    float wy = filter_weight(fraction.y - float(y), VideoSampleMethod::Bicubic);
+    [unroll]
+    for (int x = -1; x <= 2; ++x) {
+      float weight = filter_weight(fraction.x - float(x), VideoSampleMethod::Bicubic) * wy;
+      value += load_chroma_pair(p, base + int2(x, y), size) * weight;
+      total += weight;
+    }
+  }
+  return clamp(value / total, 0.0f, 1.0f);
+}
+
+// The host verifies canvas-sized, identity-mapped layers with normal blending.
+// Use a small kernel so the general sampler's filters and blend modes do not
+// consume registers for the common case.
+[shader("compute")][numthreads(32, 8, 1)] void
+composite_aligned_layers(uint3 id : SV_DispatchThreadID,
+                         uniform Nv12LayerParams *layers,
+                         uniform BufferIndex layer_count, uniform uint *output,
+                         uniform uint width, uniform uint height, uniform uint background) {
+  if (id.x >= width || id.y >= height)
+    return;
+  uint pixel = background;
+  for (BufferIndex index = 0; index < layer_count; ++index) {
+    Nv12LayerParams p = layers[index];
+    Color source;
+    if (layer_kind(p) == LayerKind::Nv12) {
+      BufferIndex row = BufferIndex(id.y) * buffer_pitch(p.y_pitch);
+      float luma = float(load_byte(p.y_plane, row + id.x)) / 255.0f;
+      float2 chroma = aligned_chroma(p, id.xy) - 0.5f;
+      source = from_bt709_ycbcr(luma, chroma.x, chroma.y, 1.0f);
+    } else {
+      BufferIndex row = BufferIndex(id.y) * (buffer_pitch(p.rgba_pitch) / 4u);
+      uint rgba = p.rgba[row + id.x];
+      if ((rgba >> 24u) == 0u) {
+        if ((pixel >> 24u) == 0u)
+          pixel = 0u;
+        continue;
+      }
+      Color premultiplied = color_premultiply(color_from_rgba(rgba));
+      source = finish_rgba_sample(float4(premultiplied.r, premultiplied.g,
+                                         premultiplied.b, premultiplied.a));
+    }
+    pixel = color_to_rgba(blend_over(source, color_from_rgba(pixel),
+        LayerBlendMode::Normal, source.a * p.opacity, true));
+  }
+  output[BufferIndex(id.y) * width + id.x] = pixel;
+}
 #endif
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void
