@@ -302,7 +302,7 @@ impl VideoToolboxFrames {
         }
     }
 
-    pub fn attach(&self, encoder: &mut ffmpeg::encoder::Video) -> Result<(), String> {
+    pub fn attach(&self, encoder: &mut ffmpeg::codec::encoder::video::Video) -> Result<(), String> {
         unsafe {
             let frames = sys::av_buffer_ref(self.frames);
             if frames.is_null() {

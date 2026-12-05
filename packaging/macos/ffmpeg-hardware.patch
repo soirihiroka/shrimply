@@ -1,17 +1,8 @@
 --- a/libavcodec/videotoolbox.c
 +++ b/libavcodec/videotoolbox.c
-@@ -817,6 +817,7 @@
-     if (pix_fmt)
-         CFDictionarySetValue(buffer_attributes, kCVPixelBufferPixelFormatTypeKey, cv_pix_fmt);
-     CFDictionarySetValue(buffer_attributes, kCVPixelBufferIOSurfacePropertiesKey, io_surface_properties);
+@@ -819,0 +820 @@
 +    CFDictionarySetValue(buffer_attributes, kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue);
-     CFDictionarySetValue(buffer_attributes, kCVPixelBufferWidthKey, w);
-     CFDictionarySetValue(buffer_attributes, kCVPixelBufferHeightKey, h);
- #if TARGET_OS_IPHONE
-@@ -845,12 +846,7 @@
-                                                                    &kCFTypeDictionaryValueCallBacks);
- 
-     CFDictionarySetValue(config_info,
+@@ -848,6 +849 @@
 -                        avctx->codec_id == AV_CODEC_ID_HEVC
 -                        || avctx->codec_id == AV_CODEC_ID_PRORES
 -                        || avctx->codec_id == AV_CODEC_ID_PRORES_RAW
@@ -19,33 +10,15 @@
 -                            kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder :
 -                            kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder,
 +                         kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder,
-                          kCFBooleanTrue);
- 
-     avc_info = CFDictionaryCreateMutable(kCFAllocatorDefault,
 --- a/libavutil/hwcontext_videotoolbox.c
 +++ b/libavutil/hwcontext_videotoolbox.c
-@@ -218,6 +218,7 @@
-         &kCFTypeDictionaryKeyCallBacks,
-         &kCFTypeDictionaryValueCallBacks);
-     CFDictionarySetValue(attributes, kCVPixelBufferIOSurfacePropertiesKey, iosurface_properties);
+@@ -220,0 +221 @@
 +    CFDictionarySetValue(attributes, kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue);
-     CFRelease(iosurface_properties);
- 
-     w = CFNumberCreate(NULL, kCFNumberSInt32Type, &ctx->width);
 --- a/libavcodec/videotoolboxenc.c
 +++ b/libavcodec/videotoolboxenc.c
-@@ -32,6 +32,7 @@
- #include "libavutil/mem.h"
- #include "libavutil/opt.h"
- #include "libavutil/pixdesc.h"
+@@ -34,0 +35 @@
 +#include "libavutil/hwcontext.h"
- #include "libavutil/hwcontext_videotoolbox.h"
- 
- #include "atsc_a53.h"
-@@ -2704,21 +2705,35 @@
-     if (status)
-         goto pe_cleanup;
- 
+@@ -2707,15 +2708,29 @@
 -    pool = VTCompressionSessionGetPixelBufferPool(vtctx->session);
 -    if(!pool){
 -        av_log(avctx, AV_LOG_ERROR, "Error getting pixel buffer pool.\n");
@@ -90,6 +63,3 @@
 +            status = AVERROR_EXTERNAL;
 +            goto pe_cleanup;
 +        }
-     }
- 
-     time = CMTimeMake(0, avctx->time_base.den);

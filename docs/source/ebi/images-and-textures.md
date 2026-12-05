@@ -24,6 +24,24 @@ Pass a `Texture`, an image path, or an HTTP(S) URL as the source. Set one dimens
 Rounding clips the image itself, including textures and SVGs. Set an explicit
 `radius` in points or use `rounded-full` for a pill-shaped image.
 
+## Play a video
+
+```ebi
+let clip = Video(src="clips/water.mp4", width=60%, offset=500ms, loop=true)
+clip
+wait(4s)
+```
+
+Use a path relative to the scene or a seekable HTTP(S) URL. In the browser,
+the server must allow cross-origin requests and expose the `Content-Range`
+response header to Ebi. A host can also provide a local file directly.
+
+The clip starts when its layer appears. `offset` selects the starting point
+in the source, and `rate` changes playback speed. The default rate is `1`.
+The last frame stays visible at the end. Set `loop=true` to repeat the clip.
+Use the same sizing, `fit`, and styling options as `Image`. Video contributes
+pixels to the scene. Its audio is omitted.
+
 ## Create pixels
 
 ```ebi-signature

@@ -1,6 +1,7 @@
 #![cfg(target_os = "macos")]
 
 mod video;
+mod webgpu;
 pub use video::{ImportedFrame, VideoToolboxFrames};
 
 use objc2::{msg_send, rc::Retained, runtime::ProtocolObject};
@@ -192,6 +193,7 @@ impl Renderer {
 
 /// Metal resource management and dispatch for the shared Slang rendering modules.
 pub struct Renderer {
+    compositor: Option<webgpu::Compositor>,
     video_cache: Option<Retained<objc2_core_video::CVMetalTextureCache>>,
     context: shrimply_gpu_metal::Context,
     libraries: HashMap<&'static str, Retained<ProtocolObject<dyn MTLLibrary>>>,
@@ -350,6 +352,7 @@ impl Renderer {
 
     pub fn new() -> Result<Self, String> {
         Ok(Self {
+            compositor: None,
             video_cache: None,
             context: shrimply_gpu_metal::Context::new()?,
             libraries: HashMap::new(),
@@ -591,6 +594,9 @@ impl Renderer {
         height: u32,
         background: u32,
     ) -> Result<Frame, String> {
+        if let Some(frame) = self.composite_aligned(layers, [width, height], background)? {
+            return Ok(frame);
+        }
         self.composite_buffers_with_transforms(layers, width, height, background, &[])
     }
 

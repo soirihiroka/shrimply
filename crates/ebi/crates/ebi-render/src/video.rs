@@ -37,7 +37,6 @@ pub(crate) struct Playback {
     seen: std::collections::HashSet<String>,
     #[cfg(not(target_arch = "wasm32"))]
     decoder: Option<ika::video::Decoder>,
-    #[cfg(not(target_arch = "wasm32"))]
     textures: std::collections::HashMap<u64, std::sync::Weak<Texture>>,
     #[cfg(not(target_arch = "wasm32"))]
     ready: Arc<std::sync::atomic::AtomicBool>,
@@ -49,14 +48,14 @@ pub(crate) struct Playback {
 
 impl Playback {
     pub fn begin_frame(&mut self) {
+        self.textures
+            .retain(|_, texture| texture.strong_count() != 0);
         #[cfg(target_arch = "wasm32")]
         self.seen.clear();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.ready
                 .store(false, std::sync::atomic::Ordering::Release);
-            self.textures
-                .retain(|_, texture| texture.strong_count() != 0);
             if let Some(decoder) = &self.decoder {
                 decoder.begin_frame();
             }
@@ -95,12 +94,12 @@ impl Playback {
     }
 
     pub fn clear(&mut self) {
+        self.textures.clear();
         #[cfg(target_arch = "wasm32")]
         self.decoder.retain(|_| false);
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.decoder = None;
-            self.textures.clear();
             self.ready
                 .store(false, std::sync::atomic::Ordering::Release);
         }
@@ -169,20 +168,14 @@ impl Playback {
             else {
                 return Ok(None);
             };
-            let id = sample.frame.id();
-            if let Some(texture) = self.textures.get(&id).and_then(std::sync::Weak::upgrade) {
-                return Ok(Some(Image::Bitmap(texture)));
-            }
             let Some(rgba) = sample.rgba else {
                 return Ok(Some(Image::NativeVideo(Frame {
                     frame: sample.frame,
                     rotation: source.metadata().rotation,
                 })));
             };
-            let [width, height] = source.metadata().display_size();
-            let texture = Arc::new(Texture::new(width, height, rgba)?);
-            self.textures.insert(id, Arc::downgrade(&texture));
-            Ok(Some(Image::Bitmap(texture)))
+            self.bitmap(sample.frame.id(), source.metadata().display_size(), rgba)
+                .map(Some)
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -192,13 +185,24 @@ impl Playback {
             };
             match sample {
                 ika::video::BrowserSample::Hardware(frame) => Ok(Some(Image::WebVideo(frame))),
-                ika::video::BrowserSample::Software(bytes) => {
-                    let [width, height] = source.metadata().display_size();
-                    Ok(Some(Image::Bitmap(Arc::new(Texture::new(
-                        width, height, bytes,
-                    )?))))
-                }
+                ika::video::BrowserSample::Software { id, rgba } => self
+                    .bitmap(u64::from(id), source.metadata().display_size(), rgba)
+                    .map(Some),
             }
         }
+    }
+
+    fn bitmap(
+        &mut self,
+        id: u64,
+        [width, height]: [u32; 2],
+        rgba: Arc<[u8]>,
+    ) -> Result<Image, String> {
+        if let Some(texture) = self.textures.get(&id).and_then(std::sync::Weak::upgrade) {
+            return Ok(Image::Bitmap(texture));
+        }
+        let texture = Arc::new(Texture::new(width, height, rgba)?);
+        self.textures.insert(id, Arc::downgrade(&texture));
+        Ok(Image::Bitmap(texture))
     }
 }

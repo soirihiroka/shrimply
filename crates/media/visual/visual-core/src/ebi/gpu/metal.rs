@@ -109,17 +109,12 @@ impl MetalOutput {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
         let view = texture.create_view(&Default::default());
-        let buffer = unsafe {
-            device.create_buffer_from_hal::<wgpu::hal::api::Metal>(
-                wgpu::hal::metal::Device::buffer_from_raw(imported.output.metal().clone()),
-                &wgpu::BufferDescriptor {
-                    label: Some("Ika GPU-decoded Metal pixels"),
-                    size: u64::from(size[0]) * u64::from(size[1]) * 4,
-                    usage: wgpu::BufferUsages::STORAGE,
-                    mapped_at_creation: false,
-                },
-            )
-        };
+        let buffer = webgpu::buffer(
+            device,
+            &imported.output,
+            u64::from(size[0]) * u64::from(size[1]) * 4,
+            wgpu::BufferUsages::STORAGE,
+        )?;
         let mut encoder = device.create_command_encoder(&Default::default());
         self.renderer
             .compositor

@@ -92,7 +92,7 @@ pub struct Compositor {
     sam2_target: Option<shrimply_visual_core::sam2::analysis::AnalysisTarget>,
     #[cfg(target_os = "linux")]
     ebi_gpu: Option<(
-        shrimply_visual_core::ebi::gpu::VulkanOutput,
+        shrimply_visual_core::ebi::gpu::VulkanOutput<gpu::ExternalImage>,
         Option<gpu::ExternalImage>,
     )>,
     #[cfg(target_os = "linux")]
@@ -123,22 +123,25 @@ impl Compositor {
         let result = (|| {
             use shrimply_visual_frame::GpuFrame;
 
+            let mut video = Vec::new();
             for input in visual.video_frames() {
-                gpu.import_video(input, true, |exported, semaphore| {
-                    let input =
-                        gpu::ImportedFrame::import(&mut self.renderer, input.frame.clone())?;
-                    input.submission.wait()?;
-                    let target = gpu::ExternalImage::new(exported)?;
-                    self.renderer
-                        .copy_to_external(&target, &input.output, semaphore)
-                })?;
+                video.push(gpu.import_video(
+                    input,
+                    gpu::ExternalImage::new,
+                    |target, semaphore| {
+                        let input =
+                            gpu::ImportedFrame::import(&mut self.renderer, input.frame.clone())?;
+                        self.renderer
+                            .copy_to_external(target, &input.output, semaphore)
+                    },
+                )?);
             }
             let (semaphore, exported) = gpu.render(
                 visual,
                 frame.render_size,
                 frame.canvas_size,
                 &frame.operations,
-                true,
+                video,
             )?;
             if let Some(exported) = exported {
                 *image = Some(gpu::ExternalImage::new(exported)?);

@@ -4,18 +4,20 @@ use shrimply_gpu_vulkan::{ExportedFrame, ExternalImage, device_for_uuid};
 use shrimply_project_document::project::CanvasSize;
 use shrimply_resource_pipeline::cache::Cache;
 
-pub struct VulkanOutput {
+pub struct VulkanOutput<T> {
     renderer: Renderer,
     target: Option<([u32; 2], ExternalImage)>,
-    video: Cache<u64, ExternalImage>,
+    bridge: Option<([u32; 2], T, ExternalImage)>,
+    video: Cache<u64, wgpu::TextureView>,
 }
 
-impl VulkanOutput {
+impl<T> VulkanOutput<T> {
     pub fn new(uuid: [u8; 16]) -> Result<Self, String> {
         let (device, queue) = device_for_uuid(uuid)?;
         Ok(Self {
             renderer: Renderer::new(device, queue),
             target: None,
+            bridge: None,
             video: Cache::new(128 * 1024 * 1024, 4),
         })
     }
@@ -23,26 +25,70 @@ impl VulkanOutput {
     pub fn import_video(
         &mut self,
         input: &VideoFrame,
-        transfer_ownership: bool,
-        transfer: impl FnOnce(ExportedFrame, u64) -> Result<(), String>,
-    ) -> Result<(), String> {
+        import: impl FnOnce(ExportedFrame) -> Result<T, String>,
+        transfer: impl FnOnce(&T, u64) -> Result<(), String>,
+    ) -> Result<(u64, wgpu::TextureView), String> {
         let id = input.frame.id();
-        if self.video.get(&id).is_some() {
-            return Ok(());
+        if let Some(texture) = self.video.get(&id) {
+            return Ok((id, texture.as_ref().clone()));
         }
         let frame = input.frame.native();
         let size = [frame.width(), frame.height()];
         let (device, queue) = (&self.renderer.device, &self.renderer.queue);
-        let target = ExternalImage::new(device, size)?;
-        let exported = target.export(device)?;
-        let semaphore = submit_external(&target, device, queue, transfer_ownership)?;
-        transfer(exported, semaphore)?;
-        if transfer_ownership {
-            acquire_external(&target, device, queue)?;
+        if self
+            .bridge
+            .as_ref()
+            .is_none_or(|(current, _, _)| *current != size)
+        {
+            let target = ExternalImage::new(device, size)?;
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let view = target.output.create_view(&Default::default());
+                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+            }
+            queue
+                .submit([encoder.finish()])
+                .ok_or("initialize Ebi external video texture")?;
+            let native = import(target.export(device)?)?;
+            self.bridge = Some((size, native, target));
         }
+        let (_, native, target) = self.bridge.as_ref().expect("Ebi video import target");
+        let semaphore = submit_external(target, device, queue)?;
+        transfer(native, semaphore)?;
+        acquire_external(target, device, queue)?;
+        let texture = super::texture_2d(
+            device,
+            "Ika Vulkan video frame",
+            size,
+            super::RGBA,
+            1,
+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_texture(
+            target.output.as_image_copy(),
+            texture.as_image_copy(),
+            texture.size(),
+        );
+        queue
+            .submit([encoder.finish()])
+            .ok_or("cache imported Vulkan video frame")?;
         let bytes = size[0] as usize * size[1] as usize * 4;
-        self.video.insert(id, std::sync::Arc::new(target), bytes);
-        Ok(())
+        let view = texture.create_view(&Default::default());
+        self.video
+            .insert(id, std::sync::Arc::new(view.clone()), bytes);
+        Ok((id, view))
     }
 
     pub fn render(
@@ -51,7 +97,7 @@ impl VulkanOutput {
         render_size: CanvasSize,
         canvas_size: CanvasSize,
         operations: &[VectorOperation],
-        transfer_ownership: bool,
+        video: Vec<(u64, wgpu::TextureView)>,
     ) -> Result<(u64, Option<ExportedFrame>), String> {
         let size = generated::size(render_size);
         let device = &self.renderer.device;
@@ -66,22 +112,7 @@ impl VulkanOutput {
             self.target = Some((size, target));
         }
         let target = &self.target.as_ref().expect("Ebi Vulkan target").1;
-        if transfer_ownership {
-            acquire_external(target, device, &self.renderer.queue)?;
-        }
-        let video = visual
-            .recording
-            .video_frames()
-            .into_iter()
-            .map(|input| {
-                let id = input.frame.id();
-                let texture = self
-                    .video
-                    .get(&id)
-                    .ok_or("Ebi video frame is missing its GPU import")?;
-                Ok((id, texture.output.create_view(&Default::default())))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        acquire_external(target, device, &self.renderer.queue)?;
         self.renderer.render_with_inputs(
             visual,
             render_size,
@@ -90,12 +121,7 @@ impl VulkanOutput {
             &target.output.create_view(&Default::default()),
             video,
         )?;
-        let semaphore = submit_external(
-            target,
-            &self.renderer.device,
-            &self.renderer.queue,
-            transfer_ownership,
-        )?;
+        let semaphore = submit_external(target, &self.renderer.device, &self.renderer.queue)?;
         Ok((semaphore, exported))
     }
 }
@@ -117,15 +143,10 @@ fn submit_external(
     target: &ExternalImage,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    transfer_ownership: bool,
 ) -> Result<u64, String> {
     let mut layout = device.create_command_encoder(&Default::default());
     target.prepare_external_layout(&mut layout);
-    let mut commands = vec![layout.finish()];
-    if transfer_ownership {
-        let mut release = device.create_command_encoder(&Default::default());
-        target.release_external(&mut release)?;
-        commands.push(release.finish());
-    }
-    target.submit(queue, commands, transfer_ownership)
+    let mut release = device.create_command_encoder(&Default::default());
+    target.release_external(&mut release)?;
+    target.submit(queue, [layout.finish(), release.finish()], true)
 }

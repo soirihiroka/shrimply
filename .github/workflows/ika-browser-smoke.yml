@@ -32,8 +32,20 @@ jobs:
           import { chromium } from "playwright";
           import { join } from "node:path";
           const root = join(process.env.GITHUB_WORKSPACE!, "crates/ebi/target/web");
+          let rangeRequests = 0;
           const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
             const path = new URL(request.url).pathname;
+            if (path === "/probe") return new Response("<!doctype html><body></body>", { headers: { "Content-Type": "text/html" } });
+            if (path === "/range.webm") {
+              const file = Bun.file(join(root, "fixture.webm"));
+              const match = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get("Range") ?? "");
+              if (!match) return new Response("Range required", { status: 400 });
+              const start = Number(match[1]), end = Number(match[2]);
+              rangeRequests++;
+              return new Response(file.slice(start, end + 1), { status: 206, headers: {
+                "Content-Type": "video/webm", "Content-Range": `bytes ${start}-${end}/${file.size}`, "ETag": '"fixture"',
+              } });
+            }
             if (path === "/worker-cpu.js") {
               return new Response("self.VideoDecoder = undefined; await import('/pkg/ika-video-worker.js');", { headers: { "Content-Type": "application/javascript" } });
             }
@@ -44,7 +56,7 @@ jobs:
             const page = await browser.newPage();
             page.on("console", (log) => console.log(log.type(), log.text()));
             page.on("pageerror", (error) => console.error(error));
-            await page.goto(server.url.href);
+            await page.goto(new URL("/probe", server.url).href);
             for (const workerUrl of ["/pkg/ika-video-worker.js", "/worker-cpu.js"]) {
               const result = await page.evaluate(async (workerUrl) => {
                 const worker = new Worker(workerUrl, { type: "module" });
@@ -79,9 +91,45 @@ jobs:
               const expected = workerUrl.includes("cpu") ? "ffmpeg" : "webcodecs";
               if (result.results.some((frame) => frame[2] !== expected)) throw new Error("wrong worker backend: " + workerUrl);
             }
+            const scene = await page.evaluate(async () => {
+              const ebi = await import("/pkg/ebi_web.js");
+              await ebi.default();
+              ebi.configure_video_worker(new URL("/pkg/ika-video-worker.js", location.href).href);
+              const canvas = document.createElement("canvas");
+              canvas.width = 128;
+              canvas.height = 72;
+              document.body.append(canvas);
+              const player = await ebi.Player.create(canvas, false, 24);
+              try {
+                const source = new URL("/range.webm", location.href).href;
+                player.set_source("video.ebi", new TextEncoder().encode(`Video(src="${source}", width=128px, height=72px)\nwait(5s)\n`));
+                await player.load_with_fonts("video.ebi");
+                const capture = document.createElement("canvas");
+                capture.width = canvas.width;
+                capture.height = canvas.height;
+                const context = capture.getContext("2d")!;
+                const take = async (time: number) => {
+                  await player.draw_exact_async(time);
+                  await new Promise(requestAnimationFrame);
+                  context.clearRect(0, 0, capture.width, capture.height);
+                  context.drawImage(canvas, 0, 0);
+                  const bytes = context.getImageData(0, 0, capture.width, capture.height).data;
+                  if (!bytes.some((value, index) => index % 4 === 3 && value > 0)) throw new Error(`no video at ${time}`);
+                  return Array.from(bytes).reduce((hash, value) => (Math.imul(hash, 16777619) ^ value) >>> 0, 2166136261);
+                };
+                const first = await take(0);
+                const middle = await take(2400);
+                const rewind = await take(0);
+                if (first === middle || first !== rewind) throw new Error("video exact seek did not reproduce pixels");
+                return { first, middle, rewind };
+              } finally { player.free(); }
+            });
+            if (rangeRequests < 2) throw new Error("The browser did not use byte ranges");
+            console.log("Ebi WebGPU exact render", scene, { rangeRequests });
           } finally {
             await browser.close();
             server.stop();
           }
           SCRIPT
           bun browser.ts
+

@@ -46,7 +46,6 @@ pub struct Video {
     pub offset: crate::Fraction,
     pub rate: crate::Fraction,
     pub repeat: bool,
-    #[cfg(not(target_arch = "wasm32"))]
     #[serde(skip)]
     pub source: Option<ika::video::Source>,
 }

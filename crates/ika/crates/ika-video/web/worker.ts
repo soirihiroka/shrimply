@@ -15,6 +15,7 @@ type Source = {
 };
 type Metadata = { width: number; height: number; rotation: number; duration: number };
 type Frame = { time: number; decoded: number | VideoFrame };
+type ReadBlock = { offset: number; bytes: Uint8Array };
 type Session = {
   source: number;
   context: number;
@@ -23,12 +24,13 @@ type Session = {
   failure?: string;
   target: number;
   eof: boolean;
-  lastBlock?: { offset: number; bytes: Uint8Array };
+  lastBlock?: ReadBlock;
 };
 type Request =
   | { type: "open"; request: number; source: number; input: Blob | string }
   | { type: "drop"; source: number }
   | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: "scrub" | "playback" | "export"; previous?: number }
+  | { type: "release"; cursor: string }
   | { type: "cancel"; cursor: string };
 
 const context: DedicatedWorkerGlobalScope = self as unknown as DedicatedWorkerGlobalScope;
@@ -36,10 +38,11 @@ const sources = new Map<number, Source>();
 const sessions = new Map<string, Session>();
 const queued = new Map<string, number>();
 const readAhead = 2 * 1024 * 1024;
+const scrubSeek = 250_000;
 const smallForwardSeek = 1_000_000;
 const maximumSessions = 4;
 let loaded: Promise<Module> | undefined;
-let active: { cursor: string; session: Session; controller: AbortController } | undefined;
+let active: { cursor?: string; session?: Session; lastBlock?: ReadBlock; controller: AbortController } | undefined;
 let queue = Promise.resolve();
 
 function module() {
@@ -94,8 +97,8 @@ async function read(id: number, offset: number, length: number) {
   const start = Math.floor(offset / readAhead) * readAhead;
   const end = Math.min(start + readAhead, source.length);
   if (offset + length > end) length = end - offset;
-  const session = active?.session;
-  let cached = session?.lastBlock;
+  const reader = active?.session ?? active;
+  let cached = reader?.lastBlock;
   if (cached?.offset !== start) {
     cached = {
       offset: start,
@@ -103,7 +106,7 @@ async function read(id: number, offset: number, length: number) {
         ? new Uint8Array(await source.input.slice(start, end).arrayBuffer())
         : (await range(source.input, start, end - 1, source)).buffer,
     };
-    if (session) session.lastBlock = cached;
+    if (reader) reader.lastBlock = cached;
   }
   return cached.bytes.subarray(offset - start, offset - start + length);
 }
@@ -149,7 +152,7 @@ function storeFrame(ffmpeg: Module, session: Session, frame: Frame) {
 }
 
 async function configure(ffmpeg: Module, session: Session, metadata: Metadata) {
-  if (metadata.rotation || typeof VideoDecoder === "undefined") return;
+  if (typeof VideoDecoder === "undefined") return;
   const ref = session.context;
   const name = ffmpeg.UTF8ToString(call(ffmpeg, "ika_video_codec", ref));
   const pointer = call(ffmpeg, "ika_video_config", ref);
@@ -180,14 +183,16 @@ async function configure(ffmpeg: Module, session: Session, metadata: Metadata) {
   if (!supported) return;
   const decoder = new VideoDecoder({
     output(frame) {
-      storeFrame(ffmpeg, session, { time: frame.timestamp, decoded: frame });
+      if (session.codec === decoder) storeFrame(ffmpeg, session, { time: frame.timestamp, decoded: frame });
+      else frame.close();
     },
     error(error) {
-      session.failure = String(error);
+      if (session.codec === decoder) session.failure = String(error);
     },
   });
   try {
     decoder.configure(info);
+    session.failure = undefined;
     session.codec = decoder;
   } catch {
     decoder.close();
@@ -321,6 +326,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       frames: [],
       target: -Infinity,
       eof: false,
+      lastBlock: active?.lastBlock,
     };
     sessions.set(request.cursor, session);
     await configure(ffmpeg, session, source.metadata);
@@ -328,9 +334,12 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
   }
   sessions.delete(request.cursor);
   sessions.set(request.cursor, session);
-  active = { cursor: request.cursor, session, controller: new AbortController() };
+  if (active) {
+    active.session = session;
+    active.lastBlock = undefined;
+  }
   const seek = request.time < session.target ||
-    request.time - Math.max(0, session.target) > smallForwardSeek && request.mode !== "export";
+    request.time - Math.max(0, session.target) > (request.mode === "scrub" ? scrubSeek : smallForwardSeek);
   session.target = request.time;
   try {
     if (seek) {
@@ -372,29 +381,31 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       context.postMessage({ request: request.request, time: selected.time, rgba: bytes }, [bytes.buffer]);
     } else {
       const frame = selected.decoded.clone();
-      context.postMessage({ request: request.request, time: selected.time, video: frame }, [frame]);
+      context.postMessage({ request: request.request, time: selected.time, video: frame, rotation: source.metadata.rotation }, [frame]);
     }
   } catch (error) {
     sessions.delete(request.cursor);
     close(ffmpeg, session);
     throw error;
-  } finally {
-    active = undefined;
   }
 }
 
 context.onmessage = (event: MessageEvent<Request>) => {
   const request = event.data;
-  if (request.type === "cancel") {
+  if (request.type === "cancel" || request.type === "release") {
     queued.delete(request.cursor);
     if (active?.cursor === request.cursor) active.controller.abort();
-    return;
+    if (request.type === "cancel") return;
   }
   if (request.type === "sample") queued.set(request.cursor, request.request);
   queue = queue.then(async () => {
     try {
       const ffmpeg = await module();
-      if (request.type === "drop") {
+      if (request.type === "release") {
+        const session = sessions.get(request.cursor);
+        if (session) close(ffmpeg, session);
+        sessions.delete(request.cursor);
+      } else if (request.type === "drop") {
         sources.delete(request.source);
         for (const [key, session] of sessions) {
           if (session.source !== request.source) continue;
@@ -402,6 +413,7 @@ context.onmessage = (event: MessageEvent<Request>) => {
           sessions.delete(key);
         }
       } else if (request.type === "open") {
+        active = { controller: new AbortController() };
         context.postMessage({
           request: request.request,
           metadata: await openSource(ffmpeg, request.source, request.input),
@@ -409,10 +421,13 @@ context.onmessage = (event: MessageEvent<Request>) => {
       } else {
         if (queued.get(request.cursor) !== request.request) throw new Error("Video request superseded");
         queued.delete(request.cursor);
+        active = { cursor: request.cursor, controller: new AbortController() };
         await sample(ffmpeg, request);
       }
     } catch (error) {
       if ("request" in request) context.postMessage({ request: request.request, error: String(error) });
+    } finally {
+      active = undefined;
     }
   });
 };

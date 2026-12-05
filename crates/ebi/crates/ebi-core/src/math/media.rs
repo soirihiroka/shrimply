@@ -88,12 +88,12 @@ pub fn orient_video(
     Ok(match rotation.rem_euclid(360) {
         0 => (Affine2::IDENTITY, size),
         90 => (
-            Affine2::from_cols(Vec2::Y, -Vec2::X, Vec2::ZERO),
+            Affine2::from_cols_array(&[0., 1., -1., 0., 0., 0.]),
             Vec2::new(size.y, size.x),
         ),
         180 => (Affine2::from_scale(-Vec2::ONE), size),
         270 => (
-            Affine2::from_cols(-Vec2::Y, Vec2::X, Vec2::ZERO),
+            Affine2::from_cols_array(&[0., -1., 1., 0., 0., 0.]),
             Vec2::new(size.y, size.x),
         ),
         _ => return Err("video display rotation must be a right angle".into()),
