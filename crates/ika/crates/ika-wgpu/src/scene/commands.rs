@@ -26,6 +26,7 @@ pub enum Spread {
     Repeat,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Gradient {
     Linear([f32; 3]),
     Radial { inverse: Affine2, focus: Vec2 },
@@ -38,6 +39,28 @@ pub struct Brush {
 }
 
 impl Brush {
+    pub fn transformed(&self, transform: Affine2) -> Self {
+        let gradient = match self.gradient {
+            Gradient::Linear([x, y, offset]) => {
+                let axis = Vec2::new(x, y);
+                Gradient::Linear([
+                    transform.matrix2.x_axis.dot(axis),
+                    transform.matrix2.y_axis.dot(axis),
+                    offset + transform.translation.dot(axis),
+                ])
+            }
+            Gradient::Radial { inverse, focus } => Gradient::Radial {
+                inverse: inverse * transform,
+                focus,
+            },
+        };
+        Self {
+            stops: self.stops.clone(),
+            gradient,
+            spread: self.spread,
+        }
+    }
+
     pub fn solid(color: Color) -> Self {
         let [r, g, b, a] = color.to_array();
         Self::linear(vec![[r, g, b, a, 0.]], [0.; 3], Spread::Pad)
@@ -108,6 +131,58 @@ pub struct Geometry {
 }
 
 impl Geometry {
+    pub fn visible_local(&self, point: Vec2) -> Option<Vec2> {
+        if self.clips.iter().any(|clip| !clip.contains(point)) {
+            return None;
+        }
+        let local = self.transform.inverse().transform_point2(point);
+        (self.brush.alpha(local) * self.opacity > 0.).then_some(local)
+    }
+
+    pub fn bitmap_contains(&self, local: Vec2, [width, height]: [u32; 2], pixels: &[u8]) -> bool {
+        let x = (local.x - self.bounds.min.x) / self.bounds.width() * width as f32;
+        let y = (local.y - self.bounds.min.y) / self.bounds.height() * height as f32;
+        x >= 0.
+            && y >= 0.
+            && x < width as f32
+            && y < height as f32
+            && pixels[(y as usize * width as usize + x as usize) * 4 + 3] != 0
+    }
+
+    pub fn mesh_contains(&self, point: Vec2, local: Vec2, tolerance: f32) -> bool {
+        for triangle in self.mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] =
+                triangle.map(|index| Vec2::from_array(self.mesh.vertices[index as usize]));
+            if (b - a).perp_dot(c - a) == 0. {
+                continue;
+            }
+            let sides = [(a, b), (b, c), (c, a)];
+            let cross = sides.map(|(a, b)| (b - a).perp_dot(local - a));
+            if cross.iter().all(|v| *v >= 0.) || cross.iter().all(|v| *v <= 0.) {
+                return true;
+            }
+            if tolerance > 0.
+                && sides.into_iter().any(|(a, b)| {
+                    let a = self.transform.transform_point2(a);
+                    let b = self.transform.transform_point2(b);
+                    let edge = b - a;
+                    let t = ((point - a).dot(edge) / edge.length_squared()).clamp(0., 1.);
+                    point.distance_squared(a + t * edge) <= tolerance * tolerance
+                })
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        self.mesh.vertices.capacity() * size_of::<[f32; 2]>()
+            + self.mesh.indices.capacity() * size_of::<u32>()
+            + self.brush.stops.capacity() * size_of::<[f32; 5]>()
+            + self.clips.capacity() * size_of::<Clip>()
+    }
+
     pub fn supports_retained_stroke(&self) -> bool {
         self.depth.is_some()
             && self.normal.is_none()
@@ -386,12 +461,14 @@ pub trait DrawCommand: Sized {
                     && commands.iter().any(Self::reads_backdrop)
             }
             Command::Replay(commands) => commands.iter().any(Self::reads_backdrop),
+            Command::Canvas(list) => list.items().iter().any(DrawCommand::reads_backdrop),
             Command::Draw { .. } | Command::Stroke { .. } | Command::Tile { .. } => false,
         }
     }
 }
 
 pub enum Command<'a, C> {
+    Canvas(&'a crate::canvas::DisplayList),
     Draw {
         geometry: &'a Geometry,
         projection: Option<Projection<'a>>,

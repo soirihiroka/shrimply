@@ -1,0 +1,37 @@
+name: Ika SVG native and browser checks
+on: [push]
+permissions:
+  contents: read
+jobs:
+  ebi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: cachix/install-nix-action@v30
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.35.2/install
+          extra_nix_config: |
+            accept-flake-config = true
+            extra-substituters = https://cache.nixos-cuda.org https://shrimply.cachix.org
+            extra-trusted-public-keys = cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9MBN8oNan9M= shrimply.cachix.org-1:cAgdyBbGPgJZMWUP4PAQPVENeCYtGT7OPPkocvo+uuA=
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - name: Native Ebi SVG and picking
+        env:
+          CARGO_BUILD_JOBS: '3'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          XDG_RUNTIME_DIR: /tmp/ebi-svg-runtime
+        run: |
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          nix develop .#gtk --accept-flake-config --command make -f Makefile -f /dev/stdin ika-svg-native <<'MAKE'
+          .PHONY: ika-svg-native
+          ika-svg-native: linux-ffmpeg
+           	$(FFMPEG_RUNTIME_ENV) $(MAKE) -C crates/ebi media-check picking-check
+           	$(FFMPEG_RUNTIME_ENV) $(CARGO) clippy --manifest-path crates/ebi/Cargo.toml -p ebi-data -p ebi-render --all-targets -- -D warnings
+          MAKE
+      - name: Browser dependency and compile check
+        run: nix develop .#docs --accept-flake-config --command make -C crates/ebi web-check

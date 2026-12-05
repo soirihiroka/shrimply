@@ -879,6 +879,9 @@ impl GpuRenderer {
                 Command::Replay(commands) => {
                     self.collect(commands, region, uses_backdrop, frame, draws, encoder)?
                 }
+                Command::Canvas(list) => {
+                    self.collect(list.items(), region, uses_backdrop, frame, draws, encoder)?
+                }
                 Command::Draw {
                     geometry,
                     projection,

@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 default = ["native-text", "media"]
 native-text = ["dep:parley", "ika-fonts/portable"]
-media = ["dep:usvg"]
+media = ["dep:usvg", "ika/svg"]
 
 [dependencies]
 usvg = { workspace = true, optional = true }

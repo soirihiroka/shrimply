@@ -71,7 +71,7 @@ pub struct AlphaPattern {
 
 /// Immutable, independently recorded vector content to repeat in a path fill.
 #[derive(Clone)]
-pub struct VectorTile(Arc<TileRecording>);
+pub struct VectorTile(Arc<DisplayList>);
 
 // Check native resources for thread safety at record time, keeping their
 // internal types out of callers' auto-trait checks.
@@ -80,19 +80,41 @@ type RecordedResource<T> = dyn Borrow<T> + Send + Sync;
 #[cfg(target_arch = "wasm32")]
 type RecordedResource<T> = dyn Borrow<T>;
 
-struct TileRecording {
+/// Immutable draw commands that can be inserted into another Ika scene.
+pub struct DisplayList {
     size: [u32; 2],
     items: Box<RecordedResource<[Item]>>,
     error: Option<String>,
+    bounds: Option<Region>,
+    bytes: usize,
 }
 
-impl TileRecording {
-    fn items(&self) -> &[Item] {
+impl DisplayList {
+    pub(crate) fn items(&self) -> &[Item] {
         self.items.as_ref().borrow()
+    }
+
+    pub fn bounds(&self) -> Option<Region> {
+        self.bounds
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub fn reads_backdrop(&self) -> bool {
+        reads_backdrop(self.items())
+    }
+
+    pub fn depth_at(&self, point: Vec2) -> Option<f32> {
+        self.items()
+            .iter()
+            .filter_map(|item| item.depth_at(point))
+            .min_by(f32::total_cmp)
     }
 }
 
-enum Item {
+pub(crate) enum Item {
     Geometry(Geometry),
     Image(Geometry, Bitmap, ImageSampling),
     Texture(
@@ -107,22 +129,77 @@ enum Item {
 }
 
 impl Item {
-    fn bounds(&self) -> Rect {
-        let geometry = match self {
+    fn geometry(&self) -> Option<&Geometry> {
+        match self {
             Self::Geometry(geometry)
             | Self::Image(geometry, _, _)
             | Self::Texture(geometry, _, _)
             | Self::AlphaPattern(geometry, _)
             | Self::Tile(geometry, ..)
-            | Self::Material(geometry, _) => geometry,
-            Self::Layer(_, _, region, _) => {
-                let [left, top] = region.origin.map(|side| side as f32);
-                let [width, height] = region.size.map(|side| side as f32);
-                return draw::rect([left, top, left + width, top + height]);
-            }
-        };
-        device_bounds(geometry.bounds, geometry.transform).inflate(1., 1.)
+            | Self::Material(geometry, _) => Some(geometry),
+            Self::Layer(..) => None,
+        }
     }
+
+    fn bounds(&self) -> Rect {
+        match self {
+            Self::Layer(_, _, region, _) => region_rect(*region),
+            _ => {
+                let geometry = self.geometry().expect("canvas item geometry");
+                device_bounds(geometry.bounds, geometry.transform).inflate(1., 1.)
+            }
+        }
+    }
+
+    fn depth_at(&self, point: Vec2) -> Option<f32> {
+        if let Self::Layer(items, opacity, region, _) = self {
+            if *opacity <= 0. || !region_rect(*region).contains(point.to_array().into()) {
+                return None;
+            }
+            return items
+                .as_ref()
+                .borrow()
+                .iter()
+                .filter_map(|item| item.depth_at(point))
+                .min_by(f32::total_cmp);
+        }
+        let geometry = self.geometry().expect("canvas item geometry");
+        let local = geometry.visible_local(point)?;
+        let on_shape = geometry.mesh_contains(point, local, 0.)
+            && match self {
+                Self::Image(_, bitmap, _) => {
+                    geometry.bitmap_contains(local, bitmap.size, &bitmap.pixels)
+                }
+                _ => true,
+            };
+        let [x, y, offset] = geometry.depth.unwrap_or_default();
+        on_shape.then_some(x * local.x + y * local.y + offset)
+    }
+
+    fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + match self {
+                Self::Layer(children, ..) => {
+                    children.as_ref().borrow().iter().map(Self::bytes).sum()
+                }
+                _ => {
+                    let g = self.geometry().expect("canvas item geometry");
+                    g.retained_bytes()
+                        + match self {
+                            Self::Image(_, bitmap, _) => bitmap.pixels.len(),
+                            Self::AlphaPattern(_, pattern) => pattern.pixels.len(),
+                            Self::Tile(_, tile, _) => tile.0.bytes,
+                            _ => 0,
+                        }
+                }
+            }
+    }
+}
+
+fn region_rect(region: Region) -> Rect {
+    let [left, top] = region.origin.map(|side| side as f32);
+    let [width, height] = region.size.map(|side| side as f32);
+    draw::rect([left, top, left + width, top + height])
 }
 
 fn device_bounds(bounds: Rect, transform: Affine2) -> Rect {
@@ -206,6 +283,8 @@ impl DrawCommand for Item {
 struct DrawingState {
     transform: Affine2,
     clips: Arc<Vec<Clip>>,
+    depth: Option<[f32; 3]>,
+    normal: Option<[f32; 3]>,
 }
 
 struct Scope {
@@ -226,6 +305,7 @@ struct Recording {
     scopes: Vec<Scope>,
     items: Vec<Item>,
     error: Option<String>,
+    work: Option<usize>,
 }
 
 /// Records native drawing in device-independent coordinates for Ika's WebGPU scene pass.
@@ -244,6 +324,32 @@ impl Canvas {
 
     pub fn size(&self) -> [u32; 2] {
         self.size
+    }
+
+    /// Record in an existing scene's coordinate space, sharing its clip stack and work budget.
+    pub fn for_scene(
+        size: [u32; 2],
+        transform: Affine2,
+        clips: Arc<Vec<Clip>>,
+        work: usize,
+    ) -> Self {
+        let canvas = Self::new(size);
+        {
+            let mut recording = canvas.recording.borrow_mut();
+            recording.state = DrawingState {
+                transform,
+                clips,
+                ..Default::default()
+            };
+            recording.work = Some(work);
+        }
+        canvas
+    }
+
+    pub fn set_depth_plane(&self, depth: Option<[f32; 3]>, normal: Option<[f32; 3]>) {
+        let mut recording = self.recording.borrow_mut();
+        recording.state.depth = depth;
+        recording.state.normal = normal;
     }
 
     pub fn save(&self) {
@@ -286,6 +392,16 @@ impl Canvas {
             let children = recording.items.split_off(start);
             let region = region.or_else(|| self.layer_region(&children, &effect));
             if let Some(region) = region.filter(|region| !region.size.contains(&0)) {
+                if let Some(remaining) = &mut recording.work {
+                    let area = (region.size[0] as usize).saturating_mul(region.size[1] as usize);
+                    let Some(left) = remaining.checked_sub(area) else {
+                        recording
+                            .error
+                            .get_or_insert_with(|| "Ika layer exceeds render work budget".into());
+                        return;
+                    };
+                    *remaining = left;
+                }
                 recording
                     .items
                     .push(Item::Layer(Box::new(children), opacity, region, effect));
@@ -510,17 +626,46 @@ impl Canvas {
 
     /// Finish an independent recording. Tile pixels are produced on the destination device.
     pub fn into_tile(self) -> VectorTile {
-        let mut recording = self.recording.into_inner();
+        VectorTile(Arc::new(self.finish().0))
+    }
+
+    pub fn into_display_list(self) -> Result<(DisplayList, usize), String> {
+        let (list, work) = self.finish();
+        if let Some(error) = list.error {
+            return Err(error);
+        }
+        Ok((list, work.unwrap_or_default()))
+    }
+
+    fn finish(mut self) -> (DisplayList, Option<usize>) {
+        let recording = self.recording.get_mut();
         if !recording.scopes.is_empty() {
             recording
                 .error
-                .get_or_insert_with(|| "Ika tile has an open drawing scope".into());
+                .get_or_insert_with(|| "Ika recording has an open drawing scope".into());
         }
-        VectorTile(Arc::new(TileRecording {
-            size: self.size,
-            items: Box::new(recording.items),
-            error: recording.error,
-        }))
+        let Recording {
+            items, error, work, ..
+        } = self.recording.into_inner();
+        let size = self.size;
+        // Resolve device-space bounds while the root size is still available.
+        let bounds = if reads_backdrop(&items) {
+            Some(Region::full(size))
+        } else {
+            let canvas = Canvas::new(size);
+            canvas.layer_region(&items, &LayerEffect::Normal)
+        };
+        let bytes = items.iter().map(Item::bytes).sum();
+        (
+            DisplayList {
+                size,
+                items: Box::new(items),
+                error,
+                bounds,
+                bytes,
+            },
+            work,
+        )
     }
 
     /// Fill a path with a vector tile. `uv` maps local points to normalized tile coordinates.
@@ -725,7 +870,7 @@ impl Canvas {
         item: impl FnOnce(Geometry) -> Item,
     ) {
         let mut recording = self.recording.borrow_mut();
-        let DrawingState { transform, clips } = &recording.state;
+        let transform = recording.state.transform;
         let scale = transform
             .matrix2
             .x_axis
@@ -734,11 +879,19 @@ impl Canvas {
         if scale <= 0. || !scale.is_finite() {
             return;
         }
-        let mut work = MAX_PATH_WORK;
-        match draw::tessellate_path(path, stroke, rule, PATH_TOLERANCE_PX / scale, &mut work) {
+        let limit = recording.work.unwrap_or(MAX_PATH_WORK).min(MAX_PATH_WORK);
+        let mut work = limit;
+        let mesh = draw::tessellate_path(path, stroke, rule, PATH_TOLERANCE_PX / scale, &mut work);
+        if let Some(remaining) = &mut recording.work {
+            *remaining -= limit - work;
+        }
+        match mesh {
             Ok(mesh) if mesh.indices.is_empty() => {}
             Ok(mesh) => {
-                let geometry = flat_geometry(mesh, brush, *transform, Arc::clone(clips));
+                let mut geometry =
+                    flat_geometry(mesh, brush, transform, Arc::clone(&recording.state.clips));
+                geometry.depth = recording.state.depth;
+                geometry.normal = recording.state.normal;
                 recording.items.push(item(geometry));
             }
             Err(error) => {
@@ -774,9 +927,7 @@ impl Canvas {
         region: Region,
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
         let texture = target.texture();
-        if !region.fits(self.size)
-            || region.size != [texture.width(), texture.height()]
-        {
+        if !region.fits(self.size) || region.size != [texture.width(), texture.height()] {
             return Err("Ika recording region and render target dimensions do not match".into());
         }
         let recording = self.recorded()?;
