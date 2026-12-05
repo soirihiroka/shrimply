@@ -116,6 +116,7 @@ pub fn resolve<N: Node>(
         &mut measured,
         host,
         N::Text::default(),
+        false,
     )?;
     place(node, viewport, false, &measured, host)
 }
@@ -182,6 +183,7 @@ fn measure_boxes<N: Node>(
     measured: &mut Measurement<N::Dimension>,
     host: &mut impl Host<N>,
     inherited_text: N::Text,
+    remember_inputs: bool,
 ) -> Result<(), String> {
     let [width, height] = node.size();
     if node.anchor().projected && width.is_none() && height.is_none() {
@@ -191,7 +193,7 @@ fn measure_boxes<N: Node>(
     let is_box = kind == Kind::Box;
     let is_text = matches!(kind, Kind::Text | Kind::Code);
     node.inherit_text(inherited_text);
-    if is_box || is_text || is_percentage(width) || is_percentage(height) {
+    if remember_inputs && (is_box || is_text || is_percentage(width) || is_percentage(height)) {
         measured.remember(node);
     }
     if parent.height.is_none() && is_percentage(height) {
@@ -247,7 +249,14 @@ fn measure_boxes<N: Node>(
         if style.flex {
             measured.remember(child);
         }
-        measure_boxes(child, available, measured, host, text)?;
+        measure_boxes(
+            child,
+            available,
+            measured,
+            host,
+            text,
+            remember_inputs || fit_width || style.flex,
+        )?;
     }
 
     if is_box && let Some(direction) = style.direction {
@@ -289,7 +298,7 @@ fn measure_boxes<N: Node>(
                 });
                 if absolute || resize {
                     measured.restore(child);
-                    measure_boxes(child, available, measured, host, text)?;
+                    measure_boxes(child, available, measured, host, text, true)?;
                     replan |= !absolute;
                 }
                 replan |= !absolute && is_percentage(child.child_style().basis);
@@ -322,7 +331,7 @@ fn measure_boxes<N: Node>(
                         }
                     }
                     child.set_size(dimensions);
-                    measure_boxes(child, available, measured, host, text)?;
+                    measure_boxes(child, available, measured, host, text, true)?;
                     // Preserve the flex allocation when remeasurement fits it.
                     changed |= needs_layout(child)?;
                 }
@@ -332,7 +341,7 @@ fn measure_boxes<N: Node>(
             }
         }
         for child in node.children_mut().skip(flow_len) {
-            measure_boxes(child, available, measured, host, text)?;
+            measure_boxes(child, available, measured, host, text, remember_inputs)?;
         }
         node.set_size(point_size::<N::Dimension>(plan.size)?);
         measured.plans.insert(node.id().to_owned(), plan);
