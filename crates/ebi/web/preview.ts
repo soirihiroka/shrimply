@@ -108,6 +108,15 @@ export function mountPreview(
     schedule();
   }
 
+  function preparePlayer() {
+    if (!player) {
+      player = createPlayer(canvas);
+      // The preview can still be waiting for evaluation when initialization finishes.
+      void player.catch(() => {});
+    }
+    return player;
+  }
+
   function schedule() {
     if (!signal.aborted && onScreen && requested && !failed && !frame && !drawing &&
         (applied !== requested || dirtySize || seekTime !== undefined || !paused && !playback.hidden)) {
@@ -126,11 +135,7 @@ export function mountPreview(
     let renderer: Player | undefined;
     let seek: number | undefined;
     try {
-      player ??= createPlayer(canvas).catch((error) => {
-        player = undefined;
-        throw error;
-      });
-      renderer = await player;
+      renderer = await preparePlayer();
       if (signal.aborted || requested !== evaluation) return;
       if (applied !== evaluation) {
         duration = 1000 * renderer.show(evaluation);
@@ -165,6 +170,7 @@ export function mountPreview(
       stopLoading();
       if (seekTime === undefined && !timeline.hidden) setPosition(time);
     } catch (error) {
+      if (!renderer) player = undefined;
       if (signal.aborted || requested !== evaluation) return;
       if (renderer?.needs_recovery && !recovering) {
         recovering = true;
@@ -195,9 +201,12 @@ export function mountPreview(
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
   const visibility = new IntersectionObserver(([entry]) => {
+    if (signal.aborted) return;
     onScreen = entry.isIntersecting;
     startTime = undefined;
-    if (!onScreen) {
+    if (onScreen && !failed) {
+      preparePlayer();
+    } else if (!onScreen) {
       cancelAnimationFrame(frame);
       frame = 0;
     }

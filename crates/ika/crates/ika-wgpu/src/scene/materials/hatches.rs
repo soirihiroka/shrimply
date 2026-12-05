@@ -1,4 +1,4 @@
-use super::Material;
+use super::{HATCHES, Material};
 use panko::Color;
 
 /// Overlapping, surface-local bundles of fine ink lines.
@@ -22,7 +22,7 @@ impl Hatches {
     pub fn material(self) -> Material<'static> {
         let (sin, cos) = self.angle.sin_cos();
         Material {
-            wgsl: include_str!("hatches.wgsl"),
+            wgsl: HATCHES,
             inputs: [
                 self.color.to_array(),
                 [

@@ -26,6 +26,12 @@ pub use ripple::Ripple;
 
 const SHADER_LIMIT: usize = 64 * 1024;
 const UNIFORM_BYTES: usize = std::mem::size_of::<Uniforms>();
+const GLASS: &str = include_str!("materials/glass.wgsl");
+const HATCHES: &str = include_str!("materials/hatches.wgsl");
+const MARBLE: &str = include_str!("materials/marble.wgsl");
+const PAPER: &str = include_str!("materials/paper.wgsl");
+const EGGSHELL: &str = include_str!("materials/eggshell.wgsl");
+const RIPPLE: &str = include_str!("materials/ripple.wgsl");
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -559,6 +565,8 @@ impl Renderer {
         let pipeline = match self.pipelines.get(&key) {
             Some(pipeline) => pipeline,
             None => {
+                let builtin = layer.is_none()
+                    && matches!(source, GLASS | HATCHES | MARBLE | PAPER | EGGSHELL | RIPPLE);
                 let source = format!(
                     "{}\n{}\n{}\n{}\n{}",
                     include_str!("../scene.wgsl"),
@@ -571,7 +579,11 @@ impl Renderer {
                     },
                     source
                 );
-                validate(&source, 7 + usize::from(layer.is_some()))?;
+                // WebGPU still validates the full module. Only custom code needs Ika's
+                // additional check for unexpected bindings and entry points.
+                if !builtin {
+                    validate(&source, 7 + usize::from(layer.is_some()))?;
+                }
                 let code_bytes = source.len();
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Ika surface shader"),

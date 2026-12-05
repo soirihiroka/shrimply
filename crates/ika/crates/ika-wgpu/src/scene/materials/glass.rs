@@ -1,4 +1,4 @@
-use super::{Backdrop, Material};
+use super::{Backdrop, GLASS, Material};
 use ika_2d::Corners;
 use panko::Color;
 
@@ -19,7 +19,7 @@ impl Glass {
             Corners::Continuous(radius) => (radius, 1.),
         };
         Material {
-            wgsl: include_str!("glass.wgsl"),
+            wgsl: GLASS,
             inputs: [
                 self.tint.to_array(),
                 [self.blur, self.refraction, radius, continuous],

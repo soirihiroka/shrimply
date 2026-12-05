@@ -1,4 +1,4 @@
-use super::Material;
+use super::{MARBLE, Material};
 use panko::Color;
 
 /// Polished stone with softly branching mineral veins in surface-local coordinates.
@@ -14,7 +14,7 @@ pub struct Marble {
 impl Marble {
     pub fn material(self) -> Material<'static> {
         Material {
-            wgsl: include_str!("marble.wgsl"),
+            wgsl: MARBLE,
             inputs: [
                 self.color.to_array(),
                 self.vein.to_array(),

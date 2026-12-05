@@ -1,4 +1,4 @@
-use super::Material;
+use super::{EGGSHELL, Material, PAPER};
 use panko::Color;
 
 /// Smooth matte paper with fine pulp fibers in surface-local coordinates.
@@ -14,7 +14,7 @@ pub struct Paper {
 
 impl Paper {
     pub fn material(self) -> Material<'static> {
-        self.surface(include_str!("paper.wgsl"))
+        self.surface(PAPER)
     }
 
     fn surface(self, wgsl: &'static str) -> Material<'static> {
@@ -36,6 +36,6 @@ pub struct Eggshell(pub Paper);
 
 impl Eggshell {
     pub fn material(self) -> Material<'static> {
-        self.0.surface(include_str!("eggshell.wgsl"))
+        self.0.surface(EGGSHELL)
     }
 }

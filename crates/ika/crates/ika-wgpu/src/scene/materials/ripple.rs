@@ -1,4 +1,4 @@
-use super::Material;
+use super::{Material, RIPPLE};
 use panko::Color;
 
 /// A soft circular wave with surface-local grain.
@@ -16,7 +16,7 @@ impl Ripple {
     pub fn material(self) -> Material<'static> {
         let [x, y] = self.origin;
         Material {
-            wgsl: include_str!("ripple.wgsl"),
+            wgsl: RIPPLE,
             inputs: [
                 self.tint.to_array(),
                 [x, y, self.progress, self.grain],
