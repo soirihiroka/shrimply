@@ -248,30 +248,30 @@ fn linux_device() -> Result<Device, String> {
     };
     match std::env::var("SHRIMPLY_GPU").as_deref() {
         Ok("nvdec" | "cuda") => nvdec(None),
-        Ok("vaapi" | "intel") => vaapi_device(render_node.as_deref()),
-        Ok("auto" | "vulkan") | Err(std::env::VarError::NotPresent) if render_node.is_some() => {
-            vaapi_device(render_node.as_deref())
-        }
-        Err(std::env::VarError::NotPresent) if SELECTED_ADAPTER.get().is_some() => {
-            let adapter = SELECTED_ADAPTER.get().expect("selected Vulkan adapter");
-            let hardware = if adapter.vendor == adapters::NVIDIA {
-                nvdec(Some(&adapter.uuid))
-            } else {
-                open_vaapi_device(adapter)
-            };
-            hardware.or_else(|error| {
-                tracing::debug!(%error, "Using software video decoding on the selected Vulkan adapter");
-                Device::from_ffmpeg(
-                    ptr::null_mut(),
-                    adapter_vulkan_device(adapter)?,
-                    adapter.render_node.clone(),
-                    None,
-                )
-            })
-        }
+        Ok("vaapi" | "intel") => match render_node.as_deref() {
+            Some(node) => open_vaapi_device(&adapter_for_node(node)?),
+            None => vaapi_device(),
+        },
         Ok("auto" | "vulkan") | Err(std::env::VarError::NotPresent) => {
+            let pinned = render_node.as_deref().map(adapter_for_node).transpose()?;
+            if let Some(adapter) = pinned.as_ref().or_else(|| SELECTED_ADAPTER.get()) {
+                let hardware = if adapter.vendor == adapters::NVIDIA {
+                    nvdec(Some(&adapter.uuid))
+                } else {
+                    open_vaapi_device(adapter)
+                };
+                return hardware.or_else(|error| {
+                    tracing::debug!(%error, "Using software video decoding on the selected Vulkan adapter");
+                    Device::from_ffmpeg(
+                        ptr::null_mut(),
+                        adapter_vulkan_device(adapter)?,
+                        adapter.render_node.clone(),
+                        None,
+                    )
+                });
+            }
             nvdec(None).or_else(|nvdec_error: String| {
-                vaapi_device(None).or_else(|vaapi_error: String| {
+                vaapi_device().or_else(|vaapi_error: String| {
                     tracing::debug!(%nvdec_error, %vaapi_error, "Using software video decoding with Vulkan composition");
                     let vulkan = create_vulkan_device(None).and_then(|vulkan| {
                         Device::from_ffmpeg(ptr::null_mut(), vulkan, None, None)
@@ -341,27 +341,27 @@ pub(super) fn render_nodes() -> Result<Vec<PathBuf>, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn vaapi_device(node: Option<&std::path::Path>) -> Result<Device, String> {
-    let adapters = adapters()?;
-    if let Some(node) = node {
-        let node = node
-            .canonicalize()
-            .map_err(|error| format!("Open DRM render node {}: {error}", node.display()))?;
-        let adapter = adapters
-            .iter()
-            .find(|adapter| {
-                adapter
-                    .render_node
-                    .as_ref()
-                    .and_then(|path| path.canonicalize().ok())
-                    .as_deref()
-                    == Some(node.as_path())
-            })
-            .ok_or_else(|| format!("No Vulkan adapter for {}", node.display()))?;
-        return open_vaapi_device(adapter);
-    }
+fn adapter_for_node(node: &std::path::Path) -> Result<adapters::Adapter, String> {
+    let node = node
+        .canonicalize()
+        .map_err(|error| format!("Open DRM render node {}: {error}", node.display()))?;
+    adapters()?
+        .into_iter()
+        .find(|adapter| {
+            adapter
+                .render_node
+                .as_ref()
+                .and_then(|path| path.canonicalize().ok())
+                .as_deref()
+                == Some(node.as_path())
+        })
+        .ok_or_else(|| format!("No Vulkan adapter for {}", node.display()))
+}
+
+#[cfg(target_os = "linux")]
+fn vaapi_device() -> Result<Device, String> {
     let mut errors = Vec::new();
-    for adapter in adapters
+    for adapter in adapters()?
         .iter()
         .filter(|adapter| adapter.render_node.is_some())
     {
