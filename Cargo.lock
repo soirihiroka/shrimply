@@ -7447,10 +7447,13 @@ dependencies = [
  "shrimply-export-cuda",
  "shrimply-export-metal",
  "shrimply-preferences-core",
+ "shrimply-preview-render-core",
+ "shrimply-preview-render-metal",
  "shrimply-process-reporting",
  "shrimply-project-document",
  "shrimply-project-service",
  "shrimply-trust-core",
+ "shrimply-visual-cuda",
  "uuid",
 ]
 
@@ -9044,6 +9047,8 @@ dependencies = [
  "panko-core",
  "panko-geometry",
  "panko-media",
+ "serde",
+ "serde_json",
  "shrimply-audio-engine",
  "shrimply-background",
  "shrimply-editor-state",

@@ -93,6 +93,7 @@ pub struct VideoDecoderSession {
     stream_start_time: i64,
     frame_duration: Time,
     decoder: ffmpeg::decoder::Video,
+    retry_in_software: bool,
     #[cfg(target_os = "android")]
     android_pool: Option<Arc<shrimply_visual_frame::android::AndroidFramePool>>,
     decoder_name: String,
@@ -306,14 +307,16 @@ impl VideoDecoderSession {
 
         let decoder_open_started = Instant::now();
         let selected = backend(&parameters).and_then(|backend| {
-            let decoder = backend.open(&parameters, stream_time_base, max_pixels)?;
+            let decoder =
+                backend.open(&parameters, stream_time_base, max_pixels, allow_software)?;
             Ok((backend, decoder))
         });
         let selected = match selected {
-            Err(error) if allow_software => {
+            Err(error) if allow_software && !startup_pressure(&error) => {
                 tracing::debug!(codec = ?parameters.id(), %error, "Using software video decoding");
                 let backend = DecoderBackend::Software;
-                let decoder = backend.open(&parameters, stream_time_base, max_pixels)?;
+                let decoder =
+                    backend.open(&parameters, stream_time_base, max_pixels, allow_software)?;
                 (backend, decoder)
             }
             result => result?,
@@ -339,6 +342,7 @@ impl VideoDecoderSession {
             stream_start_time,
             frame_duration,
             decoder,
+            retry_in_software: allow_software && !matches!(_backend, DecoderBackend::Software),
             #[cfg(target_os = "android")]
             android_pool,
             decoder_name,
@@ -521,6 +525,40 @@ impl VideoDecoderSession {
     }
 
     pub fn frame(
+        &mut self,
+        position: Time,
+        cached: Option<DecodedVisual>,
+        controls: DecodeControls<'_>,
+        mode: DecodeMode,
+    ) -> Result<DecodeOutcome, String> {
+        match self.frame_inner(position, cached, controls, mode) {
+            Err(error)
+                if self.retry_in_software
+                    && !self.initialized
+                    && !startup_pressure(&error)
+                    && !controls
+                        .into_iter()
+                        .flatten()
+                        .any(DecodeControl::superseded) =>
+            {
+                tracing::debug!(codec = self.decoder_name, %error, "Retry video in software");
+                let cancellation = self
+                    .io_control
+                    .as_ref()
+                    .map(|control| control.lock().expect("video I/O cancellation").clone());
+                *self = Self::open(
+                    &self.source,
+                    self.media_track_id,
+                    |_| Ok(DecoderBackend::Software),
+                    cancellation,
+                )?;
+                self.frame_inner(position, None, controls, mode)
+            }
+            result => result,
+        }
+    }
+
+    fn frame_inner(
         &mut self,
         position: Time,
         cached: Option<DecodedVisual>,
@@ -1292,6 +1330,17 @@ enum ReceiveState {
     Frame(DecodedVisual),
     NeedInput,
     EndOfStream,
+}
+
+#[cfg(feature = "cuda")]
+fn startup_pressure(error: &str) -> bool {
+    crate::lifecycle::is_decoder_startup_pressure(error)
+        || error.to_ascii_lowercase().contains("out of memory")
+}
+
+#[cfg(not(feature = "cuda"))]
+fn startup_pressure(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("out of memory")
 }
 
 fn cached_frame(
