@@ -3,11 +3,17 @@ use ebi_runtime::ebi_render::VideoFrame;
 use shrimply_gpu_vulkan::{ExportedFrame, ExternalImage, device_for_uuid};
 use shrimply_project_document::project::CanvasSize;
 use shrimply_resource_pipeline::cache::Cache;
+use std::rc::Rc;
+
+struct Bridge<T> {
+    native: T,
+    image: ExternalImage,
+}
 
 pub struct VulkanOutput<T> {
     renderer: Renderer,
     target: Option<([u32; 2], ExternalImage)>,
-    bridge: Option<([u32; 2], T, ExternalImage)>,
+    bridges: Cache<[u32; 2], Bridge<T>, Rc<Bridge<T>>>,
     video: Cache<u64, wgpu::TextureView>,
 }
 
@@ -17,7 +23,7 @@ impl<T> VulkanOutput<T> {
         Ok(Self {
             renderer: Renderer::new(device, queue),
             target: None,
-            bridge: None,
+            bridges: Cache::new(64 * 1024 * 1024, 4),
             video: Cache::new(128 * 1024 * 1024, 4),
         })
     }
@@ -35,11 +41,9 @@ impl<T> VulkanOutput<T> {
         let frame = input.frame.native();
         let size = [frame.width(), frame.height()];
         let (device, queue) = (&self.renderer.device, &self.renderer.queue);
-        if self
-            .bridge
-            .as_ref()
-            .is_none_or(|(current, _, _)| *current != size)
-        {
+        let bridge = if let Some(bridge) = self.bridges.get(&size) {
+            bridge
+        } else {
             let target = ExternalImage::new(device, size)?;
             let mut encoder = device.create_command_encoder(&Default::default());
             {
@@ -60,12 +64,19 @@ impl<T> VulkanOutput<T> {
             queue
                 .submit([encoder.finish()])
                 .ok_or("initialize Ebi external video texture")?;
-            let native = import(target.export(device)?)?;
-            self.bridge = Some((size, native, target));
-        }
-        let (_, native, target) = self.bridge.as_ref().expect("Ebi video import target");
+            let export = target.export(device)?;
+            let bytes = usize::try_from(export.allocation_size)
+                .map_err(|_| "Video bridge allocation exceeds addressable memory")?;
+            let bridge = Rc::new(Bridge {
+                native: import(export)?,
+                image: target,
+            });
+            self.bridges.insert(size, bridge.clone(), bytes);
+            bridge
+        };
+        let target = &bridge.image;
         let semaphore = submit_external(target, device, queue)?;
-        transfer(native, semaphore)?;
+        transfer(&bridge.native, semaphore)?;
         acquire_external(target, device, queue)?;
         let texture = super::texture_2d(
             device,

@@ -1,4 +1,3 @@
-import material_support;
 import material_noise;
 #include "geometry.slang"
 #include "surface_parameters.slang"
@@ -20,7 +19,7 @@ float4 material(SurfaceInput input) {
     let coverage = 1.0 - smoothstep(radius - feather, radius + feather, distance);
     let crest = 1.0 - smoothstep(0.0, feather * 2.0, abs(distance - radius));
     let fade = smoothstep(0.0, 0.08, progress) * (1.0 - smoothstep(0.4, 1.0, progress));
-    let speckle = ika_noise_hash(int2(floor(input.local)), 0u);
+    let speckle = noise_hash(int2(floor(input.local)), 0u);
     let texture = lerp(1.0, 0.78 + 0.22 * speckle, grain);
     let alpha = tint.a * coverage * lerp(0.66, 1.0, crest) * fade * texture;
     return float4(tint.rgb, alpha);

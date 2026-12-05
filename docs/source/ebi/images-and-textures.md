@@ -57,6 +57,7 @@ wait(4s)
 Ebi applies `effects` in list order after rendering the element. The same
 effects work on an `Image` and on a `Box` with a `Material`. They run on the
 GPU in the editor and in the browser.
+Apply pixel effects to the whole 3D scene to preserve depth ordering.
 
 `Effect.color_correction` uses Shrimply's color adjustment. Exposure is in
 stops, hue accepts angles, and gamma, saturation, and value default to `1`.

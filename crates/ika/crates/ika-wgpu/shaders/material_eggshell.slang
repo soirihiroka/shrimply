@@ -1,4 +1,3 @@
-import material_support;
 import material_noise;
 #include "geometry.slang"
 #include "surface_parameters.slang"
@@ -17,7 +16,7 @@ float eggshell_aggregate(float2 local, float pixel_size, float spacing, uint see
     for (int y = 0; y < 2; y += 1) {
         for (int x = 0; x < 2; x += 1) {
             let cell = first + int2(x, y);
-            let hash = ika_noise_hash(cell, seed);
+            let hash = noise_hash(cell, seed);
             let center = float2(cell) + 0.5 + 0.54 * (float2(hash, frac(hash * 251.0)) - 0.5);
             let offset = point - center;
             let radius = 0.14 + 0.18 * frac(hash * 43.0);
@@ -47,8 +46,8 @@ float4 material(SurfaceInput input) {
     let grit = eggshell_aggregate(rotated + float2(0.37, 0.59), pixel_size, 1.46, 41u);
 
     // Low-frequency tones describe the finish beneath the individual grains.
-    let broad = ika_filtered_gradient_noise(local / 42.0 + float2(3.8, 5.2), pixel_size / 42.0, 79u);
-    let mottling = ika_filtered_gradient_noise(rotated / 14.0 + float2(2.7, 6.1), pixel_size / 14.0, 101u);
+    let broad = filtered_gradient_noise(local / 42.0 + float2(3.8, 5.2), pixel_size / 42.0, 79u);
+    let mottling = filtered_gradient_noise(rotated / 14.0 + float2(2.7, 6.1), pixel_size / 14.0, 101u);
     let tone = 0.50 * broad + 0.17 * mottling + 0.61 * stones + 0.31 * grit;
     return ika_shade_surface(color, grain * tone);
 }

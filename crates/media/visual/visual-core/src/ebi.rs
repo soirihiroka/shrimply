@@ -59,8 +59,10 @@ impl Source {
             return Err("Ebi source received another clip type".into());
         };
         let time_extent = generated_time_viewport(item).seconds;
-        let runtime = if let Some(prepared) = &settings.prepared_export {
-            Runtime::from_prepared(prepared.clone())
+        let prepared = settings.prepared_export::<Prepared>()?;
+        let generation = u64::from(prepared.is_some());
+        let runtime = if let Some(prepared) = prepared {
+            Runtime::from_prepared(prepared)
         } else {
             let runtime =
                 Runtime::with_viewport(item.file.path(), viewport.clone(), Default::default())?;
@@ -84,7 +86,7 @@ impl Source {
             video_mode: VideoMode::Scrub,
             video_backend: None,
             scene: None,
-            generation: u64::from(settings.prepared_export.is_some()),
+            generation,
             warned_revision: 0,
             error: None,
             export: None,
@@ -146,9 +148,9 @@ impl Source {
         let VideoItemContent::Ebi(settings) = &item.content else {
             return Err("Ebi source received another clip type".into());
         };
-        if let Some(prepared) = &settings.prepared_export {
+        if let Some(prepared) = settings.prepared_export::<Prepared>()? {
             return self
-                .record_frame(prepared, position.seconds, canvas, VideoMode::Export)
+                .record_frame(&prepared, position.seconds, canvas, VideoMode::Export)
                 .map(Status::Ready);
         }
         let viewport = Viewport {
@@ -285,9 +287,6 @@ impl Source {
         let scene = &self.scene.as_ref().expect("prepared Ebi scene").1;
         let mut options = Options::for_animation(scene.animation());
         options.encode_png = false;
-        options.width = canvas.width;
-        options.height = canvas.height;
-        (options.logical_width, options.logical_height) = scene.animation().logical_size();
         self.renderer.record_gpu_video(scene, time, &options, mode)
     }
     pub fn inspection(&self) -> Option<Arc<inspection::FrameSource>> {

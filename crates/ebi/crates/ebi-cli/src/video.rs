@@ -34,6 +34,24 @@ pub(super) fn render(
                 .into(),
         );
     }
+    if let Some(output) = args
+        .output
+        .as_ref()
+        .and_then(|path| path.canonicalize().ok())
+    {
+        let root = args.path.parent().unwrap_or(Path::new("."));
+        if prepared.dependencies.keys().any(|dependency| {
+            let path = ebi_lang::source::dependency_path(dependency);
+            root.join(path)
+                .canonicalize()
+                .is_ok_and(|input| input == output)
+        }) {
+            return Err(format!(
+                "Video export would overwrite a scene input: {}",
+                output.display()
+            ));
+        }
+    }
     let animation = &prepared.animation;
     let rate = animation.rate;
     let (width, height) = (animation.width, animation.height);
