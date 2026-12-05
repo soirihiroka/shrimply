@@ -1,0 +1,51 @@
+name: Ebi image format smoke
+on:
+  push:
+    branches: ['verify/ebi-image-formats-*-smoke']
+permissions:
+  contents: read
+env:
+  TZ: UTC
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '2'
+jobs:
+  codec-smoke:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [native, browser]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check out icon sources
+        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: docs/package.json
+      - if: matrix.target == 'native'
+        name: Run Ebi native codec and media checks
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 fontconfig
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          export VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)
+          make -C crates/ebi CARGO='cargo --locked' media-check
+          make -C crates/ebi CARGO='cargo --locked' texture-check
+          bun .github/ebi-image-smoke/smoke.mjs native
+          make -C crates/ebi CARGO='cargo --locked' run ARGS='render ../../.github/ebi-image-smoke/main.ebi --output /tmp/ebi-codec-smoke.png --width 160 --height 90'
+          test -s /tmp/ebi-codec-smoke.png
+      - if: matrix.target == 'browser'
+        name: Run real image files through Ebi WebAssembly in Chromium
+        env:
+          CC_wasm32_unknown_unknown: clang-18
+        run: |
+          rustup target add wasm32-unknown-unknown
+          version=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/, "", $3); print $3}' crates/ebi/Cargo.lock)
+          archive=wasm-bindgen-$version-x86_64-unknown-linux-musl
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$archive.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          make -C crates/ebi web-bindings WEB_PROFILE=dev WEB_OUTPUT=target/image-smoke WASM_BINDGEN="$RUNNER_TEMP/$archive/wasm-bindgen"
+          mkdir -p "$RUNNER_TEMP/codec-browser"
+          (cd "$RUNNER_TEMP/codec-browser" && bun add playwright && bunx playwright install chromium)
+          bun .github/ebi-image-smoke/smoke.mjs browser
