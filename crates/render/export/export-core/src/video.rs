@@ -1,3 +1,4 @@
+pub use ika_video::{VideoEncoder as OpenVideoEncoder, open_video_encoder};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -281,7 +282,7 @@ pub trait VideoBackend {
         project: &Project,
         settings: &ExportSettings,
         global_header: bool,
-    ) -> Result<ffmpeg::codec::encoder::video::Encoder, String>;
+    ) -> Result<OpenVideoEncoder, String>;
 
     fn render_video_frame(
         &mut self,
@@ -514,7 +515,7 @@ where
                 )
             } else {
                 let (mut output, temporary) = open(video_stream)?;
-                let index = add_video_stream(&mut output, encoder.as_ref(), settings, None)?;
+                let index = add_video_stream(&mut output, encoder.info().as_ref(), settings, None)?;
                 (mux::VideoDestination::Direct(output, index), temporary)
             };
             // MediaCodec can provide global headers with the first real packet.
@@ -523,7 +524,7 @@ where
                 ExportVideoCodec::H264 | ExportVideoCodec::H265
             );
             let wait_for_header =
-                h26x && unsafe { (*encoder.as_ref().as_ptr()).extradata_size == 0 };
+                h26x && unsafe { (*encoder.info().as_ref().as_ptr()).extradata_size == 0 };
             let mut output = mux::Muxer::new(
                 destination,
                 wait_for_header,
@@ -640,7 +641,7 @@ where
                 let (mut output, temporary) = open(remux_stream)?;
                 let video_index = add_video_stream(
                     &mut output,
-                    video_encoder.as_ref(),
+                    video_encoder.info().as_ref(),
                     settings,
                     header.as_deref(),
                 )?;
@@ -657,7 +658,7 @@ where
                 }
                 tracks.push(mux::StagedTrack {
                     index: video_index,
-                    time_base: video_encoder.time_base(),
+                    time_base: video_encoder.info().time_base(),
                     packets: video_packets,
                 });
                 if let Some(subtitles) = subtitles {
@@ -870,17 +871,10 @@ fn open_gif_encoder(
     project: &Project,
     settings: &ExportSettings,
     global_header: bool,
-) -> Result<ffmpeg::codec::encoder::video::Encoder, String> {
-    let codec = ffmpeg::codec::encoder::find_by_name(settings.video_encoder.format().ffmpeg)
-        .ok_or_else(|| "FFmpeg encoder gif was not found".to_string())?;
-    let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
-        .encoder()
-        .video()
-        .map_err(|error| error.to_string())?;
-    configure_video_encoder(&mut encoder, project, settings, Pixel::PAL8, global_header)?;
-    encoder
-        .open_as_with(codec, ffmpeg::Dictionary::new())
-        .map_err(|error| format!("Could not open gif: {error}"))
+) -> Result<OpenVideoEncoder, String> {
+    open_video_encoder(settings.video_encoder.format().ffmpeg, |encoder, _| {
+        configure_video_encoder(encoder, project, settings, Pixel::PAL8, global_header)
+    })
 }
 
 pub fn configure_video_encoder(
@@ -924,30 +918,23 @@ pub fn hardware_encoder_opens(
         &mut ffmpeg::Dictionary<'static>,
     ) -> Result<(), String>,
 ) -> bool {
-    let Ok(mut encoder) = probe_encoder(name, pixel) else {
-        return false;
-    };
-    let mut options = ffmpeg::Dictionary::new();
-    configure(&mut encoder, &mut options).is_ok() && encoder.open_with(options).is_ok()
+    open_video_encoder(name, |encoder, options| {
+        configure_probe_encoder(encoder, pixel);
+        configure(encoder, options)
+    })
+    .is_ok()
 }
 
-pub(crate) fn probe_encoder(
-    name: &str,
+pub(crate) fn configure_probe_encoder(
+    encoder: &mut ffmpeg::codec::encoder::video::Video,
     pixel: Pixel,
-) -> Result<ffmpeg::codec::encoder::video::Video, String> {
-    let codec = ffmpeg::codec::encoder::find_by_name(name)
-        .ok_or_else(|| format!("FFmpeg encoder {name} is unavailable"))?;
-    let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
-        .encoder()
-        .video()
-        .map_err(|error| error.to_string())?;
+) {
     encoder.set_width(256);
     encoder.set_height(256);
     encoder.set_format(pixel);
     encoder.set_time_base(ffmpeg::Rational(1, 30));
     encoder.set_frame_rate(Some(ffmpeg::Rational(30, 1)));
     encoder.set_bit_rate(1_000_000);
-    Ok(encoder)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -955,7 +942,7 @@ fn encode_video_packets<B: VideoBackend>(
     project: &Project,
     settings: &ExportSettings,
     backend: &mut B,
-    encoder: &mut ffmpeg::codec::encoder::video::Encoder,
+    encoder: &mut OpenVideoEncoder,
     output: &mut mux::Muxer,
     total: u64,
     cancelled: &AtomicBool,
@@ -993,7 +980,7 @@ fn encode_video_packets<B: VideoBackend>(
             }
         } else if settings.video_encoder.is_software() {
             let mut rendered = backend.render_rgba_frame(project, settings, position, cancelled)?;
-            let pixel = encoder.format();
+            let pixel = encoder.info().format();
             if pixel != Pixel::RGBA {
                 rendered.frame = rgba_to_yuv(
                     &mut scaler,
@@ -1111,7 +1098,7 @@ pub fn rgba_frame(width: u32, height: u32, bytes: &[u8]) -> Result<ffmpeg::frame
 }
 
 fn send_video_frame(
-    encoder: &mut ffmpeg::codec::encoder::video::Encoder,
+    encoder: &mut OpenVideoEncoder,
     output: &mut mux::Muxer,
     frame: Option<&ffmpeg::frame::Video>,
     cancelled: &AtomicBool,
@@ -1120,11 +1107,7 @@ fn send_video_frame(
     let mut last_progress = Instant::now();
     loop {
         check_cancelled(cancelled)?;
-        let result = match frame {
-            Some(frame) => encoder.send_frame(frame),
-            None => encoder.send_eof(),
-        };
-        match result {
+        match encoder.submit(frame) {
             Ok(()) => return Ok(written),
             Err(ffmpeg::Error::Eof) if frame.is_none() => return Ok(written),
             Err(ffmpeg::Error::Other { errno }) if errno == EAGAIN => {
@@ -1144,7 +1127,7 @@ fn send_video_frame(
 }
 
 fn receive_video_packets(
-    encoder: &mut ffmpeg::codec::encoder::video::Encoder,
+    encoder: &mut OpenVideoEncoder,
     output: &mut mux::Muxer,
     cancelled: &AtomicBool,
     draining: bool,
@@ -1154,10 +1137,9 @@ fn receive_video_packets(
     let mut last_packet = Instant::now();
     loop {
         check_cancelled(cancelled)?;
-        let mut packet = ffmpeg::Packet::empty();
-        match encoder.receive_packet(&mut packet) {
-            Ok(()) => {
-                output.write_video(packet, encoder.as_ref())?;
+        match encoder.receive() {
+            Ok(packet) => {
+                output.write_video(packet, encoder.info().as_ref())?;
                 written += 1;
                 last_packet = Instant::now();
                 progress(written)?;

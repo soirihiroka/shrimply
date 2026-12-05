@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
 #include <emscripten.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -308,6 +310,7 @@ EMSCRIPTEN_KEEPALIVE int ika_frame_rgba(IkaVideo *video, const AVFrame *frame, u
     rgba->width = frame->width;
     rgba->height = frame->height;
     rgba->color_range = AVCOL_RANGE_JPEG;
+    rgba->flags = frame->flags & (AV_FRAME_FLAG_INTERLACED | AV_FRAME_FLAG_TOP_FIELD_FIRST);
     int result = sws_scale_frame(video->scale, rgba, frame);
     if (result >= 0) {
         for (int row = 0; row < rgba->height; ++row)

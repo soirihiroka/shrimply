@@ -1,6 +1,6 @@
 //! Screen projection produces frames directly on FFmpeg's MediaCodec input window.
-use crate::video::mux::Muxer;
-use ffmpeg::{Rational, codec::encoder::video::Encoder, format::Pixel};
+use crate::video::{OpenVideoEncoder, mux::Muxer};
+use ffmpeg::{Rational, format::Pixel};
 use ffmpeg_next as ffmpeg;
 use ndk::native_window::NativeWindow;
 use serde::Deserialize;
@@ -20,7 +20,7 @@ pub struct Settings {
 }
 
 pub struct Recording {
-    encoder: Encoder,
+    encoder: OpenVideoEncoder,
     muxer: Muxer,
     first_pts: Option<i64>,
     pending: Option<ffmpeg::Packet>,
@@ -38,35 +38,34 @@ impl Recording {
         let time_base = Rational(1, ffmpeg::sys::AV_TIME_BASE);
         use ffmpeg::Rescale;
         let frame_duration = 1i64.rescale(fps.invert(), time_base).max(1);
-        let codec = ffmpeg::encoder::find_by_name("h264_mediacodec")
-            .ok_or("FFmpeg hardware AVC encoder is unavailable")?;
-        let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
-            .encoder()
-            .video()
-            .map_err(map)?;
-        encoder.set_width(settings.width);
-        encoder.set_height(settings.height);
-        encoder.set_bit_rate(settings.bitrate);
-        encoder.set_time_base(time_base);
-        encoder.set_frame_rate(Some(fps));
-        encoder.set_gop(
-            i64::from(settings.keyframe_seconds)
-                .rescale((1, 1), fps.invert())
-                .max(1)
-                .try_into()
-                .map_err(|_| "Invalid recording keyframe interval")?,
-        );
-        encoder.set_max_b_frames(0);
-        encoder.set_format(Pixel::MEDIACODEC);
-        let window = encoder_surface(&mut encoder)?;
-        let mut options = ffmpeg::Dictionary::new();
-        options.set("ndk_codec", "1");
-        options.set("ndk_async", "0");
-        options.set("screen_capture", "1");
-        options.set("codec_name", &settings.codec_name);
-        let encoder = encoder.open_as_with(codec, options).map_err(map)?;
+        let mut window = None;
+        let encoder = crate::video::open_video_encoder("h264_mediacodec", |encoder, options| {
+            encoder.set_width(settings.width);
+            encoder.set_height(settings.height);
+            encoder.set_bit_rate(settings.bitrate);
+            encoder.set_time_base(time_base);
+            encoder.set_frame_rate(Some(fps));
+            encoder.set_gop(
+                i64::from(settings.keyframe_seconds)
+                    .rescale((1, 1), fps.invert())
+                    .max(1)
+                    .try_into()
+                    .map_err(|_| "Invalid recording keyframe interval")?,
+            );
+            encoder.set_max_b_frames(0);
+            encoder.set_format(Pixel::MEDIACODEC);
+            window = Some(encoder_surface(encoder)?);
+            options.set("ndk_codec", "1");
+            options.set("ndk_async", "0");
+            options.set("screen_capture", "1");
+            options.set("codec_name", &settings.codec_name);
+            Ok(())
+        })?;
+        let window = window.expect("screen recording encoder surface");
         let mut output = ffmpeg::format::output_as(&settings.path, "mp4").map_err(map)?;
-        let mut stream = output.add_stream_with(encoder.as_ref()).map_err(map)?;
+        let mut stream = output
+            .add_stream_with(encoder.info().as_ref())
+            .map_err(map)?;
         stream.set_time_base(time_base);
         stream.set_avg_frame_rate(fps);
         stream.set_rate(fps);
@@ -87,9 +86,8 @@ impl Recording {
     /// Drain frames already submitted by MediaProjection. The first surface
     /// timestamp is monotonic device time; the project recording starts at zero.
     pub fn poll(&mut self) -> Result<Option<bool>, String> {
-        let mut packet = ffmpeg::Packet::empty();
-        match self.encoder.receive_packet(&mut packet) {
-            Ok(()) => {
+        match self.encoder.receive() {
+            Ok(mut packet) => {
                 let pts = packet
                     .pts()
                     .ok_or("Screen recording frame has no timestamp")?;
@@ -105,7 +103,8 @@ impl Recording {
                         return Err("Screen recording timestamps must advance".into());
                     }
                     previous.set_duration(interval);
-                    self.muxer.write_video(previous, self.encoder.as_ref())?;
+                    self.muxer
+                        .write_video(previous, self.encoder.info().as_ref())?;
                 }
                 Ok(Some(true))
             }
@@ -116,7 +115,9 @@ impl Recording {
     }
 
     pub fn finish(mut self, elapsed_us: i64) -> Result<Option<i64>, String> {
-        self.encoder.send_eof().map_err(|error| error.to_string())?;
+        self.encoder
+            .submit(None)
+            .map_err(|error| error.to_string())?;
         while self.poll()?.is_some() {}
         // Some encoders stop repeating frames on a static screen. Hold the
         // last sample until projection stops, including the idle tail in MP4.
@@ -130,7 +131,7 @@ impl Recording {
                 .ok_or("Screen recording duration overflow")?,
         );
         last.set_duration(duration - last_pts);
-        self.muxer.write_video(last, self.encoder.as_ref())?;
+        self.muxer.write_video(last, self.encoder.info().as_ref())?;
         self.muxer.finish_recording()?;
         Ok(Some(duration))
     }

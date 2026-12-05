@@ -1,6 +1,6 @@
 # libcodec
 
-The codecs in this directory are available under the [GNU Lesser General Public License, version 3 or later](COPYING.LESSER), together with the [GNU GPL terms it incorporates](../../LICENSE). The IPC crate also offers its original MIT license.
+The codecs in this directory are available under the [GNU Lesser General Public License, version 3 or later](COPYING.LESSER), together with the [GNU GPL terms it incorporates](../../LICENSE). The application links these codec libraries directly.
 
 ## Shrimply AAC
 
@@ -12,6 +12,10 @@ target/libcodec/release/shrimply-aac stereo.f32 clip.aac 48000 192000
 ```
 
 The command takes stereo little-endian 32-bit float PCM, a sample rate in Hz, and a bitrate in bits per second. It writes ADTS AAC-LC.
+
+## Video codec sessions
+
+Ika calls `shrimply-video-codec` directly for native FFmpeg decoder and encoder sessions. Ika manages timing, hardware surfaces, and export settings. The browser worker builds the FFmpeg WebAssembly bridge from the same package for demuxing and software fallback.
 
 ## WebGPU ProRes
 

@@ -17,6 +17,7 @@ export async function ebiRuntimeKey() {
     "crates/panko/crates/panko-interpolation",
     "crates/resource-pipeline",
     "vendor/libcodec/shrimply-prores",
+    "vendor/libcodec/shrimply-video-codec",
   ];
   const files = [
     ".cargo/config.toml",
@@ -28,7 +29,6 @@ export async function ebiRuntimeKey() {
     "crates/ebi/web/grammar-builtins.h",
     "crates/ebi/web/wasm-cc",
     "crates/ika/crates/ika-video/Makefile",
-    "crates/ika/crates/ika-video/native/web.c",
     "crates/ika/crates/ika-video/web/worker.ts",
     "docs/ebi-runtime-key.ts",
     "docs/ebi-web.ts",

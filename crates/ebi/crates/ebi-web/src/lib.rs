@@ -133,7 +133,9 @@ impl Player {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         surface.configure(&device, &configuration);
         let mut renderer = Renderer::default();
-        renderer.set_video_webgpu(device.clone(), queue.clone());
+        if adapter.get_info().device_type != wgpu::DeviceType::Cpu {
+            renderer.set_video_webgpu(device.clone(), queue.clone());
+        }
         let graphics = Graphics::new(instance, device.clone(), queue, configuration.format);
         if let Some(error) = validation.pop().await {
             return Err(JsError::new(&format!(

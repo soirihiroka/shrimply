@@ -151,6 +151,7 @@ members = [
     "vendor/rubberband",
     "vendor/pocketsphinx",
     "vendor/libcodec/shrimply-prores",
+    "vendor/libcodec/shrimply-video-codec",
     "vendor/rhubarb-lip-sync",
     "crates/ui/3d/3d-control-core",
     "crates/media/visual/3d/3dgs/3dgs-core",
@@ -165,7 +166,7 @@ members = [
     "crates/media/visual/3d/transform-3d",
 ]
 default-members = ["crates/binaries/editor-gtk", "crates/binaries/launcher-gtk"]
-exclude = ["external/vtracer", "crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/libcodec/codec-ipc", "vendor/nonfree-codec/worker"]
+exclude = ["external/vtracer", "crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
 
 [workspace.package]
 version = "0.2.1"

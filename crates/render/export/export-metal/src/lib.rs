@@ -266,75 +266,71 @@ impl VideoBackend for VideoToolboxBackend {
         project: &Project,
         settings: &core::ExportSettings,
         global_header: bool,
-    ) -> Result<ffmpeg::codec::encoder::video::Encoder, String> {
+    ) -> Result<core::OpenVideoEncoder, String> {
         let name = settings.video_encoder.format().ffmpeg;
-        let codec = ffmpeg::codec::encoder::find_by_name(name)
-            .ok_or_else(|| format!("FFmpeg encoder {name} was not found"))?;
         let pixel = if self.settings.profile == VideoToolboxProfile::HevcMain10 {
             Pixel::P010LE
         } else {
             Pixel::NV12
         };
-        let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
-            .encoder()
-            .video()
-            .map_err(|error| error.to_string())?;
-        core::configure_video_encoder(
-            &mut encoder,
-            project,
-            settings,
-            Pixel::VIDEOTOOLBOX,
-            global_header,
-        )?;
-        let size = project.canvas_size;
-        let frames = VideoToolboxFrames::new([size.width, size.height], pixel)?;
-        frames.attach(&mut encoder)?;
-        self.hardware_frames = Some(frames);
-        let mut options = ffmpeg::Dictionary::new();
-        options.set("allow_sw", "0");
-        options.set("require_sw", "0");
-        options.set("profile", profile_name(self.settings.profile));
-        if settings.video_encoder.codec() == ExportVideoCodec::H264 {
+        let mut hardware_frames = None;
+        let encoder = core::open_video_encoder(name, |encoder, options| {
+            core::configure_video_encoder(
+                encoder,
+                project,
+                settings,
+                Pixel::VIDEOTOOLBOX,
+                global_header,
+            )?;
+            let size = project.canvas_size;
+            let frames = VideoToolboxFrames::new([size.width, size.height], pixel)?;
+            frames.attach(encoder)?;
+            hardware_frames = Some(frames);
+            options.set("allow_sw", "0");
+            options.set("require_sw", "0");
+            options.set("profile", profile_name(self.settings.profile));
+            if settings.video_encoder.codec() == ExportVideoCodec::H264 {
+                options.set(
+                    "coder",
+                    match self.settings.h264_entropy {
+                        H264Entropy::Cavlc => "cavlc",
+                        H264Entropy::Cabac => "cabac",
+                    },
+                );
+            }
             options.set(
-                "coder",
-                match self.settings.h264_entropy {
-                    H264Entropy::Cavlc => "cavlc",
-                    H264Entropy::Cabac => "cabac",
+                "prio_speed",
+                if self.settings.prioritize_speed {
+                    "1"
+                } else {
+                    "0"
                 },
             );
-        }
-        options.set(
-            "prio_speed",
-            if self.settings.prioritize_speed {
-                "1"
-            } else {
-                "0"
-            },
-        );
-        options.set(
-            "power_efficient",
-            if self.settings.power_efficient {
-                "1"
-            } else {
-                "0"
-            },
-        );
-        options.set(
-            "spatial_aq",
-            if self.settings.spatial_aq { "1" } else { "0" },
-        );
-        options.set(
-            "max_ref_frames",
-            &self.settings.max_reference_frames.to_string(),
-        );
-        if self.settings.rate_control == VideoToolboxRateControl::ConstantBitrate {
-            options.set("constant_bit_rate", "1");
-        } else if settings.max_bitrate_kbps != 0 {
-            encoder.set_max_bit_rate(settings.max_bitrate_kbps as usize * 1_000);
-        }
-        encoder
-            .open_as_with(codec, options)
-            .map_err(|error| format!("Could not open {name}: {error}"))
+            options.set(
+                "power_efficient",
+                if self.settings.power_efficient {
+                    "1"
+                } else {
+                    "0"
+                },
+            );
+            options.set(
+                "spatial_aq",
+                if self.settings.spatial_aq { "1" } else { "0" },
+            );
+            options.set(
+                "max_ref_frames",
+                &self.settings.max_reference_frames.to_string(),
+            );
+            if self.settings.rate_control == VideoToolboxRateControl::ConstantBitrate {
+                options.set("constant_bit_rate", "1");
+            } else if settings.max_bitrate_kbps != 0 {
+                encoder.set_max_bit_rate(settings.max_bitrate_kbps as usize * 1_000);
+            }
+            Ok(())
+        })?;
+        self.hardware_frames = hardware_frames;
+        Ok(encoder)
     }
 
     fn render_video_frame(

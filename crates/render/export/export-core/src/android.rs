@@ -81,11 +81,11 @@ pub fn settings_backend() -> &'static core::settings::Encoders {
             // Some devices reject the Vulkan swapchain on hardware input windows.
             // Test buffered input as well before declaring the encoder unavailable.
             media_inputs(encoder).any(|pixel| {
-                let attempt = core::probe_encoder(wrapper, pixel).and_then(|encoder| {
-                    let mut options = ffmpeg::Dictionary::new();
-                    set_input_options(&mut options, name);
+                let attempt = open_encoder(wrapper, |encoder, options| {
+                    core::configure_probe_encoder(encoder, pixel);
+                    set_input_options(options, name);
                     options.set("bitrate_mode", "vbr");
-                    open_encoder(encoder, options)
+                    Ok(())
                 });
                 if let Err(error) = &attempt {
                     tracing::debug!(name, ?pixel, %error, "MediaCodec input probe failed");
@@ -103,24 +103,21 @@ fn set_input_options(options: &mut ffmpeg::Dictionary<'static>, name: &str) {
 }
 
 fn open_encoder(
-    mut encoder: ffmpeg::codec::encoder::video::Video,
-    options: ffmpeg::Dictionary<'static>,
-) -> Result<(ffmpeg::codec::encoder::video::Encoder, Option<Renderer>), String> {
-    let name = encoder
-        .codec()
-        .ok_or("Missing MediaCodec encoder")?
-        .name()
-        .to_owned();
-    let window = (encoder.format() == Pixel::MEDIACODEC)
-        .then(|| encoder_surface(&mut encoder))
-        .transpose()?;
-    let encoder = encoder.open_with(options).map_err(|error| match error {
-        ffmpeg::Error::Other { errno } if errno == libc::ENOSYS => {
-            format!("MediaCodec encoder {name} does not support the requested fixed QP")
+    name: &str,
+    configure: impl FnOnce(
+        &mut ffmpeg::codec::encoder::video::Video,
+        &mut ffmpeg::Dictionary<'static>,
+    ) -> Result<(), String>,
+) -> Result<(core::OpenVideoEncoder, Option<Renderer>), String> {
+    let mut window = None;
+    let encoder = core::open_video_encoder(name, |encoder, options| {
+        configure(encoder, options)?;
+        if encoder.format() == Pixel::MEDIACODEC {
+            window = Some(encoder_surface(encoder)?);
         }
-        _ => format!("Open MediaCodec encoder {name}: {error}"),
+        Ok(())
     })?;
-    let dimensions = (encoder.width(), encoder.height());
+    let dimensions = (encoder.info().width(), encoder.info().height());
     let surface = window
         .as_ref()
         .map(|window| {
@@ -138,46 +135,41 @@ fn open_project_encoder(
     project: &Project,
     settings: &ExportSettings,
     pixel: Pixel,
-) -> Result<(ffmpeg::codec::encoder::video::Encoder, Option<Renderer>), String> {
-    let name = settings.video_encoder.format().ffmpeg;
-    let codec = ffmpeg::codec::encoder::find_by_name(name)
-        .ok_or_else(|| format!("FFmpeg encoder {name} is unavailable"))?;
-    let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
-        .encoder()
-        .video()
-        .map_err(|error| error.to_string())?;
-    // FFmpeg probes global headers with dummy input followed by a flush.
-    // MediaCodec encoders can stall after that flush. Mux the real first packet.
-    core::configure_video_encoder(&mut encoder, project, settings, pixel, false)?;
-    unsafe {
-        if settings.b_frames > 0 {
-            // Android otherwise defaults AVC to Baseline, which cannot
-            // represent B frames even when the encoder supports them.
-            if settings.video_encoder.codec() == ExportVideoCodec::H264 {
-                (*encoder.as_mut_ptr()).profile = sys::AV_PROFILE_H264_MAIN;
-            }
-            (*encoder.as_mut_ptr()).strict_std_compliance = sys::FF_COMPLIANCE_EXPERIMENTAL;
-        }
-    }
-    let mut options = ffmpeg::Dictionary::new();
-    let name =
-        encoder_name(settings.video_encoder).ok_or("No MediaCodec encoder for this format")?;
-    set_input_options(&mut options, name);
-    options.set(
-        "bitrate_mode",
-        if settings.rate_control == core::ExportRateControl::ConstantBitrate {
-            "cbr"
-        } else {
-            "vbr"
-        },
-    );
-    if settings.rate_control == core::ExportRateControl::ConstantQp {
+) -> Result<(core::OpenVideoEncoder, Option<Renderer>), String> {
+    let wrapper = settings.video_encoder.format().ffmpeg;
+    open_encoder(wrapper, |encoder, options| {
+        // FFmpeg probes global headers with dummy input followed by a flush.
+        // MediaCodec encoders can stall after that flush. Mux the real first packet.
+        core::configure_video_encoder(encoder, project, settings, pixel, false)?;
         unsafe {
-            (*encoder.as_mut_ptr()).qmin = settings.constant_qp as i32;
-            (*encoder.as_mut_ptr()).qmax = settings.constant_qp as i32;
+            if settings.b_frames > 0 {
+                // Android otherwise defaults AVC to Baseline, which cannot
+                // represent B frames even when the encoder supports them.
+                if settings.video_encoder.codec() == ExportVideoCodec::H264 {
+                    (*encoder.as_mut_ptr()).profile = sys::AV_PROFILE_H264_MAIN;
+                }
+                (*encoder.as_mut_ptr()).strict_std_compliance = sys::FF_COMPLIANCE_EXPERIMENTAL;
+            }
         }
-    }
-    open_encoder(encoder, options)
+        let name =
+            encoder_name(settings.video_encoder).ok_or("No MediaCodec encoder for this format")?;
+        set_input_options(options, name);
+        options.set(
+            "bitrate_mode",
+            if settings.rate_control == core::ExportRateControl::ConstantBitrate {
+                "cbr"
+            } else {
+                "vbr"
+            },
+        );
+        if settings.rate_control == core::ExportRateControl::ConstantQp {
+            unsafe {
+                (*encoder.as_mut_ptr()).qmin = settings.constant_qp as i32;
+                (*encoder.as_mut_ptr()).qmax = settings.constant_qp as i32;
+            }
+        }
+        Ok(())
+    })
 }
 
 impl Backend {
@@ -236,7 +228,7 @@ impl VideoBackend for Backend {
         project: &Project,
         settings: &ExportSettings,
         _global_header: bool,
-    ) -> Result<ffmpeg::codec::encoder::video::Encoder, String> {
+    ) -> Result<core::OpenVideoEncoder, String> {
         let mut attempt = settings.clone();
         let mut first_error = None;
         for b_frames in

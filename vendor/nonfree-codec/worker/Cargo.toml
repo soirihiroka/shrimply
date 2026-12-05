@@ -8,4 +8,4 @@ license = "MIT"
 
 [dependencies]
 libloading = "0.9"
-shrimply-codec-ipc = { path = "../../libcodec/codec-ipc" }
+shrimply-codec-ipc = { path = "../codec-ipc" }

@@ -23,11 +23,9 @@ mod backend;
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::{DecoderBackend, HardwareDevice};
 #[cfg(not(target_arch = "wasm32"))]
+pub use shrimply_video_codec::{RgbFrameConverter, VideoEncoder, open_video_encoder};
+#[cfg(not(target_arch = "wasm32"))]
 mod math;
-#[cfg(not(target_arch = "wasm32"))]
-mod rgb;
-#[cfg(not(target_arch = "wasm32"))]
-pub use rgb::RgbFrameConverter;
 #[cfg(not(target_arch = "wasm32"))]
 mod session;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]

@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 ffmpeg-next.workspace = true
+ika-video.workspace = true
 shrimply-caption-export-core.workspace = true
 libc.workspace = true
 serde = { workspace = true, features = ["derive"] }

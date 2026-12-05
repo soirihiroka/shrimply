@@ -1,5 +1,6 @@
 REPO_ROOT := $(abspath ../../../..)
 FFMPEG := $(REPO_ROOT)/external/ffmpeg
+LIBCODEC_WEB := $(REPO_ROOT)/vendor/libcodec/shrimply-video-codec/src/web.c
 BUILD ?= $(REPO_ROOT)/target/ika-video-wasm
 OUTPUT ?= $(BUILD)/pkg
 EMCC ?= emcc
@@ -30,9 +31,9 @@ $(BUILD)/archives: $(BUILD)/config.h
 	$(MAKE) -C "$(BUILD)" $(ARCHIVES)
 	touch "$@"
 
-$(OUTPUT)/ika-ffmpeg.js: native/web.c Makefile $(BUILD)/archives
+$(OUTPUT)/ika-ffmpeg.js: $(LIBCODEC_WEB) Makefile $(BUILD)/archives
 	mkdir -p "$(OUTPUT)"
-	$(EMCC) -O3 -msimd128 $(ZLIB_FLAGS) -I"$(BUILD)" -I"$(FFMPEG)" native/web.c \
+	$(EMCC) -O3 -msimd128 $(ZLIB_FLAGS) -I"$(BUILD)" -I"$(FFMPEG)" "$(LIBCODEC_WEB)" \
 		$(addprefix $(BUILD)/,$(ARCHIVES)) -sMODULARIZE=1 -sEXPORT_ES6=1 \
 		-sENVIRONMENT=worker -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=65536 \
 		-sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=268435456 \

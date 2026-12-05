@@ -18,6 +18,8 @@ on:
       - "crates/panko/**"
       - "crates/nori/**"
       - "crates/resource-pipeline/**"
+      - "vendor/libcodec/shrimply-prores/**"
+      - "vendor/libcodec/shrimply-video-codec/**"
       - "docs/**"
       - "external/adwaita-icon-theme"
       - "external/icon-development-kit"

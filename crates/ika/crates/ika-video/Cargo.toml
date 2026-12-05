@@ -13,6 +13,7 @@ shrimply-media-info.workspace = true
 shrimply-profiling.workspace = true
 shrimply-visual-frame.workspace = true
 ffmpeg-next.workspace = true
+shrimply-video-codec = { path = "../../../../vendor/libcodec/shrimply-video-codec" }
 libc.workspace = true
 tracing.workspace = true
 
@@ -24,7 +25,7 @@ ffmpeg-next = { workspace = true, features = ["static"] }
 libloading.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
-shrimply-codec-ipc = { path = "../../../../vendor/libcodec/codec-ipc" }
+shrimply-codec-ipc = { path = "../../../../vendor/nonfree-codec/codec-ipc" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-channel = "0.3"

@@ -275,7 +275,7 @@ struct FfmpegSession {
     stream_time_base: ffmpeg::Rational,
     stream_start_time: i64,
     frame_duration: Time,
-    decoder: ffmpeg::decoder::Video,
+    decoder: shrimply_video_codec::VideoDecoder,
     retry_in_software: bool,
     #[cfg(target_os = "android")]
     android_pool: Option<Arc<shrimply_visual_frame::android::AndroidFramePool>>,
@@ -301,7 +301,7 @@ struct FfmpegSession {
 
 impl FfmpegSession {
     pub fn dimensions(&self) -> (u32, u32) {
-        (self.decoder.width(), self.decoder.height())
+        (self.decoder.info().width(), self.decoder.info().height())
     }
 
     /// Clockwise display-matrix rotation; decoded pixels remain in coded orientation.
@@ -468,6 +468,7 @@ impl FfmpegSession {
             _ => None,
         };
         let decoder_name = decoder
+            .info()
             .codec()
             .ok_or("opened video decoder has no codec")?
             .name()
@@ -1026,7 +1027,7 @@ impl FfmpegSession {
             if self.pending_packet.is_some() {
                 let packet = self.pending_packet.as_ref().expect("pending packet");
                 shrimply_profiling::increment("Video decode / Video packets offered");
-                match self.decoder.send_packet(packet) {
+                match self.decoder.submit(Some(packet)) {
                     Ok(()) => {
                         self.pending_packet = None;
                         shrimply_profiling::increment("Video decode / Video packets accepted");
@@ -1052,7 +1053,7 @@ impl FfmpegSession {
                     "video decoder requested input after end-of-stream was sent".to_string()
                 );
             }
-            match self.decoder.send_eof() {
+            match self.decoder.submit(None) {
                 Ok(()) => self.eof_sent = true,
                 Err(ffmpeg::Error::Other { errno }) if errno == libc::EAGAIN => {
                     shrimply_profiling::increment("Video decode / Send EOF EAGAIN");
@@ -1078,9 +1079,8 @@ impl FfmpegSession {
         }
 
         let _measurement = shrimply_profiling::measure("Video decode / Receive frame");
-        let mut decoded = ffmpeg::frame::Video::empty();
-        match self.decoder.receive_frame(&mut decoded) {
-            Ok(()) => {
+        match self.decoder.receive() {
+            Ok(decoded) => {
                 shrimply_profiling::increment("Video decode / Decoded frames received");
                 let position = frame_time(
                     &decoded,
@@ -1197,7 +1197,7 @@ impl FfmpegSession {
         self.initialized = true;
 
         unsafe {
-            let context = self.decoder.as_ptr();
+            let context = self.decoder.info().as_ptr();
             let raw_frame = frame.as_ptr();
             let frames_context = (*raw_frame)
                 .hw_frames_ctx
@@ -1214,7 +1214,7 @@ impl FfmpegSession {
             };
             tracing::info!(
                 codec = self.decoder_name,
-                codec_id = ?self.decoder.id(),
+                codec_id = ?self.decoder.info().id(),
                 flags = (*context).flags,
                 low_delay = ((*context).flags & sys::AV_CODEC_FLAG_LOW_DELAY as i32) != 0,
                 hardware_format = (*raw_frame).format,

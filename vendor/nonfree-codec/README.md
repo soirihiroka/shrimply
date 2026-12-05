@@ -1,6 +1,6 @@
 # Nonfree codec workers
 
-Shrimply and native Ebi can open local Blackmagic RAW and RED files through a separately built codec worker on Linux, macOS, and Windows. The apps keep their ordinary FFmpeg path and build without the vendor SDKs. The worker’s SDK adapters and the shared [iceoryx2 transport](../libcodec/codec-ipc) use the MIT license. The standard exporter links the free [Shrimply AAC library](../libcodec).
+Shrimply and native Ebi can open local Blackmagic RAW and RED files through a separately built codec worker on Linux, macOS, and Windows. The apps keep their ordinary FFmpeg path and build without the vendor SDKs. The worker’s SDK adapters and the shared [iceoryx2 transport](codec-ipc) use the MIT license. The standard exporter links the free [Shrimply AAC library](../libcodec).
 
 ## Build
 

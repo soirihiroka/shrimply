@@ -2639,6 +2639,7 @@ dependencies = [
  "shrimply-media-info",
  "shrimply-profiling",
  "shrimply-prores",
+ "shrimply-video-codec",
  "shrimply-visual-frame",
  "tracing",
  "wasm-bindgen",
@@ -5305,6 +5306,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "shrimply-video-codec"
+version = "0.1.0"
+dependencies = [
+ "ffmpeg-next",
 ]
 
 [[package]]

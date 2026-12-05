@@ -138,7 +138,7 @@ impl VideoBackend for Backend {
         project: &Project,
         settings: &video::ExportSettings,
         global_header: bool,
-    ) -> Result<ffmpeg::codec::encoder::video::Encoder, String> {
+    ) -> Result<video::OpenVideoEncoder, String> {
         let format = if settings.video_encoder.is_nvenc() {
             Pixel::CUDA
         } else {
@@ -156,26 +156,20 @@ impl VideoBackend for Backend {
             project.canvas_size.height,
         )?);
         let name = settings.video_encoder.format().ffmpeg;
-        let codec = ffmpeg::codec::encoder::find_by_name(name)
-            .ok_or_else(|| format!("FFmpeg encoder {name} is unavailable"))?;
-        let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
-            .encoder()
-            .video()
-            .map_err(|error| error.to_string())?;
-        video::configure_video_encoder(&mut encoder, project, settings, format, global_header)?;
-        frames.configure_encoder(&mut encoder)?;
-        encoder.set_max_bit_rate(
-            if settings.rate_control == ExportRateControl::ConstantBitrate {
-                settings.bitrate_kbps
-            } else {
-                settings.max_bitrate_kbps
-            } as usize
-                * 1000,
-        );
-        let options = encoder_options(settings, &self.options, format);
-        encoder
-            .open_as_with(codec, options)
-            .map_err(|error| format!("Open {name}: {error}"))
+        video::open_video_encoder(name, |encoder, options| {
+            video::configure_video_encoder(encoder, project, settings, format, global_header)?;
+            frames.configure_encoder(encoder)?;
+            encoder.set_max_bit_rate(
+                if settings.rate_control == ExportRateControl::ConstantBitrate {
+                    settings.bitrate_kbps
+                } else {
+                    settings.max_bitrate_kbps
+                } as usize
+                    * 1000,
+            );
+            *options = encoder_options(settings, &self.options, format);
+            Ok(())
+        })
     }
 
     fn render_video_frame(

@@ -3755,6 +3755,7 @@ dependencies = [
  "shrimply-media-info",
  "shrimply-profiling",
  "shrimply-prores",
+ "shrimply-video-codec",
  "shrimply-visual-frame",
  "tracing",
  "wasm-bindgen",
@@ -8434,6 +8435,7 @@ dependencies = [
  "fastrand",
  "ffmpeg-next",
  "hound",
+ "ika-video",
  "ika-video-render",
  "libc",
  "ndk",
@@ -10069,6 +10071,13 @@ dependencies = [
  "shrimply-inspector-core",
  "shrimply-tts",
  "tracing",
+]
+
+[[package]]
+name = "shrimply-video-codec"
+version = "0.1.0"
+dependencies = [
+ "ffmpeg-next",
 ]
 
 [[package]]

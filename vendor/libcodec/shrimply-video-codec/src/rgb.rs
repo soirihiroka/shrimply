@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
 use ffmpeg_next::{color::Range, format::Pixel, frame::Video, sys};
 
 /// Converts decoded, CPU-addressable planes to full-range RGB. Frame-based
@@ -33,8 +35,11 @@ impl RgbFrameConverter {
         rgb.set_width(source.width());
         rgb.set_height(source.height());
         rgb.set_color_range(Range::JPEG);
-        let result =
-            unsafe { sys::sws_scale_frame(self.context, rgb.as_mut_ptr(), source.as_ptr()) };
+        let result = unsafe {
+            (*rgb.as_mut_ptr()).flags = (*source.as_ptr()).flags
+                & (sys::AV_FRAME_FLAG_INTERLACED | sys::AV_FRAME_FLAG_TOP_FIELD_FIRST);
+            sys::sws_scale_frame(self.context, rgb.as_mut_ptr(), source.as_ptr())
+        };
         if result < 0 {
             return Err(format!(
                 "Convert decoded video to RGB: {}",
