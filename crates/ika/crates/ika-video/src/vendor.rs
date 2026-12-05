@@ -440,7 +440,7 @@ impl VendorSession {
                 length,
                 Some(release_sample),
                 owner,
-                sys::AV_BUFFER_FLAG_READONLY as i32,
+                sys::AV_BUFFER_FLAG_READONLY,
             )
         };
         if buffer.is_null() {

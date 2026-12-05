@@ -81,7 +81,7 @@ pub struct VideoDecoderSession(Session);
 enum Session {
     Ffmpeg(Box<FfmpegSession>),
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    Vendor(crate::vendor::VendorSession),
+    Vendor(Box<crate::vendor::VendorSession>),
 }
 
 impl VideoDecoderSession {
@@ -94,7 +94,7 @@ impl VideoDecoderSession {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             crate::vendor::VendorSession::open(source, track, max_pixels, cancellation)
-                .map(|decoder| decoder.map(|decoder| Self(Session::Vendor(decoder))))
+                .map(|decoder| decoder.map(|decoder| Self(Session::Vendor(Box::new(decoder)))))
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
@@ -145,7 +145,7 @@ impl VideoDecoderSession {
         {
             #[cfg(target_os = "linux")]
             let decoder = decoder.prefer_cuda(backend, max_pixels, cancellation.as_ref());
-            return Ok(Self(Session::Vendor(decoder)));
+            return Ok(Self(Session::Vendor(Box::new(decoder))));
         }
         FfmpegSession::open_inner(
             source,
