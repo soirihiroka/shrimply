@@ -108,7 +108,12 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   const editor = scroller.parentElement!;
   const popup = editor.querySelector<HTMLElement>(".ebi-hover")!;
   const options = { signal };
-  const findBar = editor.querySelector<HTMLElement>(".ebi-find")!;
+  const findBar = document.createElement("div");
+  findBar.className = "ebi-find";
+  findBar.setAttribute("role", "search");
+  findBar.setAttribute("aria-label", "Find in editor");
+  findBar.hidden = true;
+  editor.insertBefore(findBar, scroller);
   const query = document.createElement("input");
   query.type = "search";
   query.spellcheck = false;
