@@ -440,6 +440,9 @@ fn attach_render(
             after_paint_us: i64,
             clock_frame: i64,
             presented_us: i64,
+            viewport: [i32; 2],
+            video: [u32; 2],
+            content: [f32; 2],
         }
         let pending = Rc::new(Cell::new(None::<Sample>));
         let samples = Rc::new(RefCell::new(Vec::<Sample>::with_capacity(1024)));
@@ -481,10 +484,12 @@ fn attach_render(
                 glib::timeout_add_local_once(std::time::Duration::from_secs(18), move || {
                     use std::io::Write;
                     let mut output = std::io::BufWriter::new(std::fs::File::create(path).expect("trace file"));
-                    writeln!(output, "position_seconds,serial,render_us,after_paint_us,frame_clock,presented_us").expect("trace header");
+                    writeln!(output, "position_seconds,serial,render_us,after_paint_us,frame_clock,presented_us,viewport_width,viewport_height,video_width,video_height,content_width,content_height").expect("trace header");
                     for sample in samples.borrow().iter() {
-                        writeln!(output, "{},{},{},{},{},{}", sample.frame, sample.serial, sample.render_us,
-                            sample.after_paint_us, sample.clock_frame, sample.presented_us).expect("trace row");
+                        writeln!(output, "{},{},{},{},{},{},{},{},{},{},{},{}", sample.frame, sample.serial, sample.render_us,
+                            sample.after_paint_us, sample.clock_frame, sample.presented_us,
+                            sample.viewport[0], sample.viewport[1], sample.video[0], sample.video[1],
+                            sample.content[0], sample.content[1]).expect("trace row");
                     }
                     output.flush().expect("flush trace");
                     if let Some(window) = trace_area.upgrade().and_then(|area| area.root()).and_downcast::<gtk::Window>() {
@@ -493,9 +498,10 @@ fn attach_render(
                 });
             }
         });
-        move |position: Time, serial, render_us| {
+        move |position: Time, serial, render_us, viewport, video, content| {
             pending.set(Some(Sample {
                 frame: position.as_secs_f64(), serial, render_us, after_paint_us: 0, clock_frame: 0, presented_us: 0,
+                viewport, video, content,
             }));
         }
     });
@@ -599,7 +605,9 @@ fn attach_render(
         } else if let (Some(trace), Some(start), Some(presentation), Some(frame)) =
             (&trace, benchmark_start, benchmark_position, frame.as_ref())
         {
-            trace(presentation.position, frame.serial, glib::monotonic_time() - start);
+            trace(presentation.position, frame.serial, glib::monotonic_time() - start,
+                [surface_px.x, surface_px.y], [frame.width, frame.height],
+                [appearance.content_rect.width() * surface_scale, appearance.content_rect.height() * surface_scale]);
         }
         glib::Propagation::Stop
     });

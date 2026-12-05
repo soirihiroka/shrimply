@@ -368,16 +368,52 @@ fn player(
 
     if std::env::var_os("SHRIMPLY_GTK_PLAYBACK_TRACE").is_some() {
         let started = Cell::new(false);
+        let fullscreen = fullscreen_button.downgrade();
+        let guides = guide_button.downgrade();
+        let preview = video_surface.widget().downgrade();
         play_button.connect_map(move |button| {
-            if !started.replace(true) {
-                let button = button.downgrade();
-                gtk::glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
-                    if let Some(button) = button.upgrade() {
-                        eprintln!("GTK benchmark play click monotonic_us={}", gtk::glib::monotonic_time());
-                        button.emit_clicked();
+            if started.replace(true) {
+                return;
+            }
+            let (Some(fullscreen), Some(preview)) = (fullscreen.upgrade(), preview.upgrade()) else {
+                return;
+            };
+            let guides = guides.clone();
+            let button = button.downgrade();
+            gtk::glib::idle_add_local_once(move || {
+                let monitors = preview.display().monitors();
+                let monitor = (0..monitors.n_items())
+                    .filter_map(|index| monitors.item(index).and_downcast::<gdk::Monitor>())
+                    .find(|monitor| {
+                        let geometry = monitor.geometry();
+                        let scale = monitor.scale_factor();
+                        (geometry.width() * scale, geometry.height() * scale) == (1920, 1080)
+                    })
+                    .expect("1920x1080 monitor for playback benchmark");
+                let window = preview.root().and_downcast::<gtk::Window>()
+                    .expect("preview window for fullscreen benchmark");
+                if let Some(guides) = guides.upgrade() {
+                    guides.set_active(false);
+                }
+                fullscreen.emit_clicked();
+                window.fullscreen_on_monitor(&monitor);
+                eprintln!("GTK benchmark selected 1920x1080 monitor at {} mHz", monitor.refresh_rate());
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+                gtk::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                    let scale = preview.scale_factor();
+                    let size = (preview.width() * scale, preview.height() * scale);
+                    if size == (1920, 1080) {
+                        eprintln!("GTK benchmark play click monotonic_us={} size={size:?}", gtk::glib::monotonic_time());
+                        button.upgrade().expect("preview play button").emit_clicked();
+                        gtk::glib::ControlFlow::Break
+                    } else if std::time::Instant::now() >= deadline {
+                        eprintln!("GTK benchmark stopped because actual preview dimensions were {size:?}");
+                        gtk::glib::ControlFlow::Break
+                    } else {
+                        gtk::glib::ControlFlow::Continue
                     }
                 });
-            }
+            });
         });
     }
     attach_step_button(&step_back_button, player_state.clone(), -1);
