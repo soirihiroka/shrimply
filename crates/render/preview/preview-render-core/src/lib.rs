@@ -76,7 +76,12 @@ pub enum Source {
     Group(Vec<Layer>),
     Image(Raster),
     LivePreview(std::sync::Arc<shrimply_video_recording::live_preview::LivePreviewFrame>),
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+    #[cfg(any(
+        target_os = "linux",
+        windows,
+        target_os = "macos",
+        target_os = "android"
+    ))]
     Video(std::sync::Arc<shrimply_visual_frame::VideoFrame>),
     Background(Box<shrimply_render_core::background_spirv::BackgroundUniforms>),
     Manim(ManimFrame),
