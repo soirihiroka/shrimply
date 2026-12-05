@@ -174,13 +174,14 @@ async function configure(ffmpeg: Module, session: Session, metadata: Metadata) {
     optimizeForLatency: true,
     ...(name === "h264" && { description }),
   };
-  let supported = false;
   try {
-    supported = (await VideoDecoder.isConfigSupported(info)).supported === true;
+    if (!(await VideoDecoder.isConfigSupported(info)).supported) {
+      info.hardwareAcceleration = "no-preference";
+      if (!(await VideoDecoder.isConfigSupported(info)).supported) return;
+    }
   } catch {
     return;
   }
-  if (!supported) return;
   const decoder = new VideoDecoder({
     output(frame) {
       if (session.codec === decoder) storeFrame(ffmpeg, session, { time: frame.timestamp, decoded: frame });

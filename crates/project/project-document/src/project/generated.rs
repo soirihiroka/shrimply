@@ -60,6 +60,10 @@ pub struct ManimItem {
 pub struct EbiItem {
     #[serde(default)]
     pub parameters: std::collections::BTreeMap<String, serde_json::Value>,
+    /// The immutable scene already validated by the Ebi command.
+    #[cfg(feature = "prepared-ebi-export")]
+    #[serde(skip)]
+    pub prepared_export: Option<std::sync::Arc<ebi_lang::Prepared>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

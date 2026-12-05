@@ -80,9 +80,29 @@ pub struct Runtime {
     progress_worker: Option<thread::JoinHandle<()>>,
     waker: Waker,
     stopping: Arc<AtomicBool>,
-    _font_changes: ebi_data::font::FontChange,
+    _font_changes: Option<ebi_data::font::FontChange>,
 }
 impl Runtime {
+    pub fn from_prepared(prepared: Arc<Prepared>) -> Self {
+        let snapshot = Snapshot {
+            generation: 1,
+            revision: 1,
+            planned_duration: Some(prepared.animation.duration),
+            indefinite: prepared.animation.indefinite,
+            prepared: Some(prepared),
+            ..Snapshot::default()
+        };
+        Self {
+            pending: Arc::new(Pending::new(Configuration::default())),
+            shared: Arc::new((Mutex::new(snapshot), Condvar::new())),
+            worker: None,
+            progress_worker: None,
+            waker: Waker::default(),
+            stopping: Arc::new(AtomicBool::new(true)),
+            _font_changes: None,
+        }
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
         Self::with_limits(path, Limits::default())
     }
@@ -172,7 +192,7 @@ impl Runtime {
             progress_worker: Some(progress_worker),
             waker,
             stopping,
-            _font_changes: font_changes,
+            _font_changes: Some(font_changes),
         })
     }
     /// Register a host notification. Called without runtime locks, including once on registration.

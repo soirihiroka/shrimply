@@ -12,6 +12,7 @@ serde_json.workspace = true
 uuid.workspace = true
 schemars.workspace = true
 base64.workspace = true
+tempfile.workspace = true
 shrimply-editing-api = { workspace = true, features = ["local"] }
 shrimply-editing-runtime.workspace = true
 shrimply-audio-engine.workspace = true
@@ -21,7 +22,7 @@ panko-core.workspace = true
 shrimply-preferences-core.workspace = true
 shrimply-process-reporting.workspace = true
 shrimply-project-service.workspace = true
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, default-features = true, features = ["prepared-ebi-export"] }
 shrimply-trust-core.workspace = true
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]

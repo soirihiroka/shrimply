@@ -47,6 +47,7 @@ impl Compositor {
             device,
             encoder,
             &self.straight_alpha,
+            FOREGROUND_GROUP,
             &[wgpu::BindGroupEntry {
                 binding: FOREGROUND_BINDING,
                 resource: wgpu::BindingResource::TextureView(source),
@@ -64,6 +65,7 @@ impl Compositor {
         width: u32,
         target: &wgpu::TextureView,
     ) {
+        const _: () = assert!(PACKED_RGBA_GROUP == BUFFER_PARAMS_GROUP);
         let mut parameters = [0; BUFFER_PARAMS_SIZE];
         put_word(&mut parameters, BUFFER_PARAMS_WIDTH_OFFSET, width);
         let uniforms = uniform(device, &parameters);
@@ -71,6 +73,7 @@ impl Compositor {
             device,
             encoder,
             &self.buffer_rgba,
+            PACKED_RGBA_GROUP,
             &[
                 wgpu::BindGroupEntry {
                     binding: PACKED_RGBA_BINDING,
@@ -93,6 +96,7 @@ impl Compositor {
         source: &wgpu::TextureView,
         output: &wgpu::Buffer,
     ) {
+        const _: () = assert!(FOREGROUND_GROUP == ALIGNED_OUTPUT_GROUP);
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Ika straight RGBA output"),
             layout: &self.pack_rgba.get_bind_group_layout(FOREGROUND_GROUP),
@@ -257,12 +261,13 @@ fn draw(
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
     pipeline: &wgpu::RenderPipeline,
+    group: u32,
     resources: &[wgpu::BindGroupEntry<'_>],
     target: &wgpu::TextureView,
 ) {
     let input = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Ika compositor input"),
-        layout: &pipeline.get_bind_group_layout(FOREGROUND_GROUP),
+        layout: &pipeline.get_bind_group_layout(group),
         entries: resources,
     });
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -279,7 +284,7 @@ fn draw(
         ..Default::default()
     });
     pass.set_pipeline(pipeline);
-    pass.set_bind_group(FOREGROUND_GROUP, &input, &[]);
+    pass.set_bind_group(group, &input, &[]);
     pass.draw(0..3, 0..1);
 }
 
@@ -305,6 +310,7 @@ impl PixelPipeline {
     ) {
         use crate::PixelEffect;
 
+        const _: () = assert!(FOREGROUND_GROUP == PIXEL_PARAMS_GROUP);
         let mut params = [[0.; 4]; 3];
         let (mode, amount) = match effect {
             PixelEffect::ColorCorrection(value) => {
@@ -360,6 +366,7 @@ impl PixelPipeline {
             device,
             encoder,
             &self.0,
+            FOREGROUND_GROUP,
             &[
                 wgpu::BindGroupEntry {
                     binding: FOREGROUND_BINDING,

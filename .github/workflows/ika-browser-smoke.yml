@@ -105,6 +105,7 @@ jobs:
                 const source = new URL("/range.webm", location.href).href;
                 player.set_source("video.ebi", new TextEncoder().encode(`Video(src="${source}", width=128px, height=72px)\nwait(5s)\n`));
                 await player.load_with_fonts("video.ebi");
+                let bitmap: Uint8ClampedArray;
                 const capture = document.createElement("canvas");
                 capture.width = canvas.width;
                 capture.height = canvas.height;
@@ -115,6 +116,7 @@ jobs:
                   context.clearRect(0, 0, capture.width, capture.height);
                   context.drawImage(canvas, 0, 0);
                   const bytes = context.getImageData(0, 0, capture.width, capture.height).data;
+                  bitmap = bytes;
                   if (!bytes.some((value, index) => index % 4 === 3 && value > 0)) throw new Error(`no video at ${time}`);
                   return Array.from(bytes).reduce((hash, value) => (Math.imul(hash, 16777619) ^ value) >>> 0, 2166136261);
                 };
@@ -122,7 +124,30 @@ jobs:
                 const middle = await take(2400);
                 const rewind = await take(0);
                 if (first === middle || first !== rewind) throw new Error("video exact seek did not reproduce pixels");
-                return { first, middle, rewind };
+                const baseline = bitmap!.slice();
+                player.set_source("video.ebi", new TextEncoder().encode(`Video(src="${source}", width=128px, height=72px, effects=[Effect.invert()])\nwait(5s)\n`));
+                await player.load_with_fonts("video.ebi");
+                const inverted = await take(0);
+                let compared = 0;
+                for (let i = 0; i < baseline.length; i += 4) {
+                  if (baseline[i + 3] !== 255 || bitmap![i + 3] !== 255) continue;
+                  for (let rgb = 0; rgb < 3; rgb++) {
+                    if (Math.abs(baseline[i + rgb] + bitmap![i + rgb] - 255) > 3)
+                      throw new Error("The GPU invert did not produce the complementary color");
+                  }
+                  compared++;
+                }
+                if (compared < 32 || first === inverted) throw new Error("No video pixels reached the Slang effect");
+                player.set_source("video.ebi", new TextEncoder().encode(`fn<sig> solid(ctx: ShaderContext, shade: Color): Color { return shade }
+          let surface = Material.shader(shader=solid(shade=Color("#ff0000")))
+          <Box w-full h-full material={surface}/>
+          wait(1s)
+          `));
+                await player.load_with_fonts("video.ebi");
+                const solid = await take(0);
+                if (!bitmap!.some((value, index) => index % 4 === 0 && value > 250 && bitmap![index + 1] < 5 && bitmap![index + 2] < 5 && bitmap![index + 3] === 255))
+                  throw new Error("Authored surface produced no red pixels");
+                return { first, middle, rewind, inverted, compared, solid };
               } finally { player.free(); }
             });
             if (rangeRequests < 2) throw new Error("The browser did not use byte ranges");
