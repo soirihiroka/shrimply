@@ -168,6 +168,11 @@ pub enum Image<'a> {
         view: &'a wgpu::TextureView,
         sampling: ImageSampling,
     },
+    #[cfg(target_arch = "wasm32")]
+    WebVideo {
+        frame: &'a web_sys::VideoFrame,
+        id: u32,
+    },
     /// Repeated single-byte alpha coverage tinted by the geometry's normal brush.
     AlphaPattern {
         revision: u64,

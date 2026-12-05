@@ -20,6 +20,10 @@ pub fn sampling(
 }
 
 pub trait GeneratedVisual {
+    fn ebi(&self) -> Option<&crate::ebi::RecordedVisual> {
+        None
+    }
+
     fn rasterize(
         &self,
         render_size: CanvasSize,

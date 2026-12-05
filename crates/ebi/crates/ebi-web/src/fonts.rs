@@ -6,7 +6,7 @@ use ebi_runtime::ebi_lang::{
 use js_sys::{Array, Promise, Reflect, Uint8Array};
 use std::{
     cell::{OnceCell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 use wasm_bindgen::{JsCast, JsError, JsValue};
@@ -40,6 +40,9 @@ pub(super) struct WebSources {
     pub local: MemorySources,
     downloaded: RefCell<Cache<String, Result<ResourceSnapshot, String>>>,
     missing: RefCell<BTreeSet<String>>,
+    local_video: BTreeMap<String, web_sys::Blob>,
+    video: RefCell<Cache<String, ika::video::Source>>,
+    missing_video: RefCell<BTreeSet<String>>,
 }
 
 impl Default for WebSources {
@@ -51,6 +54,9 @@ impl Default for WebSources {
                 RESOURCE_CACHE_ENTRIES,
             )),
             missing: RefCell::new(BTreeSet::new()),
+            local_video: BTreeMap::new(),
+            video: RefCell::new(Cache::new(16 * 1024, RESOURCE_CACHE_ENTRIES)),
+            missing_video: RefCell::new(BTreeSet::new()),
         }
     }
 }
@@ -58,6 +64,30 @@ impl Default for WebSources {
 impl WebSources {
     pub fn take_missing(&mut self) -> BTreeSet<String> {
         std::mem::take(self.missing.get_mut())
+    }
+
+    pub fn take_missing_video(&mut self) -> BTreeSet<String> {
+        std::mem::take(self.missing_video.get_mut())
+    }
+
+    pub fn set_video(&mut self, path: String, source: web_sys::Blob) {
+        self.video.get_mut().remove(&path);
+        self.local_video.insert(path, source);
+    }
+
+    pub async fn probe_video(&mut self, path: String) -> Result<(), JsError> {
+        let input = self.local_video.get(&path).map_or_else(
+            || JsValue::from_str(&path),
+            |source| JsValue::from(source.clone()),
+        );
+        let source = ika::video::Source::probe(input)
+            .await
+            .map_err(|error| JsError::new(&format!("video '{path}': {error}")))?;
+        let retained = path.len() + std::mem::size_of::<ika::video::Source>();
+        self.video
+            .get_mut()
+            .insert(path, Arc::new(source), retained);
+        Ok(())
     }
 
     pub async fn fetch(&mut self, path: String, budget: usize) -> Result<usize, JsError> {
@@ -92,6 +122,16 @@ impl WebSources {
 }
 
 impl Sources for WebSources {
+    fn open_video(&self, path: &str) -> Result<ika::video::Source, String> {
+        if let Some(source) = self.video.borrow_mut().get(&path.to_owned()) {
+            return Ok(source.as_ref().clone());
+        }
+        if is_remote(path) || self.local_video.contains_key(path) {
+            self.missing_video.borrow_mut().insert(path.into());
+        }
+        Err(format!("seekable video '{path}' has not been loaded"))
+    }
+
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         self.read_snapshot(path)
             .map(|(bytes, _)| bytes.as_ref().clone())

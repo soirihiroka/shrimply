@@ -1,0 +1,87 @@
+name: Ika browser video smoke
+on: [workflow_dispatch]
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    env:
+      CC_wasm32_unknown_unknown: clang-18
+    steps:
+      - uses: actions/checkout@v7
+      - run: git submodule update --init --depth 1 external/ffmpeg external/adwaita-icon-theme external/icon-development-kit
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: docs/package.json
+      - uses: emscripten-core/setup-emsdk@v15
+        with:
+          version: '4.0.23'
+      - run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          version=$(awk '/name = "wasm-bindgen"/ { getline; gsub(/"/, "", $3); print $3; exit }' crates/ebi/Cargo.lock)
+          archive="wasm-bindgen-${version}-x86_64-unknown-linux-musl"
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$archive.tar.gz" | tar -xzf - -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
+      - run: make -C crates/ebi -j2 web
+      - run: |
+          ffmpeg -v error -f lavfi -i testsrc2=s=128x72:r=24:d=5 -c:v libvpx-vp9 -g 48 /tmp/fixture.webm
+          cp /tmp/fixture.webm crates/ebi/target/web/
+          cd "$RUNNER_TEMP"
+          bun add playwright
+          bun x playwright install --with-deps chromium
+          cat > browser.ts <<'SCRIPT'
+          import { chromium } from "playwright";
+          import { join } from "node:path";
+          const root = join(process.env.GITHUB_WORKSPACE!, "crates/ebi/target/web");
+          const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+            const path = new URL(request.url).pathname;
+            if (path === "/worker-cpu.js") {
+              return new Response("self.VideoDecoder = undefined; import('/pkg/ika-video-worker.js');", { headers: { "Content-Type": "application/javascript" } });
+            }
+            return new Response(Bun.file(join(root, path === "/" ? "index.html" : path.slice(1))));
+          }});
+          const browser = await chromium.launch({ args: ["--enable-unsafe-webgpu", "--use-angle=swiftshader", "--no-sandbox"] });
+          try {
+            const page = await browser.newPage();
+            page.on("console", (log) => console.log(log.type(), log.text()));
+            page.on("pageerror", (error) => console.error(error));
+            await page.goto(server.url.href);
+            for (const workerUrl of ["/pkg/ika-video-worker.js", "/worker-cpu.js"]) {
+              const result = await page.evaluate(async (workerUrl) => {
+                const worker = new Worker(workerUrl, { type: "module" });
+                try {
+                  const blob = await (await fetch("/fixture.webm")).blob();
+                  let id = 0;
+                  const call = (message: object) => new Promise<any>((resolve, reject) => {
+                    const request = ++id;
+                    const timer = setTimeout(() => reject(new Error("worker timeout " + request)), 10000);
+                    worker.onmessage = ({ data }) => {
+                      clearTimeout(timer);
+                      if (data.error) reject(new Error(data.error));
+                      else resolve(data);
+                    };
+                    worker.onerror = (event) => reject(new Error(event.message));
+                    worker.postMessage({ request, ...message });
+                  });
+                  const { metadata } = await call({ type: "open", source: 100, input: blob });
+                  const results = [];
+                  for (const time of [0, 1000000, 2500000, 200000, 4980000]) {
+                    const frame = await call({ type: "sample", source: 100, cursor: "clip", time, mode: "export" });
+                    if (frame.time > time || time - frame.time > 42000) throw new Error(`wrong PTS ${frame.time} for ${time}`);
+                    const backend = frame.video ? "webcodecs" : frame.rgba?.length === 128 * 72 * 4 ? "ffmpeg" : "invalid";
+                    frame.video?.close();
+                    if (backend === "invalid") throw new Error("missing decoded frame");
+                    results.push([time, frame.time, backend]);
+                  }
+                  return { metadata, results };
+                } finally { worker.terminate(); }
+              }, workerUrl);
+              console.log(workerUrl, result);
+              const expected = workerUrl.includes("cpu") ? "ffmpeg" : "webcodecs";
+              if (result.results.some((frame) => frame[2] !== expected)) throw new Error("wrong worker backend: " + workerUrl);
+            }
+          } finally {
+            await browser.close();
+            server.stop();
+          }
+          SCRIPT
+          bun browser.ts

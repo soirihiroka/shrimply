@@ -141,6 +141,18 @@ pub(crate) struct ObservedSources<'a> {
     pub reporter: &'a Reporter,
 }
 impl Sources for ObservedSources<'_> {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_video(&self, path: &str) -> Result<shrimply_asset::AssetSnapshot, String> {
+        self.reporter.emit(Phase::Reading, None, None, Some(path));
+        self.provider.open_video(path)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn open_video(&self, path: &str) -> Result<ika::video::Source, String> {
+        self.reporter.emit(Phase::Reading, None, None, Some(path));
+        self.provider.open_video(path)
+    }
+
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         Ok(self.read_snapshot(path)?.0.as_ref().clone())
     }
