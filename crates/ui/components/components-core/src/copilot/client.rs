@@ -424,7 +424,7 @@ impl Client {
             }
             Reply::Restore => {
                 if result.as_ref().is_ok_and(saved_login) {
-                    self.signed_in();
+                    self.signed_in()?;
                 } else {
                     self.reset();
                 }
@@ -432,7 +432,7 @@ impl Client {
             Reply::Login => {
                 let result = result?;
                 if result["status"] == "AlreadySignedIn" {
-                    self.signed_in();
+                    self.signed_in()?;
                 } else {
                     let (code, command) =
                         device_login(&result).ok_or("GitHub did not return a device code.")?;
@@ -448,7 +448,7 @@ impl Client {
                 if !complete_login(&result?) {
                     return Err("GitHub Copilot sign-in did not complete.".into());
                 }
-                self.signed_in();
+                self.signed_in()?;
             }
             Reply::Logout => match result {
                 Ok(_) => self.reset(),
@@ -469,10 +469,18 @@ impl Client {
         Ok(())
     }
 
-    fn signed_in(&mut self) {
+    fn signed_in(&mut self) -> Result<(), String> {
         self.account = Account::LoggedIn;
         self.login_code = None;
         self.prompt = None;
+        if let Some(browser) = self.browser.take() {
+            self.connection_mut()
+                .respond(browser.id, json!({"success":false}))?;
+        }
+        if let Some((id, _)) = self.message.take() {
+            self.connection_mut().respond(id, Value::Null)?;
+        }
+        Ok(())
     }
 
     pub fn suggest(&mut self, view: u64, expression: Expression, manual: bool) {
