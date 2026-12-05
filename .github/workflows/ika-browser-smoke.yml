@@ -20,7 +20,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for attempt in $(seq 1 80); do
-            if gh api repos/${{ github.repository }}/actions/runs/47493265390/artifacts --jq '.artifacts[].name' | grep -Fxq ika-web-runtime; then
+            if gh api repos/${{ github.repository }}/actions/runs/47493495094/artifacts --jq '.artifacts[].name' | grep -Fxq ika-web-runtime; then
               exit 0
             fi
             sleep 15
@@ -30,7 +30,7 @@ jobs:
         with:
           name: ika-web-runtime
           path: crates/ebi/target/web/pkg
-          run-id: '47493265390'
+          run-id: '47493495094'
           github-token: ${{ github.token }}
       - run: |
           ffmpeg -v error -f lavfi -i testsrc2=s=128x72:r=24:d=5 -c:v libvpx-vp9 -g 48 /tmp/fixture.webm
@@ -126,7 +126,7 @@ jobs:
               };
               const ebi = await import("/pkg/ebi_web.js");
               await ebi.default();
-              ebi.configure_video_worker(new URL("/pkg/ika-video-worker.js", location.href).href);
+              ebi.configure_video_worker(new URL("/worker-cpu.js", location.href).href);
               const canvas = document.createElement("canvas");
               canvas.width = 128;
               canvas.height = 72;
@@ -199,7 +199,13 @@ jobs:
                 const solid = await take(0, "custom material");
                 if (!bitmap!.some((value, index) => index % 4 === 0 && value > 250 && bitmap![index + 1] < 5 && bitmap![index + 2] < 5 && bitmap![index + 3] === 255))
                   throw new Error("Authored surface produced no red pixels");
-                return { staticFrame, first, middle, rewind, inverted, compared, solid };
+                const tracks = Array.from({length: 6}, (_, index) =>
+                  `let clip${index} = Video(src="${source}", width=128px, height=72px, offset=${index * 80}ms)\nclip${index}\n`
+                ).join("");
+                player.set_source("video.ebi", new TextEncoder().encode(`${tracks}wait(1s)\n`));
+                await player.load_with_fonts("video.ebi");
+                const sixClips = await take(500, "six visible video clips");
+                return { staticFrame, first, middle, rewind, inverted, compared, solid, sixClips };
               } finally { player.free(); }
             });
             if (rangeRequests < 2) throw new Error("The browser did not use byte ranges");
