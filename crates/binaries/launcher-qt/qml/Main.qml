@@ -18,6 +18,7 @@ DesktopWindow {
     minimumHeight: 420
     visible: true
     title: backend.text("Shrimply")
+    extendContentIntoHeader: true
 
     readonly property int sidebarWidth: 172
     readonly property int pageMargin: 16
@@ -62,18 +63,20 @@ DesktopWindow {
 
         ColumnLayout {
             Layout.minimumWidth: window.sidebarWidth
-            Layout.preferredWidth: window.sidebarWidth
             Layout.maximumWidth: window.sidebarWidth
             Layout.fillHeight: true
             Layout.margins: window.pageMargin
+            Layout.bottomMargin: 8
             spacing: 12
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 10
+                Layout.leftMargin: 4
+                Layout.topMargin: 4
+                spacing: 8
                 Image {
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 40
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 32
                     source: "qrc:/shrimply/icons/dev.shrimply.Shrimply.svg"
                 }
                 ColumnLayout {
@@ -87,12 +90,9 @@ DesktopWindow {
                     }
                     Label {
                         Layout.fillWidth: true
-                        elide: Text.ElideRight
+                        wrapMode: Text.WrapAnywhere
                         text: backend.version()
                         opacity: 0.7
-                        ToolTip.text: text
-                        ToolTip.visible: truncated && versionHover.hovered
-                        HoverHandler { id: versionHover }
                     }
                 }
             }
@@ -104,13 +104,16 @@ DesktopWindow {
                 delegate: ItemDelegate {
                     required property var modelData
                     width: ListView.view.width
+                    implicitHeight: Math.max(34, implicitContentHeight + topPadding + bottomPadding)
                     text: modelData.name
                     display: AbstractButton.TextBesideIcon
                     icon.source: "qrc:/shrimply/icons/" + modelData.icon + ".svg"
                     icon.width: 16
                     icon.height: 16
-                    spacing: 10
-                    leftPadding: 12
+                    spacing: 8
+                    leftPadding: 16
+                    topPadding: 4
+                    bottomPadding: 4
                     highlighted: backend.selectedSource === modelData.url
                     ToolTip.visible: hovered && modelData.url.startsWith("http")
                     ToolTip.text: modelData.url

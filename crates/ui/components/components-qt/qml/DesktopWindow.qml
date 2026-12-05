@@ -9,6 +9,7 @@ ApplicationWindow {
 
     property bool dialogWindow: false
     property bool showHeader: false
+    property bool extendContentIntoHeader: false
     property bool immersive: false
     property alias headerControls: controls.data
     readonly property bool windowsChrome: Qt.platform.os === "windows" && !immersive
@@ -21,6 +22,11 @@ ApplicationWindow {
           | Qt.WindowSystemMenuHint | Qt.WindowCloseButtonHint
           | (dialogWindow ? 0 : Qt.WindowMinimizeButtonHint | Qt.WindowMaximizeButtonHint)
         : clientChrome || immersive ? Qt.FramelessWindowHint : 0)
+
+    Binding on topPadding {
+        when: root.extendContentIntoHeader && root.integratedChrome
+        value: 0
+    }
 
     function toggleMaximized() {
         if (visibility === Window.Maximized)
@@ -39,7 +45,7 @@ ApplicationWindow {
 
         visible: !root.immersive && (root.integratedChrome || root.showHeader)
         implicitHeight: Math.max(captionHeight, row.implicitHeight + 4)
-        color: root.palette.window
+        color: root.extendContentIntoHeader ? "transparent" : root.palette.window
 
         RowLayout {
             id: row
@@ -63,7 +69,7 @@ ApplicationWindow {
                 Label {
                     id: titleLabel
                     anchors.fill: parent
-                    visible: root.integratedChrome
+                    visible: root.integratedChrome && !root.extendContentIntoHeader
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
                     text: root.title
